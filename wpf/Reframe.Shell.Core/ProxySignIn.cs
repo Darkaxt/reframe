@@ -13,6 +13,15 @@ public static class ProxySignIn
         return exitCode == 0 ? true : null;
     }
 
+    /// <summary>The authorization address in a line of <c>codex auth login</c>'s output ("Open this URL in your browser
+    /// to authorize:" then the address, its &amp; written as &amp;amp;), or null: only an https address on
+    /// auth.openai.com is taken.</summary>
+    public static string? AuthorizeUrl(string line)
+    {
+        var text = System.Net.WebUtility.HtmlDecode(line.Trim());
+        return Uri.TryCreate(text, UriKind.Absolute, out var url) && url.Scheme == "https" && url.Host == "auth.openai.com" ? url.AbsoluteUri : null;
+    }
+
     public static bool? Status(string exe, TimeSpan timeout)
     {
         try

@@ -188,24 +188,54 @@ sealed partial class ShellController
             toasts?.Show("", "ChatGPT signed in", "The ChatGPT threads can reach their model again; send the last message again where one failed.");
     }
 
-    /// <summary>The proxy row's Sign in: the proxy's own <c>codex auth login</c> in a window of its own (it opens the
-    /// browser for the user to sign in), the status checked again when it closes.</summary>
+    /// <summary>The proxy row's Sign in: the proxy's own <c>codex auth login</c>, without a window. It prints the
+    /// authorization address and waits for the browser's callback on localhost; Reframe opens that address in the
+    /// default browser for the user to sign in, waits up to 15 minutes, then checks the status again. Its output is not
+    /// logged (the address holds the sign-in's one-time state).</summary>
     public async Task ProxySignInAsync()
     {
         if (ProxyExe is not { } exe || proxyBusy is not null || !Writable) return;
         proxyBusy = "Signing in…";
         ProxyChanged?.Invoke();
+        Process? login = null;
         try
         {
-            using var login = Process.Start(new ProcessStartInfo(exe, "codex auth login") { UseShellExecute = true, WorkingDirectory = Path.GetDirectoryName(exe)! });
-            if (login is not null) await login.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(15));
+            login = Process.Start(new ProcessStartInfo(exe, "codex auth login")
+            {
+                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true, RedirectStandardInput = true,
+                WorkingDirectory = Path.GetDirectoryName(exe)!,
+            });
+            if (login is not null)
+            {
+                _ = login.StandardError.ReadToEndAsync();
+                var opened = false;
+                var reading = Task.Run(async () =>
+                {
+                    while (await login.StandardOutput.ReadLineAsync() is { } line)
+                        if (!opened && ProxySignIn.AuthorizeUrl(line) is { } url)
+                        {
+                            opened = true;
+                            Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+                            Trace.WriteLine("proxy: sign-in page opened in the browser");
+                        }
+                });
+                await login.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(15));
+                await reading;
+                if (!opened) Trace.WriteLine("proxy: the sign-in printed no address to open");
+            }
         }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or TimeoutException)
+        catch (TimeoutException)
+        {
+            Trace.WriteLine("proxy: sign-in not finished within 15 minutes; stopped");
+            try { login?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
         {
             Trace.WriteLine($"proxy: sign-in did not run: {e.Message}");
         }
         finally
         {
+            login?.Dispose();
             proxyBusy = null;
         }
         await CheckSignInAsync();
