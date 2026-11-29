@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2dca8618128a20e3f65b3d48d93b439e8c71f5cb",
+  "sourceBase": "bd4da80bc77c0225a7a6b69a51e7fa2fad3c9410",
   "scope": "proxy sign-in",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.155.md",
-      "sha256": "30925fcd915d6e80721fe1047462e9acfd4e24c395fb3a6f880a63648dc39d89"
+      "sha256": "29f630393b5f919f45598e3be8078bfde275ec8f901128a3a1dc130303e28376"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,11 +22,11 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ProxySignIn.cs",
-      "sha256": "dd4cf13398b3ef63efdb59c789a5f4379340bf88e5343c23ed688e419c50b77f"
+      "sha256": "2bf3212947aadd1ff4a69f43ce2cea532ec120b0b64cc818c3a759aa84ea55d6"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ProxySignInTests.cs",
-      "sha256": "10a963c5021681e3ebee6bb348a14b34bf91af59a90e3a2db898374d071766cd"
+      "sha256": "b62197e4f993314db8f0e950fd067ad86ef15d4085cecc8d410d8d29731dbf86"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Settings.cs",
@@ -38,7 +38,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
-      "sha256": "de7a3b23788dc47a861ad3632159cd2935d239c846a6317bef3084f1f994c7a9"
+      "sha256": "178736fb76389c4efbdfdbb812beb32a44222f9097df0e281b387ee3fbd86a26"
     }
   ],
   "checksNotYetRun": [
