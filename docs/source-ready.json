@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "6b6542a3e7aea69c8aa692161322c0b852aad3e3",
-  "scope": "thread map",
+  "sourceBase": "bd4da80bc77c0225a7a6b69a51e7fa2fad3c9410",
+  "scope": "proxy sign-in",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.154.md",
-      "sha256": "ffdd8268edbe53416417f780caa0a6e0b677fa246804b088ddc628d0bd2d906e"
+      "file": "docs/releases/v0.11.0-claudegpt.155.md",
+      "sha256": "29f630393b5f919f45598e3be8078bfde275ec8f901128a3a1dc130303e28376"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,23 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "63acc191c7add39a79620f9c58a3f8857bc64d7802ce2972dc6a09e2edeb8fba"
+      "sha256": "49bf0ac2f52f0e5eca934ea7b60c309c4cf3142410c87ed2152f8de6eaf18f6d"
     },
     {
-      "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "6026109abf7bdebe2f562e8c269983f6b589f110f745e9843de4ae09678ac97e"
+      "file": "wpf/Reframe.Shell.Core/ProxySignIn.cs",
+      "sha256": "2bf3212947aadd1ff4a69f43ce2cea532ec120b0b64cc818c3a759aa84ea55d6"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Close.cs",
-      "sha256": "f2bab781a37cdc9a4dd2a39d9df3c9bbeab92c48f9d100c53131cfae40606a49"
+      "file": "wpf/Reframe.Shell.Tests/ProxySignInTests.cs",
+      "sha256": "b62197e4f993314db8f0e950fd067ad86ef15d4085cecc8d410d8d29731dbf86"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "94f3fc56fcd2eeb8aea19f80d07e861ac3230593e3d912f13548520bc9f587de"
+      "file": "wpf/Reframe.Shell/MainWindow.Settings.cs",
+      "sha256": "0f1fbc59506d2ba759d001615cc4b0218865254a9c2245f8466b728779229cb2"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
-      "sha256": "3a38ddf2a9c88236435cc628eab667c00c875d01538cebb8e602704bca03d60c"
+      "file": "wpf/Reframe.Shell/ProxyPanel.cs",
+      "sha256": "91bc37555c5398a62748ae28a773c5677c1fb99f13e66aba46f7e1356a4a9bc7"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
+      "sha256": "178736fb76389c4efbdfdbb812beb32a44222f9097df0e281b387ee3fbd86a26"
     }
   ],
   "checksNotYetRun": [

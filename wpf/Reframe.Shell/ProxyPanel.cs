@@ -17,6 +17,7 @@ sealed class ProxyPanel : Border
 
     readonly Button restart = Glyph("E72C", "Restart the proxy");
     readonly Button stopStart = Glyph("E71A", "Stop the proxy");
+    readonly Button signIn = Glyph("E77B", "Sign in to ChatGPT");
     bool up;
 
     /// <summary>"stop", "start" or "restart" asked by the row's buttons.</summary>
@@ -48,6 +49,7 @@ sealed class ProxyPanel : Border
         var row = new DockPanel { LastChildFill = true };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal };
         DockPanel.SetDock(buttons, Dock.Right);
+        buttons.Children.Add(signIn);
         buttons.Children.Add(restart);
         buttons.Children.Add(stopStart);
         row.Children.Add(buttons);
@@ -57,17 +59,23 @@ sealed class ProxyPanel : Border
         row.Children.Add(label);
         Child = row;
         restart.Click += (_, _) => Act?.Invoke("restart");
+        signIn.Click += (_, _) => Act?.Invoke("signin");
+        signIn.ToolTip = "Sign in to ChatGPT (the proxy's sign-in opens your browser)";
         stopStart.Click += (_, _) => Act?.Invoke(up ? "stop" : "start");
         Visibility = Visibility.Collapsed;
     }
 
-    public void Show(ProxyState state, string? where, DateTimeOffset? checkedAt, bool controllable = false, string? busy = null)
+    public void Show(ProxyState state, string? where, DateTimeOffset? checkedAt, bool controllable = false, string? busy = null, bool? signedIn = null)
     {
         Visibility = state == ProxyState.Unknown ? Visibility.Collapsed : Visibility.Visible;
         up = state == ProxyState.Up;
-        dot.Background = B(up ? "okBrush" : "dangerBrush");
-        text.Text = busy ?? (up ? "Proxy online" : "Proxy offline");
-        text.Foreground = up || busy is not null ? B("mutedBrush") : B("dangerBrush");
+        // Up but signed out of ChatGPT: every request of the ChatGPT threads fails, so it shows as a fault.
+        var signedOut = up && signedIn == false;
+        dot.Background = B(up && !signedOut ? "okBrush" : "dangerBrush");
+        text.Text = busy ?? (signedOut ? "ChatGPT signed out" : up ? "Proxy online" : "Proxy offline");
+        text.Foreground = (up && !signedOut) || busy is not null ? B("mutedBrush") : B("dangerBrush");
+        signIn.Visibility = signedOut && controllable ? Visibility.Visible : Visibility.Collapsed;
+        signIn.IsEnabled = busy is null;
         var show = controllable ? Visibility.Visible : Visibility.Collapsed;
         restart.Visibility = up ? show : Visibility.Collapsed;
         stopStart.Visibility = show;
