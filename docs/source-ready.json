@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "4c5ae4389011ce1c0e45fc7bdf86fff17abdad69",
-  "scope": "chat timeline and sliding transcript window",
+  "sourceBase": "2d095f69e22f4da83a738a23c909e6f84ad15d7b",
+  "scope": "task ownership transfer and thread task panel",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.157.md",
-      "sha256": "3fa275cd513a23a70eb5639c6339cf5d855578fac09da5bb02d31334a5fb9c47"
+      "file": "docs/releases/v0.11.0-claudegpt.158.md",
+      "sha256": "8e388a4f36a9db0f0d0e359540ad92afddfd6e6363cbf62655c76090957f4014"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,23 +18,51 @@
     },
     {
       "file": "package.json",
-      "sha256": "a9f0441a7c1b9de37cc81031025c3b4927297403d744e7d20cae99ad1dbcd898"
+      "sha256": "5ed05d7f97366fa9ecdad8dfc1008127dc4c290f71c8461908e018b7fa899eab"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/TranscriptIndex.cs",
-      "sha256": "cf1ae80b421a49ef4112c6b59f46a67ea53fcae79ddce35ba710a1ebe52703e9"
+      "file": "wpf/Reframe.Shell.Core/ContextMenus.cs",
+      "sha256": "91017f37d103c2bae85e56720b2da5ec7b7c894140586ea390ab03148a39a90c"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/TranscriptReader.cs",
-      "sha256": "2c0416fe7219ace9feefebae9e5ee4ad4c5409d8711ddd81e18b481ac6cab725"
+      "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
+      "sha256": "85c31926ca919e4616022b32c20886a96202b2fb48c811ed73fa2ea921f6b45d"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/TranscriptIndexTests.cs",
-      "sha256": "1062aad29c7766d858412c64ec166cb234dbaa6312bedc284f0735341ae89317"
+      "file": "wpf/Reframe.Shell.Tests/ScheduledTasksTests.cs",
+      "sha256": "718164def37fdf70b80f5cc353dc392c3d110b317e5418a82831bd41d53094ed"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
+      "sha256": "aa7f7a8d4f466744a801a0578e4167f1441ed9589ebb4709ac0edceb6dfe1a25"
     },
     {
       "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "cfb4bc73e40ba695f5d09f267011b4d2fadfe3a871c7293a3cbe9668d89c3062"
+      "sha256": "ef0c458362384d8e979270554d96a7183bc46bf153cded1903e8c6fb9407f890"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.Broadcast.cs",
+      "sha256": "fa53cbc879fee8a003d208039a1ba4dfcccbbcc4fbf6e8071d7bdd1096587f84"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
+      "sha256": "d84cd83d2e82263e6ce8c105845db652bbaa877ca8dc78d4f441307dea74a366"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
+      "sha256": "b3b1e56646b359a8d746f309f2f14e99ccb59646a6da8a38b1b58f2348b20098"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Fork.cs",
+      "sha256": "d5dbc4b338e83a0cbb53632eccc1a63c9e77d43edca3c274a1256a707e581bce"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "9736df66fc765d52a496582375cdc02c48bea41cef8a2816ad47ccec6ac078b9"
+    },
+    {
+      "file": "wpf/Reframe.Shell/TasksDialog.cs",
+      "sha256": "f2cde8f5a1a9f96ca4ef7982b9485a0b023987f6c6a48539a258da86e5ab92de"
     }
   ],
   "checksNotYetRun": [
