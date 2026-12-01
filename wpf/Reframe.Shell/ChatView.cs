@@ -724,7 +724,7 @@ sealed class ChatView : Border
             ClearTurns();
             Render(false);
             scroll.UpdateLayout();
-            if (anchor is { } keep && rendered.FindIndex(r => Key(r.Signature) == keep.Key) is var found and >= 0)
+            if (anchor is { } keep && rendered.FindIndex(r => TurnKey(r.Signature) == keep.Key) is var found and >= 0)
                 scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(rendered[found].Panel) - keep.Y);
             else if (placement == Placement.Keep)
                 scroll.ScrollToVerticalOffset(Math.Max(0, scroll.ExtentHeight - fromBottom));
@@ -740,7 +740,7 @@ sealed class ChatView : Border
         }
     }
 
-    static string Key(string signature) => signature[..Math.Max(0, signature.IndexOf('|'))];
+    static string TurnKey(string signature) => signature[..Math.Max(0, signature.IndexOf('|'))];
 
     /// <summary>Where a drawn turn's top is, from the top of the visible part of the conversation.</summary>
     double Top(FrameworkElement panel) => panel.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
@@ -754,7 +754,7 @@ sealed class ChatView : Border
             var panel = rendered[n].Panel;
             if (!panel.IsVisible || Top(panel) + panel.ActualHeight <= 0) continue;
             if (n == 0 && rendered.Count > 1 && Top(rendered[1].Panel) < scroll.ViewportHeight) n = 1;
-            return (Key(rendered[n].Signature), Top(rendered[n].Panel));
+            return (TurnKey(rendered[n].Signature), Top(rendered[n].Panel));
         }
         return null;
     }
