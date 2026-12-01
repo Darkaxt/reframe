@@ -973,7 +973,7 @@ mod tests {
 
     /// `c:/x/y` as msys `/c/x/y`.
     fn msys(path: &str) -> String {
-        format!("/{}{}", &path[..1].to_lowercase(), &path[2..])
+        format!("/{}{}", path[..1].to_lowercase(), &path[2..])
     }
 
     #[test]
@@ -1042,7 +1042,7 @@ mod tests {
         }
         // The owner is kept across restarts; the gate folders are never claimed.
         let again = Guard::new(
-            Roots::new(&[], &[f.dtemp.clone()]),
+            Roots::new(&[], std::slice::from_ref(&f.dtemp)),
             HashMap::new(),
             Some(f.dir.join(STORE)),
             None,
