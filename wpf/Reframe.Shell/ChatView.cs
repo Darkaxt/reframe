@@ -700,6 +700,7 @@ sealed class ChatView : Border
         try
         {
             var anchor = placement == Placement.Keep ? Anchor() : null;
+            var fromBottom = scroll.ExtentHeight - scroll.VerticalOffset;
             var (fresh, first, end, tail) = await Task.Run(() =>
             {
                 var lines = new List<string>();
@@ -725,6 +726,8 @@ sealed class ChatView : Border
             scroll.UpdateLayout();
             if (anchor is { } keep && rendered.FindIndex(r => Key(r.Signature) == keep.Key) is var found and >= 0)
                 scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(rendered[found].Panel) - keep.Y);
+            else if (placement == Placement.Keep)
+                scroll.ScrollToVerticalOffset(Math.Max(0, scroll.ExtentHeight - fromBottom));
             else if (placement == Placement.First && rendered.Count > 0)
                 scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset + Top(rendered[0].Panel) - 8));
         }
@@ -742,11 +745,17 @@ sealed class ChatView : Border
     /// <summary>Where a drawn turn's top is, from the top of the visible part of the conversation.</summary>
     double Top(FrameworkElement panel) => panel.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
 
-    /// <summary>The first turn on screen and where its top is (to keep it there when the window changes).</summary>
+    /// <summary>The first turn on screen and where its top is (to keep it there when the window changes). The window's first
+    /// turn may be cut (it may start inside a turn), and is drawn again whole, so the next one is taken when it is on screen too.</summary>
     (string Key, double Y)? Anchor()
     {
-        foreach (var (signature, panel) in rendered)
-            if (panel.IsVisible && Top(panel) + panel.ActualHeight > 0) return (Key(signature), Top(panel));
+        for (var n = 0; n < rendered.Count; n++)
+        {
+            var panel = rendered[n].Panel;
+            if (!panel.IsVisible || Top(panel) + panel.ActualHeight <= 0) continue;
+            if (n == 0 && rendered.Count > 1 && Top(rendered[1].Panel) < scroll.ViewportHeight) n = 1;
+            return (Key(rendered[n].Signature), Top(rendered[n].Panel));
+        }
         return null;
     }
 
