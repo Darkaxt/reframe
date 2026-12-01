@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b101e9a135b093d46d3dd631bacbfd75b3bb03e6",
+  "sourceBase": "4c5ae4389011ce1c0e45fc7bdf86fff17abdad69",
   "scope": "chat timeline and sliding transcript window",
   "inputHashes": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "f0b7a5fc74ce0413cf79888d528fd15bf62203c84e8c9fb772859df886f60ee8"
+      "sha256": "cfb4bc73e40ba695f5d09f267011b4d2fadfe3a871c7293a3cbe9668d89c3062"
     }
   ],
   "checksNotYetRun": [
