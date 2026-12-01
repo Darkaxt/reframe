@@ -138,12 +138,23 @@ sealed class TasksDialog : Window
     UIElement Row(ScheduledTask task)
     {
         var runs = ScheduledTasks.ReadRuns(ShellController.TasksDir, task.Id);
-        var next = task.Active ? ScheduledTasks.NextDue(task, runs) : null;
-        var when = shell.IsRunPending(task.Id) ? "run waiting for its thread"
+        var next = !task.Active ? null
+            : task.IsWatch ? Watches.NextDue(task, runs, Watches.ReadState(ShellController.TasksDir, task.Id)?.Failures ?? 0)
+            : ScheduledTasks.NextDue(task, runs);
+        var when = shell.IsRunPending(task.Id) ? (task.IsWatch ? "new items waiting for its thread" : "run waiting for its thread")
             : !task.Active ? "paused"
             : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs";
         var info = new StackPanel();
-        info.Children.Add(new TextBlock { Style = S("Text13"), FontWeight = FontWeights.SemiBold, Text = task.Name, TextWrapping = TextWrapping.Wrap });
+        var title = new TextBlock { Style = S("Text13"), FontWeight = FontWeights.SemiBold, TextWrapping = TextWrapping.Wrap };
+        title.Inlines.Add(new System.Windows.Documents.Run(task.Name));
+        if (task.IsWatch)
+        {
+            // A watch: its command (or source) in the marker's tooltip.
+            var marker = new System.Windows.Documents.Run("  watch") { FontWeight = FontWeights.Normal, Foreground = B("accentBrush") };
+            title.Inlines.Add(marker);
+            title.ToolTip = Tip(task.WatchSource ?? Watches.JoinCommand(task.Watch!));
+        }
+        info.Children.Add(title);
         info.Children.Add(new TextBlock
         {
             Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap,
@@ -184,7 +195,7 @@ sealed class TasksDialog : Window
             actions.Children.Add(b);
             return b;
         }
-        Action("Run now", () => shell.RunTaskNow(task)).IsEnabled = !shell.IsRunPending(task.Id);
+        Action(task.IsWatch ? "Check now" : "Run now", () => shell.RunTaskNow(task)).IsEnabled = task.IsWatch || !shell.IsRunPending(task.Id);
         Action(task.Active ? "Pause" : "Resume", () => shell.SetTaskStatus(task, !task.Active));
         Action("Edit", () => Edit(task));
         Button? move = null;
@@ -304,7 +315,8 @@ sealed class TasksDialog : Window
 /// <summary>A scheduled task's name, prompt, rule and notifications, edited; the changed fields, or null.</summary>
 sealed class TaskEditor : Window
 {
-    readonly TextBox name, prompt, rule;
+    readonly TextBox name, prompt, rule, watch;
+    readonly ComboBox watchKind;
     readonly CheckBox notifyAll;
     readonly TextBlock problem;
 
@@ -335,6 +347,41 @@ sealed class TaskEditor : Window
             BorderBrush = B("border-strongBrush"), FontSize = 13, Margin = new Thickness(0, 0, 0, 8),
         };
         rule = new TextBox { Style = S("SearchBox"), Text = task.RRule.Replace("\n", "\\n"), Tag = "Repeat rule (RRULE)", Margin = new Thickness(0, 0, 0, 4) };
+        // The watch: none, a command line, or a built-in GitHub source (its part after "kind:").
+        watchKind = new ComboBox { Style = S("SettingComboBox"), Width = 150, Margin = new Thickness(0, 0, 6, 0) };
+        foreach (var (label, kind) in WatchKinds) watchKind.Items.Add(new ComboBoxItem { Content = label, Tag = kind });
+        var initialKind = task.Watch is not null ? "command" : task.WatchSource is { } src && src.IndexOf(':') is var c and > 0 ? src[..c] : "";
+        watchKind.SelectedItem = watchKind.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == initialKind) ?? watchKind.Items[0];
+        watch = new TextBox
+        {
+            Style = S("SearchBox"), Width = 360,
+            Text = task.Watch is { } argv ? Watches.JoinCommand(argv) : task.WatchSource is { } ws && ws.IndexOf(':') is var at and > 0 ? ws[(at + 1)..] : "",
+        };
+        void WatchLayout()
+        {
+            var kind = (string)((ComboBoxItem)watchKind.SelectedItem).Tag;
+            watch.IsEnabled = kind.Length > 0;
+            watch.Tag = kind switch
+            {
+                "command" => "e.g. bash D:/tools/watch.sh",
+                "github-file" => "owner/repo/path[@ref]",
+                "" => "",
+                _ => "owner/repo[?label=x&author=y&state=all&new=only]",
+            };
+        }
+        watchKind.SelectionChanged += (_, _) => WatchLayout();
+        WatchLayout();
+        AutomationProperties.SetName(watchKind, "Watch source");
+        AutomationProperties.SetName(watch, "Watch command or source");
+        var watchRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
+        watchRow.Children.Add(new TextBlock { Style = S("Text13"), Text = "Watch", Width = 70, VerticalAlignment = VerticalAlignment.Center });
+        watchRow.Children.Add(watchKind);
+        watchRow.Children.Add(watch);
+        var watchHint = new TextBlock
+        {
+            Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8),
+            Text = "A watch runs its command at each run instead (no shell, one item per output line, keyed by its first word) and wakes the thread only with new or changed items; the prompt, if any, follows them.",
+        };
         var described = new TextBlock { Style = S("Text12"), Opacity = 0.7, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         problem = new TextBlock { Style = S("Text12"), Foreground = Brushes.IndianRed, TextWrapping = TextWrapping.Wrap };
         var made = DateTimeOffset.FromUnixTimeMilliseconds(task.CreatedAt > 0 ? task.CreatedAt : DateTimeOffset.Now.ToUnixTimeMilliseconds());
@@ -463,9 +510,15 @@ sealed class TaskEditor : Window
                 problem.Text = "The prompt is too long; put the details in a file and point to it.";
                 return;
             }
-            if (Recurrence.Parse(rule.Text.Replace("\\n", "\n")) is null || name.Text.Trim().Length == 0 || prompt.Text.Trim().Length == 0)
+            if (WatchProblem() is { } bad)
             {
-                if (problem.Text.Length == 0) problem.Text = "A task needs a name, a prompt and a schedule.";
+                problem.Text = bad;
+                return;
+            }
+            var watches = (string)((ComboBoxItem)watchKind.SelectedItem).Tag != "";
+            if (Recurrence.Parse(rule.Text.Replace("\\n", "\n")) is null || name.Text.Trim().Length == 0 || (prompt.Text.Trim().Length == 0 && !watches))
+            {
+                if (problem.Text.Length == 0) problem.Text = "A task needs a name, a prompt (or a watch) and a schedule.";
                 return;
             }
             DialogResult = true;
@@ -475,17 +528,35 @@ sealed class TaskEditor : Window
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
         var panel = new StackPanel { Margin = new Thickness(16) };
-        foreach (var e in new UIElement[] { name, prompt, schedule, rule, cannotShow, described, notifyAll, problem, buttons }) panel.Children.Add(e);
+        foreach (var e in new UIElement[] { name, prompt, watchRow, watchHint, schedule, rule, cannotShow, described, notifyAll, problem, buttons }) panel.Children.Add(e);
         Content = panel;
         Loaded += (_, _) => Keyboard.Focus(prompt);
+    }
+
+    static readonly (string Label, string Kind)[] WatchKinds =
+        [("No watch", ""), ("Command", "command"), ("GitHub issues", "github-issues"), ("GitHub PRs", "github-prs"), ("GitHub file", "github-file")];
+
+    /// <summary>What is wrong with the watch chosen, or null.</summary>
+    string? WatchProblem()
+    {
+        var kind = (string)((ComboBoxItem)watchKind.SelectedItem).Tag;
+        var text = watch.Text.Trim();
+        if (kind == "") return null;
+        if (kind == "command") return Watches.SplitCommand(text) is [var program, ..] && program.Trim().Length > 0 ? null : "The watch needs a command, e.g. bash D:/tools/watch.sh.";
+        return WatchSources.Parse($"{kind}:{text}", out var why) is null ? why : null;
     }
 
     public static Dictionary<string, object>? Ask(Window owner, ScheduledTask task)
     {
         var editor = new TaskEditor(owner, task);
         if (editor.ShowDialog() != true) return null;
+        var kind = (string)((ComboBoxItem)editor.watchKind.SelectedItem).Tag;
+        var text = editor.watch.Text.Trim();
+        // An empty value removes the field (ScheduledTasks.Update); a new task leaves it out.
         return new Dictionary<string, object>
         {
+            ["watch"] = kind == "command" ? Watches.SplitCommand(text) : new List<string>(),
+            ["watch_source"] = kind is "" or "command" ? "" : $"{kind}:{text}",
             ["name"] = editor.name.Text.Trim(),
             ["prompt"] = editor.prompt.Text.Trim(),
             ["rrule"] = editor.rule.Text.Trim().Replace("\\n", "\n"),

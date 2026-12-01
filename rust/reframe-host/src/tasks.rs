@@ -23,6 +23,8 @@ pub enum Field {
     Text(String),
     Int(i64),
     Bool(bool),
+    /// An array of strings (`watch`, a command's argv).
+    List(Vec<String>),
 }
 
 impl Field {
@@ -32,6 +34,44 @@ impl Field {
             _ => None,
         }
     }
+
+    fn list(&self) -> Option<&[String]> {
+        match self {
+            Field::List(l) => Some(l),
+            _ => None,
+        }
+    }
+}
+
+/// An inline array of strings, `["a", "b"]` (a trailing comma allowed); None for anything else.
+fn parse_list(value: &str) -> Option<Vec<String>> {
+    let inner = value.strip_prefix('[')?.strip_suffix(']')?;
+    let mut items = Vec::new();
+    let mut rest = inner.trim_start();
+    while !rest.is_empty() {
+        let body = rest.strip_prefix('"')?;
+        let mut end = None;
+        let mut escaped = false;
+        for (i, c) in body.char_indices() {
+            if escaped {
+                escaped = false;
+            } else if c == '\\' {
+                escaped = true;
+            } else if c == '"' {
+                end = Some(i);
+                break;
+            }
+        }
+        let end = end?;
+        items.push(unescape(&body[..end])?);
+        rest = body[end + 1..].trim_start();
+        if let Some(after) = rest.strip_prefix(',') {
+            rest = after.trim_start();
+        } else if !rest.is_empty() {
+            return None;
+        }
+    }
+    Some(items)
 }
 
 /// Reads the flat `key = value` TOML Codex and reframe write; None when a line is not one of those.
@@ -48,7 +88,9 @@ pub fn parse(text: &str) -> Option<Fields> {
             return None;
         }
         let value = value.trim();
-        let field = if let Some(inner) = value.strip_prefix('"') {
+        let field = if value.starts_with('[') {
+            Field::List(parse_list(value)?)
+        } else if let Some(inner) = value.strip_prefix('"') {
             Field::Text(unescape(inner.strip_suffix('"')?)?)
         } else if value == "true" || value == "false" {
             Field::Bool(value == "true")
@@ -126,6 +168,13 @@ pub fn write(fields: &Fields) -> String {
             Field::Text(s) => format!("\"{}\"", escape(s)),
             Field::Int(n) => n.to_string(),
             Field::Bool(b) => b.to_string(),
+            Field::List(l) => format!(
+                "[{}]",
+                l.iter()
+                    .map(|s| format!("\"{}\"", escape(s)))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
         };
         out.push_str(&format!("{key} = {value}\n"));
     }
@@ -252,6 +301,16 @@ pub fn tools() -> Vec<Value> {
     let rule = "When it runs: an RFC 5545 recurrence rule in local time, e.g. FREQ=DAILY;BYHOUR=9;BYMINUTE=0, \
         FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=17;BYMINUTE=30, FREQ=HOURLY;INTERVAL=6, FREQ=DAILY;BYHOUR=10;BYMINUTE=0;COUNT=8 \
         (stops after 8 runs). FREQ is MINUTELY (INTERVAL 5 or more), HOURLY, DAILY, WEEKLY or MONTHLY.";
+    let watch = "Optional: make this a watch. Reframe runs this command (argv array, no shell; in this thread's folder, \
+        60 s timeout) on the schedule. Its stdout is one item per line, keyed by the line's first word; only new or \
+        changed items wake this thread (the prompt, if any, follows them as an instruction), removed items never do, and \
+        the first run is a baseline that wakes nothing. A non-zero exit is a source error: no wake, and the schedule \
+        backs off until it succeeds again. Give watch or watch_source, not both.";
+    let source = "Optional: a built-in watch (as watch, run through the gh CLI, which must be logged in): \
+        github-issues:OWNER/REPO or github-prs:OWNER/REPO, optionally ?label=L&author=A&state=open|closed|all \
+        (default open), one item per issue or PR keyed by #number; a new comment or edit changes it, unless new=only \
+        (only new ones wake). github-file:OWNER/REPO/PATH[@REF]: wakes when the file changes. Example, wake me when \
+        someone opens an issue in owner/repo: watch_source github-issues:owner/repo?new=only.";
     vec![
         json!({
             "name": "schedule_task",
@@ -267,8 +326,10 @@ pub fn tools() -> Vec<Value> {
                     "rrule": { "type": "string", "description": rule },
                     "new_chat": { "type": "boolean", "description": "Start each run in a new thread instead of this one (default false)." },
                     "notify": { "type": "string", "enum": NOTIFY, "description": "Notifications Reframe shows for runs: important (default: runs that could not be delivered), all, or failed_runs_only." },
+                    "watch": { "type": "array", "items": { "type": "string" }, "description": watch },
+                    "watch_source": { "type": "string", "description": source },
                 },
-                "required": ["name", "prompt", "rrule"],
+                "required": ["name", "rrule"],
             },
         }),
         json!({
@@ -278,7 +339,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "update_task",
-            "description": "Change a scheduled task (by id, from list_tasks): its name, prompt, rule, or status (PAUSED stops its runs, ACTIVE starts them again).",
+            "description": "Change a scheduled task (by id, from list_tasks): its name, prompt, rule, watch or watch_source (an empty array or string removes it; setting one removes the other), or status (PAUSED stops its runs, ACTIVE starts them again).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -288,6 +349,8 @@ pub fn tools() -> Vec<Value> {
                     "rrule": { "type": "string", "description": rule },
                     "status": { "type": "string", "enum": ["ACTIVE", "PAUSED"] },
                     "notify": { "type": "string", "enum": NOTIFY },
+                    "watch": { "type": "array", "items": { "type": "string" }, "description": watch },
+                    "watch_source": { "type": "string", "description": source },
                 },
                 "required": ["id"],
             },
@@ -320,9 +383,24 @@ impl Tasks {
         };
         match tool {
             "schedule_task" => {
-                let (Some(name), Some(prompt), Some(rule)) = (text("name"), text("prompt"), text("rrule")) else {
+                let watch = watch_of(arguments)?;
+                let source = source_of(arguments)?;
+                if watch.as_ref().is_some_and(Vec::is_empty) {
+                    return Err("watch needs a command: a non-empty array whose first item is the program.".into());
+                }
+                if source.as_deref() == Some("") {
+                    return Err("watch_source is empty.".into());
+                }
+                if watch.is_some() && source.is_some() {
+                    return Err("Give watch or watch_source, not both.".into());
+                }
+                let prompt = text("prompt").unwrap_or("");
+                let (Some(name), Some(rule)) = (text("name"), text("rrule")) else {
                     return Err("Give the task a name, a prompt and an rrule.".into());
                 };
+                if prompt.is_empty() && watch.is_none() && source.is_none() {
+                    return Err("Give the task a name, a prompt and an rrule.".into());
+                }
                 check_prompt(prompt)?;
                 if let Some(problem) = rule_problem(rule) {
                     return Err(problem);
@@ -347,6 +425,12 @@ impl Tasks {
                 fields.insert("notification_policy".into(), Field::Text(notify.into()));
                 fields.insert("created_at".into(), Field::Int(now));
                 fields.insert("updated_at".into(), Field::Int(now));
+                if let Some(argv) = watch {
+                    fields.insert("watch".into(), Field::List(argv));
+                }
+                if let Some(source) = source {
+                    fields.insert("watch_source".into(), Field::Text(source));
+                }
                 save(&self.dir.join(&id), &fields).map_err(|e| e.to_string())?;
                 Ok(format!(
                     "Scheduled \"{name}\" (id {id}, {rule}). Reframe shows it under Tasks in the top bar; it runs while \
@@ -365,8 +449,15 @@ impl Tasks {
                     })
                     .map(|f| {
                         let get = |k: &str| f.get(k).and_then(Field::text).unwrap_or("");
-                        json!({ "id": get("id"), "name": get("name"), "status": get("status"), "rrule": get("rrule"),
-                            "kind": get("kind"), "prompt": get("prompt") })
+                        let mut task = json!({ "id": get("id"), "name": get("name"), "status": get("status"), "rrule": get("rrule"),
+                            "kind": get("kind"), "prompt": get("prompt") });
+                        if let Some(argv) = f.get("watch").and_then(Field::list).filter(|l| !l.is_empty()) {
+                            task["watch"] = json!(argv);
+                        }
+                        if !get("watch_source").is_empty() {
+                            task["watch_source"] = json!(get("watch_source"));
+                        }
+                        task
                     })
                     .collect();
                 tasks.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
@@ -416,6 +507,46 @@ impl Tasks {
                 if let Some(notify) = notify_of(text("notify"))? {
                     fields.insert("notification_policy".into(), Field::Text(notify.into()));
                 }
+                let watch = watch_of(arguments)?;
+                let source = source_of(arguments)?;
+                if watch.as_ref().is_some_and(|w| !w.is_empty()) && source.as_ref().is_some_and(|s| !s.is_empty()) {
+                    return Err("Give watch or watch_source, not both.".into());
+                }
+                match watch {
+                    Some(argv) if argv.is_empty() => {
+                        fields.remove("watch");
+                    }
+                    Some(argv) => {
+                        fields.remove("watch_source");
+                        fields.insert("watch".into(), Field::List(argv));
+                    }
+                    None => {}
+                }
+                match source {
+                    Some(s) if s.is_empty() => {
+                        fields.remove("watch_source");
+                    }
+                    Some(s) => {
+                        fields.remove("watch");
+                        fields.insert("watch_source".into(), Field::Text(s));
+                    }
+                    None => {}
+                }
+                let watches = fields.get("watch").and_then(Field::list).is_some_and(|l| !l.is_empty())
+                    || fields
+                        .get("watch_source")
+                        .and_then(Field::text)
+                        .is_some_and(|s| !s.is_empty());
+                if !watches
+                    && fields
+                        .get("prompt")
+                        .and_then(Field::text)
+                        .unwrap_or("")
+                        .trim()
+                        .is_empty()
+                {
+                    return Err("A task without a watch needs a prompt.".into());
+                }
                 fields.insert("updated_at".into(), Field::Int(now_ms()));
                 save(&dir, &fields).map_err(|e| e.to_string())?;
                 Ok(format!("Updated the task {id}."))
@@ -430,6 +561,111 @@ fn check_prompt(prompt: &str) -> Result<(), String> {
         return Err("The prompt is too long; put the details in a file and point to it.".into());
     }
     Ok(())
+}
+
+/// The `watch` argument: None when absent (or null), an empty Vec for `[]` (update_task removes the watch), else the
+/// argv, whose first item must be a program.
+fn watch_of(arguments: &Value) -> Result<Option<Vec<String>>, String> {
+    let bad = || "watch is an array of strings (the command's argv), its first item the program.".to_string();
+    let Some(value) = arguments.get("watch").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let items = value.as_array().ok_or_else(bad)?;
+    let argv = items
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .ok_or_else(bad)?;
+    if argv.first().is_some_and(|p| p.trim().is_empty()) {
+        return Err(bad());
+    }
+    Ok(Some(argv))
+}
+
+/// The `watch_source` argument: None when absent, "" to remove it, else a valid source (source_problem).
+fn source_of(arguments: &Value) -> Result<Option<String>, String> {
+    let Some(value) = arguments.get("watch_source").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let source = value.as_str().ok_or("watch_source is a string.")?.trim();
+    if source.is_empty() {
+        return Ok(Some(String::new()));
+    }
+    if let Some(problem) = source_problem(source) {
+        return Err(problem);
+    }
+    Ok(Some(source.to_owned()))
+}
+
+fn name_ok(part: &str) -> bool {
+    !part.is_empty()
+        && part != "."
+        && part != ".."
+        && part
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+/// What is wrong with a built-in watch source (as the shell's WatchSources.Parse checks it), or None.
+pub fn source_problem(source: &str) -> Option<String> {
+    let usage = "watch_source is github-issues:OWNER/REPO[?label=L&author=A&state=open|closed|all&new=only], \
+                 github-prs:OWNER/REPO[?...] or github-file:OWNER/REPO/PATH[@REF].";
+    if source
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '`')
+    {
+        return Some("watch_source has no spaces or quotes.".into());
+    }
+    let Some((kind, rest)) = source.split_once(':') else {
+        return Some(usage.into());
+    };
+    match kind {
+        "github-issues" | "github-prs" => {
+            let (repo, query) = rest.split_once('?').unwrap_or((rest, ""));
+            let Some((owner, name)) = repo.split_once('/') else {
+                return Some(usage.into());
+            };
+            if !name_ok(owner) || !name_ok(name) {
+                return Some(usage.into());
+            }
+            for pair in query.split('&').filter(|p| !p.is_empty()) {
+                let Some((key, value)) = pair.split_once('=') else {
+                    return Some(format!("{pair} is not key=value."));
+                };
+                let ok = match key {
+                    "label" => !value.is_empty() && !value.starts_with('-'),
+                    "author" => name_ok(value),
+                    "state" => ["open", "closed", "all"].contains(&value),
+                    "new" => value == "only",
+                    _ => return Some(format!("{key} is not label, author, state or new.")),
+                };
+                if !ok {
+                    return Some(format!("{pair} has a value that is not allowed."));
+                }
+            }
+            None
+        }
+        "github-file" => {
+            let (path, reference) = match rest.rsplit_once('@') {
+                Some((p, r)) => (p, Some(r)),
+                None => (rest, None),
+            };
+            let parts: Vec<&str> = path.split('/').collect();
+            let ok = parts.len() >= 3
+                && parts.iter().all(|p| name_ok(p))
+                && reference.is_none_or(|r| {
+                    !r.is_empty()
+                        && !r.starts_with('-')
+                        && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+                });
+            if ok {
+                None
+            } else {
+                Some(usage.into())
+            }
+        }
+        _ => Some(usage.into()),
+    }
 }
 
 fn notify_of(value: Option<&str>) -> Result<Option<&str>, String> {
@@ -460,6 +696,108 @@ mod tests {
         assert_eq!(parse(&write(&fields)).unwrap(), fields);
         assert!(write(&fields).starts_with("version = 1\nid = \"watch\"\n"));
         assert_eq!(parse("not toml"), None);
+        let watched = parse("id = \"w\"\nwatch = [\"bash\", \"D:/a b/\\\"x\\\".sh\",]\n").unwrap();
+        assert_eq!(
+            watched["watch"],
+            Field::List(vec!["bash".into(), "D:/a b/\"x\".sh".into()])
+        );
+        assert!(write(&watched).contains("watch = [\"bash\", \"D:/a b/\\\"x\\\".sh\"]\n"));
+        assert_eq!(parse(&write(&watched)).unwrap(), watched);
+        assert_eq!(parse("watch = []").unwrap()["watch"], Field::List(vec![]));
+        assert_eq!(parse("watch = [\"a\" \"b\"]"), None);
+        assert_eq!(parse("watch = [1]"), None);
+    }
+
+    #[test]
+    fn accepts_and_rejects_watches() {
+        let tasks = Tasks {
+            dir: temp().with_extension("watch"),
+            session_id: "s1".into(),
+        };
+        tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "Requests", "rrule": "FREQ=MINUTELY;INTERVAL=15", "watch": ["bash", "watch.sh"] }),
+            )
+            .unwrap();
+        let fields = load(&tasks.dir.join("requests")).unwrap();
+        assert_eq!(fields["watch"], Field::List(vec!["bash".into(), "watch.sh".into()]));
+        assert_eq!(fields["prompt"], Field::Text(String::new()));
+        let listed = tasks.call("list_tasks", &json!({})).unwrap();
+        assert!(listed.contains("\"watch\":[\"bash\",\"watch.sh\"]"), "{listed}");
+        for bad in [json!([]), json!([""]), json!("bash x"), json!([1])] {
+            assert!(tasks
+                .call(
+                    "schedule_task",
+                    &json!({ "name": "x", "rrule": "FREQ=DAILY", "watch": bad })
+                )
+                .is_err());
+        }
+        assert!(tasks
+            .call("schedule_task", &json!({ "name": "x", "rrule": "FREQ=DAILY" }))
+            .is_err());
+        // Clearing the watch of a task without a prompt is refused; with a prompt it works.
+        assert!(tasks
+            .call("update_task", &json!({ "id": "requests", "watch": [] }))
+            .is_err());
+        tasks
+            .call(
+                "update_task",
+                &json!({ "id": "requests", "prompt": "Look", "watch": [] }),
+            )
+            .unwrap();
+        assert!(!load(&tasks.dir.join("requests")).unwrap().contains_key("watch"));
+        tasks
+            .call("update_task", &json!({ "id": "requests", "watch": ["py", "-3"] }))
+            .unwrap();
+        assert_eq!(
+            load(&tasks.dir.join("requests")).unwrap()["watch"],
+            Field::List(vec!["py".into(), "-3".into()])
+        );
+        // A source replaces the command.
+        tasks
+            .call(
+                "update_task",
+                &json!({ "id": "requests", "watch_source": "github-issues:o/r?new=only" }),
+            )
+            .unwrap();
+        let fields = load(&tasks.dir.join("requests")).unwrap();
+        assert!(!fields.contains_key("watch"));
+        assert_eq!(fields["watch_source"], Field::Text("github-issues:o/r?new=only".into()));
+        assert!(tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "x", "rrule": "FREQ=DAILY", "watch": ["a"], "watch_source": "github-prs:o/r" })
+            )
+            .is_err());
+        let _ = std::fs::remove_dir_all(&tasks.dir);
+    }
+
+    #[test]
+    fn checks_sources() {
+        for good in [
+            "github-issues:owner/repo",
+            "github-issues:o-w/r.e_po?label=bug&author=someone&state=all&new=only",
+            "github-prs:owner/repo?state=closed",
+            "github-file:owner/repo/docs/a.md",
+            "github-file:owner/repo/a.md@release/1.0",
+        ] {
+            assert_eq!(source_problem(good), None, "{good}");
+        }
+        for bad in [
+            "github-issues:owner",
+            "github-issues:owner/repo?state=draft",
+            "github-issues:owner/repo?x=1",
+            "github-issues:own er/repo",
+            "github-issues:owner/repo?label=\"x\"",
+            "github-issues:../repo",
+            "github-file:owner/repo",
+            "github-file:owner/repo/a.md@--x",
+            "gitlab:owner/repo",
+            "owner/repo",
+        ] {
+            assert!(source_problem(bad).is_some(), "{bad}");
+        }
     }
 
     #[test]
