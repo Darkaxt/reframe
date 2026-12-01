@@ -133,4 +133,27 @@ public class ScheduledTasksTests
         System.Xml.Linq.XDocument.Parse(xml[xml.IndexOf("<Task", StringComparison.Ordinal)..]);
         Assert.StartsWith("Reframe wake-up ", ScheduledTasks.WakeTaskName(@"D:\Tools\Reframe\profiles\ClaudeGPT"));
     }
+
+    [Fact]
+    public void Makes_a_task_for_a_thread_as_the_host_does()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"reframe-tasks-{Guid.NewGuid():N}");
+        try
+        {
+            Assert.Equal("check-the-mail-daily", ScheduledTasks.NewId(dir, "Check the mail (daily)!"));
+            Assert.Equal("task", ScheduledTasks.NewId(dir, "★★"));
+            Directory.CreateDirectory(Path.Combine(dir, "check-the-mail-daily"));
+            Assert.Equal("check-the-mail-daily-2", ScheduledTasks.NewId(dir, "Check the mail (daily)!"));
+            var fields = ScheduledTasks.NewTask(dir, "thread-1",
+                new Dictionary<string, object> { ["name"] = "Report", ["prompt"] = "Write the report.", ["rrule"] = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", ["notification_policy"] = "all" }, 1000);
+            ScheduledTasks.Save(dir, fields);
+            var task = ScheduledTasks.FromFields(ScheduledTasks.ParseToml(File.ReadAllText(Path.Combine(dir, "report", ScheduledTasks.FileName)))!);
+            Assert.NotNull(task);
+            Assert.Equal(("report", "thread-1", "all", true, 1000L), (task!.Id, task.TargetThreadId, task.NotificationPolicy, task.Active, task.CreatedAt));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
 }

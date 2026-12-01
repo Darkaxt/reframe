@@ -8,14 +8,15 @@ namespace Reframe.Shell;
 /// continued from before it, with another approach. The old transcript is only read.</summary>
 sealed partial class ShellController
 {
-    public async Task ForkSessionAsync(string windowId, string sessionId, string uuid, bool before)
+    /// <summary>The new thread's id, or null when there was no fork.</summary>
+    public async Task<string?> ForkSessionAsync(string windowId, string sessionId, string uuid, bool before)
     {
-        if (!Writable || Fixture is not null || !State.Sessions.TryGetValue(sessionId, out var record)) return;
+        if (!Writable || Fixture is not null || !State.Sessions.TryGetValue(sessionId, out var record)) return null;
         var source = FindTranscript(record.ClaudeSessionId);
         if (source is null || !windows.TryGetValue(windowId, out var window))
         {
             SetStatus(Status + " (fork: the conversation was not found)");
-            return;
+            return null;
         }
         var newId = Guid.NewGuid().ToString();
         List<string>? cut;
@@ -34,12 +35,12 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Log($"fork failed: {e.Message}");
-            return;
+            return null;
         }
         if (cut is not { Count: > 0 })
         {
             SetStatus(Status + " (fork: nothing to continue from there)");
-            return;
+            return null;
         }
         var copy = new SessionRecord
         {
@@ -61,5 +62,6 @@ sealed partial class ShellController
         Saved();
         Log($"fork: {sessionId} at {uuid} ({(before ? "before" : "after")}) -> {copy.Id}");
         await StartOrTakeOverAsync(copy.Id, "resume", windowId);
+        return copy.Id;
     }
 }

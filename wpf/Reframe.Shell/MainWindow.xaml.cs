@@ -579,7 +579,7 @@ public partial class MainWindow : Window
 
     /// <summary>The actions the shell does so far; the others (a new window's group: windows) show disabled.</summary>
     bool Supported(string action) =>
-        action is "open" or "properties" || (Writable && (action is "takeOver" or "rename" or "pin" or "manager" or "hide" or "newGroup" or "removeFromGroup" or "group"
+        action is "open" or "properties" || (Writable && (action is "takeOver" or "rename" or "pin" or "manager" or "tasks" or "hide" or "newGroup" or "removeFromGroup" or "group"
             or "changeModel" or "archive" or "delete"
             || action.StartsWith("addToGroup:", StringComparison.Ordinal) || action.StartsWith("provider:", StringComparison.Ordinal)
             || action.StartsWith("permission:", StringComparison.Ordinal)));
@@ -638,6 +638,9 @@ public partial class MainWindow : Window
                 break;
             case "properties":
                 ShowProperties(chat, sessionId);
+                break;
+            case "tasks" when sessionId is not null && state.Sessions.ContainsKey(sessionId):
+                TasksDialog.OpenFor(this, shell, sessionId, null);
                 break;
             case var p when p.StartsWith("permission:", StringComparison.Ordinal) && sessionId is not null:
                 if (ShellActions.SetPermissionMode(state, sessionId, p["permission:".Length..])) Saved();

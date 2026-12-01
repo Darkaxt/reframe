@@ -174,6 +174,45 @@ public static class ScheduledTasks
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
     }
 
+    /// <summary>The longest prompt a task takes (as the host's schedule_task).</summary>
+    public const int MaxPrompt = 19_000;
+
+    /// <summary>A new task's id: its name as a slug (at most 60 characters), "-2", "-3"… when taken (as the host's).</summary>
+    public static string NewId(string dir, string name)
+    {
+        var slug = new StringBuilder();
+        foreach (var c in name.ToLowerInvariant())
+        {
+            if (char.IsAsciiLetterOrDigit(c)) slug.Append(c);
+            else if (slug.Length > 0 && slug[^1] != '-') slug.Append('-');
+            if (slug.Length >= 60) break;
+        }
+        var stem = slug.ToString().TrimEnd('-');
+        if (stem.Length == 0) stem = "task";
+        for (var n = 1; ; n++)
+        {
+            var id = n == 1 ? stem : $"{stem}-{n}";
+            if (!Directory.Exists(Path.Combine(dir, id))) return id;
+        }
+    }
+
+    /// <summary>The fields of a task made for <paramref name="threadId"/> with the name, prompt, rrule and
+    /// notification_policy chosen (as the host's schedule_task writes them).</summary>
+    public static Dictionary<string, object> NewTask(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now) => new()
+    {
+        ["version"] = 1L,
+        ["id"] = NewId(dir, (string)chosen["name"]),
+        ["kind"] = "heartbeat",
+        ["name"] = chosen["name"],
+        ["prompt"] = chosen["prompt"],
+        ["status"] = "ACTIVE",
+        ["rrule"] = chosen["rrule"],
+        ["target_thread_id"] = threadId,
+        ["notification_policy"] = chosen.TryGetValue("notification_policy", out var policy) ? policy : "important",
+        ["created_at"] = now,
+        ["updated_at"] = now,
+    };
+
     public static bool ValidId(string id) =>
         id.Length is > 0 and <= 80 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
