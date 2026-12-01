@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2d095f69e22f4da83a738a23c909e6f84ad15d7b",
-  "scope": "task ownership transfer and thread task panel",
+  "sourceBase": "7e6f41d6b746b2717891bbb9b61177f2970809a8",
+  "scope": "task ownership, open_thread proxy models",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.158.md",
-      "sha256": "8e388a4f36a9db0f0d0e359540ad92afddfd6e6363cbf62655c76090957f4014"
+      "sha256": "029fd7a06d9c67882c3b2fbbce5c3a281274b170133cc96a101e87900e0dc04e"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,6 +19,10 @@
     {
       "file": "package.json",
       "sha256": "5ed05d7f97366fa9ecdad8dfc1008127dc4c290f71c8461908e018b7fa899eab"
+    },
+    {
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "7ba7f57e9d19047a55d17cf3f61726e1f6b6114659afa28b708c0fcebb0628af"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ContextMenus.cs",
@@ -38,11 +42,11 @@
     },
     {
       "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "ef0c458362384d8e979270554d96a7183bc46bf153cded1903e8c6fb9407f890"
+      "sha256": "444cd42bf7ddaaba917c1567d80a67b3d53afad9076f0eeed83c9caec31a3347"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Broadcast.cs",
-      "sha256": "fa53cbc879fee8a003d208039a1ba4dfcccbbcc4fbf6e8071d7bdd1096587f84"
+      "sha256": "26009b729064ea417ac0d9189011e7458835f8f876c7f2ef9dc3b7ef7eee27f6"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
