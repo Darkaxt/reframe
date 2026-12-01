@@ -22,6 +22,7 @@ sealed class TasksDialog : Window
     bool closing;
     readonly StackPanel list = new();
     readonly Button import;
+    readonly Button create, moveHere;
 
     static Style S(string key) => (Style)Application.Current.FindResource(key);
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
@@ -48,12 +49,21 @@ sealed class TasksDialog : Window
         };
         import = new Button { Style = S("ButtonBaseStyle"), Content = "Import from Codex…" };
         import.Click += (_, _) => Import();
+        // A thread's own panel: a task made here, or one of another thread's handed to it (after a fork, say).
+        create = new Button { Style = S("ButtonBaseStyle"), Content = "New task…", Visibility = Visibility.Collapsed };
+        create.Click += (_, _) => Create();
+        moveHere = new Button { Style = S("ButtonBaseStyle"), Content = "Move a task here…", Margin = new Thickness(8, 0, 0, 0), Visibility = Visibility.Collapsed };
+        moveHere.Click += (_, _) => MoveHere();
         var close = new Button { Style = S("PrimaryButton"), Content = "Close", IsCancel = true, Margin = new Thickness(8, 0, 0, 0) };
         close.Click += (_, _) => Close();
         var buttons = new DockPanel { Margin = new Thickness(0, 12, 0, 0), LastChildFill = false };
         DockPanel.SetDock(import, Dock.Left);
+        DockPanel.SetDock(create, Dock.Left);
+        DockPanel.SetDock(moveHere, Dock.Left);
         DockPanel.SetDock(close, Dock.Right);
         buttons.Children.Add(import);
+        buttons.Children.Add(create);
+        buttons.Children.Add(moveHere);
         buttons.Children.Add(close);
 
         var root = new DockPanel { Margin = new Thickness(16) };
@@ -68,6 +78,8 @@ sealed class TasksDialog : Window
             // The floating panel of one thread: no hint nor import, as tall as its tasks, closed when it loses the focus.
             hint.Visibility = Visibility.Collapsed;
             import.Visibility = Visibility.Collapsed;
+            create.Visibility = Visibility.Visible;
+            moveHere.Visibility = Visibility.Visible;
             SizeToContent = SizeToContent.Height;
             MaxHeight = 480;
             WindowStyle = WindowStyle.ToolWindow;
@@ -85,10 +97,17 @@ sealed class TasksDialog : Window
 
     public static void Open(Window owner, ShellController shell) => new TasksDialog(owner, shell).ShowDialog();
 
-    /// <summary>The floating panel of one thread's tasks, below <paramref name="anchor"/> (a clock).</summary>
-    public static void OpenFor(Window owner, ShellController shell, string threadId, FrameworkElement anchor)
+    /// <summary>The floating panel of one thread's tasks, below <paramref name="anchor"/> (a clock), or over the window
+    /// (from the thread's menu).</summary>
+    public static void OpenFor(Window owner, ShellController shell, string threadId, FrameworkElement? anchor)
     {
-        var panel = new TasksDialog(owner, shell, threadId) { WindowStartupLocation = WindowStartupLocation.Manual };
+        var panel = new TasksDialog(owner, shell, threadId);
+        if (anchor is null)
+        {
+            panel.Show();
+            return;
+        }
+        panel.WindowStartupLocation = WindowStartupLocation.Manual;
         var corner = anchor.PointToScreen(new Point(0, anchor.ActualHeight));
         if (PresentationSource.FromVisual(anchor)?.CompositionTarget is { } target) corner = target.TransformFromDevice.Transform(corner);
         var area = SystemParameters.WorkArea;
@@ -104,13 +123,14 @@ sealed class TasksDialog : Window
     {
         list.Children.Clear();
         var tasks = shell.ScheduledTasksList.Where(t => threadId is null || t.TargetThreadId == threadId).ToList();
-        if (tasks.Count == 0 && threadId is not null && IsLoaded)
-        {
-            if (!closing) Close();
-            return;
-        }
         if (tasks.Count == 0)
-            list.Children.Add(new TextBlock { Style = S("Text13"), Foreground = B("mutedBrush"), Text = "No scheduled tasks yet. Ask a thread to do something on a schedule." });
+            list.Children.Add(new TextBlock
+            {
+                Style = S("Text13"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 8),
+                Text = threadId is null ? "No scheduled tasks yet. Ask a thread to do something on a schedule."
+                    : "This thread has no scheduled tasks. Make one here, move one of another thread's here, or ask the thread.",
+            });
+        moveHere.IsEnabled = shell.ScheduledTasksList.Any(t => t.TargetThreadId != threadId);
         foreach (var task in tasks) list.Children.Add(Row(task));
         if (threadId is null) import.IsEnabled = shell.CodexTasks().Count > 0;
     }
@@ -123,10 +143,10 @@ sealed class TasksDialog : Window
             : !task.Active ? "paused"
             : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs";
         var info = new StackPanel();
-        info.Children.Add(new TextBlock { Style = S("Text13"), FontWeight = FontWeights.SemiBold, Text = task.Name, TextTrimming = TextTrimming.CharacterEllipsis });
+        info.Children.Add(new TextBlock { Style = S("Text13"), FontWeight = FontWeights.SemiBold, Text = task.Name, TextWrapping = TextWrapping.Wrap });
         info.Children.Add(new TextBlock
         {
-            Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
+            Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap,
             Text = $"{ThreadName(task.TargetThreadId)}{(task.NewChat ? " (new thread each run)" : "")} · {ScheduledTasks.Describe(task.RRule)} · {when}",
         });
         if (runs.LastResult is { } last)
@@ -135,7 +155,25 @@ sealed class TasksDialog : Window
                 Style = S("Text11"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
                 Text = $"Last: {last}{(runs.LastResultAt is { } at ? $" ({DateTimeOffset.FromUnixTimeMilliseconds(at).LocalDateTime:d MMM HH:mm})" : "")}",
             });
-        info.ToolTip = task.Prompt;
+        // The prompt (threads write long, precise ones): a short preview in the tooltip, the whole of it opened in the row.
+        var prompt = new TextBox
+        {
+            Text = task.Prompt, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 220,
+            Background = B("bgBrush"), Foreground = B("textBrush"), BorderBrush = B("borderBrush"), Padding = new Thickness(8, 6, 8, 6),
+            FontSize = 12, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetName(prompt, $"Prompt of {task.Name}");
+        var showPrompt = new TextBlock { Style = S("Text12"), Foreground = B("accentBrush"), Text = "Show prompt", Cursor = Cursors.Hand, Margin = new Thickness(0, 4, 0, 0), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left };
+        showPrompt.MouseLeftButtonUp += (_, _) =>
+        {
+            var open = prompt.Visibility != Visibility.Visible;
+            prompt.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            showPrompt.Text = open ? "Hide prompt" : "Show prompt";
+        };
+        showPrompt.ToolTip = Tip(task.Prompt);
+        ToolTipService.SetShowDuration(showPrompt, 20000);
+        info.Children.Add(showPrompt);
+        info.Children.Add(prompt);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Button Action(string text, Action click)
@@ -149,6 +187,8 @@ sealed class TasksDialog : Window
         Action("Run now", () => shell.RunTaskNow(task)).IsEnabled = !shell.IsRunPending(task.Id);
         Action(task.Active ? "Pause" : "Resume", () => shell.SetTaskStatus(task, !task.Active));
         Action("Edit", () => Edit(task));
+        Button? move = null;
+        move = Action("Move…", () => MoveMenu(task, move!));
         Action("Delete", () =>
         {
             if (Asking(() => CloseWindowDialog.Confirm(this, null, $"Delete the scheduled task \"{task.Name}\"?", task.Prompt, "Delete"))) shell.DeleteTask(task);
@@ -159,6 +199,53 @@ sealed class TasksDialog : Window
         row.Children.Add(actions);
         row.Children.Add(info);
         return new Border { Child = row, BorderBrush = B("borderBrush"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 8), Margin = new Thickness(0, 0, 0, 8) };
+    }
+
+    /// <summary>A tidy tooltip for a long text: wrapped, at most 420 wide, cut after about eight lines.</summary>
+    internal static ToolTip Tip(string text)
+    {
+        var shown = text.Trim();
+        if (shown.Length > 480) shown = shown[..480].TrimEnd() + "…";
+        return new ToolTip { Content = new TextBlock { Text = shown, TextWrapping = TextWrapping.Wrap, MaxWidth = 420 } };
+    }
+
+    /// <summary>The threads a task can go to (the most recent first), as menu items whose action is the thread's id.</summary>
+    List<MenuSpec> ThreadItems(string? except) =>
+    [
+        .. shell.State.Sessions.Values.Where(r => r.Id != except).OrderByDescending(r => r.LastActiveAt).Take(40)
+            .Select(r => new MenuSpec("normal", ThreadName(r.Id).Replace("_", "__"), Action: r.Id)),
+    ];
+
+    void MoveMenu(ScheduledTask task, FrameworkElement target)
+    {
+        var menu = ShellMenus.Build(ThreadItems(task.TargetThreadId), _ => true, id => shell.MoveTask(task, id));
+        menu.PlacementTarget = target;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>The thread panel's "Move a task here…": the other threads' tasks, with their thread.</summary>
+    void MoveHere()
+    {
+        if (threadId is not { } here) return;
+        var items = shell.ScheduledTasksList.Where(t => t.TargetThreadId != here)
+            .Select(t => new MenuSpec("normal", $"{t.Name}  ·  {ThreadName(t.TargetThreadId)}".Replace("_", "__"), Action: t.Id)).ToList();
+        if (items.Count == 0) return;
+        var menu = ShellMenus.Build(items, _ => true, id =>
+        {
+            if (shell.ScheduledTasksList.FirstOrDefault(t => t.Id == id) is { } task) shell.MoveTask(task, here);
+        });
+        menu.PlacementTarget = moveHere;
+        menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
+        menu.IsOpen = true;
+    }
+
+    /// <summary>The thread panel's "New task…": the editor with an empty task (every day at 09:00 to start from).</summary>
+    void Create()
+    {
+        if (threadId is not { } here) return;
+        var blank = new ScheduledTask("", "heartbeat", "", "", "ACTIVE", "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", here, "important", 0, 0, new Dictionary<string, object>());
+        if (Asking(() => TaskEditor.Ask(this, blank)) is { } chosen) shell.CreateTask(here, chosen);
     }
 
     void Edit(ScheduledTask task)
@@ -227,7 +314,7 @@ sealed class TaskEditor : Window
     TaskEditor(Window owner, ScheduledTask task)
     {
         Owner = owner;
-        Title = "Edit task";
+        Title = task.Id.Length == 0 ? "New task" : "Edit task";
         Width = 560;
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
@@ -371,7 +458,16 @@ sealed class TaskEditor : Window
         var save = new Button { Style = S("PrimaryButton"), Content = "Save", Margin = new Thickness(8, 0, 0, 0) };
         save.Click += (_, _) =>
         {
-            if (Recurrence.Parse(rule.Text.Replace("\\n", "\n")) is null || name.Text.Trim().Length == 0 || prompt.Text.Trim().Length == 0) return;
+            if (prompt.Text.Trim().Length > ScheduledTasks.MaxPrompt)
+            {
+                problem.Text = "The prompt is too long; put the details in a file and point to it.";
+                return;
+            }
+            if (Recurrence.Parse(rule.Text.Replace("\\n", "\n")) is null || name.Text.Trim().Length == 0 || prompt.Text.Trim().Length == 0)
+            {
+                if (problem.Text.Length == 0) problem.Text = "A task needs a name, a prompt and a schedule.";
+                return;
+            }
             DialogResult = true;
         };
         var cancel = new Button { Style = S("ButtonBaseStyle"), Content = "Cancel", IsCancel = true };

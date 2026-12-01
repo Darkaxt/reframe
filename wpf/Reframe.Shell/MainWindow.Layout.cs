@@ -481,7 +481,10 @@ public partial class MainWindow
                             return (t.Name, $"{ScheduledTasks.Describe(t.RRule)} · {(!t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs")}");
                         }).ToList(),
                         () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.Model ?? "default", () => terminal.WriteInput("\u001b"),
-                        (uuid, before) => _ = shell.ForkSessionAsync(WindowId, sessionId, uuid, before),
+                        async (uuid, before) =>
+                        {
+                            if (await shell.ForkSessionAsync(WindowId, sessionId, uuid, before) is { } fork) OfferTasksToFork(sessionId, fork);
+                        },
                         () => state.Sessions.GetValueOrDefault(sessionId)?.Name ?? "Thread",
                         () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider,
                         () => shell.StatusOf(sessionId),

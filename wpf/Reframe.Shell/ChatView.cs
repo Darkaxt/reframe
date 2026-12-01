@@ -949,7 +949,8 @@ sealed class ChatView : Border
         if (signature == sideSignature) return;
         sideSignature = signature;
         sideRows.Children.Clear();
-        SideSection("scheduled", "Scheduled", tasks.Select(t => (t.Name + " · " + t.Detail, t.Detail)).ToList(), "");
+        SideSection("scheduled", "Scheduled", tasks.Select(t => (t.Name + " · " + t.Detail, t.Name + "
+" + t.Detail)).ToList(), "");
         SideSection("changes", "Changes", changed.Select(f => (System.IO.Path.GetFileName(f), f)).ToList(), "");
         if (written.Count == 0)
         {
@@ -987,7 +988,7 @@ sealed class ChatView : Border
         var all = sideAll.Contains(key);
         foreach (var (name, detail) in items.Take(all ? 200 : 5))
         {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), ToolTip = detail };
+            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), ToolTip = TasksDialog.Tip(detail) };
             var glyph = new TextBlock { Text = GlyphOf(key), FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush"), Width = 22, VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(glyph, Dock.Left);
             row.Children.Add(glyph);

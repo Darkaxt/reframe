@@ -634,6 +634,31 @@ sealed partial class ShellController
         ReloadTasks();
     }
 
+    /// <summary>Hands a task to another thread: it runs there from now on.</summary>
+    public void MoveTask(ScheduledTask task, string threadId)
+    {
+        if (task.TargetThreadId == threadId) return;
+        pendingRuns.Remove(task.Id);
+        TaskLog($"{task.Id}: moved from {task.TargetThreadId} to {threadId}");
+        ChangeTask(task, new Dictionary<string, object> { ["target_thread_id"] = threadId });
+    }
+
+    /// <summary>A task made in the tasks panel of a thread (as a thread's schedule_task makes one).</summary>
+    public void CreateTask(string threadId, IReadOnlyDictionary<string, object> chosen)
+    {
+        try
+        {
+            var fields = ScheduledTasks.NewTask(TasksDir, threadId, chosen, DateTimeOffset.Now.ToUnixTimeMilliseconds());
+            ScheduledTasks.Save(TasksDir, fields);
+            TaskLog($"{fields["id"]}: made for {threadId} in the tasks panel");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"new task not saved: {e.Message}");
+        }
+        ReloadTasks();
+    }
+
     public void DeleteTask(ScheduledTask task)
     {
         pendingRuns.Remove(task.Id);

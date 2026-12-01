@@ -44,6 +44,21 @@ sealed partial class MainWindow
 
     int TaskCountOf(string sessionId) => shell.ScheduledTasksList.Count(t => t.TargetThreadId == sessionId);
 
+    /// <summary>A thread with scheduled tasks was forked: asks whether they go on in the fork (the new line of the work)
+    /// or stay where they are.</summary>
+    void OfferTasksToFork(string from, string fork)
+    {
+        var owned = shell.ScheduledTasksList.Where(t => t.TargetThreadId == from).ToList();
+        if (owned.Count == 0) return;
+        var names = string.Join("
+", owned.Select(t => "• " + t.Name));
+        var question = owned.Count == 1 ? "Move its scheduled task to the fork?" : $"Move its {owned.Count} scheduled tasks to the fork?";
+        if (!CloseWindowDialog.Confirm(this, null, question, names + "
+
+They run in the thread they belong to; Move hands them to the fork. You can move them later from either thread's Scheduled tasks.", "Move")) return;
+        foreach (var task in owned) shell.MoveTask(task, fork);
+    }
+
     /// <summary>A tile header's clock: shown with the thread's task count while it has scheduled tasks.</summary>
     void ShowTaskMark(TileView view)
     {

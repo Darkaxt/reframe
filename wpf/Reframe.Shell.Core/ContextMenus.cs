@@ -62,7 +62,7 @@ public static class ContextMenus
             .. c.Record is { } record ? [PermissionMenu(record, c.Inactive)] : Array.Empty<MenuSpec>(),
             new("normal", c.Inactive ? "Archive chat…" : "Archive chat (end chat first)", c.Inactive, Action: "archive"),
             new("normal", c.Inactive ? "Delete chat…" : "Delete chat (end chat first)", c.Inactive, Action: "delete"),
-            .. c.Record is not null ? new MenuSpec[] { MenuSpec.Separator, new("checkbox", "Manages Reframe (may delete any thread)", Checked: c.Manager, Action: "manager") } : [],
+            .. c.Record is not null ? new MenuSpec[] { MenuSpec.Separator, new("normal", "Scheduled tasks…", Action: "tasks"), new("checkbox", "Manages Reframe (may delete any thread)", Checked: c.Manager, Action: "manager") } : [],
         ];
     }
 
