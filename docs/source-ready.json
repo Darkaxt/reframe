@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "012019c312fe4b601037a1db51a2d807231517be",
+  "sourceBase": "f15d73d53d89873da343b2c24d2e0715eaf72801",
   "scope": "delete guard",
   "inputHashes": [
     {
