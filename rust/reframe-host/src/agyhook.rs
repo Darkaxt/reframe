@@ -4,7 +4,8 @@
 //! session's status follows are posted to the host's hook server as Claude Code's hooks post them (`session_id`,
 //! `transcript_path`, `cwd`): SessionStart names the conversation, PreInvocation (a model call) is a turn going on,
 //! Stop its end. agy is answered with an empty object (nothing to change) and exit 0, whatever happened: the relay
-//! never holds agy up (the post takes two seconds at most).
+//! never holds agy up (the post takes two seconds at most). PreToolUse (run_command, delete_directory and the file
+//! tools) is put to the host's delete guard (deleteguard.rs) as Claude Code's, and its deny is agy's `deny`.
 
 use std::io::Read;
 
@@ -34,16 +35,60 @@ pub fn translate(event: &str, input: &Value) -> Option<(&'static str, Value)> {
     ))
 }
 
+/// agy's PreToolUse as Claude Code's, for the host's delete guard (deleteguard.rs): run_command is a Bash call,
+/// delete_directory an `rm -rf` of each path it is given, a file tool with a TargetFile a Write. None: not checked.
+pub fn guard_payload(input: &Value) -> Option<Value> {
+    let call = input.get("toolCall")?;
+    let args = call.get("args").cloned().unwrap_or(Value::Null);
+    let text = |key: &str| args.get(key).and_then(Value::as_str);
+    let cwd = text("Cwd")
+        .or_else(|| input.get("cwd").and_then(Value::as_str))
+        .unwrap_or("");
+    let (tool, tool_input) = match call.get("name")?.as_str()? {
+        "run_command" => ("Bash", json!({ "command": text("CommandLine")? })),
+        "delete_directory" => {
+            let paths: Vec<String> = args
+                .as_object()?
+                .values()
+                .filter_map(Value::as_str)
+                .filter(|p| p.contains(['/', '\\']))
+                .map(|p| format!("rm -rf \"{p}\""))
+                .collect();
+            ("Bash", json!({ "command": paths.join(" && ") }))
+        }
+        _ => ("Write", json!({ "file_path": text("TargetFile")? })),
+    };
+    Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd }))
+}
+
+/// agy's PreToolUse answer for the host's: a deny is agy's `deny`; anything else changes nothing.
+pub fn guard_answer(host: &Value) -> Value {
+    let output = &host["hookSpecificOutput"];
+    if output["permissionDecision"] == "deny" {
+        return json!({ "decision": "deny", "reason": output["permissionDecisionReason"] });
+    }
+    json!({})
+}
+
 pub fn run(args: &[String]) -> i32 {
     let mut input = Vec::new();
     let _ = std::io::stdin().take(MAX_INPUT).read_to_end(&mut input);
+    let mut answer = json!({});
     if let [base, token, event] = args {
         let parsed: Value = serde_json::from_slice(&input).unwrap_or(Value::Null);
-        if let Some((host_event, body)) = translate(event, &parsed) {
+        if event == "PreToolUse" {
+            // Checked by the host's delete guard; if the host cannot be asked, the call goes through as before.
+            if let Some(body) = guard_payload(&parsed) {
+                let url = format!("{base}PreToolUse");
+                if let Some(reply) = crate::statusline::post_for_answer(&url, token, body.to_string().as_bytes()) {
+                    answer = guard_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null));
+                }
+            }
+        } else if let Some((host_event, body)) = translate(event, &parsed) {
             let _ = crate::statusline::post(&format!("{base}{host_event}"), token, body.to_string().as_bytes());
         }
     }
-    println!("{{}}");
+    println!("{answer}");
     0
 }
 
@@ -66,5 +111,28 @@ mod tests {
         assert_eq!(translate("Stop", &json!({})).unwrap().0, "Stop");
         assert!(translate("Stop", &json!({ "fullyIdle": false })).is_none());
         assert!(translate("PreToolUse", &input).is_none());
+    }
+
+    #[test]
+    fn pre_tool_use_goes_to_the_delete_guard() {
+        let run = json!({ "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf x", "Cwd": "D:/p" } }, "cwd": "D:/q" });
+        assert_eq!(
+            guard_payload(&run).unwrap(),
+            json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf x" }, "cwd": "D:/p" })
+        );
+        let delete = json!({ "toolCall": { "name": "delete_directory", "args": { "DirectoryPath": r"D:\Tools\x" } }, "cwd": "D:/q" });
+        assert_eq!(
+            guard_payload(&delete).unwrap()["tool_input"]["command"],
+            json!(r#"rm -rf "D:\Tools\x""#)
+        );
+        let write = json!({ "toolCall": { "name": "write_to_file", "args": { "TargetFile": "E:/Temp/a/b.txt" } } });
+        assert_eq!(
+            guard_payload(&write).unwrap()["tool_input"]["file_path"],
+            json!("E:/Temp/a/b.txt")
+        );
+        assert!(guard_payload(&json!({ "toolCall": { "name": "view_file", "args": {} } })).is_none());
+        let deny = crate::deleteguard::deny_answer("no");
+        assert_eq!(guard_answer(&deny), json!({ "decision": "deny", "reason": "no" }));
+        assert_eq!(guard_answer(&json!({})), json!({}));
     }
 }

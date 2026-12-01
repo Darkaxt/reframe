@@ -10,6 +10,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::UnboundedSender;
 
 use crate::cron;
+use crate::deleteguard;
 use crate::protocol::same_token;
 
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
@@ -18,7 +19,7 @@ pub const HOOK_EVENTS: [&str; 4] = ["UserPromptSubmit", "Stop", "Notification", 
 pub const STATUS_LINE_EVENT: &str = "StatusLine";
 /// A session's thread tools asking reframe to open another thread (threads.rs).
 pub const OPEN_THREAD_EVENT: &str = "OpenThread";
-/// Claude Code's PreToolUse hook for CronCreate, answered here (cron.rs).
+/// Claude Code's PreToolUse hook: CronCreate's (cron.rs), and Bash/PowerShell/Write/Edit's (deleteguard.rs).
 pub const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 /// A cron job blocked in a thread that is not its own, for reframe to deliver to its own (cron.rs): not a route.
 pub const HAND_OFF_EVENT: &str = "HandOff";
@@ -122,6 +123,13 @@ async fn serve(mut stream: TcpStream, token: &str, attached: &AtomicBool) -> Opt
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
+    // The delete guard (deleteguard.rs) refuses a delete of a protected path or another thread's scratch.
+    if event == PRE_TOOL_USE_EVENT {
+        if let Some(answer) = deleteguard::check(&session_id, &payload) {
+            reply_with(&mut stream, 200, &answer.to_string()).await;
+            return None;
+        }
+    }
     // A cron job: tagged with its thread, or blocked in another thread and handed to its own (held for reframe
     // while none is attached, as hooks are).
     match cron::answer(&session_id, &event, &payload) {

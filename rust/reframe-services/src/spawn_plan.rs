@@ -438,6 +438,9 @@ fn provider_settings(provider: Option<&str>) -> Map<String, Value> {
     out
 }
 
+/// The tools whose calls the host's delete guard checks.
+pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Write|Edit";
+
 /// settings.ts hookSettingsJson.
 fn hook_settings_json(
     port: u64,
@@ -466,6 +469,13 @@ fn hook_settings_json(
         _ => Vec::new(),
     };
     pre.push(json!({ "matcher": "CronCreate", "hooks": [{
+        "type": "http",
+        "url": format!("http://127.0.0.1:{port}/hook/{id}/PreToolUse"),
+        "headers": { HOOK_TOKEN_HEADER: token },
+    }] }));
+    // The delete guard: the host refuses deletes of protected paths and of other threads' scratch
+    // (reframe-host's deleteguard.rs).
+    pre.push(json!({ "matcher": DELETE_GUARD_MATCHER, "hooks": [{
         "type": "http",
         "url": format!("http://127.0.0.1:{port}/hook/{id}/PreToolUse"),
         "headers": { HOOK_TOKEN_HEADER: token },
@@ -828,6 +838,10 @@ fn agy_args(session: &Value, mode: &str, root: Option<&str>) -> Vec<String> {
     args
 }
 
+/// The agy tools whose calls the host's delete guard checks.
+pub const AGY_DELETE_GUARD_MATCHER: &str =
+    "run_command|delete_directory|write_to_file|replace_file_content|multi_replace_file_content|file_change";
+
 /// The session's `.agents/hooks.json`: the hooks its status follows, run through the host's relay (agy runs a hook's
 /// command through cmd.exe in that folder, with the session's environment).
 fn agy_hooks_json(relay: &str, port: u64, token: &str, session_id: &str) -> String {
@@ -837,6 +851,8 @@ fn agy_hooks_json(relay: &str, port: u64, token: &str, session_id: &str) -> Stri
         "SessionStart": handler("SessionStart"),
         "PreInvocation": handler("PreInvocation"),
         "Stop": handler("Stop"),
+        // The host's delete guard (reframe-host's deleteguard.rs), whose deny the relay gives agy.
+        "PreToolUse": [{ "matcher": AGY_DELETE_GUARD_MATCHER, "hooks": handler("PreToolUse") }],
     } });
     serde_json::to_string_pretty(&hooks).unwrap_or_default()
 }
@@ -1212,7 +1228,16 @@ mod tests {
         assert_eq!(content["hooks"]["PreToolUse"][1]["matcher"], json!("CronCreate"));
         let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None)).unwrap();
         let cron = &none["hooks"]["PreToolUse"];
-        assert_eq!(cron.as_array().unwrap().len(), 1);
+        assert_eq!(cron.as_array().unwrap().len(), 2);
+        assert_eq!(cron[1]["matcher"], json!(DELETE_GUARD_MATCHER));
+        assert_eq!(
+            cron[1]["hooks"][0]["url"],
+            json!("http://127.0.0.1:4100/hook/s/PreToolUse")
+        );
+        assert_eq!(
+            content["hooks"]["PreToolUse"][2]["matcher"],
+            json!(DELETE_GUARD_MATCHER)
+        );
         assert_eq!(cron[0]["matcher"], json!("CronCreate"));
         assert_eq!(
             cron[0]["hooks"][0]["url"],
@@ -1347,7 +1372,12 @@ mod tests {
             hooks["reframe"]["Stop"][0]["command"],
             json!("\"C:\\h\\reframe-host.exe\" --agy-hook http://127.0.0.1:4100/hook/s1/ tok Stop")
         );
-        assert!(hooks["reframe"].get("PreToolUse").is_none());
+        let guard = &hooks["reframe"]["PreToolUse"][0];
+        assert_eq!(guard["matcher"], json!(AGY_DELETE_GUARD_MATCHER));
+        assert_eq!(
+            guard["hooks"][0]["command"],
+            json!(r#""C:\h\reframe-host.exe" --agy-hook http://127.0.0.1:4100/hook/s1/ tok PreToolUse"#)
+        );
         let tools: Value = serde_json::from_str(files[1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(
             tools["mcpServers"]["reframe"]["args"],

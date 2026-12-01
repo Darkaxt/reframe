@@ -14,6 +14,7 @@ compile_error!("reframe-host runs on Windows (ConPTY); elsewhere reframe uses it
 
 mod agyhook;
 mod cron;
+mod deleteguard;
 mod files;
 mod hooks;
 mod host;
@@ -68,6 +69,8 @@ fn main() {
     std::panic::set_hook(Box::new(move |info| {
         panic_files.log("panic", json!({ "error": info.to_string() }));
     }));
+
+    deleteguard::install(&dir, Files::new(&dir, pid));
 
     let token = match files.token() {
         Ok(token) => token,

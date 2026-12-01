@@ -37,6 +37,24 @@ fn split_url(url: &str) -> Option<(u16, &str)> {
 
 /// Whether the hook server answered 200 (also the thread tools' post, threads.rs).
 pub(crate) fn post(url: &str, token: &str, body: &[u8]) -> std::io::Result<bool> {
+    let mut stream = send(url, token, body)?;
+    // The answer (200) only says it arrived.
+    let mut answer = [0u8; 256];
+    let n = stream.read(&mut answer).unwrap_or(0);
+    Ok(answer[..n].starts_with(b"HTTP/1.1 200"))
+}
+
+/// The body of the hook server's 200 answer (the agy relay's PreToolUse, agyhook.rs); None for any other answer.
+pub(crate) fn post_for_answer(url: &str, token: &str, body: &[u8]) -> Option<String> {
+    let stream = send(url, token, body).ok()?;
+    let mut answer = Vec::new();
+    let _ = stream.take(1024 * 1024).read_to_end(&mut answer);
+    let answer = String::from_utf8(answer).ok()?;
+    let (head, body) = answer.split_once("\r\n\r\n")?;
+    head.starts_with("HTTP/1.1 200").then(|| body.to_string())
+}
+
+fn send(url: &str, token: &str, body: &[u8]) -> std::io::Result<TcpStream> {
     let (port, path) = split_url(url).ok_or(std::io::ErrorKind::InvalidInput)?;
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&address, POST_TIMEOUT)?;
@@ -48,10 +66,7 @@ pub(crate) fn post(url: &str, token: &str, body: &[u8]) -> std::io::Result<bool>
     );
     stream.write_all(head.as_bytes())?;
     stream.write_all(body)?;
-    // The answer (200) only says it arrived.
-    let mut answer = [0u8; 256];
-    let n = stream.read(&mut answer).unwrap_or(0);
-    Ok(answer[..n].starts_with(b"HTTP/1.1 200"))
+    Ok(stream)
 }
 
 fn decode_hex(hex: &str) -> Option<String> {
