@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "35cd0ef835ed89a1e2ffb5c2695a481bf23c78ca",
+  "sourceBase": "012019c312fe4b601037a1db51a2d807231517be",
   "scope": "delete guard",
   "inputHashes": [
     {
@@ -26,7 +26,7 @@
     },
     {
       "file": "rust/reframe-host/src/deleteguard.rs",
-      "sha256": "a067c265b47fba6a93a6a3a7c6825c82c80e2fd61276cb98dadde90e0c49ba5e"
+      "sha256": "59d431475616d62d9ed2a69aec6783fb9c4684a9f64ae781e77e36a71d907cdf"
     },
     {
       "file": "rust/reframe-host/src/hooks.rs",
