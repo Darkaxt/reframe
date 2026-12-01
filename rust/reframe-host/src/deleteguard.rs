@@ -240,8 +240,15 @@ impl Guard {
         };
         if let Some(at) = target.find(['*', '?', '[']) {
             let prefix = &target[..at];
-            for root in self.roots.protected.iter().chain(&self.roots.temp) {
+            // A protected root: no wildcard in, at or above it. A Temp root: none that can match it or above it;
+            // a wildcard among or inside its children is judged by the children below.
+            for root in &self.roots.protected {
                 if root.starts_with(prefix) || inside(prefix, root) {
+                    return deny(root, format!("the wildcard can match the protected path {root}"));
+                }
+            }
+            for root in &self.roots.temp {
+                if root.starts_with(prefix) {
                     return deny(root, format!("the wildcard can match the protected path {root}"));
                 }
             }
