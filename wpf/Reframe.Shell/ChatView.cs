@@ -949,8 +949,7 @@ sealed class ChatView : Border
         if (signature == sideSignature) return;
         sideSignature = signature;
         sideRows.Children.Clear();
-        SideSection("scheduled", "Scheduled", tasks.Select(t => (t.Name + " · " + t.Detail, t.Name + "
-" + t.Detail)).ToList(), "");
+        SideSection("scheduled", "Scheduled", tasks.Select(t => (t.Name + " · " + t.Detail, t.Name + Environment.NewLine + t.Detail)).ToList(), "");
         SideSection("changes", "Changes", changed.Select(f => (System.IO.Path.GetFileName(f), f)).ToList(), "");
         if (written.Count == 0)
         {
