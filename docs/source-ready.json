@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d41717e2f3eabe6d8af7b07c5154c6c71da370b1",
-  "scope": "schedule builder in the task editor",
+  "sourceBase": "4c5ae4389011ce1c0e45fc7bdf86fff17abdad69",
+  "scope": "chat timeline and sliding transcript window",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.156.md",
-      "sha256": "15277ae916667b432ee6d975580355bd97dad04f45fcc0162197cefe65b3a366"
+      "file": "docs/releases/v0.11.0-claudegpt.157.md",
+      "sha256": "3fa275cd513a23a70eb5639c6339cf5d855578fac09da5bb02d31334a5fb9c47"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "9eb7264b232f84edfbafc1382a3bdd92333e1ad50653ebe2122523dd8dd2935a"
+      "sha256": "a9f0441a7c1b9de37cc81031025c3b4927297403d744e7d20cae99ad1dbcd898"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ScheduleForm.cs",
-      "sha256": "ce6fd1d3bc25a3ae8b4f678b054cc5a07d91d728e2b8611734f8bbfe138c07bd"
+      "file": "wpf/Reframe.Shell.Core/TranscriptIndex.cs",
+      "sha256": "cf1ae80b421a49ef4112c6b59f46a67ea53fcae79ddce35ba710a1ebe52703e9"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/ScheduleFormTests.cs",
-      "sha256": "4da6867bd8da5a2de8aa847b68ce1b540f242a781b176e7ad2b03e7fbfbb1da0"
+      "file": "wpf/Reframe.Shell.Core/TranscriptReader.cs",
+      "sha256": "2c0416fe7219ace9feefebae9e5ee4ad4c5409d8711ddd81e18b481ac6cab725"
     },
     {
-      "file": "wpf/Reframe.Shell/TasksDialog.cs",
-      "sha256": "0b6c1e0d491dc8f34253ac48a859bf8cb582f566fd8e0ac81bae30d0164d439b"
+      "file": "wpf/Reframe.Shell.Tests/TranscriptIndexTests.cs",
+      "sha256": "1062aad29c7766d858412c64ec166cb234dbaa6312bedc284f0735341ae89317"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ChatView.cs",
+      "sha256": "cfb4bc73e40ba695f5d09f267011b4d2fadfe3a871c7293a3cbe9668d89c3062"
     }
   ],
   "checksNotYetRun": [

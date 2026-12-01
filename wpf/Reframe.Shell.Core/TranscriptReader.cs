@@ -73,6 +73,53 @@ public static class TranscriptReader
         return lines;
     }
 
+    /// <summary>One complete line of the file (without its terminator) and the offset it starts at.</summary>
+    public delegate void LineAt(long offset, ReadOnlySpan<byte> line);
+
+    /// <summary>Streams the complete lines between <paramref name="from"/> and <paramref name="to"/> (or the file's end) to
+    /// <paramref name="each"/>, in small buffers; a line cut by <paramref name="from"/> is left out, blank lines too.
+    /// Returns the offset after the last complete line read: where the next read starts.</summary>
+    public static long Scan(string path, long from, long to, LineAt each)
+    {
+        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
+        from = Math.Max(0, from);
+        to = Math.Min(to, stream.Length);
+        if (to <= from) return from;
+        var skip = false;
+        if (from > 0)
+        {
+            stream.Seek(from - 1, SeekOrigin.Begin);
+            skip = stream.ReadByte() != '\n';
+        }
+        else stream.Seek(0, SeekOrigin.Begin);
+        var buffer = new byte[256 * 1024];
+        var length = 0;
+        var bufferAt = from;
+        var done = from;
+        while (true)
+        {
+            if (length == buffer.Length) Array.Resize(ref buffer, buffer.Length * 2);
+            var want = (int)Math.Min(buffer.Length - length, to - (bufferAt + length));
+            var n = want > 0 ? stream.Read(buffer, length, want) : 0;
+            if (n <= 0) break;
+            length += n;
+            var lineStart = 0;
+            while (buffer.AsSpan(lineStart, length - lineStart).IndexOf((byte)'\n') is var newline and >= 0)
+            {
+                var line = buffer.AsSpan(lineStart, newline);
+                if (line.Length > 0 && line[^1] == (byte)'\r') line = line[..^1];
+                if (skip) skip = false;
+                else if (line.IndexOfAnyExcept(" \t"u8) >= 0) each(bufferAt + lineStart, line);
+                lineStart += newline + 1;
+                done = bufferAt + lineStart;
+            }
+            Buffer.BlockCopy(buffer, lineStart, buffer, 0, length - lineStart);
+            bufferAt += lineStart;
+            length -= lineStart;
+        }
+        return done;
+    }
+
     /// <summary>Reads from a seekable stream.</summary>
     public static TranscriptRead Read(Stream stream, long offset)
     {

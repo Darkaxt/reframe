@@ -28,11 +28,27 @@ sealed class ChatView : Border
     string claudeSessionId => conversation();
     string? pathFor;
     TranscriptModel model = new();
-    // Lazy loading: the view starts with the transcript's last InitialTail bytes; scrolling to the top (or the button there)
-    // loads EarlierChunk more, off the UI thread, up to MaxLoaded.
-    const int InitialTail = 512 * 1024, EarlierChunk = 1024 * 1024, MaxLoaded = 64 * 1024 * 1024;
+    // Lazy loading: the view holds a window of the transcript, [start, offset). It starts with the last InitialTail bytes;
+    // scrolling to the top loads Chunk more before it and scrolling to the bottom of a window that is not the end loads Chunk
+    // more after it, off the UI thread, whole turns where the index knows them. A window over MaxWindow lets go of its far
+    // end. While "attached" the window ends at the transcript's end and follows it as it grows; the timeline's jumps and
+    // the far-end trimming detach it, and "Jump to latest" (or sending a message) brings it back.
+    const int InitialTail = 512 * 1024, Chunk = 1024 * 1024, MaxWindow = 4 * 1024 * 1024;
     long start = -1;
     bool loadingEarlier;
+    bool attached = true;
+    // The turns of the whole transcript (the timeline), built on first need, then kept up to date as the file grows.
+    TranscriptIndex index = new();
+    bool indexing, indexWanted;
+    Button? later;
+    readonly Button latest;
+    readonly Border timelineCard;
+    readonly ListBox timelineList;
+    readonly TextBox timelineFilter;
+    readonly TextBlock timelineCount;
+    bool timelineOpen;
+    string timelineSignature = "";
+    sealed record TimelineRow(string When, string Text, long Offset);
     readonly StackPanel turnRows = new();
     // Each turn is drawn once and kept while it does not change: a growing transcript redraws only its last turn.
     readonly List<(string Signature, StackPanel Panel)> rendered = [];
@@ -93,6 +109,7 @@ sealed class ChatView : Border
             input.IsEnabled = true;
             if (sent)
             {
+                if (!attached) JumpToLatest();
                 historyAt = -1;
                 input.Clear();
                 status.Text = "";
@@ -224,11 +241,52 @@ sealed class ChatView : Border
             Content = new TextBlock { Text = "Show earlier messages", Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(10, 2, 10, 2) },
         };
         earlier.Click += (_, _) => LoadEarlier();
+        later = new Button
+        {
+            Style = S("IconButton"), Width = double.NaN, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 8, 0, 0),
+            Visibility = Visibility.Collapsed, ToolTip = "Load the next part of this conversation",
+            Content = new TextBlock { Text = "Show later messages", Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(10, 2, 10, 2) },
+        };
+        later.Click += (_, _) => LoadLater();
         rows.Children.Add(earlier);
         rows.Children.Add(turnRows);
+        rows.Children.Add(later);
         scroll.ScrollChanged += (_, e) =>
         {
             if (e.VerticalChange < 0 && scroll.VerticalOffset < 40) LoadEarlier();
+            else if (e.VerticalChange > 0 && !attached && scroll.VerticalOffset >= scroll.ScrollableHeight - 40) LoadLater();
+        };
+        latest = new Button
+        {
+            Style = S("IconButton"), Width = double.NaN, Height = 30, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(0, 0, 0, 10), Visibility = Visibility.Collapsed, ToolTip = "Back to the end of the conversation",
+            Content = new Border
+            {
+                Background = B("surface-2Brush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(15), Padding = new Thickness(12, 4, 12, 4),
+                Child = new TextBlock { Text = "Jump to latest  ↓", Style = S("Text12"), Foreground = B("textBrush") },
+            },
+        };
+        latest.Click += (_, _) => JumpToLatest();
+        // The timeline: your messages, newest first; a click loads the conversation from there.
+        timelineFilter = new TextBox { Style = S("SearchBox"), Tag = "Filter your messages", Margin = new Thickness(0, 0, 0, 6) };
+        System.Windows.Automation.AutomationProperties.SetName(timelineFilter, "Filter your messages");
+        timelineFilter.TextChanged += (_, _) => RefreshTimeline();
+        timelineCount = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(0, 0, 0, 6) };
+        timelineList = TimelineList();
+        var timelineHead = new TextBlock { Text = "Your messages", Style = S("Text13"), Foreground = B("textBrush"), FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 8) };
+        var timelinePanel = new DockPanel { Margin = new Thickness(12, 12, 12, 10) };
+        foreach (var top in new FrameworkElement[] { timelineHead, timelineFilter, timelineCount })
+        {
+            DockPanel.SetDock(top, Dock.Top);
+            timelinePanel.Children.Add(top);
+        }
+        timelinePanel.Children.Add(timelineList);
+        timelineCard = new Border
+        {
+            Width = 330, Visibility = Visibility.Collapsed, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 6, 18, 14),
+            VerticalAlignment = VerticalAlignment.Top, HorizontalAlignment = HorizontalAlignment.Right, BorderBrush = B("borderBrush"), Background = B("surfaceBrush"),
+            Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 4, Opacity = 0.45, Color = Colors.Black },
+            Child = timelinePanel,
         };
         // A selection in a message gets an "Add to chat" button: the selected text goes into the message box as a quote.
         var addButton = new Button { Style = S("IconButton"), Width = double.NaN, Content = new TextBlock { Text = "Add to chat", Style = S("Text12"), Margin = new Thickness(10, 0, 10, 0) } };
@@ -300,14 +358,24 @@ sealed class ChatView : Border
         toggle.Click += (_, _) =>
         {
             sideOpen = !sideOpen;
+            if (sideOpen) ShowTimeline(false);
             side.Visibility = sideOpen ? Visibility.Visible : Visibility.Collapsed;
             sideSignature = "";
             RefreshSide();
         };
+        var timelineToggle = new Button
+        {
+            Style = S("IconButton"), Width = 28, Height = 28, ToolTip = "Timeline of your messages: jump to any point of the conversation",
+            Content = new TextBlock { Text = "\uE81C", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush") },
+        };
+        System.Windows.Automation.AutomationProperties.SetName(timelineToggle, "Timeline");
+        timelineToggle.Click += (_, _) => ShowTimeline(!timelineOpen);
         var header = new DockPanel { Margin = new Thickness(16, 6, 10, 2) };
         DockPanel.SetDock(toggle, Dock.Right);
+        DockPanel.SetDock(timelineToggle, Dock.Right);
         DockPanel.SetDock(more, Dock.Right);
         header.Children.Add(toggle);
+        header.Children.Add(timelineToggle);
         header.Children.Add(more);
         header.Children.Add(titleText);
         DockPanel.SetDock(header, Dock.Top);
@@ -316,7 +384,9 @@ sealed class ChatView : Border
         var stage = new Grid();
         stage.Children.Add(scroll);
         stage.Children.Add(side);
-        stage.SizeChanged += (_, e) => side.MaxHeight = Math.Max(120, e.NewSize.Height - 20);
+        stage.Children.Add(timelineCard);
+        stage.Children.Add(latest);
+        stage.SizeChanged += (_, e) => side.MaxHeight = timelineCard.MaxHeight = Math.Max(120, e.NewSize.Height - 20);
         layout.Children.Add(stage);
         Child = layout;
         timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
@@ -332,7 +402,7 @@ sealed class ChatView : Border
                 ((TextBlock)mode.Content).Text = StateValues.PermissionLabel(permission()) + " " + Chevron;
                 titleText.Text = title();
                 ((TextBlock)modelChip.Content).Text = ModelNames.Label(model()) + " " + Chevron;
-                side.Visibility = sideOpen ? Visibility.Visible : Visibility.Collapsed;
+                side.Visibility = sideOpen && !timelineOpen ? Visibility.Visible : Visibility.Collapsed;
                 Refresh(false);
                 RefreshSide();
                 timer.Start();
@@ -378,6 +448,10 @@ sealed class ChatView : Border
         {
             // Another conversation: read it from its start.
             path = null;
+            index = new TranscriptIndex();
+            indexWanted = false;
+            attached = true;
+            timelineSignature = "";
             if (start >= 0)
             {
                 start = -1;
@@ -411,6 +485,9 @@ sealed class ChatView : Border
             ShowNote("No transcript yet.");
             return;
         }
+        UpdateIndex(file);
+        // A window away from the end stays as it is; the timeline and "Jump to latest" still see what is added.
+        if (!attached) return;
         TranscriptRead read;
         try
         {
@@ -419,9 +496,16 @@ sealed class ChatView : Border
                 // First read: only the end of the transcript.
                 long end;
                 using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) end = LastLineEnd(stream);
-                start = Math.Max(0, end - InitialTail);
+                var lines = new List<string>();
+                var first = -1L;
+                end = TranscriptReader.Scan(file, Math.Max(0, end - InitialTail), end, (at, line) =>
+                {
+                    if (first < 0) first = at;
+                    lines.Add(System.Text.Encoding.UTF8.GetString(line));
+                });
+                start = first < 0 ? end : first;
                 model = new TranscriptModel();
-                read = new TranscriptRead(TranscriptReader.ReadRange(file, start, end), end, false);
+                read = new TranscriptRead(lines, end, false);
             }
             else read = TranscriptReader.Read(file, offset);
         }
@@ -436,8 +520,35 @@ sealed class ChatView : Border
         }
         offset = read.NewOffset;
         if (read.Lines.Count == 0 && (rendered.Count > 0 || note is not null)) return;
+        // A long live session: while you are at the end, the window starts again from the last part instead of growing on.
+        if (offset - start > MaxWindow && scroll.VerticalOffset >= scroll.ScrollableHeight - 24)
+        {
+            start = -1;
+            ClearTurns();
+            Refresh(true);
+            return;
+        }
         model.Append(read.Lines);
         Render(toEnd);
+    }
+
+    /// <summary>Brings the index up to the file's end (off the UI thread), once the timeline or a load has wanted it.</summary>
+    async void UpdateIndex(string file)
+    {
+        if (!indexWanted || indexing) return;
+        indexing = true;
+        var building = index;
+        try
+        {
+            var changed = await Task.Run(() => building.Extend(file));
+            if (changed && ReferenceEquals(building, index)) RefreshTimeline();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        finally
+        {
+            indexing = false;
+        }
+        if (ReferenceEquals(building, index)) timelineCount.Text = TimelineCountText();
     }
 
     /// <summary>The offset after the last complete line (where the next tail read starts).</summary>
@@ -484,8 +595,10 @@ sealed class ChatView : Border
 
     void Render(bool toEnd)
     {
-        var atEnd = toEnd || scroll.VerticalOffset >= scroll.ScrollableHeight - 24;
-        if (earlier is not null) earlier.Visibility = start > 0 && offset - start < MaxLoaded ? Visibility.Visible : Visibility.Collapsed;
+        var atEnd = attached && (toEnd || scroll.VerticalOffset >= scroll.ScrollableHeight - 24);
+        if (earlier is not null) earlier.Visibility = start > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (later is not null) later.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
+        latest.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
         // The transcript also holds bookkeeping lines (file-history-snapshot, api-request, turn_duration ...): not rows.
         List<ChatItem> items = [.. model.Items.Where(i => i is not UnknownItem && i is not SystemNoticeItem { Bare: true }
             && !(i is UserMessageItem { Text: var t } && t.StartsWith("[Image: source:", StringComparison.Ordinal)))];
@@ -507,7 +620,8 @@ sealed class ChatView : Border
                 turnRows.Children.Remove(note);
                 note = null;
             }
-            var signatures = turns.Select((turn, n) => Signature(turn, n == turns.Count - 1)).ToList();
+            // The last turn of a window away from the end is not the live one.
+            var signatures = turns.Select((turn, n) => Signature(turn, attached && n == turns.Count - 1)).ToList();
             var same = 0;
             while (same < rendered.Count && same < turns.Count && rendered[same].Signature == signatures[same]) same++;
             for (var k = rendered.Count - 1; k >= same; k--)
@@ -518,7 +632,7 @@ sealed class ChatView : Border
             for (var n = same; n < turns.Count; n++)
             {
                 var panel = new StackPanel();
-                AddTurn(panel, turns[n], n == turns.Count - 1);
+                AddTurn(panel, turns[n], attached && n == turns.Count - 1);
                 turnRows.Children.Add(panel);
                 rendered.Add((signatures[n], panel));
             }
@@ -527,29 +641,95 @@ sealed class ChatView : Border
         if (atEnd) scroll.ScrollToEnd();
     }
 
-    /// <summary>Loads the part of the transcript before the one shown (off the UI thread) and keeps the view where it was.</summary>
-    async void LoadEarlier()
+    /// <summary>Loads Chunk more before the window (whole turns where the index knows them), letting go of its far end when
+    /// it gets over MaxWindow, and keeps the view where it was.</summary>
+    void LoadEarlier()
     {
-        if (loadingEarlier || start <= 0 || offset - start >= MaxLoaded || path is not { } file) return;
+        if (loadingEarlier || start <= 0) return;
+        indexWanted = true;
+        var from = index.TurnAtOrBefore(start - Chunk) ?? Math.Max(0, start - Chunk);
+        var to = attached ? long.MaxValue : offset;
+        if (Math.Min(to, offset) - from > MaxWindow && index.TurnAtOrAfter(from + MaxWindow) is { } cut && cut > start && cut < offset) to = cut;
+        _ = LoadWindow(from, to, Placement.Keep);
+    }
+
+    /// <summary>Loads Chunk more after a window away from the end (up to the end, which attaches it again), letting go of
+    /// its start when it gets over MaxWindow, and keeps the view where it was.</summary>
+    void LoadLater()
+    {
+        if (loadingEarlier || attached || path is not { } file) return;
+        indexWanted = true;
+        long length;
+        try { length = new FileInfo(file).Length; }
+        catch (IOException) { return; }
+        // Up to the next turn a chunk on (or a chunk on while the index has not got there yet), or the end.
+        var to = index.Scanned < offset + Chunk && offset + Chunk < length ? offset + Chunk
+            : index.TurnAtOrAfter(offset + Chunk) is { } next && next < length ? next : long.MaxValue;
+        var from = start;
+        var end = Math.Min(to, length);
+        if (end - from > MaxWindow && index.TurnAtOrAfter(end - MaxWindow) is { } cut && cut > start && cut < offset) from = cut;
+        _ = LoadWindow(from, to, Placement.Keep);
+    }
+
+    /// <summary>The timeline's jump: the conversation from that message on (about two chunks), that message at the top.</summary>
+    void JumpTo(long mark)
+    {
+        if (loadingEarlier) return;
+        var to = index.TurnAtOrAfter(mark + 2L * Chunk) is { } next && path is { } file && next < new FileInfo(file).Length ? next : long.MaxValue;
+        _ = LoadWindow(mark, to, Placement.First);
+    }
+
+    /// <summary>Back to the end of the conversation, as the view opens.</summary>
+    void JumpToLatest()
+    {
+        if (loadingEarlier) return;
+        attached = true;
+        start = -1;
+        ClearTurns();
+        Refresh(true);
+    }
+
+    enum Placement { Keep, First }
+
+    /// <summary>Loads the window [from, to) (to the end of the file for long.MaxValue) off the UI thread and draws it; the
+    /// view keeps the turn it showed at the top where it was, or shows the window's first turn at the top.</summary>
+    async Task LoadWindow(long from, long to, Placement placement)
+    {
+        if (loadingEarlier || path is not { } file) return;
         loadingEarlier = true;
         try
         {
-            var from = Math.Max(0, start - EarlierChunk);
-            var to = offset;
-            var fresh = await Task.Run(() =>
-            {
-                var loaded = new TranscriptModel();
-                loaded.Append(TranscriptReader.ReadRange(file, from, to));
-                return loaded;
-            });
-            if (to != offset) return; // the tail moved meanwhile: the next scroll to the top tries again
+            var anchor = placement == Placement.Keep ? Anchor() : null;
             var fromBottom = scroll.ExtentHeight - scroll.VerticalOffset;
+            var (fresh, first, end, tail) = await Task.Run(() =>
+            {
+                var lines = new List<string>();
+                var firstAt = -1L;
+                var endAt = TranscriptReader.Scan(file, from, to, (lineAt, line) =>
+                {
+                    if (firstAt < 0) firstAt = lineAt;
+                    lines.Add(System.Text.Encoding.UTF8.GetString(line));
+                });
+                var loaded = new TranscriptModel();
+                loaded.Append(lines);
+                long tailAt;
+                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) tailAt = LastLineEnd(stream);
+                return (loaded, firstAt < 0 ? endAt : firstAt, endAt, tailAt);
+            });
+            if (!ReferenceEquals(path, file)) return; // another conversation meanwhile
             model = fresh;
-            start = from;
+            start = first;
+            offset = end;
+            attached = end >= tail;
             ClearTurns();
             Render(false);
             scroll.UpdateLayout();
-            scroll.ScrollToVerticalOffset(Math.Max(0, scroll.ExtentHeight - fromBottom));
+            if (anchor is { } keep && rendered.FindIndex(r => TurnKey(r.Signature) == keep.Key) is var found and >= 0)
+                scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(rendered[found].Panel) - keep.Y);
+            else if (placement == Placement.Keep)
+                scroll.ScrollToVerticalOffset(Math.Max(0, scroll.ExtentHeight - fromBottom));
+            else if (placement == Placement.First && rendered.Count > 0)
+                scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset + Top(rendered[0].Panel) - 8));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -558,6 +738,25 @@ sealed class ChatView : Border
         {
             loadingEarlier = false;
         }
+    }
+
+    static string TurnKey(string signature) => signature[..Math.Max(0, signature.IndexOf('|'))];
+
+    /// <summary>Where a drawn turn's top is, from the top of the visible part of the conversation.</summary>
+    double Top(FrameworkElement panel) => panel.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
+
+    /// <summary>The first turn on screen and where its top is (to keep it there when the window changes). The window's first
+    /// turn may be cut (it may start inside a turn), and is drawn again whole, so the next one is taken when it is on screen too.</summary>
+    (string Key, double Y)? Anchor()
+    {
+        for (var n = 0; n < rendered.Count; n++)
+        {
+            var panel = rendered[n].Panel;
+            if (!panel.IsVisible || Top(panel) + panel.ActualHeight <= 0) continue;
+            if (n == 0 && rendered.Count > 1 && Top(rendered[1].Panel) < scroll.ViewportHeight) n = 1;
+            return (TurnKey(rendered[n].Signature), Top(rendered[n].Panel));
+        }
+        return null;
     }
 
     void ShowPending(bool toEnd)
@@ -610,8 +809,9 @@ sealed class ChatView : Border
     /// messages for the Up key.</summary>
     void UpdateWorking()
     {
-        var items = model.Items;
-        history.Clear();
+        // A window away from the end says nothing about now (nor about your last messages, for the Up key).
+        IReadOnlyList<ChatItem> items = attached ? model.Items : [];
+        if (attached) history.Clear();
         foreach (var item in items)
             if (item is UserMessageItem u && InjectedMessage.Parse(u.Text) is null && !u.Text.StartsWith("[Request interrupted", StringComparison.Ordinal) && u.Text != "[image]") history.Add(u.Text);
         var working = items.Count > 0 && items[^1] switch
@@ -629,6 +829,103 @@ sealed class ChatView : Border
             try { working = DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromMinutes(10); }
             catch (IOException) { working = false; }
         stopButton.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    // ---------- the timeline ----------
+
+    void ShowTimeline(bool show)
+    {
+        timelineOpen = show;
+        timelineCard.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        side.Visibility = sideOpen && !show ? Visibility.Visible : Visibility.Collapsed;
+        if (!show) return;
+        indexWanted = true;
+        timelineSignature = "";
+        RefreshTimeline();
+        if (path is { } file) UpdateIndex(file);
+        timelineFilter.Focus();
+    }
+
+    string TimelineCountText()
+    {
+        var mine = index.Marks.Count(m => m.Mine);
+        var reading = indexing || path is { } file && File.Exists(file) && index.Scanned < new FileInfo(file).Length - 1;
+        return (mine == 1 ? "1 message" : $"{mine} messages") + (reading ? " so far, reading the conversation…" : "");
+    }
+
+    /// <summary>The timeline's rows (your messages that match the filter, newest first), rebuilt when they changed.</summary>
+    void RefreshTimeline()
+    {
+        if (!timelineOpen) return;
+        var marks = index.Marks;
+        var filter = timelineFilter.Text.Trim();
+        var signature = $"{marks.Count}|{(marks.Count > 0 ? marks[^1].Offset : 0)}|{filter}";
+        if (signature == timelineSignature) return;
+        timelineSignature = signature;
+        var culture = CultureInfo.CurrentCulture;
+        var today = DateTime.Today;
+        List<TimelineRow> list = [.. marks.Where(m => m.Mine && (filter.Length == 0 || m.Text.Contains(filter, StringComparison.CurrentCultureIgnoreCase)))
+            .Reverse()
+            .Select(m => new TimelineRow(m.At is { } at ? (at.LocalDateTime.Date == today ? "Today " : at.LocalDateTime.Date == today.AddDays(-1) ? "Yesterday " : at.LocalDateTime.ToString("ddd d MMM ", culture)) + at.LocalDateTime.ToString("HH:mm", culture) : "", m.Text, m.Offset))];
+        timelineList.ItemsSource = list;
+        timelineCount.Text = TimelineCountText();
+    }
+
+    /// <summary>The timeline's list: only the rows on screen exist (a virtualizing list), a click or Enter jumps there.</summary>
+    ListBox TimelineList()
+    {
+        var when = new FrameworkElementFactory(typeof(TextBlock));
+        when.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(TimelineRow.When)));
+        when.SetValue(StyleProperty, S("Text12"));
+        when.SetValue(TextBlock.ForegroundProperty, B("mutedBrush"));
+        var text = new FrameworkElementFactory(typeof(TextBlock));
+        text.SetBinding(TextBlock.TextProperty, new System.Windows.Data.Binding(nameof(TimelineRow.Text)));
+        text.SetValue(StyleProperty, S("Text13"));
+        text.SetValue(TextBlock.ForegroundProperty, B("textBrush"));
+        text.SetValue(TextBlock.TextWrappingProperty, TextWrapping.Wrap);
+        text.SetValue(TextBlock.TextTrimmingProperty, TextTrimming.CharacterEllipsis);
+        text.SetValue(MaxHeightProperty, 38.0);
+        var row = new FrameworkElementFactory(typeof(StackPanel));
+        row.SetValue(MarginProperty, new Thickness(8, 6, 8, 6));
+        row.AppendChild(when);
+        row.AppendChild(text);
+
+        var frame = new FrameworkElementFactory(typeof(Border), "Frame");
+        frame.SetValue(Border.CornerRadiusProperty, new CornerRadius(8));
+        frame.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        frame.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        var template = new ControlTemplate(typeof(ListBoxItem)) { VisualTree = frame };
+        foreach (var property in new[] { IsMouseOverProperty, ListBoxItem.IsSelectedProperty })
+        {
+            var highlight = new Trigger { Property = property, Value = true };
+            highlight.Setters.Add(new Setter(Border.BackgroundProperty, B("surface-2Brush"), "Frame"));
+            template.Triggers.Add(highlight);
+        }
+        var container = new Style(typeof(ListBoxItem));
+        container.Setters.Add(new Setter(Control.TemplateProperty, template));
+        container.Setters.Add(new Setter(CursorProperty, Cursors.Hand));
+        container.Setters.Add(new EventSetter(MouseLeftButtonUpEvent, new MouseButtonEventHandler((sender, _) =>
+        {
+            if (sender is ListBoxItem { DataContext: TimelineRow picked }) JumpTo(picked.Offset);
+        })));
+        container.Setters.Add(new EventSetter(KeyDownEvent, new KeyEventHandler((sender, e) =>
+        {
+            if (e.Key == Key.Enter && sender is ListBoxItem { DataContext: TimelineRow picked })
+            {
+                e.Handled = true;
+                JumpTo(picked.Offset);
+            }
+        })));
+        var list = new ListBox
+        {
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Foreground = B("textBrush"),
+            ItemTemplate = new DataTemplate { VisualTree = row }, ItemContainerStyle = container,
+        };
+        ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
+        VirtualizingPanel.SetIsVirtualizing(list, true);
+        VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
+        System.Windows.Automation.AutomationProperties.SetName(list, "Your messages");
+        return list;
     }
 
     // ---------- the side column ----------
