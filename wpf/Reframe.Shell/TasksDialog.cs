@@ -248,15 +248,119 @@ sealed class TaskEditor : Window
             BorderBrush = B("border-strongBrush"), FontSize = 13, Margin = new Thickness(0, 0, 0, 8),
         };
         rule = new TextBox { Style = S("SearchBox"), Text = task.RRule.Replace("\n", "\\n"), Tag = "Repeat rule (RRULE)", Margin = new Thickness(0, 0, 0, 4) };
-        var described = new TextBlock { Style = S("Text12"), Opacity = 0.7, Margin = new Thickness(0, 0, 0, 8), Text = ScheduledTasks.Describe(task.RRule) };
+        var described = new TextBlock { Style = S("Text12"), Opacity = 0.7, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         problem = new TextBlock { Style = S("Text12"), Foreground = Brushes.IndianRed, TextWrapping = TextWrapping.Wrap };
+        var made = DateTimeOffset.FromUnixTimeMilliseconds(task.CreatedAt > 0 ? task.CreatedAt : DateTimeOffset.Now.ToUnixTimeMilliseconds());
+        void Describe(string text)
+        {
+            var ok = Recurrence.Parse(text) is not null;
+            var next = ok ? ScheduleForm.NextTimes(text, made, DateTimeOffset.Now, 3) : [];
+            described.Text = !ok ? "" : ScheduledTasks.Describe(text)
+                + (next.Count > 0 ? " · next: " + string.Join(", ", next.Select(t => t.LocalDateTime.ToString("ddd d MMM HH:mm", System.Globalization.CultureInfo.CurrentCulture))) : " · no more runs");
+        }
+        Describe(task.RRule);
+
+        // The schedule builder: it writes the rule; a rule typed in is shown in it when it can show all of it.
+        var cannotShow = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6), Text = "This rule has parts the schedule above cannot show (a count, an end date, seconds or a time zone); edit it here, or set the schedule above to replace it." };
+        var syncing = false;
+        var every = new TextBox { Style = S("SearchBox"), Width = 70, Tag = "N", Margin = new Thickness(6, 0, 6, 0) };
+        var unit = new ComboBox { Style = S("SettingComboBox"), Width = 120 };
+        foreach (var u in Enum.GetValues<ScheduleUnit>()) unit.Items.Add(new ComboBoxItem { Content = u.ToString().ToLowerInvariant(), Tag = u });
+        var dayBoxes = new[] { DayOfWeek.Monday, DayOfWeek.Tuesday, DayOfWeek.Wednesday, DayOfWeek.Thursday, DayOfWeek.Friday, DayOfWeek.Saturday, DayOfWeek.Sunday }
+            .Select(d => new CheckBox { Style = S("SettingCheckBox"), Tag = d, Margin = new Thickness(0, 0, 10, 0), Content = new TextBlock { Style = S("Text13"), Text = System.Globalization.CultureInfo.CurrentCulture.DateTimeFormat.GetAbbreviatedDayName(d) } })
+            .ToList();
+        var monthDays = new TextBox { Style = S("SearchBox"), Tag = "Days of the month, e.g. 1, 15", Width = 220 };
+        var times = new TextBox { Style = S("SearchBox"), Tag = "e.g. 20:30", Width = 220 };
+        var start = new TextBox { Style = S("SearchBox"), Tag = "yyyy-mm-dd (optional)", Width = 220 };
+        static TextBlock Label(string text) => new() { Style = S("Text13"), Text = text, Width = 70, VerticalAlignment = VerticalAlignment.Center };
+        StackPanel Row(params UIElement[] items)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 6) };
+            foreach (var i in items) row.Children.Add(i);
+            return row;
+        }
+        var daysRow = Row([Label("On"), .. dayBoxes]);
+        var monthRow = Row(Label("On days"), monthDays);
+        var timesLabel = Label("At");
+        var timesRow = Row(timesLabel, times);
+        var everyRow = Row(Label("Every"), every, unit);
+        var startRow = Row(Label("Starting"), start);
+        foreach (var (box, label) in new (Control, string)[] { (every, "Every how many"), (unit, "Unit"), (monthDays, "Days of the month"), (times, "At times"), (start, "Starting date") })
+            AutomationProperties.SetName(box, label);
+        ScheduleUnit Unit() => unit.SelectedItem is ComboBoxItem { Tag: ScheduleUnit u } ? u : ScheduleUnit.Days;
+        void Layout()
+        {
+            var u = Unit();
+            daysRow.Visibility = u is ScheduleUnit.Days or ScheduleUnit.Weeks ? Visibility.Visible : Visibility.Collapsed;
+            monthRow.Visibility = u == ScheduleUnit.Months ? Visibility.Visible : Visibility.Collapsed;
+            timesRow.Visibility = u == ScheduleUnit.Minutes ? Visibility.Collapsed : Visibility.Visible;
+            timesLabel.Text = u == ScheduleUnit.Hours ? "At minute" : "At";
+            times.Tag = u == ScheduleUnit.Hours ? "Minutes past the hour, e.g. 30" : "e.g. 20:30 (several: 09:30, 20:30)";
+        }
+        void ShowForm(ScheduleForm form)
+        {
+            syncing = true;
+            every.Text = form.Every.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            unit.SelectedItem = unit.Items.Cast<ComboBoxItem>().First(i => (ScheduleUnit)i.Tag == form.Unit);
+            foreach (var b in dayBoxes) b.IsChecked = form.Days.Contains((DayOfWeek)b.Tag);
+            monthDays.Text = string.Join(", ", form.MonthDays);
+            times.Text = form.TimesText();
+            start.Text = form.Start?.ToString("yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture) ?? "";
+            Layout();
+            syncing = false;
+        }
+        void Build()
+        {
+            if (syncing) return;
+            Layout();
+            var u = Unit();
+            string? why = null;
+            var parsedTimes = ScheduleForm.ParseTimes(times.Text, u);
+            var days = monthDays.Text.Split([',', ' '], StringSplitOptions.RemoveEmptyEntries).Select(d => int.TryParse(d, out var day) && day is >= 1 and <= 31 ? day : -1).ToList();
+            DateOnly? from = null;
+            if (!int.TryParse(every.Text, out var n)) why = "Every takes a number.";
+            else if (parsedTimes is null) why = u == ScheduleUnit.Hours ? "At minute takes minutes past the hour, e.g. 30." : "At takes times like 20:30.";
+            else if (days.Contains(-1)) why = "Days of the month are numbers from 1 to 31.";
+            else if (start.Text.Trim().Length > 0)
+            {
+                if (DateOnly.TryParseExact(start.Text.Trim(), "yyyy-MM-dd", System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var d)) from = d;
+                else why = "Starting takes a date like 2026-12-04.";
+            }
+            if (why is null)
+            {
+                var form = new ScheduleForm(u, n, dayBoxes.Where(b => b.IsChecked == true).Select(b => (DayOfWeek)b.Tag).ToList(), days, parsedTimes!, from);
+                if (form.ToRule(out why) is { } text)
+                {
+                    syncing = true;
+                    rule.Text = text.Replace("\n", "\\n");
+                    syncing = false;
+                    cannotShow.Visibility = Visibility.Collapsed;
+                    Describe(text);
+                }
+            }
+            problem.Text = why ?? "";
+        }
+        every.TextChanged += (_, _) => Build();
+        unit.SelectionChanged += (_, _) => Build();
+        foreach (var b in dayBoxes) { b.Checked += (_, _) => Build(); b.Unchecked += (_, _) => Build(); }
+        foreach (var box in new[] { monthDays, times, start }) box.TextChanged += (_, _) => Build();
+        if (ScheduleForm.From(task.RRule) is { } initial) ShowForm(initial);
+        else ShowForm(new ScheduleForm(ScheduleUnit.Days, 1, [], [], [], null));
+        cannotShow.Visibility = ScheduleForm.From(task.RRule) is null ? Visibility.Visible : Visibility.Collapsed;
         rule.TextChanged += (_, _) =>
         {
             var text = rule.Text.Replace("\\n", "\n");
             var ok = Recurrence.Parse(text) is not null;
-            described.Text = ok ? ScheduledTasks.Describe(text) : "";
+            Describe(text);
+            if (syncing) return;
             problem.Text = ok ? "" : "Not a rule Reframe follows, e.g. FREQ=WEEKLY;BYDAY=MO;BYHOUR=9;BYMINUTE=15";
+            var shown = ScheduleForm.From(text);
+            if (shown is not null) ShowForm(shown);
+            cannotShow.Visibility = shown is null && ok ? Visibility.Visible : Visibility.Collapsed;
         };
+        var schedule = new StackPanel { Margin = new Thickness(0, 0, 0, 4) };
+        schedule.Children.Add(new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), Text = "Schedule (writes the repeat rule below; \"every N\" counts from the starting date, else from when the task was made)", TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 0, 0, 6) });
+        foreach (var r in new UIElement[] { everyRow, daysRow, monthRow, timesRow, startRow }) schedule.Children.Add(r);
         notifyAll = new CheckBox
         {
             Style = S("SettingCheckBox"), IsChecked = task.NotificationPolicy == "all", Margin = new Thickness(0, 0, 0, 8),
@@ -275,7 +379,7 @@ sealed class TaskEditor : Window
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
         var panel = new StackPanel { Margin = new Thickness(16) };
-        foreach (var e in new UIElement[] { name, prompt, rule, described, notifyAll, problem, buttons }) panel.Children.Add(e);
+        foreach (var e in new UIElement[] { name, prompt, schedule, rule, cannotShow, described, notifyAll, problem, buttons }) panel.Children.Add(e);
         Content = panel;
         Loaded += (_, _) => Keyboard.Focus(prompt);
     }
