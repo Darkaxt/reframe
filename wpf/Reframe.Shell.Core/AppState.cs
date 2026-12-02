@@ -292,7 +292,7 @@ public sealed class Preferences : StateObject
     /// <summary>Minutes a thread stays running, idle, after a scheduled task's run (or a wake-up that resumed it) before it
     /// is ended (0: never); null follows the default, <see cref="EndAfterRunDefault"/>.</summary>
     public int? EndAfterRunMinutes { get; set; }
-    public const int EndAfterRunDefault = 15;
+    public const int EndAfterRunDefault = 60;
     public int EndAfterRun => EndAfterRunMinutes ?? EndAfterRunDefault;
 }
 
