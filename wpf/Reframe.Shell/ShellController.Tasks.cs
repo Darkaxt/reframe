@@ -30,6 +30,9 @@ sealed partial class ShellController
         /// <summary>A message_thread message without wake: held again instead of resuming its thread, should the thread
         /// end before it is typed in.</summary>
         public HeldMessage? HoldIfEnded { get; init; }
+        /// <summary>A watch's wake: the new item lines it brings (more merge in while it waits), typed in as
+        /// <see cref="Watches.WakeText"/>. A watch's run is a saved task's run (unlike <see cref="Wake"/>).</summary>
+        public List<string>? WatchItems { get; set; }
         /// <summary>The log told it waits for the user's unsent prompt.</summary>
         public bool WaitedForUser { get; set; }
     }
@@ -168,9 +171,16 @@ sealed partial class ShellController
     {
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false }) return;
         var now = DateTimeOffset.Now;
-        foreach (var task in tasks.Where(t => t.Active && !pendingRuns.ContainsKey(t.Id)))
+        // A watch polls even while its last wake waits for its thread: new items merge into that wake.
+        foreach (var task in tasks.Where(t => t.Active && (t.IsWatch || !pendingRuns.ContainsKey(t.Id))))
         {
             var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
+            if (task.IsWatch)
+            {
+                if (!watchesRunning.Contains(task.Id) && Watches.NextDue(task, runs, Watches.ReadState(TasksDir, task.Id)?.Failures ?? 0) is { } watchDue && watchDue <= now)
+                    PollWatch(task, runs, now);
+                continue;
+            }
             if (ScheduledTasks.NextDue(task, runs) is not { } due || due > now) continue;
             Take(task, runs, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
         }
@@ -379,6 +389,11 @@ sealed partial class ShellController
     /// <summary>Run now (the Tasks dialog): taken at once, the schedule going on from now.</summary>
     public void RunTaskNow(ScheduledTask task)
     {
+        if (task.IsWatch)
+        {
+            if (!watchesRunning.Contains(task.Id)) PollWatch(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now);
+            return;
+        }
         if (pendingRuns.ContainsKey(task.Id)) return;
         Take(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now, "run now");
         if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
@@ -415,7 +430,7 @@ sealed partial class ShellController
                     Model: follows.Contains("model") ? defaults.Model : record.Launch.Model,
                     Effort: follows.Contains("effort") ? defaults.Effort : record.Launch.Effort,
                     PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
-                    InitialPrompt: ScheduledTasks.RunText(task), Follows: follows);
+                    InitialPrompt: RunTextOf(run), Follows: follows);
                 var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true);
                 Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
                 return;
@@ -437,7 +452,7 @@ sealed partial class ShellController
                 if (CanTypeInNow(record))
                 {
                     typedInto[record.Id] = DateTimeOffset.Now;
-                    var typed = await TypeIntoAsync(record.Id, ThroughFile(record, run.Wake ?? ScheduledTasks.RunText(task)));
+                    var typed = await TypeIntoAsync(record.Id, ThroughFile(record, RunTextOf(run)));
                     if (!typed) typedInto.Remove(record.Id);
                     Finish(run, typed, typed ? "delivered" : "could not type into its thread");
                 }
@@ -481,6 +496,10 @@ sealed partial class ShellController
             run.Busy = false;
         }
     }
+
+    /// <summary>What a run types in: a wake-up's text, a watch's new items, else the task's prompt.</summary>
+    static string RunTextOf(PendingRun run) =>
+        run.Wake ?? (run.WatchItems is { } items ? Watches.WakeText(run.Task, items) : ScheduledTasks.RunText(run.Task));
 
     /// <summary>Where long messages for threads are kept (<see cref="LongMessages"/>).</summary>
     public static string MessagesDir => Path.Combine(App.ProfileDir, "messages");

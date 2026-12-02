@@ -17,6 +17,12 @@ public sealed record ScheduledTask(
 {
     public bool Active => Status == "ACTIVE";
     public bool NewChat => Kind == "new_chat";
+    /// <summary>A watch's command (<c>watch</c>, an argv), or null.</summary>
+    public IReadOnlyList<string>? Watch => Fields.TryGetValue("watch", out var v) && v is IReadOnlyList<string> { Count: > 0 } argv && argv[0].Trim().Length > 0 ? argv : null;
+    /// <summary>A watch's built-in source (<c>watch_source</c>, <see cref="WatchSources"/>), or null.</summary>
+    public string? WatchSource => Watch is null && Fields.TryGetValue("watch_source", out var v) && v is string { Length: > 0 } s ? s : null;
+    /// <summary>A command watch (<see cref="Watches"/>): its runs run the command and wake the thread only for new items.</summary>
+    public bool IsWatch => Watch is not null || WatchSource is not null;
 }
 
 /// <summary>What reframe did with a task: when it last took a run, how many runs, and how the last one went.</summary>
@@ -31,8 +37,8 @@ public static class ScheduledTasks
 
     // ---------- the files ----------
 
-    /// <summary>The flat <c>key = value</c> TOML Codex and reframe write (strings, integers, booleans); null when a
-    /// line is anything else.</summary>
+    /// <summary>The flat <c>key = value</c> TOML Codex and reframe write (strings, integers, booleans, and inline
+    /// arrays of strings such as <c>watch</c>, read as <c>List&lt;string&gt;</c>); null when a line is anything else.</summary>
     public static Dictionary<string, object>? ParseToml(string text)
     {
         var fields = new Dictionary<string, object>();
@@ -45,7 +51,12 @@ public static class ScheduledTasks
             var key = line[..eq].Trim();
             var value = line[(eq + 1)..].Trim();
             if (key.Length == 0 || !key.All(c => char.IsAsciiLetterOrDigit(c) || c is '_' or '-')) return null;
-            if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
+            if (value.StartsWith('['))
+            {
+                if (ParseList(value) is not { } list) return null;
+                fields[key] = list;
+            }
+            else if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
             {
                 if (Unescape(value[1..^1]) is not { } s) return null;
                 fields[key] = s;
@@ -55,6 +66,34 @@ public static class ScheduledTasks
             else return null;
         }
         return fields;
+    }
+
+    /// <summary>An inline array of strings, <c>["a", "b"]</c> (a trailing comma allowed), or null.</summary>
+    static List<string>? ParseList(string value)
+    {
+        if (value.Length < 2 || value[0] != '[' || value[^1] != ']') return null;
+        var items = new List<string>();
+        var rest = value[1..^1].TrimStart();
+        while (rest.Length > 0)
+        {
+            if (rest[0] != '"') return null;
+            var end = -1;
+            for (var i = 1; i < rest.Length; i++)
+            {
+                if (rest[i] == '\\') i++;
+                else if (rest[i] == '"')
+                {
+                    end = i;
+                    break;
+                }
+            }
+            if (end < 0 || Unescape(rest[1..end]) is not { } item) return null;
+            items.Add(item);
+            rest = rest[(end + 1)..].TrimStart();
+            if (rest.StartsWith(',')) rest = rest[1..].TrimStart();
+            else if (rest.Length > 0) return null;
+        }
+        return items;
     }
 
     static string? Unescape(string text)
@@ -114,6 +153,7 @@ public static class ScheduledTasks
                 bool b => b ? "true" : "false",
                 long n => n.ToString(CultureInfo.InvariantCulture),
                 int n => n.ToString(CultureInfo.InvariantCulture),
+                IEnumerable<string> list => "[" + string.Join(", ", list.Select(item => $"\"{Escape(item)}\"")) + "]",
                 var other => $"\"{Escape(other.ToString() ?? "")}\"",
             };
             sb.Append(key).Append(" = ").Append(value).Append('\n');
@@ -125,7 +165,8 @@ public static class ScheduledTasks
     {
         string S(string key) => f.TryGetValue(key, out var v) && v is string s ? s : "";
         long L(string key) => f.TryGetValue(key, out var v) && v is long n ? n : 0;
-        if (S("id") is not { Length: > 0 } id || S("prompt").Length == 0 || S("rrule").Length == 0) return null;
+        var watches = (f.TryGetValue("watch", out var w) && w is IReadOnlyList<string> { Count: > 0 }) || S("watch_source").Length > 0;
+        if (S("id") is not { Length: > 0 } id || (S("prompt").Length == 0 && !watches) || S("rrule").Length == 0) return null;
         return new ScheduledTask(id, S("kind") is { Length: > 0 } k ? k : "heartbeat", S("name") is { Length: > 0 } n ? n : id, S("prompt"),
             S("status") is { Length: > 0 } st ? st : "ACTIVE", S("rrule"), S("target_thread_id"),
             S("notification_policy") is { Length: > 0 } np ? np : "important", L("created_at"), L("updated_at"), f);
@@ -162,7 +203,10 @@ public static class ScheduledTasks
     public static void Update(string dir, ScheduledTask task, IReadOnlyDictionary<string, object> changes, long now)
     {
         var fields = new Dictionary<string, object>(task.Fields);
-        foreach (var (k, v) in changes) fields[k] = v;
+        // An empty list or text for watch or watch_source removes it.
+        foreach (var (k, v) in changes)
+            if (k is "watch" or "watch_source" && v is IReadOnlyList<string> { Count: 0 } or string { Length: 0 }) fields.Remove(k);
+            else fields[k] = v;
         fields["updated_at"] = now;
         Save(dir, fields);
     }
@@ -198,7 +242,15 @@ public static class ScheduledTasks
 
     /// <summary>The fields of a task made for <paramref name="threadId"/> with the name, prompt, rrule and
     /// notification_policy chosen (as the host's schedule_task writes them).</summary>
-    public static Dictionary<string, object> NewTask(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now) => new()
+    public static Dictionary<string, object> NewTask(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now)
+    {
+        var fields = NewTaskFields(dir, threadId, chosen, now);
+        foreach (var key in new[] { "watch", "watch_source" })
+            if (chosen.TryGetValue(key, out var v) && v is IReadOnlyList<string> { Count: > 0 } or string { Length: > 0 }) fields[key] = v;
+        return fields;
+    }
+
+    static Dictionary<string, object> NewTaskFields(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now) => new()
     {
         ["version"] = 1L,
         ["id"] = NewId(dir, (string)chosen["name"]),
