@@ -179,9 +179,9 @@ public class WatchesTests
     [Fact]
     public void ParsesUpstreamSources()
     {
-        var releases = WatchSources.Parse("github-releases:MorpheApp/morphe-manager?stable=only&match=^v2\.&after=v2.9.0", out var problem)!;
+        var releases = WatchSources.Parse(@"github-releases:MorpheApp/morphe-manager?stable=only&match=^v2\.&after=v2.9.0", out var problem)!;
         Assert.Null(problem);
-        Assert.Equal((true, "^v2\.", "v2.9.0", true), (releases.StableOnly, releases.Match, releases.After, releases.BaselineNone));
+        Assert.Equal((true, @"^v2\.", "v2.9.0", true), (releases.StableOnly, releases.Match, releases.After, releases.BaselineNone));
         Assert.Equal(["gh", "release", "list", "-R", "MorpheApp/morphe-manager", "-L", "30", "--json", "tagName,name,publishedAt,isPrerelease,isDraft,isLatest"],
             WatchSources.Argv(releases));
         Assert.False(WatchSources.Parse("github-releases:o/r", out _)!.BaselineNone);
@@ -235,7 +235,7 @@ public class WatchesTests
         Assert.Equal(["v2.10.1", "v2.10.0"], Releases("github-releases:o/r?stable=only&after=v2.9.0").Select(Watches.KeyOf));
         Assert.Equal(["v2.10.1", "v2.10.0", "v2.9.1-dev.3", "v2.9.1-Beta1"], Releases("github-releases:o/r?after=v2.9.0").Select(Watches.KeyOf));
         Assert.Equal(4, Releases("github-releases:o/r?stable=only&after=v9.9.9").Length);
-        Assert.Equal(["v2.10.1", "v2.10.0"], Releases("github-releases:o/r?match=^v2\.10\.").Select(Watches.KeyOf));
+        Assert.Equal(["v2.10.1", "v2.10.0"], Releases(@"github-releases:o/r?match=^v2\.10\.").Select(Watches.KeyOf));
         Assert.Equal("", WatchSources.Format(WatchSources.Parse("github-releases:o/r", out _)!, "[]"));
         Assert.ThrowsAny<System.Text.Json.JsonException>(() => WatchSources.Format(WatchSources.Parse("github-releases:o/r", out _)!, "{}"));
     }
