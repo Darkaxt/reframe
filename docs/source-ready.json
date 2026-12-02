@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "e96ad05e66f918e915a437cb30b29364e3dd7b04",
+  "sourceBase": "d0746c868f50f6834c57d4578c0736d74eb80163",
   "scope": "End threads idle after their scheduled run",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.162.md",
-      "sha256": "a7700693ff788638aaf7b5a9cce5148249b2fac55a74af0a0dd7c38d227eb47e"
+      "sha256": "27e4c5a39a56973124d11c8937f6f35cd17c53a5260d64b31b749e1ee714c8c4"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/AppState.cs",
-      "sha256": "401cf43cfb845678d099145f25f5dea638b627fa7f815f253f7fc19e94056ac4"
+      "sha256": "a92b91bd43e9de1db91a5d9ff7d6cd42e9c6f5f561fe0e8d3f8b8f54f58553d2"
     },
     {
       "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
