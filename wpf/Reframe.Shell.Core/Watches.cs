@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
@@ -51,10 +53,11 @@ public static class Watches
     }
 
     /// <summary>The lines that wake: keys not seen before and, unless <paramref name="newOnly"/>, known keys whose line
-    /// changed. Removed keys never wake; no <paramref name="previous"/> (a baseline) wakes nothing.</summary>
-    public static List<string> NewItems(IReadOnlyDictionary<string, string>? previous, IEnumerable<KeyValuePair<string, string>> current, bool newOnly = false)
+    /// changed. Removed keys never wake; no <paramref name="previous"/> (a baseline) wakes nothing, unless
+    /// <paramref name="baselineNone"/>: then every item is new.</summary>
+    public static List<string> NewItems(IReadOnlyDictionary<string, string>? previous, IEnumerable<KeyValuePair<string, string>> current, bool newOnly = false, bool baselineNone = false)
     {
-        if (previous is null) return [];
+        if (previous is null) return baselineNone ? current.Select(item => item.Value).ToList() : [];
         return current.Where(item => previous.TryGetValue(item.Key, out var old) ? !newOnly && old != item.Value : true).Select(item => item.Value).ToList();
     }
 
@@ -186,9 +189,12 @@ public static class Watches
     }
 }
 
-/// <summary>A built-in watch source, <c>watch_source</c>: GitHub issues, pull requests or a file, read through the gh
-/// CLI (run as an argv, never a shell) and turned into keyed lines.</summary>
-public sealed record WatchSource(string Kind, string Owner, string Repo, string? Path, string? Ref, string State, string? Label, string? Author, bool NewOnly)
+/// <summary>A built-in watch source, <c>watch_source</c>: GitHub issues, pull requests, a file, releases, a branch's
+/// head commit or tags, read through the gh CLI (run as an argv, never a shell) and turned into keyed lines.
+/// <see cref="Ref"/> is a file's ref or a commits source's branch; <see cref="BaselineNone"/> (<c>baseline=none</c>, implied
+/// by <c>after=TAG</c>): the first run reports every item as new.</summary>
+public sealed record WatchSource(string Kind, string Owner, string Repo, string? Path, string? Ref, string State, string? Label, string? Author, bool NewOnly,
+    bool StableOnly = false, string? Match = null, string? After = null, bool BaselineNone = false)
 {
     public string RepoName => $"{Owner}/{Repo}";
 }
@@ -196,16 +202,49 @@ public sealed record WatchSource(string Kind, string Owner, string Repo, string?
 public static class WatchSources
 {
     public const int MaxLine = 300;
-    public static readonly string[] Kinds = ["github-issues", "github-prs", "github-file"];
+    public const int MaxMatch = 200;
+    public const int MaxSubject = 120;
+    public static readonly string[] Kinds = ["github-issues", "github-prs", "github-file", "github-releases", "github-commits", "github-tags"];
+    static readonly TimeSpan RegexTimeout = TimeSpan.FromMilliseconds(200);
+    /// <summary>A tag that looks like a prerelease: -dev, -alpha, -beta, -rc, -pre, -nightly or -snapshot after a - or a dot.</summary>
+    static readonly Regex PrereleaseTag = new(@"[-.](dev|alpha|beta|rc|pre|nightly|snapshot)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant, RegexTimeout);
+
+    const string Usage = "A source is github-issues:OWNER/REPO[?label=L&author=A&state=open|closed|all&new=only], github-prs:OWNER/REPO[?…], "
+        + "github-file:OWNER/REPO/PATH[@REF], github-releases:OWNER/REPO[?stable=only&match=REGEX&after=TAG], github-commits:OWNER/REPO[@BRANCH] "
+        + "or github-tags:OWNER/REPO[?stable=only&match=REGEX]; any of them also takes baseline=none.";
+
+    static string[] ParamsOf(string kind) => kind switch
+    {
+        "github-issues" or "github-prs" => ["label", "author", "state", "new", "baseline"],
+        "github-releases" => ["stable", "match", "after", "baseline"],
+        "github-tags" => ["stable", "match", "baseline"],
+        _ => ["baseline"],
+    };
 
     static bool NameOk(string part) =>
         part.Length > 0 && part != "." && part != ".." && part.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.');
 
+    static bool RefOk(string reference) =>
+        reference.Length > 0 && !reference.StartsWith('-') && !reference.Contains("..") && reference.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/');
+
+    static bool MatchOk(string pattern)
+    {
+        if (pattern.Length == 0 || pattern.Length > MaxMatch || pattern.Any(char.IsControl)) return false;
+        try
+        {
+            _ = new Regex(pattern, RegexOptions.CultureInvariant, RegexTimeout);
+            return true;
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>The source, or why it is not one (as the host's tasks.rs source_problem).</summary>
     public static WatchSource? Parse(string text, out string? problem)
     {
-        const string usage = "A source is github-issues:OWNER/REPO[?label=L&author=A&state=open|closed|all&new=only], github-prs:OWNER/REPO[?…] or github-file:OWNER/REPO/PATH[@REF].";
-        problem = usage;
+        problem = Usage;
         var source = text.Trim();
         if (source.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c is '"' or '\'' or '`'))
         {
@@ -215,66 +254,91 @@ public static class WatchSources
         var colon = source.IndexOf(':');
         if (colon < 0) return null;
         var (kind, rest) = (source[..colon], source[(colon + 1)..]);
-        if (kind is "github-issues" or "github-prs")
+        if (!Kinds.Contains(kind)) return null;
+        var q = rest.IndexOf('?');
+        var (where, query) = q < 0 ? (rest, "") : (rest[..q], rest[(q + 1)..]);
+        var allowed = ParamsOf(kind);
+        string state = "open";
+        string? label = null, author = null, match = null, after = null;
+        bool newOnly = false, stableOnly = false, baselineNone = false;
+        foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
-            var q = rest.IndexOf('?');
-            var (repo, query) = q < 0 ? (rest, "") : (rest[..q], rest[(q + 1)..]);
-            var parts = repo.Split('/');
-            if (parts.Length != 2 || !NameOk(parts[0]) || !NameOk(parts[1])) return null;
-            string state = "open";
-            string? label = null, author = null;
-            var newOnly = false;
-            foreach (var pair in query.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            var eq = pair.IndexOf('=');
+            if (eq < 0)
             {
-                var eq = pair.IndexOf('=');
-                if (eq < 0)
-                {
-                    problem = $"{pair} is not key=value.";
-                    return null;
-                }
-                var (key, value) = (pair[..eq], pair[(eq + 1)..]);
-                var ok = key switch
-                {
-                    "label" => value.Length > 0 && !value.StartsWith('-'),
-                    "author" => NameOk(value),
-                    "state" => value is "open" or "closed" or "all",
-                    "new" => value == "only",
-                    _ => false,
-                };
-                if (!ok)
-                {
-                    problem = key is "label" or "author" or "state" or "new" ? $"{pair} has a value that is not allowed." : $"{key} is not label, author, state or new.";
-                    return null;
-                }
-                switch (key)
-                {
-                    case "label": label = value; break;
-                    case "author": author = value; break;
-                    case "state": state = value; break;
-                    default: newOnly = true; break;
-                }
+                problem = $"{pair} is not key=value. {Usage}";
+                return null;
             }
-            problem = null;
-            return new WatchSource(kind, parts[0], parts[1], null, null, state, label, author, newOnly);
+            var (key, value) = (pair[..eq], pair[(eq + 1)..]);
+            if (!allowed.Contains(key))
+            {
+                problem = $"{key} is not a parameter of {kind} ({string.Join(", ", allowed)}). {Usage}";
+                return null;
+            }
+            var ok = key switch
+            {
+                "label" => value.Length > 0 && !value.StartsWith('-'),
+                "author" or "after" => NameOk(value),
+                "state" => value is "open" or "closed" or "all",
+                "new" or "stable" => value == "only",
+                "baseline" => value == "none",
+                "match" => MatchOk(value),
+                _ => false,
+            };
+            if (!ok)
+            {
+                problem = $"{pair} has a value that is not allowed.";
+                return null;
+            }
+            switch (key)
+            {
+                case "label": label = value; break;
+                case "author": author = value; break;
+                case "state": state = value; break;
+                case "new": newOnly = true; break;
+                case "stable": stableOnly = true; break;
+                case "match": match = value; break;
+                case "after": after = value; baselineNone = true; break;
+                default: baselineNone = true; break;
+            }
         }
+        string? path = null, reference = null;
         if (kind == "github-file")
         {
-            var at = rest.LastIndexOf('@');
-            var (path, reference) = at < 0 ? (rest, null) : (rest[..at], rest[(at + 1)..]);
-            var parts = path.Split('/');
-            if (parts.Length < 3 || !parts.All(NameOk)) return null;
-            if (reference is not null && (reference.Length == 0 || reference.StartsWith('-') || !reference.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or '/'))) return null;
-            problem = null;
-            return new WatchSource(kind, parts[0], parts[1], string.Join('/', parts[2..]), reference, "open", null, null, false);
+            var at = where.LastIndexOf('@');
+            (where, reference) = at < 0 ? (where, null) : (where[..at], where[(at + 1)..]);
+            var all = where.Split('/');
+            if (all.Length < 3 || !all.All(NameOk)) return null;
+            path = string.Join('/', all[2..]);
+            where = $"{all[0]}/{all[1]}";
         }
-        return null;
+        else if (kind == "github-commits")
+        {
+            var at = where.IndexOf('@');
+            (where, reference) = at < 0 ? (where, null) : (where[..at], where[(at + 1)..]);
+        }
+        if (reference is not null && !RefOk(reference)) return null;
+        var parts = where.Split('/');
+        if (parts.Length != 2 || !NameOk(parts[0]) || !NameOk(parts[1])) return null;
+        problem = null;
+        return new WatchSource(kind, parts[0], parts[1], path, reference, state, label, author, newOnly, stableOnly, match, after, baselineNone);
     }
 
     /// <summary>The gh command that reads the source.</summary>
     public static List<string> Argv(WatchSource source)
     {
-        if (source.Kind == "github-file")
-            return ["gh", "api", $"repos/{source.RepoName}/contents/{source.Path}{(source.Ref is { } r ? "?ref=" + r : "")}", "--jq", ".sha"];
+        switch (source.Kind)
+        {
+            case "github-file":
+                return ["gh", "api", $"repos/{source.RepoName}/contents/{source.Path}{(source.Ref is { } r ? "?ref=" + r : "")}", "--jq", ".sha"];
+            case "github-releases":
+                return ["gh", "release", "list", "-R", source.RepoName, "-L", "30", "--json", "tagName,name,publishedAt,isPrerelease,isDraft,isLatest"];
+            case "github-commits":
+                // Only the sha and the message: the full commit (its files and patches) could pass the output cap.
+                return ["gh", "api", $"repos/{source.RepoName}/commits/{source.Ref ?? "HEAD"}", "--jq", "{sha: .sha, message: .commit.message}"];
+            case "github-tags":
+                return ["gh", "api", $"repos/{source.RepoName}/tags?per_page=30"];
+        }
         var argv = new List<string> { "gh", source.Kind == "github-prs" ? "pr" : "issue", "list", "-R", source.RepoName, "--state", source.State };
         if (source.Label is { } label) argv.AddRange(["--label", label]);
         if (source.Author is { } author) argv.AddRange(["--author", author]);
@@ -282,8 +346,21 @@ public static class WatchSources
         return argv;
     }
 
+    /// <summary>Whether a release or tag passes the source's stable=only and match=REGEX.</summary>
+    static bool Keeps(WatchSource source, string tag, bool prerelease) =>
+        !(source.StableOnly && (prerelease || PrereleaseTag.IsMatch(tag)))
+        && (source.Match is not { } m || Regex.IsMatch(tag, m, RegexOptions.CultureInvariant, RegexTimeout));
+
+    static string Str(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? Clean(v.GetString()!) : "";
+
+    static string Cap(string line) => line.Length > MaxLine ? line[..(MaxLine - 1)] + "…" : line;
+
+    static JsonElement.ArrayEnumerator ArrayOf(JsonDocument doc) =>
+        doc.RootElement.ValueKind == JsonValueKind.Array ? doc.RootElement.EnumerateArray() : throw new JsonException("not a list");
+
     /// <summary>gh's output as keyed lines: an issue or PR <c>#N updatedAt @author "title" url</c>, a file
-    /// <c>path sha</c>. Throws JsonException on output that is not gh's.</summary>
+    /// <c>path sha</c>, a release <c>tag publishedAt "name" [prerelease]</c>, a branch head <c>branch sha subject</c>, a tag
+    /// <c>name sha</c>. Throws JsonException on output that is not gh's.</summary>
     public static string Format(WatchSource source, string output)
     {
         if (source.Kind == "github-file")
@@ -293,17 +370,69 @@ public static class WatchSources
             return $"{source.Path} {sha}";
         }
         using var doc = JsonDocument.Parse(output);
-        if (doc.RootElement.ValueKind != JsonValueKind.Array) throw new JsonException("not a list");
         var lines = new List<string>();
-        foreach (var item in doc.RootElement.EnumerateArray())
+        switch (source.Kind)
         {
-            if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("number", out var number) || !number.TryGetInt64(out var n)) continue;
-            string Str(JsonElement e, string key) => e.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.String ? Clean(v.GetString()!) : "";
-            var login = item.TryGetProperty("author", out var a) && a.ValueKind == JsonValueKind.Object ? Str(a, "login") : "";
-            var line = $"#{n} {Str(item, "updatedAt")} @{(login.Length > 0 ? login : "ghost")} \"{Str(item, "title")}\" {Str(item, "url")}";
-            lines.Add(line.Length > MaxLine ? line[..(MaxLine - 1)] + "…" : line);
+            case "github-releases":
+                FormatReleases(source, doc, lines);
+                break;
+            case "github-commits":
+            {
+                var root = doc.RootElement;
+                if (root.ValueKind != JsonValueKind.Object) throw new JsonException("not a commit");
+                var sha = Str(root, "sha");
+                if (sha.Length == 0 || !sha.All(char.IsAsciiHexDigit)) throw new JsonException("not a sha");
+                var message = root.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString()! : "";
+                var subject = Clean(message.Split('\n')[0]);
+                if (subject.Length > MaxSubject) subject = subject[..(MaxSubject - 1)] + "…";
+                lines.Add(Cap($"{source.Ref ?? "HEAD"} {sha} {subject}".TrimEnd()));
+                break;
+            }
+            case "github-tags":
+                foreach (var tag in ArrayOf(doc))
+                {
+                    if (tag.ValueKind != JsonValueKind.Object) continue;
+                    var name = Str(tag, "name");
+                    if (name.Length == 0 || name.Contains(' ') || !Keeps(source, name, false)) continue;
+                    var sha = tag.TryGetProperty("commit", out var c) && c.ValueKind == JsonValueKind.Object ? Str(c, "sha") : "";
+                    lines.Add(Cap($"{name} {sha}".TrimEnd()));
+                }
+                break;
+            default:
+                foreach (var item in ArrayOf(doc))
+                {
+                    if (item.ValueKind != JsonValueKind.Object || !item.TryGetProperty("number", out var number) || !number.TryGetInt64(out var n)) continue;
+                    var login = item.TryGetProperty("author", out var a) && a.ValueKind == JsonValueKind.Object ? Str(a, "login") : "";
+                    lines.Add(Cap($"#{n} {Str(item, "updatedAt")} @{(login.Length > 0 ? login : "ghost")} \"{Str(item, "title")}\" {Str(item, "url")}"));
+                }
+                break;
         }
         return string.Join('\n', lines);
+    }
+
+    /// <summary>Releases (drafts never), those after <c>after=TAG</c>'s publication if the tag is listed, then
+    /// stable=only and match=REGEX; in gh's order (newest first).</summary>
+    static void FormatReleases(WatchSource source, JsonDocument doc, List<string> lines)
+    {
+        static DateTimeOffset? When(string text) =>
+            DateTimeOffset.TryParse(text, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var d) ? d : null;
+        var releases = new List<(string Tag, string Published, string Name, bool Prerelease)>();
+        foreach (var item in ArrayOf(doc))
+        {
+            if (item.ValueKind != JsonValueKind.Object) continue;
+            if (item.TryGetProperty("isDraft", out var draft) && draft.ValueKind == JsonValueKind.True) continue;
+            var tag = Str(item, "tagName");
+            if (tag.Length == 0 || tag.Contains(' ')) continue;
+            releases.Add((tag, Str(item, "publishedAt"), Str(item, "name"), item.TryGetProperty("isPrerelease", out var pre) && pre.ValueKind == JsonValueKind.True));
+        }
+        var marked = source.After is { } after ? releases.FindIndex(r => r.Tag == after) : -1;
+        var since = marked >= 0 ? When(releases[marked].Published) : null;
+        foreach (var r in releases)
+        {
+            if (since is { } s && !(When(r.Published) is { } p && p > s)) continue;
+            if (!Keeps(source, r.Tag, r.Prerelease)) continue;
+            lines.Add(Cap($"{r.Tag} {r.Published} \"{r.Name}\"{(r.Prerelease ? " prerelease" : "")}"));
+        }
     }
 
     /// <summary>A title on one line: control characters (newlines among them) become spaces, runs of spaces one.</summary>

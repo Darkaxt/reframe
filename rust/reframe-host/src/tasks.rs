@@ -304,13 +304,20 @@ pub fn tools() -> Vec<Value> {
     let watch = "Optional: make this a watch. Reframe runs this command (argv array, no shell; in this thread's folder, \
         60 s timeout) on the schedule. Its stdout is one item per line, keyed by the line's first word; only new or \
         changed items wake this thread (the prompt, if any, follows them as an instruction), removed items never do, and \
-        the first run is a baseline that wakes nothing. A non-zero exit is a source error: no wake, and the schedule \
+        the first run is a baseline that wakes nothing (unless watch_baseline is none). A non-zero exit is a source error: no wake, and the schedule \
         backs off until it succeeds again. Give watch or watch_source, not both.";
     let source = "Optional: a built-in watch (as watch, run through the gh CLI, which must be logged in): \
         github-issues:OWNER/REPO or github-prs:OWNER/REPO, optionally ?label=L&author=A&state=open|closed|all \
         (default open), one item per issue or PR keyed by #number; a new comment or edit changes it, unless new=only \
         (only new ones wake). github-file:OWNER/REPO/PATH[@REF]: wakes when the file changes. Example, wake me when \
-        someone opens an issue in owner/repo: watch_source github-issues:owner/repo?new=only.";
+        someone opens an issue in owner/repo: watch_source github-issues:owner/repo?new=only. \
+        github-releases:OWNER/REPO[?stable=only&match=REGEX&after=TAG]: one item per release (drafts never); stable=only \
+        drops prereleases and -dev/-alpha/-beta/-rc/-pre/-nightly/-snapshot tags; after=TAG keeps releases published after \
+        it. github-commits:OWNER/REPO[@BRANCH]: wakes when the branch head moves. github-tags:OWNER/REPO[?stable=only&match=REGEX]. \
+        Any source takes baseline=none (implied by after): the first run wakes with everything it finds. Example, track a \
+        fork's upstream stable releases: watch_source github-releases:owner/repo?stable=only&after=<your current base tag>.";
+    let baseline = "Optional, for watch: none makes the first run wake with all its items instead of recording them \
+        silently (an empty string removes it).";
     vec![
         json!({
             "name": "schedule_task",
@@ -328,6 +335,7 @@ pub fn tools() -> Vec<Value> {
                     "notify": { "type": "string", "enum": NOTIFY, "description": "Notifications Reframe shows for runs: important (default: runs that could not be delivered), all, or failed_runs_only." },
                     "watch": { "type": "array", "items": { "type": "string" }, "description": watch },
                     "watch_source": { "type": "string", "description": source },
+                    "watch_baseline": { "type": "string", "enum": ["none", ""], "description": baseline },
                 },
                 "required": ["name", "rrule"],
             },
@@ -339,7 +347,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "update_task",
-            "description": "Change a scheduled task (by id, from list_tasks): its name, prompt, rule, watch or watch_source (an empty array or string removes it; setting one removes the other), or status (PAUSED stops its runs, ACTIVE starts them again).",
+            "description": "Change a scheduled task (by id, from list_tasks): its name, prompt, rule, watch, watch_source or watch_baseline (an empty array or string removes it; setting one removes the other), or status (PAUSED stops its runs, ACTIVE starts them again).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -351,6 +359,7 @@ pub fn tools() -> Vec<Value> {
                     "notify": { "type": "string", "enum": NOTIFY },
                     "watch": { "type": "array", "items": { "type": "string" }, "description": watch },
                     "watch_source": { "type": "string", "description": source },
+                    "watch_baseline": { "type": "string", "enum": ["none", ""], "description": baseline },
                 },
                 "required": ["id"],
             },
@@ -385,6 +394,7 @@ impl Tasks {
             "schedule_task" => {
                 let watch = watch_of(arguments)?;
                 let source = source_of(arguments)?;
+                let baseline = baseline_of(arguments)?;
                 if watch.as_ref().is_some_and(Vec::is_empty) {
                     return Err("watch needs a command: a non-empty array whose first item is the program.".into());
                 }
@@ -431,6 +441,9 @@ impl Tasks {
                 if let Some(source) = source {
                     fields.insert("watch_source".into(), Field::Text(source));
                 }
+                if baseline == Some("none") {
+                    fields.insert("watch_baseline".into(), Field::Text("none".into()));
+                }
                 save(&self.dir.join(&id), &fields).map_err(|e| e.to_string())?;
                 Ok(format!(
                     "Scheduled \"{name}\" (id {id}, {rule}). Reframe shows it under Tasks in the top bar; it runs while \
@@ -456,6 +469,9 @@ impl Tasks {
                         }
                         if !get("watch_source").is_empty() {
                             task["watch_source"] = json!(get("watch_source"));
+                        }
+                        if !get("watch_baseline").is_empty() {
+                            task["watch_baseline"] = json!(get("watch_baseline"));
                         }
                         task
                     })
@@ -509,6 +525,15 @@ impl Tasks {
                 }
                 let watch = watch_of(arguments)?;
                 let source = source_of(arguments)?;
+                match baseline_of(arguments)? {
+                    Some("") => {
+                        fields.remove("watch_baseline");
+                    }
+                    Some(b) => {
+                        fields.insert("watch_baseline".into(), Field::Text(b.into()));
+                    }
+                    None => {}
+                }
                 if watch.as_ref().is_some_and(|w| !w.is_empty()) && source.as_ref().is_some_and(|s| !s.is_empty()) {
                     return Err("Give watch or watch_source, not both.".into());
                 }
@@ -597,6 +622,17 @@ fn source_of(arguments: &Value) -> Result<Option<String>, String> {
     Ok(Some(source.to_owned()))
 }
 
+/// The `watch_baseline` argument: None when absent, "" to remove it, else "none".
+fn baseline_of(arguments: &Value) -> Result<Option<&str>, String> {
+    let Some(value) = arguments.get("watch_baseline").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    match value.as_str().map(str::trim) {
+        Some(b @ ("" | "none")) => Ok(Some(b)),
+        _ => Err("watch_baseline is \"none\" (or \"\" to remove it).".into()),
+    }
+}
+
 fn name_ok(part: &str) -> bool {
     !part.is_empty()
         && part != "."
@@ -606,10 +642,30 @@ fn name_ok(part: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
 }
 
-/// What is wrong with a built-in watch source (as the shell's WatchSources.Parse checks it), or None.
+fn ref_ok(r: &str) -> bool {
+    !r.is_empty()
+        && !r.starts_with('-')
+        && !r.contains("..")
+        && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+}
+
+/// The parameters a source kind takes after `?`.
+fn params_of(kind: &str) -> &'static [&'static str] {
+    match kind {
+        "github-issues" | "github-prs" => &["label", "author", "state", "new", "baseline"],
+        "github-releases" => &["stable", "match", "after", "baseline"],
+        "github-tags" => &["stable", "match", "baseline"],
+        _ => &["baseline"],
+    }
+}
+
+/// What is wrong with a built-in watch source (as the shell's WatchSources.Parse checks it), or None. A match regex is
+/// only checked for its length and characters here; the shell also compiles it.
 pub fn source_problem(source: &str) -> Option<String> {
     let usage = "watch_source is github-issues:OWNER/REPO[?label=L&author=A&state=open|closed|all&new=only], \
-                 github-prs:OWNER/REPO[?...] or github-file:OWNER/REPO/PATH[@REF].";
+                 github-prs:OWNER/REPO[?...], github-file:OWNER/REPO/PATH[@REF], \
+                 github-releases:OWNER/REPO[?stable=only&match=REGEX&after=TAG], github-commits:OWNER/REPO[@BRANCH] \
+                 or github-tags:OWNER/REPO[?stable=only&match=REGEX]; any of them also takes baseline=none.";
     if source
         .chars()
         .any(|c| c.is_whitespace() || c.is_control() || c == '"' || c == '\'' || c == '`')
@@ -619,52 +675,65 @@ pub fn source_problem(source: &str) -> Option<String> {
     let Some((kind, rest)) = source.split_once(':') else {
         return Some(usage.into());
     };
-    match kind {
-        "github-issues" | "github-prs" => {
-            let (repo, query) = rest.split_once('?').unwrap_or((rest, ""));
-            let Some((owner, name)) = repo.split_once('/') else {
-                return Some(usage.into());
-            };
-            if !name_ok(owner) || !name_ok(name) {
-                return Some(usage.into());
-            }
-            for pair in query.split('&').filter(|p| !p.is_empty()) {
-                let Some((key, value)) = pair.split_once('=') else {
-                    return Some(format!("{pair} is not key=value."));
-                };
-                let ok = match key {
-                    "label" => !value.is_empty() && !value.starts_with('-'),
-                    "author" => name_ok(value),
-                    "state" => ["open", "closed", "all"].contains(&value),
-                    "new" => value == "only",
-                    _ => return Some(format!("{key} is not label, author, state or new.")),
-                };
-                if !ok {
-                    return Some(format!("{pair} has a value that is not allowed."));
-                }
-            }
-            None
+    if ![
+        "github-issues",
+        "github-prs",
+        "github-file",
+        "github-releases",
+        "github-commits",
+        "github-tags",
+    ]
+    .contains(&kind)
+    {
+        return Some(usage.into());
+    }
+    let (place, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let allowed = params_of(kind);
+    for pair in query.split('&').filter(|p| !p.is_empty()) {
+        let Some((key, value)) = pair.split_once('=') else {
+            return Some(format!("{pair} is not key=value. {usage}"));
+        };
+        if !allowed.contains(&key) {
+            return Some(format!(
+                "{key} is not a parameter of {kind} ({}). {usage}",
+                allowed.join(", ")
+            ));
         }
-        "github-file" => {
-            let (path, reference) = match rest.rsplit_once('@') {
-                Some((p, r)) => (p, Some(r)),
-                None => (rest, None),
-            };
-            let parts: Vec<&str> = path.split('/').collect();
-            let ok = parts.len() >= 3
-                && parts.iter().all(|p| name_ok(p))
-                && reference.is_none_or(|r| {
-                    !r.is_empty()
-                        && !r.starts_with('-')
-                        && r.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
-                });
-            if ok {
-                None
-            } else {
-                Some(usage.into())
-            }
+        let ok = match key {
+            "label" => !value.is_empty() && !value.starts_with('-'),
+            "author" | "after" => name_ok(value),
+            "state" => ["open", "closed", "all"].contains(&value),
+            "new" | "stable" => value == "only",
+            "baseline" => value == "none",
+            "match" => !value.is_empty() && value.chars().count() <= 200,
+            _ => false,
+        };
+        if !ok {
+            return Some(format!("{pair} has a value that is not allowed."));
         }
-        _ => Some(usage.into()),
+    }
+    let (repo, reference) = match kind {
+        "github-file" => match place.rsplit_once('@') {
+            Some((p, r)) => (p, Some(r)),
+            None => (place, None),
+        },
+        "github-commits" => match place.split_once('@') {
+            Some((p, r)) => (p, Some(r)),
+            None => (place, None),
+        },
+        _ => (place, None),
+    };
+    let parts: Vec<&str> = repo.split('/').collect();
+    let count_ok = if kind == "github-file" {
+        parts.len() >= 3
+    } else {
+        parts.len() == 2
+    };
+    let ok = count_ok && parts.iter().all(|p| name_ok(p)) && reference.is_none_or(ref_ok);
+    if ok {
+        None
+    } else {
+        Some(usage.into())
     }
 }
 
@@ -781,6 +850,14 @@ mod tests {
             "github-prs:owner/repo?state=closed",
             "github-file:owner/repo/docs/a.md",
             "github-file:owner/repo/a.md@release/1.0",
+            "github-file:owner/repo/a.md?baseline=none",
+            "github-issues:owner/repo?baseline=none",
+            "github-releases:MorpheApp/morphe-manager",
+            "github-releases:owner/repo?stable=only&after=v2.9.0",
+            "github-releases:owner/repo?match=^v2\\.[0-9]+\\.[0-9]+$&baseline=none",
+            "github-commits:owner/repo",
+            "github-commits:owner/repo@release/1.x?baseline=none",
+            "github-tags:owner/repo?stable=only&match=^v",
         ] {
             assert_eq!(source_problem(good), None, "{good}");
         }
@@ -795,9 +872,28 @@ mod tests {
             "github-file:owner/repo/a.md@--x",
             "gitlab:owner/repo",
             "owner/repo",
+            "github-issues:owner/repo?baseline=all",
+            "github-issues:owner/repo?stable=only",
+            "github-releases:owner/repo?new=only",
+            "github-releases:owner/repo?stable=yes",
+            "github-releases:owner/repo?after=v1/2",
+            "github-releases:owner/repo?match=",
+            "github-releases:owner/repo/x",
+            "github-commits:owner/repo@",
+            "github-commits:owner/repo@-x",
+            "github-commits:owner/repo@a..b",
+            "github-commits:owner/repo@a~1",
+            "github-commits:owner/repo?match=x",
+            "github-tags:owner/repo?after=v1",
+            "github-tags:o/r?match=a\u{7}b",
         ] {
             assert!(source_problem(bad).is_some(), "{bad}");
         }
+        let long = format!("github-tags:o/r?match={}", "a".repeat(201));
+        assert!(source_problem(&long).is_some());
+        assert!(source_problem("github-releases:o/r?x=1")
+            .unwrap()
+            .contains("github-releases:OWNER/REPO"));
     }
 
     #[test]

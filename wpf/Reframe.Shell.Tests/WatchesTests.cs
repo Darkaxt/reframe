@@ -175,4 +175,100 @@ public class WatchesTests
         Assert.Equal("gh: not found on PATH", WatchSources.GhProblem(null, ""));
         Assert.Equal("gh: exit 1: HTTP 404", WatchSources.GhProblem(1, "\nHTTP 404\nmore"));
     }
+
+    [Fact]
+    public void ParsesUpstreamSources()
+    {
+        var releases = WatchSources.Parse(@"github-releases:MorpheApp/morphe-manager?stable=only&match=^v2\.&after=v2.9.0", out var problem)!;
+        Assert.Null(problem);
+        Assert.Equal((true, @"^v2\.", "v2.9.0", true), (releases.StableOnly, releases.Match, releases.After, releases.BaselineNone));
+        Assert.Equal(["gh", "release", "list", "-R", "MorpheApp/morphe-manager", "-L", "30", "--json", "tagName,name,publishedAt,isPrerelease,isDraft,isLatest"],
+            WatchSources.Argv(releases));
+        Assert.False(WatchSources.Parse("github-releases:o/r", out _)!.BaselineNone);
+        Assert.True(WatchSources.Parse("github-issues:o/r?baseline=none", out _)!.BaselineNone);
+        Assert.True(WatchSources.Parse("github-file:o/r/a.md@main?baseline=none", out _)!.BaselineNone);
+        var commits = WatchSources.Parse("github-commits:o/r@release/1.x?baseline=none", out _)!;
+        Assert.Equal(("release/1.x", true), (commits.Ref, commits.BaselineNone));
+        Assert.Equal(["gh", "api", "repos/o/r/commits/release/1.x", "--jq", "{sha: .sha, message: .commit.message}"], WatchSources.Argv(commits));
+        Assert.Equal(["gh", "api", "repos/o/r/commits/HEAD", "--jq", "{sha: .sha, message: .commit.message}"], WatchSources.Argv(WatchSources.Parse("github-commits:o/r", out _)!));
+        var tags = WatchSources.Parse("github-tags:o/r?stable=only&match=^v", out _)!;
+        Assert.Equal(["gh", "api", "repos/o/r/tags?per_page=30"], WatchSources.Argv(tags));
+        foreach (var bad in new[]
+        {
+            "github-releases:o/r?new=only", "github-releases:o/r?stable=yes", "github-releases:o/r?after=v1/2", "github-releases:o/r?match=",
+            "github-releases:o/r?match=(", "github-releases:o/r?match=" + new string('a', 201), "github-releases:o/r/x", "github-issues:o/r?baseline=all",
+            "github-issues:o/r?stable=only", "github-commits:o/r@", "github-commits:o/r@-x", "github-commits:o/r@a..b", "github-commits:o/r@a~1",
+            "github-commits:o/r?match=x", "github-tags:o/r?after=v1", "github-tags:o/r?match=a\u0007b",
+        })
+        {
+            Assert.Null(WatchSources.Parse(bad, out var why));
+            Assert.NotNull(why);
+        }
+        WatchSources.Parse("github-releases:o/r?x=1", out var unknown);
+        Assert.Contains("github-releases:OWNER/REPO", unknown);
+    }
+
+    const string ReleasesJson = """
+        [{"isDraft":false,"isLatest":true,"isPrerelease":false,"name":"v2.10.1","publishedAt":"2026-12-02T20:58:48Z","tagName":"v2.10.1"},
+         {"isDraft":true,"isLatest":false,"isPrerelease":false,"name":"Next","publishedAt":null,"tagName":"v2.11.0"},
+         {"isDraft":false,"isLatest":false,"isPrerelease":false,"name":"v2.10.0","publishedAt":"2026-12-02T16:44:53Z","tagName":"v2.10.0"},
+         {"isDraft":false,"isLatest":false,"isPrerelease":true,"name":"v2.9.1-dev.3","publishedAt":"2026-12-01T19:34:49Z","tagName":"v2.9.1-dev.3"},
+         {"isDraft":false,"isLatest":false,"isPrerelease":false,"name":"Beta\nbuild","publishedAt":"2026-11-30T10:00:00Z","tagName":"v2.9.1-Beta1"},
+         {"isDraft":false,"isLatest":false,"isPrerelease":false,"name":"v2.9.0","publishedAt":"2026-11-20T10:00:00Z","tagName":"v2.9.0"},
+         {"isDraft":false,"isLatest":false,"isPrerelease":false,"name":"old","publishedAt":"2026-10-01T10:00:00Z","tagName":"v1.0.0"}]
+        """;
+
+    static string[] Releases(string source) => WatchSources.Format(WatchSources.Parse(source, out _)!, ReleasesJson).Split('\n');
+
+    [Fact]
+    public void FormatsReleases()
+    {
+        var all = Releases("github-releases:o/r");
+        Assert.Equal(6, all.Length);
+        Assert.Equal("v2.10.1 2026-12-02T20:58:48Z \"v2.10.1\"", all[0]);
+        Assert.Equal("v2.9.1-dev.3 2026-12-01T19:34:49Z \"v2.9.1-dev.3\" prerelease", all[2]);
+        Assert.Equal("v2.9.1-Beta1 2026-11-30T10:00:00Z \"Beta build\"", all[3]);
+        Assert.DoesNotContain(all, l => l.StartsWith("v2.11.0"));
+        // stable=only: prereleases and prerelease-looking tags (any case) go.
+        Assert.Equal(["v2.10.1", "v2.10.0", "v2.9.0", "v1.0.0"], Releases("github-releases:o/r?stable=only").Select(Watches.KeyOf));
+        // after: only those published after the tag; an unknown tag keeps them all.
+        Assert.Equal(["v2.10.1", "v2.10.0"], Releases("github-releases:o/r?stable=only&after=v2.9.0").Select(Watches.KeyOf));
+        Assert.Equal(["v2.10.1", "v2.10.0", "v2.9.1-dev.3", "v2.9.1-Beta1"], Releases("github-releases:o/r?after=v2.9.0").Select(Watches.KeyOf));
+        Assert.Equal(4, Releases("github-releases:o/r?stable=only&after=v9.9.9").Length);
+        Assert.Equal(["v2.10.1", "v2.10.0"], Releases(@"github-releases:o/r?match=^v2\.10\.").Select(Watches.KeyOf));
+        Assert.Equal("", WatchSources.Format(WatchSources.Parse("github-releases:o/r", out _)!, "[]"));
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => WatchSources.Format(WatchSources.Parse("github-releases:o/r", out _)!, "{}"));
+    }
+
+    [Fact]
+    public void FormatsCommitsAndTags()
+    {
+        var commits = WatchSources.Parse("github-commits:o/r@main", out _)!;
+        var subject = new string('s', 150);
+        var line = WatchSources.Format(commits, $$"""{"message":"{{subject}}\n\nbody","sha":"30340b8d47a2"}""");
+        Assert.StartsWith("main 30340b8d47a2 sss", line);
+        Assert.Equal("main 30340b8d47a2 ".Length + WatchSources.MaxSubject, line.Length);
+        Assert.Equal("HEAD abc1 Fix it", WatchSources.Format(WatchSources.Parse("github-commits:o/r", out _)!, """{"message":"Fix it","sha":"abc1"}"""));
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => WatchSources.Format(commits, """{"message":"x"}"""));
+        Assert.ThrowsAny<System.Text.Json.JsonException>(() => WatchSources.Format(commits, "[]"));
+        const string tagsJson = """
+            [{"name":"v2.10.1","commit":{"sha":"03be72f3","url":"u"}},{"name":"v2.10.1-rc.1","commit":{"sha":"aa11"}},{"name":"nightly","commit":{"sha":"bb22"}}]
+            """;
+        Assert.Equal("v2.10.1 03be72f3\nv2.10.1-rc.1 aa11\nnightly bb22", WatchSources.Format(WatchSources.Parse("github-tags:o/r", out _)!, tagsJson));
+        Assert.Equal("v2.10.1 03be72f3\nnightly bb22", WatchSources.Format(WatchSources.Parse("github-tags:o/r?stable=only", out _)!, tagsJson));
+        Assert.Equal("v2.10.1 03be72f3", WatchSources.Format(WatchSources.Parse("github-tags:o/r?stable=only&match=^v", out _)!, tagsJson));
+    }
+
+    [Fact]
+    public void BaselineNoneReportsTheFirstRun()
+    {
+        var first = Watches.ParseItems("v2.10.1 a\nv2.10.0 b");
+        Assert.Empty(Watches.NewItems(null, first));
+        Assert.Equal(["v2.10.1 a", "v2.10.0 b"], Watches.NewItems(null, first, baselineNone: true));
+        // After the first run it diffs as usual.
+        Assert.Empty(Watches.NewItems(Items("v2.10.1 a\nv2.10.0 b"), first, baselineNone: true));
+        var fields = new Dictionary<string, object> { ["watch"] = new List<string> { "bash", "w.sh" }, ["watch_baseline"] = "none" };
+        Assert.True(MakeTask("", fields).WatchBaselineNone);
+        Assert.False(MakeTask().WatchBaselineNone);
+    }
 }

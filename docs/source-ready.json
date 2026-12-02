@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7e5fc298d76e4bef08d246674161d591c7c59119",
-  "scope": "watch tasks",
+  "sourceBase": "89949d85c776f6f556fd868e8b9c4ec591248d61",
+  "scope": "upstream watch sources",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.160.md",
-      "sha256": "d885837744ec1617d40fedcc76f0bda063f03bbc2b9a8824e17abbc169698136"
+      "file": "docs/releases/v0.11.0-claudegpt.161.md",
+      "sha256": "a5337b8e2c73e2d57b306f04d12d732a3ef39b4f4bee698ada9d5a7e7ce1ec1f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,35 +18,31 @@
     },
     {
       "file": "package.json",
-      "sha256": "8a47d808dd7627c9c0d2e519556330973815ac80fe1cd79f2ccd7acdd27651a2"
+      "sha256": "0f3af5a2b21153d14d8a7e5961aedbeddac6db96aa7278a02841dfa8d4b790d5"
     },
     {
       "file": "rust/reframe-host/src/tasks.rs",
-      "sha256": "e2a698e45d663ef45f54a9b0cc501ab2ca124d0e7641104d1c15f8f41abb5a73"
+      "sha256": "755c6a4c5fc4e68b88613d18eda0fc9aff8c2d4f231ef5d9b85fc14f98d70db2"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
-      "sha256": "9e212509607883161b2db73f0c7eb7086f76602f668b63f60d1818ae3f8c35fb"
+      "sha256": "6f927bd6012850d4f18a1a40bb99a8979d974798db3679c22b85bef25a9ce484"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Watches.cs",
-      "sha256": "e69e05d1446965d0d2113c2a316168724c3352d7c1b2389771ee651a713b283c"
+      "sha256": "bfaeda06a0b8f1e3d99e8cfce707df6ee5fbcda5a0fe6a8889f06b008154a8a8"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/WatchesTests.cs",
-      "sha256": "8e6b895a3b81b17d1d65220908c12ba3804cc96ab1eee69d1531ad9edc80ff95"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "94d8bcba25039bc0a5575f4b8f0d31855bc9b60797d66c111611d2e30a824bc4"
+      "sha256": "e9612d1439787ac5435909b119a78bc0b01e6d9ca43e6b84a7743b66e183e98e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
-      "sha256": "5795c5cfc30476d7bf7d36a67de50738958eb503922c9cf25dde381123622f05"
+      "sha256": "04cac85408e2d514aea81c51238d3d6c326f19d38420dfa684ae04da31d661ee"
     },
     {
       "file": "wpf/Reframe.Shell/TasksDialog.cs",
-      "sha256": "daff690b6a5f4d4cdecad8aba2cfebd27f40a94b19c2d2a5657ee0bdfcdba9d9"
+      "sha256": "be96cf9a189152102eca46ba26ef279af238125d94b0ed3d58365430e2d0056a"
     }
   ],
   "checksNotYetRun": [

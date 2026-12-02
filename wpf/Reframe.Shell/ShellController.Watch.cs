@@ -83,7 +83,7 @@ sealed partial class ShellController
                     return;
                 }
             }
-            WatchSucceeded(task, Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true);
+            WatchSucceeded(task, Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true || task.WatchBaselineNone);
         }
         catch (Exception e)
         {
@@ -122,13 +122,14 @@ sealed partial class ShellController
         TaskLog($"watch {task.Id}: {why}, failure {failures}");
     }
 
-    void WatchSucceeded(ScheduledTask task, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly)
+    void WatchSucceeded(ScheduledTask task, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
     {
         var state = Watches.ReadState(TasksDir, task.Id);
         var command = Watches.CommandKey(task);
-        // A first run, or one after the command changed (or after only source errors), is a baseline.
+        // A first run, or one after the command changed (or after only source errors), is a baseline: it wakes
+        // nothing, unless baseline=none (then all its items are new).
         var baseline = state is null || state.Command != command;
-        var added = Watches.NewItems(baseline ? null : state!.Items, items, newOnly);
+        var added = Watches.NewItems(baseline ? null : state!.Items, items, newOnly, baselineNone);
         try
         {
             Watches.WriteState(TasksDir, task.Id, new WatchState(command, items.ToDictionary(i => i.Key, i => i.Value), 0));
