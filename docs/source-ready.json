@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "71f2b531779af1a4373c0fc3d0241511e9b7ca61",
+  "sourceBase": "89949d85c776f6f556fd868e8b9c4ec591248d61",
   "scope": "upstream watch sources",
   "inputHashes": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/WatchesTests.cs",
-      "sha256": "820a6032a77d938266ffbbac55d845164545fe37e53725cd4d036e9f38d7a59f"
+      "sha256": "e9612d1439787ac5435909b119a78bc0b01e6d9ca43e6b84a7743b66e183e98e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
