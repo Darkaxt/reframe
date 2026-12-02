@@ -242,6 +242,11 @@ sealed class SettingsDialog
             p.CloseEndedAfterHours.ToString(), v => Set(new PreferencesPatch { CloseEndedAfterHours = int.Parse(v) }))));
         AddHint(T("settings.closeEndedHint"));
 
+        Add(Row(T("settings.endAfterRun"), Select(T("settings.endAfterRun"),
+            [.. PreferencesPatch.EndAfterRunChoices.Select(m => (m.ToString(), m == 0 ? T("settings.closeEndedNever") : T("settings.endAfterRunMinutes", ("minutes", m.ToString()))))],
+            p.EndAfterRun.ToString(), v => Set(new PreferencesPatch { EndAfterRunMinutes = int.Parse(v) }))));
+        AddHint(T("settings.endAfterRunHint"));
+
         var autostart = context.Autostart;
         Add(Check(T("settings.autostart"), autostart?.Enabled ?? false, v =>
         {

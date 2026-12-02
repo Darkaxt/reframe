@@ -87,15 +87,25 @@ sealed partial class ShellController
                 startErrors[id] = "spawnFailed";
                 break;
             case "exit":
-                endedAt[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
-                // A new process starts with an empty prompt, and with its launch model and effort until it reports.
-                InputGuard.Forget(id);
-                if (modelsInUse.Remove(id)) foreach (var window in windows.Values) window.ModelChanged(id);
-                break;
+                Exited(id);
+                return;
             default:
                 return;
         }
         // The tile shows the card over the ended session (its terminal stays readable until then).
+        HostSessions.Remove(id);
+        LeaveOlderHost(id);
+        HostStatus.Remove(id);
+        SessionChanged(id);
+    }
+
+    /// <summary>The session's process exited (or was ended here, its tile kept): the tile shows the card over it.</summary>
+    void Exited(string id)
+    {
+        endedAt[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // A new process starts with an empty prompt, and with its launch model and effort until it reports.
+        InputGuard.Forget(id);
+        if (modelsInUse.Remove(id)) foreach (var window in windows.Values) window.ModelChanged(id);
         HostSessions.Remove(id);
         LeaveOlderHost(id);
         HostStatus.Remove(id);

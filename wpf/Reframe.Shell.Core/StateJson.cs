@@ -190,6 +190,7 @@ public static class StateJson
             if (p.BrowserChatgpt is { } browserChatgpt) o["browserChatgpt"] = browserChatgpt;
             Opt(o, "managerThread", p.ManagerThread);
             if (p.CloseEndedAfterHours > 0) o["closeEndedAfterHours"] = p.CloseEndedAfterHours;
+            if (p.EndAfterRunMinutes is { } endAfterRun) o["endAfterRunMinutes"] = endAfterRun;
             if (p.Profiles is { Count: > 0 } profiles) o["profiles"] = new JsonArray(profiles.Select(Profile).ToArray());
             if (p.ProviderDefaults is { } set)
             {

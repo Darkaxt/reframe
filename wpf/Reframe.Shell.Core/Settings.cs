@@ -19,6 +19,9 @@ public sealed record PreferencesPatch
     public int? CloseEndedAfterHours { get; init; }
     /// <summary>The hours the setting offers (0: never).</summary>
     public static readonly int[] CloseEndedChoices = [0, 1, 3, 6, 12, 24];
+    public int? EndAfterRunMinutes { get; init; }
+    /// <summary>The minutes "End threads after their scheduled run" offers (0: never).</summary>
+    public static readonly int[] EndAfterRunChoices = [0, 5, 15, 30, 60];
     public bool? GpuAcceleration { get; init; }
     public string? CloseWindow { get; init; }
     public string? ClaudeBin { get; init; }
@@ -91,6 +94,7 @@ public static class Settings
         if (patch.WakeForTasks is { } wake) p.WakeForTasks = wake;
         if (patch.NotifySubthreads is { } subs) p.NotifySubthreads = subs;
         if (patch.CloseEndedAfterHours is { } hours && PreferencesPatch.CloseEndedChoices.Contains(hours)) p.CloseEndedAfterHours = hours;
+        if (patch.EndAfterRunMinutes is { } minutes && PreferencesPatch.EndAfterRunChoices.Contains(minutes)) p.EndAfterRunMinutes = minutes;
         if (patch.GpuAcceleration is { } gpu) p.GpuAcceleration = gpu;
         if (patch.CloseWindow is { } close && StateValues.CloseWindow.Contains(close)) p.CloseWindow = close;
         if (patch.ClaudeBin is { } bin) p.ClaudeBin = Clip(bin.Trim(), 1024) is { Length: > 0 } b ? b : null;
@@ -166,7 +170,7 @@ public static class Settings
 
     static string Snapshot(Preferences p) => string.Join('\u0001', p.ArchiveRoot, p.Language, p.FontSize, p.SidebarWidth,
         p.SnapToGrid, p.CheckForUpdates, p.LookInWsl, p.GpuAcceleration, p.CloseWindow, p.ClaudeBin, p.DefaultModel,
-        p.DefaultEffort, p.DefaultPermissionMode, p.WakeForTasks, p.CloseEndedAfterHours, p.NotifySubthreads, p.BrowserAnthropic, p.BrowserChatgpt, ProfilesText(p),
+        p.DefaultEffort, p.DefaultPermissionMode, p.WakeForTasks, p.CloseEndedAfterHours, p.EndAfterRunMinutes, p.NotifySubthreads, p.BrowserAnthropic, p.BrowserChatgpt, ProfilesText(p),
         DefaultsText(p.ProviderDefaults?.Anthropic), DefaultsText(p.ProviderDefaults?.Chatgpt));
 
     /// <summary>The claude sessions would run, as Settings shows it (findClaude's source, resolve.ts): the chosen one

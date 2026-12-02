@@ -388,6 +388,8 @@ public static class StateParser
         p.ManagerThread = o.OptStr("managerThread");
         // A value the setting does not offer means never (an older or edited file is not rejected for it).
         p.CloseEndedAfterHours = o.OptNum("closeEndedAfterHours") is { } hours && PreferencesPatch.CloseEndedChoices.Contains((int)hours) && hours == Math.Floor(hours) ? (int)hours : 0;
+        // Not set, or a value the setting does not offer: the default (which follows a change of the default).
+        p.EndAfterRunMinutes = o.OptNum("endAfterRunMinutes") is { } minutes && PreferencesPatch.EndAfterRunChoices.Contains((int)minutes) && minutes == Math.Floor(minutes) ? (int)minutes : null;
         // Electron's choice of terminal host (node or rust): the shell always runs the Rust host, and the key is not kept.
         _ = o.Get("ptyHost");
         // Electron's naming of new threads after their folder: never used by the shell, and not kept.
