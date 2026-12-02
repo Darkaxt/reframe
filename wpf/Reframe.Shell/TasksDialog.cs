@@ -365,6 +365,9 @@ sealed class TaskEditor : Window
             {
                 "command" => "e.g. bash D:/tools/watch.sh",
                 "github-file" => "owner/repo/path[@ref]",
+                "github-releases" => "owner/repo[?stable=only&match=regex&after=tag]",
+                "github-commits" => "owner/repo[@branch]",
+                "github-tags" => "owner/repo[?stable=only&match=regex]",
                 "" => "",
                 _ => "owner/repo[?label=x&author=y&state=all&new=only]",
             };
@@ -534,7 +537,8 @@ sealed class TaskEditor : Window
     }
 
     static readonly (string Label, string Kind)[] WatchKinds =
-        [("No watch", ""), ("Command", "command"), ("GitHub issues", "github-issues"), ("GitHub PRs", "github-prs"), ("GitHub file", "github-file")];
+        [("No watch", ""), ("Command", "command"), ("GitHub issues", "github-issues"), ("GitHub PRs", "github-prs"), ("GitHub file", "github-file"),
+         ("GitHub releases", "github-releases"), ("GitHub commits", "github-commits"), ("GitHub tags", "github-tags")];
 
     /// <summary>What is wrong with the watch chosen, or null.</summary>
     string? WatchProblem()

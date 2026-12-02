@@ -23,6 +23,8 @@ public sealed record ScheduledTask(
     public string? WatchSource => Watch is null && Fields.TryGetValue("watch_source", out var v) && v is string { Length: > 0 } s ? s : null;
     /// <summary>A command watch (<see cref="Watches"/>): its runs run the command and wake the thread only for new items.</summary>
     public bool IsWatch => Watch is not null || WatchSource is not null;
+    /// <summary><c>watch_baseline = "none"</c>: the first run reports every item as new instead of recording them silently.</summary>
+    public bool WatchBaselineNone => Fields.TryGetValue("watch_baseline", out var v) && v is "none";
 }
 
 /// <summary>What reframe did with a task: when it last took a run, how many runs, and how the last one went.</summary>
