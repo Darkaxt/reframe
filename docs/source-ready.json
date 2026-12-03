@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "0590d886125fd3f939eefbaa8c5b28203c2d1e43",
-  "scope": "Delete guard heredocs, per-line delete calls, empty-only rmdir; stale quota windows",
+  "sourceBase": "1f91f77521e564d2d4e4979ea000ffa8566ff9f8",
+  "scope": "Nested subagents in the session list",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.165.md",
-      "sha256": "0529a4ef13f9b12be572eb030bc5da5dbab581807a1635d8218c44173eafa6f4"
+      "file": "docs/releases/v0.11.0-claudegpt.166.md",
+      "sha256": "53f629815ac41497cb9d4e811b1430883a220944bf00c5a766d369ce6bf143c5"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,15 @@
     },
     {
       "file": "package.json",
-      "sha256": "755f71970085c077906856077b800dd5e08b95d87ace0c86f1e902b169557ce3"
+      "sha256": "4d4b3ef1ca439fdf8b26c604098b334195b9c7f821ddf5a57ddbc6f9cd4a6e3d"
     },
     {
-      "file": "rust/reframe-host/src/deleteguard.rs",
-      "sha256": "a69b908d360e7d86d450628327cf2c0caef82a3fa42a664997c39a95b653b125"
+      "file": "wpf/Reframe.Shell.Core/SidebarView.cs",
+      "sha256": "e4fb1677838b76b3a781f145556b33e49d0504833957cfe319f33fad56280b0d"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "cf0b93a9fd2c63652e30a5d304a515d917a8f737fa38ce0494e9bb45b48a7824"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
-      "sha256": "5fa961149b92bffc061af360b0e4e7da6ec3d29420ed007d561d4fecc0df859d"
+      "file": "wpf/Reframe.Shell.Tests/SubagentTreeTests.cs",
+      "sha256": "ed228e73431fb0138e320502dcc808aad3faed4aa7ffbbc34030ac58ac1dcd53"
     }
   ],
   "checksNotYetRun": [
