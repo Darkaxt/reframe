@@ -46,7 +46,7 @@ sealed class QuotaPanel : Border
             // .sidebar-heading in .sidebar-quota: margin 6px 6px 4px.
             content.Children.Add(new SpacedText
             {
-                Text = T(quota.Source == "claude" ? "quota.claude" : "quota.codex").ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold,
+                Text = T(quota.Source is "claude" or "gemini" or "antigravity" ? "quota." + quota.Source : "quota.codex").ToUpperInvariant(), FontSize = 11, FontWeight = FontWeights.SemiBold,
                 LineHeight = 15.4, Foreground = B("mutedBrush"), Margin = new Thickness(6, 6, 6, 4), HorizontalAlignment = HorizontalAlignment.Left,
             });
             foreach (var window in quota.Windows) content.Children.Add(Row(quota, window, now));

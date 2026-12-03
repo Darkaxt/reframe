@@ -125,6 +125,7 @@ sealed partial class ShellController
             // Typed or sent in since the run: the user took it over, it stays. Only looked at (in its tile): the wait starts over.
             if (InputGuard.LastUserKey(id) is { } key && key > runAt || chatSentAt.TryGetValue(id, out var sent) && sent > runAt)
             {
+                TaskLog($"not ending {id}: the user wrote in it after its run");
                 endAfterRun.Remove(id);
                 continue;
             }
@@ -154,7 +155,12 @@ sealed partial class ShellController
     {
         var now = DateTimeOffset.Now;
         foreach (var (id, activity) in taskActive.ToList())
-            if (now - activity.At > (activity.SeenBusy ? TaskWaitLimit : TimeSpan.FromMinutes(2)) || !Runs(id)) EndTaskActivity(id);
+        {
+            if (now - activity.At <= (activity.SeenBusy ? TaskWaitLimit : TimeSpan.FromMinutes(2)) && Runs(id)) continue;
+            EndTaskActivity(id);
+            // The run is over either way (its busy spell may have come before it was recorded): an idle thread can end after it.
+            if (Runs(id) && StatusOf(id) == "idle") endAfterRun[id] = (activity.At, now);
+        }
     }
     public event Action? TasksChanged;
 
@@ -626,7 +632,9 @@ sealed partial class ShellController
             LastResult = result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds(), Runs = delivered ? runs.Runs : Math.Max(0, runs.Runs - 1),
         });
         TaskLog($"{task.Id}: {result}");
-        if (delivered && !task.NewChat) taskActive[task.TargetThreadId] = new TaskActivity(DateTimeOffset.Now);
+        // The prompt may have made it busy before this (the hook comes while the delivery finishes): that counts as seen.
+        if (delivered && !task.NewChat)
+            taskActive[task.TargetThreadId] = new TaskActivity(DateTimeOffset.Now) { SeenBusy = StatusOf(task.TargetThreadId) is "busy" or "background" };
         TasksChanged?.Invoke();
         var tell = delivered ? task.NotificationPolicy == "all" : true;
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);

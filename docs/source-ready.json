@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "133bc34c5f6e380f29b1563d8ecd976277f7c9c3",
-  "scope": "Watch back-off per command; bare bash is Git bash; quota log",
+  "sourceBase": "c994b23402781d8139ebd948560558e20db91e15",
+  "scope": "Gemini/Antigravity quota; strict task tool arguments; auto-end race",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.163.md",
-      "sha256": "f9d766903b9d7ad51a5d50feba56557701f647846432c697b5c7c77ab368a844"
+      "file": "docs/releases/v0.11.0-claudegpt.164.md",
+      "sha256": "3c3b6a1acc086c80a5bd8ae22d5f3aed42612c6b9e5eb19c3b443fb2b1322aa3"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,35 +18,31 @@
     },
     {
       "file": "package.json",
-      "sha256": "f72eaa9b817cecd6a79b6df723c30c6e4496738bc5e114dfb0251ec96579d88e"
+      "sha256": "3f5eef9fa180f899869cbe5c06a1ae2ee1e4b74d1c8db5ee892698019bbd64de"
     },
     {
       "file": "rust/reframe-host/src/tasks.rs",
-      "sha256": "df2389706ff8601160e2bf875f2025a1d97ae96e88d543abccb34bc32ef98753"
+      "sha256": "72caefd1a5bec24774f5bad4fcef7086c394d5e65b7a1447e6399bf5fb6c4766"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Watches.cs",
-      "sha256": "6bb075475ebc967a05af895764ddd78628777d47557f3229e7ab2cb4e1c1a314"
+      "file": "wpf/Reframe.Shell.Core/Quota.cs",
+      "sha256": "21c656da16edc85dd8fa2aaf2188d89c6d8f17934b6f8049e9250f2c9d69f306"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/WatchesTests.cs",
-      "sha256": "848d074f9e6cf1effa88fdd9363d2c1bd4b7c23db8f3b2d27d363692d1dbb945"
+      "file": "wpf/Reframe.Shell.Core/Strings.cs",
+      "sha256": "44efe877ed94a660bf0a5485d6a5ecc34d2b5d453d0da498d7d06a5dbf167947"
     },
     {
-      "file": "wpf/Reframe.Shell/MainWindow.Settings.cs",
-      "sha256": "46eda20d27e217df327437133dd2bb389ab7935a72169d7f89150e74da345b7e"
+      "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
+      "sha256": "bcb0533dc4590677286dfc48b4016791d7d18bd814273d0f7c74f95b44d02f1d"
+    },
+    {
+      "file": "wpf/Reframe.Shell/QuotaPanel.cs",
+      "sha256": "df5f540d771f624bab0c95bed47eb2642249300188bafad49eceaf0c789c9d77"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "aa8e6a55f1f54d554cd1f24739fdeb0b47183117b3bd669acf26b77d3af6e2ec"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
-      "sha256": "abdfee24a3236a76bf356e5578aa0712a6c60e783b9114fac6100c4897510699"
-    },
-    {
-      "file": "wpf/Reframe.Shell/TasksDialog.cs",
-      "sha256": "0fe20a639c3a0e1d3fa273f95cf19f5de7e336227d101cd7112c97338e54c081"
+      "sha256": "f72e45898e5b0a9fe46063d067e515c85d4bc6b2b297cbf041397340542a5e1d"
     }
   ],
   "checksNotYetRun": [

@@ -18,6 +18,8 @@ public static class Strings
         ["quota.label"] = "Subscription quota",
         ["quota.claude"] = "Claude quota",
         ["quota.codex"] = "Codex quota",
+        ["quota.gemini"] = "Gemini quota",
+        ["quota.antigravity"] = "Antigravity quota",
         ["quota.resets"] = "resets in {when}",
         ["quota.resetsAt"] = "Resets {when}",
         ["quota.used"] = "{percent}% used",

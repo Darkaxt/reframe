@@ -408,6 +408,7 @@ impl Tasks {
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         };
+        unknown_arguments(tool, arguments)?;
         match tool {
             "schedule_task" => {
                 let watch = watch_of(arguments)?;
@@ -646,6 +647,36 @@ const NOT_NEW_CHAT: &str =
     "model and effort only apply to new_chat tasks: set new_chat to true to run the task in a new thread.";
 
 /// The `model` argument: None when absent, "" to remove it, else the trimmed model name (no whitespace inside).
+/// Refuses arguments the tool's schema does not name: a thread whose client knows a newer or older Reframe's tools
+/// would otherwise be told "Updated" while what it asked for was ignored.
+fn unknown_arguments(tool: &str, arguments: &Value) -> Result<(), String> {
+    let Some(given) = arguments.as_object() else {
+        return Ok(());
+    };
+    let tools = tools();
+    let Some(known) = tools
+        .iter()
+        .find(|t| t["name"] == tool)
+        .and_then(|t| t["inputSchema"]["properties"].as_object())
+    else {
+        return Ok(());
+    };
+    let unknown: Vec<&str> = given
+        .keys()
+        .map(String::as_str)
+        .filter(|key| !known.contains_key(*key))
+        .collect();
+    if unknown.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = known.keys().map(String::as_str).collect();
+    Err(format!(
+        "{tool} does not take {}; nothing was changed. It takes: {}.",
+        unknown.join(", "),
+        names.join(", ")
+    ))
+}
+
 fn model_of(arguments: &Value) -> Result<Option<&str>, String> {
     let Some(value) = arguments.get("model").filter(|v| !v.is_null()) else {
         return Ok(None);
@@ -1010,6 +1041,22 @@ mod tests {
         ] {
             assert!(rule_problem(bad).is_some(), "{bad}");
         }
+    }
+
+    #[test]
+    fn refuses_arguments_the_tool_does_not_take() {
+        let tasks = Tasks {
+            dir: temp(),
+            session_id: "s1".into(),
+        };
+        let error = tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "x", "rrule": "FREQ=DAILY", "reasoning": "low" }),
+            )
+            .unwrap_err();
+        assert!(error.contains("does not take reasoning"), "{error}");
+        assert!(tasks.call("list_tasks", &json!({ "all": true })).is_ok());
     }
 
     #[test]
