@@ -49,8 +49,8 @@ public class WatchesTests
             Assert.Equal(["bash", "w.sh"], task.Watch!);
             ScheduledTasks.Update(dir, task, new Dictionary<string, object> { ["watch"] = new List<string>() }, 2000);
             Assert.False(ScheduledTasks.Load(dir).Single().IsWatch);
-            Watches.WriteState(dir, task.Id, new WatchState("x", new() { ["#1"] = "#1 a" }, 2));
-            Assert.Equal(("x", "#1 a", 2), Watches.ReadState(dir, task.Id) is { } s ? (s.Command, s.Items["#1"], s.Failures) : default);
+            Watches.WriteState(dir, task.Id, new WatchState("x", new() { ["#1"] = "#1 a" }, 2, "y"));
+            Assert.Equal(("x", "#1 a", 2, "y"), Watches.ReadState(dir, task.Id) is { } s ? (s.Command, s.Items["#1"], s.Failures, s.Failing) : default);
         }
         finally
         {
@@ -270,5 +270,33 @@ public class WatchesTests
         var fields = new Dictionary<string, object> { ["watch"] = new List<string> { "bash", "w.sh" }, ["watch_baseline"] = "none" };
         Assert.True(MakeTask("", fields).WatchBaselineNone);
         Assert.False(MakeTask().WatchBaselineNone);
+    }
+
+    [Fact]
+    public void BacksOffOnlyTheCommandThatFailed()
+    {
+        ScheduledTask Watching(params string[] argv) => ScheduledTasks.FromFields(new Dictionary<string, object>
+        {
+            ["id"] = "w", ["kind"] = "heartbeat", ["name"] = "W", ["prompt"] = "", ["status"] = "ACTIVE", ["rrule"] = "FREQ=HOURLY",
+            ["target_thread_id"] = "s", ["watch"] = argv.ToList(),
+        })!;
+        var failing = Watching("bash", "missing.sh");
+        var state = new WatchState("", [], 6, Watches.CommandKey(failing));
+        Assert.Equal(6, Watches.FailuresOf(state, failing));
+        // The thread changed the command: it runs on schedule again.
+        Assert.Equal(0, Watches.FailuresOf(state, Watching("C:/Program Files/Git/bin/bash.exe", "missing.sh")));
+        // A state from before failures were tied to their command.
+        Assert.Equal(0, Watches.FailuresOf(new WatchState("", [], 6), failing));
+        Assert.Equal(0, Watches.FailuresOf(null, failing));
+    }
+
+    [Fact]
+    public void ABareBashIsGitBash()
+    {
+        var git = @"C:\Program Files\Git\bin\bash.exe";
+        Assert.Equal(git, Watches.ProgramOf("bash", null, @"C:\Program Files", p => p == git));
+        Assert.Equal(@"D:\Git\bash.exe", Watches.ProgramOf("sh", @"D:\Git\bash.exe", @"C:\Program Files", _ => true));
+        Assert.Equal("bash", Watches.ProgramOf("bash", null, @"C:\Program Files", _ => false));
+        Assert.Equal("gh", Watches.ProgramOf("gh", null, @"C:\Program Files", _ => true));
     }
 }

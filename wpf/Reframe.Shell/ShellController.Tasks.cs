@@ -234,7 +234,7 @@ sealed partial class ShellController
             var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
             if (task.IsWatch)
             {
-                if (!watchesRunning.Contains(task.Id) && Watches.NextDue(task, runs, Watches.ReadState(TasksDir, task.Id)?.Failures ?? 0) is { } watchDue && watchDue <= now)
+                if (!watchesRunning.Contains(task.Id) && Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(TasksDir, task.Id), task)) is { } watchDue && watchDue <= now)
                     PollWatch(task, runs, now);
                 continue;
             }
