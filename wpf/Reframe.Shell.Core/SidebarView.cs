@@ -114,17 +114,24 @@ public static class SidebarView
         var children = chats.Where(c => c.ParentKey is { } p && keys.Contains(p))
             .GroupBy(c => c.ParentKey!).ToDictionary(g => g.Key, g => g.ToList());
         var result = new List<(SidebarChat, int, int, int, bool)>();
+        var placed = new HashSet<string>();
+        // A subagent's own subagents nest under it in turn (a thread opened by a thread another one opened).
+        void Add(SidebarChat chat, int depth)
+        {
+            if (!placed.Add(chat.Key)) return;
+            var own = children.GetValueOrDefault(chat.Key) ?? [];
+            var live = own.Count(c => c.Status != "ended");
+            var show = own.Count > 0 && (shown is not null && shown.TryGetValue(chat.Key, out var chosen) && chosen);
+            result.Add((chat, depth, live, own.Count - live, show));
+            // Live subagents first, and no more than MaxSubagentRows rows (hundreds of rows make the list lag).
+            if (show) foreach (var child in own.OrderBy(c => c.Status == "ended").Take(MaxSubagentRows)) Add(child, depth + 1);
+        }
         var roots = 0;
         foreach (var chat in chats)
         {
             if (chat.ParentKey is { } parent && keys.Contains(parent)) continue;
             if (++roots > limit) break;
-            var own = children.GetValueOrDefault(chat.Key) ?? [];
-            var live = own.Count(c => c.Status != "ended");
-            var show = own.Count > 0 && (shown is not null && shown.TryGetValue(chat.Key, out var chosen) && chosen);
-            result.Add((chat, 0, live, own.Count - live, show));
-            // Live subagents first, and no more than MaxSubagentRows rows (hundreds of rows make the list lag).
-            if (show) result.AddRange(own.OrderBy(c => c.Status == "ended").Take(MaxSubagentRows).Select(c => (c, 1, 0, 0, false)));
+            Add(chat, 0);
         }
         return result;
     }
