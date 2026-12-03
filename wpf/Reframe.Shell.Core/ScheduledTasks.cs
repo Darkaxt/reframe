@@ -25,6 +25,10 @@ public sealed record ScheduledTask(
     public bool IsWatch => Watch is not null || WatchSource is not null;
     /// <summary><c>watch_baseline = "none"</c>: the first run reports every item as new instead of recording them silently.</summary>
     public bool WatchBaselineNone => Fields.TryGetValue("watch_baseline", out var v) && v is "none";
+    /// <summary>A new_chat task's model for its runs' threads (<c>model</c>), or null for the task thread's own.</summary>
+    public string? Model => NewChat && Fields.TryGetValue("model", out var v) && v is string s && s.Trim() is { Length: > 0 } m && !m.Any(char.IsWhiteSpace) ? m : null;
+    /// <summary>A new_chat task's effort for its runs' threads (<c>effort</c>, one of <see cref="NewSession.EffortLevels"/>), or null.</summary>
+    public string? Effort => NewChat && Fields.TryGetValue("effort", out var v) && v is string s && NewSession.EffortLevels.Contains(s.Trim()) ? s.Trim() : null;
 }
 
 /// <summary>What reframe did with a task: when it last took a run, how many runs, and how the last one went.</summary>
@@ -207,7 +211,7 @@ public static class ScheduledTasks
         var fields = new Dictionary<string, object>(task.Fields);
         // An empty list or text for watch or watch_source removes it.
         foreach (var (k, v) in changes)
-            if (k is "watch" or "watch_source" && v is IReadOnlyList<string> { Count: 0 } or string { Length: 0 }) fields.Remove(k);
+            if (k is "watch" or "watch_source" or "model" or "effort" && v is IReadOnlyList<string> { Count: 0 } or string { Length: 0 }) fields.Remove(k);
             else fields[k] = v;
         fields["updated_at"] = now;
         Save(dir, fields);
@@ -313,6 +317,11 @@ public static class ScheduledTasks
         var after = runs.LastRunAt is { } last ? DateTimeOffset.FromUnixTimeMilliseconds(last) : created;
         return rule.Next(created, after) is { } next ? next.AddSeconds(JitterSeconds(task.Id)) : null;
     }
+
+    /// <summary>The first line of a new_chat run's prompt: the run is a new thread opened for it by the task's thread
+    /// (<paramref name="parent"/>, its label), which it tells what it should know.</summary>
+    public static string ChildRunHeader(string taskName, string parent) =>
+        $"[Reframe scheduled task \"{taskName}\" of the thread \"{parent}\": this is a new thread for one run. Tell that thread what it should know with message_thread (name \"{parent}\"); add wake: true only when it must decide something now (for example a large conflict you should not resolve on your own).]";
 
     /// <summary>What the thread is told at a run: which task it is, then its prompt.</summary>
     public static string RunText(ScheduledTask task) => $"[Reframe scheduled task: {task.Name} ({task.Id})]\n{task.Prompt}";

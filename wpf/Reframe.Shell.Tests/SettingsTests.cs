@@ -299,4 +299,21 @@ public class SettingsFixtureTests
         Assert.Equal(3, p.CloseEndedAfterHours);
         Assert.True(Settings.Apply(p, new PreferencesPatch { CloseEndedAfterHours = 0 }));
     }
+
+    [Fact]
+    public void EndAfterRunFollowsTheDefaultUntilChosen()
+    {
+        var state = AppState.CreateDefault();
+        Assert.Null(state.Preferences.EndAfterRunMinutes);
+        Assert.Equal(Preferences.EndAfterRunDefault, state.Preferences.EndAfterRun);
+        // Not written while it follows the default, so a new default reaches it.
+        Assert.DoesNotContain("endAfterRunMinutes", StateJson.ToText(state));
+        Assert.False(Settings.Apply(state.Preferences, new PreferencesPatch { EndAfterRunMinutes = 7 }));
+        Assert.True(Settings.Apply(state.Preferences, new PreferencesPatch { EndAfterRunMinutes = 0 }));
+        var back = StateParser.Parse(StateJson.ToText(state)).State!.Preferences;
+        Assert.Equal(0, back.EndAfterRunMinutes);
+        Assert.Equal(0, back.EndAfterRun);
+        Assert.True(Settings.Apply(state.Preferences, new PreferencesPatch { EndAfterRunMinutes = 30 }));
+        Assert.Equal(30, StateParser.Parse(StateJson.ToText(state)).State!.Preferences.EndAfterRun);
+    }
 }

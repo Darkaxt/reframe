@@ -134,6 +134,12 @@ public static class InputGuard
         changed?.TrySetResult();
     }
 
+    /// <summary>When the user last pressed a key in the session's terminal (since its process started), or null.</summary>
+    public static DateTimeOffset? LastUserKey(string sessionId)
+    {
+        lock (Gate) return Drafts.TryGetValue(sessionId, out var draft) ? draft.LastKey : null;
+    }
+
     /// <summary>Whether the user owns the session's prompt (writing in it, or what they wrote is not sent).</summary>
     public static bool UserOwns(string sessionId) => UserOwns(sessionId, DateTimeOffset.Now);
 

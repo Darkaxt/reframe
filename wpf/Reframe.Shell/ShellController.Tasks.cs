@@ -57,11 +57,19 @@ sealed partial class ShellController
 
     /// <summary>A task's run that was typed into a thread, until the thread is idle again (seen busy since), or for two
     /// minutes when it never showed busy.</summary>
-    sealed class TaskActivity(DateTimeOffset at)
+    sealed class TaskActivity(DateTimeOffset at, bool wake = false)
     {
         public DateTimeOffset At { get; } = at;
         public bool SeenBusy { get; set; }
+        /// <summary>A wake-up that resumed the thread, not a task: no clock, only the end after it.</summary>
+        public bool Wake { get; } = wake;
     }
+
+    /// <summary>Threads whose run (a task's, or a wake-up that resumed them) ended with the thread idle: when that run
+    /// started, and since when the thread has been idle. "End threads after their scheduled run" ends them.</summary>
+    readonly Dictionary<string, (DateTimeOffset RunAt, DateTimeOffset IdleSince)> endAfterRun = [];
+    /// <summary>When the user last sent a message from the chat view (its keys do not go through the terminal).</summary>
+    readonly Dictionary<string, DateTimeOffset> chatSentAt = [];
 
     readonly Dictionary<string, TaskActivity> taskActive = [];
     // A thread something was just typed into, until it is seen busy (or a minute passed): another run due at the same
@@ -78,7 +86,7 @@ sealed partial class ShellController
     /// <summary>Whether a scheduled task is running in the thread (its run taken and being delivered, or delivered and the
     /// thread still at it): its clock pulses. A wake-up from another thread is not a task.</summary>
     public bool TaskRunningOn(string sessionId) =>
-        taskActive.ContainsKey(sessionId) || pendingRuns.Values.Any(r => r.Wake is null && r.Task.TargetThreadId == sessionId);
+        taskActive.TryGetValue(sessionId, out var active) && !active.Wake || pendingRuns.Values.Any(r => r.Wake is null && r.Task.TargetThreadId == sessionId);
 
     /// <summary>The thread's status changed: a task's run ends when it is idle again after having been busy.</summary>
     void TaskActivityChanged(string sessionId)
@@ -86,7 +94,55 @@ sealed partial class ShellController
         if (!taskActive.TryGetValue(sessionId, out var activity)) return;
         var status = StatusOf(sessionId);
         if (status is "busy" or "background") activity.SeenBusy = true;
-        else if (activity.SeenBusy && status is "idle" or "ended" or "error" or "done") EndTaskActivity(sessionId);
+        else if (activity.SeenBusy && status is "idle" or "ended" or "error" or "done")
+        {
+            EndTaskActivity(sessionId);
+            if (status == "idle") endAfterRun[sessionId] = (activity.At, DateTimeOffset.Now);
+        }
+    }
+
+    /// <summary>"End threads after their scheduled run": a thread idle that long after its run is ended in the host, its
+    /// tile kept (as when its Claude exits by itself; Resume, or the next run, starts it again). Not while the user is in
+    /// it, has typed or sent in it since the run, a run is waiting for it, or it is not idle (busy, background work,
+    /// waiting for an answer); going busy again starts the wait over once it is idle.</summary>
+    void EndAfterRuns()
+    {
+        if (endAfterRun.Count == 0) return;
+        var minutes = State.Preferences.EndAfterRun;
+        var now = DateTimeOffset.Now;
+        foreach (var (id, (runAt, idleSince)) in endAfterRun.ToList())
+        {
+            if (!Runs(id) || taskActive.ContainsKey(id) || minutes <= 0)
+            {
+                endAfterRun.Remove(id);
+                continue;
+            }
+            if (StatusOf(id) != "idle")
+            {
+                endAfterRun[id] = (runAt, now);
+                continue;
+            }
+            // Typed or sent in since the run: the user took it over, it stays. Only looked at (in its tile): the wait starts over.
+            if (InputGuard.LastUserKey(id) is { } key && key > runAt || chatSentAt.TryGetValue(id, out var sent) && sent > runAt)
+            {
+                endAfterRun.Remove(id);
+                continue;
+            }
+            if (windows.Values.Any(w => w.IsIn(id)))
+            {
+                endAfterRun[id] = (runAt, now);
+                continue;
+            }
+            if (now - idleSince < TimeSpan.FromMinutes(minutes) || InputGuard.UserOwns(id)
+                || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) || typedInto.ContainsKey(id)) continue;
+            endAfterRun.Remove(id);
+            if (!HostSessions.TryGetValue(id, out var hosted)) continue;
+            TaskLog($"ending {id}: idle {minutes} min after its run");
+            // Disposed in the host (which then reports no exit); the shell takes it as one, so the tile keeps its card.
+            EndInHost(id, hosted);
+            Exited(id);
+            foreach (var window in windows.Values) window.HostStatusChanged(id);
+        }
     }
 
     void EndTaskActivity(string sessionId)
@@ -142,6 +198,7 @@ sealed partial class ShellController
         {
             TickTasks();
             ExpireTaskActivity();
+            EndAfterRuns();
             CloseEnded();
         };
         taskTimer.Start();
@@ -426,13 +483,24 @@ sealed partial class ShellController
                     "effort" => record.Launch.Effort is null,
                     _ => record.Launch.PermissionMode is null,
                 }).ToList();
+                // The task's own model and effort (a cheaper run) take the place of the thread's, and do not follow the defaults.
+                if (task.Model is not null) follows.Remove("model");
+                if (task.Effort is not null) follows.Remove("effort");
+                var parent = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+                var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + RunTextOf(run);
+                // A prompt longer than a new thread takes goes through a file, as a long message typed in does.
+                if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text);
                 var request = new NewSessionRequest(record.Cwd, record.Launch.Provider ?? "chatgpt", $"{task.Name} {run.Since:MM-dd HH:mm}",
-                    Model: follows.Contains("model") ? defaults.Model : record.Launch.Model,
-                    Effort: follows.Contains("effort") ? defaults.Effort : record.Launch.Effort,
+                    Model: task.Model ?? (follows.Contains("model") ? defaults.Model : record.Launch.Model),
+                    Effort: task.Effort ?? (follows.Contains("effort") ? defaults.Effort : record.Launch.Effort),
                     PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
-                    InitialPrompt: RunTextOf(run), Follows: follows);
+                    InitialPrompt: text, Follows: follows, OpenedBy: record.Id);
+                var before = State.Sessions.Keys.ToHashSet();
                 var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true);
                 Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
+                // The new thread's run: it ends, as a run in the task's own thread does, once it is done and idle.
+                if (error is null && State.Sessions.Keys.FirstOrDefault(k => !before.Contains(k)) is { } made)
+                    taskActive[made] = new TaskActivity(DateTimeOffset.Now);
                 return;
             }
             if (Runs(record.Id))
@@ -542,6 +610,9 @@ sealed partial class ShellController
         {
             TaskLog($"{task.Id}: {result}");
             if (!delivered) toasts?.Show(task.TargetThreadId, $"Could not wake: {task.Name}", result);
+            // A thread woken (resumed) only for the message may end again once it has answered; one already running stays.
+            if (delivered && run.ResumedAt is not null && !taskActive.ContainsKey(task.TargetThreadId))
+                taskActive[task.TargetThreadId] = new TaskActivity(DateTimeOffset.Now, wake: true);
             // The sender is told too, so it can send again instead of waiting for an answer that cannot come.
             if (!delivered && run.AskerId is { } asker && Runs(asker))
                 _ = TypeIntoAsync(asker, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]");
@@ -565,6 +636,7 @@ sealed partial class ShellController
     public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own)
     {
         var running = Runs(sessionId);
+        chatSentAt[sessionId] = DateTimeOffset.Now;
         var sent = false;
         if (running && own is not null)
         {
