@@ -202,6 +202,7 @@ public static class StateParser
         s.LinuxPid = o.OptNum("linuxPid");
         s.Used = o.OptBool("used");
         s.OpenedBy = o.OptStr("openedBy");
+        s.Notify = o.OptBool("notify");
         o.KeepExtra(s);
         return s;
     }

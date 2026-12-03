@@ -72,6 +72,7 @@ public static class StateJson
             Opt(o, "linuxPid", s.LinuxPid);
             Opt(o, "used", s.Used);
             Opt(o, "openedBy", s.OpenedBy);
+            Opt(o, "notify", s.Notify);
             return Done(o, s);
         }
 

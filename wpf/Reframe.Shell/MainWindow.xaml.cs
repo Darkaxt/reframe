@@ -180,6 +180,11 @@ public partial class MainWindow : Window
         sidebar.TaskCount = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? TaskCountOf(id) : 0;
         sidebar.TaskRunning = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.TaskRunningOn(id);
         sidebar.BackgroundText = chat => chat.Status == "background" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
+        sidebar.Bell = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BellOf(id) : null;
+        sidebar.BellClicked += chat =>
+        {
+            if (chat.Ref is { Kind: ListItemKind.App, SessionId: { } id }) shell.ToggleMute(id);
+        };
         sidebar.TasksClicked += (chat, target) =>
         {
             if (chat.Ref.SessionId is { } id) TasksDialog.OpenFor(this, shell, id, target);
@@ -461,7 +466,7 @@ public partial class MainWindow : Window
         expanded ??= [];
         var sections = SidebarView.Build(list with { ExpandedProjects = [.. expanded] }, Now, subagentsShown: subagentsShown);
         // The same list as shown, with the same scheduled-task clocks: nothing is built again.
-        var signature = sections.Signature() + string.Join(",", sections.Ordered().Select(r => $"{sidebar.TaskCount?.Invoke(r)}{(sidebar.TaskRunning?.Invoke(r) == true ? "r" : "")}"));
+        var signature = sections.Signature() + string.Join(",", sections.Ordered().Select(r => $"{sidebar.TaskCount?.Invoke(r)}{(sidebar.TaskRunning?.Invoke(r) == true ? "r" : "")}{sidebar.Bell?.Invoke(r)}"));
         if (signature == shownSignature) return;
         shownSignature = signature;
         var watch = System.Diagnostics.Stopwatch.StartNew();

@@ -69,6 +69,11 @@ sealed class SessionSidebar : Border
     public Func<ChatRow, int>? TaskCount { get; set; }
     /// <summary>Whether a task is running in a chat's thread (its clock pulses).</summary>
     public Func<ChatRow, bool>? TaskRunning { get; set; }
+    /// <summary>The row's bell: null for none, true crossed (muted), false on.</summary>
+    public Func<ChatRow, bool?>? Bell { get; set; }
+    /// <summary>A row's bell is clicked: mute or unmute the thread.</summary>
+    public event Action<ChatRow>? BellClicked;
+    const string BellTag = "bell-mark";
     /// <summary>What a background chat's thread runs ("Background: python x.py · 14 min"), or null; shown under its title.</summary>
     public Func<ChatRow, string?>? BackgroundText { get; set; }
     /// <summary>A row's clock is clicked: the thread's tasks.</summary>
@@ -358,7 +363,7 @@ sealed class SessionSidebar : Border
     ListBoxItem Item(ChatRow chat)
     {
         var id = chat.Key + "|" + chat.Section;
-        var signature = $"{SidebarSections.RowSignature(chat)}|{TaskCount?.Invoke(chat)}|{TaskRunning?.Invoke(chat)}";
+        var signature = $"{SidebarSections.RowSignature(chat)}|{TaskCount?.Invoke(chat)}|{TaskRunning?.Invoke(chat)}|{Bell?.Invoke(chat)}";
         if (reusable.Remove(id, out var kept) && kept.Signature == signature && kept.Item.Content is Border keptRow)
         {
             // Shows the same: kept as drawn, with the row's newest record (its handlers read it from the row).
@@ -383,6 +388,12 @@ sealed class SessionSidebar : Border
             if (e.OriginalSource is FrameworkElement { Tag: TasksMarkTag } mark)
             {
                 TasksClicked?.Invoke(Current(), mark);
+                e.Handled = true;
+                return;
+            }
+            if (e.OriginalSource is FrameworkElement { Tag: BellTag })
+            {
+                BellClicked?.Invoke(Current());
                 e.Handled = true;
                 return;
             }
@@ -485,6 +496,7 @@ sealed class SessionSidebar : Border
         titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleLine.Children.Add(new TextBlock { Text = chat.Label, Style = S("Text13"), Foreground = B("textBrush"), TextWrapping = TextWrapping.Wrap });
         if (TaskCount?.Invoke(chat) is > 0 and var count)
         {
@@ -494,6 +506,19 @@ sealed class SessionSidebar : Border
             AutomationProperties.SetName(clock, "Scheduled tasks");
             Grid.SetColumn(clock, 1);
             titleLine.Children.Add(clock);
+        }
+        if (Bell?.Invoke(chat) is { } muted)
+        {
+            // Segoe Fluent's Ringer (E7ED) and RingerOff (E7EE, the crossed bell).
+            var bell = new TextBlock
+            {
+                Text = muted ? "\uE7EE" : "\uE7ED", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Tag = BellTag,
+                Foreground = B("mutedBrush"), Margin = new Thickness(6, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top, Cursor = Cursors.Hand,
+                ToolTip = muted ? "Notifications muted (click to turn them on)" : "Notifications on (click to mute)",
+            };
+            AutomationProperties.SetName(bell, muted ? "Unmute notifications" : "Mute notifications");
+            Grid.SetColumn(bell, 4);
+            titleLine.Children.Add(bell);
         }
         if (chat.Stamp != "")
         {

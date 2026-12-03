@@ -119,6 +119,8 @@ public sealed class SessionRecord : StateObject
     public bool? Used { get; set; }
     /// <summary>The id of the thread that opened this one (its open_thread tool), or null; that thread owns it (it may delete it).</summary>
     public string? OpenedBy { get; set; }
+    /// <summary>Its notifications: true on, false muted, null its default (<see cref="Notifications.Muted"/>).</summary>
+    public bool? Notify { get; set; }
 }
 
 public sealed class LaunchOptions : StateObject

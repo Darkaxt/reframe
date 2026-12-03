@@ -68,6 +68,16 @@ public static class Notifications
     public static string WaitingText(int count) =>
         count == 1 ? Strings.T("title.waitingOne") : Strings.T("title.waiting", ("n", count));
 
+    /// <summary>Whether the thread's notifications are muted: as the user chose with its bell, else muted for a thread
+    /// another thread opened (it reports to its opener) unless the subthreads setting turns them on.</summary>
+    public static bool Muted(Preferences preferences, SessionRecord record) =>
+        record.Notify is { } notify ? !notify : record.OpenedBy is { Length: > 0 } && !preferences.NotifySubthreads;
+
+    /// <summary>The bell a thread's row shows: null for none (a thread of the user's own with notifications on, as
+    /// they all start), else whether it is crossed (muted).</summary>
+    public static bool? Bell(Preferences preferences, SessionRecord record) =>
+        record.Notify is null && record.OpenedBy is not { Length: > 0 } ? null : Muted(preferences, record);
+
     /// <summary>What notify() does for a host's <c>notify</c> (done or waiting).</summary>
     public sealed record Decision(bool Flash, bool Toast, string? Skipped);
 
@@ -82,8 +92,7 @@ public static class Notifications
         if (win is null || !state.Sessions.TryGetValue(sessionId, out var record)
             || HiddenThreads.HiddenIds(state.HiddenThreads).Contains(record.ClaudeSessionId))
             return new(false, false, "not shown");
-        // A thread another thread opened reports to its opener: no toast or flash for it unless asked for.
-        if (record.OpenedBy is { Length: > 0 } && !state.Preferences.NotifySubthreads) return new(false, false, "opened by another thread");
+        if (Muted(state.Preferences, record)) return new(false, false, "muted");
         var seen = attentive && !LayoutActions.IsCollapsed(win, sessionId);
         var flash = kind == "waiting" && !seen && !disabled;
         if (disabled) return new(flash, false, "notifications off");
