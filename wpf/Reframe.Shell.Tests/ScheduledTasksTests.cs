@@ -55,6 +55,50 @@ public class ScheduledTasksTests
     }
 
     [Fact]
+    public void KeepsANewChatTasksModelAndEffort()
+    {
+        const string text = "version = 1\nid = \"routine\"\nkind = \"new_chat\"\nname = \"Routine\"\nprompt = \"p\"\nrrule = \"FREQ=DAILY\"\ntarget_thread_id = \"s1\"\neffort = \"low\"\nmodel = \"sonnet\"\n";
+        var parsed = ScheduledTasks.ParseToml(text)!;
+        var routine = ScheduledTasks.FromFields(parsed)!;
+        Assert.Equal(("sonnet", "low"), (routine.Model, routine.Effort));
+        Assert.Equal(parsed, ScheduledTasks.ParseToml(ScheduledTasks.WriteToml(parsed)));
+        // A task that runs in its thread has none; an unknown effort or a model with spaces is not taken.
+        var inThread = ScheduledTasks.FromFields(new Dictionary<string, object>(parsed) { ["kind"] = "heartbeat" })!;
+        Assert.Equal<(string?, string?)>((null, null), (inThread.Model, inThread.Effort));
+        var odd = ScheduledTasks.FromFields(new Dictionary<string, object>(parsed) { ["model"] = "a b", ["effort"] = "huge" })!;
+        Assert.Equal<(string?, string?)>((null, null), (odd.Model, odd.Effort));
+
+        var dir = Path.Combine(Path.GetTempPath(), $"reframe-tasks-{Guid.NewGuid():N}");
+        try
+        {
+            ScheduledTasks.Save(dir, parsed);
+            var saved = Assert.Single(ScheduledTasks.Load(dir));
+            // Pausing and moving keep them; an empty value removes one.
+            ScheduledTasks.Update(dir, saved, new Dictionary<string, object> { ["status"] = "PAUSED", ["target_thread_id"] = "s2" }, 9);
+            var paused = Assert.Single(ScheduledTasks.Load(dir));
+            Assert.Equal(("sonnet", "low", "s2", false), (paused.Model, paused.Effort, paused.TargetThreadId, paused.Active));
+            ScheduledTasks.Update(dir, paused, new Dictionary<string, object> { ["model"] = "", ["effort"] = "max" }, 10);
+            var changed = Assert.Single(ScheduledTasks.Load(dir));
+            Assert.Equal<(string?, string?)>((null, "max"), (changed.Model, changed.Effort));
+            Assert.False(changed.Fields.ContainsKey("model"));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void HeadsAChildRunWithItsParent()
+    {
+        var header = ScheduledTasks.ChildRunHeader("Nightly sync", "Lead");
+        Assert.StartsWith("[Reframe scheduled task \"Nightly sync\" of the thread \"Lead\": this is a new thread for one run.", header);
+        Assert.Contains("message_thread (name \"Lead\")", header);
+        Assert.EndsWith("]", header);
+        Assert.DoesNotContain("\n", header);
+    }
+
+    [Fact]
     public void FollowsTheRules()
     {
         var made = At(2026, 11, 16, 10, 27, 7); // a Monday

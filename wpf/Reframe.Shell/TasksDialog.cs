@@ -319,6 +319,9 @@ sealed class TaskEditor : Window
     readonly ComboBox watchKind;
     readonly CheckBox notifyAll;
     readonly TextBlock problem;
+    /// <summary>A new-chat task's model and effort for its runs' threads (null for a task that runs in its thread).</summary>
+    readonly TextBox? childModel;
+    readonly ComboBox? childEffort;
 
     static Style S(string key) => (Style)Application.Current.FindResource(key);
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
@@ -504,6 +507,22 @@ sealed class TaskEditor : Window
             Content = new TextBlock { Style = S("Text13"), Text = "Notify after every run (otherwise only when a run could not be delivered)" },
         };
         foreach (var (box, label) in new[] { (name, "Name"), (prompt, "Prompt"), (rule, "Repeat rule") }) AutomationProperties.SetName(box, label);
+        // A new-chat task: the model and effort of its runs' threads (empty: the task thread's own).
+        StackPanel? childRow = null;
+        if (task.NewChat)
+        {
+            childModel = new TextBox { Style = S("SearchBox"), Width = 200, Text = task.Model ?? "", Tag = "Model (the thread's)", Margin = new Thickness(0, 0, 10, 0) };
+            childEffort = new ComboBox { Style = S("SettingComboBox"), Width = 140 };
+            childEffort.Items.Add(new ComboBoxItem { Content = "the thread's effort", Tag = "" });
+            foreach (var level in NewSession.EffortLevels) childEffort.Items.Add(new ComboBoxItem { Content = level, Tag = level });
+            childEffort.SelectedItem = childEffort.Items.Cast<ComboBoxItem>().FirstOrDefault(i => (string)i.Tag == (task.Effort ?? "")) ?? childEffort.Items[0];
+            AutomationProperties.SetName(childModel, "Model for the run's thread");
+            AutomationProperties.SetName(childEffort, "Effort for the run's thread");
+            childRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
+            childRow.Children.Add(new TextBlock { Style = S("Text13"), Text = "New thread", Width = 70, VerticalAlignment = VerticalAlignment.Center });
+            childRow.Children.Add(childModel);
+            childRow.Children.Add(childEffort);
+        }
 
         var save = new Button { Style = S("PrimaryButton"), Content = "Save", Margin = new Thickness(8, 0, 0, 0) };
         save.Click += (_, _) =>
@@ -516,6 +535,11 @@ sealed class TaskEditor : Window
             if (WatchProblem() is { } bad)
             {
                 problem.Text = bad;
+                return;
+            }
+            if (childModel is not null && childModel.Text.Trim().Any(char.IsWhiteSpace))
+            {
+                problem.Text = "The model is one name, without spaces.";
                 return;
             }
             var watches = (string)((ComboBoxItem)watchKind.SelectedItem).Tag != "";
@@ -531,7 +555,8 @@ sealed class TaskEditor : Window
         buttons.Children.Add(cancel);
         buttons.Children.Add(save);
         var panel = new StackPanel { Margin = new Thickness(16) };
-        foreach (var e in new UIElement[] { name, prompt, watchRow, watchHint, schedule, rule, cannotShow, described, notifyAll, problem, buttons }) panel.Children.Add(e);
+        foreach (var e in new UIElement?[] { name, prompt, watchRow, watchHint, schedule, rule, cannotShow, described, childRow, notifyAll, problem, buttons })
+            if (e is not null) panel.Children.Add(e);
         Content = panel;
         Loaded += (_, _) => Keyboard.Focus(prompt);
     }
@@ -557,7 +582,7 @@ sealed class TaskEditor : Window
         var kind = (string)((ComboBoxItem)editor.watchKind.SelectedItem).Tag;
         var text = editor.watch.Text.Trim();
         // An empty value removes the field (ScheduledTasks.Update); a new task leaves it out.
-        return new Dictionary<string, object>
+        var changes = new Dictionary<string, object>
         {
             ["watch"] = kind == "command" ? Watches.SplitCommand(text) : new List<string>(),
             ["watch_source"] = kind is "" or "command" ? "" : $"{kind}:{text}",
@@ -566,5 +591,9 @@ sealed class TaskEditor : Window
             ["rrule"] = editor.rule.Text.Trim().Replace("\\n", "\n"),
             ["notification_policy"] = editor.notifyAll.IsChecked == true ? "all" : task.NotificationPolicy == "all" ? "important" : task.NotificationPolicy,
         };
+        // A new-chat task's model and effort (an empty one removes it); other tasks keep what they have.
+        if (editor.childModel is not null) changes["model"] = editor.childModel.Text.Trim();
+        if (editor.childEffort?.SelectedItem is ComboBoxItem { Tag: string effort }) changes["effort"] = effort;
+        return changes;
     }
 }

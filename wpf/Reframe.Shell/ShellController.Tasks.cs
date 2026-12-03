@@ -483,11 +483,18 @@ sealed partial class ShellController
                     "effort" => record.Launch.Effort is null,
                     _ => record.Launch.PermissionMode is null,
                 }).ToList();
+                // The task's own model and effort (a cheaper run) take the place of the thread's, and do not follow the defaults.
+                if (task.Model is not null) follows.Remove("model");
+                if (task.Effort is not null) follows.Remove("effort");
+                var parent = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+                var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + RunTextOf(run);
+                // A prompt longer than a new thread takes goes through a file, as a long message typed in does.
+                if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text);
                 var request = new NewSessionRequest(record.Cwd, record.Launch.Provider ?? "chatgpt", $"{task.Name} {run.Since:MM-dd HH:mm}",
-                    Model: follows.Contains("model") ? defaults.Model : record.Launch.Model,
-                    Effort: follows.Contains("effort") ? defaults.Effort : record.Launch.Effort,
+                    Model: task.Model ?? (follows.Contains("model") ? defaults.Model : record.Launch.Model),
+                    Effort: task.Effort ?? (follows.Contains("effort") ? defaults.Effort : record.Launch.Effort),
                     PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
-                    InitialPrompt: RunTextOf(run), Follows: follows);
+                    InitialPrompt: text, Follows: follows, OpenedBy: record.Id);
                 var before = State.Sessions.Keys.ToHashSet();
                 var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true);
                 Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");

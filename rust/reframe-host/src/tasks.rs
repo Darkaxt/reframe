@@ -13,6 +13,8 @@ use serde_json::{json, Value};
 pub const FILE: &str = "automation.toml";
 const MAX_PROMPT: usize = 19_000;
 const NOTIFY: [&str; 3] = ["important", "all", "failed_runs_only"];
+/// The effort levels the shell accepts for a new thread (NewSession.EffortLevels).
+const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 /// A task file's keys and values (strings, integers and booleans; Codex writes nothing else), in file order kept
 /// by key name so that keys this side does not know survive a change.
@@ -316,8 +318,19 @@ pub fn tools() -> Vec<Value> {
         it. github-commits:OWNER/REPO[@BRANCH]: wakes when the branch head moves. github-tags:OWNER/REPO[?stable=only&match=REGEX]. \
         Any source takes baseline=none (implied by after): the first run wakes with everything it finds. Example, track a \
         fork's upstream stable releases: watch_source github-releases:owner/repo?stable=only&after=<your current base tag>.";
+    let new_chat = "Start each run in a new thread instead of this one (default false). Suits routine runs: the prompt must \
+        be complete on its own, since the run gets a fresh thread (a child of this one, which can close_thread it) with just \
+        that prompt instead of this thread's whole context, which is cheaper. It can report back to this thread with \
+        message_thread, and it ends by itself once idle after the run.";
+    let model =
+        "Optional, new_chat only: the model for the runs' threads (e.g. a cheaper one); without it they use this \
+        thread's model. An empty string removes it.";
+    let effort =
+        "Optional, new_chat only: the reasoning effort for the runs' threads (low, medium, high, xhigh or max); \
+        without it they use this thread's effort. An empty string removes it.";
     let baseline = "Optional, for watch: none makes the first run wake with all its items instead of recording them \
         silently (an empty string removes it).";
+    let efforts: Vec<&str> = EFFORTS.iter().copied().chain([""]).collect();
     vec![
         json!({
             "name": "schedule_task",
@@ -331,7 +344,9 @@ pub fn tools() -> Vec<Value> {
                     "name": { "type": "string", "description": "A short name for the task." },
                     "prompt": { "type": "string", "description": "What to do at each run, complete on its own (the run may come days later): the goal, where to look, when to stay quiet and when to tell the user." },
                     "rrule": { "type": "string", "description": rule },
-                    "new_chat": { "type": "boolean", "description": "Start each run in a new thread instead of this one (default false)." },
+                    "new_chat": { "type": "boolean", "description": new_chat },
+                    "model": { "type": "string", "description": model },
+                    "effort": { "type": "string", "enum": efforts, "description": effort },
                     "notify": { "type": "string", "enum": NOTIFY, "description": "Notifications Reframe shows for runs: important (default: runs that could not be delivered), all, or failed_runs_only." },
                     "watch": { "type": "array", "items": { "type": "string" }, "description": watch },
                     "watch_source": { "type": "string", "description": source },
@@ -347,7 +362,7 @@ pub fn tools() -> Vec<Value> {
         }),
         json!({
             "name": "update_task",
-            "description": "Change a scheduled task (by id, from list_tasks): its name, prompt, rule, watch, watch_source or watch_baseline (an empty array or string removes it; setting one removes the other), or status (PAUSED stops its runs, ACTIVE starts them again).",
+            "description": "Change a scheduled task (by id, from list_tasks): its name, prompt, rule, watch, watch_source or watch_baseline (an empty array or string removes it; setting one removes the other), status (PAUSED stops its runs, ACTIVE starts them again), new_chat (true runs it in a new child thread, false in this thread, which removes model and effort), or model and effort for new_chat runs (an empty string removes them).",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -356,6 +371,9 @@ pub fn tools() -> Vec<Value> {
                     "prompt": { "type": "string" },
                     "rrule": { "type": "string", "description": rule },
                     "status": { "type": "string", "enum": ["ACTIVE", "PAUSED"] },
+                    "new_chat": { "type": "boolean", "description": new_chat },
+                    "model": { "type": "string", "description": model },
+                    "effort": { "type": "string", "enum": efforts, "description": effort },
                     "notify": { "type": "string", "enum": NOTIFY },
                     "watch": { "type": "array", "items": { "type": "string" }, "description": watch },
                     "watch_source": { "type": "string", "description": source },
@@ -417,6 +435,11 @@ impl Tasks {
                 }
                 let notify = notify_of(text("notify"))?.unwrap_or("important");
                 let new_chat = arguments.get("new_chat").and_then(Value::as_bool).unwrap_or(false);
+                let model = model_of(arguments)?;
+                let effort = effort_of(arguments)?;
+                if !new_chat && (model.is_some_and(|m| !m.is_empty()) || effort.is_some_and(|e| !e.is_empty())) {
+                    return Err(NOT_NEW_CHAT.into());
+                }
                 std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
                 let id = new_id(&self.dir, name);
                 let now = now_ms();
@@ -443,6 +466,12 @@ impl Tasks {
                 }
                 if baseline == Some("none") {
                     fields.insert("watch_baseline".into(), Field::Text("none".into()));
+                }
+                if let Some(model) = model.filter(|m| !m.is_empty()) {
+                    fields.insert("model".into(), Field::Text(model.into()));
+                }
+                if let Some(effort) = effort.filter(|e| !e.is_empty()) {
+                    fields.insert("effort".into(), Field::Text(effort.into()));
                 }
                 save(&self.dir.join(&id), &fields).map_err(|e| e.to_string())?;
                 Ok(format!(
@@ -472,6 +501,11 @@ impl Tasks {
                         }
                         if !get("watch_baseline").is_empty() {
                             task["watch_baseline"] = json!(get("watch_baseline"));
+                        }
+                        for key in ["model", "effort"] {
+                            if !get(key).is_empty() {
+                                task[key] = json!(get(key));
+                            }
                         }
                         task
                     })
@@ -522,6 +556,33 @@ impl Tasks {
                 }
                 if let Some(notify) = notify_of(text("notify"))? {
                     fields.insert("notification_policy".into(), Field::Text(notify.into()));
+                }
+                let model = model_of(arguments)?;
+                let effort = effort_of(arguments)?;
+                match arguments.get("new_chat").filter(|v| !v.is_null()) {
+                    Some(Value::Bool(true)) => {
+                        fields.insert("kind".into(), Field::Text("new_chat".into()));
+                    }
+                    Some(Value::Bool(false)) => {
+                        fields.insert("kind".into(), Field::Text("heartbeat".into()));
+                        fields.remove("model");
+                        fields.remove("effort");
+                    }
+                    Some(_) => return Err("new_chat is true or false.".into()),
+                    None => {}
+                }
+                let is_new_chat = fields.get("kind").and_then(Field::text) == Some("new_chat");
+                for (key, value) in [("model", model), ("effort", effort)] {
+                    match value {
+                        Some("") => {
+                            fields.remove(key);
+                        }
+                        Some(v) if is_new_chat => {
+                            fields.insert(key.into(), Field::Text(v.into()));
+                        }
+                        Some(_) => return Err(NOT_NEW_CHAT.into()),
+                        None => {}
+                    }
                 }
                 let watch = watch_of(arguments)?;
                 let source = source_of(arguments)?;
@@ -578,6 +639,35 @@ impl Tasks {
             }
             _ => Err("Unknown tool.".into()),
         }
+    }
+}
+
+const NOT_NEW_CHAT: &str =
+    "model and effort only apply to new_chat tasks: set new_chat to true to run the task in a new thread.";
+
+/// The `model` argument: None when absent, "" to remove it, else the trimmed model name (no whitespace inside).
+fn model_of(arguments: &Value) -> Result<Option<&str>, String> {
+    let Some(value) = arguments.get("model").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let model = value.as_str().ok_or("model is a string.")?.trim();
+    if model.chars().any(char::is_whitespace) {
+        return Err("model is one model name, without spaces (e.g. sonnet or claude-haiku-4-5).".into());
+    }
+    Ok(Some(model))
+}
+
+/// The `effort` argument: None when absent, "" to remove it, else one of EFFORTS.
+fn effort_of(arguments: &Value) -> Result<Option<&str>, String> {
+    let Some(value) = arguments.get("effort").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    match value.as_str().map(str::trim) {
+        Some(e) if e.is_empty() || EFFORTS.contains(&e) => Ok(Some(e)),
+        _ => Err(format!(
+            "effort is one of {} (or \"\" to remove it).",
+            EFFORTS.join(", ")
+        )),
     }
 }
 
@@ -993,6 +1083,72 @@ mod tests {
                 &json!({ "name": "a", "prompt": "b", "rrule": "BYHOUR=1" })
             )
             .is_err());
+        let _ = std::fs::remove_dir_all(&tasks.dir);
+    }
+
+    #[test]
+    fn keeps_model_and_effort_for_new_chat_tasks() {
+        let tasks = Tasks {
+            dir: temp().with_extension("child"),
+            session_id: "s1".into(),
+        };
+        tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "Routine", "prompt": "p", "rrule": "FREQ=DAILY", "new_chat": true, "model": " sonnet ", "effort": "low" }),
+            )
+            .unwrap();
+        let fields = load(&tasks.dir.join("routine")).unwrap();
+        assert_eq!(fields["model"], Field::Text("sonnet".into()));
+        assert_eq!(fields["effort"], Field::Text("low".into()));
+        let listed = tasks.call("list_tasks", &json!({})).unwrap();
+        assert!(listed.contains("\"model\":\"sonnet\""), "{listed}");
+        assert!(listed.contains("\"effort\":\"low\""), "{listed}");
+        let refused = tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "x", "prompt": "p", "rrule": "FREQ=DAILY", "model": "sonnet" }),
+            )
+            .unwrap_err();
+        assert!(refused.contains("new_chat"), "{refused}");
+        let refused = tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "x", "prompt": "p", "rrule": "FREQ=DAILY", "new_chat": true, "effort": "huge" }),
+            )
+            .unwrap_err();
+        assert!(refused.contains("xhigh"), "{refused}");
+        assert!(tasks
+            .call(
+                "schedule_task",
+                &json!({ "name": "x", "prompt": "p", "rrule": "FREQ=DAILY", "new_chat": true, "model": "a b" }),
+            )
+            .is_err());
+        tasks
+            .call("update_task", &json!({ "id": "routine", "model": "", "effort": "max" }))
+            .unwrap();
+        let fields = load(&tasks.dir.join("routine")).unwrap();
+        assert!(!fields.contains_key("model"));
+        assert_eq!(fields["effort"], Field::Text("max".into()));
+        tasks
+            .call("update_task", &json!({ "id": "routine", "new_chat": false }))
+            .unwrap();
+        let fields = load(&tasks.dir.join("routine")).unwrap();
+        assert_eq!(fields["kind"], Field::Text("heartbeat".into()));
+        assert!(!fields.contains_key("effort"));
+        assert!(tasks
+            .call("update_task", &json!({ "id": "routine", "model": "sonnet" }))
+            .unwrap_err()
+            .contains("new_chat"));
+        tasks
+            .call(
+                "update_task",
+                &json!({ "id": "routine", "new_chat": true, "model": "haiku" }),
+            )
+            .unwrap();
+        let fields = load(&tasks.dir.join("routine")).unwrap();
+        assert_eq!(fields["kind"], Field::Text("new_chat".into()));
+        assert_eq!(fields["model"], Field::Text("haiku".into()));
         let _ = std::fs::remove_dir_all(&tasks.dir);
     }
 }
