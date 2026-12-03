@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "47beb5796d8bf675b715feceec35c67971d2937d",
-  "scope": "Gemini/Antigravity quota; strict task tool arguments",
+  "sourceBase": "c994b23402781d8139ebd948560558e20db91e15",
+  "scope": "Gemini/Antigravity quota; strict task tool arguments; auto-end race",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.164.md",
-      "sha256": "cdac4e76f9ec69c5d1fc0f2506e7ed7b8da0688066317e306fc128cb96fbcd37"
+      "sha256": "3c3b6a1acc086c80a5bd8ae22d5f3aed42612c6b9e5eb19c3b443fb2b1322aa3"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -39,6 +39,10 @@
     {
       "file": "wpf/Reframe.Shell/QuotaPanel.cs",
       "sha256": "df5f540d771f624bab0c95bed47eb2642249300188bafad49eceaf0c789c9d77"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "f72e45898e5b0a9fe46063d067e515c85d4bc6b2b297cbf041397340542a5e1d"
     }
   ],
   "checksNotYetRun": [
