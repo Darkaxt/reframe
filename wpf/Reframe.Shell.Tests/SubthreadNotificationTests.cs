@@ -21,9 +21,27 @@ public class SubthreadNotificationTests
     {
         var state = State();
         Assert.Equal(new Notifications.Decision(true, true, null), Notifications.Decide(state, "a", "waiting", attentive: false, disabled: false));
-        Assert.Equal(new Notifications.Decision(false, false, "opened by another thread"), Notifications.Decide(state, "b", "waiting", attentive: false, disabled: false));
+        Assert.Equal(new Notifications.Decision(false, false, "muted"), Notifications.Decide(state, "b", "waiting", attentive: false, disabled: false));
         state.Preferences.NotifySubthreads = true;
         Assert.Equal(new Notifications.Decision(true, true, null), Notifications.Decide(state, "b", "waiting", attentive: false, disabled: false));
+    }
+
+    [Fact]
+    public void The_bell_mutes_or_unmutes_a_thread_and_the_choice_is_kept()
+    {
+        var state = State();
+        // Its own thread has no bell; a thread another opened starts muted, crossed.
+        Assert.Null(Notifications.Bell(state.Preferences, state.Sessions["a"]));
+        Assert.True(Notifications.Bell(state.Preferences, state.Sessions["b"]));
+        state.Sessions["b"].Notify = true;
+        Assert.False(Notifications.Bell(state.Preferences, state.Sessions["b"]));
+        Assert.Equal(new Notifications.Decision(true, true, null), Notifications.Decide(state, "b", "waiting", attentive: false, disabled: false));
+        state.Sessions["a"].Notify = false;
+        Assert.True(Notifications.Bell(state.Preferences, state.Sessions["a"]));
+        Assert.Equal(new Notifications.Decision(false, false, "muted"), Notifications.Decide(state, "a", "waiting", attentive: false, disabled: false));
+        var read = StateParser.Parse(StateJson.ToText(state)).State!;
+        Assert.False(read.Sessions["a"].Notify);
+        Assert.True(read.Sessions["b"].Notify);
     }
 
     [Fact]

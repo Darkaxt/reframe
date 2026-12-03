@@ -113,6 +113,19 @@ sealed partial class ShellController
     }
 
     /// <summary>Every window showing the session builds its tile anew (a terminal or the card).</summary>
+    /// <summary>The bell of the thread's row (<see cref="Notifications.Bell"/>).</summary>
+    public bool? BellOf(string sessionId) =>
+        State.Sessions.TryGetValue(sessionId, out var record) ? Notifications.Bell(State.Preferences, record) : null;
+
+    /// <summary>The row's bell clicked: the thread's notifications muted or on, as the user's choice for it.</summary>
+    public void ToggleMute(string sessionId)
+    {
+        if (!State.Sessions.TryGetValue(sessionId, out var record)) return;
+        record.Notify = Notifications.Muted(State.Preferences, record);
+        Save();
+        SessionChanged(sessionId);
+    }
+
     void SessionChanged(string sessionId)
     {
         foreach (var window in windows.Values) window.SessionChanged(sessionId);
