@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d0746c868f50f6834c57d4578c0736d74eb80163",
-  "scope": "End threads idle after their scheduled run",
+  "sourceBase": "952aa10db7dc2675ad0a82783dc578235f02e23d",
+  "scope": "End threads idle after their scheduled run; scheduled runs in a child thread",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.162.md",
-      "sha256": "27e4c5a39a56973124d11c8937f6f35cd17c53a5260d64b31b749e1ee714c8c4"
+      "sha256": "7c7d2211a8536b4c3351618efbf2ca5c0db560bee6fec3efde150f42565c8922"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,12 +21,20 @@
       "sha256": "f7dd44a86f1f700af14447e858c7bcdf95f97f1b7686ec6eff43d70f1b020bc2"
     },
     {
+      "file": "rust/reframe-host/src/tasks.rs",
+      "sha256": "e1f9c5d87bbd5728e6e64fdb339169e7048f6b92b76c3e591f799dc1b6cb2d8b"
+    },
+    {
       "file": "wpf/Reframe.Shell.Core/AppState.cs",
       "sha256": "a92b91bd43e9de1db91a5d9ff7d6cd42e9c6f5f561fe0e8d3f8b8f54f58553d2"
     },
     {
       "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
       "sha256": "328241a73c8ddb48f47139dbfd158cab1bb84a98219ff5b7ed78258243b228c0"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
+      "sha256": "e18f86d537952711c85b5c1792e406e3e7a1d1586ef0265ab237781c29f35440"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Settings.cs",
@@ -45,6 +53,10 @@
       "sha256": "e102c163827482ff2cd0216d1b34927233640502c35c9516508729fe748d7006"
     },
     {
+      "file": "wpf/Reframe.Shell.Tests/ScheduledTasksTests.cs",
+      "sha256": "903b150f515719498d5ce92ec223bd030cf1b2c1313441363875b499c99ed27b"
+    },
+    {
       "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
       "sha256": "686c5b7a361d1d746552a429878886b6436ce41af14e99132f50917b57d9534d"
     },
@@ -58,7 +70,11 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "ea0ca9a380a044a19a2b3225fa6b104c07ef10e47d4d21c201a1819403bb48f5"
+      "sha256": "f039312198fcb1fddba9cf2b656fa0548f7a2c97c51d370ca3fdd7bddbb3b4ec"
+    },
+    {
+      "file": "wpf/Reframe.Shell/TasksDialog.cs",
+      "sha256": "d4274eda6c8d3b842fcea74ceea59a623dbd6efb0295de5b90cc2ac138a670c7"
     }
   ],
   "checksNotYetRun": [
