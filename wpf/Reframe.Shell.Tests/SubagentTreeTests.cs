@@ -24,6 +24,16 @@ public class SubagentTreeTests
     }
 
     [Fact]
+    public void A_subagents_own_subagents_nest_under_it()
+    {
+        var items = new[] { Thread("navic", "idle", 10), Thread("ebook", "idle", 9, "navic"), Thread("puppet", "busy", 8, "ebook") };
+        Assert.Equal([("navic", 0, 1, true), ("ebook", 1, 1, false)],
+            Nested(new Dictionary<string, bool> { [SidebarChats.ChatKey("c-navic")] = true }, items));
+        var both = new Dictionary<string, bool> { [SidebarChats.ChatKey("c-navic")] = true, [SidebarChats.ChatKey("c-ebook")] = true };
+        Assert.Equal([("navic", 0, 1, true), ("ebook", 1, 1, true), ("puppet", 2, 0, false)], Nested(both, items));
+    }
+
+    [Fact]
     public void Subagents_are_hidden_by_default_even_while_they_run_and_the_user_can_choose()
     {
         var items = new[] { Thread("lead", "ended", 10), Thread("w1", "ended", 5, "lead") };
