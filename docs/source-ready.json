@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "952aa10db7dc2675ad0a82783dc578235f02e23d",
-  "scope": "End threads idle after their scheduled run; scheduled runs in a child thread",
+  "sourceBase": "133bc34c5f6e380f29b1563d8ecd976277f7c9c3",
+  "scope": "Watch back-off per command; bare bash is Git bash; quota log",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.162.md",
-      "sha256": "7c7d2211a8536b4c3351618efbf2ca5c0db560bee6fec3efde150f42565c8922"
+      "file": "docs/releases/v0.11.0-claudegpt.163.md",
+      "sha256": "f9d766903b9d7ad51a5d50feba56557701f647846432c697b5c7c77ab368a844"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,63 +18,35 @@
     },
     {
       "file": "package.json",
-      "sha256": "f7dd44a86f1f700af14447e858c7bcdf95f97f1b7686ec6eff43d70f1b020bc2"
+      "sha256": "f72eaa9b817cecd6a79b6df723c30c6e4496738bc5e114dfb0251ec96579d88e"
     },
     {
       "file": "rust/reframe-host/src/tasks.rs",
-      "sha256": "e1f9c5d87bbd5728e6e64fdb339169e7048f6b92b76c3e591f799dc1b6cb2d8b"
+      "sha256": "df2389706ff8601160e2bf875f2025a1d97ae96e88d543abccb34bc32ef98753"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/AppState.cs",
-      "sha256": "a92b91bd43e9de1db91a5d9ff7d6cd42e9c6f5f561fe0e8d3f8b8f54f58553d2"
+      "file": "wpf/Reframe.Shell.Core/Watches.cs",
+      "sha256": "6bb075475ebc967a05af895764ddd78628777d47557f3229e7ab2cb4e1c1a314"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
-      "sha256": "328241a73c8ddb48f47139dbfd158cab1bb84a98219ff5b7ed78258243b228c0"
+      "file": "wpf/Reframe.Shell.Tests/WatchesTests.cs",
+      "sha256": "848d074f9e6cf1effa88fdd9363d2c1bd4b7c23db8f3b2d27d363692d1dbb945"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
-      "sha256": "e18f86d537952711c85b5c1792e406e3e7a1d1586ef0265ab237781c29f35440"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Settings.cs",
-      "sha256": "28cb5eaa9581cb85b024c6c91e6af3a52ee0a23b9d2e0a4d09ed26aac247fc21"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateJson.cs",
-      "sha256": "896e929fa693ec22ce191e43c39531fa28e28b056ced756bb74ae2cffdbdc280"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateParser.cs",
-      "sha256": "9955c2ce9f6de138f40473ef6e1571198ba62ff6dea901f76e0570b48902410f"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Strings.cs",
-      "sha256": "e102c163827482ff2cd0216d1b34927233640502c35c9516508729fe748d7006"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/ScheduledTasksTests.cs",
-      "sha256": "903b150f515719498d5ce92ec223bd030cf1b2c1313441363875b499c99ed27b"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
-      "sha256": "686c5b7a361d1d746552a429878886b6436ce41af14e99132f50917b57d9534d"
-    },
-    {
-      "file": "wpf/Reframe.Shell/SettingsDialog.cs",
-      "sha256": "7af5854ec425bbfccb7cf3c8bb7e6413362abbecf83b82abc5409e62f96c235a"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "8e47770d0c4196bc08cb1ae17c1c02c9d42c5d372ea57a34220d86afd78a1faa"
+      "file": "wpf/Reframe.Shell/MainWindow.Settings.cs",
+      "sha256": "46eda20d27e217df327437133dd2bb389ab7935a72169d7f89150e74da345b7e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "f039312198fcb1fddba9cf2b656fa0548f7a2c97c51d370ca3fdd7bddbb3b4ec"
+      "sha256": "aa8e6a55f1f54d554cd1f24739fdeb0b47183117b3bd669acf26b77d3af6e2ec"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
+      "sha256": "abdfee24a3236a76bf356e5578aa0712a6c60e783b9114fac6100c4897510699"
     },
     {
       "file": "wpf/Reframe.Shell/TasksDialog.cs",
-      "sha256": "d4274eda6c8d3b842fcea74ceea59a623dbd6efb0295de5b90cc2ac138a670c7"
+      "sha256": "0fe20a639c3a0e1d3fa273f95cf19f5de7e336227d101cd7112c97338e54c081"
     }
   ],
   "checksNotYetRun": [

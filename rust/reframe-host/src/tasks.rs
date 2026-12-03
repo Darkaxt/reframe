@@ -303,7 +303,7 @@ pub fn tools() -> Vec<Value> {
     let rule = "When it runs: an RFC 5545 recurrence rule in local time, e.g. FREQ=DAILY;BYHOUR=9;BYMINUTE=0, \
         FREQ=WEEKLY;BYDAY=MO,TH;BYHOUR=17;BYMINUTE=30, FREQ=HOURLY;INTERVAL=6, FREQ=DAILY;BYHOUR=10;BYMINUTE=0;COUNT=8 \
         (stops after 8 runs). FREQ is MINUTELY (INTERVAL 5 or more), HOURLY, DAILY, WEEKLY or MONTHLY.";
-    let watch = "Optional: make this a watch. Reframe runs this command (argv array, no shell; in this thread's folder, \
+    let watch = "Optional: make this a watch. Reframe runs this command (argv array, no shell; a bare bash or sh is Git's bash; in this thread's folder, \
         60 s timeout) on the schedule. Its stdout is one item per line, keyed by the line's first word; only new or \
         changed items wake this thread (the prompt, if any, follows them as an instruction), removed items never do, and \
         the first run is a baseline that wakes nothing (unless watch_baseline is none). A non-zero exit is a source error: no wake, and the schedule \

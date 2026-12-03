@@ -105,11 +105,12 @@ sealed partial class ShellController
     void WatchFailed(ScheduledTask task, string why)
     {
         var state = Watches.ReadState(TasksDir, task.Id);
-        var failures = (state?.Failures ?? 0) + 1;
+        var failures = Watches.FailuresOf(state, task) + 1;
+        var failing = Watches.CommandKey(task);
         try
         {
             // A source error keeps the items seen (and whether this is still the baseline).
-            Watches.WriteState(TasksDir, task.Id, state is null ? new WatchState("", [], failures) : state with { Failures = failures });
+            Watches.WriteState(TasksDir, task.Id, state is null ? new WatchState("", [], failures, failing) : state with { Failures = failures, Failing = failing });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -170,7 +171,9 @@ sealed partial class ShellController
     /// dropped, so a chatty command does not block on a full pipe); after a minute its whole process tree is killed.</summary>
     static async Task<WatchOutcome> RunWatchCommandAsync(IReadOnlyList<string> argv, string? cwd)
     {
-        var info = new ProcessStartInfo(argv[0])
+        var program = Watches.ProgramOf(argv[0], Environment.GetEnvironmentVariable("CLAUDE_CODE_GIT_BASH_PATH"),
+            Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), File.Exists);
+        var info = new ProcessStartInfo(program)
         {
             UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
             RedirectStandardInput = true, StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8,

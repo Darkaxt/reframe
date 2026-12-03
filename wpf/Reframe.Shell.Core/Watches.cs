@@ -6,8 +6,9 @@ using System.Text.RegularExpressions;
 namespace Reframe.Shell.Core;
 
 /// <summary>What a watch keeps between its runs (<c>watch.json</c> beside the task's file): the command it last ran
-/// (a changed command starts again from a baseline), the items it saw, key → line, and how many runs failed in a row.</summary>
-public sealed record WatchState(string Command, Dictionary<string, string> Items, int Failures);
+/// (a changed command starts again from a baseline), the items it saw, key → line, and how many runs failed in a row,
+/// with the command that failed (<see cref="Failing"/>): a changed command does not inherit its back-off.</summary>
+public sealed record WatchState(string Command, Dictionary<string, string> Items, int Failures, string? Failing = null);
 
 /// <summary>
 /// Command watches: a scheduled task with <c>watch</c> (an argv) or <c>watch_source</c> (<see cref="WatchSources"/>)
@@ -110,6 +111,21 @@ public static class Watches
         return due > earliest ? due : earliest;
     }
 
+    /// <summary>The source errors in a row that back the watch off: those of its current command only (a watch changed
+    /// after failing, or a state from before failures were tied to their command, runs on schedule again).</summary>
+    public static int FailuresOf(WatchState? state, ScheduledTask task) =>
+        state is { Failing: { } failing } && failing == CommandKey(task) ? state.Failures : 0;
+
+    /// <summary>A watch argv's program: a bare bash or sh is Git's bash (the shell the threads' commands use), not
+    /// Windows' own bash.exe, which is WSL's and cannot open Windows paths. <paramref name="gitBash"/>: the configured
+    /// Git bash (CLAUDE_CODE_GIT_BASH_PATH), else the usual install places are tried.</summary>
+    public static string ProgramOf(string program, string? gitBash, string? programFiles, Func<string, bool> exists)
+    {
+        if (program is not ("bash" or "bash.exe" or "sh" or "sh.exe")) return program;
+        IEnumerable<string?> candidates = [gitBash, programFiles is null ? null : Path.Combine(programFiles, "Git", "bin", "bash.exe")];
+        return candidates.FirstOrDefault(c => !string.IsNullOrWhiteSpace(c) && exists(c)) ?? program;
+    }
+
     /// <summary>What identifies a watch's command: a changed one starts from a new baseline.</summary>
     public static string CommandKey(ScheduledTask task) =>
         task.WatchSource is { } source ? "source:" + source : JsonSerializer.Serialize(task.Watch ?? []);
@@ -129,7 +145,8 @@ public static class Watches
                 foreach (var p in i.EnumerateObject())
                     if (p.Value.ValueKind == JsonValueKind.String) items[p.Name] = p.Value.GetString()!;
             return new WatchState(r.TryGetProperty("command", out var c) && c.ValueKind == JsonValueKind.String ? c.GetString()! : "", items,
-                r.TryGetProperty("failures", out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var n) ? n : 0);
+                r.TryGetProperty("failures", out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var n) ? n : 0,
+                r.TryGetProperty("failing", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() : null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -143,7 +160,7 @@ public static class Watches
         var folder = Path.Combine(dir, id);
         if (!Directory.Exists(folder)) return;
         var temp = Path.Combine(folder, StateFile + ".tmp");
-        File.WriteAllText(temp, JsonSerializer.Serialize(new { command = state.Command, items = state.Items, failures = state.Failures }), new UTF8Encoding(false));
+        File.WriteAllText(temp, JsonSerializer.Serialize(new { command = state.Command, items = state.Items, failures = state.Failures, failing = state.Failing }), new UTF8Encoding(false));
         File.Move(temp, Path.Combine(folder, StateFile), true);
     }
 

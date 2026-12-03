@@ -139,7 +139,7 @@ sealed class TasksDialog : Window
     {
         var runs = ScheduledTasks.ReadRuns(ShellController.TasksDir, task.Id);
         var next = !task.Active ? null
-            : task.IsWatch ? Watches.NextDue(task, runs, Watches.ReadState(ShellController.TasksDir, task.Id)?.Failures ?? 0)
+            : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
             : ScheduledTasks.NextDue(task, runs);
         var when = shell.IsRunPending(task.Id) ? (task.IsWatch ? "new items waiting for its thread" : "run waiting for its thread")
             : !task.Active ? "paused"

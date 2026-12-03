@@ -145,6 +145,9 @@ public partial class MainWindow
         _ = ReadQuotaAsync();
     }
 
+    /// <summary>How the last Coordinator read went (null: it worked).</summary>
+    string? quotaOutcome;
+
     async Task ReadQuotaAsync()
     {
         if (services is null) return;
@@ -152,7 +155,13 @@ public partial class MainWindow
         try
         {
             var (coordinator, usage, error) = await services.QuotaCodexAsync(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
-            if (usage is null) System.Diagnostics.Trace.WriteLine($"quota: no usage read (Coordinator installed: {coordinator}){(error is null ? "" : $": {error}")}");
+            // Logged when it starts failing or fails differently, and when it works again (not every five minutes).
+            var outcome = usage is null ? $"no usage read (Coordinator installed: {coordinator}){(error is null ? "" : $": {error}")}" : null;
+            if (outcome != quotaOutcome)
+            {
+                System.Diagnostics.Trace.WriteLine($"quota: {outcome ?? "usage read again"}");
+                quotaOutcome = outcome;
+            }
             if (!coordinator)
             {
                 // No Coordinator: nothing to read (as app.ts, which watches only an installed one); the timer goes on
