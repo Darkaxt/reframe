@@ -8,7 +8,9 @@
 //! -delete or -exec rm, git clean, git worktree remove, robocopy /MIR or /PURGE, or an interpreter one-liner with a
 //! delete call. Its targets are resolved (msys and WSL forms, `~`, environment variables, the cwd tracked through
 //! `cd`) and compared case-insensitively with `/` separators. Anything else is allowed: the guard never blocks a
-//! command that only mentions a protected path.
+//! command that only mentions a protected path. A heredoc's body is its command's input: code for an interpreter,
+//! commands for a shell, data for anything else. rmdir/rd without /s or -Recurse only removes empty folders and is
+//! allowed.
 //!
 //! Scratch ownership: the first session that creates, writes into, works in or names a not-yet-existing Temp child
 //! claims it (never `llm-coordinator*`, the Coordinator's gate folders); ownership is kept in `scratch-owners.json` in
@@ -403,7 +405,21 @@ impl Guard {
             return;
         }
         let mut previous: Vec<String> = Vec::new();
-        for (start, segment, piped) in segments(command) {
+        // A heredoc's body is its command's input, not commands: it is taken out before the command is split.
+        let (outer, bodies) = heredocs(command);
+        let mut bodies = bodies.into_iter();
+        let mut previous_input: Option<String> = None;
+        for (_, segment, piped) in segments(&outer) {
+            let opens = heredoc_ops(&segment).len();
+            let own: Vec<String> = bodies.by_ref().take(opens).collect();
+            let input = if !own.is_empty() {
+                Some(own.join("\n"))
+            } else if piped {
+                previous_input.take()
+            } else {
+                None
+            };
+            previous_input = if opens > 0 { input.clone() } else { None };
             let mut words = words(&segment);
             // Leading assignments and wrappers.
             while let Some(first) = words.first() {
@@ -474,6 +490,12 @@ impl Guard {
                     );
                     scan.claims.extend(self.resolve_all(&paths, here));
                 }
+                // rmdir/rd without /s or -Recurse removes only empty folders: nothing can be lost.
+                "rmdir" | "rd"
+                    if !args.iter().any(|a| {
+                        let a = a.to_lowercase();
+                        a == "/s" || a.starts_with("-r")
+                    }) => {}
                 "rm" | "rmdir" | "rd" | "del" | "erase" | "remove-item" | "ri" | "unlink" => {
                     let cmd_style = matches!(name.as_str(), "rmdir" | "rd" | "del" | "erase");
                     let skip = ["-include", "-exclude", "-filter", "-erroraction", "-ea", "-stream"];
@@ -526,6 +548,9 @@ impl Guard {
                         .position(|a| a.starts_with('-') && !a.starts_with("--") && a.ends_with('c'))
                     {
                         self.scan_command(&args[at + 1..].join(" "), cwd.clone(), scan, depth + 1);
+                    } else if let Some(input) = &input {
+                        // Commands given to a shell on its input.
+                        self.scan_command(input, cwd.clone(), scan, depth + 1);
                     }
                 }
                 "wsl" => {
@@ -568,34 +593,47 @@ impl Guard {
                     | "perl"
             ) || first.starts_with('[');
             if interpreter {
-                // A heredoc's lines are the rest of the command; a PowerShell static call is read as written.
-                let heredoc = segment.contains("<<");
-                let code: Vec<&str> = if heredoc {
-                    vec![&command[start..]]
+                // The code: its input (a heredoc's body, or piped from one), a PowerShell static call as written, else
+                // its arguments.
+                let code: Vec<&str> = if let Some(input) = &input {
+                    vec![input.as_str()]
                 } else if first.starts_with('[') {
                     vec![segment.as_str()]
                 } else {
                     args.iter().map(String::as_str).collect()
                 };
-                let lower = code.join(" ").to_lowercase();
-                if DELETE_CALLS.iter().any(|call| lower.contains(call)) {
-                    for text in code {
-                        let candidates = literals(text).into_iter().chain(std::iter::once(text.to_string()));
-                        deletes.extend(
-                            candidates
-                                .filter(|l| pathlike(l) && !l.contains(char::is_whitespace))
-                                .filter_map(|l| self.resolve(&l, here)),
-                        );
-                    }
-                }
-                if heredoc {
-                    scan.deletes.extend(deletes);
-                    break;
+                for text in code {
+                    deletes.extend(self.code_deletes(text, here));
                 }
             }
             previous = self.resolve_all(&positional(args, &[], false), here);
             scan.deletes.extend(deletes);
         }
+    }
+
+    /// The paths interpreter code deletes: the path literals on its lines that make a delete call, or, when those
+    /// lines name none (the path is in a variable), every path literal in it. Code without a delete call deletes nothing.
+    fn code_deletes(&self, text: &str, cwd: Option<&str>) -> Vec<String> {
+        let calls = |line: &str| {
+            let lower = line.to_lowercase();
+            DELETE_CALLS.iter().any(|call| lower.contains(call))
+        };
+        let paths = |line: &str| -> Vec<String> {
+            literals(line)
+                .into_iter()
+                .chain(std::iter::once(line.to_string()))
+                .filter(|l| pathlike(l) && !l.contains(char::is_whitespace))
+                .collect()
+        };
+        let lines: Vec<&str> = text.lines().filter(|l| calls(l)).collect();
+        if lines.is_empty() {
+            return Vec::new();
+        }
+        let mut found: Vec<String> = lines.iter().flat_map(|l| paths(l)).collect();
+        if found.is_empty() {
+            found = paths(text);
+        }
+        found.iter().filter_map(|l| self.resolve(l, cwd)).collect()
     }
 
     fn scan_git(&self, args: &[String], cwd: Option<&str>, scan: &mut Scan, deletes: &mut Vec<String>) {
@@ -819,6 +857,84 @@ fn segments(command: &str) -> Vec<(usize, String, bool)> {
     out
 }
 
+/// The heredoc operators (`<<WORD`, `<<-'WORD'`, not `<<<`) of a line, as their delimiters.
+fn heredoc_ops(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i + 1 < chars.len() {
+        if chars[i] != '<' || chars[i + 1] != '<' || chars.get(i + 2) == Some(&'<') || (i > 0 && chars[i - 1] == '<') {
+            i += 1;
+            continue;
+        }
+        let mut j = i + 2;
+        if chars.get(j) == Some(&'-') {
+            j += 1;
+        }
+        while chars.get(j).is_some_and(|c| *c == ' ' || *c == '\t') {
+            j += 1;
+        }
+        let mut word = String::new();
+        if let Some(&quote) = chars.get(j).filter(|c| **c == '\'' || **c == '"') {
+            j += 1;
+            while let Some(&c) = chars.get(j) {
+                j += 1;
+                if c == quote {
+                    break;
+                }
+                word.push(c);
+            }
+        } else {
+            while let Some(&c) = chars.get(j) {
+                if c.is_whitespace() || matches!(c, ';' | '|' | '&' | ')' | '<' | '>') {
+                    break;
+                }
+                if c != '\\' {
+                    word.push(c);
+                }
+                j += 1;
+            }
+        }
+        if !word.is_empty() {
+            out.push(word);
+        }
+        i = j;
+    }
+    out
+}
+
+/// The command without its heredoc bodies, and the bodies in order. A body whose closing line never comes is left in
+/// the command (it was not a heredoc: `<<` in a string, say), so nothing is hidden from the scan.
+fn heredocs(command: &str) -> (String, Vec<String>) {
+    let lines: Vec<&str> = command.split('\n').collect();
+    let mut outer: Vec<&str> = Vec::new();
+    let mut bodies = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let line = lines[i];
+        outer.push(line);
+        i += 1;
+        let ops = heredoc_ops(line);
+        if ops.is_empty() {
+            continue;
+        }
+        let mut at = i;
+        let mut found = Vec::new();
+        for delimiter in &ops {
+            let Some(end) = (at..lines.len()).find(|k| lines[*k].trim() == delimiter.as_str()) else {
+                break;
+            };
+            found.push(lines[at..end].join("\n"));
+            at = end + 1;
+        }
+        if found.len() == ops.len() {
+            bodies.extend(found);
+            i = at;
+        }
+    }
+    (outer.join("\n"), bodies)
+}
+
 /// A segment's words, quotes removed.
 fn words(segment: &str) -> Vec<String> {
     let mut out = Vec::new();
@@ -1004,6 +1120,12 @@ mod tests {
             format!("rm -rf {}", f.dtemp),
             format!("ls {} | xargs rm -rf", f.etemp),
             "git -C D:/Tools/Reframe/hooks clean -fdx".into(),
+            r"cmd /c rd /s /q D:\Tools\Reframe".into(),
+            // A heredoc's code still counts, the commands after it too.
+            "python - <<'EOF'\nimport shutil\nshutil.rmtree(r'D:\\Tools\\Reframe')\nEOF".into(),
+            "python - <<'EOF'\nimport shutil\np = 'D:/Tools/Reframe'\nshutil.rmtree(p)\nEOF".into(),
+            "cat <<'EOF' > x.txt\nhello\nEOF\nrm -rf D:/Tools/Reframe".into(),
+            "bash <<'EOF'\nrm -rf D:/Tools/Reframe\nEOF".into(),
         ] {
             let deny = f.guard.decide("s1", &bash(&command, cwd));
             assert!(deny.is_some(), "allowed: {command}");
@@ -1044,6 +1166,10 @@ mod tests {
             "rm file.txt".into(),
             "rm -rf build/ && cargo build 2>&1 | tail".into(),
             r"del /q C:\work\old.log".into(),
+            // Empty-only folder removal, and delete words that are data, not calls.
+            format!("rmdir {}/other-thread/a {}/other-thread", f.dtemp, f.dtemp),
+            "cat > notes.md <<'EOF'\nrm -rf D:/Tools/Reframe\nEOF\nls".into(),
+            "cd C:/work && python - <<'EOF'\ns = s.replace('Remove-Item -LiteralPath $x', 'Remove-Item $y')\nEOF\nC=\"$LOCALAPPDATA/Tools/llm-coordinator/bin/coordinator-client.exe\"; \"$C\" gate status".into(),
         ] {
             assert_eq!(f.guard.decide("s1", &bash(&command, cwd)), None, "denied: {command}");
         }

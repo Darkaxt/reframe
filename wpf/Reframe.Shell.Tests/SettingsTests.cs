@@ -119,6 +119,18 @@ public class QuotaTests
         Assert.Empty(new QuotaBoard().Shown);
     }
 
+    [Fact]
+    public void A_window_the_latest_reading_no_longer_has_is_left_out()
+    {
+        var answer = J("""
+            {"ok":true,"quota":{"providers":[
+              {"id":"codex","state":"available","observedAt":1796290314.3,"windows":[
+                {"id":"weekly","status":"current","observedAt":1796290314.3,"remainingPercent":99.0,"resetsAt":1796889606.0,"windowMinutes":10080},
+                {"id":"43200m","status":"current","observedAt":1795964612.9,"remainingPercent":33.0,"resetsAt":1798542608.0,"windowMinutes":43200}]}]}}
+            """);
+        Assert.Equal([new QuotaWindow("codex:10080", 10080, 1, 1796889606000)], Quota.ParseCoordinatorProviders(answer)["codex"].Windows);
+    }
+
     const string Antigravity = """
         {"ok":true,"quota":{"providers":[
           {"id":"antigravity","state":"available","observedAt":1795547818.5,"windows":[

@@ -34,6 +34,9 @@ public static class Quota
         return null;
     }
 
+    /// <summary>How much older than its source's latest reading a window may be (ms).</summary>
+    const double StaleAfterMs = 30 * 60_000;
+
     static readonly Dictionary<string, double> ClaudeMinutes = new() { ["five_hour"] = 300, ["seven_day"] = 10080 };
 
     static List<QuotaWindow> Shortest(IEnumerable<QuotaWindow> windows) =>
@@ -78,6 +81,9 @@ public static class Quota
                 if (!found.TryGetValue(key, out var entry)) entry = (observedAt, []);
                 // A window not reported since it reset is unknown, not full: left out.
                 if (window["status"] is JsonValue s && s.GetValueKind() == JsonValueKind.String && s.GetValue<string>() != "current") continue;
+                // Nor one the source's latest reading no longer has (a window of an earlier plan, say): all of a
+                // source's windows come in the same reading, so one read well before the others is a leftover.
+                if (Time(window["observedAt"]) is { } seen && observedAt is { } latest && latest - seen > StaleAfterMs) continue;
                 var last = (window["points"] as JsonArray)?.LastOrDefault() as JsonObject;
                 if ((Finite(last?["remaining"]) ?? Finite(window["remaining"]) ?? Finite(window["remainingPercent"])) is not { } remaining) continue;
                 if (Time(last?["t"]) is { } t && (entry.At is null || t > entry.At)) entry.At = t;
