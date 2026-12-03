@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "e5db282c6571300293725e3688f98b77a69d2a8a",
-  "scope": "Delete guard heredocs, per-line delete calls, empty-only rmdir",
+  "sourceBase": "0590d886125fd3f939eefbaa8c5b28203c2d1e43",
+  "scope": "Delete guard heredocs, per-line delete calls, empty-only rmdir; stale quota windows",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.165.md",
-      "sha256": "8bfedcee56e3772a1cfb03fb437982dc9db9b1b2b96711f250291a9c6a824e8e"
+      "sha256": "0529a4ef13f9b12be572eb030bc5da5dbab581807a1635d8218c44173eafa6f4"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -23,6 +23,14 @@
     {
       "file": "rust/reframe-host/src/deleteguard.rs",
       "sha256": "a69b908d360e7d86d450628327cf2c0caef82a3fa42a664997c39a95b653b125"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Quota.cs",
+      "sha256": "cf0b93a9fd2c63652e30a5d304a515d917a8f737fa38ce0494e9bb45b48a7824"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
+      "sha256": "5fa961149b92bffc061af360b0e4e7da6ec3d29420ed007d561d4fecc0df859d"
     }
   ],
   "checksNotYetRun": [
