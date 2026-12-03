@@ -118,6 +118,34 @@ public class QuotaTests
         Assert.Equal(7, board.Shown[0].Windows[0].UsedPercent);
         Assert.Empty(new QuotaBoard().Shown);
     }
+
+    const string Antigravity = """
+        {"ok":true,"quota":{"providers":[
+          {"id":"antigravity","state":"available","observedAt":1795547818.5,"windows":[
+            {"id":"3p-five-hour","bucket":"3p","status":"current","remainingPercent":80.0,"resetsAt":1795560000.0,"windowMinutes":300},
+            {"id":"3p-weekly","bucket":"3p","status":"not_reported","windowMinutes":10080},
+            {"id":"gemini-five-hour","bucket":"gemini","status":"current","remainingPercent":40.0,"resetsAt":1795560000.0,"windowMinutes":300},
+            {"id":"gemini-weekly","bucket":"gemini","status":"current","remainingPercent":90.0,"resetsAt":1796000000.0,"windowMinutes":10080}]}]}}
+        """;
+
+    [Fact]
+    public void Antigravity_is_shown_as_its_Gemini_and_its_other_models_until_no_window_is_current()
+    {
+        var quotas = Quota.ParseCoordinatorProviders(J(Antigravity));
+        Assert.Equal(["antigravity", "gemini"], quotas.Keys.Order());
+        Assert.Equal([new QuotaWindow("gemini:300", 300, 60, 1795560000000), new QuotaWindow("gemini:10080", 10080, 10, 1796000000000)], quotas["gemini"].Windows);
+        Assert.Equal([new QuotaWindow("antigravity:300", 300, 20, 1795560000000)], quotas["antigravity"].Windows);
+        Assert.Equal(1795547818500, quotas["gemini"].At);
+
+        var board = new QuotaBoard();
+        Assert.True(board.ApplyCoordinator(J(Antigravity), 5));
+        Assert.Equal(["antigravity", "gemini"], board.Shown.Select(q => q.Source));
+        Assert.False(board.ApplyCoordinator(J(Antigravity), 6));
+        var lapsed = J(Antigravity.Replace("\"current\"", "\"not_reported\""));
+        Assert.True(board.ApplyCoordinator(lapsed, 7));
+        Assert.Empty(board.Shown);
+        Assert.False(board.ApplyCoordinator(lapsed, 8));
+    }
 }
 
 /// <summary>Settings as app.ts's set-preferences takes them.</summary>

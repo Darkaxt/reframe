@@ -12,7 +12,7 @@ namespace Reframe.Shell.Core;
 /// <c>UsedPercent</c> 0..100; <c>ResetsAt</c> ms since the epoch, when known.</summary>
 public sealed record QuotaWindow(string Id, double? Minutes, double UsedPercent, double? ResetsAt);
 
-/// <summary>One subscription's windows ("claude" or "codex") and when the source last reported them (ms).</summary>
+/// <summary>One subscription's windows ("claude", "codex", "gemini" or "antigravity") and when the source last reported them (ms).</summary>
 public sealed record ProviderQuota(string Source, IReadOnlyList<QuotaWindow> Windows, double At);
 
 public sealed record ObservedQuota(IReadOnlyList<QuotaWindow> Windows, double At);
@@ -65,25 +65,35 @@ public static class Quota
         foreach (var provider in providers.OfType<JsonObject>())
         {
             var source = provider["id"] is JsonValue idValue && idValue.GetValueKind() == JsonValueKind.String ? idValue.GetValue<string>() : null;
-            if (source is not ("codex" or "claude") || provider["windows"] is not JsonArray list) continue;
+            if (source is not ("codex" or "claude" or "antigravity") || provider["windows"] is not JsonArray list) continue;
             // Times in milliseconds (`usage quota` gives seconds).
-            var at = Time(provider["observedAt"]);
-            var windows = new List<QuotaWindow>();
+            var observedAt = Time(provider["observedAt"]);
+            var found = new Dictionary<string, (double? At, List<QuotaWindow> Windows)>();
             foreach (var window in list.OfType<JsonObject>())
             {
+                // Antigravity's windows come in two buckets, each with a 5-hour and a weekly window: its Gemini models
+                // ("gemini") and the other models it serves ("3p"), shown as two sources.
+                var key = source != "antigravity" ? source
+                    : window["bucket"] is JsonValue bucket && bucket.GetValueKind() == JsonValueKind.String && bucket.GetValue<string>() == "gemini" ? "gemini" : "antigravity";
+                if (!found.TryGetValue(key, out var entry)) entry = (observedAt, []);
                 // A window not reported since it reset is unknown, not full: left out.
                 if (window["status"] is JsonValue s && s.GetValueKind() == JsonValueKind.String && s.GetValue<string>() != "current") continue;
                 var last = (window["points"] as JsonArray)?.LastOrDefault() as JsonObject;
                 if ((Finite(last?["remaining"]) ?? Finite(window["remaining"]) ?? Finite(window["remainingPercent"])) is not { } remaining) continue;
-                if (Time(last?["t"]) is { } t && (at is null || t > at)) at = t;
+                if (Time(last?["t"]) is { } t && (entry.At is null || t > entry.At)) entry.At = t;
                 var minutes = Finite(window["windowMinutes"]);
                 var name = window["id"] is JsonValue w && w.GetValueKind() == JsonValueKind.String ? w.GetValue<string>() : "";
-                windows.Add(new QuotaWindow($"{source}:{(minutes is { } m ? Number(m) : name)}", minutes, ClampPercent(100 - remaining), Time(window["resetAt"] ?? window["resetsAt"])));
+                entry.Windows.Add(new QuotaWindow($"{key}:{(minutes is { } m ? Number(m) : name)}", minutes, ClampPercent(100 - remaining), Time(window["resetAt"] ?? window["resetsAt"])));
+                found[key] = entry;
             }
-            if (windows.Count > 0 && at is { } observed) quotas[source] = new ObservedQuota(Shortest(windows), observed);
+            foreach (var (key, entry) in found)
+                if (entry.Windows.Count > 0 && entry.At is { } observed) quotas[key] = new ObservedQuota(Shortest(entry.Windows), observed);
         }
         return quotas;
     }
+
+    /// <summary>The sources only LLM Coordinator reports: Antigravity's Gemini models and its other models.</summary>
+    public static readonly string[] CoordinatorOnly = ["gemini", "antigravity"];
 
     /// <summary>coordinatorQuotaIsNewer: the Coordinator's Claude quota replaces the shown one only when newer.</summary>
     public static bool CoordinatorQuotaIsNewer(ProviderQuota? shown, ObservedQuota observed) => shown is null || observed.At > shown.At;
@@ -181,6 +191,13 @@ public sealed class QuotaBoard
         if (Quota.ParseCoordinatorProviders(usage).TryGetValue("claude", out var claude)
             && Quota.CoordinatorQuotaIsNewer(quotas.GetValueOrDefault("claude"), claude))
             changed |= Set(new ProviderQuota("claude", claude.Windows, claude.At));
+        // Shown while the Coordinator reports them: once their windows are no longer current (agy has not run since
+        // they reset), they go.
+        var providers = Quota.ParseCoordinatorProviders(usage);
+        foreach (var source in Quota.CoordinatorOnly)
+            changed |= providers.TryGetValue(source, out var observed)
+                ? Set(new ProviderQuota(source, observed.Windows, observed.At))
+                : quotas.ContainsKey(source) && Set(new ProviderQuota(source, [], now));
         return changed;
     }
 }
