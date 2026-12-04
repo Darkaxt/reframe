@@ -1,4 +1,7 @@
+using System.Diagnostics;
 using System.IO;
+using System.Net.Http;
+using System.Windows.Threading;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
@@ -74,6 +77,120 @@ sealed partial class ShellController
         finally
         {
             syncingModels.Remove(sessionId);
+        }
+    }
+
+    // ---------- which models there are (ModelCatalog) ----------
+
+    static readonly TimeSpan CatalogEvery = TimeSpan.FromHours(24);
+    static readonly HttpClient CatalogClient = new() { Timeout = TimeSpan.FromSeconds(5) };
+    static string CatalogFile => Path.Combine(App.ProfileDir, ModelCatalog.FileName);
+    DispatcherTimer? catalogTimer;
+    bool catalogRefreshing;
+
+    /// <summary>The catalog saved last is used at once; agy and the proxy are asked again now and once a day (checked
+    /// hourly, so a sleeping machine catches up when it wakes).</summary>
+    void StartModelCatalog()
+    {
+        if (Fixture is not null) return;
+        ModelCatalog.Current = ModelCatalog.Load(CatalogFile);
+        catalogTimer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromHours(1) };
+        catalogTimer.Tick += (_, _) =>
+        {
+            if (ModelCatalog.Current is not { } c || DateTimeOffset.UtcNow - c.CheckedAt >= CatalogEvery) _ = RefreshModelCatalogAsync();
+        };
+        catalogTimer.Start();
+        _ = RefreshModelCatalogAsync();
+    }
+
+    /// <summary>Asks both sources off the UI thread; a source that fails keeps what it gave before. Never throws.</summary>
+    async Task RefreshModelCatalogAsync()
+    {
+        if (Quitting || catalogRefreshing) return;
+        catalogRefreshing = true;
+        try
+        {
+            var gemini = Task.Run(AgyModelsAsync);
+            var openAi = ProxyModelsAsync();
+            var (g, o) = (await gemini, await openAi);
+            var before = ModelCatalog.Current;
+            var next = new ModelCatalogData(g.Count > 0 ? g : before?.Gemini ?? [], o.Count > 0 ? o : before?.OpenAi ?? [], DateTimeOffset.UtcNow);
+            ModelCatalog.Current = next;
+            await Task.Run(() => ModelCatalog.Save(CatalogFile, next));
+            Trace.WriteLine($"models: catalog has {next.Gemini.Count} agy ids{(g.Count == 0 ? " (kept: agy gave none)" : "")}, {next.OpenAi.Count} proxy ids{(o.Count == 0 ? " (kept: the proxy gave none)" : "")}");
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"models: catalog not refreshed: {e.Message}");
+        }
+        finally
+        {
+            catalogRefreshing = false;
+        }
+    }
+
+    /// <summary><c>agy models</c>: hidden, stdin closed, auto-update off (agy takes "true", not "1"; spawn_plan does the same), in
+    /// the user's folder, killed with its tree after a minute. No ids when agy is missing or fails.</summary>
+    static async Task<List<string>> AgyModelsAsync()
+    {
+        if (ModelCatalog.FindAgy(Environment.GetEnvironmentVariable, File.Exists) is not { } agy)
+        {
+            Trace.WriteLine("models: agy not found; Gemini models stay as they were");
+            return [];
+        }
+        var start = new ProcessStartInfo(agy)
+        {
+            UseShellExecute = false,
+            CreateNoWindow = true,
+            RedirectStandardInput = true,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            WorkingDirectory = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+        };
+        start.ArgumentList.Add("models");
+        start.Environment["AGY_CLI_DISABLE_AUTO_UPDATE"] = "true";
+        try
+        {
+            using var process = Process.Start(start);
+            if (process is null) return [];
+            process.StandardInput.Close();
+            var output = process.StandardOutput.ReadToEndAsync();
+            var errors = process.StandardError.ReadToEndAsync();
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(60));
+            try
+            {
+                await process.WaitForExitAsync(timeout.Token);
+            }
+            catch (OperationCanceledException)
+            {
+                try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                Trace.WriteLine("models: agy models did not answer within a minute; ended");
+                return [];
+            }
+            var ids = ModelCatalog.ParseAgy(await output);
+            if (process.ExitCode != 0 || ids.Count == 0)
+                Trace.WriteLine($"models: agy models exited {process.ExitCode} with {ids.Count} ids: {(await errors).Trim()}");
+            return process.ExitCode == 0 ? ids : [];
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or IOException)
+        {
+            Trace.WriteLine($"models: agy models could not run: {e.Message}");
+            return [];
+        }
+    }
+
+    /// <summary>The proxy's /v1/models (where the ChatGPT threads' settings point, else its usual address). None when it is down.</summary>
+    static async Task<List<string>> ProxyModelsAsync()
+    {
+        var url = ProxyUrl() is { } health ? new Uri(health, "/v1/models") : new Uri("http://127.0.0.1:8317/v1/models");
+        try
+        {
+            return ModelCatalog.ParseOpenAi(await CatalogClient.GetStringAsync(url));
+        }
+        catch (Exception e) when (e is HttpRequestException or TaskCanceledException)
+        {
+            Trace.WriteLine($"models: {url} did not answer: {e.Message}");
+            return [];
         }
     }
 }

@@ -9,22 +9,34 @@ public static class ModelNames
     public static readonly IReadOnlyList<string> Claude = ["default", "fable", "opus", "sonnet", "haiku"];
     /// <summary>Gemini's models (Google's Antigravity CLI, agy), by family: the thread's effort picks agy's variant
     /// (gemini-4-neon with effort high runs gemini-4-neon-high; spawn_plan's agy_model, AgyModel here).</summary>
-    public static readonly IReadOnlyList<string> Gemini = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"];
+    public static IReadOnlyList<string> Gemini =>
+        ModelCatalog.Current is { Gemini.Count: > 0 } c && ModelCatalog.GeminiFamilies(c.Gemini) is { Count: > 0 } found ? found : StaticGemini;
+    /// <summary>The Gemini families before agy was asked (ModelCatalog), or when it could not be.</summary>
+    public static readonly IReadOnlyList<string> StaticGemini = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"];
     static readonly string[] AgyLevels = ["low", "medium", "high", "xhigh"];
 
     /// <summary>A Gemini model without the effort agy's id carries (gemini-4-neon-xhigh is gemini-4-neon).</summary>
     public static string GeminiFamily(string id) =>
-        Gemini.FirstOrDefault(f => AgyLevels.Any(l => id.Equals(f + "-" + l, StringComparison.OrdinalIgnoreCase))) ?? id;
+        Gemini.Concat(StaticGemini).FirstOrDefault(f => AgyLevels.Any(l => id.Equals(f + "-" + l, StringComparison.OrdinalIgnoreCase))) ?? id;
 
     /// <summary>agy's id for a Gemini family and an effort (as spawn_plan's agy_model): Neon and Hydrogen go up to xhigh,
-    /// the others to high; no effort is high. Any other id is returned as it is.</summary>
+    /// the others to high; no effort is high. A variant agy does not offer (ModelCatalog) is the family's highest it does.
+    /// Any other id is returned as it is.</summary>
     public static string AgyModel(string model, string? effort)
     {
         if (!Gemini.Contains(model)) return model;
         var top = model is "gemini-4-neon" or "gemini-4-hydrogen" ? "xhigh" : "high";
-        return model + "-" + (effort switch { "low" => "low", "medium" => "medium", "xhigh" or "max" => top, _ => "high" });
+        var wanted = model + "-" + (effort switch { "low" => "low", "medium" => "medium", "xhigh" or "max" => top, _ => "high" });
+        return ModelCatalog.Current is { Gemini.Count: > 0 } c ? ModelCatalog.AgyId(c.Gemini, model, wanted) : wanted;
     }
-    public static readonly IReadOnlyList<string> OpenAi = ["default", "gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-astra", "gpt-6.2-astra-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-terra", "gpt-6.1-terra-fast"];
+
+    /// <summary>The OpenAI models: the proxy's GPT models (ModelCatalog), each with the -fast variant the static list has
+    /// for it; before the proxy was asked, or when it could not be, the static list.</summary>
+    public static IReadOnlyList<string> OpenAi =>
+        ModelCatalog.Current is { OpenAi.Count: > 0 } c && ModelCatalog.OpenAiModels(c.OpenAi) is { Count: > 0 } found
+            ? ["default", .. found.SelectMany(id => StaticOpenAi.Contains(id + "-fast") && !found.Contains(id + "-fast") ? new[] { id, id + "-fast" } : new[] { id })]
+            : StaticOpenAi;
+    public static readonly IReadOnlyList<string> StaticOpenAi = ["default", "gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-astra", "gpt-6.2-astra-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-terra", "gpt-6.1-terra-fast"];
 
     /// <summary>The models the chat view offers for a provider ("anthropic", "chatgpt" or "gemini").</summary>
     public static IReadOnlyList<string> Choices(string? provider) => provider switch { "anthropic" => Claude, "gemini" => Gemini, _ => OpenAi };

@@ -36,6 +36,9 @@ public sealed record ListItem
     public bool Elsewhere { get; init; }
     /// <summary>App: reframe's session id of the thread that opened it (open_thread), or null.</summary>
     public string? OpenedBy { get; init; }
+    /// <summary>App: the thread it is listed under instead (<see cref="SessionRecord.SidebarParent"/>): null follows
+    /// <see cref="OpenedBy"/>, "" none.</summary>
+    public string? SidebarParent { get; init; }
     /// <summary>Running: its process id.</summary>
     public int Pid { get; init; }
     /// <summary>Running: its name in Claude Code's registry.</summary>
@@ -133,9 +136,17 @@ public static class SidebarChats
                 item);
         }
         var keyOfSession = result.Values.Where(c => c.Item.Kind == ListItemKind.App).ToDictionary(c => c.Item.Id, c => c.Key);
-        foreach (var (key, chat) in result.ToList())
-            if (chat.Item.OpenedBy is { } opener && keyOfSession.TryGetValue(opener, out var parent) && parent != key)
-                result[key] = chat with { ParentKey = parent };
+        var parents = new Dictionary<string, string>();
+        foreach (var (key, chat) in result)
+        {
+            if ((chat.Item.SidebarParent ?? chat.Item.OpenedBy) is not { Length: > 0 } opener || !keyOfSession.TryGetValue(opener, out var parent)) continue;
+            // A link that would close a loop (A under B under A, left by a drag or a changed opener) is dropped, else
+            // neither row would be listed.
+            var up = parent;
+            while (up != key && parents.TryGetValue(up, out var next)) up = next;
+            if (up != key) parents[key] = parent;
+        }
+        foreach (var (key, parent) in parents) result[key] = result[key] with { ParentKey = parent };
         return result.Values.OrderByDescending(c => c.LastActiveAt).ThenBy(c => c.Key, StringComparer.Ordinal).ToList();
     }
 }
@@ -318,5 +329,32 @@ public static class RelativeTime
         return next is '/' or '\\' && string.Equals(folder[..root.Length], root, StringComparison.OrdinalIgnoreCase)
             ? "~" + folder[root.Length..]
             : folder;
+    }
+}
+
+/// <summary>A thread's row dragged in the sidebar: where it is listed (<see cref="SessionRecord.SidebarParent"/>), not who owns it.</summary>
+public static class SidebarDrop
+{
+    /// <summary>The thread a record is listed under, as <see cref="SidebarChats.Build"/> takes it: null at the top level.</summary>
+    public static string? ShownParent(SessionRecord record, IReadOnlyDictionary<string, SessionRecord> sessions) =>
+        (record.SidebarParent ?? record.OpenedBy) is { Length: > 0 } parent && parent != record.Id && sessions.ContainsKey(parent) ? parent : null;
+
+    /// <summary>Whether <paramref name="dragged"/> may be dropped under <paramref name="target"/> (null: the top level),
+    /// and the <see cref="SessionRecord.SidebarParent"/> to store then: null when its opener alone lists it there. Not
+    /// onto itself or a thread listed under it (that would make a loop).</summary>
+    public static bool TryDrop(SessionRecord dragged, SessionRecord? target, IReadOnlyDictionary<string, SessionRecord> sessions, out string? store)
+    {
+        store = null;
+        if (target is not null)
+        {
+            // Up from the target: reaching the dragged thread means the target is it or one of its own.
+            var seen = new HashSet<string>();
+            for (var up = target; up is not null && seen.Add(up.Id); up = ShownParent(up, sessions) is { } p ? sessions[p] : null)
+                if (up.Id == dragged.Id) return false;
+        }
+        var byOpener = dragged.OpenedBy is { Length: > 0 } opener && opener != dragged.Id && sessions.ContainsKey(opener) ? opener : null;
+        var wanted = target?.Id;
+        store = wanted == byOpener ? null : wanted ?? "";
+        return true;
     }
 }

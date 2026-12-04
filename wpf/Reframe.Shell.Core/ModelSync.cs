@@ -5,7 +5,7 @@ namespace Reframe.Shell.Core;
 public static class ModelSync
 {
     // Gemini's families stand for agy's ids with an effort (gemini-4-neon for gemini-4-neon-high).
-    static readonly string[] Families = ["fable", "opus", "sonnet", "haiku", .. ModelNames.Gemini];
+    static readonly string[] Families = ["fable", "opus", "sonnet", "haiku", .. ModelNames.StaticGemini];
 
     /// <summary>The model to store when a session ran <paramref name="seen"/> while its record says <paramref name="stored"/>; null
     /// when they are the same model (an alias such as "opus" stands for any version of it, and a "[1m]" suffix is ignored) or
@@ -18,7 +18,7 @@ public static class ModelSync
         var bracket = plain.IndexOf('[');
         if (bracket > 0) plain = plain[..bracket];
         if (plain.Length == 0 || plain.Equals("default", StringComparison.OrdinalIgnoreCase)) return seen;
-        if (Families.Contains(plain, StringComparer.OrdinalIgnoreCase))
+        if (Families.Contains(plain, StringComparer.OrdinalIgnoreCase) || ModelNames.Gemini.Contains(plain, StringComparer.OrdinalIgnoreCase))
             return seen.Contains(plain, StringComparison.OrdinalIgnoreCase) ? null : seen;
         return plain.Equals(seen, StringComparison.OrdinalIgnoreCase) ? null : seen;
     }

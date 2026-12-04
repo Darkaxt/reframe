@@ -109,6 +109,7 @@ public static class SessionListBuilder
                     LastActiveAt = Math.Max(record.LastActiveAt, elsewhere ? usedOutside.GetValueOrDefault(record.ClaudeSessionId) : 0),
                     Elsewhere = elsewhere,
                     OpenedBy = record.OpenedBy,
+                    SidebarParent = record.SidebarParent,
                 };
             })
             .Where(item => Matches(item.Label, item.Cwd) && InFolder(item.Cwd))

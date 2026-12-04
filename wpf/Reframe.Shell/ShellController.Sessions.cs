@@ -131,6 +131,27 @@ sealed partial class ShellController
         SessionChanged(sessionId);
     }
 
+    /// <summary>Whether the thread's row may be dragged under another thread's (null: to the top level).</summary>
+    public bool CanMoveInSidebar(string sessionId, string? under) => SidebarDropOf(sessionId, under, out _);
+
+    /// <summary>A thread's row dropped under another's or at the top level: only where the sidebar lists it changes.</summary>
+    public void MoveInSidebar(string sessionId, string? under)
+    {
+        if (!SidebarDropOf(sessionId, under, out var store) || State.Sessions[sessionId].SidebarParent == store) return;
+        State.Sessions[sessionId].SidebarParent = store;
+        Save();
+        ListChanged();
+    }
+
+    bool SidebarDropOf(string sessionId, string? under, out string? store)
+    {
+        store = null;
+        if (!State.Sessions.TryGetValue(sessionId, out var record)) return false;
+        SessionRecord? target = null;
+        if (under is not null && !State.Sessions.TryGetValue(under, out target)) return false;
+        return SidebarDrop.TryDrop(record, target, State.Sessions, out store);
+    }
+
     void SessionChanged(string sessionId)
     {
         foreach (var window in windows.Values) window.SessionChanged(sessionId);
@@ -181,6 +202,15 @@ sealed partial class ShellController
             || NewSession.OpenedBy(hook["payload"], opener, State.Preferences) is not { } request)
         {
             System.Diagnostics.Trace.WriteLine($"threads: an open_thread request of {openerId} is not one reframe can open");
+            return;
+        }
+        // A model the subscription does not offer is not opened: agy would run its default instead, silently. The thread
+        // tools refuse it first when they can read models.json; this covers the threads whose tools cannot (WSL).
+        var asked = hook["payload"]?["model"] is JsonValue m && m.TryGetValue<string>(out var model) ? model : null;
+        if (ModelCatalog.Refusal(ModelCatalog.Current, request.Provider, asked) is { } refusal)
+        {
+            System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} not opened: {refusal}");
+            if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {refusal}]");
             return;
         }
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, openerId)) ?? State.Windows.FirstOrDefault();

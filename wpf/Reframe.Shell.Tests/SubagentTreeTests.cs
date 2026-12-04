@@ -76,4 +76,48 @@ public class SubagentTreeTests
         Assert.Equal((1, 30, true), (lead.Subagents, lead.Ended, lead.Shown));
         Assert.Equal(1 + SidebarView.MaxSubagentRows, rows.Count);
     }
+
+    static Dictionary<string, string?> Parents(params ListItem[] items) =>
+        SidebarChats.Build(new SessionList { App = [.. items] }).ToDictionary(c => c.Label, c => c.ParentKey);
+
+    [Fact]
+    public void A_dragged_thread_is_listed_where_it_was_dropped_not_under_its_opener()
+    {
+        var parents = Parents(Thread("lead", "idle", 10), Thread("other", "idle", 9), Thread("w1", "idle", 5, "lead") with { SidebarParent = "other" });
+        Assert.Equal(SidebarChats.ChatKey("c-other"), parents["w1"]);
+        Assert.Null(Parents(Thread("lead", "idle", 10), Thread("w1", "idle", 5, "lead") with { SidebarParent = "" })["w1"]);
+    }
+
+    [Fact]
+    public void A_loop_of_dragged_threads_keeps_both_listed_and_a_gone_parent_leaves_the_top_level()
+    {
+        var parents = Parents(Thread("a", "idle", 10) with { SidebarParent = "b" }, Thread("b", "idle", 9) with { SidebarParent = "a" });
+        // The link that would close the loop is left out: a under b, b at the top (else neither would be listed).
+        Assert.Equal(SidebarChats.ChatKey("c-b"), parents["a"]);
+        Assert.Null(parents["b"]);
+        Assert.Null(Parents(Thread("lead", "idle", 10), Thread("w1", "idle", 5, "lead") with { SidebarParent = "gone" })["w1"]);
+    }
+
+    static Dictionary<string, SessionRecord> Records(params (string Id, string? OpenedBy, string? SidebarParent)[] records) =>
+        records.ToDictionary(r => r.Id, r => new SessionRecord { Id = r.Id, ClaudeSessionId = "c-" + r.Id, OpenedBy = r.OpenedBy, SidebarParent = r.SidebarParent });
+
+    [Fact]
+    public void A_drop_stores_where_the_thread_is_listed_and_null_where_its_opener_lists_it()
+    {
+        var sessions = Records(("lead", null, null), ("other", null, null), ("w1", "lead", null), ("w2", "w1", null));
+        string? Drop(string dragged, string? target) =>
+            SidebarDrop.TryDrop(sessions[dragged], target is null ? null : sessions[target], sessions, out var store) ? store : "refused";
+        Assert.Equal("other", Drop("w1", "other"));
+        Assert.Equal("", Drop("w1", null));
+        Assert.Null(Drop("w1", "lead"));
+        Assert.Null(Drop("lead", null));
+        Assert.Equal("other", Drop("lead", "other"));
+        // Not onto itself or a thread listed under it.
+        Assert.Equal("refused", Drop("w1", "w1"));
+        Assert.Equal("refused", Drop("w1", "w2"));
+        Assert.Equal("refused", Drop("lead", "w2"));
+        // Listed elsewhere by a drag: its own former children are no longer its descendants once moved away.
+        sessions["w2"].SidebarParent = "";
+        Assert.Equal("w2", Drop("lead", "w2"));
+    }
 }

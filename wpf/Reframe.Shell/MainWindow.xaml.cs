@@ -215,6 +215,13 @@ public partial class MainWindow : Window
             Render();
         };
         sidebar.SubagentsMenu += (chat, target) => ShowEndedAgentsMenu(chat, target);
+        // A thread's row dragged under another thread's, or out to the top level (where it is listed, not who owns it).
+        sidebar.CanMove = (chat, under) => Writable && chat.Ref.SessionId is { } id && (under is null || under.Ref is { Kind: ListItemKind.App, SessionId: not null })
+            && shell.CanMoveInSidebar(id, under?.Ref.SessionId);
+        sidebar.Moved += (chat, under) =>
+        {
+            if (chat.Ref.SessionId is { } id) shell.MoveInSidebar(id, under?.Ref.SessionId);
+        };
         sidebar.Proxy.Act = ProxyAction;
         if (App.CaptureDir is null)
         {
