@@ -31,6 +31,7 @@ pub fn run(args: &[String]) -> i32 {
     };
     let stdin = std::io::stdin();
     let mut stdout = std::io::stdout();
+    let mut listed = false;
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
             break;
@@ -44,6 +45,12 @@ pub fn run(args: &[String]) -> i32 {
             if writeln!(stdout, "{answer}").and_then(|_| stdout.flush()).is_err() {
                 break;
             }
+        }
+        // The client has the tools now: reframe gives a thread that waits for them (agy, which takes its first
+        // prompt before its MCP servers are up) that prompt from now on.
+        if !listed && message.get("method").and_then(Value::as_str) == Some("tools/list") {
+            listed = true;
+            let _ = statusline::post(url, token, json!({ "toolsReady": true }).to_string().as_bytes());
         }
     }
     0

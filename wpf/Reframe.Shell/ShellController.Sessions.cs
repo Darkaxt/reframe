@@ -55,6 +55,11 @@ sealed partial class ShellController
         {
             if (message["message"] is JsonObject asked && (string?)asked["event"] == "OpenThread")
             {
+                if (asked["payload"] is JsonObject { } ready && ready.ContainsKey("toolsReady"))
+                {
+                    _ = ToolsReadyAsync((string?)asked["sessionId"]);
+                    return;
+                }
                 _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
                 return;
             }
@@ -530,6 +535,7 @@ sealed partial class ShellController
         Synthetic.Remove(record.Id);
         Log($"session start: {record.Id} {plan.Mode} in {plan.Cwd}");
         await connection.SpawnAsync(SpawnPlans.Spawn(record.Id, instance, plan));
+        AwaitToolsForFirstPrompt(record, plan.Mode);
         SessionChanged(record.Id);
     }
 }

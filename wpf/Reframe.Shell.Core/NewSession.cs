@@ -332,7 +332,9 @@ public static class SpawnPlans
         Put("worktreeName", record.Launch.WorktreeName);
         Put("worktreeCreated", record.Launch.WorktreeCreated);
         if (record.Launch.AddDirs is { Count: > 0 } dirs) launch["addDirs"] = new JsonArray([.. dirs.Select(d => (JsonNode?)d)]);
-        Put("initialPrompt", record.Launch.InitialPrompt);
+        // agy takes a first prompt before its MCP servers are up, so that turn would run without Reframe's thread
+        // tools: the shell types a Gemini thread's first prompt itself once the tools are listed (FirstPrompts).
+        if (record.Launch.Provider != "gemini") Put("initialPrompt", record.Launch.InitialPrompt);
         // Claude in Chrome: the spawn plan adds --chrome or --no-chrome; absent leaves it to the CLI.
         if (browser is { } chrome) launch["chrome"] = chrome;
         var session = new JsonObject
