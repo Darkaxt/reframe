@@ -211,10 +211,10 @@ public class NewSessionTests
         Settings.Apply(preferences, new PreferencesPatch { DefaultsProvider = "gemini", DefaultModel = "gemini-4-hydrogen-xhigh" });
         // A default from before the effort picked the variant: its family.
         Assert.Equal("gemini-4-hydrogen", NewSession.DefaultsFor(preferences, "gemini").Model);
-        Assert.Equal(("gemini-4-neon-xhigh", "gemini-4-argon-high", "gemini-3.8-flash-high", "gpt-6.1-sol"),
-            (ModelNames.AgyModel("gemini-4-neon", "max"), ModelNames.AgyModel("gemini-4-argon", "xhigh"), ModelNames.AgyModel("gemini-3.8-flash", null), ModelNames.AgyModel("gpt-6.1-sol", "low")));
+        Assert.Equal(("gemini-4-neon-xhigh", "gemini-4-carbon-high", "gemini-4-carbon-high", "gpt-6.1-sol"),
+            (ModelNames.AgyModel("gemini-4-neon", "max"), ModelNames.AgyModel("gemini-4-carbon", "xhigh"), ModelNames.AgyModel("gemini-4-carbon", null), ModelNames.AgyModel("gpt-6.1-sol", "low")));
         Assert.Null(ModelSync.Changed("gemini-4-neon", "gemini-4-neon-high"));
-        Assert.Equal("gemini-4-argon-low", ModelSync.Changed("gemini-4-neon", "gemini-4-argon-low"));
+        Assert.Equal("gemini-4-carbon-low", ModelSync.Changed("gemini-4-neon", "gemini-4-carbon-low"));
         Assert.Equal("gpt-6.1-sol", NewSession.DefaultsFor(preferences, "chatgpt").Model);
         Assert.Equal("gemini", Takeover.ProviderOfModel("gemini-4-neon-xhigh"));
         Assert.Equal(("chatgpt", "anthropic"), (StateValues.ClientOf("gemini"), StateValues.ClientOf("anthropic")));

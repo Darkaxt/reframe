@@ -270,6 +270,7 @@ sealed partial class ShellController
             }
             TaskActivityChanged(changed.SessionId);
             ReportStatusChanged(changed.SessionId);
+            FirstPromptStatusChanged(changed.SessionId);
             BackgroundStatusChanged(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);
             if (changed.Notify is "done" or "waiting") Notify(changed.SessionId, changed.Notify);

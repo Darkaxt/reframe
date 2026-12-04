@@ -140,7 +140,7 @@ fn tool() -> Value {
                 "name": { "type": "string", "description": "The new thread's name, which message_thread reaches it by." },
                 "prompt": { "type": "string", "description": "Its first prompt: the task, with what it needs to know." },
                 "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Which models the new thread runs on: openai, claude or gemini (Google's, through the Antigravity CLI). Always chosen, never assumed." },
-                "model": { "type": "string", "description": "A model. For gemini: gemini-4-neon, gemini-4-hydrogen, gemini-4-argon or gemini-3.8-flash, with \
+                "model": { "type": "string", "description": "A model. For gemini: gemini-4-neon, gemini-4-carbon or gemini-4-hydrogen, with \
                     the effort set by reasoning_effort (Neon and Hydrogen go up to xhigh, the others to high). Reframe \
                     builds Antigravity's model id (e.g. gemini-4-neon-xhigh) from the two, so there are no variants to \
                     look up: the user's \"Gemini Neon\" or \"Hydrogen\" is the family. For openai name one explicitly: \
