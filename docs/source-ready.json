@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "39a22fa6ebd323e094177a8bcd5b9cde80e82592",
-  "scope": "quota read timeout and retention",
+  "sourceBase": "b81e27311cdc641a607ee0af3b4183fba06b6979",
+  "scope": "quota, host copy pruning, guard literals",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.169.md",
-      "sha256": "9e55e7c45c9b98c6ec30747e3861fb986dfee96249cdb23d408d6aa95e245e8c"
+      "sha256": "4e6a6974961c4af864fd169ffc552f80c08c21fe537a562bd08a606e86d9ce6a"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,12 +21,24 @@
       "sha256": "03029aca99a67245bfe60a0205309c6269257396beb050bb244820357c165b72"
     },
     {
+      "file": "rust/reframe-host/src/deleteguard.rs",
+      "sha256": "a513554cdb6b55bfa93d7ce8a0d34e8d03d376c2d593b87a88bf36f49daf2777"
+    },
+    {
       "file": "rust/reframe-services/src/quota.rs",
       "sha256": "f495148f0fd4b7ef0be395266f504553739cf27e9b294331efe924c813d905d5"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/HostLauncher.cs",
+      "sha256": "4d5b7556347cc805373b69aad11d18eb2bd987007b435f0b2a931cdcca3c3186"
+    },
+    {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
       "sha256": "202fbb48235f56b85cec7952064a4ea447b0460f21f43c2416e8f4478fdae008"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/HostStartTests.cs",
+      "sha256": "bd9bfeb8871aa7b2de88aa4a6d6c1a92d5cd33c78f1880d6556b99a6b4cb10d0"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
