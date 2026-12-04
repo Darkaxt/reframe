@@ -87,6 +87,14 @@ sealed partial class ShellController
     static string CatalogFile => Path.Combine(App.ProfileDir, ModelCatalog.FileName);
     DispatcherTimer? catalogTimer;
     bool catalogRefreshing;
+    // The agy asked for its models, while it runs: quitting ends it (the maintenance stop expects no other child).
+    static Process? catalogAgy;
+
+    void StopModelCatalog()
+    {
+        catalogTimer?.Stop();
+        try { catalogAgy?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+    }
 
     /// <summary>The catalog saved last is used at once; agy and the proxy are asked again now and once a day (checked
     /// hourly, so a sleeping machine catches up when it wakes).</summary>
@@ -153,6 +161,7 @@ sealed partial class ShellController
         {
             using var process = Process.Start(start);
             if (process is null) return [];
+            catalogAgy = process;
             process.StandardInput.Close();
             var output = process.StandardOutput.ReadToEndAsync();
             var errors = process.StandardError.ReadToEndAsync();
@@ -176,6 +185,10 @@ sealed partial class ShellController
         {
             Trace.WriteLine($"models: agy models could not run: {e.Message}");
             return [];
+        }
+        finally
+        {
+            catalogAgy = null;
         }
     }
 
