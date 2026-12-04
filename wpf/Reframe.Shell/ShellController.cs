@@ -357,6 +357,7 @@ sealed partial class ShellController
         WatchForeignWindows();
         StartTasks();
         StartUpdateWatch();
+        StartModelCatalog();
     }
 
     // ---------- windows ----------

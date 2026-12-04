@@ -83,14 +83,22 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         }
         "ping" => json!({}),
         "tools/list" => {
-            let mut tools = vec![tool(), message_tool(), wake_tool(), read_tool(), close_tool()];
+            let mut tools = vec![
+                tool(catalog(tasks).as_ref()),
+                message_tool(),
+                wake_tool(),
+                read_tool(),
+                close_tool(),
+            ];
             if tasks.is_some() {
                 tools.push(list_tool());
                 tools.extend(tasks::tools());
             }
             json!({ "tools": tools })
         }
-        "tools/call" if message["params"]["name"] == "open_thread" => call(&message["params"]["arguments"], post),
+        "tools/call" if message["params"]["name"] == "open_thread" => {
+            call(&message["params"]["arguments"], catalog(tasks).as_ref(), post)
+        }
         "tools/call" if message["params"]["name"] == "message_thread" => {
             let arguments = &message["params"]["arguments"];
             wake(arguments, arguments["wake"].as_bool().unwrap_or(false), post)
@@ -119,7 +127,132 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
 }
 
-fn tool() -> Value {
+/// The models the subscriptions offer, as the shell last found them (ModelCatalog.cs writes `models.json` beside the
+/// tasks folder): Gemini families and the proxy's ids. Read at each use, since the shell refreshes it.
+struct Catalog {
+    gemini: Vec<String>,
+    openai: Vec<String>,
+}
+
+const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
+
+fn catalog(tasks: Option<&Tasks>) -> Option<Catalog> {
+    let dir = &tasks?.dir;
+    catalog_from(&std::fs::read_to_string(dir.parent().unwrap_or(dir).join("models.json")).ok()?)
+}
+
+/// A missing list (or an invalid file) is unknown: the static text applies and nothing is refused.
+fn catalog_from(text: &str) -> Option<Catalog> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let ids = |key: &str| -> Vec<String> {
+        value[key]
+            .as_array()
+            .map(|a| a.iter().filter_map(Value::as_str).map(str::to_owned).collect())
+            .unwrap_or_default()
+    };
+    let mut gemini: Vec<String> = Vec::new();
+    for id in ids("gemini") {
+        // agy also offers orchestrators and Claude models: not a Gemini thread's.
+        if id.starts_with("gemini-") && !id.contains("orchestrator") {
+            let family = gemini_family(&id).to_owned();
+            if !gemini.contains(&family) {
+                gemini.push(family);
+            }
+        }
+    }
+    Some(Catalog {
+        gemini,
+        openai: ids("openai"),
+    })
+}
+
+/// A Gemini id without the effort agy's ids carry (gemini-4-neon-xhigh is gemini-4-neon).
+fn gemini_family(id: &str) -> &str {
+    if id.starts_with("gemini-") {
+        for level in LEVELS {
+            if let Some(family) = id.strip_suffix(&format!("-{level}")) {
+                return family;
+            }
+        }
+    }
+    id
+}
+
+/// " a, b or c".
+fn one_of(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} or {last}", rest.join(", ")),
+    }
+}
+
+/// Why `model` must not be opened on `provider` (with the models there are), or None. As ModelCatalog.Refusal.
+fn refusal(catalog: Option<&Catalog>, provider: &str, model: Option<&str>) -> Option<String> {
+    let (catalog, model) = (catalog?, model?);
+    if model == "default" {
+        return None;
+    }
+    match provider {
+        "gemini" if !catalog.gemini.is_empty() => {
+            (!catalog.gemini.iter().any(|f| f == gemini_family(model))).then(|| {
+                format!(
+                    "{model} is not available. Available Gemini models: {}.",
+                    catalog.gemini.join(", ")
+                )
+            })
+        }
+        "openai" if !catalog.openai.is_empty() => {
+            // -fast is the proxy's variant of a model it lists (gpt-6.2-sol-fast is gpt-6.2-sol).
+            let bare = model.strip_suffix("-fast").unwrap_or(model);
+            (!catalog.openai.iter().any(|id| id == model || id == bare)).then(|| {
+                let gpt: Vec<&str> = catalog
+                    .openai
+                    .iter()
+                    .map(String::as_str)
+                    .filter(|id| id.starts_with("gpt-"))
+                    .collect();
+                format!("{model} is not available. Available OpenAI models: {}.", gpt.join(", "))
+            })
+        }
+        _ => None,
+    }
+}
+
+/// The part of open_thread's model description that names the models: the catalog's when known.
+fn model_description(catalog: Option<&Catalog>) -> String {
+    let gemini = match catalog.filter(|c| !c.gemini.is_empty()) {
+        Some(c) => one_of(&c.gemini.iter().map(String::as_str).collect::<Vec<_>>()),
+        None => "gemini-4-neon, gemini-4-carbon or gemini-4-hydrogen".to_owned(),
+    };
+    let gpt: Vec<&str> = catalog
+        .map(|c| {
+            c.openai
+                .iter()
+                .map(String::as_str)
+                .filter(|id| id.starts_with("gpt-"))
+                .collect()
+        })
+        .unwrap_or_default();
+    let openai = if gpt.is_empty() {
+        "gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol or gpt-6.1-terra".to_owned()
+    } else {
+        one_of(&gpt)
+    };
+    format!(
+        "A model. For gemini: {gemini}, with the effort set by reasoning_effort (Neon and Hydrogen go up to xhigh, \
+         the others to high). Reframe builds Antigravity's model id (e.g. gemini-4-neon-xhigh) from the two, so there are \
+         no variants to look up: the user's \"Gemini Neon\" or \"Hydrogen\" is the family. For openai name one \
+         explicitly: {openai}, each also as -fast (e.g. gpt-6.2-sol-fast), with the effort set by reasoning_effort. openai \
+         threads run through the local proxy, which picks the model and nothing else: Codex app settings and modes do not \
+         reach them, and Daybreak mode (GPT-6 Sol with Codex's daybreak_blue access program) is not available, so say so \
+         instead of picking another model or changing ~/.codex/config.toml. Other ids the proxy lists (its /v1/models) work \
+         too. Left out, the user's saved default is used; it can be outdated, and an unknown model makes the thread fail at \
+         its first request (Reframe then tells you). For claude: opus, sonnet or haiku."
+    )
+}
+
+fn tool(catalog: Option<&Catalog>) -> Value {
     json!({
         "name": "open_thread",
         "description": "Open another Reframe thread: an agent of its own, in a tile the user sees and can take over, \
@@ -140,18 +273,7 @@ fn tool() -> Value {
                 "name": { "type": "string", "description": "The new thread's name, which message_thread reaches it by." },
                 "prompt": { "type": "string", "description": "Its first prompt: the task, with what it needs to know." },
                 "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Which models the new thread runs on: openai, claude or gemini (Google's, through the Antigravity CLI). Always chosen, never assumed." },
-                "model": { "type": "string", "description": "A model. For gemini: gemini-4-neon, gemini-4-carbon or gemini-4-hydrogen, with \
-                    the effort set by reasoning_effort (Neon and Hydrogen go up to xhigh, the others to high). Reframe \
-                    builds Antigravity's model id (e.g. gemini-4-neon-xhigh) from the two, so there are no variants to \
-                    look up: the user's \"Gemini Neon\" or \"Hydrogen\" is the family. For openai name one explicitly: \
-                    gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol or gpt-6.1-terra, each also as -fast (e.g. gpt-6.2-sol-fast), \
-                    with the effort set by reasoning_effort. openai threads run through the local proxy, which picks the \
-                    model and nothing else: Codex app settings and modes do not reach them, and Daybreak mode (GPT-6 Sol \
-                    with Codex's daybreak_blue access program) is not available, so say so instead of picking another \
-                    model or changing ~/.codex/config.toml. Other ids the proxy lists (its /v1/models) work too. Left \
-                    out, the user's saved default is used; it can be \
-                    outdated, and an unknown model makes the thread fail at its first request (Reframe then tells you). \
-                    For claude: opus, sonnet or haiku." },
+                "model": { "type": "string", "description": model_description(catalog) },
                 "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "The reasoning effort; the user's default for the provider if left out." },
             },
             "required": ["name", "prompt", "provider"],
@@ -159,7 +281,7 @@ fn tool() -> Value {
     })
 }
 
-fn call(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
     let text = |key: &str| {
         arguments
             .get(key)
@@ -191,6 +313,10 @@ fn call(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
         Some(e @ ("low" | "medium" | "high" | "xhigh" | "max")) => Some(e),
         Some(_) => return text_result(true, "effort is one of low, medium, high, xhigh or max."),
     };
+    // Refused here, where the caller sees it at once: agy would run its default in place of a model it does not have.
+    if let Some(why) = refusal(catalog, provider, text("model")) {
+        return text_result(true, &format!("The thread \"{name}\" was not opened: {why}"));
+    }
     let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": null, "model": text("model"), "effort": effort });
     if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe did not take the request: no Reframe window is attached to this thread's host (or it is not running), so nothing was opened. Try again once Reframe is open.");
@@ -726,5 +852,60 @@ mod tests {
             let call = rpc("tools/call", json!({ "name": "open_thread", "arguments": arguments }));
             assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
         }
+    }
+
+    #[test]
+    fn names_and_checks_the_models_of_models_json() {
+        let catalog = catalog_from(
+            r#"{"gemini":["gemini-4-neon-high","gemini-4-neon-xhigh","gemini-4-carbon-low","gemini-pro-orchestrator-neon","claude-opus-5-5-high"],
+                "openai":["gpt-6.1-sol","gpt-6.1-terra","text-embedding-3"],"checkedAt":"2026-12-05T00:00:00Z"}"#,
+        )
+        .unwrap();
+        assert_eq!(catalog.gemini, ["gemini-4-neon", "gemini-4-carbon"]);
+        let text = model_description(Some(&catalog));
+        assert!(text.contains("For gemini: gemini-4-neon or gemini-4-carbon, with"));
+        assert!(text.contains("explicitly: gpt-6.1-sol or gpt-6.1-terra, each"));
+        // Unknown (no file, invalid JSON or empty lists): the static names, and nothing is refused.
+        assert!(catalog_from("not json").is_none());
+        let empty = catalog_from("{}").unwrap();
+        assert!(model_description(Some(&empty)).contains("gemini-4-neon, gemini-4-carbon or gemini-4-hydrogen"));
+        assert_eq!(model_description(None), model_description(Some(&empty)));
+        assert_eq!(refusal(Some(&empty), "gemini", Some("gemini-4-argon")), None);
+        assert_eq!(refusal(None, "gemini", Some("gemini-4-argon")), None);
+        assert_eq!(refusal(Some(&catalog), "gemini", Some("gemini-4-neon-xhigh")), None);
+        assert_eq!(refusal(Some(&catalog), "openai", Some("gpt-6.1-sol-fast")), None);
+        assert_eq!(refusal(Some(&catalog), "openai", None), None);
+        assert_eq!(
+            refusal(Some(&catalog), "gemini", Some("gemini-4-argon")).as_deref(),
+            Some("gemini-4-argon is not available. Available Gemini models: gemini-4-neon, gemini-4-carbon.")
+        );
+        assert_eq!(
+            refusal(Some(&catalog), "openai", Some("gpt-9")).as_deref(),
+            Some("gpt-9 is not available. Available OpenAI models: gpt-6.1-sol, gpt-6.1-terra.")
+        );
+        // open_thread answers the refusal itself, posting nothing.
+        let root = std::env::temp_dir().join(format!("reframe-models-{}", std::process::id()));
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            root.join("models.json"),
+            r#"{"gemini":["gemini-4-neon-high"],"openai":[]}"#,
+        )
+        .unwrap();
+        let tasks = Tasks {
+            dir: root.join("tasks"),
+            session_id: "s1".into(),
+        };
+        let mut never = |_: &[u8]| panic!("nothing is posted");
+        let call = rpc(
+            "tools/call",
+            json!({ "name": "open_thread", "arguments": { "name": "G", "prompt": "x", "provider": "gemini", "model": "gemini-3.8-flash" } }),
+        );
+        let result = answer(&call, Some(&tasks), &mut never).unwrap();
+        assert_eq!(result["result"]["isError"], true);
+        assert!(result["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Available Gemini models: gemini-4-neon."));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 }
