@@ -36,7 +36,9 @@ public sealed class HostLauncher(string sourceDir, string version)
     public async Task<HostDescriptor> StartAsync(string hostDir, string token, CancellationToken cancel = default)
     {
         var root = Environment.GetEnvironmentVariable("REFRAME_PTYHOST_ROOT") is { Length: > 0 } r ? r : Path.Combine(hostDir, "runtimes");
-        var copy = EnsureCopy(SourceDir, root, $"shell-rust-{Hash(SourceDir)[..12]}");
+        var name = $"shell-rust-{Hash(SourceDir)[..12]}";
+        var copy = EnsureCopy(SourceDir, root, name);
+        _ = Task.Run(() => PruneCopies(root, name));
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables()) env[(string)e.Key] = (string?)e.Value ?? "";
         env["REFRAME_PTYHOST_DIR"] = hostDir;
@@ -107,6 +109,37 @@ public sealed class HostLauncher(string sourceDir, string version)
             if (!File.Exists(Path.Combine(target, Exe))) throw;
         }
         return target;
+    }
+
+    /// <summary>Removes the other host copies under <paramref name="root"/> (<c>shell-rust-*</c>, from earlier releases or
+    /// unfinished copies) that no process runs any more. A running host keeps its <c>reframe-host.exe</c> open, so
+    /// that file is deleted first: when Windows refuses, the copy is in use (by any profile's host) and stays whole. The
+    /// rest of a copy whose exe is gone goes too; whatever is still in use stays for a later start.</summary>
+    public static int PruneCopies(string root, string keep)
+    {
+        var removed = 0;
+        string[] dirs;
+        try { dirs = Directory.GetDirectories(root, "shell-rust-*"); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+        foreach (var dir in dirs)
+        {
+            var folder = Path.GetFileName(dir);
+            if (string.Equals(folder, keep, StringComparison.OrdinalIgnoreCase)) continue;
+            // A copy being made (EnsureCopy's "<name>.tmp-<pid>") belongs to its maker while that process runs.
+            var tmp = folder.LastIndexOf(".tmp-", StringComparison.Ordinal);
+            if (tmp >= 0 && (!int.TryParse(folder[(tmp + 5)..], out var maker) || HostFiles.Alive(maker))) continue;
+            try
+            {
+                if ((File.GetAttributes(dir) & FileAttributes.ReparsePoint) != 0) continue;
+                var exe = Path.Combine(dir, Exe);
+                if (File.Exists(exe)) File.Delete(exe);
+                foreach (var file in Directory.GetFiles(dir)) File.Delete(file);
+                if (Directory.GetFileSystemEntries(dir).Length == 0) { Directory.Delete(dir); removed++; }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        if (removed > 0) System.Diagnostics.Trace.WriteLine($"pty host: removed {removed} unused host copies from {root}");
+        return removed;
     }
 
     /// <summary>Win32.spawnDetached of src/main/win32.ts: no console, its own process group, out of the shell's job

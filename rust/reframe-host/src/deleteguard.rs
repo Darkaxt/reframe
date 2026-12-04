@@ -622,7 +622,7 @@ impl Guard {
             literals(line)
                 .into_iter()
                 .chain(std::iter::once(line.to_string()))
-                .filter(|l| pathlike(l) && !l.contains(char::is_whitespace))
+                .filter(|l| pathlike(l) && !l.contains(char::is_whitespace) && !escapes_only(l))
                 .collect()
         };
         let lines: Vec<&str> = text.lines().filter(|l| calls(l)).collect();
@@ -774,6 +774,13 @@ fn cmd_flag(word: &str) -> bool {
         && word.len() <= 7
         && !word[1..].contains(['/', '\\'])
         && word[1..].chars().all(|c| c.is_ascii_alphanumeric() || c == ':')
+}
+
+/// A code literal made only of escape sequences (`"\n"`, `"\r\n"`, `'\t'`): text, not a path (as an MSYS path, `\n`
+/// would be the root of drive N:).
+fn escapes_only(literal: &str) -> bool {
+    let b = literal.as_bytes();
+    !b.is_empty() && b.len() % 2 == 0 && b.chunks(2).all(|c| c[0] == b'\\' && c[1].is_ascii_alphanumeric())
 }
 
 fn pathlike(word: &str) -> bool {
@@ -1170,6 +1177,12 @@ mod tests {
             format!("rmdir {}/other-thread/a {}/other-thread", f.dtemp, f.dtemp),
             "cat > notes.md <<'EOF'\nrm -rf D:/Tools/Reframe\nEOF\nls".into(),
             "cd C:/work && python - <<'EOF'\ns = s.replace('Remove-Item -LiteralPath $x', 'Remove-Item $y')\nEOF\nC=\"$LOCALAPPDATA/Tools/llm-coordinator/bin/coordinator-client.exe\"; \"$C\" gate status".into(),
+            // Escape-sequence literals in code that only writes a delete call as text are not drive roots.
+            r#"cd C:/work && python - <<'EOF'
+nl = "\r\n" if x else "\n"
+t = "        Directory.Delete(root, true);"
+EOF"#
+                .into(),
         ] {
             assert_eq!(f.guard.decide("s1", &bash(&command, cwd)), None, "denied: {command}");
         }
