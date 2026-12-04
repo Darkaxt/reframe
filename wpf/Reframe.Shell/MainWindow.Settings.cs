@@ -130,15 +130,16 @@ public partial class MainWindow
 
     // ---------- quota ----------
 
-    /// <summary>Reads the Coordinator's quota now and every five minutes (while it is installed), and shows the
-    /// "resets in" times anew every minute.</summary>
+    /// <summary>Reads the Coordinator's quota now and every five minutes (while it is installed; after a failed read,
+    /// at the next minute), one read at a time, and shows the "resets in" times anew every minute.</summary>
     void StartQuota()
     {
         if (services?.Offers("quota") != true) return;
         quotaTimer = new DispatcherTimer { Interval = TimeSpan.FromMinutes(1) };
         quotaTimer.Tick += async (_, _) =>
         {
-            if (!noCoordinator && DateTime.UtcNow - quotaReadAt >= QuotaPoll) await ReadQuotaAsync();
+            var due = quotaOutcome is null ? QuotaPoll : TimeSpan.FromMinutes(1);
+            if (!noCoordinator && !quotaReading && DateTime.UtcNow - quotaReadAt >= due) await ReadQuotaAsync();
             else ShowQuota();
         };
         quotaTimer.Start();
@@ -147,11 +148,12 @@ public partial class MainWindow
 
     /// <summary>How the last Coordinator read went (null: it worked).</summary>
     string? quotaOutcome;
+    bool quotaReading;
 
     async Task ReadQuotaAsync()
     {
         if (services is null) return;
-        quotaReadAt = DateTime.UtcNow;
+        quotaReading = true;
         try
         {
             var (coordinator, usage, error) = await services.QuotaCodexAsync(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
@@ -176,6 +178,12 @@ public partial class MainWindow
         {
             System.Diagnostics.Trace.WriteLine($"quota: {e.Code} {e.Message}");
             SetStatus(status + $" (quota: {e.Message})");
+        }
+        finally
+        {
+            // Counted from the read's end: a slow Coordinator answer does not bring the next read closer.
+            quotaReadAt = DateTime.UtcNow;
+            quotaReading = false;
         }
         ShowQuota();
     }

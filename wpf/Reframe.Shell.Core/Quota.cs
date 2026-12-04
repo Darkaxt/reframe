@@ -180,9 +180,11 @@ public sealed class QuotaBoard
         return windows.Count > 0 && Set(new ProviderQuota("claude", windows, now));
     }
 
-    /// <summary>A <c>quota.codex</c> answer's usage, read at <paramref name="now"/>: whether the shown windows changed.</summary>
+    /// <summary>A <c>quota.codex</c> answer's usage, read at <paramref name="now"/>: whether the shown windows changed.
+    /// No usage (the read failed) changes nothing: what was shown stays until a read works again.</summary>
     public bool ApplyCoordinator(JsonNode? usage, double now)
     {
+        if (usage is null) return false;
         var changed = false;
         List<QuotaWindow> codex;
         try
