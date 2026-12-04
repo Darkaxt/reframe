@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "71927be6fb9036497322e82d1dbbda29c815098c",
-  "scope": "gemini first prompt after tools",
+  "sourceBase": "c041ab193b3018f9b70ca86aaf2a97f7135003d3",
+  "scope": "Gemini first-turn tools and agy auto-update off",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.171.md",
-      "sha256": "63a72b8286056012742129be8b68d654de697e45d120d5d4105f299248bb1228"
+      "sha256": "e4d0f821afea4e15a40d6511df169082a96f34ba10b6453d5044eed25dcc2441"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -23,6 +23,10 @@
     {
       "file": "rust/reframe-host/src/threads.rs",
       "sha256": "84f582d8722da543d60d81828818f5267a2285344bfd3b4bc6a98b7cc88f5baa"
+    },
+    {
+      "file": "rust/reframe-services/src/spawn_plan.rs",
+      "sha256": "4d957c630c27e4bd223e42946a7938a4f76e9443f6fb6cd8213e88027102af85"
     },
     {
       "file": "wpf/Reframe.Shell.Core/NewSession.cs",
