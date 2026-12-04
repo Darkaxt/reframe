@@ -1034,9 +1034,9 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         }
         let mut extra = Env::new();
         extra.insert("REFRAME_SESSION".into(), json!(id));
-        // agy's own auto-updater starts a copy of agy in a console of its own (a terminal window pops up on the
+        // agy's own auto-updater (agy takes "true", not "1") starts a copy of agy in a console of its own (a terminal window pops up on the
         // desktop at a thread's start); a thread's agy leaves updating to `agy update`.
-        extra.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), json!("1"));
+        extra.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), json!("true"));
         let mut plan = Map::new();
         plan.insert("ok".into(), json!(true));
         plan.insert("mode".into(), json!(mode));
@@ -1373,7 +1373,7 @@ mod tests {
             ])
         );
         assert_eq!(plan["env"]["REFRAME_SESSION"], json!("s1"));
-        assert_eq!(plan["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], json!("1"));
+        assert_eq!(plan["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], json!("true"));
         assert_eq!(plan["meta"], json!({ "agy": { "home": home, "conversationId": "c1" } }));
         assert!(plan.get("settings").is_none());
         let files = plan["files"].as_array().unwrap();

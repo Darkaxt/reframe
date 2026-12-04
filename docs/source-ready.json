@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c041ab193b3018f9b70ca86aaf2a97f7135003d3",
-  "scope": "Gemini first-turn tools and agy auto-update off",
+  "sourceBase": "4dcbd3c7b9f3709a905106b5f68592220762efac",
+  "scope": "Gemini first prompt and agy auto-update",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.171.md",
-      "sha256": "e4d0f821afea4e15a40d6511df169082a96f34ba10b6453d5044eed25dcc2441"
+      "file": "docs/releases/v0.11.0-claudegpt.172.md",
+      "sha256": "b38571f91acb2161163db9d36c60aef9082bac7580a51ffae16fdcf1d42d514b"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,27 +18,19 @@
     },
     {
       "file": "package.json",
-      "sha256": "c3d54ee8c8cd57a828fd018ab7dd89464a2a2f0e3a34a219ce7ba47ae9c4f151"
-    },
-    {
-      "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "84f582d8722da543d60d81828818f5267a2285344bfd3b4bc6a98b7cc88f5baa"
+      "sha256": "f57e994b6b5570d79b172fff9e08a99a27a696f249e0b6d4279e0f9d1cd722d9"
     },
     {
       "file": "rust/reframe-services/src/spawn_plan.rs",
-      "sha256": "4d957c630c27e4bd223e42946a7938a4f76e9443f6fb6cd8213e88027102af85"
+      "sha256": "aacd839f690fd4cad3e2d3ee2add907e805a5ab27545de55f29067d5c6b66303"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/NewSession.cs",
-      "sha256": "3e8d3cbf95078de91891995eab6d3d689635fca811bb522f40187ab36a7651f4"
+      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
+      "sha256": "50a7776be4fffb0f6ecdd46148fc33fac12c514335c9cb43d062f13a006abca9"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
-      "sha256": "09916e1269c9ab7a6dea8495d8cff7fb726648c1a33c2311519250ce38b38141"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "e2b59d38276845b41676c8424111075bd79a8bdb12a0e06b8b2c1bb70ce93b15"
+      "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
+      "sha256": "1caf8466eccfa4d06df3cd079c38ab0f141a43a7b722cc1c84b18d4a53e4ebc8"
     }
   ],
   "checksNotYetRun": [

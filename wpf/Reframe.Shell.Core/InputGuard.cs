@@ -64,8 +64,12 @@ public static class InputGuard
                             i = close < 0 ? data.Length : close + 5;
                             continue;
                         }
-                        // Mouse and focus reports are not the user writing.
-                        if (sequence.StartsWith('<') || sequence.StartsWith('M') || sequence is "I" or "O")
+                        // Mouse and focus reports are not the user writing, nor the terminal's answers to the program's
+                        // queries: device attributes and modes (?…c, >…c, ?…$y, ?…u), the cursor's position (…;…R),
+                        // status (…n) and window reports (…t).
+                        if (sequence.StartsWith('<') || sequence.StartsWith('M') || sequence is "I" or "O"
+                            || sequence.Length > 0 && sequence[0] is '?' or '>' or '='
+                            || sequence.EndsWith('R') && sequence.Contains(';') || sequence.EndsWith('n') || sequence.EndsWith('t'))
                         {
                             i = end;
                             continue;
@@ -75,6 +79,19 @@ public static class InputGuard
                         else if (sequence == "3~") draft.Chars = Math.Max(0, draft.Chars - 1);
                         i = end;
                         continue;
+                    }
+                    // An OSC, DCS, APC or PM string up to its BEL or ST: the terminal's answer to a query (agy asks for
+                    // the background colour as it starts), not the user writing. Without its end it is Alt+key.
+                    if (next is ']' or 'P' or '_' or '^')
+                    {
+                        var bel = next == ']' ? data.IndexOf('\u0007', i + 2) : -1;
+                        var st = data.IndexOf("\u001b\\", i + 2, StringComparison.Ordinal);
+                        var stop = bel >= 0 && (st < 0 || bel < st) ? bel : st >= 0 ? st + 1 : -1;
+                        if (stop >= 0)
+                        {
+                            i = stop;
+                            continue;
+                        }
                     }
                     keyed = true;
                     if (next == 'O')
