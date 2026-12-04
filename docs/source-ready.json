@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c21f9bc13a9501981ca27a8fc549a4e501ab6296",
-  "scope": "Gemini first-turn tools and models",
+  "sourceBase": "25f6fcbff8a579de5f243f6799f7b5f6ea3942f0",
+  "scope": "model catalog",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.173.md",
-      "sha256": "29bdc475964e85dc25c702862bc632cdb9e2f1d0e8ffb784809fddbc5849dd73"
+      "file": "docs/releases/v0.11.0-claudegpt.174.md",
+      "sha256": "8da7ce95b8146536634ac6bf8df494c86e4cfd108183195f9f4d9f5285943699"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,31 +18,39 @@
     },
     {
       "file": "package.json",
-      "sha256": "0219ac32bb7dd37c33639f160fc481ec1f81d6a99951b696b1f3aa9ccd1c415d"
+      "sha256": "875462e0f857d7abc7b17b579a48e36946e6ae0e7ff84b1edbb84006592550c1"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "5cee1e0112307a01a247e02325f8f16d1677af228c96b46dd42fc19d69b96598"
+      "sha256": "bfdc48f903d8e8663af7becbe1eb95a8989446778e7e2562c16d16b8e54fba92"
     },
     {
-      "file": "rust/reframe-services/src/spawn_plan.rs",
-      "sha256": "5834ffb8a6161583ca15b6e3150205f3d4d3fb31b22cf8bea725e1071d86c1e0"
+      "file": "wpf/Reframe.Shell.Core/ModelCatalog.cs",
+      "sha256": "5ee4d35fc80bb975557ee67bdee96eb2938f1c02a6d957ef12e9851313926749"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ModelNames.cs",
-      "sha256": "b67b1013ee087faa883c0cd3274dd1136a51759713a61fff38cd1e32a72f0431"
+      "sha256": "088b7b41393b66151c9561dacec36f9d9f911741be140a384c14cf01ea8e52b4"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/NewSessionTests.cs",
-      "sha256": "70107e1eaf5932e8cf07d1911d3377209661c73e98308df27630a6851d83a40d"
+      "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
+      "sha256": "55c00a045ddcbae9ed83681dc292210bf1988a7dc0dafc48d6d937080af1d7b8"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
-      "sha256": "fad5246a87c18d3592773893336422463453836c3b17e8f31e2db261c76289eb"
+      "file": "wpf/Reframe.Shell.Tests/ModelCatalogTests.cs",
+      "sha256": "ddfae10e185eb2c154fd794c7da1a8cee46e2665651e27f440f1a5c3404175b6"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Models.cs",
+      "sha256": "e6b89d5187c2a14b534e595996c795fead6258ea2aba39b74f18ee183ebac646"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "409bf2b0c4998449880138e3a9417502e07e58da875f49920ef5f9b363fde23a"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "08e61a32e8f83a7ac4d73daae1a6bccdaed12227361f7ba91e9baa9c977a2ec5"
+      "sha256": "4f4075338fc63295224140442f1c394caf2c4927f1acb2f11ec6829f5864521e"
     }
   ],
   "checksNotYetRun": [
