@@ -122,8 +122,10 @@ fn tool() -> Value {
             starts with your prompt, told which thread opened it, and knows nothing else: say the task, the files, what \
             not to touch, and to send its report to your thread with message_thread when done or blocked. Its report \
             comes to you as a message; do not poll or sleep for it. read_thread shows its work, message_thread talks to \
-            it (whatever its provider; SendMessage and ListAgents reach only Claude sessions), and close_thread ends or \
-            removes it once its work is used.",
+            it (whatever its provider; SendMessage and ListAgents reach only Claude sessions). Ask it to list the \
+            temporary files it makes. Once its delivery is checked, its lessons kept and its temporary files, branches \
+            and scratch cleaned up, delete it with close_thread (action delete). The reframe-threads skill, where \
+            installed, has the full procedure.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -198,7 +200,8 @@ fn call(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
             "Reframe was asked to open the thread \"{name}\" on {family} in {}. It opens in a tile beside this one if \
              Reframe's window is open, and starts with your prompt. Talk to it with message_thread to \"{name}\" and see \
              its work with read_thread (not SendMessage or ListAgents, which reach only Claude sessions). Its replies come \
-             to you as messages; do not poll for them. Close it with close_thread once its work is used.",
+             to you as messages; do not poll for them. Once its delivery is checked, its lessons kept and its temporary \
+             files cleaned up, delete it with close_thread (action delete).",
             folder.unwrap_or("this thread's folder")
         ),
     )
