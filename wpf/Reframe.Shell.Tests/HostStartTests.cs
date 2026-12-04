@@ -244,4 +244,30 @@ public class HostStartTests
             try { Directory.Delete(profile, true); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    [Fact]
+    public void Unused_host_copies_are_removed_and_copies_in_use_stay()
+    {
+        var root = NewProfile();
+        string Copy(string name)
+        {
+            var dir = Path.Combine(root, name);
+            Directory.CreateDirectory(dir);
+            foreach (var file in HostLauncher.Files) File.WriteAllText(Path.Combine(dir, file), name);
+            return dir;
+        }
+        Copy("shell-rust-aaaaaaaaaaaa");
+        var old = Copy("shell-rust-bbbbbbbbbbbb");
+        var busy = Copy("shell-rust-cccccccccccc");
+        var making = Copy($"shell-rust-dddddddddddd.tmp-{Environment.ProcessId}");
+        var other = Copy("0.10.1-claudegpt.22-eeeeeeeeeeee");
+        // A running host keeps its exe open (without delete sharing).
+        using (new FileStream(Path.Combine(busy, HostLauncher.Exe), FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Equal(1, HostLauncher.PruneCopies(root, "shell-rust-aaaaaaaaaaaa"));
+        Assert.False(Directory.Exists(old));
+        Assert.True(File.Exists(Path.Combine(busy, HostLauncher.Exe)) && File.Exists(Path.Combine(busy, "conpty.dll")));
+        Assert.True(Directory.Exists(making) && Directory.Exists(other));
+        Assert.True(File.Exists(Path.Combine(root, "shell-rust-aaaaaaaaaaaa", HostLauncher.Exe)));
+        Directory.Delete(root, true);
+    }
 }

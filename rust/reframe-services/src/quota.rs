@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use crate::launch::truthy;
 
-/// How long the Coordinator is given to answer (readCodexQuota's default).
-pub const TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the Coordinator is given to answer. Its client can take over 20 s (it checks its installed release
+/// first); this read is in the background, so it is given ample time.
+pub const TIMEOUT: Duration = Duration::from_secs(90);
 /// The most of its output that is taken (execFile's maxBuffer); more fails the read.
 const MAX_OUTPUT: u64 = 64 * 1024 * 1024;
 

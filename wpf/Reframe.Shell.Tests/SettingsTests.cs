@@ -112,6 +112,9 @@ public class QuotaTests
         Assert.True(board.ApplyCoordinator(J(Snapshot), 5));
         Assert.Equal(["claude", "codex"], board.Shown.Select(q => q.Source));
         Assert.False(board.ApplyCoordinator(J(Snapshot), 6));
+        // A failed read (no usage) keeps what is shown.
+        Assert.False(board.ApplyCoordinator(null, 6));
+        Assert.Equal(["claude", "codex"], board.Shown.Select(q => q.Source));
         // A newer status line quota is kept over the Coordinator's older one.
         board.Set(new ProviderQuota("claude", [new QuotaWindow("five_hour", 300, 7, null)], 1794479106306.2878 + 1000));
         board.ApplyCoordinator(J(Snapshot), 7);
