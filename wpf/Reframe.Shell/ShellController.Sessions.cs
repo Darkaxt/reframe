@@ -186,7 +186,11 @@ sealed partial class ShellController
             System.Diagnostics.Trace.WriteLine(error is null
                 ? $"threads: opened \"{request.Name}\" ({request.Provider}) for {openerId}"
                 : $"threads: \"{request.Name}\" for {openerId} could not open: {error}");
-            if (error is null && request.Name is { Length: > 0 } watched) _ = WatchOpenedThreadAsync(openerId, watched);
+            if (error is null && request.Name is { Length: > 0 } watched)
+            {
+                if (State.Sessions.Values.LastOrDefault(r => r.OpenedBy == openerId && r.Name == watched) is { } opened) AwaitReport(opened.Id, openerId);
+                _ = WatchOpenedThreadAsync(openerId, watched);
+            }
         }
         catch (Exception e)
         {
