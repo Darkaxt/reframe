@@ -25,6 +25,25 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void The_terminals_answers_to_the_programs_queries_are_not_the_user_writing()
+    {
+        var t = DateTimeOffset.Now;
+        // agy's start: the background colour (OSC 11, ended by ST and by BEL), the version (DCS), device attributes,
+        // the cursor's position, a mode report and the keyboard protocol.
+        InputGuard.NoteUser("r1", "\u001b]11;rgb:0c0c/0c0c/0c0c\u001b\\", t);
+        InputGuard.NoteUser("r1", "\u001b]10;rgb:cccc/cccc/cccc\u0007\u001bP>|Terminal 1.0\u001b\\", t);
+        InputGuard.NoteUser("r1", "\u001b[?61;6;7;22;23;24;28;32;42c\u001b[>0;10;1c\u001b[12;1R\u001b[?2026;2$y\u001b[?0u\u001b[0n", t);
+        Assert.False(InputGuard.UserOwns("r1", t));
+        // A key typed with the answers still counts; Alt+] alone (no string end) is a key.
+        InputGuard.NoteUser("r1", "\u001b[?0ux", t);
+        Assert.True(InputGuard.UserOwns("r1", t + InputGuard.Quiet + TimeSpan.FromSeconds(1)));
+        InputGuard.Forget("r1");
+        InputGuard.NoteUser("r1", "\u001b]", t);
+        Assert.True(InputGuard.UserOwns("r1", t));
+        InputGuard.Forget("r1");
+    }
+
+    [Fact]
     public void The_user_owns_the_prompt_from_the_first_key_until_it_is_sent_or_cleared()
     {
         var t = DateTimeOffset.Now;
