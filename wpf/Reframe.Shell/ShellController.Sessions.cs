@@ -131,6 +131,27 @@ sealed partial class ShellController
         SessionChanged(sessionId);
     }
 
+    /// <summary>Whether the thread's row may be dragged under another thread's (null: to the top level).</summary>
+    public bool CanMoveInSidebar(string sessionId, string? under) => SidebarDropOf(sessionId, under, out _);
+
+    /// <summary>A thread's row dropped under another's or at the top level: only where the sidebar lists it changes.</summary>
+    public void MoveInSidebar(string sessionId, string? under)
+    {
+        if (!SidebarDropOf(sessionId, under, out var store) || State.Sessions[sessionId].SidebarParent == store) return;
+        State.Sessions[sessionId].SidebarParent = store;
+        Save();
+        ListChanged();
+    }
+
+    bool SidebarDropOf(string sessionId, string? under, out string? store)
+    {
+        store = null;
+        if (!State.Sessions.TryGetValue(sessionId, out var record)) return false;
+        SessionRecord? target = null;
+        if (under is not null && !State.Sessions.TryGetValue(under, out target)) return false;
+        return SidebarDrop.TryDrop(record, target, State.Sessions, out store);
+    }
+
     void SessionChanged(string sessionId)
     {
         foreach (var window in windows.Values) window.SessionChanged(sessionId);

@@ -88,6 +88,23 @@ sealed class SessionSidebar : Border
     /// <summary>A parent row's subagent count is right-clicked: its menu (delete the ended ones).</summary>
     public event Action<ChatRow, FrameworkElement>? SubagentsMenu;
 
+    /// <summary>Whether a thread's row may be dropped under another's (null: at the top level), and the drop.</summary>
+    public Func<ChatRow, ChatRow?, bool>? CanMove { get; set; }
+    public event Action<ChatRow, ChatRow?>? Moved;
+
+    /// <summary>A thread's row pressed (and dragged once past the system's threshold) to list it under another thread
+    /// or at its project's top level; Target is the row it would go under, TopLevel when it would go to the top.</summary>
+    sealed class RowDrag(ChatRow chat, Point start)
+    {
+        public ChatRow Chat { get; } = chat;
+        public Point Start { get; } = start;
+        public bool Moving { get; set; }
+        public ChatRow? Target { get; set; }
+        public bool TopLevel { get; set; }
+    }
+    RowDrag? rowDrag;
+    const string DropZoneTag = "drop-zone";
+
     /// <summary>The clock of a thread with scheduled tasks (Codex's mark), Segoe Fluent's clock at 12 px.</summary>
     public static TextBlock TasksMark(int count, bool running = false)
     {
@@ -119,6 +136,12 @@ sealed class SessionSidebar : Border
         CommandBindings.Add(new CommandBinding(SearchCommands.Clear, (_, _) => Search.Clear()));
         PreviewKeyDown += (_, e) =>
         {
+            if (e.Key == Key.Escape && rowDrag is { Moving: true })
+            {
+                ReleaseMouseCapture();
+                e.Handled = true;
+                return;
+            }
             if (e.Key != Key.Escape || selected.Count < 2) return;
             selected = [];
             UpdateSelection();
@@ -158,6 +181,108 @@ sealed class SessionSidebar : Border
         panel.Children.Add(Proxy);
         panel.Children.Add(Scroll);
         Child = panel;
+        // A press that never moved far enough stays a click (the row's own handler opens it).
+        PreviewMouseLeftButtonUp += (_, _) =>
+        {
+            if (rowDrag is { Moving: false }) rowDrag = null;
+        };
+        MouseMove += (_, e) =>
+        {
+            if (rowDrag is { Moving: true }) DragMove(e);
+        };
+        MouseLeftButtonUp += (_, e) =>
+        {
+            if (rowDrag is not { Moving: true } drag) return;
+            var drop = drag.Target is not null || drag.TopLevel;
+            ReleaseMouseCapture();
+            if (drop) Moved?.Invoke(drag.Chat, drag.Target);
+            e.Handled = true;
+        };
+        LostMouseCapture += (_, _) => EndDrag();
+    }
+
+    // ---------- dragging a thread under another ----------
+
+    void DragMove(MouseEventArgs e)
+    {
+        if (rowDrag is not { } drag) return;
+        if (e.LeftButton != MouseButtonState.Pressed)
+        {
+            if (drag.Moving) ReleaseMouseCapture();
+            rowDrag = null;
+            return;
+        }
+        var p = e.GetPosition(content);
+        if (!drag.Moving)
+        {
+            if (Math.Abs(p.X - drag.Start.X) < SystemParameters.MinimumHorizontalDragDistance
+                && Math.Abs(p.Y - drag.Start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+            // Taken by the sidebar, so the row's click (open) does not happen when the drag ends.
+            drag.Moving = true;
+            if (!CaptureMouse())
+            {
+                rowDrag = null;
+                return;
+            }
+        }
+        (drag.Target, drag.TopLevel) = DropAt(drag, p);
+        ShowDrop();
+    }
+
+    /// <summary>What lies under the pointer: a row of the same project (its middle third: under that thread; its top or
+    /// bottom third: between rows, the top level), or the project's header or free space (the top level).</summary>
+    (ChatRow? Target, bool TopLevel) DropAt(RowDrag drag, Point p)
+    {
+        for (var node = content.InputHitTest(p) as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
+        {
+            if (node is Border { Tag: ChatRow row } border && rows.ContainsKey(row.Key + "|" + row.Section))
+            {
+                if (!SameWorkspace(drag.Chat, row)) return (null, false);
+                var y = Mouse.GetPosition(border).Y;
+                var middle = y > border.ActualHeight / 3 && y < border.ActualHeight * 2 / 3;
+                if (middle && row.Key != drag.Chat.Key) return CanMove?.Invoke(drag.Chat, row) == true ? (row, false) : (null, false);
+                return (null, CanMove?.Invoke(drag.Chat, null) == true);
+            }
+            if (node is Border { Tag: ProjectRow project })
+                return (null, drag.Chat.Section == "project:" + project.Id && CanMove?.Invoke(drag.Chat, null) == true);
+            if (node is FrameworkElement { Tag: DropZoneTag } zone)
+                return (null, AutomationProperties.GetItemType(zone) == drag.Chat.Section && CanMove?.Invoke(drag.Chat, null) == true);
+        }
+        return (null, false);
+    }
+
+    /// <summary>Within a project's rows; in Recents (which mixes projects), rows of the same project.</summary>
+    static bool SameWorkspace(ChatRow a, ChatRow b) =>
+        a.Section == b.Section && (a.Section != "recents" || Workspaces.WorkspaceKey(a.Chat.Cwd) == Workspaces.WorkspaceKey(b.Chat.Cwd));
+
+    /// <summary>The drag drawn: the dragged row faded, the row it would go under ringed in the accent colour, or for
+    /// the top level the project's header ringed (in Recents, the dragged row itself); a "no" cursor where it cannot go.</summary>
+    void ShowDrop()
+    {
+        foreach (var row in rows.Values)
+        {
+            Paint(row);
+            if (row.Tag is ChatRow) row.Opacity = 1;
+        }
+        if (rowDrag is not { Moving: true } drag) return;
+        Cursor = drag.Target is null && !drag.TopLevel ? Cursors.No : Cursors.Hand;
+        var own = rows.GetValueOrDefault(drag.Chat.Key + "|" + drag.Chat.Section);
+        if (own is not null) own.Opacity = 0.5;
+        var ring = drag.Target is { } target ? rows.GetValueOrDefault(target.Key + "|" + target.Section)
+            : !drag.TopLevel ? null
+            : drag.Chat.Section.StartsWith("project:", StringComparison.Ordinal) ? rows.GetValueOrDefault("project|" + drag.Chat.Section["project:".Length..])
+            : own;
+        if (ring is null) return;
+        ring.BorderBrush = B("accentBrush");
+        ring.Background = B("selectedBrush");
+    }
+
+    void EndDrag()
+    {
+        if (rowDrag is null) return;
+        rowDrag = null;
+        Cursor = null;
+        ShowDrop();
     }
 
     /// <summary>The chat row (its tag) of a visible row by label.</summary>
@@ -212,7 +337,7 @@ sealed class SessionSidebar : Border
         foreach (var project in sections.Projects) projects.Children.Add(Project(project));
         content.Children.Add(projects);
         Heading("Recents");
-        if (sections.Recents.Count > 0) content.Children.Add(List("Recents", sections.Recents));
+        if (sections.Recents.Count > 0) content.Children.Add(DropZone(List("Recents", sections.Recents), "recents"));
         else Empty("No matching chats.");
         if (sections.HasMore)
         {
@@ -230,6 +355,8 @@ sealed class SessionSidebar : Border
         reusableHeaders = [];
         LastShowCounts = (built, reused);
         UpdateSelection();
+        // Drawn again mid-drag (a status changed): the drag's marks on the new rows.
+        if (rowDrag is { Moving: true }) ShowDrop();
     }
 
     /// <summary>.sidebar-archives: "Archived chats (n)" (a details summary, muted); its rows restore the chat.</summary>
@@ -406,6 +533,15 @@ sealed class SessionSidebar : Border
             Click(Current(), Keyboard.Modifiers);
             e.Handled = true;
         };
+        item.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            // Only reframe's own threads move, in a project or Recents; a press on the row's marks is theirs.
+            var current = Current();
+            if (e.ClickCount > 1 || current.Ref.Kind != ListItemKind.App || current.Section == "pinned"
+                || e.OriginalSource is FrameworkElement { Tag: TasksMarkTag or BellTag or SubagentsTag }) return;
+            rowDrag = new RowDrag(current, e.GetPosition(content));
+        };
+        item.PreviewMouseMove += (_, e) => DragMove(e);
         item.MouseRightButtonUp += (_, e) =>
         {
             Menu(Current(), item);
@@ -619,7 +755,7 @@ sealed class SessionSidebar : Border
     /// <summary>A project (.sidebar-project): the folder-workspace row and its + button, then its chats when expanded.</summary>
     FrameworkElement Project(ProjectRow project)
     {
-        var panel = new StackPanel();
+        var panel = DropZone(new StackPanel(), "project:" + project.Id);
         panel.Children.Add(ProjectHeader(project));
         if (project.Expanded)
         {
@@ -713,6 +849,16 @@ sealed class SessionSidebar : Border
         header.Children.Add(button);
         projectHeaders[project.Id] = (signature, header, row);
         return header;
+    }
+
+    /// <summary>A section's area a dragged row may be dropped on to go to the top level (its free space too, hence the
+    /// clear background); the section is kept as its automation item type.</summary>
+    static T DropZone<T>(T zone, string section) where T : FrameworkElement
+    {
+        zone.Tag = DropZoneTag;
+        AutomationProperties.SetItemType(zone, section);
+        if (zone is Panel panel) panel.Background = Brushes.Transparent;
+        return zone;
     }
 
     static ControlTemplate BareTemplate()

@@ -119,6 +119,9 @@ public sealed class SessionRecord : StateObject
     public bool? Used { get; set; }
     /// <summary>The id of the thread that opened this one (its open_thread tool), or null; that thread owns it (it may delete it).</summary>
     public string? OpenedBy { get; set; }
+    /// <summary>Where the sidebar lists it, set by dragging its row: null under <see cref="OpenedBy"/>, "" at the top level,
+    /// or a thread's id. Display only: who owns it stays <see cref="OpenedBy"/>.</summary>
+    public string? SidebarParent { get; set; }
     /// <summary>Its notifications: true on, false muted, null its default (<see cref="Notifications.Muted"/>).</summary>
     public bool? Notify { get; set; }
 }
