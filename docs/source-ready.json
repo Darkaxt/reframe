@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "3739801da2dc4ac01b74cd915cfe3dbd614db74a",
+  "sourceBase": "bade2d883197dcd8cfa6195e81628f77ee78b13b",
   "scope": "open_thread guidance",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.168.md",
-      "sha256": "98556049e9e31a6f575e239e4b3a7e4ee789dbfa74441665b86d691955ddd848"
+      "sha256": "a3b2b66888d8f37b931679ef1248bedea4b19898a59062b8202a873f86bbb314"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,8 +21,12 @@
       "sha256": "31a92bdb59d31757f205214ad66931f5a94536010a19caa4f2f8c6c2f896cb4c"
     },
     {
+      "file": "rust/reframe-host/src/tasks.rs",
+      "sha256": "dc1f70c54b18aaee94f228a61cb0ff0793a9f132d288c24586790adc6f6a8b7d"
+    },
+    {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "d0797c2075f4b5ad15a4bb7b17a344fd341ffcef3ba69a9335e06bb3f7b553cd"
+      "sha256": "18a9f474f73b1c0869fd6af5344ceeb605e544586695801b336aa188ffcb3639"
     }
   ],
   "checksNotYetRun": [
