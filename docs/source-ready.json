@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "aa0c4123b88fe37e47027a47c93694bd71434481",
-  "scope": "Thread mute bell",
+  "sourceBase": "3739801da2dc4ac01b74cd915cfe3dbd614db74a",
+  "scope": "open_thread guidance",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.167.md",
-      "sha256": "b4af4f94f84fb35fee9c03386200cc0c8c93769a0f6d7fa7caff6c71904abf46"
+      "file": "docs/releases/v0.11.0-claudegpt.168.md",
+      "sha256": "98556049e9e31a6f575e239e4b3a7e4ee789dbfa74441665b86d691955ddd848"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,39 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "7d5a590fac83ab31a6c59d315b563612c9bfd6b7d596784927926ce4874c04fb"
+      "sha256": "31a92bdb59d31757f205214ad66931f5a94536010a19caa4f2f8c6c2f896cb4c"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/AppState.cs",
-      "sha256": "bbb88a7c4175384059ba893b099bda1e2897237c395461e6787d5a50b398e5bb"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Notifications.cs",
-      "sha256": "c5396cfec1c6382a7d4f1d9dbca4ee1b6b12de0644441ceadd709167f7bcebfd"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateJson.cs",
-      "sha256": "395929573c8657978e3f3a9574c2b88ab69e8659e0964db80cf867a5b96c3c10"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateParser.cs",
-      "sha256": "3b7382edd8b824f7547522ed2bffaeb2d3fbb882bde52396b2c26ab96bbece13"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/SubthreadNotificationTests.cs",
-      "sha256": "9af4d5fa923cc3585b5cdeee8e5683db88f8eeb07b26c16925d80daf6e3d15d3"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
-      "sha256": "6f1385831ecd3343b20f6832579d9dce71b7ae56e5582d6a4969c1f0a64cd238"
-    },
-    {
-      "file": "wpf/Reframe.Shell/SessionSidebar.cs",
-      "sha256": "9a76317c39706ce0d5519864959ea34c2dc6f145fa3de98988dce766288c8101"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "6cd98b33be4ef8f5acc7b36fcc8939769bded6e0194b93b05f8a28e223ed1be1"
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "d0797c2075f4b5ad15a4bb7b17a344fd341ffcef3ba69a9335e06bb3f7b553cd"
     }
   ],
   "checksNotYetRun": [
