@@ -29,23 +29,26 @@ sealed partial class ShellController
         {
             var state = Runs(target.Id) ? StatusOf(target.Id) : "ended";
             var head = $"## \"{name}\" [{target.Id[..6]}] ({ToolProvider(target)}{(target.Launch.Model is { Length: > 0 } m ? " " + m : "")}, {state}, folder {target.Cwd})";
-            var file = ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
-            if (file is null || !File.Exists(file))
-            {
-                parts.Add($"{head}\nIts transcript was not found (it may not have started yet).");
-                continue;
-            }
-            // The end of the transcript (at most TranscriptReader.MaxRead), parsed off the UI thread.
-            var digest = await System.Threading.Tasks.Task.Run(() =>
-            {
-                var model = new TranscriptModel();
-                model.Append(TranscriptReader.Read(file, 0).Lines);
-                return ThreadDigest.Render(model.Items, turns);
-            });
-            parts.Add($"{head}\nTranscript: {file}\n\n{(digest.Length > 0 ? digest : "(nothing said yet)")}");
+            var (file, digest) = await DigestAsync(target, turns);
+            parts.Add(file is null ? $"{head}\n{digest}" : $"{head}\nTranscript: {file}\n\n{digest}");
         }
         if (matches.Count > 3) parts.Add($"({matches.Count - 3} more threads have that name; give provider or the id in brackets.)");
         TaskLog($"read: {askerId} read {string.Join(", ", matches.Take(3).Select(t => t.Id))}");
         await TypeIntoAsync(askerId, $"[Reframe: read_thread: the last {turns} turns of \"{name}\", as you asked; for information, not a request]\n\n{string.Join("\n\n", parts)}");
+    }
+
+    /// <summary>The thread's transcript and its last <paramref name="turns"/> turns (the end of the transcript, at most
+    /// TranscriptReader.MaxRead, parsed off the UI thread); no file when it has no transcript yet.</summary>
+    async Task<(string? File, string Digest)> DigestAsync(SessionRecord target, int turns)
+    {
+        var file = ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
+        if (file is null || !File.Exists(file)) return (null, "Its transcript was not found (it may not have started yet).");
+        var digest = await System.Threading.Tasks.Task.Run(() =>
+        {
+            var model = new TranscriptModel();
+            model.Append(TranscriptReader.Read(file, 0).Lines);
+            return ThreadDigest.Render(model.Items, turns);
+        });
+        return (file, digest.Length > 0 ? digest : "(nothing said yet)");
     }
 }

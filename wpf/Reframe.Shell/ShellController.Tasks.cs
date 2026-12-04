@@ -342,6 +342,9 @@ sealed partial class ShellController
             if (Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: your message was not delivered: {why}]");
             return;
         }
+        // A subthread messaging its opener has reported; an opener messaging its subthread awaits its answer.
+        ReportSent(askerId, matches.Select(t => t.Id));
+        foreach (var target in matches.Where(t => t.OpenedBy == askerId)) AwaitReport(target.Id, askerId);
         var resume = hook["payload"]?["resume"] is not JsonValue r || !r.TryGetValue<bool>(out var b) || b;
         // message_thread answers it, whatever its provider (a Gemini thread has no SendMessage).
         var by = $"[message from the Reframe thread \"{askerName}\"; answer it with message_thread to \"{askerName}\"]";
