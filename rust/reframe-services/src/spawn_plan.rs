@@ -843,16 +843,22 @@ pub const AGY_DELETE_GUARD_MATCHER: &str =
     "run_command|delete_directory|write_to_file|replace_file_content|multi_replace_file_content|file_change";
 
 /// The session's `.agents/hooks.json`: the hooks its status follows, run through the host's relay (agy runs a hook's
-/// command through cmd.exe in that folder, with the session's environment).
-fn agy_hooks_json(relay: &str, port: u64, token: &str, session_id: &str) -> String {
+/// command through cmd.exe in that folder, with the session's environment). `skip_permissions`: the PreToolUse relay
+/// answers what the delete guard lets through with agy's `allow` (else `ask`, agy's own permission flow).
+fn agy_hooks_json(relay: &str, port: u64, token: &str, session_id: &str, skip_permissions: bool) -> String {
     let base = format!("http://127.0.0.1:{port}/hook/{}/", encode_uri_component(session_id));
     let handler = |event: &str| json!([{ "command": format!("\"{relay}\" {AGY_HOOK_ARG} {base} {token} {event}"), "timeout": 10 }]);
+    let guard = if skip_permissions {
+        "PreToolUse allow"
+    } else {
+        "PreToolUse"
+    };
     let hooks = json!({ "reframe": {
         "SessionStart": handler("SessionStart"),
         "PreInvocation": handler("PreInvocation"),
         "Stop": handler("Stop"),
         // The host's delete guard (reframe-host's deleteguard.rs), whose deny the relay gives agy.
-        "PreToolUse": [{ "matcher": AGY_DELETE_GUARD_MATCHER, "hooks": handler("PreToolUse") }],
+        "PreToolUse": [{ "matcher": AGY_DELETE_GUARD_MATCHER, "hooks": handler(guard) }],
     } });
     serde_json::to_string_pretty(&hooks).unwrap_or_default()
 }
@@ -1021,7 +1027,8 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         let root = relay.map(|_| win32_join(&[settings_dir, &format!("{id}-agy")]));
         let mut files = Vec::new();
         if let (Some(relay), Some(root)) = (relay, root.as_deref()) {
-            files.push(json!({ "file": win32_join(&[root, ".agents", "hooks.json"]), "content": agy_hooks_json(relay, port, token, &id) }));
+            let skip = session.get("launch").and_then(|l| nonempty(l, "permissionMode")) == Some("bypassPermissions");
+            files.push(json!({ "file": win32_join(&[root, ".agents", "hooks.json"]), "content": agy_hooks_json(relay, port, token, &id, skip) }));
             let tools = agy_mcp_config(relay, port, token, &id, nonempty(input, "tasksDir"));
             files.push(json!({ "file": win32_join(&[root, ".agents", "mcp_config.json"]), "content": tools }));
         }
@@ -1376,7 +1383,7 @@ mod tests {
         assert_eq!(guard["matcher"], json!(AGY_DELETE_GUARD_MATCHER));
         assert_eq!(
             guard["hooks"][0]["command"],
-            json!(r#""C:\h\reframe-host.exe" --agy-hook http://127.0.0.1:4100/hook/s1/ tok PreToolUse"#)
+            json!(r#""C:\h\reframe-host.exe" --agy-hook http://127.0.0.1:4100/hook/s1/ tok PreToolUse allow"#)
         );
         let tools: Value = serde_json::from_str(files[1]["content"].as_str().unwrap()).unwrap();
         assert_eq!(

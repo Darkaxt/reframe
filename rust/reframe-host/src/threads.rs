@@ -115,18 +115,36 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
 fn tool() -> Value {
     json!({
         "name": "open_thread",
-        "description": "Open another Reframe thread: a separate Claude Code session in a tile of its own that the user \
-            sees and can take over, running on the provider you choose, OpenAI, Claude or Gemini. It starts with your prompt, told which \
-            thread opened it. Once it runs, talk to it with message_thread to its name (whatever its provider; SendMessage \
-            reaches only Claude sessions). Use it to hand work to an OpenAI model, or to get a second opinion.",
+        "description": "Open another Reframe thread: an agent of its own, in a tile the user sees and can take over, \
+            running on the provider you choose: OpenAI (GPT, in Claude Code through the local proxy), Claude (Claude Code) \
+            or Gemini (Google's, in the Antigravity CLI). Use it to hand work to another model (when the user asks for \
+            GPT or Gemini, e.g. \"Gemini Neon\" is provider gemini, model gemini-4-neon) or to get a second opinion. It \
+            starts in this thread's folder (the user trusts one folder, not one per thread), with your prompt, told \
+            which thread opened it, and knows nothing else: say the task, the absolute paths it works on, what \
+            not to touch, and to send its report to your thread with message_thread when done or blocked. Its report \
+            comes to you as a message; do not poll or sleep for it. read_thread shows its work, message_thread talks to \
+            it (whatever its provider; SendMessage and ListAgents reach only Claude sessions). Ask it to list the \
+            temporary files it makes. Once its delivery is checked, its lessons kept and its temporary files, branches \
+            and scratch cleaned up, delete it with close_thread (action delete). The reframe-threads skill, where \
+            installed, has the full procedure.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": { "type": "string", "description": "The new thread's name, which message_thread reaches it by." },
                 "prompt": { "type": "string", "description": "Its first prompt: the task, with what it needs to know." },
                 "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Which models the new thread runs on: openai, claude or gemini (Google's, through the Antigravity CLI). Always chosen, never assumed." },
-                "folder": { "type": "string", "description": "An absolute folder to work in; this thread's folder by default." },
-                "model": { "type": "string", "description": "A model. For openai name one explicitly (the user's saved default is used if left out and can be outdated: an unknown model makes the thread fail at its first request, and Reframe then tells you). openai threads run through the local proxy, so the model is the proxy's model id (its /v1/models list) and nothing else applies: Codex app settings such as ~/.codex/config.toml flags do not reach them. A Codex feature that comes as its own model is chosen by that id, e.g. Daybreak is gpt-daybreak-blue-latest. The user's default for the provider if left out." },
+                "model": { "type": "string", "description": "A model. For gemini: gemini-4-neon, gemini-4-hydrogen, gemini-4-argon or gemini-3.8-flash, with \
+                    the effort set by reasoning_effort (Neon and Hydrogen go up to xhigh, the others to high). Reframe \
+                    builds Antigravity's model id (e.g. gemini-4-neon-xhigh) from the two, so there are no variants to \
+                    look up: the user's \"Gemini Neon\" or \"Hydrogen\" is the family. For openai name one explicitly: \
+                    gpt-6.2-sol, gpt-6.2-astra, gpt-6.1-sol or gpt-6.1-terra, each also as -fast (e.g. gpt-6.2-sol-fast), \
+                    with the effort set by reasoning_effort. openai threads run through the local proxy, which picks the \
+                    model and nothing else: Codex app settings and modes do not reach them, and Daybreak mode (GPT-6 Sol \
+                    with Codex's daybreak_blue access program) is not available, so say so instead of picking another \
+                    model or changing ~/.codex/config.toml. Other ids the proxy lists (its /v1/models) work too. Left \
+                    out, the user's saved default is used; it can be \
+                    outdated, and an unknown model makes the thread fail at its first request (Reframe then tells you). \
+                    For claude: opus, sonnet or haiku." },
                 "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "The reasoning effort; the user's default for the provider if left out." },
             },
             "required": ["name", "prompt", "provider"],
@@ -157,17 +175,16 @@ fn call(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
         Some("gemini") => "gemini",
         _ => return text_result(true, "Choose the provider: openai, claude or gemini."),
     };
-    let folder = text("folder");
-    if folder.is_some_and(|f| !std::path::Path::new(f).is_absolute()) {
-        return text_result(true, "folder must be an absolute path.");
-    }
+    // The new thread always starts in this thread's folder: a folder of its own would need the user to trust it
+    // first (Claude Code's and agy's workspace prompts), and the thread would not start until then.
+    let other_folder = text("folder").is_some();
     // Advertised as reasoning_effort: Claude Code does not show an MCP tool a parameter called effort.
     let effort = match text("reasoning_effort").or_else(|| text("effort")) {
         None => None,
         Some(e @ ("low" | "medium" | "high" | "xhigh" | "max")) => Some(e),
         Some(_) => return text_result(true, "effort is one of low, medium, high, xhigh or max."),
     };
-    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": folder, "model": text("model"), "effort": effort });
+    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": null, "model": text("model"), "effort": effort });
     if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe did not take the request: no Reframe window is attached to this thread's host (or it is not running), so nothing was opened. Try again once Reframe is open.");
     }
@@ -179,10 +196,17 @@ fn call(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
     text_result(
         false,
         &format!(
-            "Reframe was asked to open the thread \"{name}\" on {family} in {}. It opens in a tile beside this one if \
-             Reframe's window is open, and starts with your prompt. When it runs it is listed by ListAgents; message it \
-             with SendMessage. Its replies come to you as messages.",
-            folder.unwrap_or("this thread's folder")
+            "Reframe was asked to open the thread \"{name}\" on {family} in this thread's folder{}. It opens in a tile beside this one if \
+             Reframe's window is open, and starts with your prompt. Talk to it with message_thread to \"{name}\" and see \
+             its work with read_thread (not SendMessage or ListAgents, which reach only Claude sessions). Its replies come \
+             to you as messages; do not poll for them. Once its delivery is checked, its lessons kept and its temporary \
+             files cleaned up, delete it with close_thread (action delete).",
+            if other_folder {
+                " (folder is ignored: a new folder would need the user to trust it first; give the paths to work on in \
+                 the prompt)"
+            } else {
+                ""
+            }
         ),
     )
 }
@@ -192,7 +216,8 @@ fn call(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
 const MESSAGING: &str = "To give another Reframe thread a message (Claude, ChatGPT or Gemini, running or ended), use \
     message_thread with its name; an ended thread gets it when it next starts, or now with wake: true. A message \
     starting with \"[message from the Reframe thread ...]\" came that way: answer with message_thread to that name \
-    when an answer is wanted. To see what another thread has been doing, use read_thread.";
+    when an answer is wanted. To see what another thread has been doing, use read_thread. To hand work to another \
+    model (GPT, Gemini or another Claude), open a thread with open_thread: its tool description says how.";
 
 fn message_tool() -> Value {
     json!({
@@ -469,10 +494,15 @@ mod tests {
         })
         .unwrap();
         assert_eq!(result["result"]["isError"], false);
+        // The reply points to the tools that reach every provider, not SendMessage.
+        let reply = result["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(reply.contains("message_thread to \"Docs\"") && !reply.contains("message it with SendMessage"));
+        // A folder of its own is not opened: it would wait for the user's trust.
+        assert!(reply.contains("folder is ignored"));
         assert_eq!(
             posted,
             [
-                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null })
+                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": null, "model": null, "effort": null })
             ]
         );
         let refused = answer(&call, None, &mut |_| false).unwrap();
@@ -685,7 +715,6 @@ mod tests {
             json!({ "name": "a", "prompt": " ", "provider": "openai" }),
             json!({ "name": "a", "prompt": "x" }),
             json!({ "name": "a", "prompt": "x", "provider": "mistral" }),
-            json!({ "name": "a", "prompt": "x", "provider": "claude", "folder": "relative" }),
         ] {
             let call = rpc("tools/call", json!({ "name": "open_thread", "arguments": arguments }));
             assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);

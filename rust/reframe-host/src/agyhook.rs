@@ -5,7 +5,10 @@
 //! `transcript_path`, `cwd`): SessionStart names the conversation, PreInvocation (a model call) is a turn going on,
 //! Stop its end. agy is answered with an empty object (nothing to change) and exit 0, whatever happened: the relay
 //! never holds agy up (the post takes two seconds at most). PreToolUse (run_command, delete_directory and the file
-//! tools) is put to the host's delete guard (deleteguard.rs) as Claude Code's, and its deny is agy's `deny`.
+//! tools) is put to the host's delete guard (deleteguard.rs) as Claude Code's, and its deny is agy's `deny`. agy
+//! requires a decision from a PreToolUse hook and takes an answer without one for a deny, so anything else is `allow`
+//! when the thread skips permissions (the hook's fourth argument, `allow`) and `ask` (agy's own permission flow)
+//! otherwise.
 
 use std::io::Read;
 
@@ -61,27 +64,33 @@ pub fn guard_payload(input: &Value) -> Option<Value> {
     Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd }))
 }
 
-/// agy's PreToolUse answer for the host's: a deny is agy's `deny`; anything else changes nothing.
-pub fn guard_answer(host: &Value) -> Value {
+/// agy's PreToolUse answer for the host's: a deny is agy's `deny`; anything else is `fallback` (allow or ask).
+pub fn guard_answer(host: &Value, fallback: &str) -> Value {
     let output = &host["hookSpecificOutput"];
     if output["permissionDecision"] == "deny" {
         return json!({ "decision": "deny", "reason": output["permissionDecisionReason"] });
     }
-    json!({})
+    json!({ "decision": fallback })
 }
 
 pub fn run(args: &[String]) -> i32 {
     let mut input = Vec::new();
     let _ = std::io::stdin().take(MAX_INPUT).read_to_end(&mut input);
     let mut answer = json!({});
-    if let [base, token, event] = args {
+    if let [base, token, event, rest @ ..] = args {
         let parsed: Value = serde_json::from_slice(&input).unwrap_or(Value::Null);
         if event == "PreToolUse" {
             // Checked by the host's delete guard; if the host cannot be asked, the call goes through as before.
+            let fallback = if rest.first().map(String::as_str) == Some("allow") {
+                "allow"
+            } else {
+                "ask"
+            };
+            answer = json!({ "decision": fallback });
             if let Some(body) = guard_payload(&parsed) {
                 let url = format!("{base}PreToolUse");
                 if let Some(reply) = crate::statusline::post_for_answer(&url, token, body.to_string().as_bytes()) {
-                    answer = guard_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null));
+                    answer = guard_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null), fallback);
                 }
             }
         } else if let Some((host_event, body)) = translate(event, &parsed) {
@@ -132,7 +141,12 @@ mod tests {
         );
         assert!(guard_payload(&json!({ "toolCall": { "name": "view_file", "args": {} } })).is_none());
         let deny = crate::deleteguard::deny_answer("no");
-        assert_eq!(guard_answer(&deny), json!({ "decision": "deny", "reason": "no" }));
-        assert_eq!(guard_answer(&json!({})), json!({}));
+        assert_eq!(
+            guard_answer(&deny, "allow"),
+            json!({ "decision": "deny", "reason": "no" })
+        );
+        // agy takes an answer without a decision for a deny: what the guard lets through is said.
+        assert_eq!(guard_answer(&json!({}), "allow"), json!({ "decision": "allow" }));
+        assert_eq!(guard_answer(&Value::Null, "ask"), json!({ "decision": "ask" }));
     }
 }

@@ -307,7 +307,9 @@ pub fn tools() -> Vec<Value> {
         60 s timeout) on the schedule. Its stdout is one item per line, keyed by the line's first word; only new or \
         changed items wake this thread (the prompt, if any, follows them as an instruction), removed items never do, and \
         the first run is a baseline that wakes nothing (unless watch_baseline is none). A non-zero exit is a source error: no wake, and the schedule \
-        backs off until it succeeds again. Give watch or watch_source, not both.";
+        backs off until it succeeds again. Give watch or watch_source, not both. Reframe does the watching: the command \
+        only prints what is there now (one run, no loop, sleep, state file or background process), so prefer a \
+        built-in watch_source, else one existing command such as gh, git ls-remote or curl.";
     let source = "Optional: a built-in watch (as watch, run through the gh CLI, which must be logged in): \
         github-issues:OWNER/REPO or github-prs:OWNER/REPO, optionally ?label=L&author=A&state=open|closed|all \
         (default open), one item per issue or PR keyed by #number; a new comment or edit changes it, unless new=only \
@@ -396,8 +398,10 @@ pub const INSTRUCTIONS: &str = "Reframe runs scheduled tasks for its threads, li
     the prompt into this thread at each run (resuming the thread if it has ended) and keeps the schedule while the thread \
     is closed. Write the prompt so it stands on its own, does the same thing each time, stays quiet when nothing \
     changed, and says when to tell the user. A message starting with \"[Reframe scheduled task: ...]\" is such a run: do \
-    it, then go back to what you were doing. Pause or delete tasks that are no longer needed (list_tasks, update_task, \
-    delete_task).";
+    it, then go back to what you were doing. To wake on a change (a new release, issue, commit or file) instead of on \
+    every run, give the task a watch_source or watch: Reframe runs the check and keeps its state, so never write a \
+    monitoring loop, poller or Monitor for it. update_task turns an existing task into a watch, or back, in place. \
+    Pause or delete tasks that are no longer needed (list_tasks, update_task, delete_task).";
 
 impl Tasks {
     pub fn call(&self, tool: &str, arguments: &Value) -> Result<String, String> {
