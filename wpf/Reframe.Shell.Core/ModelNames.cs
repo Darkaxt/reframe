@@ -9,7 +9,7 @@ public static class ModelNames
     public static readonly IReadOnlyList<string> Claude = ["default", "fable", "opus", "sonnet", "haiku"];
     /// <summary>Gemini's models (Google's Antigravity CLI, agy), by family: the thread's effort picks agy's variant
     /// (gemini-4-neon with effort high runs gemini-4-neon-high; spawn_plan's agy_model, AgyModel here).</summary>
-    public static readonly IReadOnlyList<string> Gemini = ["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-argon", "gemini-3.8-flash"];
+    public static readonly IReadOnlyList<string> Gemini = ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen"];
     static readonly string[] AgyLevels = ["low", "medium", "high", "xhigh"];
 
     /// <summary>A Gemini model without the effort agy's id carries (gemini-4-neon-xhigh is gemini-4-neon).</summary>

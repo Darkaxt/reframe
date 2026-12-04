@@ -2,44 +2,72 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>A new Gemini thread's first prompt. agy takes a prompt given on its command line before its MCP servers are
-/// up, and that turn runs without Reframe's thread tools (a subthread then cannot report with message_thread). So the
-/// prompt is kept out of the spawn (SpawnPlans.Input) and typed in when the thread's tools server says agy listed its
-/// tools, or after <see cref="ToolsWait"/> when it never says so (an older host's tools server).</summary>
+/// <summary>A new Gemini thread's first prompt. agy starts its MCP servers (Reframe's thread tools among them) only when
+/// its first turn starts, and that turn runs with the tools it had before: none of Reframe's (a subthread then cannot
+/// report with message_thread). No slash command starts them. So the prompt is kept out of the spawn
+/// (SpawnPlans.Input); Reframe first types in a short starting message (<see cref="Starting"/>), which brings the tools
+/// up, and types the prompt in once that turn has ended: it runs as the thread's second turn, with the tools.</summary>
 sealed partial class ShellController
 {
-    static readonly TimeSpan ToolsWait = TimeSpan.FromSeconds(30);
+    /// <summary>How long agy is given to draw its prompt before the starting message is typed in (typing re-presses
+    /// Enter until the prompt is taken).</summary>
+    static readonly TimeSpan StartingAfter = TimeSpan.FromSeconds(8);
+
+    const string Starting = "[Reframe: this thread is starting. Reply with the single word ready and do nothing else; your task comes in the next message.]";
+
+    sealed class FirstPrompt(string text)
+    {
+        public string Text { get; } = text;
+        public bool Started;
+        public bool SeenBusy;
+    }
 
     /// <summary>Session id → the first prompt it waits to be given.</summary>
-    readonly Dictionary<string, string> firstPrompts = [];
+    readonly Dictionary<string, FirstPrompt> firstPrompts = [];
 
     void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
     {
         if (record.Launch.Provider != "gemini" || mode != "new" || record.Used == true
             || record.Launch.InitialPrompt is not { Length: > 0 } prompt) return;
-        firstPrompts[record.Id] = prompt;
-        _ = GiveFirstPromptLaterAsync(record.Id, prompt);
+        var waiting = firstPrompts[record.Id] = new FirstPrompt(prompt);
+        _ = StartAsync(record.Id, waiting);
     }
 
-    async Task GiveFirstPromptLaterAsync(string sessionId, string prompt)
+    async Task StartAsync(string sessionId, FirstPrompt waiting)
     {
-        await Task.Delay(ToolsWait);
-        if (!firstPrompts.TryGetValue(sessionId, out var waiting) || !ReferenceEquals(waiting, prompt)) return;
-        TaskLog($"first prompt: {sessionId} did not say its tools are listed in {ToolsWait.TotalSeconds:0} s; typed in now");
-        await GiveFirstPromptAsync(sessionId);
+        await Task.Delay(StartingAfter);
+        if (!firstPrompts.TryGetValue(sessionId, out var now) || now != waiting) return;
+        waiting.Started = true;
+        if (await TypeIntoAsync(sessionId, Starting)) TaskLog($"first prompt: {sessionId} was given the starting message");
+        else
+        {
+            firstPrompts.Remove(sessionId);
+            TaskLog($"first prompt: {sessionId} could not be given the starting message");
+        }
     }
 
-    async Task ToolsReadyAsync(string? sessionId)
+    /// <summary>The thread's status changed: once the starting turn has run (busy, then idle), the prompt goes in.</summary>
+    void FirstPromptStatusChanged(string sessionId)
     {
-        if (sessionId is null || !firstPrompts.ContainsKey(sessionId)) return;
-        TaskLog($"first prompt: {sessionId} has its tools; typed in now");
-        await GiveFirstPromptAsync(sessionId);
+        if (!firstPrompts.TryGetValue(sessionId, out var waiting) || !waiting.Started) return;
+        var status = Runs(sessionId) ? StatusOf(sessionId) : "ended";
+        if (status is "busy" or "background") waiting.SeenBusy = true;
+        else if (status == "ended") firstPrompts.Remove(sessionId);
+        else if (waiting.SeenBusy && status == "idle") _ = GiveFirstPromptAsync(sessionId);
+    }
+
+    /// <summary>The thread's tools server says agy listed its tools (during the starting turn).</summary>
+    Task ToolsReadyAsync(string? sessionId)
+    {
+        if (sessionId is not null && firstPrompts.ContainsKey(sessionId)) TaskLog($"first prompt: {sessionId} has its tools");
+        return Task.CompletedTask;
     }
 
     async Task GiveFirstPromptAsync(string sessionId)
     {
-        if (!firstPrompts.Remove(sessionId, out var prompt) || !State.Sessions.TryGetValue(sessionId, out var record)) return;
+        if (!firstPrompts.Remove(sessionId, out var waiting) || !State.Sessions.TryGetValue(sessionId, out var record)) return;
         // A long one through a file, as a long message to a thread.
-        if (!await TypeIntoAsync(sessionId, ThroughFile(record, prompt))) TaskLog($"first prompt: {sessionId} could not be given its first prompt");
+        var typed = await TypeIntoAsync(sessionId, ThroughFile(record, waiting.Text));
+        TaskLog(typed ? $"first prompt: {sessionId} was given its first prompt" : $"first prompt: {sessionId} could not be given its first prompt");
     }
 }

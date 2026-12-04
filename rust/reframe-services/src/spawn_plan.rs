@@ -783,7 +783,7 @@ fn find_agy(input: &Value, env: &Env, fs: &dyn PlanFs) -> Option<String> {
 /// Neon and Hydrogen go up to xhigh, the others to high; no effort is high.
 pub fn agy_model(model: &str, effort: Option<&str>) -> String {
     const LEVELS: [&str; 4] = ["low", "medium", "high", "xhigh"];
-    let family = model.starts_with("gemini-4-") || model.starts_with("gemini-3.8-flash");
+    let family = model.starts_with("gemini-4-");
     if !family || LEVELS.iter().any(|level| model.ends_with(&format!("-{level}"))) {
         return model.to_owned();
     }
@@ -1420,8 +1420,8 @@ mod tests {
         );
         // The effort picks agy's variant of the model.
         assert_eq!(agy_model("gemini-4-neon", Some("max")), "gemini-4-neon-xhigh");
-        assert_eq!(agy_model("gemini-4-argon", Some("xhigh")), "gemini-4-argon-high");
-        assert_eq!(agy_model("gemini-3.8-flash", Some("low")), "gemini-3.8-flash-low");
+        assert_eq!(agy_model("gemini-4-carbon", Some("xhigh")), "gemini-4-carbon-high");
+        assert_eq!(agy_model("gemini-4-carbon", Some("low")), "gemini-4-carbon-low");
         assert_eq!(agy_model("gemini-4-hydrogen", None), "gemini-4-hydrogen-high");
         assert_eq!(agy_model("gemini-4-neon-xhigh", Some("low")), "gemini-4-neon-xhigh");
         assert_eq!(
