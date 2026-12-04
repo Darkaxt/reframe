@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "bade2d883197dcd8cfa6195e81628f77ee78b13b",
+  "sourceBase": "e1fd42b8d161dec7bb358a3545fdfd32dc0c5a79",
   "scope": "open_thread guidance",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.168.md",
-      "sha256": "a3b2b66888d8f37b931679ef1248bedea4b19898a59062b8202a873f86bbb314"
+      "sha256": "de9db68f45d471116e793d22a9e6ae963b8f4121bd8b296f59ec35a6d5d36f55"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -26,7 +26,7 @@
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "18a9f474f73b1c0869fd6af5344ceeb605e544586695801b336aa188ffcb3639"
+      "sha256": "7227a2b907a644182b6e8cd398809e1d721e48658bae56ddc9266d8d1f9478ae"
     }
   ],
   "checksNotYetRun": [
