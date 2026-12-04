@@ -539,6 +539,7 @@ sealed partial class ShellController
         Quitting = true;
         trayTimer?.Stop();
         updateTimer?.Stop();
+        StopModelCatalog();
         StopWatchingForeignWindows();
         StopTasks();
         StopRegistry();

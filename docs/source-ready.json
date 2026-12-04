@@ -1,24 +1,28 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "410f9cd991e6b77d46da783faa1eefc6a756d1d1",
-  "scope": "model catalog, sidebar drag",
+  "sourceBase": "7029f80742fd1425fc1679bfb7a11b135e75b27f",
+  "scope": "model catalog, sidebar drag, agy lookup on quit",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.174.md",
-      "sha256": "0d24ecb56ae95ca39e22bef41574922c9ebb256ee3cf1bd2e95d003fb4118131"
+      "file": "docs/releases/v0.11.0-claudegpt.175.md",
+      "sha256": "e5f6ad08a411f12be67c8df6d89204542c5f9b449b98b4d45f065db88727b064"
     },
     {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
+      "file": "maintenance/windows/stop-managed.ps1",
+      "sha256": "f72e358ce665d27e384ec9de2af4c2ad12d9c91f85000543de71d5dad48893ce"
+    },
+    {
       "file": "package.json",
-      "sha256": "875462e0f857d7abc7b17b579a48e36946e6ae0e7ff84b1edbb84006592550c1"
+      "sha256": "c5d32cf13b4dbdf969c334c567247c3fcd315f8a34851c49063e73d60c66b16c"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
@@ -74,7 +78,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Models.cs",
-      "sha256": "e6b89d5187c2a14b534e595996c795fead6258ea2aba39b74f18ee183ebac646"
+      "sha256": "c7b3e5981e30887c0e132621e87b43c947a15c54071059cbb60927ec5b2f291e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
@@ -82,7 +86,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "4f4075338fc63295224140442f1c394caf2c4927f1acb2f11ec6829f5864521e"
+      "sha256": "4dad3a00f50e3a9e7cba0f0890ee981bb0fe56b94de6427d895d80c91bc06a1c"
     }
   ],
   "checksNotYetRun": [
