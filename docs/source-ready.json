@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "25f6fcbff8a579de5f243f6799f7b5f6ea3942f0",
-  "scope": "model catalog",
+  "sourceBase": "410f9cd991e6b77d46da783faa1eefc6a756d1d1",
+  "scope": "model catalog, sidebar drag",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.174.md",
-      "sha256": "8da7ce95b8146536634ac6bf8df494c86e4cfd108183195f9f4d9f5285943699"
+      "sha256": "0d24ecb56ae95ca39e22bef41574922c9ebb256ee3cf1bd2e95d003fb4118131"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -25,6 +25,10 @@
       "sha256": "bfdc48f903d8e8663af7becbe1eb95a8989446778e7e2562c16d16b8e54fba92"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/AppState.cs",
+      "sha256": "2a5b4e946220c915d2d755c9d2b09dafb01b8ef711ab4402e64ecb7d398da1a6"
+    },
+    {
       "file": "wpf/Reframe.Shell.Core/ModelCatalog.cs",
       "sha256": "5ee4d35fc80bb975557ee67bdee96eb2938f1c02a6d957ef12e9851313926749"
     },
@@ -37,8 +41,36 @@
       "sha256": "55c00a045ddcbae9ed83681dc292210bf1988a7dc0dafc48d6d937080af1d7b8"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/SessionListBuilder.cs",
+      "sha256": "437f4521e92d55fe5ebf055be9e04b3d97d33a37566e28bacb5f847642e9ea06"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Sidebar.cs",
+      "sha256": "654a6bde62c7be81e691dd08d23537844a673d260b56096238d33156484a1a75"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateJson.cs",
+      "sha256": "28f7de3b65e4351ea0847755a8b3056c7c748e500b4361cee71f5327dd0cc09d"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateParser.cs",
+      "sha256": "c36bfafad3bd1626cdfbc83c3ed8e4eb45f5f6d9273c05fa2503f70b641d08c9"
+    },
+    {
       "file": "wpf/Reframe.Shell.Tests/ModelCatalogTests.cs",
       "sha256": "ddfae10e185eb2c154fd794c7da1a8cee46e2665651e27f440f1a5c3404175b6"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/SubagentTreeTests.cs",
+      "sha256": "3b860a9e3d547c6708e4c7582d5dfffd4dd25a26a5d15e2f9a3acac6ef1e477a"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
+      "sha256": "b03e6b532a3b1f336ef437b4c86687e2a662a044d86bea2ea48e0a999b30a93e"
+    },
+    {
+      "file": "wpf/Reframe.Shell/SessionSidebar.cs",
+      "sha256": "16d5604167e9fac45f5ff3684574ca9b16874604312f05dbc0d6466ac9452817"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Models.cs",
@@ -46,7 +78,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "409bf2b0c4998449880138e3a9417502e07e58da875f49920ef5f9b363fde23a"
+      "sha256": "41fabc045d32a2c91a65b3d13cd2f094c94bda1266ad064f9824a5f89bd88b1e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
