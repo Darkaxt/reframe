@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "cd38a0e7899d7af2ecc3f5c0626afedaf02707aa",
-  "scope": "subthread report fallback",
+  "sourceBase": "71927be6fb9036497322e82d1dbbda29c815098c",
+  "scope": "gemini first prompt after tools",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.170.md",
-      "sha256": "60d162408af40e0312e183265dbd10de021d5f5b1c37f54082c9f9450ab67b03"
+      "file": "docs/releases/v0.11.0-claudegpt.171.md",
+      "sha256": "63a72b8286056012742129be8b68d654de697e45d120d5d4105f299248bb1228"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,27 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "4b1a4bbec4c070c625855e59f5eba5106871d642ee295b06f6708a86f12d8d12"
+      "sha256": "c3d54ee8c8cd57a828fd018ab7dd89464a2a2f0e3a34a219ce7ba47ae9c4f151"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.ReadThread.cs",
-      "sha256": "d4e3ad7dd232ad97721f406be53bb00a3188c76285e6e9ab3accdc556fbf8cc3"
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "84f582d8722da543d60d81828818f5267a2285344bfd3b4bc6a98b7cc88f5baa"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Reports.cs",
-      "sha256": "4c3da50e9efa3ad91b4187e26bcaaa80082868c0bee032e50ec07753da37786d"
+      "file": "wpf/Reframe.Shell.Core/NewSession.cs",
+      "sha256": "3e8d3cbf95078de91891995eab6d3d689635fca811bb522f40187ab36a7651f4"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
+      "sha256": "09916e1269c9ab7a6dea8495d8cff7fb726648c1a33c2311519250ce38b38141"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "433042cf5c5a4f3a373017cb38745fbdf9268b08c14333d74a4dec52f1c6c473"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "0add6b9eb182d6e92289a1800627bbefb98a1c1e8f7057b2ad65fc5cdce6e99d"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "7a3d716e460dc5b868630a296b9a0f12927ab90579a72f17028e5d97928ef3f3"
+      "sha256": "e2b59d38276845b41676c8424111075bd79a8bdb12a0e06b8b2c1bb70ce93b15"
     }
   ],
   "checksNotYetRun": [
