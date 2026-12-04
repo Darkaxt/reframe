@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "e1fd42b8d161dec7bb358a3545fdfd32dc0c5a79",
-  "scope": "open_thread guidance",
+  "sourceBase": "a25546d05b9f7142d44d9ad6559e051e5bd475d3",
+  "scope": "open_thread guidance, agy hook decision",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.168.md",
-      "sha256": "de9db68f45d471116e793d22a9e6ae963b8f4121bd8b296f59ec35a6d5d36f55"
+      "sha256": "1a2630d0801aa4c11bf8e515cf1b561d2c0462f51d75226a17e724e773e345bd"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,12 +21,20 @@
       "sha256": "31a92bdb59d31757f205214ad66931f5a94536010a19caa4f2f8c6c2f896cb4c"
     },
     {
+      "file": "rust/reframe-host/src/agyhook.rs",
+      "sha256": "8035cfe0fd524da25372a515a13dd8b9e65870a41db57ed6b9c43e26dee9bd0f"
+    },
+    {
       "file": "rust/reframe-host/src/tasks.rs",
       "sha256": "dc1f70c54b18aaee94f228a61cb0ff0793a9f132d288c24586790adc6f6a8b7d"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
       "sha256": "7227a2b907a644182b6e8cd398809e1d721e48658bae56ddc9266d8d1f9478ae"
+    },
+    {
+      "file": "rust/reframe-services/src/spawn_plan.rs",
+      "sha256": "209e5b9067be85824f01acb2287f66450d53da8a93738df118abad4facbbb09b"
     }
   ],
   "checksNotYetRun": [
