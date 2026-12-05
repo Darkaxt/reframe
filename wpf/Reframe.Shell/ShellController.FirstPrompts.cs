@@ -67,7 +67,8 @@ sealed partial class ShellController
     {
         if (!firstPrompts.Remove(sessionId, out var waiting) || !State.Sessions.TryGetValue(sessionId, out var record)) return;
         // A long one through a file, as a long message to a thread.
-        var typed = await TypeIntoAsync(sessionId, ThroughFile(record, waiting.Text));
+        var typed = await TypeIntoAsync(sessionId, ThroughFile(record, waiting.Text, out var file));
+        if (typed) MessageFileDelivered(sessionId, file);
         TaskLog(typed ? $"first prompt: {sessionId} was given its first prompt" : $"first prompt: {sessionId} could not be given its first prompt");
     }
 }
