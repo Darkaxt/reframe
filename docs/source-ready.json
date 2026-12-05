@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2621597f4ae8552918f4a3e20d8c9362677aea53",
-  "scope": "Scheduled display status for threads waiting on a ScheduleWakeup, read from the transcript tail",
+  "sourceBase": "c73458407d22d3cfcd28fe852e1834497bfc4259",
+  "scope": "Keep undelivered thread messages across a shell restart",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.181.md",
-      "sha256": "a6c0e56e69d8c05c6ebe634e3fb5fb12f9dac29a6bc9ddf87aeea5cefc59172a"
+      "file": "docs/releases/v0.11.0-claudegpt.182.md",
+      "sha256": "87b540cf7bbddd24d0b7289bb9f1d0d7d26ac6071103bf67e4fef422a4e9a1bc"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,59 +18,19 @@
     },
     {
       "file": "package.json",
-      "sha256": "98665697fba7b991e2877ed1f6cba5379f3d5419aa44ab0c688eed90c9225234"
+      "sha256": "40913f2f598fdc502d3593d2447e83e9f5ef89d343da271e2b0543d7c20d172c"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Broadcast.cs",
-      "sha256": "f4fce769d5e6ed8cb9d824beaf18f28f752bc75e59215e9d1270be71c4fa8231"
+      "file": "wpf/Reframe.Shell.Core/HeldMessages.cs",
+      "sha256": "bdc1bed1666ff610188746192042bc052f31899da3556769b20fff24b75c7a54"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Sidebar.cs",
-      "sha256": "e4a3b13ca90fe9f39c35b4fe4ee9fa4edae202dd6282cc9e9e60859201eccc7e"
+      "file": "wpf/Reframe.Shell.Tests/HeldMessagesTests.cs",
+      "sha256": "7cef6169b60f10faa5dbd288ed29b90856bade11c4b2e930370ab7e17e3befb4"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/SidebarView.cs",
-      "sha256": "3421c5fd8060cc492962320be7775f9ebf7692cc63ec4a35d92c9f558d7b2628"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Wakeups.cs",
-      "sha256": "665e8073a123024e6eeaed7529fc42f9b867cb4297048063dae3f57daba83031"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/WakeupsTests.cs",
-      "sha256": "597794860ce1af47392d8bff7731134ee94f4a04a9242d677b6a468390ff1dff"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "1040469509bbb92ae9159173d8934994b5483c732fc7da916510dbcf7b4e39b5"
-    },
-    {
-      "file": "wpf/Reframe.Shell/Controls.cs",
-      "sha256": "2580d401a40bfa37609eb9b8be63f034850a201a7c2e16733b5f5eaf869b0d5e"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
-      "sha256": "865918e821885e5949fb3ba6085957c7bdd39300e9eb8a827e292054993c9df6"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
-      "sha256": "cd79b658bdb44bdaeddf4729b7ba247a52c5fc91d9f965dd14d847903c7b9cbf"
-    },
-    {
-      "file": "wpf/Reframe.Shell/SessionSidebar.cs",
-      "sha256": "7bc2857a7682681c4be9dbaa102aaa519a89cd7cf8c606a0f64b52c252d88312"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Background.cs",
-      "sha256": "df51a61390652e50bb0f14c8a453e0f8e2d99e08eee3d295b4a4167aea2f7ec5"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Wakeups.cs",
-      "sha256": "cebbf5c35582bb3711083a2351127c7bb392b0225bb9c2e548393ae995100716"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "1eb00b649fe10a92fd4f24e9c61e65024b8b4c69932a4eebd484f4c132593b14"
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "5e5d058946a8b4d74d9724252b400bc50155148e42b285fe5c9f9b0c263cc2c4"
     }
   ],
   "checksNotYetRun": [

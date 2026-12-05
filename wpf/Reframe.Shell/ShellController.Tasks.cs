@@ -406,8 +406,8 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>At each tick: the held messages of threads that run now become their wake-ups; those held longer than
-    /// LongMessages.KeepFor are dropped, their senders told.</summary>
+    /// <summary>At each tick: the held messages of threads that run now (and those kept with wake, whatever their thread)
+    /// become their wake-ups; those held longer than LongMessages.KeepFor are dropped, their senders told.</summary>
     void DeliverHeld(DateTimeOffset now)
     {
         if (Held.Count == 0) return;
@@ -419,15 +419,37 @@ sealed partial class ShellController
             if (Runs(message.AskerId))
                 _ = TypeIntoAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
         }
-        foreach (var targetId in Held.Select(m => m.TargetId).Distinct().Where(Runs).ToList())
+        foreach (var targetId in Held.Where(m => m.Wake || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
             foreach (var message in HeldMessages.TakeFor(Held, targetId))
             {
                 changed = true;
-                var run = WakeRun(message, resume: false);
+                var run = WakeRun(message, resume: message.Wake);
                 TaskLog($"wake: held message delivered to {targetId} ({run.Task.Id})");
                 _ = AdvanceAsync(run);
             }
         if (changed) SaveHeld();
+    }
+
+    /// <summary>The shell stops (an update's restart, Reload, Quit): the messages still waiting for their thread (a
+    /// busy one, or one being resumed) are only in memory, so they are held for the next start, as they were sent
+    /// (with wake or not). One being typed in right now is not: it may already be in its thread.</summary>
+    void KeepPendingMessages()
+    {
+        var kept = 0;
+        foreach (var run in pendingRuns.Values.Where(r => r.Wake is not null).ToList())
+        {
+            if (run.Busy)
+            {
+                TaskLog($"{run.Task.Id}: was being delivered to {run.Task.TargetThreadId} as the shell stopped");
+                continue;
+            }
+            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake!, run.Since.ToUnixTimeMilliseconds(), Wake: run.HoldIfEnded is null));
+            pendingRuns.Remove(run.Task.Id);
+            kept++;
+        }
+        if (kept == 0) return;
+        SaveHeld();
+        TaskLog($"wake: {kept} undelivered message(s) kept for the next start");
     }
 
     /// <summary>A Claude Code cron job of one thread fired in another (Claude Code keeps durable jobs per folder), and
@@ -892,6 +914,7 @@ sealed partial class ShellController
         taskReload?.Stop();
         taskWatcher?.Dispose();
         taskWatcher = null;
+        if (Fixture is null && Writable) KeepPendingMessages();
         LeaveWakeTask();
     }
 }
