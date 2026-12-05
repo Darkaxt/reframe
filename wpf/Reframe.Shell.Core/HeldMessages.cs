@@ -2,9 +2,12 @@ using System.Text.Json;
 
 namespace Reframe.Shell.Core;
 
-/// <summary>A message for an ended thread (message_thread without wake), held until that thread next runs.</summary>
+/// <summary>A message for an ended thread (message_thread without wake), held until that thread next runs; or one that
+/// waited for its thread when the shell stopped (an update's restart, Reload, Quit), kept for the next start.</summary>
 /// <param name="Text">The full text to type in, with its "[message from …]" header.</param>
-public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt);
+/// <param name="Wake">Delivered at the next tick even when its thread has ended (resumed then), as message_thread's
+/// wake: true; else it waits for its thread to run.</param>
+public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

@@ -57,4 +57,24 @@ public class HeldMessagesTests
         Assert.Equal(old, Assert.Single(HeldMessages.TakeExpired(held, now)));
         Assert.Equal(fresh, Assert.Single(held));
     }
+
+    [Fact]
+    public void A_message_kept_at_a_restart_keeps_its_wake_and_older_files_load_without_it()
+    {
+        var file = TempFile();
+        try
+        {
+            HeldMessages.Save(file, new List<HeldMessage> { Held("t1", 1) with { Wake = true }, Held("t2", 2) });
+            var held = HeldMessages.Load(file);
+            Assert.True(held.Single(m => m.TargetId == "t1").Wake);
+            Assert.False(held.Single(m => m.TargetId == "t2").Wake);
+            // A held.json written before the field existed.
+            File.WriteAllText(file, """[{"TargetId":"t3","TargetName":"Navic","AskerId":"s1","AskerName":"Lead","Text":"hi","HeldAt":3}]""");
+            Assert.False(Assert.Single(HeldMessages.Load(file)).Wake);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, true);
+        }
+    }
 }
