@@ -22,7 +22,8 @@ public partial class MainWindow
         AllowDrop = true;
         PreviewDragOver += (_, e) =>
         {
-            if (headerDrag is not null || Environment.TickCount64 - foreignReportedAt < 50) return;
+            // A sidebar row's drag is the app's own, not a terminal window brought over it.
+            if (headerDrag is not null || e.Data.GetDataPresent(SessionSidebar.RowDragFormat) || Environment.TickCount64 - foreignReportedAt < 50) return;
             foreignReportedAt = Environment.TickCount64;
             shell.NoteForeignPointer(WindowId, ScreenPoint(e.GetPosition(this)), e.Data.GetFormats().Length > 0);
         };
