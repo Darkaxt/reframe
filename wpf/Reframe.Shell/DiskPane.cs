@@ -35,6 +35,9 @@ public sealed class DiskPane : Border
     /// <summary>Whether a thread is open in this shell (its card offers to show it).</summary>
     public Func<string, bool> CanShow { get; set; } = _ => false;
     public event Action<string>? ThreadShown;
+    /// <summary>Starts the weekly cleanup round now (<see cref="TempCleanup"/>), and whether one runs.</summary>
+    public Func<Task>? TidyUp { get; set; }
+    public Func<bool> Tidying { get; set; } = () => false;
 
     public FrameworkElement Page => body;
 
@@ -84,6 +87,25 @@ public sealed class DiskPane : Border
         refresh.Click += async (_, _) => await RefreshAsync();
         DockPanel.SetDock(refresh, Dock.Right);
         head.Children.Add(refresh);
+        if (TidyUp is { } tidyUp)
+        {
+            var tidying = Tidying();
+            var ask = new Button
+            {
+                Style = S("ToolbarButton"), Content = new TextBlock { Text = tidying ? "Asking threads…" : "Ask threads to tidy up", Style = S("Text12") },
+                Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 8, 0), IsEnabled = !tidying,
+                ToolTip = "Runs the weekly cleanup round now: each thread with Temp folders untouched for a week is woken in turn and asked to tidy them up",
+            };
+            ask.Click += async (_, _) =>
+            {
+                var round = tidyUp();
+                Render();
+                await round;
+                Render();
+            };
+            DockPanel.SetDock(ask, Dock.Right);
+            head.Children.Add(ask);
+        }
         head.Children.Add(new TextBlock
         {
             VerticalAlignment = VerticalAlignment.Bottom, TextTrimming = TextTrimming.CharacterEllipsis,
@@ -120,7 +142,7 @@ public sealed class DiskPane : Border
         var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
         stack.Children.Add(OverviewPane.Heading("Temp folders that look forgotten"));
         var inner = new StackPanel();
-        inner.Children.Add(OverviewPane.Muted("Their thread is deleted, ended with the folder untouched for 3 days, or open with it untouched for 14 days. Ask the thread (or use transactional-cleanup) to remove what it no longer needs.", 11));
+        inner.Children.Add(OverviewPane.Muted("Their thread is deleted, ended with the folder untouched for 3 days, or open with it untouched for 14 days. The weekly cleanup round asks their threads to tidy them up; a folder with a " + TempCleanup.KeepFile + " file in it is kept out.", 11));
         foreach (var (owner, folder) in folders)
             inner.Children.Add(Row(folder.Path, $"{ThreadFiles.Bytes(folder.Bytes)} · {owner} · untouched {Untouched(folder.NewestUtc)}"));
         stack.Children.Add(OverviewPane.Card(inner));
@@ -151,7 +173,7 @@ public sealed class DiskPane : Border
             foreach (var group in thread.Files)
                 places.Children.Add(Row(group.Path, $"{group.Name} · {ThreadFiles.Bytes(group.Bytes)}{(group.Files > 1 ? $" in {group.Files} files" : "")}"));
             foreach (var folder in thread.Scratch)
-                places.Children.Add(Row(folder.Path, $"Temp folder · {ThreadFiles.Bytes(folder.Bytes)} · untouched {Untouched(folder.NewestUtc)}{(folder.Forgotten ? " · looks forgotten" : "")}"));
+                places.Children.Add(Row(folder.Path, $"Temp folder · {ThreadFiles.Bytes(folder.Bytes)} · untouched {Untouched(folder.NewestUtc)}{(folder.Kept ? " · kept (" + TempCleanup.KeepFile + ")" : folder.Forgotten ? " · looks forgotten" : "")}"));
             if (CanShow(id) && thread.Thread.Lifecycle == "open")
             {
                 var show = new Button { Style = S("ToolbarButton"), Content = new TextBlock { Text = "Show thread", Style = S("Text12") }, Padding = new Thickness(10, 3, 10, 3), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };

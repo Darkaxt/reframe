@@ -59,6 +59,8 @@ public static class Strings
         ["settings.autoUpdate"] = "Restart into new releases automatically",
         ["settings.autoUpdateHint"] = "When an update is installed, Reframe restarts into it once you are not in a Reframe window. Your sessions keep running. Off: a notification tells you and you restart yourself.",
         ["settings.wakeForTasks"] = "Wake Reframe for scheduled tasks",
+        ["settings.weeklyCleanup"] = "Weekly Temp cleanup",
+        ["settings.weeklyCleanupHint"] = "Once a week, each thread that made Temp folders nobody has touched for a week is woken, one at a time, and asked to consolidate them and remove its litter (old releases already on GitHub included). Nothing is deleted by Reframe itself.",
         ["settings.wakeForTasksHint"] = "When you quit Reframe, a Windows scheduled task starts it again in the tray when the next scheduled task is due. Without it, runs missed while Reframe is closed run once when it opens.",
         ["settings.updates"] = "Check for updates",
         ["settings.updatesHint"] = "Half a minute after starting and then every six hours, Reframe asks GitHub whether there is a newer version. Nothing else is sent.",

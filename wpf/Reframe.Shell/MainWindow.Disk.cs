@@ -35,6 +35,8 @@ public partial class MainWindow
             return (places, threads);
         };
         disk.CanShow = CanShow;
+        disk.TidyUp = shell.CleanupRoundAsync;
+        disk.Tidying = () => shell.CleanupRunning;
         disk.ThreadShown += id =>
         {
             ShowDisk(false);
