@@ -6,7 +6,8 @@ namespace Reframe.Shell.Core;
 public sealed record DiskThreadInfo(string SessionId, string ClaudeSessionId, string Name, string Lifecycle, string? Provider);
 
 /// <summary>A Temp folder a thread made (the host's delete guard records its first owner), its size and last write.</summary>
-public sealed record ScratchFolder(string Path, long Bytes, int Files, DateTime NewestUtc, bool Forgotten);
+/// <remarks><see cref="Kept"/>: its thread put a <see cref="TempCleanup.KeepFile"/> in it; never forgotten.</remarks>
+public sealed record ScratchFolder(string Path, long Bytes, int Files, DateTime NewestUtc, bool Forgotten, bool Kept = false);
 
 /// <summary>Everything one thread takes on disk: its files where Claude Code or agy keep them, its share of the
 /// profile's temporary folder and the Temp folders it made.</summary>
@@ -76,7 +77,8 @@ public static class ThreadDisk
     {
         var (bytes, files, newest) = ThreadFiles.Walk(path);
         if (newest == DateTime.MinValue) return null;
-        return new ScratchFolder(path, bytes, files, newest, Forgotten(lifecycle, newest, now));
+        var kept = TempCleanup.Kept(path);
+        return new ScratchFolder(path, bytes, files, newest, !kept && Forgotten(lifecycle, newest, now), kept);
     }
 
     static IEnumerable<ThreadFileGroup> Gemini(string home, string conversationId)
@@ -144,5 +146,92 @@ public static class ThreadDisk
         {
             return [];
         }
+    }
+}
+
+/// <summary>
+/// The weekly Temp cleanup round: each thread that made Temp folders untouched for <see cref="Untouched"/> is asked, in
+/// turn, to consolidate them and remove its litter; folders whose thread is gone go to the manager thread, if one is set.
+/// Reframe deletes nothing itself. The last round's time is kept in a small file in the profile.
+/// </summary>
+public static class TempCleanup
+{
+    public static readonly TimeSpan Every = TimeSpan.FromDays(7);
+    /// <summary>Only folders nobody touched for a week are named.</summary>
+    public static readonly TimeSpan Untouched = TimeSpan.FromDays(7);
+    public const string Header = "[Reframe weekly cleanup]";
+    /// <summary>A file of this name in a folder keeps it out of the rounds (and the Disk pane's forgotten list); a
+    /// thread writes it, one line saying why.</summary>
+    public const string KeepFile = ".reframe-keep";
+
+    public static bool Kept(string folder) => File.Exists(Path.Combine(folder, KeepFile));
+
+    /// <summary>Whether a round is due. The first time (no file yet) starts the clock instead: the first round comes a
+    /// week later (the Disk pane can ask at once).</summary>
+    public static bool Due(string file, DateTimeOffset now)
+    {
+        if (Last(file) is { } last) return now - last >= Every;
+        Ran(file, now);
+        return false;
+    }
+
+    public static DateTimeOffset? Last(string file)
+    {
+        try
+        {
+            return DateTimeOffset.TryParse(File.ReadAllText(file).Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var at) ? at : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    public static void Ran(string file, DateTimeOffset at)
+    {
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, at.ToString("O", System.Globalization.CultureInfo.InvariantCulture));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    /// <summary>Who is asked and what: thread id → message, the threads with the most to tidy first. The folders of
+    /// threads no longer in <paramref name="threads"/> go to <paramref name="manager"/> (if set) in one more message.</summary>
+    public static List<(string ThreadId, string Message)> Round(string store, IReadOnlySet<string> threads, string? manager, DateTimeOffset now)
+    {
+        var stale = new List<(string Owner, List<ScratchFolder> Folders)>();
+        var orphaned = new List<ScratchFolder>();
+        foreach (var (owner, paths) in ThreadDisk.ScratchByOwner(store))
+        {
+            var folders = paths.Where(p => !Kept(p)).Select(p => (Path: p, Walk: ThreadFiles.Walk(p)))
+                .Where(f => f.Walk.NewestUtc != DateTime.MinValue && now.UtcDateTime - f.Walk.NewestUtc >= Untouched)
+                .Select(f => new ScratchFolder(f.Path, f.Walk.Bytes, f.Walk.Files, f.Walk.NewestUtc, true)).ToList();
+            if (folders.Count == 0) continue;
+            if (threads.Contains(owner)) stale.Add((owner, folders));
+            else orphaned.AddRange(folders);
+        }
+        var round = stale.OrderByDescending(s => s.Folders.Sum(f => f.Bytes)).Select(s => (s.Owner, Message(s.Folders, now, false))).ToList();
+        if (manager is not null && orphaned.Count > 0) round.Add((manager, Message(orphaned, now, true)));
+        return round;
+    }
+
+    public static string Message(IEnumerable<ScratchFolder> folders, DateTimeOffset now, bool orphaned)
+    {
+        var list = string.Join("\n", folders.OrderByDescending(f => f.Bytes).Select(f =>
+            $"- {f.Path} ({ThreadFiles.Bytes(f.Bytes)}, untouched {(int)(now.UtcDateTime - f.NewestUtc).TotalDays} days)"));
+        var whose = orphaned
+            ? "These Temp folders were made by threads that are no longer in Reframe, and nobody has touched them for at least a week:"
+            : "These Temp folders you made have not been touched for at least a week:";
+        return $"{Header} {whose}\n{list}\n"
+            + "Consolidate what is still needed into one folder per task and remove the litter that is no longer needed: scratch, "
+            + "temporary clones and worktrees, build output, captures, downloads, and old releases or release builds already "
+            + "published on GitHub (recoverable from there). Use the transactional-cleanup skill where you have it. Keep "
+            + "deliverables, anything still in use and other threads' folders. A folder that must stay as it is can be kept out "
+            + $"of future rounds: put a file named {KeepFile} in it, one line saying why. Reply only if something needs the user; "
+            + "otherwise finish quietly and go back to what you were doing.";
     }
 }

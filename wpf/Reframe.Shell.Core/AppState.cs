@@ -286,6 +286,9 @@ public sealed class Preferences : StateObject
     public bool WakeForTasks { get; set; }
     /// <summary>Toasts and taskbar flashes for threads another thread opened (open_thread); off by default.</summary>
     public bool NotifySubthreads { get; set; }
+    /// <summary>Once a week, the threads that made Temp folders untouched for a week are woken one at a time and asked to
+    /// tidy them up (ShellController.Cleanup); on by default.</summary>
+    public bool WeeklyCleanup { get; set; } = true;
     /// <summary>Threads show the Chat view instead of the terminal (the Chat / Terminal button sets it for all of them).</summary>
     public bool ChatView { get; set; }
     /// <summary>Claude in Chrome for Anthropic sessions: true starts them with --chrome, false with --no-chrome, null leaves it to the CLI's own setting.</summary>

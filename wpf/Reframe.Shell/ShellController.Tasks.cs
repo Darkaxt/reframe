@@ -248,6 +248,7 @@ sealed partial class ShellController
             Take(task, runs, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
         }
         DeliverHeld(now);
+        TickCleanup(now);
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).ToList()) _ = AdvanceAsync(run);
         SyncNames();
         WriteThreadMap();

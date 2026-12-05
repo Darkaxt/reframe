@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c8ff3e63c160a2c85954130883fe5f303c459faf",
-  "scope": "Disk tab: per-thread disk use (transcripts, Claude temp, Gemini conversations, owned Temp folders) and forgotten scratch; delete guard drops noise claims",
+  "sourceBase": "fe474445d7315d7a012724bb467bbc3abd1bc177",
+  "scope": "Weekly Temp cleanup round: wakes owners of week-old Temp folders one at a time; .reframe-keep exclusions; Disk tab button",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.179.md",
-      "sha256": "c5d7d850c4fe66362e39a52c4dd6a04282929d62b1845c97883d2a4a36c76cc5"
+      "file": "docs/releases/v0.11.0-claudegpt.180.md",
+      "sha256": "3cc064457b10a4f5f1fdd8930688db667a55031a5b4cd3a09a9413f372a691f6"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,43 +18,55 @@
     },
     {
       "file": "package.json",
-      "sha256": "6c17db14793be42548ee2e313e5db94ddf040fcbf2fc09e3c01e9e8cec5addf3"
+      "sha256": "de32f184aa2fd77b51528f2c5614d956f3f669264f3d2646aceec83c3e40fa25"
     },
     {
-      "file": "rust/reframe-host/src/deleteguard.rs",
-      "sha256": "df8d8d147f67369f21b10bed69b5a2acf7bbf656a938dca42d27fdc6acaafb28"
+      "file": "wpf/Reframe.Shell.Core/AppState.cs",
+      "sha256": "d0a2bf1641e53eaece7a02022670ca88bf5a135b46480e9a757117c06b8b8ccc"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Settings.cs",
+      "sha256": "8322faab2811070be4c2ef8d2ff1bc9ea4a405eb9f3355b1f204d5f90d85b1a2"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateJson.cs",
+      "sha256": "6e98c4581c49f79f7ed3621a0e939722d7bc1f60fbc6194dc0d2a9bbde260b58"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateParser.cs",
+      "sha256": "b136073bba62ae150ec031592f8e7b38e3adf7283207f95813c8982fc73abe22"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Strings.cs",
+      "sha256": "e2f9d2db2afe7e5949a69b1ce2d6d9ef6a02474c9bed7ad9cdaf6a70dfc31292"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ThreadDisk.cs",
-      "sha256": "cb96d301192924e73c0fdc56ff2abcf232f612bf3e708d744ac61229fb4903e0"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/ThreadFiles.cs",
-      "sha256": "84f2bfc880ee6debebc2c0d10eb09c91fd5243ee942d12b492f738e4aff548ae"
+      "sha256": "112a0d1c71e36f5a00d5296b6ae94b732c6f824197f33af8b455b4dc43965948"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ThreadDiskTests.cs",
-      "sha256": "6a0f98059c04b95fb4568757bfea1c183103d26e6cdd5a256b1da0c402759ac3"
+      "sha256": "7d454ce3b56f99b92b8405da8df4a2895b9df093d1ed07e173c000e6ce1ee750"
     },
     {
       "file": "wpf/Reframe.Shell/DiskPane.cs",
-      "sha256": "51890fd6e7384c348e72898925e0fe9d7200c891d382361b752ae8a51caf89e1"
+      "sha256": "4796e9675cdb5345acf4098f361bca21087949e6d008fdad4a8ed6723755c053"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Disk.cs",
-      "sha256": "1c4558acf0bbe1507f3ba210f8163270842a4ac5939b5ef20510240ec42582a0"
+      "sha256": "aabaf00be742cb9353c92f920f29f738f5450093789ac0f466fc43db17749928"
     },
     {
-      "file": "wpf/Reframe.Shell/MainWindow.Overview.cs",
-      "sha256": "2f4f9719612ea8fc2fe62e54a40b3e9e82a56637e51d7760a270ba2b4fa6cdaa"
+      "file": "wpf/Reframe.Shell/SettingsDialog.cs",
+      "sha256": "b2976c080f1185296c883094bf45420981c1626676fa15a9769f72dd5feab6a2"
     },
     {
-      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
-      "sha256": "5fb177df3e796fcec4f59f84e8a7140d524b101e2c9a097c8d3343d8cdfd7ad5"
+      "file": "wpf/Reframe.Shell/ShellController.Cleanup.cs",
+      "sha256": "8b7e17829d6310ab15b886b7a808321db10da8dd04d044bd7433fd633a14321a"
     },
     {
-      "file": "wpf/Reframe.Shell/OverviewPane.cs",
-      "sha256": "d86e078b235e0ba4f5f4327ae2658cdc5ff8ada9983a46f2b97430ada3b6e839"
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "cfa9756b5044fce5910f5895719a32e2ed07b4297e89d26b632d0881745b98c5"
     }
   ],
   "checksNotYetRun": [

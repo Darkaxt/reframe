@@ -97,4 +97,77 @@ public class ThreadDiskTests
             File.Delete(file);
         }
     }
+
+    [Fact]
+    public void The_cleanup_round_names_week_old_folders_skips_kept_ones_and_sends_orphans_to_the_manager()
+    {
+        var root = Directory.CreateTempSubdirectory("reframe-cleanup-").FullName;
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var old = now.UtcDateTime.AddDays(-8);
+            var temp = Path.Combine(root, "Temp");
+            void Folder(string name, int bytes, DateTime at)
+            {
+                Write(Path.Combine(temp, name, "f.bin"), bytes, at);
+                Directory.SetLastWriteTimeUtc(Path.Combine(temp, name), at);
+            }
+            Folder("fresh", 10, now.UtcDateTime.AddDays(-6));
+            Folder("stale", 500, old);
+            Folder("kept", 900, old);
+            Write(Path.Combine(temp, "kept", TempCleanup.KeepFile), 0, old);
+            Directory.SetLastWriteTimeUtc(Path.Combine(temp, "kept"), old);
+            Folder("big", 2000, old);
+            Folder("orphan", 70, old);
+            var store = Path.Combine(root, "scratch-owners.json");
+            var owners = new JsonObject
+            {
+                [Path.Combine(temp, "fresh")] = "s1",
+                [Path.Combine(temp, "stale")] = "s1",
+                [Path.Combine(temp, "kept")] = "s2",
+                [Path.Combine(temp, "big")] = "s3",
+                [Path.Combine(temp, "orphan")] = "gone",
+            };
+            File.WriteAllText(store, new JsonObject { ["owners"] = owners }.ToJsonString());
+            var threads = new HashSet<string> { "s1", "s2", "s3", "m" };
+
+            var round = TempCleanup.Round(store, threads, "m", now);
+            Assert.Equal(["s3", "s1", "m"], round.Select(r => r.ThreadId));
+            var s1 = round[1].Message;
+            Assert.StartsWith(TempCleanup.Header, s1);
+            Assert.Contains(Path.Combine(temp, "stale"), s1);
+            Assert.DoesNotContain(Path.Combine(temp, "fresh"), s1);
+            Assert.Contains(TempCleanup.KeepFile, s1);
+            Assert.Contains("no longer in Reframe", round[2].Message);
+            Assert.Equal(["s3", "s1"], TempCleanup.Round(store, threads, null, now).Select(r => r.ThreadId));
+
+            // The Disk pane does not call a kept folder forgotten.
+            var report = ThreadDisk.Measure(new DiskPlaces(root, root, root, store), [new DiskThreadInfo("s2", "", "Kept", "ended", null)], now);
+            var kept = Assert.Single(Assert.Single(report.Threads).Scratch);
+            Assert.True(kept.Kept);
+            Assert.False(kept.Forgotten);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void The_first_cleanup_is_a_week_after_the_clock_starts()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"weekly-cleanup-{Guid.NewGuid():N}.txt");
+        try
+        {
+            var now = new DateTimeOffset(2026, 12, 5, 12, 0, 0, TimeSpan.Zero);
+            Assert.False(TempCleanup.Due(file, now));
+            Assert.Equal(now, TempCleanup.Last(file));
+            Assert.False(TempCleanup.Due(file, now.AddDays(6)));
+            Assert.True(TempCleanup.Due(file, now.AddDays(7)));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 }
