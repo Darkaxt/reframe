@@ -40,6 +40,36 @@ public class LongMessagesTests
     }
 
     [Fact]
+    public void The_file_names_its_recipient_and_is_marked_handled_after()
+    {
+        var dir = TempDir();
+        try
+        {
+            var text = "[message from the Reframe thread \"Navic\"; answer it with message_thread to \"Navic\"]\n" + new string('x', 4000);
+            string? written = null;
+            var line = LongMessages.Prepare(text, dir, DateTimeOffset.Now, recipient: "eBook Backend", written: p => written = p)!;
+            var file = Assert.Single(Directory.GetFiles(dir));
+            Assert.Equal(file, written);
+            // The pointer typed in is unchanged: the sender's header, then the file.
+            Assert.StartsWith("[message from the Reframe thread \"Navic\"", line);
+            Assert.Equal(LongMessages.ForLine("eBook Backend") + "\n\n" + text, File.ReadAllText(file));
+            Assert.Contains("\"eBook Backend\" only", LongMessages.ForLine("eBook Backend"));
+
+            var at = new DateTimeOffset(2026, 12, 3, 14, 18, 0, TimeSpan.Zero);
+            Assert.True(LongMessages.MarkHandled(file, "eBook Backend", at, at.AddMinutes(1)));
+            var marked = File.ReadAllText(file);
+            Assert.StartsWith(LongMessages.ForLine("eBook Backend") + "\n\n" + text + "\n\n", marked);
+            Assert.EndsWith(LongMessages.HandledLine("eBook Backend", at, at.AddMinutes(1)) + "\n", marked);
+            Assert.Contains("not a new request", marked);
+            Assert.False(LongMessages.MarkHandled(Path.Combine(dir, "gone.md"), "eBook Backend", at, at));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void Old_files_are_removed()
     {
         var dir = TempDir();

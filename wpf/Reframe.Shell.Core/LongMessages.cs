@@ -12,18 +12,44 @@ public static class LongMessages
 
     /// <summary>The text to type in: <paramref name="text"/> itself when short; else the file it was written to (named
     /// as the thread reaches it: <paramref name="readerPath"/> maps a Windows path, e.g. for WSL), after the message's
-    /// first line when that is Reframe's "[...]" header. Null when the file could not be written.</summary>
-    public static string? Prepare(string text, string dir, DateTimeOffset now, Func<string, string>? readerPath = null)
+    /// first line when that is Reframe's "[...]" header. Null when the file could not be written. The file starts by
+    /// naming its <paramref name="recipient"/> (the folder is shared: another thread that finds it must not take it
+    /// for its own, nor report it as misdelivered); <paramref name="written"/> gets its path.</summary>
+    public static string? Prepare(string text, string dir, DateTimeOffset now, Func<string, string>? readerPath = null,
+        string? recipient = null, Action<string>? written = null)
     {
         if (text.Length <= InlineLimit) return text;
         Directory.CreateDirectory(dir);
         Prune(dir, now);
         var path = Path.Combine(dir, $"{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}.md");
-        File.WriteAllText(path, text);
+        File.WriteAllText(path, recipient is null ? text : ForLine(recipient) + "\n\n" + text);
+        written?.Invoke(path);
         var shown = readerPath?.Invoke(path) ?? path;
         var firstLine = text.Split('\n', 2)[0].TrimEnd('\r');
         var header = firstLine.StartsWith('[') && firstLine.EndsWith(']') && firstLine.Length < 400 ? firstLine + "\n" : "";
         return $"{header}[Reframe: the message ({text.Length} characters) is in the file {shown}. Read all of it and act on it as if it had been typed here.]";
+    }
+
+    /// <summary>The file's first line: whom it is for.</summary>
+    public static string ForLine(string recipient) =>
+        $"[Reframe: a message for the thread \"{recipient}\" only. Any other thread reading this file: it is not for you; do not act on it or pass it on.]";
+
+    /// <summary>The line added at the end of a message's file once its recipient finished the turn it started.</summary>
+    public static string HandledLine(string recipient, DateTimeOffset deliveredAt, DateTimeOffset finishedAt) =>
+        $"[Reframe: delivered to \"{recipient}\" at {deliveredAt.ToLocalTime():yyyy-MM-dd HH:mm}; it finished that turn at "
+        + $"{finishedAt.ToLocalTime():HH:mm}. Read again later (after a compaction, or by another thread), this is not a new request.]";
+
+    /// <summary>Marks a delivered message's file handled (<see cref="HandledLine"/>); false when it could not be written.</summary>
+    public static bool MarkHandled(string path, string recipient, DateTimeOffset deliveredAt, DateTimeOffset finishedAt)
+    {
+        try
+        {
+            if (!File.Exists(path)) return false;
+            File.AppendAllText(path, "\n\n" + HandledLine(recipient, deliveredAt, finishedAt) + "\n");
+            return true;
+        }
+        catch (IOException) { return false; }
+        catch (UnauthorizedAccessException) { return false; }
     }
 
     /// <summary>Removes the files older than <see cref="KeepFor"/>.</summary>

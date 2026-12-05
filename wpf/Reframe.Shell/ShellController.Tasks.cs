@@ -498,8 +498,9 @@ sealed partial class ShellController
                 var parent = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
                 var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + RunTextOf(run);
                 // A prompt longer than a new thread takes goes through a file, as a long message typed in does.
-                if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text);
-                var request = new NewSessionRequest(record.Cwd, record.Launch.Provider ?? "chatgpt", $"{task.Name} {run.Since:MM-dd HH:mm}",
+                var newName = $"{task.Name} {run.Since:MM-dd HH:mm}";
+                if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text, out _, newName);
+                var request = new NewSessionRequest(record.Cwd, record.Launch.Provider ?? "chatgpt", newName,
                     Model: task.Model ?? (follows.Contains("model") ? defaults.Model : record.Launch.Model),
                     Effort: task.Effort ?? (follows.Contains("effort") ? defaults.Effort : record.Launch.Effort),
                     PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
@@ -529,8 +530,9 @@ sealed partial class ShellController
                 if (CanTypeInNow(record))
                 {
                     typedInto[record.Id] = DateTimeOffset.Now;
-                    var typed = await TypeIntoAsync(record.Id, ThroughFile(record, RunTextOf(run)));
+                    var typed = await TypeIntoAsync(record.Id, ThroughFile(record, RunTextOf(run), out var file));
                     if (!typed) typedInto.Remove(record.Id);
+                    else MessageFileDelivered(record.Id, file);
                     Finish(run, typed, typed ? "delivered" : "could not type into its thread");
                 }
                 else if (DateTimeOffset.Now - run.Since > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
@@ -582,14 +584,19 @@ sealed partial class ShellController
     public static string MessagesDir => Path.Combine(App.ProfileDir, "messages");
 
     /// <summary>A long message goes to a file and the thread gets a line naming it (as a WSL thread reaches it); a short
-    /// one, or one whose file could not be written, is typed in as it is.</summary>
-    static string ThroughFile(SessionRecord record, string text)
+    /// one, or one whose file could not be written, is typed in as it is. The file names the thread it is for
+    /// (<paramref name="recipient"/>, else <paramref name="record"/>'s name); <paramref name="file"/> is its path.</summary>
+    static string ThroughFile(SessionRecord record, string text, out string? file, string? recipient = null)
     {
+        file = null;
         try
         {
             var distro = WslPaths.Parse(record.Cwd)?.Distro;
             Func<string, string>? reader = distro is null ? null : p => WslPaths.LinuxPathOf(p, distro, WslPaths.DefaultMountRoot) ?? p;
-            var prepared = LongMessages.Prepare(text, MessagesDir, DateTimeOffset.Now, reader);
+            string? written = null;
+            var prepared = LongMessages.Prepare(text, MessagesDir, DateTimeOffset.Now, reader,
+                recipient ?? StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), p => written = p);
+            file = written;
             if (prepared != text) TaskLog($"{record.Id}: a message of {text.Length} characters goes through a file");
             return prepared ?? text;
         }

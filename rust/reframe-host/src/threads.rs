@@ -438,7 +438,8 @@ fn read(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
         false,
         &format!(
             "Reframe was asked for the recent turns of \"{name}\"; they come in a message in a moment (or a message \
-             says no thread has that name)."
+             says no thread has that name). Wait for it: Reframe's messages folder holds other threads' messages, \
+             not this answer."
         ),
     )
 }
