@@ -273,6 +273,7 @@ sealed partial class ShellController
             MessageFilesStatusChanged(changed.SessionId);
             FirstPromptStatusChanged(changed.SessionId);
             BackgroundStatusChanged(changed.SessionId);
+            WakeupStatusChanged(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);
             if (changed.Notify is "done" or "waiting") Notify(changed.SessionId, changed.Notify);
             if (changed.Notify == "done") _ = SyncModelAsync(changed.SessionId);
@@ -285,6 +286,7 @@ sealed partial class ShellController
             {
                 HostStatus[listed.SessionId] = listed;
                 BackgroundStatusChanged(listed.SessionId);
+                WakeupStatusChanged(listed.SessionId);
             }
             if (Writable) RestoreAwaitedReports();
         }

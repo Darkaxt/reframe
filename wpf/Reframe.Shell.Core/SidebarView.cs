@@ -91,7 +91,7 @@ public static class SidebarView
 {
     public static readonly IReadOnlyDictionary<string, string> StatusLabels = new Dictionary<string, string>
     {
-        ["starting"] = "Starting", ["idle"] = "Ready", ["busy"] = "Working", ["background"] = "Idle, background work running",
+        ["starting"] = "Starting", ["idle"] = "Ready", ["busy"] = "Working", ["background"] = "Idle, background work running", ["scheduled"] = "Ready, waiting for a wake-up it scheduled",
         ["waiting"] = "Needs you", ["ended"] = "Ended", ["error"] = "Error", ["detached"] = "Running in another terminal",
     };
 

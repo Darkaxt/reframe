@@ -824,7 +824,7 @@ sealed class ChatView : Border
         var now = sessionStatus();
         waitingBar.Visibility = now == "waiting" ? Visibility.Visible : Visibility.Collapsed;
         if (now == "busy") working = true;
-        else if (now is "idle" or "waiting" or "background" or "ended" or "error" or "starting" or "detached") working = false;
+        else if (now is "idle" or "scheduled" or "waiting" or "background" or "ended" or "error" or "starting" or "detached") working = false;
         else if (working && path is not null)
             try { working = DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromMinutes(10); }
             catch (IOException) { working = false; }

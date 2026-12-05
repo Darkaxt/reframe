@@ -181,7 +181,7 @@ public partial class MainWindow : Window
         sidebar.RowMenu += (chat, target) => ShowMenu(ListMenuOf(chat), target, chat);
         sidebar.TaskCount = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? TaskCountOf(id) : 0;
         sidebar.TaskRunning = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.TaskRunningOn(id);
-        sidebar.BackgroundText = chat => chat.Status == "background" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
+        sidebar.BackgroundText = chat => chat.Status is "background" or "scheduled" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
         sidebar.Bell = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BellOf(id) : null;
         sidebar.BellClicked += chat =>
         {
@@ -392,7 +392,8 @@ public partial class MainWindow : Window
     }
 
     /// <summary>sessionView's status: the host's (background: idle with background work), else ended.</summary>
-    string StatusOf(string sessionId) => shell.StatusOf(sessionId);
+    /// <remarks>Shown, not decided on: an idle thread waiting on a wake-up it scheduled reads "scheduled".</remarks>
+    string StatusOf(string sessionId) => shell.DisplayStatusOf(sessionId);
 
     ListSources Sources(IReadOnlyList<RunningClaude>? running = null)
     {

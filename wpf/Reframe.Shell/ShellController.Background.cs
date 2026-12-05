@@ -16,9 +16,17 @@ sealed partial class ShellController
 
     /// <summary>The tile's and row's text for a background thread ("Background: python x.py · 14 min") and its full
     /// label, or null.</summary>
-    public (string Text, string Label)? BackgroundTextOf(string sessionId) =>
-        StatusOf(sessionId) == "background" && backgroundWork.TryGetValue(sessionId, out var work)
+    public (string Text, string Label)? BackgroundTextOf(string sessionId)
+    {
+        // A thread waiting on the wake-up it scheduled (ShellController.Wakeups) shows when it wakes.
+        if (WakeupOf(sessionId) is { } wake)
+        {
+            var text = Wakeups.Text(wake, DateTimeOffset.Now);
+            return (text, text);
+        }
+        return StatusOf(sessionId) == "background" && backgroundWork.TryGetValue(sessionId, out var work)
             ? (BackgroundWork.Text(work.Label, work.Since, DateTime.UtcNow), work.Label) : null;
+    }
 
     /// <summary>A session's status changed: a new background thread is read soon; one that left it loses its label.</summary>
     void BackgroundStatusChanged(string sessionId)
