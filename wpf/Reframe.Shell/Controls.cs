@@ -123,6 +123,7 @@ public sealed class StatusDot : FrameworkElement
     {
         "busy" => "Running",
         "background" => "Waiting on a background command",
+        "scheduled" => "Waiting for a wake-up it scheduled",
         "waiting" => "Needs you",
         "idle" => "Ready for a prompt",
         "starting" => "Starting",
@@ -164,7 +165,7 @@ public sealed class StatusDot : FrameworkElement
         var brush = Status switch
         {
             "idle" => Resource("okBrush"),
-            "busy" or "background" or "detached" => Resource("accentBrush"),
+            "busy" or "background" or "detached" or "scheduled" => Resource("accentBrush"),
             "waiting" => Resource("warnBrush"),
             "error" => Resource("dangerBrush"),
             _ => Resource("mutedBrush"),
@@ -181,6 +182,13 @@ public sealed class StatusDot : FrameworkElement
             case "background":
                 dc.DrawRoundedRectangle(brush, null, new Rect(1.5, 1, 2.6, 8), 0.6, 0.6);
                 dc.DrawRoundedRectangle(brush, null, new Rect(5.9, 1, 2.6, 8), 0.6, 0.6);
+                break;
+            case "scheduled":
+                // A clock: its face and hands at ten past.
+                var clockPen = new Pen(brush, 1.3) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
+                dc.DrawEllipse(null, clockPen, new Point(5, 5), 4, 4);
+                dc.DrawLine(clockPen, new Point(5, 5), new Point(5, 2.6));
+                dc.DrawLine(clockPen, new Point(5, 5), new Point(6.8, 5.9));
                 break;
             case "idle":
                 var check = new StreamGeometry();

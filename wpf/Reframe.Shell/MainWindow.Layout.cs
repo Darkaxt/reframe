@@ -882,7 +882,7 @@ public partial class MainWindow
     /// puts them back where they were.</summary>
     void UpdateDockStrip(WindowState win)
     {
-        string[] urgency = ["waiting", "error", "busy", "starting", "background", "idle", "ended"];
+        string[] urgency = ["waiting", "error", "busy", "starting", "background", "scheduled", "idle", "ended"];
         var entries = win.ActiveProject is { } project
             ? win.Dock.Where(e => LayoutActions.DockSessions(e).Any(id =>
                 state.Sessions.GetValueOrDefault(id)?.Cwd is { } cwd && Workspaces.WorkspaceKey(cwd) == project)).ToList()

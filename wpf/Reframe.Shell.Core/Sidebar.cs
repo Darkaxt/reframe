@@ -239,8 +239,8 @@ public sealed record ProjectActivity(int Count, string Status);
 
 public static class ProjectView
 {
-    static readonly string[] Attention = ["waiting", "error", "busy", "background", "idle"];
-    static readonly HashSet<string> Active = ["starting", "idle", "background", "busy", "waiting", "error"];
+    static readonly string[] Attention = ["waiting", "error", "busy", "background", "scheduled", "idle"];
+    static readonly HashSet<string> Active = ["starting", "idle", "scheduled", "background", "busy", "waiting", "error"];
 
     /// <summary>projectActivity: per project key; starting counts as busy.</summary>
     public static Dictionary<string, ProjectActivity> Activity(IEnumerable<(string Cwd, string Status)> sessions)

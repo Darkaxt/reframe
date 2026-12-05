@@ -51,8 +51,8 @@ public static class Broadcast
             var fits = kind switch
             {
                 Pause => status is "busy" or "background",
-                Continue => paused.Contains(id) && status == "idle",
-                _ => status is "idle" or "busy" or "background",
+                Continue => paused.Contains(id) && status is "idle" or "scheduled",
+                _ => status is "idle" or "scheduled" or "busy" or "background",
             };
             if (fits) targets.Add(new Target(id, status == "busy"));
         }

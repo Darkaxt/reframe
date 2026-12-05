@@ -881,6 +881,7 @@ sealed class SessionSidebar : Border
         "idle" => B("okBrush"),
         "busy" => B("orangeBrush"),
         "background" => new SolidColorBrush(((SolidColorBrush)B("orangeBrush")).Color) { Opacity = 0.6 },
+        "scheduled" => B("accentBrush"),
         _ => B("dangerBrush"),
     };
 
@@ -890,6 +891,7 @@ sealed class SessionSidebar : Border
         FrameworkElement mark = status switch
         {
             "idle" => new Ellipse { Width = 8, Height = 8, Fill = B("okBrush") },
+            "scheduled" => new Ellipse { Width = 8, Height = 8, Stroke = B("accentBrush"), StrokeThickness = 1.5 },
             "busy" or "background" => new Rectangle
             {
                 Width = 7, Height = 7, Fill = B("orangeBrush"), Opacity = status == "background" ? 0.45 : 1,
