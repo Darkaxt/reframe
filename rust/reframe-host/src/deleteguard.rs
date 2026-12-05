@@ -201,13 +201,15 @@ impl Guard {
                 .iter()
                 .filter_map(|p| self.temp_child(p))
                 .filter(|(k, _)| !Path::new(k).exists())
-                .map(|(k, _)| k),
+                .map(|(k, _)| k)
+                // A mention is text: a sentence or a printf template is not a folder.
+                .filter(|k| !k.rsplit('/').next().unwrap_or("").contains(char::is_whitespace)),
         );
         let Ok(mut owners) = self.owners.lock() else { return };
         let mut changed = false;
         for key in wanted {
             let name = key.rsplit('/').next().unwrap_or("");
-            if name.starts_with(NEVER_CLAIMED) || has_glob(name) || owners.contains_key(&key) {
+            if name.starts_with(NEVER_CLAIMED) || has_glob(name) || !plausible_name(name) || owners.contains_key(&key) {
                 continue;
             }
             owners.insert(key, session.to_string());
@@ -711,6 +713,11 @@ fn has_glob(s: &str) -> bool {
     s.contains(['*', '?', '['])
 }
 
+/// A folder name, not a command fragment the parse took for one (`$(ls`, `2>`, `|`, `%s`, `"x"`).
+fn plausible_name(name: &str) -> bool {
+    !name.contains(['$', '|', '<', '>', '%', '"', '\'', '`', ';', '&', '(', ')', ':', '\n'])
+}
+
 /// A lower-case `/` path in drive form (`d:/x`) from drive, msys (`/d/x`, `/cygdrive/d/x`) or WSL (`/mnt/d/x`) forms.
 fn to_drive(s: &str) -> Option<String> {
     let b = s.as_bytes();
@@ -1197,6 +1204,13 @@ EOF"#
         let gate = format!("{}/llm-coordinator-x", f.dtemp);
         assert!(f.guard.decide("s1", &bash(&format!("mkdir {gate}"), cwd)).is_none());
         assert_eq!(f.guard.owner(&gate), None);
+        // Command fragments and sentences are not folders.
+        for name in ["out%s", "two words"] {
+            let command = format!("printf '%s\\n' \"{}/{name}\"", f.dtemp);
+            assert!(f.guard.decide("s1", &bash(&command, cwd)).is_none());
+            assert_eq!(f.guard.owner(&format!("{}/{name}", f.dtemp)), None, "claimed: {name}");
+        }
+        assert!(!plausible_name("$(ls") && !plausible_name("2>") && plausible_name("build-20261205"));
     }
 
     #[test]

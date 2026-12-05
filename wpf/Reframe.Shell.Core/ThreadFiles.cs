@@ -64,10 +64,22 @@ public static class ThreadFiles
     /// <summary>A file's size, or a folder's (every file under it; links are not followed).</summary>
     static (long Bytes, int Files) Size(string path)
     {
-        if (File.Exists(path)) return (Safe(() => new FileInfo(path).Length), 1);
-        if (!Directory.Exists(path)) return (0, 0);
+        var (bytes, files, _) = Walk(path);
+        return (bytes, files);
+    }
+
+    /// <summary>A file's or folder's size, file count and newest write (UTC; the folder's own when it is empty).</summary>
+    internal static (long Bytes, int Files, DateTime NewestUtc) Walk(string path)
+    {
+        if (File.Exists(path))
+        {
+            var info = new FileInfo(path);
+            return Safe(() => (info.Length, 1, info.LastWriteTimeUtc));
+        }
+        if (!Directory.Exists(path)) return (0, 0, DateTime.MinValue);
         long bytes = 0;
         var files = 0;
+        var newest = Safe(() => Directory.GetLastWriteTimeUtc(path));
         var options = new EnumerationOptions { RecurseSubdirectories = true, IgnoreInaccessible = true, AttributesToSkip = FileAttributes.ReparsePoint };
         try
         {
@@ -75,12 +87,13 @@ public static class ThreadFiles
             {
                 bytes += file.Length;
                 files++;
+                if (file.LastWriteTimeUtc > newest) newest = file.LastWriteTimeUtc;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
         }
-        return (bytes, files);
+        return (bytes, files, newest);
     }
 
     /// <summary>"12.3 MB", "512 KB", "40 B".</summary>
