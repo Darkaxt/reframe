@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a25825064c0efee7be07fdf6f435e221a8ba0a97",
+  "sourceBase": "a5b2c90cbaf82c420bcf5df58766b0e1802d1658",
   "scope": "sidebar drag through drag and drop",
   "inputHashes": [
     {
@@ -15,6 +15,10 @@
     {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
+    },
+    {
+      "file": "maintenance/windows/stop-managed.ps1",
+      "sha256": "6f8f3e8fcf5ca1bed559463cf42fec4434b1367bc8c3cbdc0b76b15da5172680"
     },
     {
       "file": "package.json",
