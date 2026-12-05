@@ -30,7 +30,7 @@ do {
   if($child.Name -ieq 'reframe-ptyhost.exe' -or $child.Name -ieq 'reframe-host.exe'){$hosts+=[int]$child.ProcessId;continue}
   # The app's model lookup (agy models, hidden, at most a minute) and its children: the quit ends them, and it is waited for below.
   if($child.Name -ieq 'agy.exe' -or $child.ParentProcessId -in $helperIds){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$helperIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
-  if($child.ExecutablePath -cne $active.executable){throw 'Unknown owned child; inspect its lifecycle first.'}
+  if($child.ExecutablePath -cne $active.executable){throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath); inspect its lifecycle first."}
   $handle=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
   if($handle){if($handle.Path -cne $active.executable -or $handle.StartTime.ToUniversalTime().Ticks -lt $primary.StartTime.ToUniversalTime().Ticks){throw 'Child identity differs'};$owned+=$handle}
   $ids+=$child.ProcessId

@@ -101,7 +101,10 @@ sealed class SessionSidebar : Border
         public bool Moving { get; set; }
         public ChatRow? Target { get; set; }
         public bool TopLevel { get; set; }
+        public bool Dropped { get; set; }
     }
+    /// <summary>The data format of a sidebar row's drag (the window's drag watch leaves it alone).</summary>
+    public const string RowDragFormat = "reframe-sidebar-row";
     RowDrag? rowDrag;
     const string DropZoneTag = "drop-zone";
 
@@ -136,12 +139,6 @@ sealed class SessionSidebar : Border
         CommandBindings.Add(new CommandBinding(SearchCommands.Clear, (_, _) => Search.Clear()));
         PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.Escape && rowDrag is { Moving: true })
-            {
-                ReleaseMouseCapture();
-                e.Handled = true;
-                return;
-            }
             if (e.Key != Key.Escape || selected.Count < 2) return;
             selected = [];
             UpdateSelection();
@@ -186,59 +183,79 @@ sealed class SessionSidebar : Border
         {
             if (rowDrag is { Moving: false }) rowDrag = null;
         };
-        MouseMove += (_, e) =>
-        {
-            if (rowDrag is { Moving: true }) DragMove(e);
-        };
-        MouseLeftButtonUp += (_, e) =>
+        // The drag itself is Windows' drag and drop (DoDragDrop): its own loop ends it however the button is released
+        // (anywhere, even outside the window) or on Esc, so no capture of the sidebar's can outlive it.
+        AllowDrop = true;
+        DragOver += (_, e) => DragOverRows(e);
+        DragEnter += (_, e) => DragOverRows(e);
+        DragLeave += (_, e) =>
         {
             if (rowDrag is not { Moving: true } drag) return;
-            var drop = drag.Target is not null || drag.TopLevel;
-            ReleaseMouseCapture();
-            if (drop) Moved?.Invoke(drag.Chat, drag.Target);
+            (drag.Target, drag.TopLevel) = (null, false);
+            ShowDrop();
+        };
+        Drop += (_, e) =>
+        {
+            if (rowDrag is not { Moving: true } drag || !e.Data.GetDataPresent(RowDragFormat)) return;
+            DragOverRows(e);
+            drag.Dropped = drag.Target is not null || drag.TopLevel;
             e.Handled = true;
         };
-        LostMouseCapture += (_, _) => EndDrag();
     }
 
     // ---------- dragging a thread under another ----------
 
-    void DragMove(MouseEventArgs e)
+    /// <summary>A pressed row moved: past the system's threshold, the drag starts (and runs until it ends).</summary>
+    void DragMove(MouseEventArgs e, DependencyObject source)
     {
-        if (rowDrag is not { } drag) return;
+        if (rowDrag is not { Moving: false } drag) return;
         if (e.LeftButton != MouseButtonState.Pressed)
         {
-            if (drag.Moving) ReleaseMouseCapture();
             rowDrag = null;
             return;
         }
         var p = e.GetPosition(content);
-        if (!drag.Moving)
+        if (Math.Abs(p.X - drag.Start.X) < SystemParameters.MinimumHorizontalDragDistance
+            && Math.Abs(p.Y - drag.Start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
+        drag.Moving = true;
+        ShowDrop();
+        try
         {
-            if (Math.Abs(p.X - drag.Start.X) < SystemParameters.MinimumHorizontalDragDistance
-                && Math.Abs(p.Y - drag.Start.Y) < SystemParameters.MinimumVerticalDragDistance) return;
-            // Taken by the sidebar, so the row's click (open) does not happen when the drag ends.
-            drag.Moving = true;
-            if (!CaptureMouse())
-            {
-                rowDrag = null;
-                return;
-            }
+            DragDrop.DoDragDrop(source, new DataObject(RowDragFormat, drag.Chat.Key), DragDropEffects.Move);
         }
-        (drag.Target, drag.TopLevel) = DropAt(drag, p);
+        finally
+        {
+            rowDrag = null;
+            ShowDrop();
+        }
+        // After the drag's loop: the move redraws the list, which must not happen under it.
+        if (drag.Dropped) Moved?.Invoke(drag.Chat, drag.Target);
+        e.Handled = true;
+    }
+
+    void DragOverRows(DragEventArgs e)
+    {
+        e.Handled = true;
+        if (rowDrag is not { Moving: true } drag || !e.Data.GetDataPresent(RowDragFormat))
+        {
+            e.Effects = DragDropEffects.None;
+            return;
+        }
+        (drag.Target, drag.TopLevel) = DropAt(drag, e.GetPosition(content), e.GetPosition);
+        e.Effects = drag.Target is not null || drag.TopLevel ? DragDropEffects.Move : DragDropEffects.None;
         ShowDrop();
     }
 
     /// <summary>What lies under the pointer: a row of the same project (its middle third: under that thread; its top or
     /// bottom third: between rows, the top level), or the project's header or free space (the top level).</summary>
-    (ChatRow? Target, bool TopLevel) DropAt(RowDrag drag, Point p)
+    (ChatRow? Target, bool TopLevel) DropAt(RowDrag drag, Point p, Func<IInputElement, Point> at)
     {
         for (var node = content.InputHitTest(p) as DependencyObject; node is not null; node = VisualTreeHelper.GetParent(node))
         {
             if (node is Border { Tag: ChatRow row } border && rows.ContainsKey(row.Key + "|" + row.Section))
             {
                 if (!SameWorkspace(drag.Chat, row)) return (null, false);
-                var y = Mouse.GetPosition(border).Y;
+                var y = at(border).Y;
                 var middle = y > border.ActualHeight / 3 && y < border.ActualHeight * 2 / 3;
                 if (middle && row.Key != drag.Chat.Key) return CanMove?.Invoke(drag.Chat, row) == true ? (row, false) : (null, false);
                 return (null, CanMove?.Invoke(drag.Chat, null) == true);
@@ -256,7 +273,7 @@ sealed class SessionSidebar : Border
         a.Section == b.Section && (a.Section != "recents" || Workspaces.WorkspaceKey(a.Chat.Cwd) == Workspaces.WorkspaceKey(b.Chat.Cwd));
 
     /// <summary>The drag drawn: the dragged row faded, the row it would go under ringed in the accent colour, or for
-    /// the top level the project's header ringed (in Recents, the dragged row itself); a "no" cursor where it cannot go.</summary>
+    /// the top level the project's header ringed (in Recents, the dragged row itself). The cursor is drag and drop's.</summary>
     void ShowDrop()
     {
         foreach (var row in rows.Values)
@@ -265,7 +282,6 @@ sealed class SessionSidebar : Border
             if (row.Tag is ChatRow) row.Opacity = 1;
         }
         if (rowDrag is not { Moving: true } drag) return;
-        Cursor = drag.Target is null && !drag.TopLevel ? Cursors.No : Cursors.Hand;
         var own = rows.GetValueOrDefault(drag.Chat.Key + "|" + drag.Chat.Section);
         if (own is not null) own.Opacity = 0.5;
         var ring = drag.Target is { } target ? rows.GetValueOrDefault(target.Key + "|" + target.Section)
@@ -275,14 +291,6 @@ sealed class SessionSidebar : Border
         if (ring is null) return;
         ring.BorderBrush = B("accentBrush");
         ring.Background = B("selectedBrush");
-    }
-
-    void EndDrag()
-    {
-        if (rowDrag is null) return;
-        rowDrag = null;
-        Cursor = null;
-        ShowDrop();
     }
 
     /// <summary>The chat row (its tag) of a visible row by label.</summary>
@@ -541,7 +549,7 @@ sealed class SessionSidebar : Border
                 || e.OriginalSource is FrameworkElement { Tag: TasksMarkTag or BellTag or SubagentsTag }) return;
             rowDrag = new RowDrag(current, e.GetPosition(content));
         };
-        item.PreviewMouseMove += (_, e) => DragMove(e);
+        item.PreviewMouseMove += (_, e) => DragMove(e, item);
         item.MouseRightButtonUp += (_, e) =>
         {
             Menu(Current(), item);
