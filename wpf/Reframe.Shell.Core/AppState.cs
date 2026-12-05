@@ -122,6 +122,9 @@ public sealed class SessionRecord : StateObject
     /// <summary>Where the sidebar lists it, set by dragging its row: null under <see cref="OpenedBy"/>, "" at the top level,
     /// or a thread's id. Display only: who owns it stays <see cref="OpenedBy"/>.</summary>
     public string? SidebarParent { get; set; }
+    /// <summary>True while its opener awaits its report (<see cref="SubthreadReports"/>): kept here so a reload or an
+    /// update restart while it works does not lose the wait.</summary>
+    public bool? AwaitsReport { get; set; }
     /// <summary>Its notifications: true on, false muted, null its default (<see cref="Notifications.Muted"/>).</summary>
     public bool? Notify { get; set; }
 }

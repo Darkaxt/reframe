@@ -203,6 +203,7 @@ public static class StateParser
         s.Used = o.OptBool("used");
         s.OpenedBy = o.OptStr("openedBy");
         s.SidebarParent = o.OptStr("sidebarParent");
+        s.AwaitsReport = o.OptBool("awaitsReport");
         s.Notify = o.OptBool("notify");
         o.KeepExtra(s);
         return s;
