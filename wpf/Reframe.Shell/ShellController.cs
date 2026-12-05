@@ -285,6 +285,7 @@ sealed partial class ShellController
                 HostStatus[listed.SessionId] = listed;
                 BackgroundStatusChanged(listed.SessionId);
             }
+            if (Writable) RestoreAwaitedReports();
         }
         catch (HostServiceException e)
         {
