@@ -142,18 +142,18 @@ public sealed class OverviewPane : Border
         body.Children.Add(TimelineSection());
     }
 
-    static Border Card(UIElement child) => new()
+    internal static Border Card(UIElement child) => new()
     {
         Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1),
         CornerRadius = (CornerRadius)Application.Current.FindResource("radiusCorner"), Padding = new Thickness(16), Child = child,
     };
 
-    static TextBlock Heading(string text) => new()
+    internal static TextBlock Heading(string text) => new()
     {
         Text = text, FontSize = 14, FontWeight = FontWeights.SemiBold, Margin = new Thickness(0, 0, 0, 10),
     };
 
-    static TextBlock Muted(string text, double size = 12) => new() { Text = text, FontSize = size, Foreground = B("mutedBrush") };
+    internal static TextBlock Muted(string text, double size = 12) => new() { Text = text, FontSize = size, Foreground = B("mutedBrush") };
 
     /// <summary>A segmented switch of the toolbar's look (accent border on the chosen one).</summary>
     static StackPanel Segmented<T>(string name, IEnumerable<(T Value, string Text)> options, T chosen, Action<T> choose)
@@ -294,7 +294,7 @@ public sealed class OverviewPane : Border
     }
 
     /// <summary>A card button: surface, border, the accent border on hover; a disabled one is just not highlighted.</summary>
-    static ControlTemplate CardTemplate()
+    internal static ControlTemplate CardTemplate()
     {
         var template = new ControlTemplate(typeof(Button));
         var border = new FrameworkElementFactory(typeof(Border), "Card");

@@ -98,6 +98,7 @@ public partial class MainWindow : Window
         sessionsButton.Click += (_, _) => ToggleSidebar();
         left.Children.Add(sessionsButton);
         left.Children.Add(OverviewButton());
+        left.Children.Add(DiskButton());
         var newWindowButton = ToolbarButton("window", "New window", "New window (Ctrl+Shift+N)");
         newWindowButton.Click += (_, _) => NewWindow();
         left.Children.Add(newWindowButton);
@@ -167,6 +168,7 @@ public partial class MainWindow : Window
         Grid.SetColumn(layoutColumn, 1);
         workspace.Children.Add(layoutColumn);
         AddOverview(workspace, layoutColumn);
+        AddDisk(workspace);
         root.Children.Add(workspace);
         PreviewKeyDown += (_, e) => LayoutKeys(e);
         PreviewKeyDown += (_, e) => SettingsKeys(e);

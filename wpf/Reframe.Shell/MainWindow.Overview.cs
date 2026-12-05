@@ -67,13 +67,22 @@ public partial class MainWindow
     {
         // The host's index (a capture sets its fixture's instead).
         if (show && fixture is null) overview.SetSource(services?.Overview);
+        if (show) disk.Visibility = Visibility.Collapsed;
         overview.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        PanesChanged();
+    }
+
+    /// <summary>The Overview or the Disk pane shown (one at a time): the layout hidden under it, its button lit.</summary>
+    void PanesChanged()
+    {
+        if (overviewButton is not null) overviewButton.BorderBrush = overview.Visibility == Visibility.Visible ? B("accentBrush") : B("border-strongBrush");
+        if (diskButton is not null) diskButton.BorderBrush = disk.Visibility == Visibility.Visible ? B("accentBrush") : B("border-strongBrush");
+        var covered = overview.Visibility == Visibility.Visible || disk.Visibility == Visibility.Visible;
         // Hidden, not collapsed: the tiles keep their size. Shown again, they are fitted (a snapshot that came while
         // hidden kept its own size).
-        if (overviewCovers is null || overviewCovers.Visibility == (show ? Visibility.Hidden : Visibility.Visible)) return;
-        overviewCovers.Visibility = show ? Visibility.Hidden : Visibility.Visible;
-        if (!show) Relayout();
-        if (overviewButton is not null) overviewButton.BorderBrush = show ? B("accentBrush") : B("border-strongBrush");
+        if (overviewCovers is null || overviewCovers.Visibility == (covered ? Visibility.Hidden : Visibility.Visible)) return;
+        overviewCovers.Visibility = covered ? Visibility.Hidden : Visibility.Visible;
+        if (!covered) Relayout();
     }
 
     /// <summary>--diag-capture with tools/visual/fixtures/overview.json: the pane from the fixture's answers, complete
