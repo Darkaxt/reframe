@@ -44,7 +44,7 @@ public class TranscriptImagesTests
             Assert.Equal(2, moved.Images);
             Assert.Equal(1, moved.Files);
             Assert.Equal(1, moved.LinesChanged);
-            Assert.True(moved.BytesAfter < moved.BytesBefore / 2);
+            Assert.True(moved.BytesBefore - moved.BytesAfter > 2 * data.Length - 1000);
             var now = File.ReadAllText(file).Split('\n');
             Assert.Equal(6, now.Length);
             Assert.Equal(lines[1..], now[1..5]);
