@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b2796d425b011b50cc96e8fcb9122cb013ae7cff",
-  "scope": "prompt history",
+  "sourceBase": "e8c23532b8909b26044f86a818280c61d923fd12",
+  "scope": "transcript history (step 3)",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.192.md",
-      "sha256": "fd2490ad981389bb74245be6f7681387cd25cfc3f7be37a2029a2d8149715caa"
+      "file": "docs/releases/v0.11.0-claudegpt.193.md",
+      "sha256": "fdbe6e245837c22a5fa6e73b7615b9b36a0faab59b420bc213ea753b788a5551"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,15 +18,67 @@
     },
     {
       "file": "package.json",
-      "sha256": "542b55aa873b6e29b018c82d1b97e237e3ee5e0af5c748d989e7be5a4c5099ae"
+      "sha256": "b326b305961e710a32cdeb829a50681287f3c19c758e6a3a37acbd732aeb39c2"
+    },
+    {
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "7218c5ab33f26da54835c8fbdd03de2b5169b1a604179640325853d148458e48"
     },
     {
       "file": "wpf/Reframe.Shell.Core/PromptHistory.cs",
       "sha256": "d0eaf88810c601cbf37572f0ccfe945cc094ac1b6d644e02ed06fc2f2d62858b"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/ThreadFiles.cs",
+      "sha256": "c0abc4c03db45820045de5f2551584d51402843ff2f3c55218238c3f4330646f"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptHistory.cs",
+      "sha256": "30d490a1fadbe2cd36886f9387afacc5babff821ac25e7b472c6ae9b18395a72"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptImages.cs",
+      "sha256": "fae7e31ec11245ffcc35b1e8ed525a863ce077fb1acd02cb9dc6f3e9330ecc5a"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptIndex.cs",
+      "sha256": "30b35d6b78b17c4e032b6e0385ab70118e01622f59ac34048653b3fee320f1a3"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptKeep.cs",
+      "sha256": "929b886480f81c1b76aae6077de7f5c8651522d6a88dbecef7f7237076f57566"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptReader.cs",
+      "sha256": "2694519be8362deba7df4c9b51f7547b70c68eeb5cf29fe2fc0452cb77a8c558"
+    },
+    {
       "file": "wpf/Reframe.Shell.Tests/PromptHistoryTests.cs",
       "sha256": "b2d4903c28ffc73fa7ac464a4b66e70715b1dca09971ab10c5f3a4a5b71ced75"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/TranscriptHistoryTests.cs",
+      "sha256": "bf44df196112485e932a1f4c9507bfda9f3b30687184ddf70b52fa65333f3cdb"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/TranscriptImagesTests.cs",
+      "sha256": "d5b8c65b028db7d4a144211d954c299fb2b9c973255fefb0b890c9894613846c"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ChatView.cs",
+      "sha256": "ab4b01d0c60e2d713cef954998dd27e760fb7dba646a2c9537f2125dabc9f9ee"
+    },
+    {
+      "file": "wpf/Reframe.Shell/DiskPane.cs",
+      "sha256": "f9f25b84643b3b5de97482ceb61a6a2b8c29e6a77ee6426ef3416dac5691ad66"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.Disk.cs",
+      "sha256": "1426055ba46ed11c81a64642b875e8824a814ae1b1e106ff2bb866dc3c78468b"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Images.cs",
+      "sha256": "3ba3cc5741bee03047952f43417c43a77661cc2a1584aff7c63ec5c411e03cb2"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.PromptHistory.cs",
