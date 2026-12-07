@@ -90,15 +90,16 @@ sealed partial class ShellController
             System.Diagnostics.Trace.WriteLine($"update: reload through {launcher}");
             // The launcher checks the release and the clients before the shell is back (up to about 20 s): say so, or it looks like a crash.
             toasts?.Show("", "Reframe is reloading", "It comes back in a few seconds. Your sessions keep running.");
-            Restart(new InstalledUpdate(AboutDialog.Version, exe), [App.RelaunchArgument, launcher]);
+            // The launcher picks the release to start, so there is no version to name here.
+            Restart(new InstalledUpdate(AboutDialog.Version, exe), [App.RelaunchArgument, launcher], throughLauncher: true);
             return;
         }
         Restart(PendingUpdate() ?? new InstalledUpdate(AboutDialog.Version, exe));
     }
 
-    void Restart(InstalledUpdate update, IReadOnlyList<string>? arguments = null)
+    void Restart(InstalledUpdate update, IReadOnlyList<string>? arguments = null, bool throughLauncher = false)
     {
-        System.Diagnostics.Trace.WriteLine($"update: restarting into {update.Version}");
+        System.Diagnostics.Trace.WriteLine(throughLauncher ? "update: restarting through the launcher" : $"update: restarting into {update.Version}");
         var start = new ProcessStartInfo(update.Executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(update.Executable)! };
         foreach (var a in arguments ?? Environment.GetCommandLineArgs().Skip(1).ToArray()) start.ArgumentList.Add(a);
         start.ArgumentList.Add("--after-pid");
