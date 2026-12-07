@@ -11,7 +11,8 @@ public sealed record TranscriptRead(IReadOnlyList<string> Lines, long NewOffset,
 /// <summary>
 /// Tails a UTF-8 JSONL transcript by byte offset. Only complete lines (ended by a newline) are returned; a partial
 /// last line stays unread until its newline arrives. A file shorter than the offset means it was truncated or
-/// rewritten (compaction), so reading restarts at 0. A rewrite that is not shorter cannot be detected here.
+/// rewritten (compaction), so reading restarts at 0. A rewrite that is not shorter cannot be detected here. The part of
+/// the conversation Reframe moved out of the transcript (<see cref="TranscriptHistory"/>) is read as its start.
 /// </summary>
 public static class TranscriptReader
 {
@@ -23,7 +24,7 @@ public static class TranscriptReader
     {
         try
         {
-            using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var stream = TranscriptHistory.Open(path);
             return Read(stream, offset);
         }
         catch (FileNotFoundException)
@@ -40,7 +41,7 @@ public static class TranscriptReader
     /// cut by <paramref name="from"/> is left out. For the Chat view's earlier part, loaded when asked for.</summary>
     public static IReadOnlyList<string> ReadRange(string path, long from, long to)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var stream = TranscriptHistory.Open(path);
         from = Math.Max(0, from);
         to = Math.Min(to, stream.Length);
         if (to <= from) return [];
@@ -81,7 +82,7 @@ public static class TranscriptReader
     /// Returns the offset after the last complete line read: where the next read starts.</summary>
     public static long Scan(string path, long from, long to, LineAt each)
     {
-        using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1, FileOptions.SequentialScan);
+        using var stream = TranscriptHistory.Open(path);
         from = Math.Max(0, from);
         to = Math.Min(to, stream.Length);
         if (to <= from) return from;

@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 namespace Reframe.Shell.Core;
 
 /// <summary>What moving a transcript's images (and its request records, <see cref="TranscriptImages.ArchivedKinds"/>) out did.</summary>
-public sealed record ImagesMoved(int Images, int Files, long BytesBefore, long BytesAfter, int LinesChanged, int LinesArchived = 0, long BytesArchived = 0, int Outputs = 0, long BytesOutputs = 0);
+public sealed record ImagesMoved(int Images, int Files, long BytesBefore, long BytesAfter, int LinesChanged, int LinesArchived = 0, long BytesArchived = 0, int Outputs = 0, long BytesOutputs = 0, int LinesHistory = 0, long BytesHistory = 0);
 
 /// <summary>Every move out of one transcript, added up (<see cref="TranscriptImages.LedgerFile"/>, in the images folder
 /// and in the archive folder): the images or lines taken out and how much smaller the transcript became.</summary>
@@ -71,10 +71,12 @@ public static class TranscriptImages
     public static string? MovedFile(string? text) =>
         text is not null && text.StartsWith(MovedPrefix, StringComparison.Ordinal) && text.EndsWith(']') ? text[MovedPrefix.Length..^1] : null;
 
-    /// <summary>Rewrites <paramref name="transcript"/> with its images before the last compaction moved out. The thread
-    /// must not run: the file is checked unchanged (length and time) before it is replaced, and the new one is checked
-    /// line for line (as many lines, every changed line JSON, the part from the last compaction identical, every image
-    /// file written).</summary>
+    /// <summary>Rewrites <paramref name="transcript"/> with its images before the last compaction moved out, and the lines
+    /// there that Claude Code no longer reads moved to the thread's history (<see cref="TranscriptHistory"/>). The new
+    /// file is checked line for line against the old (every line in it, the archive or the history, in order; every changed
+    /// line JSON; the part from the last compaction identical; every image file written). Its thread may be running: what
+    /// it appends meanwhile is taken in after checking the file was only appended to; a file rewritten meanwhile, or
+    /// written to at the very moment of the replacement, is left as it is.</summary>
     public static ImagesMoved Move(string transcript, CancellationToken cancel = default)
     {
         lock (Gate) return MoveNow(transcript, cancel);
@@ -83,12 +85,22 @@ public static class TranscriptImages
     static ImagesMoved MoveNow(string transcript, CancellationToken cancel)
     {
         var info = new FileInfo(transcript);
-        var (length, written) = (info.Length, info.LastWriteTimeUtc);
+        var length = info.Length;
         if (LastBoundary(transcript) is not { } boundary) return new ImagesMoved(0, 0, length, length, 0);
         var folder = FolderOf(transcript);
         var archiveFolder = ArchiveOf(transcript);
         var temp = transcript + ".reframe-images";
         var archiveTemp = transcript + ".reframe-archive";
+        var historyTemp = transcript + ".reframe-history";
+        // Which lines before the last compaction Claude Code no longer reads: they go to the history.
+        var plan = TranscriptKeep.Plan(transcript, boundary);
+        var historyStart = plan is null ? 0 : TranscriptHistory.LineCount(transcript);
+        var turns = new List<TranscriptHistory.Turn>();
+        var scratch = new TranscriptModel();
+        var historyLines = 0;
+        long historyBytes = 0;
+        // The end of what was read, to tell an append (a running thread's) from a rewrite.
+        var tail = new MemoryStream();
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = new StringBuilder();
         var kinds = new SortedDictionary<string, int>(StringComparer.Ordinal);
@@ -103,20 +115,37 @@ public static class TranscriptImages
             using (var input = new FileStream(transcript, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20))
             using (var output = new FileStream(temp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
             using (var archive = new GZipStream(new FileStream(archiveTemp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20), CompressionLevel.Optimal))
+            using (var history = new FileStream(historyTemp, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
             {
                 long position = 0;
                 foreach (var line in Lines(input))
                 {
                     cancel.ThrowIfCancellationRequested();
+                    // What a running thread appends meanwhile is taken after the check below, not here.
+                    if (position + line.Length > length || line[^1] != (byte)'\n')
+                    {
+                        length = position;
+                        break;
+                    }
                     lines++;
                     var before = position < boundary;
                     position += line.Length;
+                    tail.SetLength(0);
+                    tail.Write(line, Math.Max(0, line.Length - TailCheck), Math.Min(line.Length, TailCheck));
                     if (before && Archivable(line) is { } kind)
                     {
                         archive.Write(line);
                         archived++;
                         archivedBytes += line.Length;
                         kinds[kind] = kinds.GetValueOrDefault(kind) + 1;
+                    }
+                    else if (before && plan is not null && plan[lines - 1])
+                    {
+                        // To the history, with its images moved out too (its outputs stay: the history is compressed).
+                        history.Write(Worth(line) && Rewrite(line, folder, files, index, null, ref images) is { } lighter ? lighter : line);
+                        historyLines++;
+                        historyBytes += line.Length;
+                        if (Contains(line, "\"type\":\"user\""u8) && Turn(line, historyStart + historyLines, scratch) is { } turn) turns.Add(turn);
                     }
                     else if (before && Worth(line) && Rewrite(line, folder, files, index, outputs, ref images) is { } rewritten)
                     {
@@ -125,17 +154,20 @@ public static class TranscriptImages
                     }
                     else output.Write(line);
                 }
+                // A running thread's appends since the read: copied as they are (they come after the compaction).
+                CatchUp(transcript, output, ref length, tail.ToArray(), ref lines);
             }
-            if (changed == 0 && archived == 0)
+            if (changed == 0 && archived == 0 && historyLines == 0)
             {
                 File.Delete(temp);
                 File.Delete(archiveTemp);
+                File.Delete(historyTemp);
                 return new ImagesMoved(0, 0, length, length, 0);
             }
-            Verify(transcript, temp, archived > 0 ? archiveTemp : null, lines, boundary, files.Concat(outputs.Files));
-            info.Refresh();
-            if (info.Length != length || info.LastWriteTimeUtc != written)
-                throw new IOException("the transcript changed while its images were moved (its thread ran?); nothing was replaced");
+            Verify(transcript, temp, archived > 0 ? archiveTemp : null, historyLines > 0 ? historyTemp : null, plan, lines, length, boundary, files.Concat(outputs.Files));
+            // Appended to since: taken in too, checked against what was read.
+            using (var output = new FileStream(temp, FileMode.Append, FileAccess.Write, FileShare.None, 1 << 20))
+                CatchUp(transcript, output, ref length, tail.ToArray(), ref lines);
             var now = DateTimeOffset.UtcNow;
             string? archiveFile = null;
             if (archived > 0)
@@ -145,20 +177,29 @@ public static class TranscriptImages
                 File.Move(archiveTemp, archiveFile);
             }
             else File.Delete(archiveTemp);
+            long? historyWas = null;
             try
             {
+                if (historyLines > 0) historyWas = TranscriptHistory.Append(transcript, historyTemp);
+                // The last look: nothing may have come in since the catch-up (a line written now would be lost).
+                info.Refresh();
+                if (info.Length != length) throw new IOException("the transcript was written to while it was replaced; nothing was replaced");
                 File.Move(temp, transcript, overwrite: true);
             }
             catch
             {
-                // The transcript keeps its lines, so the archive of them goes.
+                // The transcript keeps its lines, so the archive and the history of them go.
                 if (archiveFile is not null) File.Delete(archiveFile);
+                if (historyWas is { } was) TranscriptHistory.Undo(transcript, was);
                 throw;
             }
+            File.Delete(historyTemp);
+            // Claude Code's resume shortcut (off on Windows) points into the old file: it is dropped, as its own GC does.
+            File.Delete(Path.Combine(Path.GetDirectoryName(transcript)!, Path.GetFileNameWithoutExtension(transcript), "resume-head.jsonl"));
             var after = new FileInfo(transcript).Length;
             // What the rewritten lines lost, split between images and outputs: the outputs' share is counted in
             // characters' bytes (the line's own escaping may differ a little); when only one of them moved, it is exact.
-            var rest = length - after - archivedBytes;
+            var rest = length - after - archivedBytes - historyBytes;
             var outputsSaved = outputs.Count == 0 ? 0 : images == 0 ? rest : Math.Min(outputs.Saved, rest);
             if (images > 0)
             {
@@ -171,14 +212,54 @@ public static class TranscriptImages
                 AppendArchiveIndex(archiveFolder, archiveFile, archived, archivedBytes, kinds, now);
                 Record(archiveFolder, 0, archivedBytes, now, archived);
             }
-            return new ImagesMoved(images, files.Count, length, after, changed, archived, archivedBytes, outputs.Count, outputsSaved);
+            if (historyLines > 0)
+            {
+                TranscriptHistory.AppendIndex(transcript, turns, historyStart + 1, historyLines, now);
+                Record(TranscriptHistory.FolderOf(transcript), 0, historyBytes, now, historyLines);
+            }
+            return new ImagesMoved(images, files.Count, length, after, changed, archived, archivedBytes, outputs.Count, outputsSaved, historyLines, historyBytes);
         }
         catch
         {
             try { File.Delete(temp); } catch (IOException) { }
             try { File.Delete(archiveTemp); } catch (IOException) { }
+            try { File.Delete(historyTemp); } catch (IOException) { }
             throw;
         }
+    }
+
+    /// <summary>How much of the end of what was read is checked again before a running thread's appends are taken in.</summary>
+    const int TailCheck = 64 * 1024;
+
+    /// <summary>Takes in the whole lines appended to <paramref name="transcript"/> since <paramref name="length"/> (a
+    /// running thread's), after checking the file still ends, at that length, as it did when it was read (only appended
+    /// to, not rewritten); throws when it was rewritten or got shorter.</summary>
+    static void CatchUp(string transcript, Stream output, ref long length, byte[] tail, ref int lines)
+    {
+        using var input = new FileStream(transcript, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete, 1 << 20);
+        if (input.Length < length) throw new IOException("the transcript got shorter while it was moved; nothing was replaced");
+        var check = new byte[tail.Length];
+        input.Seek(length - tail.Length, SeekOrigin.Begin);
+        input.ReadExactly(check);
+        if (!check.AsSpan().SequenceEqual(tail)) throw new IOException("the transcript was rewritten while it was moved; nothing was replaced");
+        if (input.Length == length) return;
+        foreach (var line in Lines(input))
+        {
+            if (line[^1] != (byte)'\n') break;
+            output.Write(line);
+            length += line.Length;
+            lines++;
+        }
+    }
+
+    /// <summary>A moved user line as a turn of the history's index, or null when it is not a message (a tool result).</summary>
+    static TranscriptHistory.Turn? Turn(byte[] line, int at, TranscriptModel scratch)
+    {
+        scratch.Reset();
+        scratch.Append([Encoding.UTF8.GetString(line.AsSpan(0, Trimmed(line)))]);
+        if (scratch.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } user || user.Text.StartsWith("[Image: source:", StringComparison.Ordinal)) return null;
+        DateTimeOffset? when = DateTimeOffset.TryParse(user.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed) ? parsed : null;
+        return new TranscriptHistory.Turn(at, when, TranscriptIndex.IsMine(user.Text), TranscriptIndex.Snippet(user.Text));
     }
 
     /// <summary>The line's type when it goes to the archive (<see cref="ArchivedKinds"/>), else null; cheap byte checks first.</summary>
@@ -273,7 +354,7 @@ public static class TranscriptImages
     static bool Contains(byte[] line, ReadOnlySpan<byte> what) => line.AsSpan().IndexOf(what) >= 0;
 
     /// <summary>The line with its images and large tool outputs moved out, or null when it has none to move.</summary>
-    static byte[]? Rewrite(byte[] line, string folder, HashSet<string> files, StringBuilder index, OutputMoves outputs, ref int images)
+    static byte[]? Rewrite(byte[] line, string folder, HashSet<string> files, StringBuilder index, OutputMoves? outputs, ref int images)
     {
         JsonNode? root;
         try
@@ -286,7 +367,7 @@ public static class TranscriptImages
         }
         if (root is not JsonObject entry || (string?)entry["type"] != "user") return null;
         var moved = 0;
-        var outputsBefore = outputs.Count;
+        var outputsBefore = outputs?.Count ?? 0;
         var when = Time((string?)entry["timestamp"]);
         if (entry["message"]?["content"] is JsonArray content)
         {
@@ -310,16 +391,16 @@ public static class TranscriptImages
                                 index.Append($"- {when} · tool result · {Path.GetFileName(file)}\n");
                                 moved++;
                             }
-                    outputs.Result(block);
+                    outputs?.Result(block);
                 }
             }
         }
         if (entry["toolUseResult"] is { } display)
         {
             moved += MoveStrings(display, folder, files);
-            outputs.Strings(display);
+            outputs?.Strings(display);
         }
-        if (moved == 0 && outputs.Count == outputsBefore) return null;
+        if (moved == 0 && (outputs?.Count ?? 0) == outputsBefore) return null;
         images += moved;
         var text = root.ToJsonString(Write);
         var ending = line.AsSpan().EndsWith("\r\n"u8) ? "\r\n" : line.AsSpan().EndsWith("\n"u8) ? "\n" : "";
@@ -486,7 +567,7 @@ public static class TranscriptImages
     /// <summary>Every line of <paramref name="original"/> is in <paramref name="rewritten"/> (the same, or, before the last
     /// compaction, rewritten as JSON), or, when it is an archived kind before the last compaction, the same in the gzip
     /// <paramref name="archive"/>, in order.</summary>
-    static void Verify(string original, string rewritten, string? archive, int lines, long boundary, IEnumerable<string> files)
+    static void Verify(string original, string rewritten, string? archive, string? history, System.Collections.BitArray? plan, int lines, long length, long boundary, IEnumerable<string> files)
     {
         foreach (var file in files)
             if (!File.Exists(file)) throw new IOException($"an image was not written: {file}");
@@ -496,9 +577,11 @@ public static class TranscriptImages
         using var left = Lines(a).GetEnumerator();
         using var right = Lines(b).GetEnumerator();
         using var kept = c is null ? null : Lines(c).GetEnumerator();
+        using var d = history is null ? null : new FileStream(history, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20);
+        using var moved = d is null ? null : Lines(d).GetEnumerator();
         long position = 0;
         var count = 0;
-        while (left.MoveNext())
+        while (position < length && left.MoveNext())
         {
             count++;
             var x = left.Current;
@@ -510,8 +593,10 @@ public static class TranscriptImages
                     throw new IOException($"line {count} is not in the archive as it was");
                 continue;
             }
-            if (!right.MoveNext()) throw new IOException("the rewritten transcript is shorter");
-            var y = right.Current;
+            var toHistory = !after && plan is not null && plan[count - 1];
+            if (toHistory && (moved is null || !moved.MoveNext())) throw new IOException($"line {count} is not in the history");
+            if (!toHistory && !right.MoveNext()) throw new IOException("the rewritten transcript is shorter");
+            var y = toHistory ? moved!.Current : right.Current;
             if (x.AsSpan().SequenceEqual(y)) continue;
             if (after) throw new IOException($"line {count} after the last compaction changed");
             try
@@ -525,6 +610,7 @@ public static class TranscriptImages
         }
         if (right.MoveNext() || count != lines) throw new IOException("the rewritten transcript has more lines");
         if (kept is not null && kept.MoveNext()) throw new IOException("the archive has more lines");
+        if (moved is not null && moved.MoveNext()) throw new IOException("the history has more lines");
     }
 
     /// <summary>The length of a line without its line ending.</summary>
