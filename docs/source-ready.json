@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "9ce9d56944a8cd08b54c4be042b47ae75cecde59",
+  "sourceBase": "8cbec77edb506a57d3293bab4166f499e8b9d0c5",
   "scope": "transcript archive and tool outputs (#223 steps 1-2)",
   "inputHashes": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/TranscriptImagesTests.cs",
-      "sha256": "dbb57f0cf3bb5fb9ddf879dcd93a26c4b3550e68b55083e2a6a78aca2c9f1ffb"
+      "sha256": "bfaadab193e8d25be1235f02e7f1ee709a10e7232879ad11d52587bf7b9e0017"
     },
     {
       "file": "wpf/Reframe.Shell/DiskPane.cs",
