@@ -351,7 +351,11 @@ const MESSAGING: &str = "To give another Reframe thread a message (Claude, ChatG
     message_thread with its name; an ended thread gets it when it next starts, or now with wake: true. A message \
     starting with \"[message from the Reframe thread ...]\" came that way: answer with message_thread to that name \
     when an answer is wanted. To see what another thread has been doing, use read_thread. To hand work to another \
-    model (GPT, Gemini or another Claude), open a thread with open_thread: its tool description says how.";
+    model (GPT, Gemini or another Claude), open a thread with open_thread: its tool description says how. In a Claude \
+    or ChatGPT thread, the conversation before its last compaction is moved out of the transcript into \
+    <projects folder>/<project>/<session id>/history/history.jsonl (the session id is $CLAUDE_CODE_SESSION_ID), the \
+    lines as they were; index.md beside it lists each earlier turn with its time and line there. Grep or read it when \
+    you need something from before the compaction.";
 
 fn message_tool() -> Value {
     json!({

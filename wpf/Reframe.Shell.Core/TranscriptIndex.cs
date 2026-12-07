@@ -33,7 +33,7 @@ public sealed class TranscriptIndex
         var reset = false;
         try
         {
-            if (new FileInfo(path).Length < from)
+            if (TranscriptHistory.Length(path) < from)
             {
                 from = 0;
                 reset = true;

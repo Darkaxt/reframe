@@ -228,7 +228,7 @@ public sealed class DiskPane : Border
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
         var button = new Button
         {
-            Style = S("ToolbarButton"), Content = new TextBlock { Text = busy ? "Moving…" : "Move old images, outputs and request records out of the transcript", Style = S("Text12") },
+            Style = S("ToolbarButton"), Content = new TextBlock { Text = busy ? "Moving…" : "Move the conversation before the last compaction out of the transcript", Style = S("Text12") },
             Padding = new Thickness(10, 3, 10, 3), IsEnabled = can,
             ToolTip = "Writes the images of the part before the last compaction to the thread's images folder, once each, and leaves a "
                 + "reference in their place; that part's API request records and progress lines, which Claude Code drops at a "
@@ -286,7 +286,7 @@ public sealed class DiskPane : Border
     {
         if (!ThreadFiles.IsMoved(group)) return "";
         var list = $" · listed in {TranscriptImages.IndexFile}";
-        var what = group.Name switch { ThreadFiles.MovedImages => "images moved", ThreadFiles.MovedOutputs => "tool outputs moved", _ => "lines archived (gzip)" };
+        var what = group.Name switch { ThreadFiles.MovedImages => "images moved", ThreadFiles.MovedOutputs => "tool outputs moved", ThreadFiles.MovedHistory => "lines moved (NTFS-compressed)", _ => "lines archived (gzip)" };
         if (group.Name == ThreadFiles.MovedOutputs) list = "";
         return group.Moved is { } m
             ? $" · {(group.Name == ThreadFiles.MovedImages ? m.Images : m.Lines):N0} {what} in {m.Moves} move{(m.Moves == 1 ? "" : "s")}, last {m.LastMoved.ToLocalTime():d MMM HH:mm}; the transcript is {ThreadFiles.Bytes(m.BytesSaved)} smaller{list}"

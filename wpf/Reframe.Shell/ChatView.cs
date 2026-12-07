@@ -495,7 +495,7 @@ sealed class ChatView : Border
             {
                 // First read: only the end of the transcript.
                 long end;
-                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) end = LastLineEnd(stream);
+                using (var stream = TranscriptHistory.Open(file)) end = LastLineEnd(stream);
                 var lines = new List<string>();
                 var first = -1L;
                 end = TranscriptReader.Scan(file, Math.Max(0, end - InitialTail), end, (at, line) =>
@@ -552,7 +552,7 @@ sealed class ChatView : Border
     }
 
     /// <summary>The offset after the last complete line (where the next tail read starts).</summary>
-    static long LastLineEnd(FileStream stream)
+    static long LastLineEnd(Stream stream)
     {
         var length = stream.Length;
         var buffer = new byte[64 * 1024];
@@ -660,7 +660,7 @@ sealed class ChatView : Border
         if (loadingEarlier || attached || path is not { } file) return;
         indexWanted = true;
         long length;
-        try { length = new FileInfo(file).Length; }
+        try { length = TranscriptHistory.Length(file); }
         catch (IOException) { return; }
         // Up to the next turn a chunk on (or a chunk on while the index has not got there yet), or the end.
         var to = index.Scanned < offset + Chunk && offset + Chunk < length ? offset + Chunk
@@ -675,7 +675,7 @@ sealed class ChatView : Border
     void JumpTo(long mark)
     {
         if (loadingEarlier) return;
-        var to = index.TurnAtOrAfter(mark + 2L * Chunk) is { } next && path is { } file && next < new FileInfo(file).Length ? next : long.MaxValue;
+        var to = index.TurnAtOrAfter(mark + 2L * Chunk) is { } next && path is { } file && next < TranscriptHistory.Length(file) ? next : long.MaxValue;
         _ = LoadWindow(mark, to, Placement.First);
     }
 
@@ -713,7 +713,7 @@ sealed class ChatView : Border
                 var loaded = new TranscriptModel();
                 loaded.Append(lines);
                 long tailAt;
-                using (var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) tailAt = LastLineEnd(stream);
+                using (var stream = TranscriptHistory.Open(file)) tailAt = LastLineEnd(stream);
                 return (loaded, firstAt < 0 ? endAt : firstAt, endAt, tailAt);
             });
             if (!ReferenceEquals(path, file)) return; // another conversation meanwhile
@@ -849,7 +849,7 @@ sealed class ChatView : Border
     string TimelineCountText()
     {
         var mine = index.Marks.Count(m => m.Mine);
-        var reading = indexing || path is { } file && File.Exists(file) && index.Scanned < new FileInfo(file).Length - 1;
+        var reading = indexing || path is { } file && File.Exists(file) && index.Scanned < TranscriptHistory.Length(file) - 1;
         return (mine == 1 ? "1 message" : $"{mine} messages") + (reading ? " so far, reading the conversation…" : "");
     }
 

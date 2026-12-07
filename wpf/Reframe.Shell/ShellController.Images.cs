@@ -7,9 +7,11 @@ using Reframe.Shell.Core;
 namespace Reframe.Shell;
 
 /// <summary>Moving the images and request records out of the part of Claude Code transcripts before their last compaction
-/// (<see cref="TranscriptImages"/>), on its own: every few minutes the sweep takes the threads that do not run and whose
-/// transcript changed since it last looked (and not in the last minutes), one after another, off the UI thread. A start
-/// of the thread being moved cancels the move (nothing is replaced) and waits for it, so a resume is never held up long.
+/// (<see cref="TranscriptImages"/>), with the conversation there that Claude Code no longer reads (to the thread's
+/// history), on its own: every few minutes the sweep takes the threads that do not run or sit idle and whose transcript
+/// changed since it last looked (and not in the last minutes), one after another, off the UI thread. A start of the
+/// thread being moved cancels the move (nothing is replaced) and waits for it, so a resume is never held up long; what a
+/// running thread writes meanwhile is taken in (TranscriptImages.Move).
 /// What was looked at is kept in the profile's transcript-images.json, so a restart does not read every transcript again.</summary>
 sealed partial class ShellController
 {
@@ -39,7 +41,7 @@ sealed partial class ShellController
         try
         {
             var threads = State.Sessions.Values
-                .Where(s => s.Launch.Provider != "gemini" && !string.IsNullOrEmpty(s.ClaudeSessionId) && !Runs(s.Id))
+                .Where(s => s.Launch.Provider != "gemini" && !string.IsNullOrEmpty(s.ClaudeSessionId) && Movable(s.Id))
                 .Select(s => (s.Id, s.ClaudeSessionId)).ToList();
             var home = ClaudeRegistry.Home();
             if (!ledgersFilled)
@@ -53,7 +55,7 @@ sealed partial class ShellController
             foreach (var (id, claudeId, file, stamp) in due)
             {
                 if (Quitting) return;
-                if (Runs(id) || startsPending.Contains(id) || HistoryBusy.Contains(claudeId)) continue;
+                if (!Movable(id) || startsPending.Contains(id) || HistoryBusy.Contains(claudeId)) continue;
                 try
                 {
                     var moved = await MoveImagesAsync(claudeId, file);
@@ -61,6 +63,8 @@ sealed partial class ShellController
                         System.Diagnostics.Trace.WriteLine($"images: moved {moved.Images} image(s) of {id} into {moved.Files} file(s): {moved.BytesBefore} -> {moved.BytesAfter} bytes");
                     if (moved.Outputs > 0)
                         System.Diagnostics.Trace.WriteLine($"outputs: moved {moved.Outputs} tool output(s) of {id}: {moved.BytesOutputs} bytes");
+                    if (moved.LinesHistory > 0)
+                        System.Diagnostics.Trace.WriteLine($"history: moved {moved.LinesHistory} line(s) of {id} to its history: {moved.BytesHistory} bytes; the transcript went {moved.BytesBefore} -> {moved.BytesAfter} bytes");
                     if (moved.LinesArchived > 0)
                         System.Diagnostics.Trace.WriteLine($"archive: archived {moved.LinesArchived} line(s) of {id}: {moved.BytesArchived} bytes; the transcript went {moved.BytesBefore} -> {moved.BytesAfter} bytes");
                     Checked(claudeId, Stamp(file));
@@ -86,6 +90,10 @@ sealed partial class ShellController
             imageSweepRunning = false;
         }
     }
+
+    /// <summary>A thread whose transcript the sweep may rewrite: ended, or running and idle (Claude Code only appends to it
+    /// then, and rarely).</summary>
+    bool Movable(string sessionId) => !Runs(sessionId) || StatusOf(sessionId) == "idle";
 
     /// <summary>Moves one transcript's images; a start of its thread meanwhile calls it off (<see cref="WaitForImages"/>).</summary>
     public async Task<ImagesMoved> MoveImagesAsync(string claudeSessionId, string transcript)
@@ -192,8 +200,9 @@ sealed partial class ShellController
 
     static string Stamp(string file) => Stamp(new FileInfo(file));
     /// <summary>What the sweep remembers of a transcript it looked at. The leading version makes every transcript due once
-    /// again when the sweep learns to move something new (2: request records, progress lines and large tool outputs).</summary>
-    static string Stamp(FileInfo info) => $"2:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+    /// again when the sweep learns to move something new (2: request records, progress lines and large tool outputs; 3: the
+    /// conversation before the last compaction).</summary>
+    static string Stamp(FileInfo info) => $"3:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
 
     static Dictionary<string, string> Seen()
     {

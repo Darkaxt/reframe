@@ -15,9 +15,10 @@ public static class ThreadFiles
     public const string MovedImages = "Moved images";
     public const string ArchivedLines = "Archived request records";
     public const string MovedOutputs = "Moved tool outputs";
+    public const string MovedHistory = "Conversation before the last compaction";
 
     /// <summary>Whether a group holds what Reframe moved out of the transcript.</summary>
-    public static bool IsMoved(ThreadFileGroup group) => group.Name is MovedImages or ArchivedLines or MovedOutputs;
+    public static bool IsMoved(ThreadFileGroup group) => group.Name is MovedImages or ArchivedLines or MovedOutputs or MovedHistory;
 
     public static List<ThreadFileGroup> Measure(string home, string claudeSessionId)
     {
@@ -34,7 +35,7 @@ public static class ThreadFiles
             Add("Transcript", transcript);
             // Images and lines Reframe moved out of the transcript (TranscriptImages) live in the session folder; listed apart.
             var (all, allFiles) = Size(Path.Combine(project, claudeSessionId));
-            var moved = new[] { (MovedImages, TranscriptImages.FolderOf(transcript)), (ArchivedLines, TranscriptImages.ArchiveOf(transcript)), (MovedOutputs, TranscriptImages.OutputsOf(transcript)) }
+            var moved = new[] { (MovedImages, TranscriptImages.FolderOf(transcript)), (ArchivedLines, TranscriptImages.ArchiveOf(transcript)), (MovedOutputs, TranscriptImages.OutputsOf(transcript)), (MovedHistory, TranscriptHistory.FolderOf(transcript)) }
                 .Select(m => (Name: m.Item1, Path: m.Item2, Size: Size(m.Item2))).Where(m => m.Size.Files > 0).ToList();
             var (movedBytes, movedFiles) = (moved.Sum(m => m.Size.Bytes), moved.Sum(m => m.Size.Files));
             if (allFiles > movedFiles)
@@ -91,7 +92,7 @@ public static class ThreadFiles
         if (File.Exists(path))
         {
             var info = new FileInfo(path);
-            return Safe(() => (info.Length, 1, info.LastWriteTimeUtc));
+            return Safe(() => (OnDisk(info), 1, info.LastWriteTimeUtc));
         }
         if (!Directory.Exists(path)) return (0, 0, DateTime.MinValue);
         long bytes = 0;
@@ -102,7 +103,7 @@ public static class ThreadFiles
         {
             foreach (var file in new DirectoryInfo(path).EnumerateFiles("*", options))
             {
-                bytes += file.Length;
+                bytes += OnDisk(file);
                 files++;
                 if (file.LastWriteTimeUtc > newest) newest = file.LastWriteTimeUtc;
             }
@@ -112,6 +113,17 @@ public static class ThreadFiles
         }
         return (bytes, files, newest);
     }
+
+    /// <summary>What a file takes on disk: its length, or less when it is compressed (a thread's history is).</summary>
+    static long OnDisk(FileInfo file)
+    {
+        if ((file.Attributes & FileAttributes.Compressed) == 0) return file.Length;
+        var low = GetCompressedFileSize(file.FullName, out var high);
+        return low == uint.MaxValue && System.Runtime.InteropServices.Marshal.GetLastWin32Error() != 0 ? file.Length : ((long)high << 32) | low;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll", EntryPoint = "GetCompressedFileSizeW", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
+    static extern uint GetCompressedFileSize(string path, out uint high);
 
     /// <summary>"12.3 MB", "512 KB", "40 B".</summary>
     public static string Bytes(long bytes) => bytes switch

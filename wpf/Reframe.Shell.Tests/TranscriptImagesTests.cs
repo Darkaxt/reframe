@@ -27,6 +27,11 @@ public class TranscriptImagesTests
     const string Other = "{\"type\":\"assistant\",\"uuid\":\"x\",\"message\":{\"content\":\"cafe <tag> & 'quote'\"}}";
     const string Compact = """{"type":"system","subtype":"compact_boundary","uuid":"u3"}""";
 
+    /// <summary>A compaction that preserved <paramref name="uuids"/>: those messages stay in the transcript.</summary>
+    static string Kept(params string[] uuids) =>
+        """{"type":"system","subtype":"compact_boundary","uuid":"u3","compactMetadata":{"preservedMessages":{"uuids":IDS}}}"""
+            .Replace("IDS", JsonSerializer.Serialize(uuids));
+
     static string TempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "reframe-images-" + Guid.NewGuid().ToString("N"));
@@ -42,7 +47,7 @@ public class TranscriptImagesTests
         {
             var png = Png(7);
             var data = Convert.ToBase64String(png);
-            string[] lines = [ToolResult(data, "u1"), Pasted(data), Other, Compact, ToolResult(Convert.ToBase64String(Png(9)), "u4")];
+            string[] lines = [ToolResult(data, "u1"), Pasted(data), Other, Kept("u1", "u2", "x"), ToolResult(Convert.ToBase64String(Png(9)), "u4")];
             var file = Path.Combine(dir, "projects", "p", "s1.jsonl");
             File.WriteAllText(file, string.Join("\n", lines) + "\n");
 
@@ -118,7 +123,7 @@ public class TranscriptImagesTests
             // A user line that only mentions those words stays.
             const string Mention = """{"type":"user","uuid":"u9","message":{"content":"the \"progress\" and \"api-request\" lines"}}""";
             var png = Convert.ToBase64String(Png(5));
-            string[] lines = [Request, ToolResult(png, "u1"), Blob, Other, Shape, Progress, Mention, Compact, Request, Progress, Other];
+            string[] lines = [Request, ToolResult(png, "u1"), Blob, Other, Shape, Progress, Mention, Kept("u1", "x", "u9"), Request, Progress, Other];
             var file = Path.Combine(dir, "projects", "p", "s3.jsonl");
             File.WriteAllText(file, string.Join("\n", lines) + "\n");
 
@@ -129,7 +134,7 @@ public class TranscriptImagesTests
             Assert.Equal(archived, moved.BytesArchived);
             var now = File.ReadAllText(file).Split('\n');
             Assert.Equal(8, now.Length);
-            Assert.Equal(new[] { Other, Mention, Compact, Request, Progress, Other, "" }, now[1..]);
+            Assert.Equal(new[] { Other, Mention, lines[7], Request, Progress, Other, "" }, now[1..]);
 
             var archive = TranscriptImages.ArchiveOf(file);
             var gz = Assert.Single(Directory.GetFiles(archive, "*.jsonl.gz"));
@@ -177,7 +182,7 @@ public class TranscriptImagesTests
                 .Replace("OUT", json);
             const string Small = """{"type":"user","uuid":"b3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"short"}]},"toolUseResult":{"stdout":"short"}}""";
             const string Call = """{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"seq"}}]}}""";
-            string[] lines = [Call, bash, read, Small, Compact, bash];
+            string[] lines = [Call, bash, read, Small, Kept("a1", "b1", "b2", "b3"), bash];
             var file = Path.Combine(dir, "projects", "p", "s4.jsonl");
             File.WriteAllText(file, string.Join("\n", lines) + "\n");
 
@@ -188,7 +193,7 @@ public class TranscriptImagesTests
             var saved = Assert.Single(Directory.GetFiles(outputs, "*.txt"));
             Assert.Equal(big, File.ReadAllText(saved));
             var now = File.ReadAllText(file).Split('\n');
-            Assert.Equal(new[] { Call, Small, Compact, bash, "" }, new[] { now[0], now[3], now[4], now[5], now[6] });
+            Assert.Equal(new[] { Call, Small, lines[4], bash, "" }, new[] { now[0], now[3], now[4], now[5], now[6] });
             using (var doc = JsonDocument.Parse(now[1]))
             {
                 var result = doc.RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("content").GetString()!;
