@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "dd5273ae89055ac16786fad2a27a4c3da980fec5",
-  "scope": "Delete new_chat task run threads after their run; launcher reload log",
+  "sourceBase": "5a53197e0ec1d01c4a04682e2590b7e4670a3abf",
+  "scope": "Disk view readability",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.184.md",
-      "sha256": "7501d2774063a2c6a564fed69992e3355a6bb04179863e11b224c91d67917c49"
+      "file": "docs/releases/v0.11.0-claudegpt.185.md",
+      "sha256": "831acd7239feeeaa4ea2adf4a7c75a10f077e94b57948dfc096c96ed6ad33e56"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,27 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "3b174ff4ace7b89dbe678164b52e57610976878315777efbaf65df55d54aa422"
+      "sha256": "a9b0f7244d087ef6dea10aa710e913088e122bcc67df42478b77cdc0d3915c4f"
     },
     {
-      "file": "rust/reframe-host/src/tasks.rs",
-      "sha256": "9434e41c4859ac71ac9db6918b462931d8fc7d309dd02aa6bc00d4aa56f083f8"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
-      "sha256": "1ddbfb61868db4f3ac1e24d52e7b96f4f16787787ce924d90e5856b117fb6966"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/ScheduledTasksTests.cs",
-      "sha256": "b6e3800b2a8b1872b4fb350322d955b80d17bcd41176166daa9b7a2378cf3613"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "b758548edcdd47916bdafd182fa0261e9caf605580eda5f133b1edafe5f68de5"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Update.cs",
-      "sha256": "7ec99024db47c0955e97c00b317715ca9e05ede8e6e8a3ec97e58329203b9a7c"
+      "file": "wpf/Reframe.Shell/DiskPane.cs",
+      "sha256": "00d46aec57223c0e56fbf4138b07490e6efba0c4e68237435f7f3eeec2089af9"
     }
   ],
   "checksNotYetRun": [
