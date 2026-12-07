@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Reframe.Shell.Core;
@@ -142,9 +143,12 @@ public sealed class DiskPane : Border
         var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
         stack.Children.Add(OverviewPane.Heading("Temp folders that look forgotten"));
         var inner = new StackPanel();
-        inner.Children.Add(OverviewPane.Muted("Their thread is deleted, ended with the folder untouched for 3 days, or open with it untouched for 14 days. The weekly cleanup round asks their threads to tidy them up; a folder with a " + TempCleanup.KeepFile + " file in it is kept out.", 11));
+        var intro = OverviewPane.Muted("Their thread is deleted, ended with the folder untouched for 3 days, or open with it untouched for 14 days. The weekly cleanup round asks their threads to tidy them up; a folder with a " + TempCleanup.KeepFile + " file in it is kept out.");
+        intro.TextWrapping = TextWrapping.Wrap;
+        intro.Margin = new Thickness(0, 0, 0, 4);
+        inner.Children.Add(intro);
         foreach (var (owner, folder) in folders)
-            inner.Children.Add(Row(folder.Path, $"{ThreadFiles.Bytes(folder.Bytes)} · {owner} · untouched {Untouched(folder.NewestUtc)}"));
+            inner.Children.Add(Row(folder.Path, $"{owner} · untouched {Untouched(folder.NewestUtc)}", ThreadFiles.Bytes(folder.Bytes)));
         stack.Children.Add(OverviewPane.Card(inner));
         return stack;
     }
@@ -158,22 +162,31 @@ public sealed class DiskPane : Border
         var size = new TextBlock { Text = ThreadFiles.Bytes(thread.Bytes), FontSize = 13, FontWeight = FontWeights.SemiBold, Margin = new Thickness(12, 0, 0, 0) };
         DockPanel.SetDock(size, Dock.Right);
         top.Children.Add(size);
-        top.Children.Add(new TextBlock { Text = thread.Thread.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+        var state = OverviewPane.Muted(thread.Thread.Lifecycle);
+        state.Margin = new Thickness(8, 0, 0, 0);
+        state.VerticalAlignment = VerticalAlignment.Center;
+        var name = new TextBlock { Text = thread.Thread.Name, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
+        var heading = new DockPanel();
+        DockPanel.SetDock(state, Dock.Right);
+        heading.Children.Add(state);
+        heading.Children.Add(name);
+        heading.HorizontalAlignment = HorizontalAlignment.Left;
+        top.Children.Add(heading);
         content.Children.Add(top);
-        var fill = new Border { Background = B("accentBrush"), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(2), Height = 4 };
-        var track = new Grid { Margin = new Thickness(0, 6, 0, 6) };
-        track.Children.Add(new Border { Height = 4, CornerRadius = new CornerRadius(2), Background = B("surface-2Brush") });
+        var fill = new Border { Background = B("accentBrush"), HorizontalAlignment = HorizontalAlignment.Left, CornerRadius = new CornerRadius(3), Height = 6 };
+        var track = new Grid { Margin = new Thickness(0, 8, 0, 8) };
+        track.Children.Add(new Border { Height = 6, CornerRadius = new CornerRadius(3), Background = B("surface-2Brush") });
         track.Children.Add(fill);
         track.SizeChanged += (_, e) => fill.Width = e.NewSize.Width * thread.Bytes / Math.Max(1, largest);
         content.Children.Add(track);
-        content.Children.Add(OverviewPane.Muted($"{thread.Thread.Lifecycle} · {Breakdown(thread)}", 11));
+        content.Children.Add(Breakdown(thread));
         if (open)
         {
             var places = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
             foreach (var group in thread.Files)
-                places.Children.Add(Row(group.Path, $"{group.Name} · {ThreadFiles.Bytes(group.Bytes)}{(group.Files > 1 ? $" in {group.Files} files" : "")}"));
+                places.Children.Add(Row(group.Path, $"{group.Name}{(group.Files > 1 ? $" · {group.Files} files" : "")}", ThreadFiles.Bytes(group.Bytes)));
             foreach (var folder in thread.Scratch)
-                places.Children.Add(Row(folder.Path, $"Temp folder · {ThreadFiles.Bytes(folder.Bytes)} · untouched {Untouched(folder.NewestUtc)}{(folder.Kept ? " · kept (" + TempCleanup.KeepFile + ")" : folder.Forgotten ? " · looks forgotten" : "")}"));
+                places.Children.Add(Row(folder.Path, $"Temp folder · untouched {Untouched(folder.NewestUtc)}{(folder.Kept ? " · kept (" + TempCleanup.KeepFile + ")" : folder.Forgotten ? " · looks forgotten" : "")}", ThreadFiles.Bytes(folder.Bytes)));
             if (CanShow(id) && thread.Thread.Lifecycle == "open")
             {
                 var show = new Button { Style = S("ToolbarButton"), Content = new TextBlock { Text = "Show thread", Style = S("Text12") }, Padding = new Thickness(10, 3, 10, 3), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
@@ -196,28 +209,41 @@ public sealed class DiskPane : Border
         return card;
     }
 
-    /// <summary>"Transcript 1.2 GB · Temporary files 3 MB · 2 Temp folders 3.4 GB (1.1 GB forgotten)".</summary>
-    static string Breakdown(DiskThread thread)
+    /// <summary>Where a thread's bytes are, one item per kind ("2.4 GB Transcript", "3.4 GB in 2 Temp folders, 1.1 GB
+    /// forgotten"), the size first and brighter so the column of numbers reads at a glance.</summary>
+    static FrameworkElement Breakdown(DiskThread thread)
     {
-        var parts = thread.Files.GroupBy(f => f.Name).Select(g => $"{g.Key} {ThreadFiles.Bytes(g.Sum(f => f.Bytes))}").ToList();
+        var parts = thread.Files.GroupBy(f => f.Name).Select(g => (Size: ThreadFiles.Bytes(g.Sum(f => f.Bytes)), Label: g.Key)).ToList();
         if (thread.Scratch.Count > 0)
+            parts.Add((ThreadFiles.Bytes(thread.Scratch.Sum(s => s.Bytes)), $"in {thread.Scratch.Count} Temp folder{(thread.Scratch.Count == 1 ? "" : "s")}"
+                + (thread.ForgottenBytes > 0 ? $", {ThreadFiles.Bytes(thread.ForgottenBytes)} forgotten" : "")));
+        var wrap = new WrapPanel();
+        foreach (var (size, label) in parts)
         {
-            var scratch = $"{thread.Scratch.Count} Temp folder{(thread.Scratch.Count == 1 ? "" : "s")} {ThreadFiles.Bytes(thread.Scratch.Sum(s => s.Bytes))}";
-            if (thread.ForgottenBytes > 0) scratch += $" ({ThreadFiles.Bytes(thread.ForgottenBytes)} forgotten)";
-            parts.Add(scratch);
+            var item = new TextBlock { FontSize = 12, Margin = new Thickness(0, 2, 18, 2) };
+            item.Inlines.Add(new Run(size) { Foreground = B("textBrush"), FontWeight = FontWeights.SemiBold });
+            item.Inlines.Add(new Run(" " + label) { Foreground = B("mutedBrush") });
+            wrap.Children.Add(item);
         }
-        return string.Join(" · ", parts);
+        return wrap;
     }
 
-    static FrameworkElement Row(string path, string detail)
+    static FrameworkElement Row(string path, string detail, string size)
     {
-        var row = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
-        row.Children.Add(new TextBox
+        var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+        var amount = new TextBlock { Text = size, FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = B("textBrush"), Margin = new Thickness(12, 0, 0, 0), VerticalAlignment = VerticalAlignment.Top };
+        DockPanel.SetDock(amount, Dock.Right);
+        row.Children.Add(amount);
+        var left = new StackPanel();
+        left.Children.Add(new TextBox
         {
             Text = path, IsReadOnly = true, BorderThickness = new Thickness(0), Background = Brushes.Transparent, Padding = new Thickness(0),
             FontSize = 12, Foreground = B("textBrush"), TextWrapping = TextWrapping.Wrap,
         });
-        row.Children.Add(OverviewPane.Muted(detail, 11));
+        var line = OverviewPane.Muted(detail);
+        line.TextWrapping = TextWrapping.Wrap;
+        left.Children.Add(line);
+        row.Children.Add(left);
         return row;
     }
 
