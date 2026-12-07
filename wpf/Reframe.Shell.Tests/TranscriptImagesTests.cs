@@ -164,6 +164,62 @@ public class TranscriptImagesTests
     }
 
     [Fact]
+    public void MovesLargeToolOutputsBeforeTheLastCompactionToFiles()
+    {
+        var dir = TempDir();
+        try
+        {
+            var big = string.Concat(Enumerable.Range(0, 4000).Select(i => $"line {i} \"q\" é\n"));
+            var json = JsonSerializer.Serialize(big);
+            var bash = """{"type":"user","uuid":"b1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":OUT}]},"toolUseResult":{"stdout":OUT,"stderr":"","interrupted":false}}"""
+                .Replace("OUT", json);
+            var read = """{"type":"user","uuid":"b2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":OUT}]}]}}"""
+                .Replace("OUT", json);
+            const string Small = """{"type":"user","uuid":"b3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"short"}]},"toolUseResult":{"stdout":"short"}}""";
+            const string Call = """{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"seq"}}]}}""";
+            string[] lines = [Call, bash, read, Small, Compact, bash];
+            var file = Path.Combine(dir, "projects", "p", "s4.jsonl");
+            File.WriteAllText(file, string.Join("\n", lines) + "\n");
+
+            var moved = TranscriptImages.Move(file);
+
+            Assert.Equal((0, 0, 3), (moved.Images, moved.LinesArchived, moved.Outputs));
+            var outputs = TranscriptImages.OutputsOf(file);
+            var saved = Assert.Single(Directory.GetFiles(outputs, "*.txt"));
+            Assert.Equal(big, File.ReadAllText(saved));
+            var now = File.ReadAllText(file).Split('\n');
+            Assert.Equal(new[] { Call, Small, Compact, bash, "" }, new[] { now[0], now[3], now[4], now[5], now[6] });
+            using (var doc = JsonDocument.Parse(now[1]))
+            {
+                var result = doc.RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("content").GetString()!;
+                Assert.StartsWith(big[..4000], result);
+                Assert.Contains(saved, result);
+                Assert.Contains(saved, doc.RootElement.GetProperty("toolUseResult").GetProperty("stdout").GetString());
+                Assert.False(doc.RootElement.GetProperty("toolUseResult").GetProperty("interrupted").GetBoolean());
+            }
+            using (var doc = JsonDocument.Parse(now[2]))
+                Assert.Contains(saved, doc.RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("content")[0].GetProperty("text").GetString());
+
+            // The chat view shows the start of the output and where the rest is.
+            var model = new TranscriptModel();
+            model.Append([now[0], now[1]]);
+            var call = Assert.Single(model.Items.OfType<ToolCallItem>());
+            Assert.Contains(saved, call.Result!);
+
+            var ledger = TranscriptImages.Ledger(outputs)!;
+            Assert.Equal((3, moved.BytesBefore - moved.BytesAfter), (ledger.Lines, ledger.BytesSaved));
+            Assert.Null(TranscriptImages.Ledger(TranscriptImages.FolderOf(file)));
+            var groups = ThreadFiles.Measure(dir, "s4");
+            Assert.Equal(["Transcript", ThreadFiles.MovedOutputs], groups.Select(g => g.Name));
+            Assert.Equal(0, TranscriptImages.Move(file).Outputs);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void WithoutACompactionEverythingStays()
     {
         var dir = TempDir();

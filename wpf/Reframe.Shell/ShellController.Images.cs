@@ -59,6 +59,8 @@ sealed partial class ShellController
                     var moved = await MoveImagesAsync(claudeId, file);
                     if (moved.Images > 0)
                         System.Diagnostics.Trace.WriteLine($"images: moved {moved.Images} image(s) of {id} into {moved.Files} file(s): {moved.BytesBefore} -> {moved.BytesAfter} bytes");
+                    if (moved.Outputs > 0)
+                        System.Diagnostics.Trace.WriteLine($"outputs: moved {moved.Outputs} tool output(s) of {id}: {moved.BytesOutputs} bytes");
                     if (moved.LinesArchived > 0)
                         System.Diagnostics.Trace.WriteLine($"archive: archived {moved.LinesArchived} line(s) of {id}: {moved.BytesArchived} bytes; the transcript went {moved.BytesBefore} -> {moved.BytesAfter} bytes");
                     Checked(claudeId, Stamp(file));
@@ -190,7 +192,7 @@ sealed partial class ShellController
 
     static string Stamp(string file) => Stamp(new FileInfo(file));
     /// <summary>What the sweep remembers of a transcript it looked at. The leading version makes every transcript due once
-    /// again when the sweep learns to move something new (2: request records and progress lines).</summary>
+    /// again when the sweep learns to move something new (2: request records, progress lines and large tool outputs).</summary>
     static string Stamp(FileInfo info) => $"2:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
 
     static Dictionary<string, string> Seen()

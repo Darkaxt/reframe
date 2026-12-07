@@ -9,7 +9,7 @@ using System.Text.Json.Nodes;
 namespace Reframe.Shell.Core;
 
 /// <summary>What moving a transcript's images (and its request records, <see cref="TranscriptImages.ArchivedKinds"/>) out did.</summary>
-public sealed record ImagesMoved(int Images, int Files, long BytesBefore, long BytesAfter, int LinesChanged, int LinesArchived = 0, long BytesArchived = 0);
+public sealed record ImagesMoved(int Images, int Files, long BytesBefore, long BytesAfter, int LinesChanged, int LinesArchived = 0, long BytesArchived = 0, int Outputs = 0, long BytesOutputs = 0);
 
 /// <summary>Every move out of one transcript, added up (<see cref="TranscriptImages.LedgerFile"/>, in the images folder
 /// and in the archive folder): the images or lines taken out and how much smaller the transcript became.</summary>
@@ -31,11 +31,16 @@ public sealed record MovedLedger(int Images, long BytesSaved, int Moves, DateTim
 /// recorder's lines and progress lines (<see cref="ArchivedKinds"/>). They go, byte for byte, into a gzip file in the
 /// session folder's <c>archive</c> (<see cref="ArchiveOf"/>), listed in its index.md, so nothing is lost. File-history
 /// lines stay: Claude Code keeps those of messages a compaction preserved.
+/// Large tool outputs there (<see cref="MinOutput"/> characters or more: a tool result's text, and any long string of
+/// Claude Code's display copy of it) go to <c>outputs/&lt;hash&gt;.txt</c>, whole, once each; the transcript keeps their
+/// start and a line naming the file (<see cref="OutputMoves"/>).
 /// </summary>
 public static class TranscriptImages
 {
     /// <summary>Base64 shorter than this is left where it is (an icon is not worth a file).</summary>
     const int MinBase64 = 2048;
+    /// <summary>Tool output this long (characters) or longer before the last compaction goes to a file.</summary>
+    public const int MinOutput = 32 * 1024;
     public const string Marker = "reframe-image:";
     const string MovedPrefix = "[image moved out of the transcript by Reframe: ";
     public const string IndexFile = "index.md";
@@ -53,6 +58,10 @@ public static class TranscriptImages
     /// <summary>The thread's images folder for <paramref name="transcript"/> (…/&lt;session&gt;.jsonl).</summary>
     public static string FolderOf(string transcript) =>
         Path.Combine(Path.GetDirectoryName(transcript)!, Path.GetFileNameWithoutExtension(transcript), "images");
+
+    /// <summary>The thread's folder of tool outputs moved out of <paramref name="transcript"/>.</summary>
+    public static string OutputsOf(string transcript) =>
+        Path.Combine(Path.GetDirectoryName(transcript)!, Path.GetFileNameWithoutExtension(transcript), "outputs");
 
     /// <summary>The thread's archive folder for <paramref name="transcript"/>: gzip files of the lines moved out.</summary>
     public static string ArchiveOf(string transcript) =>
@@ -83,6 +92,7 @@ public static class TranscriptImages
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var index = new StringBuilder();
         var kinds = new SortedDictionary<string, int>(StringComparer.Ordinal);
+        var outputs = new OutputMoves(OutputsOf(transcript));
         var images = 0;
         var changed = 0;
         var lines = 0;
@@ -108,7 +118,7 @@ public static class TranscriptImages
                         archivedBytes += line.Length;
                         kinds[kind] = kinds.GetValueOrDefault(kind) + 1;
                     }
-                    else if (before && Worth(line) && Rewrite(line, folder, files, index, ref images) is { } rewritten)
+                    else if (before && Worth(line) && Rewrite(line, folder, files, index, outputs, ref images) is { } rewritten)
                     {
                         output.Write(rewritten);
                         changed++;
@@ -122,7 +132,7 @@ public static class TranscriptImages
                 File.Delete(archiveTemp);
                 return new ImagesMoved(0, 0, length, length, 0);
             }
-            Verify(transcript, temp, archived > 0 ? archiveTemp : null, lines, boundary, files);
+            Verify(transcript, temp, archived > 0 ? archiveTemp : null, lines, boundary, files.Concat(outputs.Files));
             info.Refresh();
             if (info.Length != length || info.LastWriteTimeUtc != written)
                 throw new IOException("the transcript changed while its images were moved (its thread ran?); nothing was replaced");
@@ -146,17 +156,22 @@ public static class TranscriptImages
                 throw;
             }
             var after = new FileInfo(transcript).Length;
+            // What the rewritten lines lost, split between images and outputs: the outputs' share is counted in
+            // characters' bytes (the line's own escaping may differ a little); when only one of them moved, it is exact.
+            var rest = length - after - archivedBytes;
+            var outputsSaved = outputs.Count == 0 ? 0 : images == 0 ? rest : Math.Min(outputs.Saved, rest);
             if (images > 0)
             {
                 AppendIndex(folder, index.ToString());
-                Record(folder, images, length - after - archivedBytes, now);
+                Record(folder, images, rest - outputsSaved, now);
             }
+            if (outputs.Count > 0) Record(outputs.Folder, 0, outputsSaved, now, outputs.Count);
             if (archiveFile is not null)
             {
                 AppendArchiveIndex(archiveFolder, archiveFile, archived, archivedBytes, kinds, now);
                 Record(archiveFolder, 0, archivedBytes, now, archived);
             }
-            return new ImagesMoved(images, files.Count, length, after, changed, archived, archivedBytes);
+            return new ImagesMoved(images, files.Count, length, after, changed, archived, archivedBytes, outputs.Count, outputsSaved);
         }
         catch
         {
@@ -250,14 +265,15 @@ public static class TranscriptImages
         File.AppendAllText(file, entries);
     }
 
-    /// <summary>A line that may hold an image (cheap byte checks before any parsing).</summary>
+    /// <summary>A line that may hold an image or a large tool output (cheap byte checks before any parsing).</summary>
     static bool Worth(byte[] line) =>
-        line.Length > MinBase64 && (Contains(line, "\"base64\""u8) || Contains(line, "\"image\""u8));
+        line.Length > MinBase64 && (Contains(line, "\"base64\""u8) || Contains(line, "\"image\""u8))
+        || line.Length > MinOutput && Contains(line, "\"tool_result\""u8);
 
     static bool Contains(byte[] line, ReadOnlySpan<byte> what) => line.AsSpan().IndexOf(what) >= 0;
 
-    /// <summary>The line with its images moved out, or null when it has none to move.</summary>
-    static byte[]? Rewrite(byte[] line, string folder, HashSet<string> files, StringBuilder index, ref int images)
+    /// <summary>The line with its images and large tool outputs moved out, or null when it has none to move.</summary>
+    static byte[]? Rewrite(byte[] line, string folder, HashSet<string> files, StringBuilder index, OutputMoves outputs, ref int images)
     {
         JsonNode? root;
         try
@@ -270,6 +286,7 @@ public static class TranscriptImages
         }
         if (root is not JsonObject entry || (string?)entry["type"] != "user") return null;
         var moved = 0;
+        var outputsBefore = outputs.Count;
         var when = Time((string?)entry["timestamp"]);
         if (entry["message"]?["content"] is JsonArray content)
         {
@@ -283,22 +300,99 @@ public static class TranscriptImages
                     index.Append($"- {when} · shared by the user · {Path.GetFileName(pasted)}{(said.Length > 0 ? " · with: " + Quote(said) : "")}\n");
                     moved++;
                 }
-                else if ((string?)block["type"] == "tool_result" && block["content"] is JsonArray inner)
-                    for (var j = 0; j < inner.Count; j++)
-                        if (inner[j] is JsonObject image && (string?)image["type"] == "image" && MoveBlock(image, folder, files) is { } file)
-                        {
-                            inner[j] = Moved(file);
-                            index.Append($"- {when} · tool result · {Path.GetFileName(file)}\n");
-                            moved++;
-                        }
+                else if ((string?)block["type"] == "tool_result")
+                {
+                    if (block["content"] is JsonArray inner)
+                        for (var j = 0; j < inner.Count; j++)
+                            if (inner[j] is JsonObject image && (string?)image["type"] == "image" && MoveBlock(image, folder, files) is { } file)
+                            {
+                                inner[j] = Moved(file);
+                                index.Append($"- {when} · tool result · {Path.GetFileName(file)}\n");
+                                moved++;
+                            }
+                    outputs.Result(block);
+                }
             }
         }
-        if (entry["toolUseResult"] is { } display) moved += MoveStrings(display, folder, files);
-        if (moved == 0) return null;
+        if (entry["toolUseResult"] is { } display)
+        {
+            moved += MoveStrings(display, folder, files);
+            outputs.Strings(display);
+        }
+        if (moved == 0 && outputs.Count == outputsBefore) return null;
         images += moved;
         var text = root.ToJsonString(Write);
         var ending = line.AsSpan().EndsWith("\r\n"u8) ? "\r\n" : line.AsSpan().EndsWith("\n"u8) ? "\n" : "";
         return Encoding.UTF8.GetBytes(text + ending);
+    }
+
+    /// <summary>Large tool outputs moved to files, once each by their content's hash; how many and the bytes saved.</summary>
+    sealed class OutputMoves(string folder)
+    {
+        const int Head = 4000;
+        public const string Prefix = "[output moved out of the transcript by Reframe: ";
+        public string Folder => folder;
+        public HashSet<string> Files { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public int Count { get; private set; }
+        public long Saved { get; private set; }
+
+        /// <summary>A tool_result block's text: its content as one string, or its text blocks.</summary>
+        public void Result(JsonObject block)
+        {
+            if (block["content"] is JsonValue value && value.TryGetValue<string>(out var text))
+            {
+                if (Replace(text) is { } replaced) block["content"] = replaced;
+            }
+            else if (block["content"] is JsonArray parts)
+                foreach (var part in parts.OfType<JsonObject>())
+                    if ((string?)part["type"] == "text" && part["text"] is JsonValue t && t.TryGetValue<string>(out var s) && Replace(s) is { } r)
+                        part["text"] = r;
+        }
+
+        /// <summary>Every long string under <paramref name="node"/> (the display copy: stdout, a file's content ...).</summary>
+        public void Strings(JsonNode node)
+        {
+            switch (node)
+            {
+                case JsonObject obj:
+                    foreach (var (key, value) in obj.ToList())
+                    {
+                        if (value is JsonValue v && v.TryGetValue<string>(out var s))
+                        {
+                            if (Replace(s) is { } r) obj[key] = r;
+                        }
+                        else if (value is not null) Strings(value);
+                    }
+                    break;
+                case JsonArray array:
+                    for (var i = 0; i < array.Count; i++)
+                    {
+                        if (array[i] is JsonValue v && v.TryGetValue<string>(out var s))
+                        {
+                            if (Replace(s) is { } r) array[i] = r;
+                        }
+                        else if (array[i] is { } item) Strings(item);
+                    }
+                    break;
+            }
+        }
+
+        string? Replace(string text)
+        {
+            if (text.Length < MinOutput) return null;
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var path = Path.Combine(folder, Convert.ToHexString(SHA256.HashData(bytes))[..32].ToLowerInvariant() + ".txt");
+            if (Files.Add(path) && !(File.Exists(path) && new FileInfo(path).Length == bytes.Length))
+            {
+                Directory.CreateDirectory(folder);
+                File.WriteAllBytes(path, bytes);
+            }
+            var cut = char.IsHighSurrogate(text[Head - 1]) ? Head - 1 : Head;
+            var replaced = text[..cut] + $"\n… {Prefix}{path}, {text.Length:N0} characters in all]";
+            Count++;
+            Saved += bytes.Length - Encoding.UTF8.GetByteCount(replaced);
+            return replaced;
+        }
     }
 
     static JsonObject Moved(string file) => new() { ["type"] = "text", ["text"] = MovedPrefix + file + "]" };
@@ -392,7 +486,7 @@ public static class TranscriptImages
     /// <summary>Every line of <paramref name="original"/> is in <paramref name="rewritten"/> (the same, or, before the last
     /// compaction, rewritten as JSON), or, when it is an archived kind before the last compaction, the same in the gzip
     /// <paramref name="archive"/>, in order.</summary>
-    static void Verify(string original, string rewritten, string? archive, int lines, long boundary, HashSet<string> files)
+    static void Verify(string original, string rewritten, string? archive, int lines, long boundary, IEnumerable<string> files)
     {
         foreach (var file in files)
             if (!File.Exists(file)) throw new IOException($"an image was not written: {file}");
