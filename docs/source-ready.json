@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c73458407d22d3cfcd28fe852e1834497bfc4259",
-  "scope": "Keep undelivered thread messages across a shell restart",
+  "sourceBase": "97cb65955ade58f445d3ed5cf5913023e603259d",
+  "scope": "open_thread Daybreak model description",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.182.md",
-      "sha256": "87b540cf7bbddd24d0b7289bb9f1d0d7d26ac6071103bf67e4fef422a4e9a1bc"
+      "file": "docs/releases/v0.11.0-claudegpt.183.md",
+      "sha256": "40672c93403106babb624a1ac57f4ecdc505ddcfe5e5553096be2dc5e3eee9c7"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "40913f2f598fdc502d3593d2447e83e9f5ef89d343da271e2b0543d7c20d172c"
+      "sha256": "de71c3eefd8cb69e63be7e8c5176ea207cdafe1220f43cae35fc093458c7fd85"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/HeldMessages.cs",
-      "sha256": "bdc1bed1666ff610188746192042bc052f31899da3556769b20fff24b75c7a54"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/HeldMessagesTests.cs",
-      "sha256": "7cef6169b60f10faa5dbd288ed29b90856bade11c4b2e930370ab7e17e3befb4"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "5e5d058946a8b4d74d9724252b400bc50155148e42b285fe5c9f9b0c263cc2c4"
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "c5f260f3d83bf1225f13ccdc706c3bcc7f5c00a8d4982a6e1b561a6373cc33e2"
     }
   ],
   "checksNotYetRun": [
