@@ -21,21 +21,23 @@ pub fn translate(event: &str, input: &Value) -> Option<(&'static str, Value)> {
     let host_event = match event {
         "SessionStart" => "SessionStart",
         "PreInvocation" => "UserPromptSubmit",
-        // A Stop while agy goes on by itself (not fully idle) does not end the turn.
-        "Stop" if input.get("fullyIdle").and_then(Value::as_bool) != Some(false) => "Stop",
+        "Stop" => "Stop",
         _ => return None,
     };
     let text = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
-    Some((
-        host_event,
-        json!({
-            "session_id": text("conversationId"),
-            "transcript_path": text("transcriptPath"),
-            "cwd": text("cwd"),
-            "model": text("modelName"),
-            "hook_event_name": host_event,
-        }),
-    ))
+    let mut body = json!({
+        "session_id": text("conversationId"),
+        "transcript_path": text("transcriptPath"),
+        "cwd": text("cwd"),
+        "model": text("modelName"),
+        "hook_event_name": host_event,
+    });
+    // A Stop while agy's background tasks go on (not fully idle): its turn ended at its prompt, which takes a message,
+    // but the work is not done yet (reframe-sessions: idle with background work, no `done`).
+    if host_event == "Stop" && input.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
+        body["background"] = json!(true);
+    }
+    Some((host_event, body))
 }
 
 /// agy's PreToolUse as Claude Code's, for the host's delete guard (deleteguard.rs): run_command is a Bash call,
@@ -118,7 +120,13 @@ mod tests {
         assert_eq!(translate("PreInvocation", &input).unwrap().0, "UserPromptSubmit");
         assert_eq!(translate("Stop", &json!({ "fullyIdle": true })).unwrap().0, "Stop");
         assert_eq!(translate("Stop", &json!({})).unwrap().0, "Stop");
-        assert!(translate("Stop", &json!({ "fullyIdle": false })).is_none());
+        assert!(translate("Stop", &json!({ "fullyIdle": true }))
+            .unwrap()
+            .1
+            .get("background")
+            .is_none());
+        let (event, body) = translate("Stop", &json!({ "fullyIdle": false })).unwrap();
+        assert_eq!((event, &body["background"]), ("Stop", &json!(true)));
         assert!(translate("PreToolUse", &input).is_none());
     }
 

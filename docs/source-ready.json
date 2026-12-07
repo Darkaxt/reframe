@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "0b8c19bfd6a0d7573614aa9731986fb1d360a1a8",
-  "scope": "Automatic transcript image move",
+  "sourceBase": "f6a0adf8065f6d2d8778a9147fb8e8be750996b2",
+  "scope": "Gemini delivery with background tasks",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.188.md",
-      "sha256": "0b343d8c571d0b3d5239e070927e013599491dbb506d5aa6147e88b6789e3476"
+      "file": "docs/releases/v0.11.0-claudegpt.189.md",
+      "sha256": "bc05c8cb70d09063b7507b1c18afdb0a22033022cb3343907706c0ce91636c1d"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,43 +18,19 @@
     },
     {
       "file": "package.json",
-      "sha256": "236b4b0b680d5216f7e4943a17d5e46250edfebc1900055441a52a4ff59b1058"
+      "sha256": "f447319a6c60b95c1c97ac08acc623db770d17254dadae7fa0cf43b67456180e"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/TranscriptImages.cs",
-      "sha256": "75fdb0121a3b1fad99c19d57d8d7209c4933daceba9188023a514a2bc13ba970"
+      "file": "rust/reframe-host/src/agyhook.rs",
+      "sha256": "1cef19acb853fad373b29c25a6b455de0a5f14cc177ab369e6383e48c116c49d"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/TranscriptModel.cs",
-      "sha256": "94bef6b7ccbc2a85c0aaa6dd5a4359e9d58b5f150138c6a93ddc4334773b2d0c"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/TranscriptImagesTests.cs",
-      "sha256": "3ccee886f822676ce764ac6a35bf56de20dafb1e5092c1cfd6a63f3b132ec51f"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "ecf1f6e57deb76090f7ed1a5320a41ab6899aea3f770fa26d207592214954736"
-    },
-    {
-      "file": "wpf/Reframe.Shell/DiskPane.cs",
-      "sha256": "0e08156b5cfdb771b0449009fb27238ae59199648180217d8adc64071fd38142"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.Disk.cs",
-      "sha256": "e05c2989302f7049af1e966ca3d48d7fa45076fa919a555025502ef892c0f075"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Images.cs",
-      "sha256": "45116570775735ba4c40f5f1ab603b2c3b3ac2c814d343e94cb055bb5cb40f39"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "ca7e4f767069e316a4053d344364039f0fdda5eec97ed818f73f67a92ef71fdb"
+      "file": "rust/reframe-sessions/src/lib.rs",
+      "sha256": "d28c239a261d8e0aaeac256ab67b00e34c137bd12a449ee49f40a31efa7d0bb2"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "3f6c57acb24bfdbf0645f6578d1e8fb5e3494c059357dc5b77454c2714009a90"
+      "sha256": "18d8d9760ae8f623d3fd062c6e5827631941ea208629daefec4e7b3440e44316"
     }
   ],
   "checksNotYetRun": [

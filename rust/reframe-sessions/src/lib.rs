@@ -337,8 +337,10 @@ impl Tracker {
             "SessionStart" if self.status == Status::Starting => self.set(Status::Idle).then(|| self.update(None)),
             "Stop" => {
                 self.set(Status::Idle);
-                // Background work (a shell or a monitor left running) can start a turn of its own: not done yet.
-                self.background = self.claude_pid().is_some_and(shells);
+                // Background work (a shell or a monitor left running, or agy's background tasks: its relay marks such a
+                // Stop) can start a turn of its own: not done yet.
+                self.background = payload.get("background").and_then(Value::as_bool) == Some(true)
+                    || self.claude_pid().is_some_and(shells);
                 Some(self.update((!self.background).then_some(Notify::Done)))
             }
             // idle_prompt repeats "waiting for input" a minute after Stop; that was already announced.
@@ -660,6 +662,31 @@ mod tests {
         let mut t = Tracker::new(lookup, 7, 0.0, None);
         let u = t.hook_with("Stop", &json!({}), |_| panic!("not asked in WSL")).unwrap();
         assert_eq!(u.notify, Some(Notify::Done));
+    }
+
+    #[test]
+    fn agy_stop_with_background_tasks_is_idle_not_done() {
+        let lookup = Lookup::Agy {
+            conversation_id: "c".into(),
+        };
+        let mut t = Tracker::new(lookup, 7, 0.0, None);
+        t.registry(None, None);
+        t.hook("UserPromptSubmit", &json!({}));
+        // agy's turn ended at its prompt while its background tasks go on: idle with background work, no done.
+        let u = t.hook("Stop", &json!({ "background": true })).unwrap();
+        assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, true));
+        assert_eq!(update_json("s", 1, &u, 1)["background"], json!(true));
+        // No process to look at again for agy: its fully idle Stop ends the wait.
+        assert_eq!(t.background_pid(), None);
+        let u = t.hook("Stop", &json!({})).unwrap();
+        assert_eq!(
+            (u.status, u.notify, u.background),
+            (Status::Idle, Some(Notify::Done), false)
+        );
+        // A new turn ends the wait too.
+        t.hook("Stop", &json!({ "background": true }));
+        let u = t.hook("UserPromptSubmit", &json!({})).unwrap();
+        assert_eq!((u.status, u.background), (Status::Busy, false));
     }
 
     #[test]
