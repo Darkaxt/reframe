@@ -16,7 +16,7 @@ public class TranscriptImagesTests
     }
 
     static string ToolResult(string data, string uuid) =>
-        $$"""{"type":"user","uuid":"{{uuid}}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"{{data}}"}}]}]},"toolUseResult":{"type":"image","file":{"base64":"{{data}}","type":"image/png","originalSize":4000}}}""";
+        $$$"""{"type":"user","uuid":"{{{uuid}}}","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"{{{data}}}"}}]}]},"toolUseResult":{"type":"image","file":{"base64":"{{{data}}}","type":"image/png","originalSize":4000}}}""";
 
     [Fact]
     public void MovesToolResultImagesBeforeTheLastCompactionOnceEach()
@@ -28,7 +28,7 @@ public class TranscriptImagesTests
         {
             var png = Png(7);
             var data = Convert.ToBase64String(png);
-            var pasted = $$"""{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"{{data}}"}}]}}""";
+            var pasted = $$$"""{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"{{{data}}}"}}]}}""";
             var compact = """{"type":"system","subtype":"compact_boundary","uuid":"u3"}""";
             var after = ToolResult(Convert.ToBase64String(Png(9)), "u4");
             string[] lines = [ToolResult(data, "u1"), pasted, """{"type":"assistant","uuid":"x","message":{"content":"é  "}}""", compact, after];
