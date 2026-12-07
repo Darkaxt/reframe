@@ -106,6 +106,64 @@ public class TranscriptImagesTests
     }
 
     [Fact]
+    public void ArchivesTheRequestRecordsBeforeTheLastCompaction()
+    {
+        var dir = TempDir();
+        try
+        {
+            const string Request = """{"type":"api-request","uuid":"r1","params":{"model":"m"},"cache":"x"}""";
+            const string Blob = """{"sessionId":"s","type":"api-request-blob","hash":"h1","text":"system prompt é <b>"}""";
+            const string Shape = """{"type":"api-request-shape","shape":{"tools":[1,2,3]}}""";
+            const string Progress = """{"type":"progress","data":{"type":"agent_progress"}}""";
+            // A user line that only mentions those words stays.
+            const string Mention = """{"type":"user","uuid":"u9","message":{"content":"the \"progress\" and \"api-request\" lines"}}""";
+            var png = Convert.ToBase64String(Png(5));
+            string[] lines = [Request, ToolResult(png, "u1"), Blob, Other, Shape, Progress, Mention, Compact, Request, Progress, Other];
+            var file = Path.Combine(dir, "projects", "p", "s3.jsonl");
+            File.WriteAllText(file, string.Join("\n", lines) + "\n");
+
+            var moved = TranscriptImages.Move(file);
+
+            Assert.Equal((1, 4), (moved.Images, moved.LinesArchived));
+            long archived = new[] { Request, Blob, Shape, Progress }.Sum(l => System.Text.Encoding.UTF8.GetByteCount(l) + 1);
+            Assert.Equal(archived, moved.BytesArchived);
+            var now = File.ReadAllText(file).Split('\n');
+            Assert.Equal(8, now.Length);
+            Assert.Equal(new[] { Other, Mention, Compact, Request, Progress, Other, "" }, now[1..]);
+
+            var archive = TranscriptImages.ArchiveOf(file);
+            var gz = Assert.Single(Directory.GetFiles(archive, "*.jsonl.gz"));
+            using (var reader = new StreamReader(new System.IO.Compression.GZipStream(File.OpenRead(gz), System.IO.Compression.CompressionMode.Decompress)))
+                Assert.Equal(string.Join("\n", Request, Blob, Shape, Progress) + "\n", reader.ReadToEnd());
+            var index = File.ReadAllText(Path.Combine(archive, TranscriptImages.IndexFile));
+            Assert.Contains(Path.GetFileName(gz) + " · 4 lines", index);
+            Assert.Contains("api-request 1, api-request-blob 1, api-request-shape 1, progress 1", index);
+
+            // Each folder's ledger has its own share of what the transcript lost.
+            var lines2 = TranscriptImages.Ledger(archive)!;
+            var images = TranscriptImages.Ledger(TranscriptImages.FolderOf(file))!;
+            Assert.Equal((4, archived, 0), (lines2.Lines, lines2.BytesSaved, lines2.Images));
+            Assert.Equal(moved.BytesBefore - moved.BytesAfter, images.BytesSaved + lines2.BytesSaved);
+
+            var groups = ThreadFiles.Measure(dir, "s3");
+            Assert.Equal(["Transcript", ThreadFiles.MovedImages, ThreadFiles.ArchivedLines], groups.Select(g => g.Name));
+            var report = new DiskReport([new DiskThread(new DiskThreadInfo("t", "s3", "T", "ended", "claude"), groups, [])], [], DateTimeOffset.Now);
+            Assert.Equal(moved.BytesBefore - moved.BytesAfter, report.SavedBytes);
+            Assert.Equal(groups[1].Bytes + groups[2].Bytes, report.MovedBytes);
+
+            // A second pass finds nothing left to move.
+            var again = TranscriptImages.Move(file);
+            Assert.Equal((0, 0), (again.Images, again.LinesArchived));
+            Assert.Single(Directory.GetFiles(archive, "*.jsonl.gz"));
+            Assert.False(File.Exists(file + ".reframe-archive"));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void WithoutACompactionEverythingStays()
     {
         var dir = TempDir();

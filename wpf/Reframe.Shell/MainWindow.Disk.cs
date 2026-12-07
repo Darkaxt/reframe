@@ -44,9 +44,14 @@ public partial class MainWindow
             if (ClaudeRegistry.TranscriptFile(home, t.ClaudeSessionId) is not { } file) return "No transcript found";
             var moved = await shell.MoveImagesAsync(t.ClaudeSessionId, file);
             System.Diagnostics.Trace.WriteLine($"images: Disk view moved {moved.Images} image(s) of {t.SessionId} into {moved.Files} file(s): {moved.BytesBefore} -> {moved.BytesAfter} bytes");
-            return moved.Images == 0
-                ? "No images before the last compaction"
-                : $"Moved {moved.Images} images into {moved.Files} files; the transcript went from {ThreadFiles.Bytes(moved.BytesBefore)} to {ThreadFiles.Bytes(moved.BytesAfter)}";
+            if (moved.LinesArchived > 0)
+                System.Diagnostics.Trace.WriteLine($"archive: Disk view archived {moved.LinesArchived} line(s) of {t.SessionId}: {moved.BytesArchived} bytes");
+            if (moved.Images == 0 && moved.LinesArchived == 0) return "Nothing to move before the last compaction";
+            var parts = new List<string>();
+            if (moved.Images > 0) parts.Add($"moved {moved.Images} images into {moved.Files} files");
+            if (moved.LinesArchived > 0) parts.Add($"archived {moved.LinesArchived:N0} request records ({ThreadFiles.Bytes(moved.BytesArchived)})");
+            var said = string.Join(" and ", parts);
+            return $"{char.ToUpperInvariant(said[0])}{said[1..]}; the transcript went from {ThreadFiles.Bytes(moved.BytesBefore)} to {ThreadFiles.Bytes(moved.BytesAfter)}";
         };
         disk.ThreadShown += id =>
         {

@@ -26,7 +26,7 @@ public sealed record DiskReport(IReadOnlyList<DiskThread> Threads, IReadOnlyList
     public long ForgottenBytes => Threads.Sum(t => t.ForgottenBytes) + Orphaned.Sum(o => o.Bytes);
     public long SavedBytes => Threads.Sum(t => t.SavedBytes);
     /// <summary>What sits in the folders of what was moved out of transcripts.</summary>
-    public long MovedBytes => Threads.Sum(t => t.Files.Where(f => f.Name == ThreadFiles.MovedImages).Sum(f => f.Bytes));
+    public long MovedBytes => Threads.Sum(t => t.Files.Where(ThreadFiles.IsMoved).Sum(f => f.Bytes));
 }
 
 /// <summary>Where a thread's files are (read only, nothing is deleted).</summary>

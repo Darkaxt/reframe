@@ -6,7 +6,7 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>Moving the images out of the part of Claude Code transcripts before their last compaction
+/// <summary>Moving the images and request records out of the part of Claude Code transcripts before their last compaction
 /// (<see cref="TranscriptImages"/>), on its own: every few minutes the sweep takes the threads that do not run and whose
 /// transcript changed since it last looked (and not in the last minutes), one after another, off the UI thread. A start
 /// of the thread being moved cancels the move (nothing is replaced) and waits for it, so a resume is never held up long.
@@ -59,6 +59,8 @@ sealed partial class ShellController
                     var moved = await MoveImagesAsync(claudeId, file);
                     if (moved.Images > 0)
                         System.Diagnostics.Trace.WriteLine($"images: moved {moved.Images} image(s) of {id} into {moved.Files} file(s): {moved.BytesBefore} -> {moved.BytesAfter} bytes");
+                    if (moved.LinesArchived > 0)
+                        System.Diagnostics.Trace.WriteLine($"archive: archived {moved.LinesArchived} line(s) of {id}: {moved.BytesArchived} bytes; the transcript went {moved.BytesBefore} -> {moved.BytesAfter} bytes");
                     Checked(claudeId, Stamp(file));
                 }
                 catch (OperationCanceledException)
@@ -187,7 +189,9 @@ sealed partial class ShellController
     }
 
     static string Stamp(string file) => Stamp(new FileInfo(file));
-    static string Stamp(FileInfo info) => $"{info.Length}:{info.LastWriteTimeUtc.Ticks}";
+    /// <summary>What the sweep remembers of a transcript it looked at. The leading version makes every transcript due once
+    /// again when the sweep learns to move something new (2: request records and progress lines).</summary>
+    static string Stamp(FileInfo info) => $"2:{info.Length}:{info.LastWriteTimeUtc.Ticks}";
 
     static Dictionary<string, string> Seen()
     {

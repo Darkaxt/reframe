@@ -13,6 +13,10 @@ public sealed record ThreadFileGroup(string Name, string Path, long Bytes, int F
 public static class ThreadFiles
 {
     public const string MovedImages = "Moved images";
+    public const string ArchivedLines = "Archived request records";
+
+    /// <summary>Whether a group holds what Reframe moved out of the transcript.</summary>
+    public static bool IsMoved(ThreadFileGroup group) => group.Name is MovedImages or ArchivedLines;
 
     public static List<ThreadFileGroup> Measure(string home, string claudeSessionId)
     {
@@ -27,12 +31,16 @@ public static class ThreadFiles
         {
             var transcript = Path.Combine(project, claudeSessionId + ".jsonl");
             Add("Transcript", transcript);
-            // Images Reframe moved out of the transcript (TranscriptImages) live in the session folder; listed apart.
+            // Images and lines Reframe moved out of the transcript (TranscriptImages) live in the session folder; listed apart.
             var images = TranscriptImages.FolderOf(transcript);
+            var archive = TranscriptImages.ArchiveOf(transcript);
             var (all, allFiles) = Size(Path.Combine(project, claudeSessionId));
             var (moved, movedFiles) = Size(images);
-            if (allFiles > movedFiles) groups.Add(new ThreadFileGroup("Subagents and tool results", Path.Combine(project, claudeSessionId), all - moved, allFiles - movedFiles));
+            var (archived, archivedFiles) = Size(archive);
+            if (allFiles > movedFiles + archivedFiles)
+                groups.Add(new ThreadFileGroup("Subagents and tool results", Path.Combine(project, claudeSessionId), all - moved - archived, allFiles - movedFiles - archivedFiles));
             if (movedFiles > 0) groups.Add(new ThreadFileGroup(MovedImages, images, moved, movedFiles, TranscriptImages.Ledger(images)));
+            if (archivedFiles > 0) groups.Add(new ThreadFileGroup(ArchivedLines, archive, archived, archivedFiles, TranscriptImages.Ledger(archive)));
         }
         Add("File history", Path.Combine(home, "file-history", claudeSessionId));
         Add("Session environment", Path.Combine(home, "session-env", claudeSessionId));

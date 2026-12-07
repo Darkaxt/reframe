@@ -228,11 +228,12 @@ public sealed class DiskPane : Border
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
         var button = new Button
         {
-            Style = S("ToolbarButton"), Content = new TextBlock { Text = busy ? "Moving images…" : "Move images out of the transcript", Style = S("Text12") },
+            Style = S("ToolbarButton"), Content = new TextBlock { Text = busy ? "Moving…" : "Move images and request records out of the transcript", Style = S("Text12") },
             Padding = new Thickness(10, 3, 10, 3), IsEnabled = can,
             ToolTip = "Writes the images of the part before the last compaction to the thread's images folder, once each, and leaves a "
-                + "reference in their place. A resume never sends that part to the model, so the thread works on as before. "
-                + "Reframe does this by itself for threads that do not run; this does it now.",
+                + "reference in their place; that part's API request records and progress lines, which Claude Code drops at a "
+                + "compaction anyway, go to a gzip file in its archive folder. A resume never sends that part to the model, so the "
+                + "thread works on as before. Reframe does this by itself for threads that do not run; this does it now.",
         };
         button.Click += async (_, e) =>
         {
@@ -282,10 +283,11 @@ public sealed class DiskPane : Border
     /// <summary>For what was moved out of the transcript: what the moves did, and the list of what was moved.</summary>
     static string MovedDetail(ThreadFileGroup group)
     {
-        if (group.Name != ThreadFiles.MovedImages) return "";
+        if (!ThreadFiles.IsMoved(group)) return "";
         var list = $" · listed in {TranscriptImages.IndexFile}";
+        var what = group.Name == ThreadFiles.MovedImages ? "images moved" : "lines archived (gzip)";
         return group.Moved is { } m
-            ? $" · {m.Images:N0} images moved in {m.Moves} move{(m.Moves == 1 ? "" : "s")}, last {m.LastMoved.ToLocalTime():d MMM HH:mm}; the transcript is {ThreadFiles.Bytes(m.BytesSaved)} smaller{list}"
+            ? $" · {(group.Name == ThreadFiles.MovedImages ? m.Images : m.Lines):N0} {what} in {m.Moves} move{(m.Moves == 1 ? "" : "s")}, last {m.LastMoved.ToLocalTime():d MMM HH:mm}; the transcript is {ThreadFiles.Bytes(m.BytesSaved)} smaller{list}"
             : list;
     }
 
