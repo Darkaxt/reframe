@@ -15,12 +15,17 @@ sealed class UsageMeters
     static Style S(string key) => (Style)Application.Current.FindResource(key);
 
     readonly (VectorIcon Icon, TextBlock Value) cpu, gpu, ram;
+    readonly TextBlock context;
 
     public StackPanel Element { get; }
 
     public UsageMeters()
     {
         Element = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed, Background = Brushes.Transparent };
+        // The context's fill, from the transcript (ContextFill); hidden until one is read.
+        context = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0), Visibility = Visibility.Collapsed };
+        ToolTipService.SetShowDuration(context, 30000);
+        Element.Children.Add(context);
         cpu = Meter("cpu");
         gpu = Meter("gpu");
         ram = Meter("ram");
@@ -31,7 +36,7 @@ sealed class UsageMeters
     {
         var icon = new VectorIcon { Kind = kind, Size = 13, Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center };
         var value = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(3, 0, 0, 0) };
-        var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Element.Children.Count > 0 ? 8 : 0, 0, 0, 0) };
+        var pair = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(Element.Children.Count > 1 ? 8 : 0, 0, 0, 0) };
         pair.Children.Add(icon);
         pair.Children.Add(value);
         Element.Children.Add(pair);
@@ -53,6 +58,21 @@ sealed class UsageMeters
         Element.ToolTip = usage.Describe();
         AutomationProperties.SetName(Element, $"CPU {SessionUsage.Percent(usage.Cpu)}, GPU {SessionUsage.Percent(usage.Gpu)}, RAM {SessionUsage.Bytes(usage.Memory)}");
         Element.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>The context's fill ("ctx 43%"), or null to hide it: warning from 70% of the compaction window, danger from 90%.</summary>
+    public void ShowContext(ContextFill? fill)
+    {
+        if (fill is null)
+        {
+            context.Visibility = Visibility.Collapsed;
+            return;
+        }
+        context.Text = "ctx " + fill.Short;
+        context.Foreground = B(fill.Percent is >= 90 ? "dangerBrush" : fill.Percent is >= 70 ? "warnBrush" : "mutedBrush");
+        context.ToolTip = fill.Describe();
+        AutomationProperties.SetName(context, fill.Describe());
+        context.Visibility = Visibility.Visible;
     }
 
     /// <summary>Muted while modest, the warning colour from half the machine, danger from 85%.</summary>

@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "5a53197e0ec1d01c4a04682e2590b7e4670a3abf",
-  "scope": "Disk view readability",
+  "sourceBase": "363ca645752a5053f94d275d251fe051daaeb0db",
+  "scope": "Tile context meter",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.185.md",
-      "sha256": "831acd7239feeeaa4ea2adf4a7c75a10f077e94b57948dfc096c96ed6ad33e56"
+      "file": "docs/releases/v0.11.0-claudegpt.186.md",
+      "sha256": "8ff8067add571a0776941dae587376d9495a1a0ac08fe168ce434151f8d6aba7"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "a9b0f7244d087ef6dea10aa710e913088e122bcc67df42478b77cdc0d3915c4f"
+      "sha256": "6eebc58b5c25bd7a9007b57a9f973fbc3979f316f3cb72c11b6f85ce1708216c"
     },
     {
-      "file": "wpf/Reframe.Shell/DiskPane.cs",
-      "sha256": "00d46aec57223c0e56fbf4138b07490e6efba0c4e68237435f7f3eeec2089af9"
+      "file": "wpf/Reframe.Shell.Core/ContextFill.cs",
+      "sha256": "2c35fecae7965b3f357a552127928d8372c20a5d723e8eb037cbf5f5da8b4916"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ContextFillTests.cs",
+      "sha256": "be98a426e5540978c42b2ee4f4949c28a4bc5428191f8c4ce59e600829ba46a8"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
+      "sha256": "3ad57ee01c292acc44b151089ef1eb1ff9fabcaa02ee505fbb492c7782d0038d"
+    },
+    {
+      "file": "wpf/Reframe.Shell/UsageMeters.cs",
+      "sha256": "c228cc60695ca9e551eeee860bb0c93c52d30c0659aa2196549057f95220c3ad"
     }
   ],
   "checksNotYetRun": [
