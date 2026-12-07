@@ -33,27 +33,45 @@ sealed partial class ShellController
         _ = StartAsync(record.Id, waiting);
     }
 
+    /// <summary>Tries at the starting message: agy can drop what is typed in while it reloads (no input reaches it,
+    /// whatever the Enters), so it is typed in again a little later.</summary>
+    const int StartingTries = 3;
+
     async Task StartAsync(string sessionId, FirstPrompt waiting)
     {
         await Task.Delay(StartingAfter);
-        if (!firstPrompts.TryGetValue(sessionId, out var now) || now != waiting) return;
-        waiting.Started = true;
-        if (await TypeIntoAsync(sessionId, Starting)) TaskLog($"first prompt: {sessionId} was given the starting message");
-        else
+        for (var attempt = 1; attempt <= StartingTries; attempt++)
         {
-            firstPrompts.Remove(sessionId);
-            TaskLog($"first prompt: {sessionId} could not be given the starting message");
+            if (!firstPrompts.TryGetValue(sessionId, out var now) || now != waiting || !Runs(sessionId)) return;
+            waiting.Started = true;
+            if (await TypeIntoAsync(sessionId, Starting))
+            {
+                TaskLog($"first prompt: {sessionId} was given the starting message" + (attempt > 1 ? $" (try {attempt})" : ""));
+                return;
+            }
+            // Taken after all (the thread turned busy late): the status change gives the prompt.
+            if (waiting.SeenBusy) return;
+            if (attempt < StartingTries) await Task.Delay(StartingAfter);
+            if (waiting.SeenBusy) return;
         }
+        // The prompt is not lost: it goes in now, as the first turn (without Reframe's thread tools, which agy brings
+        // up only once a turn starts; the thread can still use them from its next turn).
+        TaskLog($"first prompt: {sessionId} could not be given the starting message; its first prompt goes in without it");
+        if (firstPrompts.TryGetValue(sessionId, out var still) && still == waiting) await GiveFirstPromptAsync(sessionId);
     }
+
+    /// <summary>A Gemini thread waiting for its first prompt: other messages wait too, so none goes in before it.</summary>
+    bool AwaitsFirstPrompt(string sessionId) => firstPrompts.ContainsKey(sessionId);
 
     /// <summary>The thread's status changed: once the starting turn has run (busy, then idle), the prompt goes in.</summary>
     void FirstPromptStatusChanged(string sessionId)
     {
         if (!firstPrompts.TryGetValue(sessionId, out var waiting) || !waiting.Started) return;
         var status = Runs(sessionId) ? StatusOf(sessionId) : "ended";
-        if (status is "busy" or "background") waiting.SeenBusy = true;
+        if (status == "busy") waiting.SeenBusy = true;
         else if (status == "ended") firstPrompts.Remove(sessionId);
-        else if (waiting.SeenBusy && status == "idle") _ = GiveFirstPromptAsync(sessionId);
+        // Idle, or at its prompt with background tasks going on: either takes the prompt.
+        else if (waiting.SeenBusy && status is "idle" or "background") _ = GiveFirstPromptAsync(sessionId);
     }
 
     /// <summary>The thread's tools server says agy listed its tools (during the starting turn).</summary>

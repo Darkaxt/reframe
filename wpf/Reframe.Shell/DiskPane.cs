@@ -141,6 +141,9 @@ public sealed class DiskPane : Border
         if (measuring) return "Measuring…";
         if (report is null) return "";
         var line = $"{ThreadFiles.Bytes(report.Bytes)} in {report.Threads.Count} threads · measured {report.MeasuredAt.ToLocalTime():HH:mm}";
+        if (report.MovedBytes > 0)
+            line += $" · {ThreadFiles.Bytes(report.MovedBytes)} moved out of transcripts"
+                + (report.SavedBytes > 0 ? $", which are {ThreadFiles.Bytes(report.SavedBytes)} smaller for it" : "");
         return report.ForgottenBytes > 0 ? line + $" · {ThreadFiles.Bytes(report.ForgottenBytes)} in Temp folders that look forgotten" : line;
     }
 
@@ -190,7 +193,7 @@ public sealed class DiskPane : Border
         {
             var places = new StackPanel { Margin = new Thickness(0, 8, 0, 0) };
             foreach (var group in thread.Files)
-                places.Children.Add(Row(group.Path, $"{group.Name}{(group.Files > 1 ? $" · {group.Files} files" : "")}", ThreadFiles.Bytes(group.Bytes)));
+                places.Children.Add(Row(group.Path, $"{group.Name}{(group.Files > 1 ? $" · {group.Files} files" : "")}{MovedDetail(group)}", ThreadFiles.Bytes(group.Bytes)));
             foreach (var folder in thread.Scratch)
                 places.Children.Add(Row(folder.Path, $"Temp folder · untouched {Untouched(folder.NewestUtc)}{(folder.Kept ? " · kept (" + TempCleanup.KeepFile + ")" : folder.Forgotten ? " · looks forgotten" : "")}", ThreadFiles.Bytes(folder.Bytes)));
             if (CanShow(id) && thread.Thread.Lifecycle == "open")
@@ -260,7 +263,8 @@ public sealed class DiskPane : Border
     /// forgotten"), the size first and brighter so the column of numbers reads at a glance.</summary>
     static FrameworkElement Breakdown(DiskThread thread)
     {
-        var parts = thread.Files.GroupBy(f => f.Name).Select(g => (Size: ThreadFiles.Bytes(g.Sum(f => f.Bytes)), Label: g.Key)).ToList();
+        var parts = thread.Files.GroupBy(f => f.Name).Select(g => (Size: ThreadFiles.Bytes(g.Sum(f => f.Bytes)),
+            Label: g.Key + (g.Sum(f => f.Moved?.BytesSaved ?? 0) is > 0 and var saved ? $", transcript {ThreadFiles.Bytes(saved)} smaller" : ""))).ToList();
         if (thread.Scratch.Count > 0)
             parts.Add((ThreadFiles.Bytes(thread.Scratch.Sum(s => s.Bytes)), $"in {thread.Scratch.Count} Temp folder{(thread.Scratch.Count == 1 ? "" : "s")}"
                 + (thread.ForgottenBytes > 0 ? $", {ThreadFiles.Bytes(thread.ForgottenBytes)} forgotten" : "")));
@@ -273,6 +277,16 @@ public sealed class DiskPane : Border
             wrap.Children.Add(item);
         }
         return wrap;
+    }
+
+    /// <summary>For what was moved out of the transcript: what the moves did, and the list of what was moved.</summary>
+    static string MovedDetail(ThreadFileGroup group)
+    {
+        if (group.Name != ThreadFiles.MovedImages) return "";
+        var list = $" · listed in {TranscriptImages.IndexFile}";
+        return group.Moved is { } m
+            ? $" · {m.Images:N0} images moved in {m.Moves} move{(m.Moves == 1 ? "" : "s")}, last {m.LastMoved.ToLocalTime():d MMM HH:mm}; the transcript is {ThreadFiles.Bytes(m.BytesSaved)} smaller{list}"
+            : list;
     }
 
     static FrameworkElement Row(string path, string detail, string size)

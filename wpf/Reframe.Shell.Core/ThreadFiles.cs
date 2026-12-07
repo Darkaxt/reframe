@@ -3,13 +3,17 @@ using System.Globalization;
 namespace Reframe.Shell.Core;
 
 /// <summary>One kind of file Claude Code keeps for a thread, where it is and how much it takes.</summary>
-public sealed record ThreadFileGroup(string Name, string Path, long Bytes, int Files);
+/// <param name="Moved">For what Reframe moved out of the transcript: what the moves recorded (how much smaller the
+/// transcript became), when known.</param>
+public sealed record ThreadFileGroup(string Name, string Path, long Bytes, int Files, MovedLedger? Moved = null);
 
 /// <summary>What a thread takes on disk in Claude Code's home: its transcript, its session folder (subagents, tool
 /// results), file history, session environment, tasks, todos and debug log. Read only; the same places the history
 /// helper archives or deletes (<see cref="ChatHistory.HasClaudeHistory"/>).</summary>
 public static class ThreadFiles
 {
+    public const string MovedImages = "Moved images";
+
     public static List<ThreadFileGroup> Measure(string home, string claudeSessionId)
     {
         var groups = new List<ThreadFileGroup>();
@@ -28,7 +32,7 @@ public static class ThreadFiles
             var (all, allFiles) = Size(Path.Combine(project, claudeSessionId));
             var (moved, movedFiles) = Size(images);
             if (allFiles > movedFiles) groups.Add(new ThreadFileGroup("Subagents and tool results", Path.Combine(project, claudeSessionId), all - moved, allFiles - movedFiles));
-            if (movedFiles > 0) groups.Add(new ThreadFileGroup("Moved images", images, moved, movedFiles));
+            if (movedFiles > 0) groups.Add(new ThreadFileGroup(MovedImages, images, moved, movedFiles, TranscriptImages.Ledger(images)));
         }
         Add("File history", Path.Combine(home, "file-history", claudeSessionId));
         Add("Session environment", Path.Combine(home, "session-env", claudeSessionId));
