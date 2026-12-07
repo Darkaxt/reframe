@@ -124,7 +124,7 @@ public class TranscriptImagesTests
 
             var moved = TranscriptImages.Move(file);
 
-            Assert.Equal((1, 4), (moved.Images, moved.LinesArchived));
+            Assert.Equal((2, 4), (moved.Images, moved.LinesArchived)); // the image and its display copy
             long archived = new[] { Request, Blob, Shape, Progress }.Sum(l => System.Text.Encoding.UTF8.GetByteCount(l) + 1);
             Assert.Equal(archived, moved.BytesArchived);
             var now = File.ReadAllText(file).Split('\n');
@@ -203,7 +203,7 @@ public class TranscriptImagesTests
             // The chat view shows the start of the output and where the rest is.
             var model = new TranscriptModel();
             model.Append([now[0], now[1]]);
-            var call = Assert.Single(model.Items.OfType<ToolCallItem>());
+            var call = Assert.Single(Assert.IsType<ToolGroupItem>(Assert.Single(model.Items)).Calls);
             Assert.Contains(saved, call.Result!);
 
             var ledger = TranscriptImages.Ledger(outputs)!;
