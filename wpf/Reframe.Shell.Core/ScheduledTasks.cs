@@ -321,7 +321,17 @@ public static class ScheduledTasks
     /// <summary>The first line of a new_chat run's prompt: the run is a new thread opened for it by the task's thread
     /// (<paramref name="parent"/>, its label), which it tells what it should know.</summary>
     public static string ChildRunHeader(string taskName, string parent) =>
-        $"[Reframe scheduled task \"{taskName}\" of the thread \"{parent}\": this is a new thread for one run. Tell that thread what it should know with message_thread (name \"{parent}\"); add wake: true only when it must decide something now (for example a large conflict you should not resolve on your own).]";
+        $"[Reframe scheduled task \"{taskName}\" of the thread \"{parent}\": this is a new thread for one run. Tell that thread what it should know with message_thread (name \"{parent}\"); add wake: true only when it must decide something now (for example a large conflict you should not resolve on your own). Reframe deletes this thread once the run is over and it has been idle a few minutes.]";
+
+    /// <summary>The name of a new_chat run's thread: the task's name and when the run was taken.</summary>
+    public static string RunThreadName(ScheduledTask task, DateTimeOffset since) => $"{task.Name} {since:MM-dd HH:mm}";
+
+    /// <summary>Whether <paramref name="record"/> is a thread a new_chat task started for one run: opened by that task's
+    /// thread, and still under the name the run gave it (a thread the user renamed is theirs to keep).</summary>
+    public static bool IsRunThread(SessionRecord record, IEnumerable<ScheduledTask> tasks) =>
+        record.OpenedBy is { } parent && record.Name is { } name && tasks.Any(t => t.NewChat && t.TargetThreadId == parent
+            && name.Length == t.Name.Length + 12 && name.StartsWith(t.Name + " ", StringComparison.Ordinal)
+            && DateTime.TryParseExact(name[(t.Name.Length + 1)..], "MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
 
     /// <summary>What the thread is told at a run: which task it is, then its prompt.</summary>
     public static string RunText(ScheduledTask task) => $"[Reframe scheduled task: {task.Name} ({task.Id})]\n{task.Prompt}";

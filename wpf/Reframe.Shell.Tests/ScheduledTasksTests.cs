@@ -99,6 +99,20 @@ public class ScheduledTasksTests
     }
 
     [Fact]
+    public void KnowsTheThreadsOfNewChatRuns()
+    {
+        var task = new ScheduledTask("sync", "new_chat", "Upstream watch", "p", "ACTIVE", "FREQ=DAILY", "parent", "important", 0, 0, new Dictionary<string, object>());
+        var name = ScheduledTasks.RunThreadName(task, new DateTimeOffset(2026, 12, 6, 10, 1, 0, TimeSpan.Zero));
+        Assert.Equal("Upstream watch 12-06 10:01", name);
+        Assert.True(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task]));
+        // Renamed by the user, opened by another thread, or its task runs in its own thread: not a run's thread.
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = "Upstream watch keep", OpenedBy = "parent" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "other" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task with { Kind = "heartbeat" }]));
+    }
+
+    [Fact]
     public void FollowsTheRules()
     {
         var made = At(2026, 11, 16, 10, 27, 7); // a Monday
