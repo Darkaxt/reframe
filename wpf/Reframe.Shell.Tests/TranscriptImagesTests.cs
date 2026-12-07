@@ -106,6 +106,120 @@ public class TranscriptImagesTests
     }
 
     [Fact]
+    public void ArchivesTheRequestRecordsBeforeTheLastCompaction()
+    {
+        var dir = TempDir();
+        try
+        {
+            const string Request = """{"type":"api-request","uuid":"r1","params":{"model":"m"},"cache":"x"}""";
+            const string Blob = """{"sessionId":"s","type":"api-request-blob","hash":"h1","text":"system prompt é <b>"}""";
+            const string Shape = """{"type":"api-request-shape","shape":{"tools":[1,2,3]}}""";
+            const string Progress = """{"type":"progress","data":{"type":"agent_progress"}}""";
+            // A user line that only mentions those words stays.
+            const string Mention = """{"type":"user","uuid":"u9","message":{"content":"the \"progress\" and \"api-request\" lines"}}""";
+            var png = Convert.ToBase64String(Png(5));
+            string[] lines = [Request, ToolResult(png, "u1"), Blob, Other, Shape, Progress, Mention, Compact, Request, Progress, Other];
+            var file = Path.Combine(dir, "projects", "p", "s3.jsonl");
+            File.WriteAllText(file, string.Join("\n", lines) + "\n");
+
+            var moved = TranscriptImages.Move(file);
+
+            Assert.Equal((2, 4), (moved.Images, moved.LinesArchived)); // the image and its display copy
+            long archived = new[] { Request, Blob, Shape, Progress }.Sum(l => System.Text.Encoding.UTF8.GetByteCount(l) + 1);
+            Assert.Equal(archived, moved.BytesArchived);
+            var now = File.ReadAllText(file).Split('\n');
+            Assert.Equal(8, now.Length);
+            Assert.Equal(new[] { Other, Mention, Compact, Request, Progress, Other, "" }, now[1..]);
+
+            var archive = TranscriptImages.ArchiveOf(file);
+            var gz = Assert.Single(Directory.GetFiles(archive, "*.jsonl.gz"));
+            using (var reader = new StreamReader(new System.IO.Compression.GZipStream(File.OpenRead(gz), System.IO.Compression.CompressionMode.Decompress)))
+                Assert.Equal(string.Join("\n", Request, Blob, Shape, Progress) + "\n", reader.ReadToEnd());
+            var index = File.ReadAllText(Path.Combine(archive, TranscriptImages.IndexFile));
+            Assert.Contains(Path.GetFileName(gz) + " · 4 lines", index);
+            Assert.Contains("api-request 1, api-request-blob 1, api-request-shape 1, progress 1", index);
+
+            // Each folder's ledger has its own share of what the transcript lost.
+            var lines2 = TranscriptImages.Ledger(archive)!;
+            var images = TranscriptImages.Ledger(TranscriptImages.FolderOf(file))!;
+            Assert.Equal((4, archived, 0), (lines2.Lines, lines2.BytesSaved, lines2.Images));
+            Assert.Equal(moved.BytesBefore - moved.BytesAfter, images.BytesSaved + lines2.BytesSaved);
+
+            var groups = ThreadFiles.Measure(dir, "s3");
+            Assert.Equal(["Transcript", ThreadFiles.MovedImages, ThreadFiles.ArchivedLines], groups.Select(g => g.Name));
+            var report = new DiskReport([new DiskThread(new DiskThreadInfo("t", "s3", "T", "ended", "claude"), groups, [])], [], DateTimeOffset.Now);
+            Assert.Equal(moved.BytesBefore - moved.BytesAfter, report.SavedBytes);
+            Assert.Equal(groups[1].Bytes + groups[2].Bytes, report.MovedBytes);
+
+            // A second pass finds nothing left to move.
+            var again = TranscriptImages.Move(file);
+            Assert.Equal((0, 0), (again.Images, again.LinesArchived));
+            Assert.Single(Directory.GetFiles(archive, "*.jsonl.gz"));
+            Assert.False(File.Exists(file + ".reframe-archive"));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void MovesLargeToolOutputsBeforeTheLastCompactionToFiles()
+    {
+        var dir = TempDir();
+        try
+        {
+            var big = string.Concat(Enumerable.Range(0, 4000).Select(i => $"line {i} \"q\" é\n"));
+            var json = JsonSerializer.Serialize(big);
+            var bash = """{"type":"user","uuid":"b1","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":OUT}]},"toolUseResult":{"stdout":OUT,"stderr":"","interrupted":false}}"""
+                .Replace("OUT", json);
+            var read = """{"type":"user","uuid":"b2","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t2","content":[{"type":"text","text":OUT}]}]}}"""
+                .Replace("OUT", json);
+            const string Small = """{"type":"user","uuid":"b3","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t3","content":"short"}]},"toolUseResult":{"stdout":"short"}}""";
+            const string Call = """{"type":"assistant","uuid":"a1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"seq"}}]}}""";
+            string[] lines = [Call, bash, read, Small, Compact, bash];
+            var file = Path.Combine(dir, "projects", "p", "s4.jsonl");
+            File.WriteAllText(file, string.Join("\n", lines) + "\n");
+
+            var moved = TranscriptImages.Move(file);
+
+            Assert.Equal((0, 0, 3), (moved.Images, moved.LinesArchived, moved.Outputs));
+            var outputs = TranscriptImages.OutputsOf(file);
+            var saved = Assert.Single(Directory.GetFiles(outputs, "*.txt"));
+            Assert.Equal(big, File.ReadAllText(saved));
+            var now = File.ReadAllText(file).Split('\n');
+            Assert.Equal(new[] { Call, Small, Compact, bash, "" }, new[] { now[0], now[3], now[4], now[5], now[6] });
+            using (var doc = JsonDocument.Parse(now[1]))
+            {
+                var result = doc.RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("content").GetString()!;
+                Assert.StartsWith(big[..4000], result);
+                Assert.Contains(saved, result);
+                Assert.Contains(saved, doc.RootElement.GetProperty("toolUseResult").GetProperty("stdout").GetString());
+                Assert.False(doc.RootElement.GetProperty("toolUseResult").GetProperty("interrupted").GetBoolean());
+            }
+            using (var doc = JsonDocument.Parse(now[2]))
+                Assert.Contains(saved, doc.RootElement.GetProperty("message").GetProperty("content")[0].GetProperty("content")[0].GetProperty("text").GetString());
+
+            // The chat view shows the start of the output and where the rest is.
+            var model = new TranscriptModel();
+            model.Append([now[0], now[1]]);
+            var call = Assert.Single(Assert.IsType<ToolGroupItem>(Assert.Single(model.Items)).Calls);
+            Assert.Contains(saved, call.Result!);
+
+            var ledger = TranscriptImages.Ledger(outputs)!;
+            Assert.Equal((3, moved.BytesBefore - moved.BytesAfter), (ledger.Lines, ledger.BytesSaved));
+            Assert.Null(TranscriptImages.Ledger(TranscriptImages.FolderOf(file)));
+            var groups = ThreadFiles.Measure(dir, "s4");
+            Assert.Equal(["Transcript", ThreadFiles.MovedOutputs], groups.Select(g => g.Name));
+            Assert.Equal(0, TranscriptImages.Move(file).Outputs);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void WithoutACompactionEverythingStays()
     {
         var dir = TempDir();

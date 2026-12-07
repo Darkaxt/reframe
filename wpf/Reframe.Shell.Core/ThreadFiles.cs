@@ -13,6 +13,11 @@ public sealed record ThreadFileGroup(string Name, string Path, long Bytes, int F
 public static class ThreadFiles
 {
     public const string MovedImages = "Moved images";
+    public const string ArchivedLines = "Archived request records";
+    public const string MovedOutputs = "Moved tool outputs";
+
+    /// <summary>Whether a group holds what Reframe moved out of the transcript.</summary>
+    public static bool IsMoved(ThreadFileGroup group) => group.Name is MovedImages or ArchivedLines or MovedOutputs;
 
     public static List<ThreadFileGroup> Measure(string home, string claudeSessionId)
     {
@@ -27,12 +32,14 @@ public static class ThreadFiles
         {
             var transcript = Path.Combine(project, claudeSessionId + ".jsonl");
             Add("Transcript", transcript);
-            // Images Reframe moved out of the transcript (TranscriptImages) live in the session folder; listed apart.
-            var images = TranscriptImages.FolderOf(transcript);
+            // Images and lines Reframe moved out of the transcript (TranscriptImages) live in the session folder; listed apart.
             var (all, allFiles) = Size(Path.Combine(project, claudeSessionId));
-            var (moved, movedFiles) = Size(images);
-            if (allFiles > movedFiles) groups.Add(new ThreadFileGroup("Subagents and tool results", Path.Combine(project, claudeSessionId), all - moved, allFiles - movedFiles));
-            if (movedFiles > 0) groups.Add(new ThreadFileGroup(MovedImages, images, moved, movedFiles, TranscriptImages.Ledger(images)));
+            var moved = new[] { (MovedImages, TranscriptImages.FolderOf(transcript)), (ArchivedLines, TranscriptImages.ArchiveOf(transcript)), (MovedOutputs, TranscriptImages.OutputsOf(transcript)) }
+                .Select(m => (Name: m.Item1, Path: m.Item2, Size: Size(m.Item2))).Where(m => m.Size.Files > 0).ToList();
+            var (movedBytes, movedFiles) = (moved.Sum(m => m.Size.Bytes), moved.Sum(m => m.Size.Files));
+            if (allFiles > movedFiles)
+                groups.Add(new ThreadFileGroup("Subagents and tool results", Path.Combine(project, claudeSessionId), all - movedBytes, allFiles - movedFiles));
+            foreach (var m in moved) groups.Add(new ThreadFileGroup(m.Name, m.Path, m.Size.Bytes, m.Size.Files, TranscriptImages.Ledger(m.Path)));
         }
         Add("File history", Path.Combine(home, "file-history", claudeSessionId));
         Add("Session environment", Path.Combine(home, "session-env", claudeSessionId));
