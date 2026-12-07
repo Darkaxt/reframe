@@ -234,7 +234,14 @@ public sealed class TranscriptModel
                     break;
                 case "text":
                     var t = Str(block, "text");
-                    if (!string.IsNullOrEmpty(t))
+                    // An image Reframe moved out of the transcript: shown from its file (ChatView's Picture takes either).
+                    if (TranscriptImages.MovedFile(t) is { } moved)
+                    {
+                        if (text.Length > 0) text.Append('\n');
+                        text.Append("[image]");
+                        images.Add(moved);
+                    }
+                    else if (!string.IsNullOrEmpty(t))
                     {
                         if (text.Length > 0) text.Append('\n');
                         text.Append(t);

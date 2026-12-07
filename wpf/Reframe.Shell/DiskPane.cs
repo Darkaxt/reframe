@@ -229,7 +229,7 @@ public sealed class DiskPane : Border
             Padding = new Thickness(10, 3, 10, 3), IsEnabled = can,
             ToolTip = "Writes the images of the part before the last compaction to the thread's images folder, once each, and leaves a "
                 + "reference in their place. A resume never sends that part to the model, so the thread works on as before. "
-                + "Images you pasted stay. Only while the thread does not run.",
+                + "Reframe does this by itself for threads that do not run; this does it now.",
         };
         button.Click += async (_, e) =>
         {

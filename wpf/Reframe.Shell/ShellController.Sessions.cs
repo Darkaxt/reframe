@@ -276,6 +276,7 @@ sealed partial class ShellController
         try
         {
             startErrors.Remove(sessionId);
+            await WaitForImages(record.ClaudeSessionId);
             // A capture starts nothing: the error a start would end in is what it shows.
             if (Fixture is not null)
             {
