@@ -39,6 +39,12 @@ public sealed class DiskPane : Border
     /// <summary>Starts the weekly cleanup round now (<see cref="TempCleanup"/>), and whether one runs.</summary>
     public Func<Task>? TidyUp { get; set; }
     public Func<bool> Tidying { get; set; } = () => false;
+    /// <summary>Moves a Claude Code thread's images out of its transcript (<see cref="TranscriptImages"/>) and says what
+    /// it did; whether it can now (the thread does not run).</summary>
+    public Func<DiskThreadInfo, Task<string>>? MoveImages { get; set; }
+    public Func<DiskThreadInfo, bool> CanMoveImages { get; set; } = _ => false;
+    readonly HashSet<string> moving = [];
+    readonly Dictionary<string, string> moveNotes = [];
 
     public FrameworkElement Page => body;
 
@@ -193,6 +199,7 @@ public sealed class DiskPane : Border
                 show.Click += (_, e) => { e.Handled = true; ThreadShown?.Invoke(id); };
                 places.Children.Add(show);
             }
+            if (MoveImages is { } move && thread.Files.Any(f => f.Name == "Transcript")) places.Children.Add(MoveImagesRow(thread.Thread, move));
             content.Children.Add(places);
         }
         var card = new Button
@@ -207,6 +214,46 @@ public sealed class DiskPane : Border
             Render();
         };
         return card;
+    }
+
+    /// <summary>"Move images out of the transcript", with what the last move did beside it.</summary>
+    FrameworkElement MoveImagesRow(DiskThreadInfo thread, Func<DiskThreadInfo, Task<string>> move)
+    {
+        var id = thread.SessionId;
+        var busy = moving.Contains(id);
+        var can = !busy && CanMoveImages(thread);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
+        var button = new Button
+        {
+            Style = S("ToolbarButton"), Content = new TextBlock { Text = busy ? "Moving images…" : "Move images out of the transcript", Style = S("Text12") },
+            Padding = new Thickness(10, 3, 10, 3), IsEnabled = can,
+            ToolTip = "Writes the images of the part before the last compaction to the thread's images folder, once each, and leaves a "
+                + "reference in their place. A resume never sends that part to the model, so the thread works on as before. "
+                + "Images you pasted stay. Only while the thread does not run.",
+        };
+        button.Click += async (_, e) =>
+        {
+            e.Handled = true;
+            moving.Add(id);
+            moveNotes.Remove(id);
+            Render();
+            try
+            {
+                moveNotes[id] = await move(thread);
+            }
+            catch (Exception ex)
+            {
+                // Any failure leaves the transcript as it was (TranscriptImages replaces it only once verified).
+                moveNotes[id] = "Not moved: " + ex.Message;
+            }
+            moving.Remove(id);
+            await RefreshAsync();
+        };
+        row.Children.Add(button);
+        var note = moveNotes.TryGetValue(id, out var said) ? said : busy || can ? null : "End the thread first";
+        if (note is not null)
+            row.Children.Add(new TextBlock { Text = note, Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0), TextWrapping = TextWrapping.Wrap });
+        return row;
     }
 
     /// <summary>Where a thread's bytes are, one item per kind ("2.4 GB Transcript", "3.4 GB in 2 Temp folders, 1.1 GB
