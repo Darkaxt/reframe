@@ -35,6 +35,8 @@ sealed partial class ShellController
         public List<string>? WatchItems { get; set; }
         /// <summary>The log told it waits for the user's unsent prompt.</summary>
         public bool WaitedForUser { get; set; }
+        /// <summary>The thread status the log last said it waits for (told once per status).</summary>
+        public string? WaitedFor { get; set; }
     }
 
     static readonly TimeSpan TaskWaitLimit = TimeSpan.FromHours(12);
@@ -597,6 +599,11 @@ sealed partial class ShellController
                     Finish(run, typed, typed ? "delivered" : "could not type into its thread");
                 }
                 else if (DateTimeOffset.Now - run.Since > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
+                else if (StatusOf(record.Id) is var status && status != run.WaitedFor)
+                {
+                    TaskLog($"{task.Id}: waits: its thread is {status}");
+                    run.WaitedFor = status;
+                }
                 return;
             }
             if (run.HoldIfEnded is { } again)
@@ -672,9 +679,12 @@ sealed partial class ShellController
     /// thread (Anthropic or ChatGPT route), working or idle with background work, queues it for its next step, as when the user types while it works: most
     /// threads are rarely idle, so it is not kept waiting, unless the user is in that thread's tile. Never while the
     /// thread asks something (a permission or a question: typing would answer it), nor into a busy Gemini thread.</summary>
+    /// <summary>Idle: typed in. Busy: Claude Code queues what is typed, agy does not (it waits). Background, for agy: its
+    /// turn ended at its prompt while its background tasks go on (a Stop not fully idle), so it takes a prompt.</summary>
     bool CanTypeInNow(SessionRecord record) => StatusOf(record.Id) switch
     {
         "idle" => true,
+        "background" when record.Launch.Provider == "gemini" => true,
         "busy" or "background" => record.Launch.Provider != "gemini" && !windows.Values.Any(w => w.IsIn(record.Id)),
         _ => false,
     };
