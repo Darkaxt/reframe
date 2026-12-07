@@ -16,56 +16,74 @@ public class TranscriptImagesTests
     }
 
     static string ToolResult(string data, string uuid) =>
-        """{"type":"user","uuid":"UUID","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"DATA"}}]}]},"toolUseResult":{"type":"image","file":{"base64":"DATA","type":"image/png","originalSize":4000}}}"""
+        """{"type":"user","uuid":"UUID","timestamp":"2026-12-01T10:00:00Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"DATA"}}]}]},"toolUseResult":{"type":"image","file":{"base64":"DATA","type":"image/png","originalSize":4000}}}"""
             .Replace("UUID", uuid).Replace("DATA", data);
 
-    /// <summary>A line Reframe must copy byte for byte, with characters a reserializer would escape.</summary>
-    const string Other = "{\"type\":\"assistant\",\"uuid\":\"x\",\"message\":{\"content\":\"caf\u00e9 \u2028 <tag>\"}}";
+    static string Pasted(string data) =>
+        """{"type":"user","uuid":"u2","timestamp":"2026-12-01T10:05:00Z","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"DATA"}},{"type":"text","text":"look at this layout"}]}}"""
+            .Replace("DATA", data);
 
-    [Fact]
-    public void MovesToolResultImagesBeforeTheLastCompactionOnceEach()
+    /// <summary>A line Reframe must copy byte for byte, with characters a reserializer would escape.</summary>
+    const string Other = "{\"type\":\"assistant\",\"uuid\":\"x\",\"message\":{\"content\":\"cafe <tag> & 'quote'\"}}";
+    const string Compact = """{"type":"system","subtype":"compact_boundary","uuid":"u3"}""";
+
+    static string TempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "reframe-images-" + Guid.NewGuid().ToString("N"));
-        var project = Path.Combine(dir, "projects", "p");
-        Directory.CreateDirectory(project);
+        Directory.CreateDirectory(Path.Combine(dir, "projects", "p"));
+        return dir;
+    }
+
+    [Fact]
+    public void MovesTheImagesBeforeTheLastCompactionOnceEach()
+    {
+        var dir = TempDir();
         try
         {
             var png = Png(7);
             var data = Convert.ToBase64String(png);
-            var pasted = """{"type":"user","uuid":"u2","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"DATA"}}]}}""".Replace("DATA", data);
-            var compact = """{"type":"system","subtype":"compact_boundary","uuid":"u3"}""";
-            var after = ToolResult(Convert.ToBase64String(Png(9)), "u4");
-            string[] lines = [ToolResult(data, "u1"), pasted, Other, compact, after];
-            var file = Path.Combine(project, "s1.jsonl");
+            string[] lines = [ToolResult(data, "u1"), Pasted(data), Other, Compact, ToolResult(Convert.ToBase64String(Png(9)), "u4")];
+            var file = Path.Combine(dir, "projects", "p", "s1.jsonl");
             File.WriteAllText(file, string.Join("\n", lines) + "\n");
 
             var moved = TranscriptImages.Move(file);
 
-            Assert.Equal(2, moved.Images);
+            Assert.Equal(3, moved.Images);
             Assert.Equal(1, moved.Files);
-            Assert.Equal(1, moved.LinesChanged);
-            Assert.True(moved.BytesBefore - moved.BytesAfter > 2 * data.Length - 1000);
+            Assert.Equal(2, moved.LinesChanged);
+            Assert.True(moved.BytesBefore - moved.BytesAfter > 3 * data.Length - 2000);
             var now = File.ReadAllText(file).Split('\n');
             Assert.Equal(6, now.Length);
-            Assert.Equal(lines[1..], now[1..5]);
-            Assert.DoesNotContain(data, now[0]);
-            using var doc = JsonDocument.Parse(now[0]);
-            var root = doc.RootElement;
-            Assert.Equal("u1", root.GetProperty("uuid").GetString());
-            var block = root.GetProperty("message").GetProperty("content")[0].GetProperty("content")[0];
-            Assert.Equal("text", block.GetProperty("type").GetString());
-            var saved = Assert.Single(Directory.GetFiles(TranscriptImages.FolderOf(file)));
-            Assert.Contains(saved, block.GetProperty("text").GetString());
-            Assert.Equal(TranscriptImages.Marker + saved, root.GetProperty("toolUseResult").GetProperty("file").GetProperty("base64").GetString());
+            Assert.Equal(lines[2..], now[2..5]);
+            Assert.DoesNotContain(data, now[0] + now[1]);
+
+            var folder = TranscriptImages.FolderOf(file);
+            var saved = Assert.Single(Directory.GetFiles(folder, "*.png"));
             Assert.Equal(png, File.ReadAllBytes(saved));
-            Assert.EndsWith(".png", saved);
+            using (var doc = JsonDocument.Parse(now[0]))
+            {
+                var root = doc.RootElement;
+                Assert.Equal("u1", root.GetProperty("uuid").GetString());
+                var block = root.GetProperty("message").GetProperty("content")[0].GetProperty("content")[0];
+                Assert.Equal("text", block.GetProperty("type").GetString());
+                Assert.Equal(saved, TranscriptImages.MovedFile(block.GetProperty("text").GetString()));
+                Assert.Equal(TranscriptImages.Marker + saved, root.GetProperty("toolUseResult").GetProperty("file").GetProperty("base64").GetString());
+            }
 
-            var again = TranscriptImages.Move(file);
-            Assert.Equal(0, again.Images);
+            // The chat view still shows the pasted picture, now from its file.
+            var model = new TranscriptModel();
+            model.Append([now[1]]);
+            var user = Assert.Single(model.Items.OfType<UserMessageItem>());
+            Assert.Equal(new[] { saved }, user.Images);
+            Assert.Contains("look at this layout", user.Text);
+
+            var index = File.ReadAllText(Path.Combine(folder, TranscriptImages.IndexFile));
+            Assert.Contains("tool result · " + Path.GetFileName(saved), index);
+            Assert.Contains("shared by the user · " + Path.GetFileName(saved) + " · with: \"look at this layout\"", index);
+
+            Assert.Equal(0, TranscriptImages.Move(file).Images);
             Assert.False(File.Exists(file + ".reframe-images"));
-
-            var groups = ThreadFiles.Measure(dir, "s1");
-            Assert.Equal(["Transcript", "Moved images"], groups.Select(g => g.Name));
+            Assert.Equal(["Transcript", "Moved images"], ThreadFiles.Measure(dir, "s1").Select(g => g.Name));
         }
         finally
         {
@@ -74,17 +92,15 @@ public class TranscriptImagesTests
     }
 
     [Fact]
-    public void LeavesATranscriptWithoutImagesAlone()
+    public void WithoutACompactionEverythingStays()
     {
-        var dir = Path.Combine(Path.GetTempPath(), "reframe-images-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(dir);
+        var dir = TempDir();
         try
         {
-            var file = Path.Combine(dir, "s.jsonl");
-            var text = """{"type":"user","message":{"content":"hi"}}""" + "\r\n" + new string('x', 5000) + "\n";
+            var file = Path.Combine(dir, "projects", "p", "s2.jsonl");
+            var text = ToolResult(Convert.ToBase64String(Png(3)), "u1") + "\r\n" + Pasted(Convert.ToBase64String(Png(4))) + "\n";
             File.WriteAllText(file, text);
-            var moved = TranscriptImages.Move(file);
-            Assert.Equal(0, moved.Images);
+            Assert.Equal(0, TranscriptImages.Move(file).Images);
             Assert.Equal(text, File.ReadAllText(file));
             Assert.False(Directory.Exists(TranscriptImages.FolderOf(file)));
         }

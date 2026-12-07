@@ -252,6 +252,7 @@ sealed partial class ShellController
         }
         DeliverHeld(now);
         TickCleanup(now);
+        TickImages(now);
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).ToList()) _ = AdvanceAsync(run);
         SyncNames();
         WriteThreadMap();

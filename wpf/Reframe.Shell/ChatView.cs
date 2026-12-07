@@ -1188,14 +1188,17 @@ sealed class ChatView : Border
     }
 
     /// <summary>A pasted image from its base64 data, at most 260 pixels high; null when it cannot be decoded.</summary>
-    static Image? Picture(string base64)
+    /// <summary>A pasted image, from its base64 or, once Reframe moved it out of the transcript, its file.</summary>
+    static Image? Picture(string base64OrFile)
     {
         try
         {
             var bitmap = new System.Windows.Media.Imaging.BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = new MemoryStream(Convert.FromBase64String(base64));
+            bitmap.StreamSource = base64OrFile.Length < 1024 && Path.IsPathRooted(base64OrFile)
+                ? new MemoryStream(File.ReadAllBytes(base64OrFile))
+                : new MemoryStream(Convert.FromBase64String(base64OrFile));
             bitmap.EndInit();
             bitmap.Freeze();
             var image = new Image
@@ -1206,7 +1209,7 @@ sealed class ChatView : Border
             image.MouseLeftButtonUp += (_, _) => ImageViewer.Open(image, bitmap);
             return image;
         }
-        catch (Exception error) when (error is FormatException or NotSupportedException or IOException)
+        catch (Exception error) when (error is FormatException or NotSupportedException or IOException or UnauthorizedAccessException)
         {
             return null;
         }

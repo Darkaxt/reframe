@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Encodings.Web;
@@ -10,37 +11,55 @@ namespace Reframe.Shell.Core;
 public sealed record ImagesMoved(int Images, int Files, long BytesBefore, long BytesAfter, int LinesChanged);
 
 /// <summary>
-/// Moves the images of a Claude Code transcript out of it, into the thread's own session folder
-/// (<c>projects/&lt;project&gt;/&lt;session&gt;/images</c>, beside its subagents and tool results, so archiving or
-/// deleting the thread takes them too). Each image is written once, named by its content's hash: the copy the model
-/// got (a tool result's image block) and Claude Code's display copy of it (<c>toolUseResult</c>) share one file.
-/// Only the part before the last compaction is changed, which a resume never sends to the model; an image block there
-/// becomes a text block naming the file, a display copy's base64 becomes <c>reframe-image:&lt;file&gt;</c>. Images the
-/// user pasted stay (the chat view shows them). Every other line is copied byte for byte.
+/// Moves the images of a Claude Code transcript that sit before its last compaction out of it, into the thread's own
+/// session folder (<c>projects/&lt;project&gt;/&lt;session&gt;/images</c>, beside its subagents and tool results, so
+/// archiving or deleting the thread takes them too). A resume never sends that part to the model: there the images only
+/// take room (a long thread's transcript reaches gigabytes), and the thread cannot see them anyway. Each image is
+/// written once, named by its content's hash: the copy the model got and Claude Code's display copy of it
+/// (<c>toolUseResult</c>), and repeats, share one file. An image block becomes a text block naming the file
+/// (<see cref="MovedFile"/>; the chat view shows the picture from it), a display copy's base64 becomes
+/// <c>reframe-image:&lt;file&gt;</c>. <c>images/index.md</c> lists each image with when it came and what was said with it,
+/// so a thread can find what was shared before its compaction. Without a compaction nothing is moved. Every other line
+/// is copied byte for byte.
 /// </summary>
 public static class TranscriptImages
 {
     /// <summary>Base64 shorter than this is left where it is (an icon is not worth a file).</summary>
     const int MinBase64 = 2048;
     public const string Marker = "reframe-image:";
+    const string MovedPrefix = "[image moved out of the transcript by Reframe: ";
+    public const string IndexFile = "index.md";
 
     static readonly JsonSerializerOptions Write = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
+    /// <summary>One move at a time (the background sweep and the Disk view's button).</summary>
+    static readonly object Gate = new();
 
     /// <summary>The thread's images folder for <paramref name="transcript"/> (…/&lt;session&gt;.jsonl).</summary>
     public static string FolderOf(string transcript) =>
         Path.Combine(Path.GetDirectoryName(transcript)!, Path.GetFileNameWithoutExtension(transcript), "images");
 
-    /// <summary>Rewrites <paramref name="transcript"/> with its images moved out. The thread must not run: the file is
-    /// checked unchanged (length and time) before it is replaced, and the new one is checked line for line (every line
-    /// JSON, as many lines, the part from the last compaction identical, every file it names there).</summary>
+    /// <summary>The file a moved image's text block names, or null when <paramref name="text"/> is not one.</summary>
+    public static string? MovedFile(string? text) =>
+        text is not null && text.StartsWith(MovedPrefix, StringComparison.Ordinal) && text.EndsWith(']') ? text[MovedPrefix.Length..^1] : null;
+
+    /// <summary>Rewrites <paramref name="transcript"/> with its images before the last compaction moved out. The thread
+    /// must not run: the file is checked unchanged (length and time) before it is replaced, and the new one is checked
+    /// line for line (as many lines, every changed line JSON, the part from the last compaction identical, every image
+    /// file written).</summary>
     public static ImagesMoved Move(string transcript, CancellationToken cancel = default)
+    {
+        lock (Gate) return MoveNow(transcript, cancel);
+    }
+
+    static ImagesMoved MoveNow(string transcript, CancellationToken cancel)
     {
         var info = new FileInfo(transcript);
         var (length, written) = (info.Length, info.LastWriteTimeUtc);
-        var boundary = LastBoundary(transcript);
+        if (LastBoundary(transcript) is not { } boundary) return new ImagesMoved(0, 0, length, length, 0);
         var folder = FolderOf(transcript);
         var temp = transcript + ".reframe-images";
         var files = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var index = new StringBuilder();
         var images = 0;
         var changed = 0;
         var lines = 0;
@@ -54,9 +73,9 @@ public static class TranscriptImages
                 {
                     cancel.ThrowIfCancellationRequested();
                     lines++;
-                    var before = boundary is null || position < boundary;
+                    var before = position < boundary;
                     position += line.Length;
-                    if (before && Worth(line) && Rewrite(line, folder, files, ref images) is { } rewritten)
+                    if (before && Worth(line) && Rewrite(line, folder, files, index, ref images) is { } rewritten)
                     {
                         output.Write(rewritten);
                         changed++;
@@ -74,6 +93,7 @@ public static class TranscriptImages
             if (info.Length != length || info.LastWriteTimeUtc != written)
                 throw new IOException("the transcript changed while its images were moved (its thread ran?); nothing was replaced");
             File.Move(temp, transcript, overwrite: true);
+            AppendIndex(folder, index.ToString());
             return new ImagesMoved(images, files.Count, length, new FileInfo(transcript).Length, changed);
         }
         catch
@@ -83,6 +103,16 @@ public static class TranscriptImages
         }
     }
 
+    static void AppendIndex(string folder, string entries)
+    {
+        var file = Path.Combine(folder, IndexFile);
+        if (!File.Exists(file))
+            entries = "# Images moved out of this thread's transcript\n\n"
+                + "Images from before a compaction, which the thread no longer sees. One line per image as it came: when, who "
+                + "shared it (the user, or a tool result), the file in this folder, and what was said with it.\n\n" + entries;
+        File.AppendAllText(file, entries);
+    }
+
     /// <summary>A line that may hold an image (cheap byte checks before any parsing).</summary>
     static bool Worth(byte[] line) =>
         line.Length > MinBase64 && (Contains(line, "\"base64\""u8) || Contains(line, "\"image\""u8));
@@ -90,7 +120,7 @@ public static class TranscriptImages
     static bool Contains(byte[] line, ReadOnlySpan<byte> what) => line.AsSpan().IndexOf(what) >= 0;
 
     /// <summary>The line with its images moved out, or null when it has none to move.</summary>
-    static byte[]? Rewrite(byte[] line, string folder, HashSet<string> files, ref int images)
+    static byte[]? Rewrite(byte[] line, string folder, HashSet<string> files, StringBuilder index, ref int images)
     {
         JsonNode? root;
         try
@@ -103,22 +133,50 @@ public static class TranscriptImages
         }
         if (root is not JsonObject entry || (string?)entry["type"] != "user") return null;
         var moved = 0;
+        var when = Time((string?)entry["timestamp"]);
         if (entry["message"]?["content"] is JsonArray content)
-            foreach (var block in content.OfType<JsonObject>().Where(b => (string?)b["type"] == "tool_result"))
-                if (block["content"] is JsonArray inner)
-                    for (var i = 0; i < inner.Count; i++)
-                        if (inner[i] is JsonObject image && (string?)image["type"] == "image" && image["source"] is JsonObject source
-                            && (string?)source["type"] == "base64" && Save((string?)source["data"], folder, files) is { } file)
+        {
+            var said = string.Join(" ", content.OfType<JsonObject>().Where(b => (string?)b["type"] == "text").Select(b => (string?)b["text"])).Trim();
+            for (var i = 0; i < content.Count; i++)
+            {
+                if (content[i] is not JsonObject block) continue;
+                if ((string?)block["type"] == "image" && MoveBlock(block, folder, files) is { } pasted)
+                {
+                    content[i] = Moved(pasted);
+                    index.Append($"- {when} · shared by the user · {Path.GetFileName(pasted)}{(said.Length > 0 ? " · with: " + Quote(said) : "")}\n");
+                    moved++;
+                }
+                else if ((string?)block["type"] == "tool_result" && block["content"] is JsonArray inner)
+                    for (var j = 0; j < inner.Count; j++)
+                        if (inner[j] is JsonObject image && (string?)image["type"] == "image" && MoveBlock(image, folder, files) is { } file)
                         {
-                            inner[i] = new JsonObject { ["type"] = "text", ["text"] = $"[image moved out of the transcript by Reframe: {file}]" };
+                            inner[j] = Moved(file);
+                            index.Append($"- {when} · tool result · {Path.GetFileName(file)}\n");
                             moved++;
                         }
+            }
+        }
         if (entry["toolUseResult"] is { } display) moved += MoveStrings(display, folder, files);
         if (moved == 0) return null;
         images += moved;
         var text = root.ToJsonString(Write);
         var ending = line.AsSpan().EndsWith("\r\n"u8) ? "\r\n" : line.AsSpan().EndsWith("\n"u8) ? "\n" : "";
         return Encoding.UTF8.GetBytes(text + ending);
+    }
+
+    static JsonObject Moved(string file) => new() { ["type"] = "text", ["text"] = MovedPrefix + file + "]" };
+
+    static string? MoveBlock(JsonObject image, string folder, HashSet<string> files) =>
+        image["source"] is JsonObject source && (string?)source["type"] == "base64" ? Save((string?)source["data"], folder, files) : null;
+
+    static string Time(string? timestamp) =>
+        DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t)
+            ? t.ToLocalTime().ToString("yyyy-MM-dd HH:mm", CultureInfo.InvariantCulture) : "unknown time";
+
+    static string Quote(string said)
+    {
+        var line = string.Join(" ", said.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)).Trim();
+        return "\"" + (line.Length > 200 ? line[..200] + "…" : line) + "\"";
     }
 
     /// <summary>Every base64 image string under <paramref name="node"/> (Claude Code's display copy: <c>base64</c> or
@@ -131,8 +189,7 @@ public static class TranscriptImages
             case JsonObject obj:
                 foreach (var (key, value) in obj.ToList())
                 {
-                    if (value is JsonValue v && key is "base64" or "data" && v.TryGetValue<string>(out var s)
-                        && Save(s, folder, files) is { } file)
+                    if (value is JsonValue v && key is "base64" or "data" && v.TryGetValue<string>(out var s) && Save(s, folder, files) is { } file)
                     {
                         obj[key] = Marker + file;
                         moved++;
@@ -195,7 +252,7 @@ public static class TranscriptImages
         return last;
     }
 
-    static void Verify(string original, string rewritten, int lines, long? boundary, HashSet<string> files)
+    static void Verify(string original, string rewritten, int lines, long boundary, HashSet<string> files)
     {
         foreach (var file in files)
             if (!File.Exists(file)) throw new IOException($"an image was not written: {file}");
@@ -210,7 +267,7 @@ public static class TranscriptImages
             if (!right.MoveNext()) throw new IOException("the rewritten transcript is shorter");
             count++;
             var (x, y) = (left.Current, right.Current);
-            var after = boundary is not null && position >= boundary;
+            var after = position >= boundary;
             position += x.Length;
             if (x.AsSpan().SequenceEqual(y)) continue;
             if (after) throw new IOException($"line {count} after the last compaction changed");
