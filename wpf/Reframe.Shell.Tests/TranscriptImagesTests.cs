@@ -20,7 +20,7 @@ public class TranscriptImagesTests
             .Replace("UUID", uuid).Replace("DATA", data);
 
     /// <summary>A line Reframe must copy byte for byte, with characters a reserializer would escape.</summary>
-    const string Other = "{\"type\":\"assistant\",\"uuid\":\"x\",\"message\":{\"content\":\"é   <tag>\"}}";
+    const string Other = "{\"type\":\"assistant\",\"uuid\":\"x\",\"message\":{\"content\":\"caf\u00e9 \u2028 <tag>\"}}";
 
     [Fact]
     public void MovesToolResultImagesBeforeTheLastCompactionOnceEach()
