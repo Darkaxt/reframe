@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "70ab910e8b22dc551183d37df7c55175fe176697",
-  "scope": "Gemini first prompt",
+  "sourceBase": "489e96a3f4c9ee8c677ad887b023e0787d5f9da6",
+  "scope": "Gemini first prompt; Disk moved items",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.190.md",
-      "sha256": "8e1dea23b0c5130edff2992fc4525b6f322c7689be2ceb3fb2056f3a3600f53d"
+      "sha256": "561f2cb78145a145b11bee8810c96a2f524cbafb3cb07c52b88e8a92966f09ae"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,8 +21,32 @@
       "sha256": "8716736b129cc9bb6ec92150b0c6323cdea04773982ebe04ef8aa84780355e3c"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/ThreadDisk.cs",
+      "sha256": "e5130572fdec4f4f6c309f60c040d9293fbc421227f5016214f99cff5b8ce161"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ThreadFiles.cs",
+      "sha256": "ea3f3559ccb905b092e0c60723b7632a7823455f595d03c4a0864b1c901b86eb"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptImages.cs",
+      "sha256": "190eb3cd91edd02bf303582b4b839d2517bcfc20092d119fb2c18dff88ec04ca"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/TranscriptImagesTests.cs",
+      "sha256": "51e7c4ceeb4a03a080a813be1973863b4fbbf7dff5228581b89713067bc5ab89"
+    },
+    {
+      "file": "wpf/Reframe.Shell/DiskPane.cs",
+      "sha256": "30e68122faccdadceea4e9f42a59588a806376ffc5c5531285ee1139c97bf870"
+    },
+    {
       "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
       "sha256": "f5d46f66ceb8a4a9c017525a3e0a07be73aaa707d71c727c90b1db953323a605"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Images.cs",
+      "sha256": "254442ccb41d1087595d8badc4dcbff26dfd3e45063aab3d69b90cd3d113597a"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
