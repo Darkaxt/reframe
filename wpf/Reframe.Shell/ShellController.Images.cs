@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.IO;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
@@ -21,6 +23,7 @@ sealed partial class ShellController
 
     DateTimeOffset nextImageSweep = DateTimeOffset.Now + TimeSpan.FromMinutes(2);
     bool imageSweepRunning;
+    bool ledgersFilled;
     (string ClaudeSessionId, System.Threading.Tasks.Task Task, System.Threading.CancellationTokenSource Cancel)? imageMove;
 
     void TickImages(DateTimeOffset now)
@@ -39,6 +42,13 @@ sealed partial class ShellController
                 .Where(s => s.Launch.Provider != "gemini" && !string.IsNullOrEmpty(s.ClaudeSessionId) && !Runs(s.Id))
                 .Select(s => (s.Id, s.ClaudeSessionId)).ToList();
             var home = ClaudeRegistry.Home();
+            if (!ledgersFilled)
+            {
+                ledgersFilled = true;
+                var all = State.Sessions.Values.Where(s => !string.IsNullOrEmpty(s.ClaudeSessionId))
+                    .ToDictionary(s => s.Id, s => s.ClaudeSessionId!);
+                await System.Threading.Tasks.Task.Run(() => FillLedgers(home, all));
+            }
             var due = await System.Threading.Tasks.Task.Run(() => Due(home, threads));
             foreach (var (id, claudeId, file, stamp) in due)
             {
@@ -116,6 +126,44 @@ sealed partial class ShellController
         catch (Exception)
         {
             // Called off or failed: either way the transcript is as it was, or fully moved; the start goes on.
+        }
+    }
+
+    static readonly Regex MoveLine = new(@"^(\S+) INFO\s+images: (?:Disk view )?moved (\d+) image\(s\) of (\S+) into \d+ file\(s\): (\d+) -> (\d+) bytes", RegexOptions.CultureInvariant);
+
+    /// <summary>The moves made before images folders kept a ledger (<see cref="TranscriptImages.LedgerFile"/>), taken
+    /// from the log where it still has them, so the Disk view can tell how much they saved (off the UI thread).</summary>
+    static void FillLedgers(string home, Dictionary<string, string> claudeIds)
+    {
+        var logs = Path.Combine(App.ProfileDir, "logs");
+        var moves = new List<(string Id, int Images, long Saved, DateTimeOffset At)>();
+        foreach (var name in new[] { "main.old.log", "main.log" })
+        {
+            var file = Path.Combine(logs, name);
+            try
+            {
+                if (!File.Exists(file)) continue;
+                using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                while (reader.ReadLine() is { } line)
+                {
+                    if (!line.Contains("images: ", StringComparison.Ordinal) || MoveLine.Match(line) is not { Success: true } m) continue;
+                    if (!DateTimeOffset.TryParse(m.Groups[1].Value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at)) continue;
+                    moves.Add((m.Groups[3].Value, int.Parse(m.Groups[2].Value, CultureInfo.InvariantCulture),
+                        long.Parse(m.Groups[4].Value, CultureInfo.InvariantCulture) - long.Parse(m.Groups[5].Value, CultureInfo.InvariantCulture), at));
+                }
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                System.Diagnostics.Trace.WriteLine($"images: could not read {name} for the moves made before: {e.Message}");
+            }
+        }
+        foreach (var thread in moves.GroupBy(m => m.Id))
+        {
+            if (!claudeIds.TryGetValue(thread.Key, out var claudeId) || ClaudeRegistry.TranscriptFile(home, claudeId) is not { } transcript) continue;
+            var folder = TranscriptImages.FolderOf(transcript);
+            if (!Directory.Exists(folder) || TranscriptImages.Ledger(folder) is not null) continue;
+            foreach (var (_, images, saved, at) in thread) TranscriptImages.Record(folder, images, saved, at);
+            System.Diagnostics.Trace.WriteLine($"images: {thread.Key}: the ledger of its {thread.Count()} earlier move(s) was filled in from the log");
         }
     }
 

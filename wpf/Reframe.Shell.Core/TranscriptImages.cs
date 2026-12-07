@@ -10,6 +10,10 @@ namespace Reframe.Shell.Core;
 /// <summary>What moving a transcript's images out did.</summary>
 public sealed record ImagesMoved(int Images, int Files, long BytesBefore, long BytesAfter, int LinesChanged);
 
+/// <summary>Every move of one transcript's images, added up (<see cref="TranscriptImages.LedgerFile"/>): the images
+/// taken out and how much smaller the transcript became.</summary>
+public sealed record MovedLedger(int Images, long BytesSaved, int Moves, DateTimeOffset LastMoved);
+
 /// <summary>
 /// Moves the images of a Claude Code transcript that sit before its last compaction out of it, into the thread's own
 /// session folder (<c>projects/&lt;project&gt;/&lt;session&gt;/images</c>, beside its subagents and tool results, so
@@ -29,6 +33,8 @@ public static class TranscriptImages
     public const string Marker = "reframe-image:";
     const string MovedPrefix = "[image moved out of the transcript by Reframe: ";
     public const string IndexFile = "index.md";
+    /// <summary>The images folder's record of what was moved (<see cref="MovedLedger"/>), for the Disk view.</summary>
+    public const string LedgerFile = "moved.json";
 
     static readonly JsonSerializerOptions Write = new() { Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping };
     /// <summary>One move at a time (the background sweep and the Disk view's button).</summary>
@@ -94,12 +100,47 @@ public static class TranscriptImages
                 throw new IOException("the transcript changed while its images were moved (its thread ran?); nothing was replaced");
             File.Move(temp, transcript, overwrite: true);
             AppendIndex(folder, index.ToString());
-            return new ImagesMoved(images, files.Count, length, new FileInfo(transcript).Length, changed);
+            var after = new FileInfo(transcript).Length;
+            Record(folder, images, length - after, DateTimeOffset.UtcNow);
+            return new ImagesMoved(images, files.Count, length, after, changed);
         }
         catch
         {
             try { File.Delete(temp); } catch (IOException) { }
             throw;
+        }
+    }
+
+    /// <summary>What was moved out of the transcript whose images folder is <paramref name="folder"/>, or null when
+    /// nothing was recorded (no move yet, or moves before the record was kept and not found in the log).</summary>
+    public static MovedLedger? Ledger(string folder)
+    {
+        try
+        {
+            var file = Path.Combine(folder, LedgerFile);
+            return File.Exists(file) ? JsonSerializer.Deserialize<MovedLedger>(File.ReadAllText(file), LedgerJson) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException)
+        {
+            return null;
+        }
+    }
+
+    static readonly JsonSerializerOptions LedgerJson = new(JsonSerializerDefaults.Web);
+
+    /// <summary>Adds a move to the folder's ledger (<see cref="LedgerFile"/>).</summary>
+    public static void Record(string folder, int images, long bytesSaved, DateTimeOffset at)
+    {
+        var was = Ledger(folder);
+        var now = new MovedLedger((was?.Images ?? 0) + images, (was?.BytesSaved ?? 0) + bytesSaved, (was?.Moves ?? 0) + 1, at);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            File.WriteAllText(Path.Combine(folder, LedgerFile), JsonSerializer.Serialize(now, LedgerJson));
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The ledger only feeds the Disk view's numbers; the move itself is done.
         }
     }
 

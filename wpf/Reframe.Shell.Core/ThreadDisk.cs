@@ -15,6 +15,8 @@ public sealed record DiskThread(DiskThreadInfo Thread, IReadOnlyList<ThreadFileG
 {
     public long Bytes => Files.Sum(f => f.Bytes) + Scratch.Sum(s => s.Bytes);
     public long ForgottenBytes => Scratch.Where(s => s.Forgotten).Sum(s => s.Bytes);
+    /// <summary>How much smaller Reframe's moves made its transcript (as far as they were recorded).</summary>
+    public long SavedBytes => Files.Sum(f => f.Moved?.BytesSaved ?? 0);
 }
 
 /// <summary>The Disk pane's numbers: the shell's threads, largest first, and the Temp folders whose thread is gone.</summary>
@@ -22,6 +24,9 @@ public sealed record DiskReport(IReadOnlyList<DiskThread> Threads, IReadOnlyList
 {
     public long Bytes => Threads.Sum(t => t.Bytes) + Orphaned.Sum(o => o.Bytes);
     public long ForgottenBytes => Threads.Sum(t => t.ForgottenBytes) + Orphaned.Sum(o => o.Bytes);
+    public long SavedBytes => Threads.Sum(t => t.SavedBytes);
+    /// <summary>What sits in the folders of what was moved out of transcripts.</summary>
+    public long MovedBytes => Threads.Sum(t => t.Files.Where(f => f.Name == ThreadFiles.MovedImages).Sum(f => f.Bytes));
 }
 
 /// <summary>Where a thread's files are (read only, nothing is deleted).</summary>

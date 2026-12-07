@@ -81,9 +81,23 @@ public class TranscriptImagesTests
             Assert.Contains("tool result · " + Path.GetFileName(saved), index);
             Assert.Contains("shared by the user · " + Path.GetFileName(saved) + " · with: \"look at this layout\"", index);
 
+            var ledger = TranscriptImages.Ledger(folder);
+            Assert.NotNull(ledger);
+            Assert.Equal((3, moved.BytesBefore - moved.BytesAfter, 1), (ledger.Images, ledger.BytesSaved, ledger.Moves));
+
             Assert.Equal(0, TranscriptImages.Move(file).Images);
             Assert.False(File.Exists(file + ".reframe-images"));
-            Assert.Equal(["Transcript", "Moved images"], ThreadFiles.Measure(dir, "s1").Select(g => g.Name));
+            Assert.Equal(1, TranscriptImages.Ledger(folder)!.Moves);
+            var groups = ThreadFiles.Measure(dir, "s1");
+            Assert.Equal(["Transcript", "Moved images"], groups.Select(g => g.Name));
+            // The ledger is in the images folder; the Disk view tells how much smaller the transcript became.
+            Assert.Equal(moved.BytesBefore - moved.BytesAfter, groups[1].Moved!.BytesSaved);
+            Assert.Equal(3, groups[1].Files); // the image, index.md and moved.json
+            var disk = new DiskThread(new DiskThreadInfo("t", "s1", "T", "ended", "claude"), groups, []);
+            Assert.Equal(moved.BytesBefore - moved.BytesAfter, disk.SavedBytes);
+
+            TranscriptImages.Record(folder, 2, 100, DateTimeOffset.UtcNow);
+            Assert.Equal((5, moved.BytesBefore - moved.BytesAfter + 100, 2), (TranscriptImages.Ledger(folder)!.Images, TranscriptImages.Ledger(folder)!.BytesSaved, TranscriptImages.Ledger(folder)!.Moves));
         }
         finally
         {
