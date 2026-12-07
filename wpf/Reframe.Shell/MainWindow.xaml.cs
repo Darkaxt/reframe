@@ -370,7 +370,46 @@ public partial class MainWindow : Window
     public void ShowUsage(IReadOnlyDictionary<string, SessionUsage> usage)
     {
         lastUsage = usage;
-        foreach (var (id, tile) in tiles) tile.Meters.Show(usage.GetValueOrDefault(id));
+        foreach (var (id, tile) in tiles)
+        {
+            tile.Meters.Show(usage.GetValueOrDefault(id));
+            if (usage.ContainsKey(id)) ReadContext(id, tile);
+        }
+    }
+
+    /// <summary>Per tile: its transcript, and its length and the time when its context was last read.</summary>
+    readonly Dictionary<string, (string? File, long Length, DateTimeOffset At)> contextReads = [];
+
+    /// <summary>A running Claude Code thread's context fill, read from its transcript's end at most every 10 s and only
+    /// when the transcript grew, off the UI thread (a Gemini thread has no such transcript: none shown).</summary>
+    void ReadContext(string sessionId, TileView tile)
+    {
+        if (state.Sessions.GetValueOrDefault(sessionId) is not { ClaudeSessionId.Length: > 0 } record || record.Launch.Provider == "gemini") return;
+        var now = DateTimeOffset.Now;
+        var known = contextReads.GetValueOrDefault(sessionId);
+        if (now - known.At < TimeSpan.FromSeconds(10)) return;
+        contextReads[sessionId] = (known.File, known.Length, now);
+        var transcriptId = record.ClaudeSessionId;
+        _ = System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                var home = ClaudeRegistry.Home();
+                var file = known.File is { } f && f.EndsWith(transcriptId + ".jsonl", StringComparison.OrdinalIgnoreCase) && File.Exists(f) ? f : ClaudeRegistry.TranscriptFile(home, transcriptId);
+                if (file is null) return;
+                var length = new FileInfo(file).Length;
+                if (file == known.File && length == known.Length) return;
+                var fill = ContextFill.Read(file, ContextFill.CompactWindow(home));
+                Dispatcher.BeginInvoke(() =>
+                {
+                    contextReads[sessionId] = (file, length, contextReads.GetValueOrDefault(sessionId).At);
+                    if (tiles.TryGetValue(sessionId, out var shown) && shown == tile) tile.Meters.ShowContext(fill);
+                });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+            }
+        });
     }
 
     /// <summary>The state changed (this or another window, Settings): listed again.</summary>
