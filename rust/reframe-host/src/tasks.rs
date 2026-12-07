@@ -320,10 +320,12 @@ pub fn tools() -> Vec<Value> {
         it. github-commits:OWNER/REPO[@BRANCH]: wakes when the branch head moves. github-tags:OWNER/REPO[?stable=only&match=REGEX]. \
         Any source takes baseline=none (implied by after): the first run wakes with everything it finds. Example, track a \
         fork's upstream stable releases: watch_source github-releases:owner/repo?stable=only&after=<your current base tag>.";
-    let new_chat = "Start each run in a new thread instead of this one (default false). Suits routine runs: the prompt must \
-        be complete on its own, since the run gets a fresh thread (a child of this one, which can close_thread it) with just \
-        that prompt instead of this thread's whole context, which is cheaper. It can report back to this thread with \
-        message_thread, and it ends by itself once idle after the run.";
+    let new_chat = "Start each run in a new thread instead of this one (default false). Use it for monitoring and \
+        maintenance tasks (upstream syncs, watches, daily checks): a run in this thread resumes it every time, even when \
+        nothing changed. The prompt must be complete on its own, since the run gets a fresh thread (a child of this one) \
+        with just that prompt instead of this thread's whole context, which is cheaper. It reports back to this thread \
+        with message_thread (without wake, the report waits for this thread's next start) and is deleted a few minutes \
+        after its run.";
     let model =
         "Optional, new_chat only: the model for the runs' threads (e.g. a cheaper one); without it they use this \
         thread's model. An empty string removes it.";

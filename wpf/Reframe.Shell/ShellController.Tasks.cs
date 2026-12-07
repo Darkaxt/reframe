@@ -112,7 +112,9 @@ sealed partial class ShellController
         var now = DateTimeOffset.Now;
         foreach (var (id, (runAt, idleSince)) in endAfterRun.ToList())
         {
-            if (!Runs(id) || taskActive.ContainsKey(id) || minutes <= 0)
+            // A new_chat run's own thread has nothing more to do once idle after its run: it ends after a few minutes.
+            var wait = IsRunThread(id) ? RunThreadIdle : minutes;
+            if (!Runs(id) || taskActive.ContainsKey(id) || wait <= 0)
             {
                 endAfterRun.Remove(id);
                 continue;
@@ -134,11 +136,11 @@ sealed partial class ShellController
                 endAfterRun[id] = (runAt, now);
                 continue;
             }
-            if (now - idleSince < TimeSpan.FromMinutes(minutes) || InputGuard.UserOwns(id)
+            if (now - idleSince < TimeSpan.FromMinutes(wait) || InputGuard.UserOwns(id)
                 || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) || typedInto.ContainsKey(id)) continue;
             endAfterRun.Remove(id);
             if (!HostSessions.TryGetValue(id, out var hosted)) continue;
-            TaskLog($"ending {id}: idle {minutes} min after its run");
+            TaskLog($"ending {id}: idle {wait} min after its run");
             // Disposed in the host (which then reports no exit); the shell takes it as one, so the tile keeps its card.
             EndInHost(id, hosted);
             Exited(id);
@@ -206,6 +208,7 @@ sealed partial class ShellController
             ExpireTaskActivity();
             EndAfterRuns();
             CloseEnded();
+            DeleteFinishedRuns();
         };
         taskTimer.Start();
     }
@@ -261,6 +264,40 @@ sealed partial class ShellController
     }
 
     readonly HashSet<string> renaming = [];
+
+    /// <summary>Minutes a new_chat run's thread stays idle after its run before it is ended (and then deleted).</summary>
+    const int RunThreadIdle = 5;
+
+    readonly HashSet<string> runThreadsDeleted = [];
+
+    bool IsRunThread(string id) => State.Sessions.TryGetValue(id, out var record) && ScheduledTasks.IsRunThread(record, tasks);
+
+    /// <summary>A new_chat run's thread is deleted once it has ended (after its run, or by itself): its report went to the
+    /// task's thread with message_thread, so nothing is left in it. Not one the user wrote in, renamed or is looking at,
+    /// one starting, failed to start (its tile says why) or about to be resumed; messages held for it are dropped.</summary>
+    void DeleteFinishedRuns()
+    {
+        if (Quitting || Fixture is not null || !Writable) return;
+        if (State.Windows.FirstOrDefault() is not { } home || windows.GetValueOrDefault(home.Id) is not { } shown) return;
+        var waiting = pendingRuns.Values.Select(r => r.Task.TargetThreadId).ToHashSet();
+        var done = State.Sessions.Values.Where(r => !runThreadsDeleted.Contains(r.Id) && ScheduledTasks.IsRunThread(r, tasks)
+            && !Runs(r.Id) && !startsPending.Contains(r.Id) && !startErrors.ContainsKey(r.Id) && !waiting.Contains(r.Id)
+            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id)
+            && !windows.Values.Any(w => w.IsIn(r.Id))).Select(r => r.Id).ToList();
+        if (done.Count == 0) return;
+        foreach (var id in done)
+        {
+            runThreadsDeleted.Add(id);
+            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id);
+            if (HeldMessages.TakeFor(Held, id).Count is > 0 and var dropped)
+            {
+                SaveHeld();
+                TaskLog($"wake: {dropped} held message(s) for the finished run thread {id} dropped");
+            }
+            TaskLog($"deleting {id}: its scheduled run is over");
+        }
+        shown.RetireThreads(done, "delete", confirmed: true);
+    }
 
     /// <summary>When each session's Claude exited while the shell ran (ms since the epoch); a session found ended
     /// counts from its last use.</summary>
@@ -521,7 +558,7 @@ sealed partial class ShellController
                 var parent = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
                 var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + RunTextOf(run);
                 // A prompt longer than a new thread takes goes through a file, as a long message typed in does.
-                var newName = $"{task.Name} {run.Since:MM-dd HH:mm}";
+                var newName = ScheduledTasks.RunThreadName(task, run.Since);
                 if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text, out _, newName);
                 var request = new NewSessionRequest(record.Cwd, record.Launch.Provider ?? "chatgpt", newName,
                     Model: task.Model ?? (follows.Contains("model") ? defaults.Model : record.Launch.Model),
