@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "363ca645752a5053f94d275d251fe051daaeb0db",
-  "scope": "Tile context meter",
+  "sourceBase": "818c6b05d343dcd5408f56829c92fe2d9959b68e",
+  "scope": "Move transcript images out",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.186.md",
-      "sha256": "8ff8067add571a0776941dae587376d9495a1a0ac08fe168ce434151f8d6aba7"
+      "file": "docs/releases/v0.11.0-claudegpt.187.md",
+      "sha256": "d99e95e2e15b5444ca09aa6a976a98cac2c56c4b3fe858d7d097bfc45091d68f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,23 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "6eebc58b5c25bd7a9007b57a9f973fbc3979f316f3cb72c11b6f85ce1708216c"
+      "sha256": "ffd2bfef5618329af31e09cc8b72fd8327c46a73fec34f8e033c76cf133eed62"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ContextFill.cs",
-      "sha256": "2c35fecae7965b3f357a552127928d8372c20a5d723e8eb037cbf5f5da8b4916"
+      "file": "wpf/Reframe.Shell.Core/ThreadFiles.cs",
+      "sha256": "0707f565e6568095e2f0a57d0ea5bb9dde07de75bd13afd18398416c608204f0"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/ContextFillTests.cs",
-      "sha256": "be98a426e5540978c42b2ee4f4949c28a4bc5428191f8c4ce59e600829ba46a8"
+      "file": "wpf/Reframe.Shell.Core/TranscriptImages.cs",
+      "sha256": "8951b61107eb4a32077f011c09113d87924e2681e34d4e345e5cb65d6fb28e96"
     },
     {
-      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
-      "sha256": "3ad57ee01c292acc44b151089ef1eb1ff9fabcaa02ee505fbb492c7782d0038d"
+      "file": "wpf/Reframe.Shell.Tests/TranscriptImagesTests.cs",
+      "sha256": "bdb945242f4f826669daaa7668f7cc8f59fa73f492626fc83c204f2bfaebe4a1"
     },
     {
-      "file": "wpf/Reframe.Shell/UsageMeters.cs",
-      "sha256": "c228cc60695ca9e551eeee860bb0c93c52d30c0659aa2196549057f95220c3ad"
+      "file": "wpf/Reframe.Shell/DiskPane.cs",
+      "sha256": "2ba68067b3d1ab20deaa6bdb572c44d2dc7211efc8d3bb177ddf0b6de71074e5"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.Disk.cs",
+      "sha256": "7115d905bf92b9634e6c6a421305b02f5cc66dbf7a60a369f006d2fc74ea5aaa"
     }
   ],
   "checksNotYetRun": [

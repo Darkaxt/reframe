@@ -37,6 +37,17 @@ public partial class MainWindow
         disk.CanShow = CanShow;
         disk.TidyUp = shell.CleanupRoundAsync;
         disk.Tidying = () => shell.CleanupRunning;
+        disk.CanMoveImages = t => t.Provider != "gemini" && !Runs(t.SessionId);
+        disk.MoveImages = async t =>
+        {
+            if (Runs(t.SessionId)) return "End the thread first";
+            if (ClaudeRegistry.TranscriptFile(home, t.ClaudeSessionId) is not { } file) return "No transcript found";
+            var moved = await System.Threading.Tasks.Task.Run(() => TranscriptImages.Move(file));
+            System.Diagnostics.Trace.WriteLine($"disk: moved {moved.Images} image(s) of {t.SessionId} into {moved.Files} file(s): {moved.BytesBefore} -> {moved.BytesAfter} bytes");
+            return moved.Images == 0
+                ? "No images before the last compaction"
+                : $"Moved {moved.Images} images into {moved.Files} files; the transcript went from {ThreadFiles.Bytes(moved.BytesBefore)} to {ThreadFiles.Bytes(moved.BytesAfter)}";
+        };
         disk.ThreadShown += id =>
         {
             ShowDisk(false);

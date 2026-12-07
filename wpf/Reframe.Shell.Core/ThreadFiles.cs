@@ -21,8 +21,14 @@ public static class ThreadFiles
         }
         foreach (var project in Directories(Path.Combine(home, "projects")))
         {
-            Add("Transcript", Path.Combine(project, claudeSessionId + ".jsonl"));
-            Add("Subagents and tool results", Path.Combine(project, claudeSessionId));
+            var transcript = Path.Combine(project, claudeSessionId + ".jsonl");
+            Add("Transcript", transcript);
+            // Images Reframe moved out of the transcript (TranscriptImages) live in the session folder; listed apart.
+            var images = TranscriptImages.FolderOf(transcript);
+            var (all, allFiles) = Size(Path.Combine(project, claudeSessionId));
+            var (moved, movedFiles) = Size(images);
+            if (allFiles > movedFiles) groups.Add(new ThreadFileGroup("Subagents and tool results", Path.Combine(project, claudeSessionId), all - moved, allFiles - movedFiles));
+            if (movedFiles > 0) groups.Add(new ThreadFileGroup("Moved images", images, moved, movedFiles));
         }
         Add("File history", Path.Combine(home, "file-history", claudeSessionId));
         Add("Session environment", Path.Combine(home, "session-env", claudeSessionId));
