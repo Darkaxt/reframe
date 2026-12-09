@@ -19,7 +19,7 @@ sealed partial class ShellController
     readonly IConsoleHelper consoles = new ConsoleHelperClient();
     Takeover? takeover;
 
-    static void Log(string message) => Trace.WriteLine($"foreign: {message}");
+    static void Log(string message) => Trace.WriteLine($"sessions: {message}");
 
     static double Now() => DateTimeOffset.Now.ToUnixTimeMilliseconds();
 

@@ -158,6 +158,16 @@ pub struct Read {
 }
 
 impl Read {
+    /// Whether the read looks at anything (agy has no registry: its read finds nothing, at once).
+    pub fn reads_files(&self) -> bool {
+        !matches!(self.lookup, Lookup::Agy { .. })
+    }
+
+    /// Whether the read goes over a WSL distribution's share (which can stall while the distribution starts).
+    pub fn is_wsl(&self) -> bool {
+        matches!(self.lookup, Lookup::Wsl { .. })
+    }
+
     /// The entry (None: none yet), and the process id it was found under (for the next read).
     pub fn run(
         &self,

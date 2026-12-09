@@ -24,7 +24,7 @@ use crate::warnings::{self, Found};
 use reframe_conpty::Pty;
 use reframe_sessions::registry::Entry;
 use reframe_sessions::{
-    filetime_ms, has_tool_shells, update_json, Lookup, Status, Tracker, Update, BACKGROUND_RECHECK_MS,
+    filetime_ms, has_tool_shells, update_json, Lookup, Read, Status, Tracker, Update, BACKGROUND_RECHECK_MS,
 };
 use reframe_transcripts::Changes;
 
@@ -252,6 +252,52 @@ pub struct Host {
     /// When processes were last checked for warnings, and whether a check runs now.
     warnings_checked: Instant,
     checking: bool,
+    registry_readers: RegistryReaders,
+}
+
+/// The threads that read sessions' registry entries: one for entries on this machine and one for those over a WSL
+/// share (which can stall while its distribution starts), each kept for the host's life instead of a thread per read.
+#[derive(Default)]
+struct RegistryReaders {
+    local: Option<std::sync::mpsc::Sender<(u64, Read)>>,
+    wsl: Option<std::sync::mpsc::Sender<(u64, Read)>>,
+}
+
+impl RegistryReaders {
+    /// Queues the read; its result comes back as `Input::Registry`. False when no reader could take it.
+    fn send(&mut self, inputs: &UnboundedSender<Input>, serial: u64, read: Read) -> bool {
+        let wsl = read.is_wsl();
+        let slot = if wsl { &mut self.wsl } else { &mut self.local };
+        let job = match slot.as_ref() {
+            Some(reader) => match reader.send((serial, read)) {
+                Ok(()) => return true,
+                Err(std::sync::mpsc::SendError(job)) => job,
+            },
+            None => (serial, read),
+        };
+        // No reader yet, or it is gone: a new one.
+        *slot = None;
+        let (sender, jobs) = std::sync::mpsc::channel::<(u64, Read)>();
+        let inputs = inputs.clone();
+        let started = std::thread::Builder::new()
+            .name(if wsl { "registry-wsl" } else { "registry" }.into())
+            .spawn(move || {
+                for (serial, read) in jobs {
+                    let (entry, found) = catch_unwind(AssertUnwindSafe(|| {
+                        read.run(reframe_conpty::process_alive, reframe_conpty::process_start)
+                    }))
+                    .unwrap_or((None, None));
+                    if inputs.send(Input::Registry { serial, entry, found }).is_err() {
+                        break;
+                    }
+                }
+            });
+        if started.is_err() || sender.send(job).is_err() {
+            return false;
+        }
+        *slot = Some(sender);
+        true
+    }
 }
 
 impl Host {
@@ -285,6 +331,7 @@ impl Host {
             background_every: background_recheck(),
             warnings_checked: Instant::now(),
             checking: false,
+            registry_readers: RegistryReaders::default(),
         }
     }
 
@@ -1052,8 +1099,10 @@ impl Host {
     }
 
     /// Reads the registry entry of every running session followed here (once a second, as SessionManager polls),
-    /// each off the host's task, one at a time per session.
+    /// off the host's task on the registry readers' threads, one at a time per session. agy has no registry: its
+    /// (empty) read is taken here.
     fn read_registries(&mut self) {
+        let mut empty = Vec::new();
         for session in &mut self.sessions {
             if session.reading || session.running().is_none() {
                 continue;
@@ -1061,18 +1110,14 @@ impl Host {
             let Some(read) = session.tracker.as_ref().and_then(Tracker::read) else {
                 continue;
             };
-            session.reading = true;
-            let (inputs, serial) = (self.inputs.clone(), session.serial);
-            let started = std::thread::Builder::new().name("registry".into()).spawn(move || {
-                let (entry, found) = catch_unwind(AssertUnwindSafe(|| {
-                    read.run(reframe_conpty::process_alive, reframe_conpty::process_start)
-                }))
-                .unwrap_or((None, None));
-                let _ = inputs.send(Input::Registry { serial, entry, found });
-            });
-            if started.is_err() {
-                session.reading = false;
+            if !read.reads_files() {
+                empty.push(session.serial);
+                continue;
             }
+            session.reading = self.registry_readers.send(&self.inputs, session.serial, read);
+        }
+        for serial in empty {
+            self.registry_read(serial, None, None);
         }
     }
 

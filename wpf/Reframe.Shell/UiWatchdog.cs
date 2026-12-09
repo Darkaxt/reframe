@@ -11,7 +11,8 @@ namespace Reframe.Shell;
 /// callback that waited 400 ms or more is logged with how long, what the UI thread was doing (<see cref="Enter"/>),
 /// how many terminal outputs waited on the dispatcher, and whether a full garbage collection ran meanwhile. A wait of
 /// 5 seconds is logged while it lasts. A stall's stacks are logged at 1.8, 5, 10 and 20 seconds (a stall's first at
-/// most once in 30 seconds): the UI thread's frames (<see cref="NativeStacks"/>), and, at most once
+/// most once in 30 seconds): the UI thread's frames (<see cref="NativeStacks"/>; JIT-compiled ones named by method from
+/// <see cref="RuntimeEvents"/>), the thread holding the lock it waits for with that thread's frames, and, at most once
 /// in ten minutes, those of the threads in the terminals' or graphics modules (module offsets and method names only). Each logged
 /// wait also tells how much of it the UI thread spent running (busy, or idle waiting for messages), and whether a
 /// Normal-priority callback got through meanwhile. One callback every half second is all it costs otherwise.
@@ -75,6 +76,7 @@ static class UiWatchdog
     public static void Start(Dispatcher dispatcher)
     {
         uiThread = GetCurrentThreadId();
+        RuntimeEvents.UiThread = uiThread;
         uiThreadHandle = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, false, uiThread);
         var thread = new Thread(() => Watch(dispatcher)) { IsBackground = true, Name = "reframe ui watchdog", Priority = ThreadPriority.AboveNormal };
         thread.Start();
@@ -155,9 +157,18 @@ static class UiWatchdog
     {
         try
         {
-            var threads = NativeStacks.Read();
+            var events = RuntimeEvents.Instance;
+            var threads = NativeStacks.Read(method: events is null ? null : events.MethodAt);
             var ui = threads.FirstOrDefault(t => t.Thread == uiThread).Frames;
             var uiText = ui is null ? "(the UI thread was not found)" : string.Join(" <- ", ui);
+            // Waiting for a lock: who holds it, and what that thread is doing.
+            if (events?.WaitingOn(uiThread) is { } wait)
+            {
+                var owner = wait.Owner == 0 ? null : threads.FirstOrDefault(t => t.Thread == wait.Owner).Frames;
+                uiText += $" || waiting {wait.For.TotalMilliseconds:0} ms for a lock " + (wait.Owner == 0
+                    ? "(its holder is not known)"
+                    : $"held by thread {wait.Owner}: {(owner is null ? "(its stack was not read)" : string.Join(" <- ", owner))}");
+            }
             // The other threads (a long line) at most once in ten minutes.
             if (othersTakenAt != long.MinValue && Stopwatch.GetElapsedTime(othersTakenAt) < OthersEvery) return uiText;
             othersTakenAt = Stopwatch.GetTimestamp();

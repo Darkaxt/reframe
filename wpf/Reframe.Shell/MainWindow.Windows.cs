@@ -82,6 +82,9 @@ public partial class MainWindow
         };
         Closed += (_, _) =>
         {
+            windowClosed = true;
+            clock?.Stop();
+            clock = null;
             foreach (var id in tiles.Keys.ToList()) DisposeTile(id);
             shell.StatusChanged -= ShowStatus;
             shell.QuotaChanged -= ShowQuota;

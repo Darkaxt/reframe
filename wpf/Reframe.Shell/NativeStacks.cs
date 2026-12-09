@@ -12,8 +12,9 @@ namespace Reframe.Shell;
 /// </summary>
 public static class NativeStacks
 {
-    /// <summary>Each thread's frames, innermost first (threads whose context could not be read are left out).</summary>
-    public static List<(uint Thread, List<string> Frames)> Read(int maxFrames = 40)
+    /// <summary>Each thread's frames, innermost first (threads whose context could not be read are left out). A frame
+    /// in JIT-compiled code is named by <paramref name="method"/> when it knows the address.</summary>
+    public static List<(uint Thread, List<string> Frames)> Read(int maxFrames = 40, Func<ulong, string?>? method = null)
     {
         uint[] ids;
         (ulong Base, ulong End, string Name)[] modules;
@@ -29,7 +30,7 @@ public static class NativeStacks
         {
             foreach (var (start, end, name) in modules)
                 if (ip >= start && ip < end) return $"{name}+0x{ip - start:x}";
-            return $"jit 0x{ip:x}";
+            return method?.Invoke(ip) is { } named ? $"{named} (jit 0x{ip:x})" : $"jit 0x{ip:x}";
         }
         return ids.Where(id => id != self).Select(id => (Id: id, Ips: Walk(id, maxFrames))).Where(t => t.Ips.Count > 0)
             .Select(t => (t.Id, t.Ips.Select(Name).ToList())).ToList();
