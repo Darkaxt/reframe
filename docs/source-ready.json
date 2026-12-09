@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "9f45558d67031e899677bc28007473edc4f56b49",
-  "scope": "stall diagnostics",
+  "sourceBase": "c1347fed00b420c8a5b11668519fc9697cbaf8e1",
+  "scope": "Stall diagnostics, run-thread cleanup, lighter host and windows",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.194.md",
-      "sha256": "042896b3cc2764d2f9373dbf6108e68d4b028757ab2411947bd6370ae567c262"
+      "sha256": "90b268e0a04e790c61b57d567b242b447d0ad8ec9165ea025c310b9edcd51a79"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,8 +21,20 @@
       "sha256": "3de8938d7e289a40da1e9e0777eadd31705d6e76ba7f9414d7fd6fb9ac4fd277"
     },
     {
+      "file": "rust/reframe-host/src/host.rs",
+      "sha256": "a276c35391462b815f70164ed4cf5fbb4ccebd44efb6e698d2341f58838dc962"
+    },
+    {
       "file": "rust/reframe-host/src/threads.rs",
       "sha256": "7218c5ab33f26da54835c8fbdd03de2b5169b1a604179640325853d148458e48"
+    },
+    {
+      "file": "rust/reframe-sessions/src/lib.rs",
+      "sha256": "e04b8d922a5023b830a6ce44691d5eac116c28178905d411fbfd53548ca4c175"
+    },
+    {
+      "file": "rust/reframe-transcripts/src/overview.rs",
+      "sha256": "09016ad92521510862d54ad67b45fecbe28cb9941e7faa384b39af2ce4cf453c"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ThreadFiles.cs",
@@ -77,6 +89,14 @@
       "sha256": "1426055ba46ed11c81a64642b875e8824a814ae1b1e106ff2bb866dc3c78468b"
     },
     {
+      "file": "wpf/Reframe.Shell/MainWindow.Windows.cs",
+      "sha256": "be55698c94e84adf952c0b2fbe3ba3009e9c666f341fc57f9a28872818748dcd"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
+      "sha256": "1504068a34f30c7a13989705e38144db8d59616cd6dcd5f9043505ace199208f"
+    },
+    {
       "file": "wpf/Reframe.Shell/NativeStacks.cs",
       "sha256": "a32b17e765149c7a9f5fe02f64815f0074736301dedb65c56451086af3078285"
     },
@@ -85,8 +105,20 @@
       "sha256": "69926f74809dfe663b870f50311f3dad603fa42943b8e6a332ee3af13eca6630"
     },
     {
+      "file": "wpf/Reframe.Shell/ShellController.Foreign.cs",
+      "sha256": "78829b6808a114f7a9c51db34632b1ec30610ef7ca90d005ec41b14b7dfaee37"
+    },
+    {
       "file": "wpf/Reframe.Shell/ShellController.Images.cs",
       "sha256": "3ba3cc5741bee03047952f43417c43a77661cc2a1584aff7c63ec5c411e03cb2"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.OpenedThreads.cs",
+      "sha256": "3bf59f5fd868a7a553439c50356dda1dd6e802def7e6d635977a503742a18c52"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "4523204072629ef0c777dcc1b4015c05acc7da79291f3c4818796bf24802a792"
     },
     {
       "file": "wpf/Reframe.Shell/UiWatchdog.cs",
