@@ -40,6 +40,8 @@ sealed partial class ShellController
     }
 
     static readonly TimeSpan TaskWaitLimit = TimeSpan.FromHours(12);
+    /// <summary>Characters typed in at most when several waiting messages go into a thread together.</summary>
+    const int BatchedMessagesLimit = 8000;
     static readonly TimeSpan ResumeLimit = TimeSpan.FromMinutes(3);
 
     List<ScheduledTask> tasks = [];
@@ -264,7 +266,9 @@ sealed partial class ShellController
         TickCleanup(now);
         TickImages(now);
         TickPromptHistory(now);
-        foreach (var run in pendingRuns.Values.Where(r => !r.Busy).ToList()) _ = AdvanceAsync(run);
+        // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
+        foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
+            if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
         SyncNames();
         WriteThreadMap();
         if (now - prunedHooksAt > TimeSpan.FromHours(1))
@@ -602,10 +606,36 @@ sealed partial class ShellController
                 if (CanTypeInNow(record))
                 {
                     typedInto[record.Id] = DateTimeOffset.Now;
-                    var typed = await TypeIntoAsync(record.Id, ThroughFile(record, RunTextOf(run), out var file));
+                    // The other messages waiting for this thread go in with this one, oldest first. One a minute, a
+                    // busy thread with many reporting children got its reports an hour late.
+                    var batch = new List<PendingRun> { run };
+                    var parts = new List<string> { ThroughFile(record, RunTextOf(run), out var file) };
+                    var files = new List<string?> { file };
+                    if (run.Wake is not null)
+                        foreach (var other in pendingRuns.Values.Where(r => r != run && !r.Busy && r.Wake is not null && r.ResumedAt is null
+                            && r.Task.TargetThreadId == record.Id).OrderBy(r => r.Since).ToList())
+                        {
+                            // A message over the inline limit goes in as a short line naming its file: room for one more.
+                            if (parts.Sum(p => p.Length) > BatchedMessagesLimit - LongMessages.InlineLimit) break;
+                            var part = ThroughFile(record, RunTextOf(other), out var otherFile);
+                            other.Busy = true;
+                            batch.Add(other);
+                            parts.Add(part);
+                            files.Add(otherFile);
+                        }
+                    if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
+                    bool typed;
+                    try
+                    {
+                        typed = await TypeIntoAsync(record.Id, string.Join("\n\n", parts));
+                    }
+                    finally
+                    {
+                        foreach (var other in batch.Skip(1)) other.Busy = false;
+                    }
                     if (!typed) typedInto.Remove(record.Id);
-                    else MessageFileDelivered(record.Id, file);
-                    Finish(run, typed, typed ? "delivered" : "could not type into its thread");
+                    else foreach (var f in files) MessageFileDelivered(record.Id, f);
+                    foreach (var done in batch) Finish(done, typed, typed ? "delivered" : "could not type into its thread");
                 }
                 else if (DateTimeOffset.Now - run.Since > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
                 else if ((AwaitsFirstPrompt(record.Id) ? "waiting for its first prompt" : StatusOf(record.Id)) is var status && status != run.WaitedFor)
