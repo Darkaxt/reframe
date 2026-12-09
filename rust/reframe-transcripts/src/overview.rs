@@ -141,11 +141,16 @@ impl Cache {
 
     /// Writes it to `<file>.tmp`, then renames that over `file`.
     pub fn save(&self, file: &Path) -> io::Result<()> {
+        Self::write(file, &serde_json::to_vec(self).map_err(io::Error::other)?)
+    }
+
+    /// Writes a serialized cache to `<file>.tmp`, then renames that over `file`.
+    pub fn write(file: &Path, bytes: &[u8]) -> io::Result<()> {
         if let Some(parent) = file.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let temporary = file.with_extension("json.tmp");
-        std::fs::write(&temporary, serde_json::to_vec(self).map_err(io::Error::other)?)?;
+        std::fs::write(&temporary, bytes)?;
         std::fs::rename(&temporary, file)
     }
 }
@@ -877,11 +882,12 @@ impl Overview {
                 Err(error) => state.status.last_error = Some(format!("{}: {error}", path.display())),
             }
             state.status.files_done += 1;
-            if since_save >= SAVE_EVERY {
-                since_save = 0;
-                self.save(&mut state, config);
-            }
+            let save = (since_save >= SAVE_EVERY).then(|| serde_json::to_vec(&state.cache));
             drop(state);
+            if let Some(bytes) = save {
+                since_save = 0;
+                self.save(bytes, config);
+            }
             std::thread::sleep(YIELD);
         }
         let mut state = self.lock();
@@ -898,12 +904,19 @@ impl Overview {
         state.status.first_pass_complete = true;
         state.status.last_pass_day = Some(today);
         state.status.last_pass_ms = Some(started.elapsed().as_millis() as u64);
-        self.save(&mut state, config);
+        let bytes = serde_json::to_vec(&state.cache);
+        drop(state);
+        self.save(bytes, config);
     }
 
-    fn save(&self, state: &mut State, config: &Config) {
-        if let Err(error) = state.cache.save(&config.cache_file) {
-            state.status.last_error = Some(format!("{}: {error}", config.cache_file.display()));
+    /// Writes the cache serialized under the lock, with the lock released: this worker runs at background priority, and
+    /// a session's status change (`set_busy`, on the host's only runtime thread) must not wait for its disk write.
+    fn save(&self, bytes: serde_json::Result<Vec<u8>>, config: &Config) {
+        let written = bytes
+            .map_err(io::Error::other)
+            .and_then(|bytes| Cache::write(&config.cache_file, &bytes));
+        if let Err(error) = written {
+            self.lock().status.last_error = Some(format!("{}: {error}", config.cache_file.display()));
         }
     }
 }

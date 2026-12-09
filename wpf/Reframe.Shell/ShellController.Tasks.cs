@@ -109,6 +109,14 @@ sealed partial class ShellController
     /// waiting for an answer); going busy again starts the wait over once it is idle.</summary>
     void EndAfterRuns()
     {
+        // A new_chat run's thread still running and idle that nothing follows (Reframe restarted after its run, or its
+        // wait was dropped while another run or a message was going in): it is followed again from now. One the user
+        // typed or sent in is theirs.
+        foreach (var record in State.Sessions.Values)
+            if (!endAfterRun.ContainsKey(record.Id) && !taskActive.ContainsKey(record.Id) && Runs(record.Id)
+                && StatusOf(record.Id) == "idle" && InputGuard.LastUserKey(record.Id) is null && !chatSentAt.ContainsKey(record.Id)
+                && ScheduledTasks.IsRunThread(record, tasks))
+                endAfterRun[record.Id] = (DateTimeOffset.MinValue, DateTimeOffset.Now);
         if (endAfterRun.Count == 0) return;
         var minutes = State.Preferences.EndAfterRun;
         var now = DateTimeOffset.Now;
@@ -906,9 +914,15 @@ sealed partial class ShellController
         foreach (var a in args) info.ArgumentList.Add(a);
         using var process = Process.Start(info);
         if (process is null) return (-1, "not started");
-        var output = process.StandardOutput.ReadToEnd() + process.StandardError.ReadToEnd();
-        if (!process.WaitForExit(10_000)) return (-1, "timed out");
-        return (process.ExitCode, output.Trim());
+        // Both pipes drain at once: reading stdout to its end first could wait forever on a child blocked writing a full stderr.
+        var output = process.StandardOutput.ReadToEndAsync();
+        var error = process.StandardError.ReadToEndAsync();
+        if (!process.WaitForExit(10_000))
+        {
+            try { process.Kill(); } catch (InvalidOperationException) { }
+            return (-1, "timed out");
+        }
+        return (process.ExitCode, (output.Result + error.Result).Trim());
     }
 
     static void RemoveWakeTask()

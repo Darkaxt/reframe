@@ -319,20 +319,26 @@ public partial class MainWindow : Window
 
     // ---------- data ----------
 
+    /// <summary>The rows' clock (StartAsync); stopped when the window closes, or the dispatcher would keep the closed
+    /// window, its sidebar and tiles alive and keep drawing them.</summary>
+    DispatcherTimer? clock;
+    bool windowClosed;
+
     async Task StartAsync()
     {
         ShowStatus();
         ShowSidebar(Win.SidebarOpen == true);
         LayoutLoaded();
         await RefreshAsync();
+        if (windowClosed) return;
         StartQuota();
         ShowProxy();
         // The list follows events (the registry's and the transcripts' changes, the host's statuses, the state, WSL,
         // tasks); only the rows' "5m" stamps follow the clock: drawn again (changed rows only) when one would read
         // differently, nothing read again.
-        var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
-        timer.Tick += (_, _) => Render();
-        timer.Start();
+        clock = new DispatcherTimer { Interval = TimeSpan.FromSeconds(30) };
+        clock.Tick += (_, _) => Render();
+        clock.Start();
         // Once, a minute in: how many elements each part holds (what UI Automation follows on every layout pass).
         var census = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromSeconds(60) };
         census.Tick += (_, _) =>
