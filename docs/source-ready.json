@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c1347fed00b420c8a5b11668519fc9697cbaf8e1",
+  "sourceBase": "81f6ba0d927152d832a9a1e295e1f05fae88a1cc",
   "scope": "Stall diagnostics, run-thread cleanup, lighter host and windows",
   "inputHashes": [
     {
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/host.rs",
-      "sha256": "a276c35391462b815f70164ed4cf5fbb4ccebd44efb6e698d2341f58838dc962"
+      "sha256": "2756ff8e3932f3d49d6995470a6d03fef8f56b701495fcfccc77b9a09243afac"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
