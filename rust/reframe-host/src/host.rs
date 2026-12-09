@@ -268,9 +268,11 @@ impl RegistryReaders {
     fn send(&mut self, inputs: &UnboundedSender<Input>, serial: u64, read: Read) -> bool {
         let wsl = read.is_wsl();
         let slot = if wsl { &mut self.wsl } else { &mut self.local };
-        let job = match slot.as_ref().map(|reader| reader.send((serial, read))) {
-            Some(Ok(())) => return true,
-            Some(Err(std::sync::mpsc::SendError(job))) => job,
+        let job = match slot.as_ref() {
+            Some(reader) => match reader.send((serial, read)) {
+                Ok(()) => return true,
+                Err(std::sync::mpsc::SendError(job)) => job,
+            },
             None => (serial, read),
         };
         // No reader yet, or it is gone: a new one.
