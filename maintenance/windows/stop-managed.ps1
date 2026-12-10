@@ -28,8 +28,9 @@ do {
  foreach($child in $children){
   # The PTY host outlives the app by design (with its sessions, if any; without, it exits by itself).
   if($child.Name -ieq 'reframe-ptyhost.exe' -or $child.Name -ieq 'reframe-host.exe'){$hosts+=[int]$child.ProcessId;continue}
-  # The app's model lookup (agy models, hidden, at most a minute) and its children: the quit ends them, and it is waited for below.
-  if($child.Name -ieq 'agy.exe' -or $child.ParentProcessId -in $helperIds){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$helperIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
+  # The app's model lookup (agy models, hidden, at most a minute), its proxy sign-in check (claude-code-proxy.exe codex
+  # auth status, at most 20 s) and their children: they end by themselves, and are waited for below.
+  if($child.Name -ieq 'agy.exe' -or $child.Name -ieq 'claude-code-proxy.exe' -or $child.ParentProcessId -in $helperIds){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$helperIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
   if($child.ExecutablePath -cne $active.executable){throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath); inspect its lifecycle first."}
   $handle=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
   if($handle){if($handle.Path -cne $active.executable -or $handle.StartTime.ToUniversalTime().Ticks -lt $primary.StartTime.ToUniversalTime().Ticks){throw 'Child identity differs'};$owned+=$handle}
@@ -44,7 +45,7 @@ try {
  $command.WaitForExit()
  if($command.ExitCode -ne 0){throw "Quit command failed: $($command.ExitCode)"}
  foreach($process in $owned){$process.WaitForExit()}
- foreach($process in $helpers){if(-not $process.WaitForExit(60000)){throw "The app's agy lookup $($process.Id) did not end"}}
+ foreach($process in $helpers){if(-not $process.WaitForExit(60000)){throw "The app's helper $($process.ProcessName) $($process.Id) did not end"}}
  Write-AtomicJson (Join-Path $active.runtime 'last-stop.json') @{at=[datetime]::UtcNow.ToString('o');status='owned_processes_exited';sessionsKept=[bool]$KeepSessions;ptyHosts=$hosts;executable=$active.executable;sha256=$active.executableSha256;profile=$active.profile;identities=@($owned|ForEach-Object {@{pid=$_.Id;startTime=$_.StartTime.ToUniversalTime().ToString('o')}})}
 }finally{
  foreach($key in $saved.Keys){if($null -eq $saved[$key]){[Environment]::SetEnvironmentVariable($key,[NullString]::Value,'Process')}else{[Environment]::SetEnvironmentVariable($key,$saved[$key],'Process')}}
