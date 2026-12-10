@@ -1,44 +1,28 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "1bd393f91a109d783eab4bcd84fab7b36593fe3a",
-  "scope": "claudegpt deploys",
+  "sourceBase": "4fcceef24a2c01826f990fbcfb9c1b05703ffaa6",
+  "scope": "client move start",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.198.md",
-      "sha256": "ccb3bda013d0fa748ae550890edec3f918fa94ec0a9d317e8c68cb800c6b764d"
+      "file": "docs/releases/v0.11.0-claudegpt.199.md",
+      "sha256": "8c3fc573789fa2fff16052d8603e9edbd2c9bfb645b693c5a28da16d5b4b4051"
     },
     {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
-      "file": "maintenance/windows/deploy-managed.ps1",
-      "sha256": "7265700cc9153736bd82a915967448143800edd1e44ecb40c499d0e6d13073b8"
-    },
-    {
-      "file": "maintenance/windows/release-files.ps1",
-      "sha256": "cb4fbd8ba7ce04f62df0266c9dc0f16f7432be118594cea729bc430d8aaa8642"
-    },
-    {
-      "file": "maintenance/windows/stop-managed.ps1",
-      "sha256": "9c96f3e7afaa2254823e85707744e3c200d2f0b72b481f30d63cf7e8bdf9ce16"
-    },
-    {
       "file": "package.json",
-      "sha256": "b166fcf38964852ee3f59bee8fcff8e1d72751d139c1d93cca5e4d835596425b"
+      "sha256": "14e19f9b866b2ceb1a0a9cf2b001a4d8f801f64023407861f8271bcadebe156d"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.ClaudeGptDeploys.cs",
-      "sha256": "656e1323444d9467cea4d57bc7c8be0802285c57a376ae908656449b5580bf70"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
-      "sha256": "4147f2df6708b5b8245113a7c238b739923f21f3f09315fdca02c35f8d0a164e"
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "890e9fde3c301d4e28ea3df5fc2f9a3e6b5a514e5b4db600cd7ffa37b54c4a09"
     }
   ],
   "checksNotYetRun": [
