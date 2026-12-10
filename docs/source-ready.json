@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "4fcceef24a2c01826f990fbcfb9c1b05703ffaa6",
-  "scope": "client move start",
+  "sourceBase": "7c21634677f9210569c9bd605e7097a9a315239c",
+  "scope": "hidden pwsh",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.199.md",
-      "sha256": "8c3fc573789fa2fff16052d8603e9edbd2c9bfb645b693c5a28da16d5b4b4051"
+      "file": "docs/releases/v0.11.0-claudegpt.200.md",
+      "sha256": "5af2e21206c34042257079fe59d8361c421efcb4fbb15ba73eba35f18d730356"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "14e19f9b866b2ceb1a0a9cf2b001a4d8f801f64023407861f8271bcadebe156d"
+      "sha256": "4f156c341c2efb210214d43573b4cc877b06321decc91087a30f43f9ef2d6ea4"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "890e9fde3c301d4e28ea3df5fc2f9a3e6b5a514e5b4db600cd7ffa37b54c4a09"
+      "file": "wpf/Reframe.Shell/ShellController.ClaudeGptDeploys.cs",
+      "sha256": "685d2ebf81ce0747b11d736097082ff708771cb9c0b2e3c59f9474890f489850"
     }
   ],
   "checksNotYetRun": [
