@@ -207,9 +207,12 @@ function Assert-ReframeIdle([Parameter(Mandatory)][string]$Root) {
 }
 
 function Get-ReframeRequestTasks {
-    # Native application automations require the explicit reservation as well.
+    # Native application automations require the explicit reservation as well. Reframe's own wake-up task (it only
+    # starts reframe.exe --autostart, so missed scheduled tasks run; the new version registers it again) is not one.
     @(Get-ScheduledTask | Where-Object {
-        $_.State -ne 'Disabled' -and (($_.Actions | ConvertTo-Json -Compress -Depth 8) -match '(claude|reframe|8317)')
+        $own = $_.TaskName -like 'Reframe wake-up *' -and @($_.Actions).Count -eq 1 -and
+            [IO.Path]::GetFileName("$($_.Actions[0].Execute)") -ieq 'reframe.exe' -and "$($_.Actions[0].Arguments)".Trim() -ceq '--autostart'
+        $_.State -ne 'Disabled' -and -not $own -and (($_.Actions | ConvertTo-Json -Compress -Depth 8) -match '(claude|reframe|8317)')
     } | Sort-Object TaskPath, TaskName | ForEach-Object {
         [ordered]@{ name = $_.TaskPath + $_.TaskName; actions = $_.Actions; triggers = $_.Triggers }
     })

@@ -78,7 +78,7 @@ try {
     }
     if ($idle.candidateSha256 -cne $m.candidateSha256) { throw 'Idle reservation belongs to another candidate' }
     $tasks = @(Get-ReframeRequestTasks)
-    if ($tasks.Count) { throw "Enabled scheduled request producers need review/reservation before activation: $($tasks | ConvertTo-Json -Compress -Depth 8)" }
+    if ($tasks.Count) { throw "Enabled scheduled request producers need review/reservation before activation: $(($tasks | ForEach-Object { $_.name }) -join ', ')" }
     if (-not $KeepRunning) { Assert-Idle }
     Assert-PlainPath $m.releaseDirectory
     if (Test-Path -LiteralPath $m.releaseDirectory) { throw 'Destination exists; resolve prior activation before another copy' }

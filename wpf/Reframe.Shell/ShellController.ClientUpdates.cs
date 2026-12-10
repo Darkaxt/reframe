@@ -33,6 +33,7 @@ sealed partial class ShellController
     readonly Dictionary<int, string?> clientExes = [];
     /// <summary>Since when a thread on an outdated client has been seen idle.</summary>
     readonly Dictionary<string, DateTimeOffset> clientIdleSince = [];
+    readonly Dictionary<string, string> clientWaits = [];
     /// <summary>Threads moving now, and the binary each was last moved to (a move is tried once per adopted binary).</summary>
     readonly HashSet<string> clientMoving = [];
     readonly Dictionary<string, string> clientMovedTo = [];
@@ -107,6 +108,7 @@ sealed partial class ShellController
     {
         if (Quitting || Fixture is not null || !Writable || Connection is not { IsOpen: true, IsObserver: false }) return;
         DeliverCarriedWakeups(now);
+        TickClaudeGptDeploys(now);
         if (!ReadAdoption()) return;
         var outdated = 0;
         foreach (var (id, record) in State.Sessions)
@@ -114,10 +116,18 @@ sealed partial class ShellController
             if (clientMoving.Contains(id) || !Runs(id) || OutdatedClient(id, record) is not { } target)
             {
                 clientIdleSince.Remove(id);
+                clientWaits.Remove(id);
                 continue;
             }
             outdated++;
-            if (!QuietForClientMove(id, record, now))
+            var waits = ClientMoveWaitsFor(id, record, now);
+            // What holds the move back, logged when it changes: "busy", "background", "user typing", ...
+            if (clientWaits.GetValueOrDefault(id) != (waits ?? "idle"))
+            {
+                clientWaits[id] = waits ?? "idle";
+                Trace.WriteLine($"clients: {id} on {ClientLabel(clientExes.GetValueOrDefault(HostSessions[id].Pid))} {(waits is null ? "is quiet; moves to " + ClientLabel(target) + " after " + ClientMoveIdle.TotalSeconds + " s" : "waits: " + waits)}");
+            }
+            if (waits is not null)
             {
                 clientIdleSince.Remove(id);
                 continue;
@@ -177,15 +187,18 @@ sealed partial class ShellController
         return !ignoreTried && clientMovedTo.GetValueOrDefault(id) is { } tried && string.Equals(tried, target, StringComparison.OrdinalIgnoreCase) ? null : target;
     }
 
-    /// <summary>Whether restarting the thread now would go unnoticed (see the class summary).</summary>
-    bool QuietForClientMove(string id, SessionRecord record, DateTimeOffset now) =>
-        StatusOf(id) == "idle" && !(WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake) && !startsPending.Contains(id) && !AwaitsFirstPrompt(id)
-        && !InputGuard.UserOwns(id) && !(InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys)
-        && !(chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys)
-        && !typedInto.ContainsKey(id) && !submitWaits.ContainsKey(id)
-        && !pendingRuns.Values.Any(r => r.Task.TargetThreadId == id)
-        && !taskActive.ContainsKey(id) && !endAfterRun.ContainsKey(id) && !ScheduledTasks.IsRunThread(record, tasks)
-        && !HistoryBusy.Contains(record.ClaudeSessionId) && !windows.Values.Any(w => w.IsIn(id));
+    /// <summary>What keeps restarting the thread from going unnoticed now (see the class summary); null when nothing.</summary>
+    string? ClientMoveWaitsFor(string id, SessionRecord record, DateTimeOffset now) =>
+        StatusOf(id) is var status && status != "idle" ? status
+        : WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake ? "its wake-up is due"
+        : startsPending.Contains(id) || AwaitsFirstPrompt(id) ? "starting"
+        : InputGuard.UserOwns(id) || InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys
+            || chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys ? "the user writes in it"
+        : typedInto.ContainsKey(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
+        : taskActive.ContainsKey(id) || endAfterRun.ContainsKey(id) || ScheduledTasks.IsRunThread(record, tasks) ? "a task run"
+        : HistoryBusy.Contains(record.ClaudeSessionId) ? "its history is being moved"
+        : windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
+        : null;
 
     async Task MoveClientAsync(string id, string target)
     {
@@ -322,26 +335,8 @@ sealed partial class ShellController
         clientGcRunning = true;
         try
         {
-            var (exit, output) = await System.Threading.Tasks.Task.Run(() =>
-            {
-                var info = new ProcessStartInfo("pwsh.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
-                foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-File", script, "-GcOnly" }) info.ArgumentList.Add(a);
-                using var process = Process.Start(info);
-                if (process is null) return (-1, "not started");
-                var stdout = process.StandardOutput.ReadToEndAsync();
-                var stderr = process.StandardError.ReadToEndAsync();
-                if (!process.WaitForExit(120_000))
-                {
-                    try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
-                    return (-1, "timed out");
-                }
-                return (process.ExitCode, stderr.Result.Trim());
-            });
-            Trace.WriteLine(exit == 0 ? "clients: old client folders collected (client-gc.json)" : $"clients: collecting old client folders failed ({exit}): {output}");
-        }
-        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
-        {
-            Trace.WriteLine($"clients: collecting old client folders failed: {e.Message}");
+            var (exit, output) = await RunHiddenPwshAsync(script, ["-GcOnly"], TimeSpan.FromMinutes(2));
+            Trace.WriteLine(exit == 0 ? "clients: old client folders collected (client-gc.json)" : $"clients: collecting old client folders failed ({exit}): {Tail(output)}");
         }
         finally
         {
