@@ -156,12 +156,17 @@ sealed partial class ShellController
                 if (process is null) return (-1, "not started");
                 var stdout = process.StandardOutput.ReadToEndAsync();
                 var stderr = process.StandardError.ReadToEndAsync();
+                // Only the pwsh started here is ended: what it starts to outlive it (the proxy's supervisor, by design)
+                // keeps running.
                 if (!process.WaitForExit((int)limit.TotalMilliseconds))
                 {
-                    try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                    try { process.Kill(entireProcessTree: false); } catch (InvalidOperationException) { }
                     return (-1, "timed out");
                 }
-                return (process.ExitCode, stderr.Result.Trim());
+                // Its exit code is the result. A process it left running may hold the output pipes open, so their end
+                // is not waited for long.
+                var error = stderr.Wait(TimeSpan.FromSeconds(5)) ? stderr.Result.Trim() : "";
+                return (process.ExitCode, error);
             }
             catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
             {
