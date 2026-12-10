@@ -1,44 +1,40 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "731eaaa65d8f98366b010044ba4a45cfbaef0e0a",
-  "scope": "carry schedules across restarts",
+  "sourceBase": "f2c9b5baefc1a15838b63de583c5db0c7b93e526",
+  "scope": "claudegpt deploys",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.197.md",
-      "sha256": "bef2cf1f99764b2e35f3b8a0f0685a7d20705a05737c5ccfdd5be4a39828bb79"
+      "file": "docs/releases/v0.11.0-claudegpt.198.md",
+      "sha256": "6e969767d5ef577988575aaae36677e3496b22271fdd92066b69f3d1e3a934df"
     },
     {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
+      "file": "maintenance/windows/deploy-managed.ps1",
+      "sha256": "7265700cc9153736bd82a915967448143800edd1e44ecb40c499d0e6d13073b8"
+    },
+    {
+      "file": "maintenance/windows/release-files.ps1",
+      "sha256": "cb4fbd8ba7ce04f62df0266c9dc0f16f7432be118594cea729bc430d8aaa8642"
+    },
+    {
       "file": "package.json",
-      "sha256": "6c592fc591dce476da4c13590d8a1efcfe2da8e56b3264e3dc8932be48a2a58e"
+      "sha256": "b166fcf38964852ee3f59bee8fcff8e1d72751d139c1d93cca5e4d835596425b"
     },
     {
-      "file": "rust/reframe-host/src/cron.rs",
-      "sha256": "4a0f1f7118c0dac3df6da60cd68e0f46b2911256227eb7920de94dc1accbde38"
-    },
-    {
-      "file": "rust/reframe-host/src/hooks.rs",
-      "sha256": "7c6ad090ac8639299ff4f318b1582a8485ae1130a2c8167bc4eb35f7cbe3975a"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Wakeups.cs",
-      "sha256": "5b10e7c8200e6f8d68a6870ac46badfb524cf9065a7d4e6f75c5185fede8c10e"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/WakeupsTests.cs",
-      "sha256": "211c3fc2da52d9833404dfe8f260282b757a58eb7440afe1a3e3a3bf408e4608"
+      "file": "wpf/Reframe.Shell/ShellController.ClaudeGptDeploys.cs",
+      "sha256": "df60b7b3e9a046ab3a8e3cad9125f0bfced7d90e8e8998b949c63518d849ab03"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
-      "sha256": "77754bd5b7f7b91e5cb3aace1389f40f3ce3ff4cf8dc2ceb9f23473d55ce3ef2"
+      "sha256": "4147f2df6708b5b8245113a7c238b739923f21f3f09315fdca02c35f8d0a164e"
     }
   ],
   "checksNotYetRun": [
