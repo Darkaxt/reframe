@@ -264,6 +264,7 @@ sealed partial class ShellController
         }
         DeliverHeld(now);
         TickCleanup(now);
+        TickClientUpdates(now);
         TickImages(now);
         TickPromptHistory(now);
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.

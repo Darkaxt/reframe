@@ -87,6 +87,8 @@ sealed partial class ShellController
                 endedAt.Remove(id);
                 HostSessions[id] = hosted with { Pid = (int?)message["pid"] ?? 0 };
                 if (State.Sessions.TryGetValue(id, out var record) && (int?)message["pid"] is { } pid) record.Pid = pid;
+                // Its tile header names the client it runs.
+                HeaderChanged(id);
                 return;
             case "spawn-failed":
                 startErrors[id] = "spawnFailed";
@@ -110,10 +112,11 @@ sealed partial class ShellController
         endedAt[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // A new process starts with an empty prompt, and with its launch model and effort until it reports.
         InputGuard.Forget(id);
-        if (modelsInUse.Remove(id)) foreach (var window in windows.Values) window.ModelChanged(id);
+        modelsInUse.Remove(id);
         HostSessions.Remove(id);
         LeaveOlderHost(id);
         HostStatus.Remove(id);
+        HeaderChanged(id);
         SessionChanged(id);
     }
 

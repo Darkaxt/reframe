@@ -101,10 +101,12 @@ sealed partial class ShellController
         Fixture?.Statuses.GetValueOrDefault(sessionId)
         // Only a session the host runs has a run status: one ended here (× or Terminate all) keeps no stale "done" from
         // the host's last report, nor from a status the host sends while it disposes the session.
-        ?? (!HostSessions.ContainsKey(sessionId) ? "ended" : HostStatus.TryGetValue(sessionId, out var known) ? known.Status : "starting");
+        // A thread moving to a new client is between its two clients: shown starting, never ended.
+        ?? (clientMoving.Contains(sessionId) ? "starting" : !HostSessions.ContainsKey(sessionId) ? "ended" : HostStatus.TryGetValue(sessionId, out var known) ? known.Status : "starting");
 
     public bool Runs(string sessionId) =>
-        Fixture is not null ? Fixture.Statuses.GetValueOrDefault(sessionId, "ended") != "ended" : HostSessions.ContainsKey(sessionId) && RunStatus(sessionId) != "ended";
+        Fixture is not null ? Fixture.Statuses.GetValueOrDefault(sessionId, "ended") != "ended"
+            : clientMoving.Contains(sessionId) || HostSessions.ContainsKey(sessionId) && RunStatus(sessionId) != "ended";
 
     // ---------- chat history and WSL (shared by the windows) ----------
 
