@@ -2,7 +2,9 @@
 //! per folder (`.claude/scheduled_tasks.json`), and the session holding the folder's scheduler lock runs those whose
 //! session has ended, so a job of one thread could fire in another thread of the same folder, which then did that
 //! work as its own. The hook server answers two of Claude Code's hooks for this:
-//! - PreToolUse (matcher CronCreate): the job's prompt is given a first line naming the thread that makes it;
+//! - PreToolUse (matcher CronCreate): the job's prompt is given a first line naming the thread that makes it, and
+//!   the job is made durable: a session-only job lives in its client process alone and would be lost when Reframe
+//!   restarts the thread (a move to a newly adopted client, a resume), while a durable one is picked up again;
 //! - UserPromptSubmit: a job that fires in another thread than its own is blocked there and handed to its own
 //!   (`HandOff`), which reframe delivers as it delivers a scheduled task's run (once the thread is idle, resuming it
 //!   if it has ended). So is a one-shot job that was missed: a session that starts finds it and gets Claude Code's
@@ -109,7 +111,7 @@ fn missed(thread: &str, prompt: &str) -> Option<Vec<(String, String)>> {
     )
 }
 
-/// CronCreate's input with its prompt naming this thread (a job copied from another's is this thread's now).
+/// CronCreate's input with its prompt naming this thread (a job copied from another's is this thread's now), durable.
 fn tag_job(thread: &str, payload: &Value) -> Option<Value> {
     if payload.get("tool_name")?.as_str()? != TOOL {
         return None;
@@ -121,6 +123,7 @@ fn tag_job(thread: &str, payload: &Value) -> Option<Value> {
         None => prompt,
     };
     input["prompt"] = json!(format!("{}\n{rest}", tag(thread)));
+    input["durable"] = json!(true);
     Some(json!({ "hookSpecificOutput": { "hookEventName": "PreToolUse", "updatedInput": input } }))
 }
 
@@ -169,6 +172,20 @@ mod tests {
         // Other tools go through as they are.
         let bash = json!({ "tool_name": "Bash", "tool_input": { "command": "ls" } });
         assert_eq!(answer("t-1", "PreToolUse", &bash), Some(Answer::Reply(json!({}))));
+    }
+
+    #[test]
+    fn a_session_only_job_is_made_durable() {
+        let payload = json!({ "hook_event_name": "PreToolUse", "tool_name": "CronCreate",
+            "tool_input": { "cron": "*/5 * * * *", "durable": false, "recurring": true, "prompt": "Check." } });
+        match answer("t-1", "PreToolUse", &payload) {
+            Some(Answer::Reply(reply)) => {
+                let input = &reply["hookSpecificOutput"]["updatedInput"];
+                assert_eq!(input["durable"], json!(true));
+                assert_eq!(input["recurring"], json!(true));
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]
