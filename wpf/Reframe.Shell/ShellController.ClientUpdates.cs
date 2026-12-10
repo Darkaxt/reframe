@@ -237,11 +237,34 @@ sealed partial class ShellController
     /// <summary>"2.1.336-c406617f3cc1" for a client folder's executable.</summary>
     static string ClientLabel(string? exe) => exe is null ? "an unknown client" : Path.GetFileName(Path.GetDirectoryName(exe)) ?? exe;
 
+    /// <summary>The adopt-client.ps1 that wrote the adoption, or, once that release's maintenance folder is pruned, the
+    /// newest one beside it; null when none is there.</summary>
+    string? AdoptionScript()
+    {
+        if (adoptionScript is not { Length: > 0 } script) return null;
+        if (File.Exists(script)) return script;
+        try
+        {
+            var root = Path.GetDirectoryName(Path.GetDirectoryName(script));
+            if (root is null || !Directory.Exists(root)) return null;
+            return Directory.EnumerateDirectories(root).Select(d => Path.Combine(d, "adopt-client.ps1")).Where(File.Exists)
+                .OrderByDescending(f => File.GetLastWriteTimeUtc(f)).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
     /// <summary>adopt-client.ps1 -GcOnly, hidden and off the UI thread, after the threads moved off the old clients.</summary>
     async Task CollectOldClientsAsync()
     {
         clientGcDue = false;
-        if (adoptionScript is not { Length: > 0 } script || !File.Exists(script)) return;
+        if (AdoptionScript() is not { } script)
+        {
+            Trace.WriteLine("clients: no adopt-client.ps1 found to collect old client folders");
+            return;
+        }
         clientGcRunning = true;
         try
         {
