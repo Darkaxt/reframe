@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "f2c9b5baefc1a15838b63de583c5db0c7b93e526",
+  "sourceBase": "1bd393f91a109d783eab4bcd84fab7b36593fe3a",
   "scope": "claudegpt deploys",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.198.md",
-      "sha256": "6e969767d5ef577988575aaae36677e3496b22271fdd92066b69f3d1e3a934df"
+      "sha256": "ccb3bda013d0fa748ae550890edec3f918fa94ec0a9d317e8c68cb800c6b764d"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -25,12 +25,16 @@
       "sha256": "cb4fbd8ba7ce04f62df0266c9dc0f16f7432be118594cea729bc430d8aaa8642"
     },
     {
+      "file": "maintenance/windows/stop-managed.ps1",
+      "sha256": "9c96f3e7afaa2254823e85707744e3c200d2f0b72b481f30d63cf7e8bdf9ce16"
+    },
+    {
       "file": "package.json",
       "sha256": "b166fcf38964852ee3f59bee8fcff8e1d72751d139c1d93cca5e4d835596425b"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ClaudeGptDeploys.cs",
-      "sha256": "df60b7b3e9a046ab3a8e3cad9125f0bfced7d90e8e8998b949c63518d849ab03"
+      "sha256": "656e1323444d9467cea4d57bc7c8be0802285c57a376ae908656449b5580bf70"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
