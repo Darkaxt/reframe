@@ -28,6 +28,9 @@ sealed partial class ShellController
 
     void TickClaudeGptDeploys(DateTimeOffset now)
     {
+        // Only the installation that adopts clients (its launcher names the adoption record) deploys: a test or smoke
+        // instance with a profile of its own must not touch the pipeline's client or the user's proxy.
+        if (Environment.GetEnvironmentVariable("REFRAME_CLIENT_ADOPTION") is not { Length: > 0 }) return;
         TickClientCandidate();
         TickProxyRelease(now);
     }
