@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "27120383daafbad1592225042bc9cadba2d5178b",
+  "sourceBase": "7086e3ca74cbb5bdda4c27a3567b63ba9f0e5e75",
   "scope": "client handover and tile client pill",
   "inputHashes": [
     {
@@ -26,7 +26,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
-      "sha256": "e2834a7f782c97ae08b4f3dc88dd20753021a8d70c09724899df6e928ec5ceb1"
+      "sha256": "e66c30053620f10385b6fe07112bb0d6071f48ef2b8995bdcba42122da5a6ab6"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
