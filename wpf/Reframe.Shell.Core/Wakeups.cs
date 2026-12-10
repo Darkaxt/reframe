@@ -85,11 +85,18 @@ public static class Wakeups
             DateTimeOffset? last = null;
             foreach (var line in reader.ReadToEnd().Split('\n'))
             {
-                var at = line.IndexOf("\"timestamp\":\"", StringComparison.Ordinal);
-                if (at < 0) continue;
-                var start = at + 13;
-                var end = line.IndexOf('"', start);
-                if (end > start && DateTimeOffset.TryParse(line[start..end], CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) && (last is null || t > last)) last = t;
+                if (!line.Contains("\"timestamp\"", StringComparison.Ordinal)) continue;
+                JsonNode? entry;
+                try
+                {
+                    entry = JsonNode.Parse(line);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+                if (Str(entry?["timestamp"]) is { } stamp
+                    && DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) && (last is null || t > last)) last = t;
             }
             return last;
         }
