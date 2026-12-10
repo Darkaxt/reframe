@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "80d112e1d1062d0568f6cd22de80e2693901e51f",
+  "sourceBase": "1840613e91aa32987ceddb4178c905730a44d595",
   "scope": "carry schedules across restarts",
   "inputHashes": [
     {
@@ -23,6 +23,10 @@
     {
       "file": "rust/reframe-host/src/cron.rs",
       "sha256": "4a0f1f7118c0dac3df6da60cd68e0f46b2911256227eb7920de94dc1accbde38"
+    },
+    {
+      "file": "rust/reframe-host/src/hooks.rs",
+      "sha256": "7c6ad090ac8639299ff4f318b1582a8485ae1130a2c8167bc4eb35f7cbe3975a"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Wakeups.cs",
