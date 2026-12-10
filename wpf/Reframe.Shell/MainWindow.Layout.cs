@@ -29,6 +29,9 @@ sealed class TileView
     public required TextBlock Cwd { get; init; }
     /// <summary>The model and reasoning effort after the title (a pill holding a TextBlock); hidden when unknown.</summary>
     public required Border Model { get; init; }
+    /// <summary>The Claude client the thread runs, between the title and the model (yellow when an update waits); hidden
+    /// for Gemini, WSL and ended threads.</summary>
+    public required Border Client { get; init; }
     public required VectorIcon ZoomIcon { get; init; }
     public required Button Zoom { get; init; }
     /// <summary>The CPU, GPU and RAM meters of the header (shown once the host tells what the session uses).</summary>
@@ -385,6 +388,14 @@ public partial class MainWindow
             TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Double-click to rename",
         };
         Left(title);
+        // The Claude client ("Claude 2.1.336 · tweakcc 2.9.44 · prompts cc50afbbe"): yellow while a newer one waits for it.
+        var client = new Border
+        {
+            CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 1), VerticalAlignment = VerticalAlignment.Center,
+            Background = B("surfaceBrush"), Visibility = Visibility.Collapsed,
+            Child = new TextBlock { Style = S("Text12"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 300 },
+        };
+        Left(client, 8);
         // The model and reasoning effort ("Opus 5.5 · high effort"): a low effort stands out.
         var model = new Border
         {
@@ -529,10 +540,11 @@ public partial class MainWindow
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Control = control, Terminal = terminal, Behaviour = behaviour,
-            SetChat = setChat, Model = model,
+            SetChat = setChat, Model = model, Client = client,
         };
         ShowBackground(background, dot, sessionId);
         ShowModel(model, sessionId);
+        ShowClient(client, sessionId);
         // Files (and images from a browser) dropped on the tile are typed in as their paths, as in reframe.
         if (behaviour is not null)
         {
@@ -668,10 +680,28 @@ public partial class MainWindow
         else pill.Visibility = Visibility.Collapsed;
     }
 
-    /// <summary>A session reported another model or effort (its status line), or its process ended.</summary>
+    /// <summary>The Claude client the session's process runs; yellow when it is older than the adopted one.</summary>
+    void ShowClient(Border pill, string sessionId)
+    {
+        var text = (TextBlock)pill.Child;
+        if (shell.ClientOf(sessionId) is { } client)
+        {
+            text.Text = client.Text;
+            text.Foreground = B(client.Outdated ? "warnBrush" : "mutedBrush");
+            pill.ToolTip = client.Tooltip;
+            AutomationProperties.SetName(pill, client.Outdated ? client.Text + " (outdated)" : client.Text);
+            pill.Visibility = Visibility.Visible;
+        }
+        else pill.Visibility = Visibility.Collapsed;
+    }
+
+    /// <summary>A session reported another model or effort (its status line), started, moved to another client, or its
+    /// process ended.</summary>
     public void ModelChanged(string sessionId)
     {
-        if (tiles.TryGetValue(sessionId, out var view)) ShowModel(view.Model, sessionId);
+        if (!tiles.TryGetValue(sessionId, out var view)) return;
+        ShowModel(view.Model, sessionId);
+        ShowClient(view.Client, sessionId);
     }
 
     /// <summary>A background thread's work in its tile header (text and the dot's tooltip); hidden otherwise.</summary>

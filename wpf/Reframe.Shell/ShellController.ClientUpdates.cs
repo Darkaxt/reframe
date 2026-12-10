@@ -1,0 +1,322 @@
+using System.Diagnostics;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text.Json.Nodes;
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+/// <summary>A new Claude client adopted (client-adoption.json rewritten by adopt-client.ps1) reaches the threads already
+/// running, as a Reframe update reaches its windows: each live Claude or ChatGPT thread whose client is not the adopted
+/// one for its provider is restarted on it with the same conversation (resumed) in the same tile, at a moment it would
+/// not notice. That is when it has been idle a while: not working, not running background commands or monitors, not
+/// waiting on a wake-up it scheduled, not asking a permission or a question, nobody typing in it or looking at its
+/// tile, no message about to be typed in. Ended threads start on the adopted client anyway. Once no thread runs an
+/// older client, adopt-client.ps1 -GcOnly frees the old client folders.</summary>
+sealed partial class ShellController
+{
+    /// <summary>How long a thread stays idle, its client outdated, before it is moved.</summary>
+    static readonly TimeSpan ClientMoveIdle = TimeSpan.FromSeconds(30);
+    /// <summary>No move within this long of the user's last key in the thread.</summary>
+    static readonly TimeSpan ClientMoveAfterKeys = TimeSpan.FromMinutes(2);
+
+    string? adoptionFile;
+    DateTime adoptionWritten;
+    string? adoptedVersion;
+    string? adoptionScript;
+    readonly Dictionary<string, string> adoptedBinaries = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Executable of each client process (by pid): it never changes while the process lives.</summary>
+    readonly Dictionary<int, string?> clientExes = [];
+    /// <summary>Since when a thread on an outdated client has been seen idle.</summary>
+    readonly Dictionary<string, DateTimeOffset> clientIdleSince = [];
+    /// <summary>Threads moving now, and the binary each was last moved to (a move is tried once per adopted binary).</summary>
+    readonly HashSet<string> clientMoving = [];
+    readonly Dictionary<string, string> clientMovedTo = [];
+    /// <summary>What each client executable is, for the tile header (by path).</summary>
+    readonly Dictionary<string, (string Text, string Tooltip)> clientLabels = new(StringComparer.OrdinalIgnoreCase);
+    bool clientGcDue;
+    bool clientGcRunning;
+
+    /// <summary>The Claude client a running Windows Claude or ChatGPT thread runs, for its tile header ("Claude 2.1.336 ·
+    /// tweakcc 2.9.44 · prompts cc50afbbe"), and whether it is older than the adopted one; null when unknown.</summary>
+    public (string Text, string Tooltip, bool Outdated)? ClientOf(string sessionId)
+    {
+        if (!State.Sessions.TryGetValue(sessionId, out var record) || record.Launch.Provider == "gemini" || WslPaths.Parse(record.Cwd, WslShare) is not null) return null;
+        if (!HostSessions.TryGetValue(sessionId, out var hosted) || hosted.Pid <= 0) return null;
+        if (!clientExes.TryGetValue(hosted.Pid, out var exe)) clientExes[hosted.Pid] = exe = ExecutableOf(hosted.Pid);
+        if (exe is null || !string.Equals(Path.GetFileName(exe), "claude.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        if (!clientLabels.TryGetValue(exe, out var label)) clientLabels[exe] = label = DescribeClient(exe);
+        ReadAdoption();
+        var target = adoptedBinaries.GetValueOrDefault(record.Launch.Provider ?? "chatgpt");
+        var outdated = target is not null && !string.Equals(exe, target, StringComparison.OrdinalIgnoreCase) && OutdatedClient(sessionId, record, ignoreTried: true) is not null;
+        var tooltip = outdated
+            ? $"{label.Tooltip}\nOutdated: Claude {adoptedVersion} is adopted; this thread moves to it once it has been idle a while."
+            : label.Tooltip;
+        return (label.Text, tooltip, outdated);
+    }
+
+    /// <summary>"Claude 2.1.336 · tweakcc 2.9.44 · prompts cc50afbbe" from the pipeline's release folder of that build (found by
+    /// the executable's sha256 prefix in its folder name), else "Claude 2.1.336" from the client folder alone.</summary>
+    (string Text, string Tooltip) DescribeClient(string exe)
+    {
+        var folder = Path.GetFileName(Path.GetDirectoryName(exe)) ?? "";
+        var dash = folder.LastIndexOf('-');
+        var version = dash > 0 ? folder[..dash] : null;
+        var sha12 = dash > 0 ? folder[(dash + 1)..] : null;
+        if (version is null || sha12 is not { Length: 12 }) return ($"Claude {(folder.Length > 0 ? folder : "?")}", exe);
+        try
+        {
+            var releases = adoptionFile is { Length: > 0 } && File.Exists(adoptionFile)
+                && JsonNode.Parse(File.ReadAllText(adoptionFile).TrimStart('\uFEFF'))?["sourceRelease"] is JsonValue source && (string?)source is { Length: > 0 } release
+                ? Path.GetDirectoryName(release) : null;
+            if (releases is not null && Directory.Exists(releases))
+                foreach (var dir in Directory.EnumerateDirectories(releases, version + "-*"))
+                {
+                    var candidate = Path.Combine(dir, "candidate.json");
+                    if (!File.Exists(candidate)) continue;
+                    if ((string?)JsonNode.Parse(File.ReadAllText(candidate))?["candidateSha256"] is not { } sha || !sha.StartsWith(sha12, StringComparison.OrdinalIgnoreCase)) continue;
+                    var name = Path.GetFileName(dir);
+                    var parts = new List<string> { $"Claude {version}" };
+                    foreach (var part in name[(version.Length + 1)..].Split('-'))
+                        if (part.StartsWith("tweak", StringComparison.Ordinal)) parts.Add("tweakcc " + part[5..]);
+                        else if (part.StartsWith("lcc", StringComparison.Ordinal)) parts.Add("prompts " + part[1..]);
+                    return (string.Join(" · ", parts), $"Claude client {name}\n{exe}");
+                }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException or InvalidOperationException) { }
+        return ($"Claude {version}", $"Claude client {folder}\n{exe}");
+    }
+
+    /// <summary>The thread's tile header shows its model and client again.</summary>
+    void HeaderChanged(string sessionId)
+    {
+        foreach (var window in windows.Values) window.ModelChanged(sessionId);
+    }
+
+    /// <summary>Whether the thread is being moved to a new client (it does not run for a moment, and is not ended).</summary>
+    public bool MovingClient(string sessionId) => clientMoving.Contains(sessionId);
+
+    void TickClientUpdates(DateTimeOffset now)
+    {
+        if (Quitting || Fixture is not null || !Writable || Connection is not { IsOpen: true, IsObserver: false }) return;
+        if (!ReadAdoption()) return;
+        var outdated = 0;
+        foreach (var (id, record) in State.Sessions)
+        {
+            if (clientMoving.Contains(id) || !Runs(id) || OutdatedClient(id, record) is not { } target)
+            {
+                clientIdleSince.Remove(id);
+                continue;
+            }
+            outdated++;
+            if (!QuietForClientMove(id, record, now))
+            {
+                clientIdleSince.Remove(id);
+                continue;
+            }
+            if (!clientIdleSince.TryGetValue(id, out var since)) clientIdleSince[id] = since = now;
+            if (now - since < ClientMoveIdle) continue;
+            clientIdleSince.Remove(id);
+            _ = MoveClientAsync(id, target);
+        }
+        foreach (var pid in clientExes.Keys.Where(p => !HostSessions.Values.Any(h => h.Pid == p)).ToList()) clientExes.Remove(pid);
+        if (outdated == 0 && clientMoving.Count == 0 && clientGcDue && !clientGcRunning) _ = CollectOldClientsAsync();
+    }
+
+    /// <summary>Reads client-adoption.json again when it changed; false without a usable record.</summary>
+    bool ReadAdoption()
+    {
+        adoptionFile ??= Environment.GetEnvironmentVariable("REFRAME_CLIENT_ADOPTION");
+        if (string.IsNullOrEmpty(adoptionFile)) return false;
+        try
+        {
+            var written = File.GetLastWriteTimeUtc(adoptionFile);
+            if (written == adoptionWritten) return adoptedBinaries.Count > 0;
+            var root = JsonNode.Parse(File.ReadAllText(adoptionFile).TrimStart('\uFEFF'));
+            if ((string?)root?["schema"] != "reframe.client-adoption.v1" || root["clients"] is not JsonObject clients) return false;
+            adoptedBinaries.Clear();
+            foreach (var (provider, node) in clients)
+                if ((string?)node?["binary"] is { Length: > 0 } binary) adoptedBinaries[provider] = Path.GetFullPath(binary);
+            var before = adoptedVersion;
+            adoptedVersion = (string?)root["version"];
+            adoptionScript = (string?)root["adoptedBy"];
+            adoptionWritten = written;
+            if (before is not null && before != adoptedVersion)
+                Trace.WriteLine($"clients: client {adoptedVersion} adopted (was {before}); running threads move to it when idle");
+            // The tile headers show which threads are now on an older client.
+            if (before != adoptedVersion) foreach (var id in State.Sessions.Keys) HeaderChanged(id);
+            return adoptedBinaries.Count > 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException or NotSupportedException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>The adopted binary a Windows Claude or ChatGPT thread should run, when it runs another one; null when it
+    /// is current, is a Gemini or WSL thread, or its executable cannot be read.</summary>
+    string? OutdatedClient(string id, SessionRecord record, bool ignoreTried = false)
+    {
+        if (record.Launch.Provider == "gemini" || WslPaths.Parse(record.Cwd, WslShare) is not null) return null;
+        if (!adoptedBinaries.TryGetValue(record.Launch.Provider ?? "chatgpt", out var target)) return null;
+        if (!HostSessions.TryGetValue(id, out var hosted) || hosted.Pid <= 0) return null;
+        if (!clientExes.TryGetValue(hosted.Pid, out var exe)) clientExes[hosted.Pid] = exe = ExecutableOf(hosted.Pid);
+        if (exe is null || string.Equals(exe, target, StringComparison.OrdinalIgnoreCase)) return null;
+        // Only a client Reframe adopted (one under clients\): a thread on a client of the user's choosing stays on it.
+        var clientsRoot = Path.GetDirectoryName(Path.GetDirectoryName(Path.GetDirectoryName(target)));
+        if (clientsRoot is null || !exe.StartsWith(clientsRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) return null;
+        // Moved to it once and still not on it (the host started another client): not again.
+        return !ignoreTried && clientMovedTo.GetValueOrDefault(id) is { } tried && string.Equals(tried, target, StringComparison.OrdinalIgnoreCase) ? null : target;
+    }
+
+    /// <summary>Whether restarting the thread now would go unnoticed (see the class summary).</summary>
+    bool QuietForClientMove(string id, SessionRecord record, DateTimeOffset now) =>
+        StatusOf(id) == "idle" && WakeupOf(id) is null && !startsPending.Contains(id) && !AwaitsFirstPrompt(id)
+        && !InputGuard.UserOwns(id) && !(InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys)
+        && !(chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys)
+        && !typedInto.ContainsKey(id) && !submitWaits.ContainsKey(id)
+        && !pendingRuns.Values.Any(r => r.Task.TargetThreadId == id)
+        && !taskActive.ContainsKey(id) && !endAfterRun.ContainsKey(id) && !ScheduledTasks.IsRunThread(record, tasks)
+        && !HistoryBusy.Contains(record.ClaudeSessionId) && !windows.Values.Any(w => w.IsIn(id));
+
+    async Task MoveClientAsync(string id, string target)
+    {
+        if (!State.Sessions.TryGetValue(id, out var record) || !HostSessions.TryGetValue(id, out var hosted)) return;
+        if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is not { } window) return;
+        var from = clientExes.GetValueOrDefault(hosted.Pid);
+        clientMoving.Add(id);
+        clientMovedTo[id] = target;
+        try
+        {
+            Trace.WriteLine($"clients: moving {id} from {ClientLabel(from)} to {ClientLabel(target)}");
+            HostSessions.Remove(id);
+            EndInHost(id, hosted);
+            HostStatus.Remove(id);
+            HeaderChanged(id);
+            // Resumed only once its old client has exited: until then the conversation runs elsewhere.
+            if (!await ExitedAsync(hosted.Pid, TimeSpan.FromSeconds(15)))
+                Trace.WriteLine($"clients: {id}: its old client (pid {hosted.Pid}) did not exit in 15 s; resuming anyway");
+            if (Quitting || !State.Sessions.ContainsKey(id)) return;
+            record.Lifecycle = "open";
+            await StartOrTakeOverAsync(id, "resume", window.Id);
+            if (!HostSessions.ContainsKey(id))
+            {
+                Trace.WriteLine($"clients: {id} did not start again on {ClientLabel(target)}: {startErrors.GetValueOrDefault(id) ?? "unknown"}");
+            }
+            else
+            {
+                Trace.WriteLine($"clients: {id} runs on {ClientLabel(target)}");
+                clientGcDue = true;
+            }
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"clients: moving {id} failed: {e.Message}");
+        }
+        finally
+        {
+            clientMoving.Remove(id);
+            SessionChanged(id);
+        }
+    }
+
+    static async Task<bool> ExitedAsync(int pid, TimeSpan limit)
+    {
+        try
+        {
+            using var process = Process.GetProcessById(pid);
+            using var cancel = new CancellationTokenSource(limit);
+            await process.WaitForExitAsync(cancel.Token);
+            return true;
+        }
+        catch (ArgumentException) { return true; }
+        catch (OperationCanceledException) { return false; }
+        catch (InvalidOperationException) { return true; }
+    }
+
+    /// <summary>"2.1.336-c406617f3cc1" for a client folder's executable.</summary>
+    static string ClientLabel(string? exe) => exe is null ? "an unknown client" : Path.GetFileName(Path.GetDirectoryName(exe)) ?? exe;
+
+    /// <summary>The adopt-client.ps1 that wrote the adoption, or, once that release's maintenance folder is pruned, the
+    /// newest one beside it; null when none is there.</summary>
+    string? AdoptionScript()
+    {
+        if (adoptionScript is not { Length: > 0 } script) return null;
+        if (File.Exists(script)) return script;
+        try
+        {
+            var root = Path.GetDirectoryName(Path.GetDirectoryName(script));
+            if (root is null || !Directory.Exists(root)) return null;
+            return Directory.EnumerateDirectories(root).Select(d => Path.Combine(d, "adopt-client.ps1")).Where(File.Exists)
+                .OrderByDescending(f => File.GetLastWriteTimeUtc(f)).FirstOrDefault();
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>adopt-client.ps1 -GcOnly, hidden and off the UI thread, after the threads moved off the old clients.</summary>
+    async Task CollectOldClientsAsync()
+    {
+        clientGcDue = false;
+        if (AdoptionScript() is not { } script)
+        {
+            Trace.WriteLine("clients: no adopt-client.ps1 found to collect old client folders");
+            return;
+        }
+        clientGcRunning = true;
+        try
+        {
+            var (exit, output) = await System.Threading.Tasks.Task.Run(() =>
+            {
+                var info = new ProcessStartInfo("pwsh.exe") { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+                foreach (var a in new[] { "-NoProfile", "-NonInteractive", "-File", script, "-GcOnly" }) info.ArgumentList.Add(a);
+                using var process = Process.Start(info);
+                if (process is null) return (-1, "not started");
+                var stdout = process.StandardOutput.ReadToEndAsync();
+                var stderr = process.StandardError.ReadToEndAsync();
+                if (!process.WaitForExit(120_000))
+                {
+                    try { process.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+                    return (-1, "timed out");
+                }
+                return (process.ExitCode, stderr.Result.Trim());
+            });
+            Trace.WriteLine(exit == 0 ? "clients: old client folders collected (client-gc.json)" : $"clients: collecting old client folders failed ({exit}): {output}");
+        }
+        catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException)
+        {
+            Trace.WriteLine($"clients: collecting old client folders failed: {e.Message}");
+        }
+        finally
+        {
+            clientGcRunning = false;
+        }
+    }
+
+    static string? ExecutableOf(int pid)
+    {
+        var handle = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+        if (handle == IntPtr.Zero) return null;
+        try
+        {
+            var buffer = new char[1024];
+            var size = buffer.Length;
+            return QueryFullProcessImageName(handle, 0, buffer, ref size) ? Path.GetFullPath(new string(buffer, 0, size)) : null;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern bool QueryFullProcessImageName(IntPtr process, int flags, char[] name, ref int size);
+
+    [DllImport("kernel32.dll")]
+    static extern bool CloseHandle(IntPtr handle);
+}
