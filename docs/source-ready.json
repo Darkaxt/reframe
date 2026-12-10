@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "1840613e91aa32987ceddb4178c905730a44d595",
+  "sourceBase": "731eaaa65d8f98366b010044ba4a45cfbaef0e0a",
   "scope": "carry schedules across restarts",
   "inputHashes": [
     {
@@ -30,7 +30,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/Wakeups.cs",
-      "sha256": "1a43ef2702dac1a1a184d7a63a347deb8cd9c49c9d3205bceac1f987db6595ea"
+      "sha256": "5b10e7c8200e6f8d68a6870ac46badfb524cf9065a7d4e6f75c5185fede8c10e"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/WakeupsTests.cs",
