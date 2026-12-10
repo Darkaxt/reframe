@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "3ba5d329a182a86b5b0f02551c98addb469a514f",
-  "scope": "Batched delivery of waiting thread messages",
+  "sourceBase": "27120383daafbad1592225042bc9cadba2d5178b",
+  "scope": "client handover and tile client pill",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.195.md",
-      "sha256": "6f29371b1d9a62524a5e91e2bf9bf3305de3dfbda1e196ddfbe79edbc9e0c927"
+      "file": "docs/releases/v0.11.0-claudegpt.196.md",
+      "sha256": "6c7fa611e84507b0a11f53886781390ecf9f0ee46e045bde5c5a85d94ed736b0"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "2cdb30feed1e0bd4188e803ab6bcf076692e073465f9976e28b2eaa045085c9d"
+      "sha256": "f55974bed259b4a8deaaf5170835b0205011316b7fa234804edfea73debc5228"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
+      "sha256": "ee8218027c96c5527a8d251bf76639442c7103a8d73676dfa9ebdcb997e9ba9b"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
+      "sha256": "e2834a7f782c97ae08b4f3dc88dd20753021a8d70c09724899df6e928ec5ceb1"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "e62d8a7ccedb81fd825b7ea3fdb6f0653693c7de87c1a4ca1dcb5aa1d01f0980"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "b50eb2d62a9216f2b6a40b10a827375f42040876581e86f77fa2c046fe847723"
+      "sha256": "c04209a62e24a85b61c1f124d02023574177400e1dc728abb0e0c3cb3280f5d2"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.cs",
+      "sha256": "c34cfb4b5f663f0529c09426b19eedfb95e4cf4a308f9def6acdbfb5bc1bd6a5"
     }
   ],
   "checksNotYetRun": [
