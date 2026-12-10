@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7086e3ca74cbb5bdda4c27a3567b63ba9f0e5e75",
-  "scope": "client handover and tile client pill",
+  "sourceBase": "80d112e1d1062d0568f6cd22de80e2693901e51f",
+  "scope": "carry schedules across restarts",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.196.md",
-      "sha256": "6c7fa611e84507b0a11f53886781390ecf9f0ee46e045bde5c5a85d94ed736b0"
+      "file": "docs/releases/v0.11.0-claudegpt.197.md",
+      "sha256": "bef2cf1f99764b2e35f3b8a0f0685a7d20705a05737c5ccfdd5be4a39828bb79"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,27 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "f55974bed259b4a8deaaf5170835b0205011316b7fa234804edfea73debc5228"
+      "sha256": "6c592fc591dce476da4c13590d8a1efcfe2da8e56b3264e3dc8932be48a2a58e"
     },
     {
-      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
-      "sha256": "ee8218027c96c5527a8d251bf76639442c7103a8d73676dfa9ebdcb997e9ba9b"
+      "file": "rust/reframe-host/src/cron.rs",
+      "sha256": "4a0f1f7118c0dac3df6da60cd68e0f46b2911256227eb7920de94dc1accbde38"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Wakeups.cs",
+      "sha256": "1a43ef2702dac1a1a184d7a63a347deb8cd9c49c9d3205bceac1f987db6595ea"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/WakeupsTests.cs",
+      "sha256": "211c3fc2da52d9833404dfe8f260282b757a58eb7440afe1a3e3a3bf408e4608"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
-      "sha256": "e66c30053620f10385b6fe07112bb0d6071f48ef2b8995bdcba42122da5a6ab6"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "e62d8a7ccedb81fd825b7ea3fdb6f0653693c7de87c1a4ca1dcb5aa1d01f0980"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "c04209a62e24a85b61c1f124d02023574177400e1dc728abb0e0c3cb3280f5d2"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "c34cfb4b5f663f0529c09426b19eedfb95e4cf4a308f9def6acdbfb5bc1bd6a5"
+      "sha256": "77754bd5b7f7b91e5cb3aace1389f40f3ce3ff4cf8dc2ceb9f23473d55ce3ef2"
     }
   ],
   "checksNotYetRun": [
