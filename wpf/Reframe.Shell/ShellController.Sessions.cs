@@ -323,8 +323,9 @@ sealed partial class ShellController
                     record.LastActiveAt = usedThere;
                 Save();
             }
-            // Its tile was closed meanwhile, or it started.
-            if (!State.Windows.Any(w => LayoutActions.WindowHasSession(w, sessionId)) || Runs(sessionId)) return;
+            // Its tile was closed meanwhile, or it started. (The host's own session, not Runs: a thread moving to a new
+            // client counts as running while this very start brings it back.)
+            if (!State.Windows.Any(w => LayoutActions.WindowHasSession(w, sessionId)) || HostSessions.ContainsKey(sessionId) && RunStatus(sessionId) != "ended") return;
             var plan = await PlanAsync(record, mode, null);
             if (!plan.Ok)
             {
