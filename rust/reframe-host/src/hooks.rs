@@ -441,7 +441,8 @@ mod tests {
         };
         let create = r#"{"tool_name":"CronCreate","tool_input":{"cron":"* * * * *","prompt":"Check"}}"#;
         let answer = send(post("s1", "PreToolUse", create)).await;
-        assert!(answer.ends_with(r#"\nCheck"}}}"#), "{answer}");
+        assert!(answer.contains(r#"\nCheck""#), "{answer}");
+        assert!(answer.contains(r#""durable":true"#), "{answer}");
         let fired = json!({ "prompt": format!("{}s1]\nCheck", cron::TAG_START) }).to_string();
         let answer = send(post("s2", "UserPromptSubmit", &fired)).await;
         assert!(answer.contains(r#""decision":"block""#), "{answer}");

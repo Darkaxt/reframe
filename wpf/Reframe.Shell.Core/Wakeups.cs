@@ -5,8 +5,9 @@ using System.Text.Json.Nodes;
 
 namespace Reframe.Shell.Core;
 
-/// <summary>A wake-up a Claude Code thread scheduled for itself (its ScheduleWakeup tool): when, and why.</summary>
-public sealed record Wakeup(DateTimeOffset At, string? Reason);
+/// <summary>A wake-up a Claude Code thread scheduled for itself (its ScheduleWakeup tool): when, why, and what it then
+/// does (the prompt it gave).</summary>
+public sealed record Wakeup(DateTimeOffset At, string? Reason, string? Prompt = null);
 
 /// <summary>
 /// Claude Code's ScheduleWakeup runs no process, so a thread waiting on one reads as idle ("Ready"). Its transcript has
@@ -63,7 +64,7 @@ public static class Wakeups
                     var stop = input?["stop"] is JsonValue s && s.TryGetValue<bool>(out var b) && b;
                     var delay = input?["delaySeconds"] is JsonValue d && d.TryGetValue<double>(out var seconds) ? seconds : (double?)null;
                     var at = DateTimeOffset.TryParse(Str(entry["timestamp"]), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) ? t : (DateTimeOffset?)null;
-                    calls.Add((id, stop || delay is null || at is null ? null : new Wakeup(at.Value.AddSeconds(delay.Value), Str(input?["reason"]))));
+                    calls.Add((id, stop || delay is null || at is null ? null : new Wakeup(at.Value.AddSeconds(delay.Value), Str(input?["reason"]), Str(input?["prompt"]))));
                 }
                 else if (type == "tool_result" && part["is_error"] is JsonValue e && e.TryGetValue<bool>(out var error) && error && Str(part["tool_use_id"]) is { } refusedId)
                     refused.Add(refusedId);
@@ -71,6 +72,50 @@ public static class Wakeups
         }
         var last = calls.LastOrDefault(c => !refused.Contains(c.Id));
         return last.Wake is { } wake && wake.At > now ? wake : null;
+    }
+
+    /// <summary>When the transcript's last entry was written (its tail read); null when none can be read.</summary>
+    public static DateTimeOffset? LastEntryAt(string file)
+    {
+        try
+        {
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            stream.Seek(Math.Max(0, stream.Length - 64 * 1024), SeekOrigin.Begin);
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            DateTimeOffset? last = null;
+            foreach (var line in reader.ReadToEnd().Split('\n'))
+            {
+                if (!line.Contains("\"timestamp\"", StringComparison.Ordinal)) continue;
+                JsonNode? entry;
+                try
+                {
+                    entry = JsonNode.Parse(line);
+                }
+                catch (JsonException)
+                {
+                    continue;
+                }
+                if (Str(entry?["timestamp"]) is { } stamp
+                    && DateTimeOffset.TryParse(stamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var t) && (last is null || t > last)) last = t;
+            }
+            return last;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>What Reframe types into a thread whose wake-up it carried over a client move: a slash command (a /loop
+    /// prompt) as it is, anything else under a line saying why it comes; a /loop sentinel prompt becomes "go on".</summary>
+    public static string CarriedPrompt(Wakeup wake)
+    {
+        var prompt = wake.Prompt?.Trim();
+        if (prompt is { Length: > 0 } && prompt.StartsWith('/')) return prompt;
+        if (prompt is null or { Length: 0 } || prompt.StartsWith("<<", StringComparison.Ordinal))
+            prompt = "Continue the loop or task this wake-up was for.";
+        var why = wake.Reason is { Length: > 0 } r ? $" ({r.Trim()})" : "";
+        return $"[Reframe: the wake-up you scheduled{why}. Your thread moved to a new Claude client meanwhile, which drops scheduled wake-ups, so Reframe delivers it.]\n{prompt}";
     }
 
     /// <summary>"Wakes at 18:20 · why" (local time; the day too when it is not today).</summary>

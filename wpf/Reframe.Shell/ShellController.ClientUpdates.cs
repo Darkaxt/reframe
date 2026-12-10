@@ -19,6 +19,10 @@ sealed partial class ShellController
     static readonly TimeSpan ClientMoveIdle = TimeSpan.FromSeconds(30);
     /// <summary>No move within this long of the user's last key in the thread.</summary>
     static readonly TimeSpan ClientMoveAfterKeys = TimeSpan.FromMinutes(2);
+    /// <summary>A thread with a wake-up scheduled moves only this long or more before it: Reframe carries the wake-up
+    /// over (Claude Code keeps it in the process alone) and delivers it this long after its time unless the thread woke.</summary>
+    static readonly TimeSpan ClientMoveBeforeWake = TimeSpan.FromMinutes(2);
+    static readonly TimeSpan CarriedWakeGrace = TimeSpan.FromSeconds(15);
 
     string? adoptionFile;
     DateTime adoptionWritten;
@@ -34,6 +38,9 @@ sealed partial class ShellController
     readonly Dictionary<string, string> clientMovedTo = [];
     /// <summary>What each client executable is, for the tile header (by path).</summary>
     readonly Dictionary<string, (string Text, string Tooltip)> clientLabels = new(StringComparer.OrdinalIgnoreCase);
+    /// <summary>Wake-ups of moved threads, delivered by Reframe at their time (the old client took them with it).</summary>
+    readonly Dictionary<string, Wakeup> carriedWakeups = [];
+    readonly HashSet<string> deliveringWakeups = [];
     bool clientGcDue;
     bool clientGcRunning;
 
@@ -99,6 +106,7 @@ sealed partial class ShellController
     void TickClientUpdates(DateTimeOffset now)
     {
         if (Quitting || Fixture is not null || !Writable || Connection is not { IsOpen: true, IsObserver: false }) return;
+        DeliverCarriedWakeups(now);
         if (!ReadAdoption()) return;
         var outdated = 0;
         foreach (var (id, record) in State.Sessions)
@@ -171,7 +179,7 @@ sealed partial class ShellController
 
     /// <summary>Whether restarting the thread now would go unnoticed (see the class summary).</summary>
     bool QuietForClientMove(string id, SessionRecord record, DateTimeOffset now) =>
-        StatusOf(id) == "idle" && WakeupOf(id) is null && !startsPending.Contains(id) && !AwaitsFirstPrompt(id)
+        StatusOf(id) == "idle" && !(WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake) && !startsPending.Contains(id) && !AwaitsFirstPrompt(id)
         && !InputGuard.UserOwns(id) && !(InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys)
         && !(chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys)
         && !typedInto.ContainsKey(id) && !submitWaits.ContainsKey(id)
@@ -184,6 +192,7 @@ sealed partial class ShellController
         if (!State.Sessions.TryGetValue(id, out var record) || !HostSessions.TryGetValue(id, out var hosted)) return;
         if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is not { } window) return;
         var from = clientExes.GetValueOrDefault(hosted.Pid);
+        var wake = WakeupOf(id);
         clientMoving.Add(id);
         clientMovedTo[id] = target;
         try
@@ -207,6 +216,11 @@ sealed partial class ShellController
             {
                 Trace.WriteLine($"clients: {id} runs on {ClientLabel(target)}");
                 clientGcDue = true;
+                if (wake is not null)
+                {
+                    carriedWakeups[id] = wake;
+                    Trace.WriteLine($"clients: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
+                }
             }
         }
         catch (Exception e)
@@ -217,6 +231,46 @@ sealed partial class ShellController
         {
             clientMoving.Remove(id);
             SessionChanged(id);
+        }
+    }
+
+    /// <summary>Types a carried wake-up's prompt into its thread once its time (and a grace) passed, the thread is idle,
+    /// and nothing ran in it since that time (the new client may keep wake-ups after all, or the user went on).</summary>
+    void DeliverCarriedWakeups(DateTimeOffset now)
+    {
+        foreach (var (id, wake) in carriedWakeups.ToList())
+        {
+            if (!State.Sessions.TryGetValue(id, out var record))
+            {
+                carriedWakeups.Remove(id);
+                continue;
+            }
+            if (now < wake.At + CarriedWakeGrace || !Runs(id) || StatusOf(id) != "idle" || !deliveringWakeups.Add(id)) continue;
+            _ = DeliverCarriedWakeupAsync(id, record.ClaudeSessionId, wake);
+        }
+    }
+
+    async Task DeliverCarriedWakeupAsync(string id, string claudeSessionId, Wakeup wake)
+    {
+        try
+        {
+            var last = await System.Threading.Tasks.Task.Run(() => FindTranscript(claudeSessionId) is { } file ? Wakeups.LastEntryAt(file) : null);
+            carriedWakeups.Remove(id);
+            if (last is { } at && at >= wake.At - TimeSpan.FromSeconds(5))
+            {
+                Trace.WriteLine($"clients: {id}: carried wake-up not delivered; the thread ran at {at.ToLocalTime():HH:mm:ss}, after its time");
+                return;
+            }
+            Trace.WriteLine($"clients: {id}: delivering its carried wake-up of {wake.At.ToLocalTime():HH:mm:ss}");
+            await TypeIntoAsync(id, Wakeups.CarriedPrompt(wake));
+        }
+        catch (Exception e)
+        {
+            Trace.WriteLine($"clients: {id}: carried wake-up failed: {e.Message}");
+        }
+        finally
+        {
+            deliveringWakeups.Remove(id);
         }
     }
 

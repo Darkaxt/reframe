@@ -82,4 +82,33 @@ public class WakeupsTests
         Assert.Equal($"Wakes at {wake.At.ToLocalTime():HH:mm} · Retry", Wakeups.Text(wake, now));
         Assert.StartsWith("Wakes at ", Wakeups.Text(new Wakeup(now.AddDays(2), null), now));
     }
+
+    [Fact]
+    public void A_carried_wake_up_keeps_its_prompt()
+    {
+        var lines = new[] { Call("a", At, new JsonObject { ["delaySeconds"] = 600, ["reason"] = "CI", ["prompt"] = "/loop check CI" }), Result("a", false) };
+        var wake = Wakeups.Pending(lines, At)!;
+        Assert.Equal("/loop check CI", wake.Prompt);
+        // A slash command goes in as it is; a plain prompt under a line saying why; the /loop sentinel as "go on".
+        Assert.Equal("/loop check CI", Wakeups.CarriedPrompt(wake));
+        var plain = Wakeups.CarriedPrompt(wake with { Prompt = "Check the build." });
+        Assert.StartsWith("[Reframe: the wake-up you scheduled (CI).", plain);
+        Assert.EndsWith("\nCheck the build.", plain);
+        Assert.EndsWith("\nContinue the loop or task this wake-up was for.", Wakeups.CarriedPrompt(wake with { Prompt = "<<autonomous-loop-dynamic>>" }));
+    }
+
+    [Fact]
+    public void The_last_entry_time_is_read_from_the_tail()
+    {
+        var file = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(file, Call("a", At, new JsonObject { ["delaySeconds"] = 60 }) + "\n" + Call("b", At.AddMinutes(3), new JsonObject { ["delaySeconds"] = 60 }) + "\n");
+            Assert.Equal(At.AddMinutes(3), Wakeups.LastEntryAt(file));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
 }
