@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "1c2acab5530aa482d0bab0080918ee4eb2895e85",
-  "scope": "Gemini delete removes agy files and sub-conversations; moved thread sidebar placement",
+  "sourceBase": "e58fa5dd3c1cbaa59aa3b1af00b2a0846ea9079c",
+  "scope": "move_thread to the current folder lists an earlier-moved thread on its own",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.202.md",
-      "sha256": "190dd9abf4b1bb3131a174b9608cd0a941cc6578796c56978d4474cd000e5dd2"
+      "file": "docs/releases/v0.11.0-claudegpt.203.md",
+      "sha256": "83a2e216bdd3c8aabf19a03b14935bef38bbe2416e45c293080a4962b610f331"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,31 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "2a5cd981d11c6571df531e111173afd4c9b38156ca5affe6f828dc740d3b5a14"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Antigravity.cs",
-      "sha256": "a940761fe0700d71d15ccfd825f38a40880b71eecfd7ac4ebed6a87527bfdda6"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/ChatHistory.cs",
-      "sha256": "525591a1f412a7934e0ae867bfb0d2200d0b07989a671dca4da545062f234816"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
-      "sha256": "2df2f674b570efb138f747f18ee273ed2441d1415153ddd2f43b52c75f41f013"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/ChatHistoryTests.cs",
-      "sha256": "be6ce35d12c8fe0bc75fe42562260c331866fb946b61bff45bd591c19e8d3c49"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.History.cs",
-      "sha256": "a97fcddeeedbeab7d34bf343a146dd92fff6c070d6f791d887fa73c945c5b7d2"
+      "sha256": "2649be177a8fb80f9f8904bd67447c05a2d5a4a6d830686919dfc79140515673"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Move.cs",
-      "sha256": "665ff84863c517ebf6f9fde1c6feed32f4ae8a5c8edcfa95f810ac3f435a5fc0"
+      "sha256": "b3442c58cc5f0ec298b08e1fa1b9d8736f99c980cf0c52e921e98ca1c4db9f35"
     }
   ],
   "checksNotYetRun": [
