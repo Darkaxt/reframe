@@ -30,9 +30,58 @@ public static class Antigravity
         return [.. paths.Where(p => Directory.Exists(p) || File.Exists(p))];
     }
 
-    /// <summary>Deletes a conversation's files (<see cref="ConversationFiles"/>): null when they are gone, else why not
-    /// (a file agy still holds open, for one); what was deleted before that stays deleted.</summary>
-    public static string? DeleteConversation(string conversationId, string? home = null)
+    /// <summary>The conversations agy started for this one's work (its subagents: image generation, edits), and theirs:
+    /// each opens with a system message from <c>sender=&lt;its parent's id&gt;</c>. Only their transcripts' first lines
+    /// are read.</summary>
+    public static IReadOnlyList<string> SubConversations(string conversationId, string? home = null)
+    {
+        var root = home ?? Home();
+        var brain = Path.Combine(root, "brain");
+        if (!Guid.TryParse(conversationId, out _) || !Directory.Exists(brain)) return [];
+        var parents = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var dir in Directory.EnumerateDirectories(brain))
+        {
+            var id = Path.GetFileName(dir);
+            if (!Guid.TryParse(id, out _)) continue;
+            try
+            {
+                using var reader = new StreamReader(Path.Combine(dir, ".system_generated", "logs", "transcript_full.jsonl"));
+                if (reader.ReadLine() is { } first && first.Contains("\"SYSTEM_MESSAGE\"", StringComparison.Ordinal)
+                    && System.Text.RegularExpressions.Regex.Match(first, "sender=([0-9a-fA-F-]{36})") is { Success: true } m)
+                    parents[id] = m.Groups[1].Value;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        var found = new List<string>();
+        var queue = new Queue<string>([conversationId]);
+        while (queue.Count > 0)
+        {
+            var parent = queue.Dequeue();
+            foreach (var (child, of) in parents)
+                if (string.Equals(of, parent, StringComparison.OrdinalIgnoreCase) && !found.Contains(child, StringComparer.OrdinalIgnoreCase)
+                    && !string.Equals(child, conversationId, StringComparison.OrdinalIgnoreCase))
+                {
+                    found.Add(child);
+                    queue.Enqueue(child);
+                }
+        }
+        return found;
+    }
+
+    /// <summary>Deletes a conversation's files (<see cref="ConversationFiles"/>) and those of its sub-conversations
+    /// (<see cref="SubConversations"/>), except any in <paramref name="keep"/> (another thread's own): null when they are
+    /// gone, else why not (a file agy still holds open, for one); what was deleted before that stays deleted.</summary>
+    public static string? DeleteConversation(string conversationId, string? home = null, IReadOnlySet<string>? keep = null)
+    {
+        foreach (var sub in SubConversations(conversationId, home))
+        {
+            if (keep?.Contains(sub) == true) continue;
+            if (DeleteFiles(sub, home) is { } failure) return failure;
+        }
+        return DeleteFiles(conversationId, home);
+    }
+
+    static string? DeleteFiles(string conversationId, string? home)
     {
         foreach (var path in ConversationFiles(conversationId, home))
         {

@@ -248,7 +248,8 @@ public partial class MainWindow
                     // A Gemini thread's conversation is agy's: its files go with it, unless another entry still uses it.
                     if (target.Record.Launch.Provider == "gemini"
                         && !state.Sessions.Values.Any(r => r.Id != target.Record.Id && r.ClaudeSessionId == target.Record.ClaudeSessionId)
-                        && Antigravity.DeleteConversation(target.Record.ClaudeSessionId) is { } failure)
+                        && Antigravity.DeleteConversation(target.Record.ClaudeSessionId,
+                            keep: state.Sessions.Values.Where(r => r.Id != target.Record.Id).Select(r => r.ClaudeSessionId).ToHashSet(StringComparer.OrdinalIgnoreCase)) is { } failure)
                         throw new HistoryError(failure + "; its entry stays.");
                     ChatHistory.WithoutHistory(state, target.Record.ClaudeSessionId);
                     changed = true;
