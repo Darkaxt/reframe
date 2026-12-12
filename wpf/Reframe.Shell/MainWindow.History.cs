@@ -245,6 +245,11 @@ public partial class MainWindow
                     AssertStillInactive(target.Record);
                     if (ChatHistory.HasClaudeHistory(home, target.Record.ClaudeSessionId))
                         throw new HistoryError("Claude history appeared since the confirmation; nothing was deleted.");
+                    // A Gemini thread's conversation is agy's: its files go with it, unless another entry still uses it.
+                    if (target.Record.Launch.Provider == "gemini"
+                        && !state.Sessions.Values.Any(r => r.Id != target.Record.Id && r.ClaudeSessionId == target.Record.ClaudeSessionId)
+                        && Antigravity.DeleteConversation(target.Record.ClaudeSessionId) is { } failure)
+                        throw new HistoryError(failure + "; its entry stays.");
                     ChatHistory.WithoutHistory(state, target.Record.ClaudeSessionId);
                     changed = true;
                     results.Add(new(target.Key, LabelOfRecord(target.Record), "completed"));

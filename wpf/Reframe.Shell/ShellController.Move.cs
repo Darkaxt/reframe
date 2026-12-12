@@ -10,7 +10,7 @@ namespace Reframe.Shell;
 /// work belongs to. Its conversation's files move to that folder's Claude Code project, the thread's folder becomes that
 /// one (its tasks, bound to the thread, follow), and a running thread resumes its own conversation there, as a client
 /// move does: only once it is quiet. A thread the asker did not open moves after the user agrees in Reframe's window,
-/// unless the asker is the manager thread.</summary>
+/// unless the asker is the manager thread. A moved thread is listed in its new project on its own, not under its opener.</summary>
 sealed partial class ShellController
 {
     async Task MoveThreadAsync(JsonObject hook)
@@ -93,6 +93,9 @@ sealed partial class ShellController
             if (failure is null)
             {
                 target.Cwd = folder;
+                // It now belongs to that folder's project: the sidebar lists it there on its own, not under its opener
+                // (who keeps owning it, as dragging its row out does).
+                if (target.OpenedBy is { Length: > 0 }) target.SidebarParent = "";
                 Save();
                 Trace.WriteLine($"move: {id} moved from {from} to {folder}");
             }
