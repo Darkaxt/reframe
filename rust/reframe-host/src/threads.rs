@@ -89,6 +89,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
                 wake_tool(),
                 read_tool(),
                 close_tool(),
+                move_tool(),
             ];
             if tasks.is_some() {
                 tools.push(list_tool());
@@ -106,6 +107,9 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "wake_thread" => wake(&message["params"]["arguments"], true, post),
         "tools/call" if message["params"]["name"] == "read_thread" => read(&message["params"]["arguments"], post),
         "tools/call" if message["params"]["name"] == "close_thread" => close(&message["params"]["arguments"], post),
+        "tools/call" if message["params"]["name"] == "move_thread" => {
+            move_thread(&message["params"]["arguments"], post)
+        }
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
             None => text_result(true, "Reframe gave this thread no thread list."),
@@ -260,8 +264,9 @@ fn tool(catalog: Option<&Catalog>) -> Value {
             running on the provider you choose: OpenAI (GPT, in Claude Code through the local proxy), Claude (Claude Code) \
             or Gemini (Google's, in the Antigravity CLI). Use it to hand work to another model (when the user asks for \
             GPT or Gemini, e.g. \"Gemini Neon\" is provider gemini, model gemini-4-neon) or to get a second opinion. It \
-            starts in this thread's folder (the user trusts one folder, not one per thread), with your prompt, told \
-            which thread opened it, and knows nothing else: say the task, the absolute paths it works on, what \
+            starts in this thread's folder, or in folder when its work belongs to another project and that thread's \
+            client already trusts it (a thread of that client works or worked there; any other folder would stop at the \
+            trust prompt, so Reframe opens it in yours then and tells you), with your prompt, told which thread opened it, and knows nothing else: say the task, the absolute paths it works on, what \
             not to touch, and to send its report to your thread with message_thread when done or blocked. Its report \
             comes to you as a message; do not poll or sleep for it. read_thread shows its work, message_thread talks to \
             it (whatever its provider; SendMessage and ListAgents reach only Claude sessions). Ask it to list the \
@@ -276,6 +281,7 @@ fn tool(catalog: Option<&Catalog>) -> Value {
                 "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Which models the new thread runs on: openai, claude or gemini (Google's, through the Antigravity CLI). Always chosen, never assumed." },
                 "model": { "type": "string", "description": model_description(catalog) },
                 "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "The reasoning effort; the user's default for the provider if left out." },
+                "folder": { "type": "string", "description": "The absolute folder it works in, when its work belongs to another project: only a folder its client already trusts. This thread's folder if left out." },
             },
             "required": ["name", "prompt", "provider"],
         },
@@ -305,9 +311,9 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
         Some("gemini") => "gemini",
         _ => return text_result(true, "Choose the provider: openai, claude or gemini."),
     };
-    // The new thread always starts in this thread's folder: a folder of its own would need the user to trust it
-    // first (Claude Code's and agy's workspace prompts), and the thread would not start until then.
-    let other_folder = text("folder").is_some();
+    // Another folder is taken only when the new thread's client already trusts it (the shell checks): any other would
+    // stop at Claude Code's or agy's workspace prompt, so the shell opens it in this thread's folder then and says so.
+    let folder = text("folder");
     // Advertised as reasoning_effort: Claude Code does not show an MCP tool a parameter called effort.
     let effort = match text("reasoning_effort").or_else(|| text("effort")) {
         None => None,
@@ -318,7 +324,7 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
     if let Some(why) = refusal(catalog, provider, text("model")) {
         return text_result(true, &format!("The thread \"{name}\" was not opened: {why}"));
     }
-    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": null, "model": text("model"), "effort": effort });
+    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": folder, "model": text("model"), "effort": effort });
     if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe did not take the request: no Reframe window is attached to this thread's host (or it is not running), so nothing was opened. Try again once Reframe is open.");
     }
@@ -330,16 +336,16 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
     text_result(
         false,
         &format!(
-            "Reframe was asked to open the thread \"{name}\" on {family} in this thread's folder{}. It opens in a tile beside this one if \
+            "Reframe was asked to open the thread \"{name}\" on {family} in {}. It opens in a tile beside this one if \
              Reframe's window is open, and starts with your prompt. Talk to it with message_thread to \"{name}\" and see \
              its work with read_thread (not SendMessage or ListAgents, which reach only Claude sessions). Its replies come \
              to you as messages; do not poll for them. Once its delivery is checked, its lessons kept and its temporary \
              files cleaned up, delete it with close_thread (action delete).",
-            if other_folder {
-                " (folder is ignored: a new folder would need the user to trust it first; give the paths to work on in \
-                 the prompt)"
-            } else {
-                ""
+            match folder {
+                Some(f) => format!(
+                    "{f} if its client trusts that folder already (otherwise in this thread's folder, and a message tells you)"
+                ),
+                None => "this thread's folder".to_owned(),
             }
         ),
     )
@@ -557,6 +563,46 @@ fn close(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
     )
 }
 
+fn move_tool() -> Value {
+    json!({
+        "name": "move_thread",
+        "description": "Move another Reframe thread (Claude or ChatGPT) to the folder its work belongs to, for example one \
+            you opened for another project, which started in your folder. Its conversation's files move to that folder's \
+            Claude Code project, its folder becomes that one (its scheduled tasks stay with it), and a running thread \
+            resumes its own conversation there; a busy one is refused, ask again once it is idle. Only to a folder Claude \
+            Code already trusts (a thread works or worked there). A thread you did not open moves only after the user \
+            agrees in Reframe's window. A message tells you the outcome, with its new transcript's path.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The thread to move, as Reframe shows it (or its id)." },
+                "folder": { "type": "string", "description": "The absolute folder it is to work in." },
+            },
+            "required": ["name", "folder"],
+        },
+    })
+}
+
+fn move_thread(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+    let text = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let (Some(name), Some(folder)) = (text("name"), text("folder")) else {
+        return text_result(true, "Give the thread's name and the folder to move it to.");
+    };
+    if !post(json!({ "move": name, "folder": folder }).to_string().as_bytes()) {
+        return text_result(true, "Reframe's host did not take the request (is Reframe running?).");
+    }
+    text_result(
+        false,
+        &format!("Reframe was asked to move \"{name}\" to {folder}. A message tells you the outcome."),
+    )
+}
+
 fn list_tool() -> Value {
     json!({
         "name": "list_threads",
@@ -636,15 +682,37 @@ mod tests {
         // The reply points to the tools that reach every provider, not SendMessage.
         let reply = result["result"]["content"][0]["text"].as_str().unwrap();
         assert!(reply.contains("message_thread to \"Docs\"") && !reply.contains("message it with SendMessage"));
-        // A folder of its own is not opened: it would wait for the user's trust.
-        assert!(reply.contains("folder is ignored"));
+        // The folder goes to the shell, which takes it only when the client trusts it.
+        assert!(reply.contains("in D:\\P if its client trusts"));
         assert_eq!(
             posted,
             [
-                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": null, "model": null, "effort": null })
+                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null })
             ]
         );
         let refused = answer(&call, None, &mut |_| false).unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+    }
+
+    #[test]
+    fn moves_a_thread_to_a_folder() {
+        let mut posted = Vec::new();
+        let call = rpc(
+            "tools/call",
+            json!({ "name": "move_thread", "arguments": { "name": " Docs ", "folder": "C:\\P" } }),
+        );
+        let result = answer(&call, None, &mut |body| {
+            posted.push(serde_json::from_slice::<Value>(body).unwrap());
+            true
+        })
+        .unwrap();
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(posted, [json!({ "move": "Docs", "folder": "C:\\P" })]);
+        let bad = rpc(
+            "tools/call",
+            json!({ "name": "move_thread", "arguments": { "name": "Docs" } }),
+        );
+        let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
         assert_eq!(refused["result"]["isError"], true);
     }
 
@@ -832,7 +900,7 @@ mod tests {
         let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
         assert_eq!(bare["result"]["instructions"], MESSAGING);
         let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 10);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 11);
         let call = rpc(
             "tools/call",
             json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),
