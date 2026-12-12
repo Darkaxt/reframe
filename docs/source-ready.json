@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "95b1cef3b3b7f9f7a03d8bda7d7c7e5dd51b055c",
+  "sourceBase": "1c2acab5530aa482d0bab0080918ee4eb2895e85",
   "scope": "Gemini delete removes agy files and sub-conversations; moved thread sidebar placement",
   "inputHashes": [
     {
@@ -30,7 +30,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
-      "sha256": "690bd6f0ed76aff7c825ba25c5d897970366dac88537c3a8fe7f469b0ae49c41"
+      "sha256": "2df2f674b570efb138f747f18ee273ed2441d1415153ddd2f43b52c75f41f013"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ChatHistoryTests.cs",
