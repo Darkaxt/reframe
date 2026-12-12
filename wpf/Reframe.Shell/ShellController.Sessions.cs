@@ -60,7 +60,7 @@ sealed partial class ShellController
                     _ = ToolsReadyAsync((string?)asked["sessionId"]);
                     return;
                 }
-                _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
+                _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : body.ContainsKey("move") ? MoveThreadAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
                 return;
             }
             if (message["message"] is JsonObject handed && (string?)handed["event"] == "HandOff")
@@ -218,6 +218,23 @@ sealed partial class ShellController
         }
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, openerId)) ?? State.Windows.FirstOrDefault();
         if (window is null) return;
+        // Another folder only when the new thread's client already trusts it (a thread of that client works or worked
+        // there, or the user trusted it in Claude Code): anywhere else it would wait at the trust prompt. Else the opener's.
+        if (!ThreadFolders.SameFolder(request.Cwd, opener.Cwd))
+        {
+            string? claudeJson = null;
+            try
+            {
+                claudeJson = File.ReadAllText(ThreadFolders.ClaudeJsonPath(ClaudeRegistry.Home()));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (!ThreadFolders.Trusted(request.Provider, request.Cwd, State.Sessions.Values, claudeJson))
+            {
+                System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId}: {request.Cwd} is not trusted; opened in the opener's folder");
+                if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: {request.Cwd} is not a folder {(request.Provider == "gemini" ? "agy" : "Claude Code")} trusts yet (no thread of it has worked there), so \"{request.Name}\" opens in your folder; give it the paths in its prompt.]");
+                request = request with { Cwd = opener.Cwd };
+            }
+        }
         try
         {
             var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true);
