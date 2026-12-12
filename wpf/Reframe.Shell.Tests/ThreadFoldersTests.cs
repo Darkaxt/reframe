@@ -49,7 +49,7 @@ public class ThreadFoldersTests
             var trusted = Directory.CreateDirectory(Path.Combine(root, "trusted")).FullName;
             var fresh = Directory.CreateDirectory(Path.Combine(root, "fresh")).FullName;
             var threads = new[] { new SessionRecord { Id = "a", Cwd = used, Launch = new LaunchOptions { Provider = "anthropic" } } };
-            var json = $$"""{"projects":{"{{trusted.Replace('\\', '/')}}":{"hasTrustDialogAccepted":true}}}""";
+            var json = """{"projects":{"FOLDER":{"hasTrustDialogAccepted":true}}}""".Replace("FOLDER", trusted.Replace('\\', '/'));
             Assert.True(ThreadFolders.Trusted("chatgpt", used, threads, null));
             Assert.True(ThreadFolders.Trusted("anthropic", trusted, threads, json));
             Assert.False(ThreadFolders.Trusted("anthropic", fresh, threads, json));
