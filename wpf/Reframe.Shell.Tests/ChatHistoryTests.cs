@@ -99,6 +99,8 @@ public class ChatHistoryTests
         Assert.Equal("Delete permanently", button);
         Assert.Contains("No Claude history: only the Reframe entry is removed.", detail);
         Assert.Contains("This cannot be undone.", detail);
+        (_, detail, _) = ChatHistory.Confirmation("delete", [("G", Ended(provider: "gemini"), null)]);
+        Assert.Contains("its agy conversation files are deleted", detail);
     }
 
     [Fact]

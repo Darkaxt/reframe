@@ -115,7 +115,7 @@ public static class ChatHistory
         var files = ready.Sum(c => c.Prepared!.Files);
         var bytes = ready.Sum(c => c.Prepared!.Bytes);
         var detail = string.Join("\n\n", confirmed.Select(c =>
-                $"{c.Label} · {c.Record.ClaudeSessionId}\n{c.Record.Cwd}" + (c.Prepared is null ? "\nNo Claude history: only the Reframe entry is removed." : "")))
+                $"{c.Label} · {c.Record.ClaudeSessionId}\n{c.Record.Cwd}" + (c.Prepared is not null ? "" : c.Record.Launch.Provider == "gemini" && operation == "delete" ? "\nGemini: its agy conversation files are deleted with its entry." : "\nNo Claude history: only the Reframe entry is removed.")))
             + (ready.Count > 0 ? $"\n\n{files} exact chat files ({bytes.ToString("N0", CultureInfo.GetCultureInfo("en-US"))} bytes).\n" : "\n\n")
             + (operation == "archive"
                 ? "Each chat gets a verified restorable ZIP before its live files are removed. Restore remains available in Archived chats."
