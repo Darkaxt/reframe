@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7c21634677f9210569c9bd605e7097a9a315239c",
-  "scope": "hidden pwsh",
+  "sourceBase": "9c9691943dc30e13339a9e7472685d77f3c12d1e",
+  "scope": "open_thread in trusted folders and move_thread",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.200.md",
-      "sha256": "5af2e21206c34042257079fe59d8361c421efcb4fbb15ba73eba35f18d730356"
+      "file": "docs/releases/v0.11.0-claudegpt.201.md",
+      "sha256": "e8c3db17d14170f2433a3bb0db99116da83dc4fbb41b9c0db59e707ba51e203b"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "4f156c341c2efb210214d43573b4cc877b06321decc91087a30f43f9ef2d6ea4"
+      "sha256": "6d910ef702ef76be4e2288bd50d1e78b1b6aeb8b54b7bd7e0ebb9a5857c7ced7"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.ClaudeGptDeploys.cs",
-      "sha256": "685d2ebf81ce0747b11d736097082ff708771cb9c0b2e3c59f9474890f489850"
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "1e9f96ff7ce00fabd506cdba6494cd316aae186399b7f0f592695d2f1fe1abbe"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ThreadFolders.cs",
+      "sha256": "a910aee6f035ce529be6f5fbfc14f290a449901e3f6302cbce21dfc51c6c7f29"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ThreadFoldersTests.cs",
+      "sha256": "23148e38478c8650d65bd3399a0620ec8b097c0a1c91f0ac9d511e759f847338"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Move.cs",
+      "sha256": "8f5eeee8e83d7930c4331246690e22b10f9dd8108ed88a8a8a384154a11beb57"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "ec0326e816c776d8a6d37500dd14e36775555ec6a4099c9ea40ce5747f1c0dc8"
     }
   ],
   "checksNotYetRun": [
