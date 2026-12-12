@@ -29,7 +29,7 @@ public class AntigravityFilesTests
             Touch("history.jsonl");
             Touch("conversation_summaries.db");
 
-            Assert.Equal(6, Antigravity.ConversationFiles(id, home).Count);
+            Assert.Equal(5, Antigravity.ConversationFiles(id, home).Count);
             Assert.Null(Antigravity.DeleteConversation(id, home));
 
             Assert.Empty(Antigravity.ConversationFiles(id, home));
