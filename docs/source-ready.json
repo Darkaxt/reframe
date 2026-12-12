@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "89b8040e80f36ef96a15372ef3afe82091deeafe",
-  "scope": "Gemini delete removes agy files; moved thread sidebar placement",
+  "sourceBase": "95b1cef3b3b7f9f7a03d8bda7d7c7e5dd51b055c",
+  "scope": "Gemini delete removes agy files and sub-conversations; moved thread sidebar placement",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.202.md",
-      "sha256": "ecf6115356683739340f3c94f9f79b953ef32e110a0531937ca435b645a9074e"
+      "sha256": "190dd9abf4b1bb3131a174b9608cd0a941cc6578796c56978d4474cd000e5dd2"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/Antigravity.cs",
-      "sha256": "554aa760de7000d1477683b93eec6d9094e3696df1d0d876ce3c9d6699fb47af"
+      "sha256": "a940761fe0700d71d15ccfd825f38a40880b71eecfd7ac4ebed6a87527bfdda6"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ChatHistory.cs",
@@ -30,7 +30,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
-      "sha256": "2a973e811d8a249cfc81d77f15c0b62f3da19eea01b2d68bd2472219888256b4"
+      "sha256": "690bd6f0ed76aff7c825ba25c5d897970366dac88537c3a8fe7f469b0ae49c41"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ChatHistoryTests.cs",
@@ -38,7 +38,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.History.cs",
-      "sha256": "3ff2454d6cc11ae263cccea3473e3ef9c900273a6b826138289462e0bb5ac6dd"
+      "sha256": "a97fcddeeedbeab7d34bf343a146dd92fff6c070d6f791d887fa73c945c5b7d2"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Move.cs",
