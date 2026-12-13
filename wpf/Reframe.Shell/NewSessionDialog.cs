@@ -33,6 +33,7 @@ sealed class NewSessionDialog
     public Func<NewSessionRequest, Task<(string? Error, string? Distro)>>? Create { get; set; }
 
     readonly ComboBox providerBox, modelBox, effortBox, permissionBox, profileBox;
+    readonly ModelToggles modelToggles;
     readonly FrameworkElement profileField;
     readonly TextBox nameBox, promptBox, worktreeNameBox, addDirsBox;
     readonly CheckBox worktreeBox;
@@ -139,7 +140,12 @@ sealed class NewSessionDialog
         pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
         pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
-        var modelField = Field(T("dialog.model"), modelBox);
+        // OpenAI: the main models, with Fast, Ultrafast and Daybreak below where the model is offered so.
+        modelToggles = new ModelToggles(modelBox);
+        var modelStack = new StackPanel();
+        modelStack.Children.Add(modelBox);
+        modelStack.Children.Add(modelToggles.Panel);
+        var modelField = Field(T("dialog.model"), modelStack);
         var effortField = Field(T("dialog.effort"), effortBox);
         Grid.SetColumn(effortField, 2);
         pair.Children.Add(modelField);
@@ -273,6 +279,7 @@ sealed class NewSessionDialog
         var (options, selected) = ModelNames.Options(provider, model);
         foreach (var (id, label, _) in options) modelBox.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
         Pick(modelBox, selected);
+        modelToggles.Show(provider, model);
     }
 
     /// <summary>The provider's profiles in the select (hidden when it has none); "Default settings" is what ApplyDefaults gives.</summary>
@@ -359,7 +366,7 @@ sealed class NewSessionDialog
     /// defaults (with no other profile picked) follow them.</summary>
     public NewSessionRequest Request()
     {
-        var model = Selected(modelBox) is { Length: > 0 } m ? m : null;
+        var model = modelToggles.Value is { Length: > 0 } m ? m : null;
         // null: nothing chosen yet (Settings' default); "": the CLI's own.
         var effort = Selected(effortBox);
         var mode = Selected(permissionBox) is { Length: > 0 } p ? p : null;
