@@ -36,6 +36,29 @@ public class ModelNamesTests
         Assert.All(options, o => Assert.True(o.Known));
     }
 
+    [Theory]
+    [InlineData("gpt-6-sol-daybreak", "gpt-6-sol", true, "")]
+    [InlineData("gpt-6.1-sol-ultrafast", "gpt-6.1-sol", false, "ultrafast")]
+    [InlineData("gpt-6.2-sol-fast", "gpt-6.2-sol", false, "fast")]
+    [InlineData("gpt-6-sol-daybreak-fast", "gpt-6-sol", true, "fast")]
+    [InlineData("gpt-daybreak-blue-latest", "gpt-daybreak-blue-latest", false, "")]
+    [InlineData("opus", "opus", false, "")]
+    public void An_openai_id_is_its_main_model_and_its_variants(string id, string main, bool daybreak, string speed) =>
+        Assert.Equal((main, daybreak, speed), ModelNames.Variant(id));
+
+    [Fact]
+    public void The_openai_select_lists_main_models_and_the_toggles_find_the_variant()
+    {
+        string[] ids = ["gpt-6-sol", "gpt-6-sol-fast", "gpt-6-sol-daybreak", "gpt-6.1-sol-ultrafast", "gpt-6.1-sol"];
+        Assert.Equal("gpt-6-sol-daybreak", ModelNames.VariantId(ids, "gpt-6-sol", true, ""));
+        Assert.Equal("gpt-6.1-sol-ultrafast", ModelNames.VariantId(ids, "gpt-6.1-sol", false, "ultrafast"));
+        Assert.Null(ModelNames.VariantId(ids, "gpt-6-sol", true, "fast"));
+        var (options, selected) = ModelNames.Options("chatgpt", "gpt-6.2-sol-fast");
+        Assert.Equal("gpt-6.2-sol", selected);
+        Assert.DoesNotContain(options, o => o.Value.EndsWith("-fast", StringComparison.Ordinal));
+        Assert.Contains(options, o => o.Value == "gpt-6.1-terra" && o.Known);
+    }
+
     [Fact]
     public void Each_provider_offers_its_own_models()
     {

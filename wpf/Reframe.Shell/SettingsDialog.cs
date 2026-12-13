@@ -558,11 +558,20 @@ sealed class SettingsDialog
 
     /// <summary>The provider's models to pick from (ModelNames.Options), not a model typed in: no typo or retired model
     /// is set. One set before that is not in the list shows marked until another is picked.</summary>
-    ComboBox ModelSelect(string label, string provider, string? current, Action<string> changed)
+    /// OpenAI lists the main models, with Fast, Ultrafast and Daybreak below (ModelToggles).
+    FrameworkElement ModelSelect(string label, string provider, string? current, Action<string> changed)
     {
         var (options, selected) = ModelNames.Options(provider, current);
-        return Select(label, [.. options.Select(o => (o.Value, o.Value == "" ? T("dialog.default") : o.Known ? o.Label : T("settings.modelUnknown", ("model", o.Value))))],
-            selected, changed);
+        ModelToggles? toggles = null;
+        var box = Select(label, [.. options.Select(o => (o.Value, o.Value == "" ? T("dialog.default") : o.Known ? o.Label : T("settings.modelUnknown", ("model", o.Value))))],
+            selected, v => changed(toggles?.Value ?? v));
+        toggles = new ModelToggles(box);
+        toggles.Show(provider, current);
+        toggles.Changed += () => changed(toggles.Value);
+        var stack = new StackPanel();
+        stack.Children.Add(box);
+        stack.Children.Add(toggles.Panel);
+        return stack;
     }
 
     /// <summary>section.hidden-threads: the row with Restore all, the hint, then "none" or the list (6 apart, at most

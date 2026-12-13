@@ -38,6 +38,38 @@ public static class ModelNames
             : StaticOpenAi;
     public static readonly IReadOnlyList<string> StaticOpenAi = ["default", "gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-astra", "gpt-6.2-astra-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-terra", "gpt-6.1-terra-fast"];
 
+    /// <summary>An OpenAI id split into its main model and the variant words it ends with: gpt-6-sol-daybreak is gpt-6-sol with
+    /// Daybreak, gpt-6.1-sol-ultrafast gpt-6.1-sol at Ultrafast speed. Any other id is its own main model.</summary>
+    public static (string Main, bool Daybreak, string Speed) Variant(string id)
+    {
+        var main = id.Trim();
+        if (!main.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase)) return (main, false, "");
+        var daybreak = false;
+        var speed = "";
+        for (var changed = true; changed;)
+        {
+            changed = false;
+            foreach (var word in new[] { "ultrafast", "fast", "daybreak" })
+                if (main.EndsWith("-" + word, StringComparison.OrdinalIgnoreCase) && main.Length > word.Length + 5)
+                {
+                    if (word == "daybreak") daybreak = true;
+                    else if (speed == "") speed = word;
+                    main = main[..^(word.Length + 1)];
+                    changed = true;
+                }
+        }
+        return (main, daybreak, speed);
+    }
+
+    /// <summary>The id among <paramref name="ids"/> of a main model with these variants (the words in either order), or null
+    /// when the model is not offered so.</summary>
+    public static string? VariantId(IEnumerable<string> ids, string main, bool daybreak, string speed) =>
+        ids.FirstOrDefault(id => Variant(id) is var v && string.Equals(v.Main, main, StringComparison.OrdinalIgnoreCase)
+            && v.Daybreak == daybreak && v.Speed == speed);
+
+    /// <summary>The OpenAI main models (the variants left to the Fast, Ultrafast and Daybreak toggles), in the list's order.</summary>
+    public static IReadOnlyList<string> OpenAiMain => [.. OpenAi.Select(id => Variant(id).Main).Distinct(StringComparer.OrdinalIgnoreCase)];
+
     /// <summary>The models the chat view offers for a provider ("anthropic", "chatgpt" or "gemini").</summary>
     public static IReadOnlyList<string> Choices(string? provider) => provider switch { "anthropic" => Claude, "gemini" => Gemini, _ => OpenAi };
 
@@ -48,8 +80,11 @@ public static class ModelNames
     {
         var model = current?.Trim() is { Length: > 0 } m && m != "default" ? m : "";
         if (provider == "gemini" && model.Length > 0) model = GeminiFamily(model);
+        // OpenAI: the main models only; a variant the list has is picked as its main model (its toggles say the rest).
+        var openAi = provider is not ("anthropic" or "gemini");
+        if (openAi && model.Length > 0 && OpenAi.Contains(model, StringComparer.OrdinalIgnoreCase)) model = Variant(model).Main;
         var options = new List<(string, string, bool)> { ("", "Default", true) };
-        options.AddRange(Choices(provider).Where(id => id != "default").Select(id => (id, Label(id), true)));
+        options.AddRange((openAi ? OpenAiMain : Choices(provider)).Where(id => id != "default").Select(id => (id, Label(id), true)));
         if (model.Length > 0 && !options.Any(o => o.Item1 == model)) options.Add((model, Label(model), false));
         return (options, model);
     }
