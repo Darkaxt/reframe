@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "f13e53da82494a8aa5f3b1e7c09fc18a99daa89f",
-  "scope": "Gemini subagent conversation fix; ChatGPT model variant toggles",
+  "sourceBase": "d1f6d72aaeba0f26f2db4b289674e9821b25b587",
+  "scope": "Gemini threads continue after a server error or tell their opener; subagent hooks no longer count as the thread's",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.206.md",
-      "sha256": "066aafac136df6dfac6aaff8a7f4867484b8d4d1896a29b0e9228a3a76d6086f"
+      "file": "docs/releases/v0.11.0-claudegpt.207.md",
+      "sha256": "f30b9186f48be5c92bbbab5370976ab3035284b66cf09bc4f7f0c0a3319c9a7f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,43 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "0eed93f997a066686e1082ac2062dd09cfcaad4faaa7a14c371d96de2ca557d9"
+      "sha256": "a386268f32b3ac6b2ea9e6012f31de2398c399fcf0a975580b649f0051cbdd0a"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Antigravity.cs",
-      "sha256": "aed62a86fb6a97bc8517a3ea381b0f4958b3ff672a4caad0c8f95b25bebcf231"
+      "file": "rust/reframe-host/src/agyhook.rs",
+      "sha256": "ba3b698e317ddf711aa60295b95417b0c59efcf64c874e90bdcb18bfa097750f"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ModelNames.cs",
-      "sha256": "13ccc0a6f52b3b7cf62c90aeaa860b4d9f9a2bec31b8734e6c54d363e60bcedf"
+      "file": "wpf/Reframe.Shell.Core/GeminiTurnErrors.cs",
+      "sha256": "f355b7666faf690146c706c8688e56e6d8802a519b565ccc0b9239a04dd573e7"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Strings.cs",
-      "sha256": "03e3b8cf8e205c9f10cf40728839a536dd2ebbdf8025de9ac37544aa08e6ac73"
+      "file": "wpf/Reframe.Shell.Tests/GeminiTurnErrorsTests.cs",
+      "sha256": "1776a64e8a786ab8db75b5893ae7e7c3ae0ac22542010c6a41ecda1964317449"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
-      "sha256": "b9d37a536c673967646e637b9ed0b2c09863d3ef70fd8eb85a654e0ffc1ab190"
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "b7cf016a9b0402f2531daf826257fa11332caaa497edf5b450070b287124e59e"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/ModelNamesTests.cs",
-      "sha256": "d31175e3feab7218079a7665a0e6198749dade863f0f95ef59d236f0f4b49f69"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ModelToggles.cs",
-      "sha256": "1d69cb19d3889e17ad723c5c3240048a7044251f494c674ac11685e275ae3056"
-    },
-    {
-      "file": "wpf/Reframe.Shell/NewSessionDialog.cs",
-      "sha256": "d6a2e820e46c2b22cc1def1c05f1c70950c8a45200a47ae8a5cd57380639da34"
-    },
-    {
-      "file": "wpf/Reframe.Shell/SettingsDialog.cs",
-      "sha256": "996f304e5ad8367c6e5fad8a6e20a0ded703a885b12129bd70bf50fb515cb73b"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "fcd2cd18a38114d89db2deb42735c2bffe696fd2194266349799d481b9aa7698"
+      "file": "wpf/Reframe.Shell/ShellController.TurnErrors.cs",
+      "sha256": "b2b06eff449d3494c6e8c039bc4bbc5c7bfcf4518329f456050353dc57a430bf"
     }
   ],
   "checksNotYetRun": [
