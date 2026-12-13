@@ -42,15 +42,7 @@ public static class Antigravity
         foreach (var dir in Directory.EnumerateDirectories(brain))
         {
             var id = Path.GetFileName(dir);
-            if (!Guid.TryParse(id, out _)) continue;
-            try
-            {
-                using var reader = new StreamReader(Path.Combine(dir, ".system_generated", "logs", "transcript_full.jsonl"));
-                if (reader.ReadLine() is { } first && first.Contains("\"SYSTEM_MESSAGE\"", StringComparison.Ordinal)
-                    && System.Text.RegularExpressions.Regex.Match(first, "sender=([0-9a-fA-F-]{36})") is { Success: true } m)
-                    parents[id] = m.Groups[1].Value;
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (Guid.TryParse(id, out _) && StartedBy(id, root) is { Length: > 0 } parent) parents[id] = parent;
         }
         var found = new List<string>();
         var queue = new Queue<string>([conversationId]);
@@ -66,6 +58,25 @@ public static class Antigravity
                 }
         }
         return found;
+    }
+
+    /// <summary>The conversation that started this one (agy's subagent conversations open with a system message from
+    /// <c>sender=&lt;its parent's id&gt;</c>): its id, "" for a conversation of its own, null while its transcript is not
+    /// there yet (or not readable). Only the first line is read.</summary>
+    public static string? StartedBy(string conversationId, string? home = null)
+    {
+        if (!Guid.TryParse(conversationId, out _)) return null;
+        try
+        {
+            using var reader = new StreamReader(Path.Combine(home ?? Home(), "brain", conversationId, ".system_generated", "logs", "transcript_full.jsonl"));
+            if (reader.ReadLine() is not { Length: > 0 } first) return null;
+            return first.Contains("\"SYSTEM_MESSAGE\"", StringComparison.Ordinal)
+                && System.Text.RegularExpressions.Regex.Match(first, "sender=([0-9a-fA-F-]{36})") is { Success: true } m ? m.Groups[1].Value : "";
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Deletes a conversation's files (<see cref="ConversationFiles"/>) and those of its sub-conversations

@@ -263,8 +263,11 @@ sealed partial class ShellController
             // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
             if (changed.Status != "idle" && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
+            // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
+            // conversation, only one that is there and was not started by another conversation takes its place.
             if (State.Sessions.TryGetValue(changed.SessionId, out var record) && record.Launch.Provider == "gemini"
-                && changed.ClaudeSessionId is { Length: > 0 } conversation && conversation != record.ClaudeSessionId && Writable)
+                && changed.ClaudeSessionId is { Length: > 0 } conversation && conversation != record.ClaudeSessionId && Writable
+                && (Antigravity.TranscriptFile(record.ClaudeSessionId) is null || Antigravity.StartedBy(conversation) == ""))
             {
                 record.ClaudeSessionId = conversation;
                 if (HostSessions.TryGetValue(changed.SessionId, out var hosted)) HostSessions[changed.SessionId] = hosted with { ClaudeSessionId = conversation };

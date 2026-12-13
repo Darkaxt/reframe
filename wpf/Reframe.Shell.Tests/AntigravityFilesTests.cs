@@ -73,6 +73,9 @@ public class AntigravityFilesTests
 
             Assert.Equal(new[] { child, grandchild, kept }, Antigravity.SubConversations(parent, home).Order(StringComparer.Ordinal).ToArray());
             Assert.Empty(Antigravity.SubConversations(stranger, home));
+            Assert.Equal(parent, Antigravity.StartedBy(child, home));
+            Assert.Equal("", Antigravity.StartedBy(parent, home));
+            Assert.Null(Antigravity.StartedBy("61111111-2222-3333-4444-555555555555", home));
             Assert.Null(Antigravity.DeleteConversation(parent, home, new HashSet<string> { kept }));
 
             Assert.Empty(Antigravity.ConversationFiles(parent, home));
