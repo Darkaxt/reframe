@@ -68,6 +68,11 @@ sealed partial class ShellController
                 _ = HandOffAsync(handed);
                 return;
             }
+            if (message["message"] is JsonObject stopped && (string?)stopped["event"] == "Stop")
+            {
+                GeminiStopped(stopped);
+                return;
+            }
             // The status line input of reframe's Claude Code sessions: its rate_limits are the Claude quota, and its
             // model and effort what the thread's tile header shows.
             if (message["message"] is JsonObject hook && (string?)hook["event"] == "StatusLine")

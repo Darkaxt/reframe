@@ -37,7 +37,39 @@ pub fn translate(event: &str, input: &Value) -> Option<(&'static str, Value)> {
     if host_event == "Stop" && input.get("fullyIdle").and_then(Value::as_bool) == Some(false) {
         body["background"] = json!(true);
     }
+    // A turn that ended in an error (a model call Google's server refused): the shell has the thread go on, or tells
+    // whoever waits for it.
+    if host_event == "Stop" {
+        let error = match input.get("error") {
+            Some(Value::String(text)) => text.trim().to_string(),
+            Some(Value::Null) | None => String::new(),
+            Some(other) => other.to_string(),
+        };
+        if !error.is_empty() && error != "{}" {
+            body["error"] = json!(error);
+        }
+    }
     Some((host_event, body))
+}
+
+/// A conversation agy started for its own work (a subagent: image generation, edits), not the thread's: its transcript
+/// opens with a system message from `sender=<its parent's id>`. Its hooks run in the thread's agy too, but its turns are
+/// not the thread's. Only the first line is read; a transcript not there yet is the thread's.
+fn is_subagent(input: &Value) -> bool {
+    use std::io::BufRead;
+    let Some(path) = input
+        .get("transcriptPath")
+        .and_then(Value::as_str)
+        .filter(|p| !p.is_empty())
+    else {
+        return false;
+    };
+    let Ok(file) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut first = String::new();
+    let _ = std::io::BufReader::new(file.take(MAX_INPUT)).read_line(&mut first);
+    first.contains("\"SYSTEM_MESSAGE\"") && first.contains("sender=")
 }
 
 /// agy's PreToolUse as Claude Code's, for the host's delete guard (deleteguard.rs): run_command is a Bash call,
@@ -95,7 +127,7 @@ pub fn run(args: &[String]) -> i32 {
                     answer = guard_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null), fallback);
                 }
             }
-        } else if let Some((host_event, body)) = translate(event, &parsed) {
+        } else if let Some((host_event, body)) = translate(event, &parsed).filter(|_| !is_subagent(&parsed)) {
             let _ = crate::statusline::post(&format!("{base}{host_event}"), token, body.to_string().as_bytes());
         }
     }
@@ -128,6 +160,41 @@ mod tests {
         let (event, body) = translate("Stop", &json!({ "fullyIdle": false })).unwrap();
         assert_eq!((event, &body["background"]), ("Stop", &json!(true)));
         assert!(translate("PreToolUse", &input).is_none());
+        let (_, failed) = translate("Stop", &json!({ "fullyIdle": false, "error": "NOT_FOUND (code 404)" })).unwrap();
+        assert_eq!(failed["error"], "NOT_FOUND (code 404)");
+        assert!(translate("Stop", &json!({ "error": "" }))
+            .unwrap()
+            .1
+            .get("error")
+            .is_none());
+    }
+
+    #[test]
+    fn a_subagents_hooks_are_not_the_threads() {
+        let dir = std::env::temp_dir().join(format!("reframe-agyhook-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let sub = dir.join("sub.jsonl");
+        std::fs::write(
+            &sub,
+            "{\"type\":\"SYSTEM_MESSAGE\",\"content\":\"[Message] sender=0c9dd5e1-7e58-4747-ba6d-40895e3db25c\"}
+{}
+",
+        )
+        .unwrap();
+        let own = dir.join("own.jsonl");
+        std::fs::write(
+            &own,
+            "{\"type\":\"USER_INPUT\",\"content\":\"hi\"}
+",
+        )
+        .unwrap();
+        assert!(is_subagent(&json!({ "transcriptPath": sub.to_string_lossy() })));
+        assert!(!is_subagent(&json!({ "transcriptPath": own.to_string_lossy() })));
+        assert!(!is_subagent(
+            &json!({ "transcriptPath": dir.join("missing.jsonl").to_string_lossy() })
+        ));
+        assert!(!is_subagent(&json!({})));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
