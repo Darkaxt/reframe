@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "5ce6dbacb6df0761b4ad5270d2a901ce6d64b8b8",
-  "scope": "Gemini thread keeps its own conversation while agy subagents work",
+  "sourceBase": "f13e53da82494a8aa5f3b1e7c09fc18a99daa89f",
+  "scope": "Gemini subagent conversation fix; ChatGPT model variant toggles",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.205.md",
-      "sha256": "fde81d2c8aa95b241ef570f7bd17b0c4b338f2baa8fa05266ef093ccbd639c56"
+      "file": "docs/releases/v0.11.0-claudegpt.206.md",
+      "sha256": "066aafac136df6dfac6aaff8a7f4867484b8d4d1896a29b0e9228a3a76d6086f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,15 +18,39 @@
     },
     {
       "file": "package.json",
-      "sha256": "e58e209f2944d2e2733f99b08d2a5ab0d9d4411436d0884f818d68912f00da74"
+      "sha256": "0eed93f997a066686e1082ac2062dd09cfcaad4faaa7a14c371d96de2ca557d9"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Antigravity.cs",
       "sha256": "aed62a86fb6a97bc8517a3ea381b0f4958b3ff672a4caad0c8f95b25bebcf231"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/ModelNames.cs",
+      "sha256": "13ccc0a6f52b3b7cf62c90aeaa860b4d9f9a2bec31b8734e6c54d363e60bcedf"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Strings.cs",
+      "sha256": "03e3b8cf8e205c9f10cf40728839a536dd2ebbdf8025de9ac37544aa08e6ac73"
+    },
+    {
       "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
       "sha256": "b9d37a536c673967646e637b9ed0b2c09863d3ef70fd8eb85a654e0ffc1ab190"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ModelNamesTests.cs",
+      "sha256": "d31175e3feab7218079a7665a0e6198749dade863f0f95ef59d236f0f4b49f69"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ModelToggles.cs",
+      "sha256": "1d69cb19d3889e17ad723c5c3240048a7044251f494c674ac11685e275ae3056"
+    },
+    {
+      "file": "wpf/Reframe.Shell/NewSessionDialog.cs",
+      "sha256": "d6a2e820e46c2b22cc1def1c05f1c70950c8a45200a47ae8a5cd57380639da34"
+    },
+    {
+      "file": "wpf/Reframe.Shell/SettingsDialog.cs",
+      "sha256": "996f304e5ad8367c6e5fad8a6e20a0ded703a885b12129bd70bf50fb515cb73b"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
