@@ -90,6 +90,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
                 read_tool(),
                 close_tool(),
                 move_tool(),
+                rename_tool(),
             ];
             if tasks.is_some() {
                 tools.push(list_tool());
@@ -109,6 +110,9 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "close_thread" => close(&message["params"]["arguments"], post),
         "tools/call" if message["params"]["name"] == "move_thread" => {
             move_thread(&message["params"]["arguments"], post)
+        }
+        "tools/call" if message["params"]["name"] == "rename_thread" => {
+            rename_thread(&message["params"]["arguments"], post)
         }
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
@@ -603,6 +607,41 @@ fn move_thread(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value 
     )
 }
 
+fn rename_tool() -> Value {
+    json!({
+        "name": "rename_thread",
+        "description": "Rename another Reframe thread (Claude, ChatGPT or Gemini), for example one you opened whose name             no longer fits its work. Reframe's list and tile show the new name, message_thread and close_thread reach it             by it, and a running Claude Code is told it with /rename once it is idle. A thread you did not open is             renamed only after the user agrees in Reframe's window. A message tells you the outcome.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The thread to rename, as Reframe shows it (or its id)." },
+                "new_name": { "type": "string", "description": "Its new name (at most 100 characters)." },
+            },
+            "required": ["name", "new_name"],
+        },
+    })
+}
+
+fn rename_thread(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+    let text = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let (Some(name), Some(to)) = (text("name"), text("new_name")) else {
+        return text_result(true, "Give the thread's name and its new name.");
+    };
+    if !post(json!({ "rename": name, "to": to }).to_string().as_bytes()) {
+        return text_result(true, "Reframe's host did not take the request (is Reframe running?).");
+    }
+    text_result(
+        false,
+        &format!("Reframe was asked to rename \"{name}\" to \"{to}\". A message tells you the outcome."),
+    )
+}
+
 fn list_tool() -> Value {
     json!({
         "name": "list_threads",
@@ -711,6 +750,28 @@ mod tests {
         let bad = rpc(
             "tools/call",
             json!({ "name": "move_thread", "arguments": { "name": "Docs" } }),
+        );
+        let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
+        assert_eq!(refused["result"]["isError"], true);
+    }
+
+    #[test]
+    fn renames_a_thread() {
+        let mut posted = Vec::new();
+        let call = rpc(
+            "tools/call",
+            json!({ "name": "rename_thread", "arguments": { "name": " Docs ", "new_name": " Review " } }),
+        );
+        let result = answer(&call, None, &mut |body| {
+            posted.push(serde_json::from_slice::<Value>(body).unwrap());
+            true
+        })
+        .unwrap();
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(posted, [json!({ "rename": "Docs", "to": "Review" })]);
+        let bad = rpc(
+            "tools/call",
+            json!({ "name": "rename_thread", "arguments": { "name": "Docs", "new_name": " " } }),
         );
         let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
         assert_eq!(refused["result"]["isError"], true);
@@ -900,7 +961,7 @@ mod tests {
         let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
         assert_eq!(bare["result"]["instructions"], MESSAGING);
         let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 11);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 12);
         let call = rpc(
             "tools/call",
             json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),

@@ -347,7 +347,8 @@ sealed partial class ShellController
     {
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false }) return;
         foreach (var record in State.Sessions.Values.ToList())
-            if (ShellActions.NameToSync(record) is { } name && !renaming.Contains(record.Id) && Runs(record.Id) && StatusOf(record.Id) == "idle")
+            // agy has no /rename (it would take it as a prompt): a Gemini thread's name is Reframe's alone.
+            if (record.Launch.Provider != "gemini" && ShellActions.NameToSync(record) is { } name && !renaming.Contains(record.Id) && Runs(record.Id) && StatusOf(record.Id) == "idle")
                 _ = RenameRunningAsync(record, name);
     }
 

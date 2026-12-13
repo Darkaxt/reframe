@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "e58fa5dd3c1cbaa59aa3b1af00b2a0846ea9079c",
-  "scope": "move_thread to the current folder lists an earlier-moved thread on its own",
+  "sourceBase": "f5d69985eb49b658918dce7504728fccb3735ddc",
+  "scope": "rename_thread tool; no /rename typed into Gemini threads",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.203.md",
-      "sha256": "83a2e216bdd3c8aabf19a03b14935bef38bbe2416e45c293080a4962b610f331"
+      "file": "docs/releases/v0.11.0-claudegpt.204.md",
+      "sha256": "7ee58c9008c26134f37cc2c26ae36da52fd9da8e8b4982f1f766f38c4b41ee77"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "2649be177a8fb80f9f8904bd67447c05a2d5a4a6d830686919dfc79140515673"
+      "sha256": "bb19e89593dd1753c2b1e0081c51cba06331761a9e4c9f3ce78db1886da21bb2"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Move.cs",
-      "sha256": "b3442c58cc5f0ec298b08e1fa1b9d8736f99c980cf0c52e921e98ca1c4db9f35"
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "814e0147e42206d02a4429272742ab051a6b005793721c5408fe83269dcb6674"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Rename.cs",
+      "sha256": "c3976176f8666fe3c63570858779891198705164bd554a01c0240c85dfcf5118"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "58dccef46e14ac2c61d08beb15cd9a117fa21b74cf2c0a34e955f5d5c9e5455c"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "e069187e4b078950a641105c9061b44ff8e2d74f3fe92b6fe45156aefd7fc0ed"
     }
   ],
   "checksNotYetRun": [
