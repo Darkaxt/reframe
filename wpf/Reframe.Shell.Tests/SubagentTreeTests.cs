@@ -66,6 +66,23 @@ public class SubagentTreeTests
     }
 
     [Fact]
+    public void A_subagents_subagent_goes_with_the_topmost_opener_even_in_its_openers_folder()
+    {
+        // Pathweft (D:\P) opened Index service (D:\Projects), which opened Index QA (D:\Projects too).
+        var lead = Thread("lead", "idle", 10);
+        var service = Thread("service", "idle", 20, "lead") with { Cwd = @"D:\Projects" };
+        var qa = Thread("qa", "busy", 30, "service") with { Cwd = @"D:\Projects" };
+        FolderWorkspace Project(string cwd) => new() { Id = Workspaces.WorkspaceKey(cwd), Cwd = cwd, Name = cwd };
+        var list = new SessionList { App = [lead, service, qa], FolderWorkspaces = [Project(@"D:\P"), Project(@"D:\Projects")] };
+        var shown = new Dictionary<string, bool> { [SidebarChats.ChatKey("c-lead")] = true, [SidebarChats.ChatKey("c-service")] = true };
+        var sections = SidebarView.Build(list, 100, subagentsShown: shown);
+        var main = sections.Projects.Single(p => p.Cwd == @"D:\P");
+        Assert.Equal(["lead", "service", "qa"], main.Chats.Select(c => c.Label));
+        Assert.Equal([0, 1, 2], main.Chats.Select(c => c.Depth));
+        Assert.DoesNotContain(sections.Projects, p => p.Cwd == @"D:\Projects");
+    }
+
+    [Fact]
     public void The_count_leaves_out_ended_subagents_and_the_page_limit_counts_parents_only()
     {
         var items = new List<ListItem> { Thread("lead", "idle", 100), Thread("live", "busy", 50, "lead") };
