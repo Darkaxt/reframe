@@ -23,3 +23,19 @@ public static class ModelSync
         return plain.Equals(seen, StringComparison.OrdinalIgnoreCase) ? null : seen;
     }
 }
+
+/// <summary>The reasoning effort a thread runs with, kept as its model is: an /effort typed in it (or the chat's choice)
+/// becomes the record's, so the header, the chat view and the next start keep it instead of the launch choice.</summary>
+public static class EffortSync
+{
+    /// <summary>The effort to store when the session's last turn ran with <paramref name="seen"/>, or null. <paramref
+    /// name="previous"/> is what its turn before showed (null right after the shell started): a change between the two is
+    /// one the user made. Without it, an effort other than the record's counts only when the record names one the
+    /// defaults did not just move (that one waits for the next start).</summary>
+    public static string? Changed(string? stored, string? previous, string? seen, bool movedByDefaults)
+    {
+        if (seen is null || !NewSession.EffortLevels.Contains(seen) || seen == stored) return null;
+        if (previous is not null) return previous != seen ? seen : null;
+        return stored is not null && !movedByDefaults ? seen : null;
+    }
+}

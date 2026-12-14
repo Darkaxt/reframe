@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "0494562a9a17b77b369780b8f9852adda1b4b884",
-  "scope": "Outlive a graphics driver reset; log crashes",
+  "sourceBase": "a8e70f394187e3b0b2655342a2f4765345c998a9",
+  "scope": "Long first prompts through a file; keep /effort",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.210.md",
-      "sha256": "c6f6edeb40b187f30e07e51848e37aaa5300fe7f547bf1acd23ffbd1ce879349"
+      "file": "docs/releases/v0.11.0-claudegpt.211.md",
+      "sha256": "5b32c9bde7d7aabd3b4966a880565df3c045480d55108e411818c2959b35d275"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "7d31d2eaae7d70899a0c39f134c4619322d7f63f48f12f1b1ab058c5e97011a5"
+      "sha256": "fa82fda3c8babbcffd425a15c50b3087aff9efb85bf55d3b5a037fcdaabeae36"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/UiFaults.cs",
-      "sha256": "5cf8887b1909ef5d7db8fb5871214be0040be3d80d23f71ad690ffdac02041cd"
+      "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
+      "sha256": "5101b0994f24cb03a67976c8c5cb0d8b7b85d2c9c1d352b207b1d93c6fa88560"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/UiFaultsTests.cs",
-      "sha256": "c0a14b302220fc53522f3ee729c025adc03fd85748abda934d99e0912f3b2da9"
+      "file": "wpf/Reframe.Shell.Tests/EffortSyncTests.cs",
+      "sha256": "fb226af55be48c006ef35e0e1cb59b87610a7aeb0d64eb84ea6f4255bdf8890b"
     },
     {
-      "file": "wpf/Reframe.Shell/App.xaml.cs",
-      "sha256": "0f81121a646e67320f7880b3e455de7691be259279d5e5f68a1244cc48187b74"
+      "file": "wpf/Reframe.Shell/ShellController.Models.cs",
+      "sha256": "a4969388d22dd08fccfb5f1329e1bebb173514e9a751cc8a5bfaafd48670014b"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "7405b887cff13633fafcda225d0b9946da6873e6daef0dc15ff655c39ebc8c70"
     }
   ],
   "checksNotYetRun": [
