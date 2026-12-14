@@ -271,6 +271,7 @@ sealed partial class ShellController
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
         SyncNames();
+        SyncGoals();
         WriteThreadMap();
         if (now - prunedHooksAt > TimeSpan.FromHours(1))
         {

@@ -60,7 +60,7 @@ sealed partial class ShellController
                     _ = ToolsReadyAsync((string?)asked["sessionId"]);
                     return;
                 }
-                _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : body.ContainsKey("move") ? MoveThreadAsync(asked) : body.ContainsKey("rename") ? RenameThreadAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
+                _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : body.ContainsKey("move") ? MoveThreadAsync(asked) : body.ContainsKey("rename") ? RenameThreadAsync(asked) : body.ContainsKey("setGoal") ? SetGoalAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
                 return;
             }
             if (message["message"] is JsonObject handed && (string?)handed["event"] == "HandOff")
@@ -275,7 +275,12 @@ sealed partial class ShellController
                 : $"threads: \"{request.Name}\" for {openerId} could not open: {error}");
             if (error is null && request.Name is { Length: > 0 } watched)
             {
-                if (State.Sessions.Values.LastOrDefault(r => r.OpenedBy == openerId && r.Name == watched) is { } opened) AwaitReport(opened.Id, openerId);
+                if (State.Sessions.Values.LastOrDefault(r => r.OpenedBy == openerId && r.Name == watched) is { } opened)
+                {
+                    AwaitReport(opened.Id, openerId);
+                    // Its goal: given with /goal once its Claude Code takes input (SyncGoals), or by Reframe at each stop (Gemini).
+                    if (ThreadGoals.Normalize(hook["payload"]?["goal"] is JsonValue g && g.TryGetValue<string>(out var goalText) ? goalText : null) is { } wanted) SetGoalOf(opened, wanted);
+                }
                 _ = WatchOpenedThreadAsync(openerId, watched);
             }
             if (error is null) _ = WarnRepoOverlapAsync(openerId, request.Name ?? "", request.InitialPrompt ?? "", request.Cwd);
@@ -322,6 +327,8 @@ sealed partial class ShellController
     {
         if (!Writable || !State.Sessions.TryGetValue(sessionId, out var record) || HistoryBusy.Contains(record.ClaudeSessionId) || Runs(sessionId)) return;
         NewSession.Restart(record, fresh, Guid.NewGuid().ToString(), Now());
+        // A new conversation has no /goal yet: it is given the goal again.
+        if (fresh) record.GoalSent = null;
         Saved();
         _ = StartOrTakeOverAsync(sessionId, fresh ? "new" : "resume", windowId);
     }

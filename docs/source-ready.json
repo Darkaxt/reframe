@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "67cae350040b7b7776a214b7af4c7b38719b8e25",
-  "scope": "open_thread defers delegation choices to the delegation standard",
+  "sourceBase": "3cb615f93eaae9b5adfdc1a9be9c9b55d50e6ff9",
+  "scope": "Goals for threads: open_thread goal and set_goal",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.213.md",
-      "sha256": "8e2e603871b7f7825b83432e5fb1e3d6058e414014d502a28df921a2712d560d"
+      "file": "docs/releases/v0.11.0-claudegpt.214.md",
+      "sha256": "9521133a20098d9cae6ec0d57396e1bcb419f4a6c16f5ca4f23463d49bb00587"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,47 @@
     },
     {
       "file": "package.json",
-      "sha256": "17b98c9b8ba32799cfe09c2593dc19482da4af55594ef2b527501b73835a3028"
+      "sha256": "7c628052b5c9c20af56f12ae76cc68c9048943dbe53702c2f47214bd04b30495"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "3a80d84c2bfe0ce0b05eecaedb2feca1b7c2abf6c900388b188cded405282fc8"
+      "sha256": "7fd46d481787a0951b60046e63ceba9bceb70c6980283bb80efb7b72b25939e0"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/AppState.cs",
+      "sha256": "2b42fbf4d08913f8eb783db1e150628ff036f8355af9c56c96c91b79f0be9765"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateJson.cs",
+      "sha256": "3d0be2eac98309464d08d82596b735cc9853dc7693e6c0136aabc59dd0b23d69"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateParser.cs",
+      "sha256": "d8660c304569eaaa4b27615067fa9fa685da4a5a5579b8749c09ab04cc4cd4e7"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ThreadGoals.cs",
+      "sha256": "79341e43da24aff2e1a012c43de6a6fa888011b98554b9f116befbf7eb9aec41"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ThreadGoalsTests.cs",
+      "sha256": "659af847adcd73989fb806d1f0a6f9319c405b0baa2c3427629f411f78a20434"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Goals.cs",
+      "sha256": "219dc33a790d53699c0d95acb1769b23a595f132739f85d0c3caa77bb2398391"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "12ae774465c8b270a4f4887bdc89ca95ee727eb67433e16e019732aa25de5723"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "806f345f1249a09b2051165bb58edef2b7c6fab4a4ea1f8d8bb300e2fa7025a8"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.cs",
+      "sha256": "ec0751e26905e95cae865bde7a2cfb8c57fc46d7be052819d72a289805673d3c"
     }
   ],
   "checksNotYetRun": [
