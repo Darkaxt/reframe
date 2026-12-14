@@ -125,6 +125,10 @@ public sealed class SessionRecord : StateObject
     /// <summary>True while its opener awaits its report (<see cref="SubthreadReports"/>): kept here so a reload or an
     /// update restart while it works does not lose the wait.</summary>
     public bool? AwaitsReport { get; set; }
+    /// <summary>Its goal (<see cref="ThreadGoals"/>): the condition that must hold before it may stop, or null.</summary>
+    public string? Goal { get; set; }
+    /// <summary>The goal its Claude Code was last given with /goal (null: none, or cleared).</summary>
+    public string? GoalSent { get; set; }
     /// <summary>Its notifications: true on, false muted, null its default (<see cref="Notifications.Muted"/>).</summary>
     public bool? Notify { get; set; }
 }

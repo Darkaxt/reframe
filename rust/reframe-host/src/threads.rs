@@ -15,6 +15,8 @@ use crate::tasks::{self, Tasks};
 
 /// Characters: reframe takes a first prompt of up to 20000 (NewSession.MaxPrompt), with the line saying who opened it.
 const MAX_PROMPT: usize = 19_000;
+/// Claude Code's /goal takes a condition of at most 4000 characters.
+const MAX_GOAL: usize = 4_000;
 
 pub fn run(args: &[String]) -> i32 {
     let (url, token, tasks) = match args {
@@ -91,6 +93,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
                 close_tool(),
                 move_tool(),
                 rename_tool(),
+                goal_tool(),
             ];
             if tasks.is_some() {
                 tools.push(list_tool());
@@ -114,6 +117,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "rename_thread" => {
             rename_thread(&message["params"]["arguments"], post)
         }
+        "tools/call" if message["params"]["name"] == "set_goal" => set_goal(&message["params"]["arguments"], post),
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
             None => text_result(true, "Reframe gave this thread no thread list."),
@@ -289,6 +293,7 @@ fn tool(catalog: Option<&Catalog>) -> Value {
                 "model": { "type": "string", "description": model_description(catalog) },
                 "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "The reasoning effort; the user's default for the provider if left out." },
                 "folder": { "type": "string", "description": "The absolute folder it works in, when its work belongs to another project: only a folder its client already trusts. This thread's folder if left out." },
+                "goal": { "type": "string", "description": GOAL_DESCRIPTION },
             },
             "required": ["name", "prompt", "provider"],
         },
@@ -331,7 +336,11 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
     if let Some(why) = refusal(catalog, provider, text("model")) {
         return text_result(true, &format!("The thread \"{name}\" was not opened: {why}"));
     }
-    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": folder, "model": text("model"), "effort": effort });
+    let goal = text("goal");
+    if goal.is_some_and(|g| g.chars().count() > MAX_GOAL) {
+        return text_result(true, &format!("The goal is longer than {MAX_GOAL} characters; state the condition briefly and point to a file for the details."));
+    }
+    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": folder, "model": text("model"), "effort": effort, "goal": goal });
     if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe did not take the request: no Reframe window is attached to this thread's host (or it is not running), so nothing was opened. Try again once Reframe is open.");
     }
@@ -625,6 +634,60 @@ fn rename_tool() -> Value {
     })
 }
 
+const GOAL_DESCRIPTION: &str = "A goal: the condition that must hold before the thread may stop, e.g. \"every image \
+    listed in D:/x/plan.md exists in D:/x/out and the report is sent\". A Claude or GPT thread gets it as Claude Code's \
+    /goal (a check at each stop sends it back to work until the condition holds; it can pause the goal itself when \
+    truly blocked); a Gemini thread is sent back to work by Reframe at each stop until it, or you, clears the goal \
+    with set_goal. Use it for batches a thread must finish without stopping after each item. At most 4000 characters.";
+
+fn goal_tool() -> Value {
+    json!({
+        "name": "set_goal",
+        "description": "Set, change or clear the goal of a Reframe thread you opened (or the manager thread for any): the \
+            condition that must hold before it may stop (see open_thread's goal). A running Claude or GPT thread gets it \
+            as /goal at once; one not running, when it next starts. An empty goal clears it. A Gemini thread clears its \
+            own goal once it holds; a Claude or GPT thread cannot (its /goal check decides, and it can pause the goal \
+            when truly blocked). A message tells you the outcome.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The thread, as Reframe shows it (or its id)." },
+                "goal": { "type": "string", "description": "The condition; empty to clear the goal." },
+            },
+            "required": ["name", "goal"],
+        },
+    })
+}
+
+fn set_goal(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+    let Some(name) = arguments
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return text_result(true, "Give the thread's name.");
+    };
+    let goal = arguments
+        .get("goal")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if goal.chars().count() > MAX_GOAL {
+        return text_result(true, &format!("The goal is longer than {MAX_GOAL} characters; state the condition briefly and point to a file for the details."));
+    }
+    if !post(json!({ "setGoal": name, "goal": goal }).to_string().as_bytes()) {
+        return text_result(true, "Reframe's host did not take the request (is Reframe running?).");
+    }
+    text_result(
+        false,
+        &format!(
+            "Reframe was asked to {} the goal of \"{name}\". A message tells you the outcome.",
+            if goal.is_empty() { "clear" } else { "set" }
+        ),
+    )
+}
+
 fn rename_thread(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
     let text = |key: &str| {
         arguments
@@ -729,7 +792,7 @@ mod tests {
         assert_eq!(
             posted,
             [
-                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null })
+                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null, "goal": null })
             ]
         );
         let refused = answer(&call, None, &mut |_| false).unwrap();
@@ -778,6 +841,51 @@ mod tests {
         );
         let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
         assert_eq!(refused["result"]["isError"], true);
+    }
+
+    #[test]
+    fn sets_and_clears_a_goal() {
+        let mut posted = Vec::new();
+        let mut post = |body: &[u8]| {
+            posted.push(serde_json::from_slice::<Value>(body).unwrap());
+            true
+        };
+        let set = rpc(
+            "tools/call",
+            json!({ "name": "set_goal", "arguments": { "name": " Render ", "goal": " all done " } }),
+        );
+        assert_eq!(answer(&set, None, &mut post).unwrap()["result"]["isError"], false);
+        let clear = rpc(
+            "tools/call",
+            json!({ "name": "set_goal", "arguments": { "name": "Render", "goal": "" } }),
+        );
+        assert_eq!(answer(&clear, None, &mut post).unwrap()["result"]["isError"], false);
+        assert_eq!(
+            posted,
+            [
+                json!({ "setGoal": "Render", "goal": "all done" }),
+                json!({ "setGoal": "Render", "goal": "" })
+            ]
+        );
+        let long = "x".repeat(MAX_GOAL + 1);
+        let too_long = rpc(
+            "tools/call",
+            json!({ "name": "set_goal", "arguments": { "name": "Render", "goal": long } }),
+        );
+        assert_eq!(
+            answer(&too_long, None, &mut |_| panic!("nothing is posted")).unwrap()["result"]["isError"],
+            true
+        );
+        let open = rpc(
+            "tools/call",
+            json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "gemini", "goal": long } }),
+        );
+        assert_eq!(
+            answer(&open, None, &mut |_| panic!("nothing is posted")).unwrap()["result"]["isError"],
+            true
+        );
+        let list = answer(&rpc("tools/list", json!({})), None, &mut |_| true).unwrap();
+        assert!(list["result"]["tools"][0]["inputSchema"]["properties"]["goal"].is_object());
     }
 
     #[test]
@@ -964,7 +1072,7 @@ mod tests {
         let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
         assert_eq!(bare["result"]["instructions"], MESSAGING);
         let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 12);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
         let call = rpc(
             "tools/call",
             json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),
