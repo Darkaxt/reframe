@@ -175,14 +175,15 @@ sealed partial class ShellController
         RefreshTray();
     }
 
-    /// <summary>A long first prompt goes through a file, as long messages do, and Claude Code's command line carries the
-    /// line pointing at it: given whole, a prompt of 9386 characters kept "SplunkVoyager-PS-Analyzer" from starting at all
-    /// (2026-12-14). Once: the record keeps the pointer. A Gemini thread's prompt is typed in, not passed. Whether it changed.</summary>
+    /// <summary>A first prompt goes through a file, whatever its length, and Claude Code's command line carries only the line
+    /// pointing at it. Microsoft Defender reads command lines: a security brief on one ("SplunkVoyager-PS-Analyzer",
+    /// 2026-12-14) was taken for a ClickFix trojan and the process killed at every start. Once: the record keeps the pointer.
+    /// A Gemini thread's prompt is typed in, not passed. Whether it changed.</summary>
     bool FirstPromptThroughFile(SessionRecord record)
     {
         if (record.Launch.Provider == "gemini" || record.Used == true
-            || record.Launch.InitialPrompt is not { Length: > LongMessages.InlineLimit } prompt) return false;
-        record.Launch.InitialPrompt = ThroughFile(record, prompt, out _);
+            || record.Launch.InitialPrompt is not { Length: > 0 } prompt || LongMessages.IsPointer(prompt)) return false;
+        record.Launch.InitialPrompt = ThroughFile(record, prompt, out _, inlineLimit: 0);
         return record.Launch.InitialPrompt != prompt;
     }
 

@@ -16,9 +16,9 @@ public static class LongMessages
     /// naming its <paramref name="recipient"/> (the folder is shared: another thread that finds it must not take it
     /// for its own, nor report it as misdelivered); <paramref name="written"/> gets its path.</summary>
     public static string? Prepare(string text, string dir, DateTimeOffset now, Func<string, string>? readerPath = null,
-        string? recipient = null, Action<string>? written = null)
+        string? recipient = null, Action<string>? written = null, int inlineLimit = InlineLimit)
     {
-        if (text.Length <= InlineLimit) return text;
+        if (text.Length <= inlineLimit) return text;
         Directory.CreateDirectory(dir);
         Prune(dir, now);
         var path = Path.Combine(dir, $"{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}.md");
@@ -28,6 +28,15 @@ public static class LongMessages
         var firstLine = text.Split('\n', 2)[0].TrimEnd('\r');
         var header = firstLine.StartsWith('[') && firstLine.EndsWith(']') && firstLine.Length < 400 ? firstLine + "\n" : "";
         return $"{header}[Reframe: the message ({text.Length} characters) is in the file {shown}. Read all of it and act on it as if it had been typed here.]";
+    }
+
+    /// <summary>Whether <paramref name="text"/> is what <see cref="Prepare"/> gives for a message in a file (its pointer line,
+    /// after a header line or not): such a text is not put in a file again.</summary>
+    public static bool IsPointer(string text)
+    {
+        var last = text.TrimEnd().Split('\n')[^1].Trim();
+        return last.StartsWith("[Reframe: the message (", StringComparison.Ordinal) && last.Contains(") is in the file ", StringComparison.Ordinal)
+            && last.EndsWith("as if it had been typed here.]", StringComparison.Ordinal);
     }
 
     /// <summary>The file's first line: whom it is for.</summary>
