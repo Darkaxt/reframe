@@ -39,7 +39,7 @@ public class ThreadLimitsTests
             : path.StartsWith(@"D:\Projects\Other", StringComparison.OrdinalIgnoreCase) ? @"D:\Projects\Other" : null;
         var overlaps = RepoOverlap.Overlaps(@"Edit D:/Projects/App/src/x.cs, then run the tests (D:\Notes\readme.md).",
             [("worker", [@"D:\Projects\App\src\y.cs", @"D:\Projects\App\README.md"]), ("other", [@"D:\Projects\Other\a.cs"])],
-            path => Root(path.Replace('/', '\')));
+            path => Root(path.Replace('/', '\\')));
         Assert.Equal([("worker", @"D:\Projects\App")], overlaps);
         Assert.Contains("\"worker\"", RepoOverlap.Advice("new", overlaps));
         Assert.Empty(RepoOverlap.Overlaps("no paths here", [("worker", [@"D:\Projects\App\y.cs"])], Root));
@@ -50,8 +50,8 @@ public class ThreadLimitsTests
     {
         string[] lines =
         [
-            """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"D:\P\a.cs"}},{"type":"tool_use","name":"Read","input":{"file_path":"D:\P\b.cs"}}]}}""",
-            """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"NotebookEdit","input":{"notebook_path":"D:\P\n.ipynb"}}]}}""",
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Edit","input":{"file_path":"D:\\P\\a.cs"}},{"type":"tool_use","name":"Read","input":{"file_path":"D:\\P\\b.cs"}}]}}""",
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","name":"NotebookEdit","input":{"notebook_path":"D:\\P\\n.ipynb"}}]}}""",
             "not json \"tool_use\"",
             """{"type":"user","message":{"content":"hi"}}""",
         ];
