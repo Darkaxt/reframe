@@ -221,6 +221,13 @@ sealed partial class ShellController
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {refusal}]");
             return;
         }
+        // No runaway delegation: threads opening threads stop a few levels down, and one thread runs a handful at a time.
+        if (ThreadLimits.Refusal(openerId, State.Sessions, Runs) is { } limit)
+        {
+            System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} not opened: {limit}");
+            if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {limit}.]");
+            return;
+        }
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, openerId)) ?? State.Windows.FirstOrDefault();
         if (window is null) return;
         // Another folder only when the new thread's client already trusts it (a thread of that client works or worked
@@ -251,11 +258,28 @@ sealed partial class ShellController
                 if (State.Sessions.Values.LastOrDefault(r => r.OpenedBy == openerId && r.Name == watched) is { } opened) AwaitReport(opened.Id, openerId);
                 _ = WatchOpenedThreadAsync(openerId, watched);
             }
+            if (error is null) _ = WarnRepoOverlapAsync(openerId, request.Name ?? "", request.InitialPrompt ?? "", request.Cwd);
         }
         catch (Exception e)
         {
             System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} failed: {e.Message}");
         }
+    }
+
+    /// <summary>Tells the opener when the new thread's prompt names a working tree another busy thread is editing (its
+    /// transcript's latest Edit and Write calls): advice only, the thread is open either way.</summary>
+    async Task WarnRepoOverlapAsync(string openerId, string name, string prompt, string cwd)
+    {
+        var busy = State.Sessions.Values
+            .Where(r => r.Id != openerId && r.Name != name && r.Launch.Provider != "gemini" && Runs(r.Id) && StatusOf(r.Id) is "busy" or "background")
+            .Select(r => (Name: r.Name ?? r.Id, r.ClaudeSessionId)).ToList();
+        if (busy.Count == 0) return;
+        var overlaps = await System.Threading.Tasks.Task.Run(() => RepoOverlap.Overlaps(prompt + "
+" + cwd,
+            busy.Select(b => (b.Name, (IEnumerable<string>)RepoOverlap.EditedFiles(RepoOverlap.TailLines(FindTranscript(b.ClaudeSessionId))).ToList()))));
+        if (overlaps.Count == 0) return;
+        System.Diagnostics.Trace.WriteLine($"threads: \"{name}\" shares a working tree with busy {string.Join(", ", overlaps.Select(o => o.Thread).Distinct())}; telling {openerId}");
+        if (Runs(openerId)) await TypeIntoAsync(openerId, RepoOverlap.Advice(name, overlaps));
     }
 
     static bool FolderThere(string cwd) => cwd != "" && Directory.Exists(cwd);
