@@ -77,6 +77,8 @@ sealed partial class ShellController
             // model and effort what the thread's tile header shows.
             if (message["message"] is JsonObject hook && (string?)hook["event"] == "StatusLine")
             {
+                // The client can report its version even if it was started through a wrapper.
+                if (Formats.ClaudeStatusLineNotice(hook["payload"]) is { } notice) System.Diagnostics.Trace.WriteLine(notice);
                 if (Quotas.ApplyStatusLine(hook["payload"]?["rate_limits"], DateTimeOffset.Now.ToUnixTimeMilliseconds()))
                     QuotaChanged?.Invoke();
                 if ((string?)hook["sessionId"] is { Length: > 0 } sessionId)
@@ -91,7 +93,11 @@ sealed partial class ShellController
             case "spawned":
                 endedAt.Remove(id);
                 HostSessions[id] = hosted with { Pid = (int?)message["pid"] ?? 0 };
-                if (State.Sessions.TryGetValue(id, out var record) && (int?)message["pid"] is { } pid) record.Pid = pid;
+                if (State.Sessions.TryGetValue(id, out var record) && (int?)message["pid"] is { } pid)
+                {
+                    record.Pid = pid;
+                    CheckClientFormat(pid, record.Launch.Provider == "gemini");
+                }
                 // Its tile header names the client it runs.
                 HeaderChanged(id);
                 return;

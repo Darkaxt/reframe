@@ -1,0 +1,10 @@
+{
+  "hookEventName": "Stop",
+  "conversationId": "33333333-3333-4333-8333-333333333333",
+  "transcriptPath": "C:/Users/user/.gemini/antigravity-cli/brain/33333333-3333-4333-8333-333333333333/.system_generated/logs/transcript_full.jsonl",
+  "cwd": "C:/Users/user/project",
+  "modelName": "gemini-example-high",
+  "fullyIdle": true,
+  "terminationReason": "error",
+  "error": " The sample model refused this request. "
+}

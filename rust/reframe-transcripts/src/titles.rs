@@ -116,6 +116,13 @@ mod tests {
     use std::io::Write;
 
     #[test]
+    fn claude_transcript_fixture_reads_the_custom_title() {
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/formats/claude/transcript.jsonl");
+        let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        assert_eq!(latest_title(&text).as_deref(), Some("Sample inventory"));
+    }
+
+    #[test]
     fn the_later_of_custom_and_ai_titles_wins() {
         let custom = r#"{"type":"custom-title","customTitle":" Mine "}"#;
         let ai = r#"{"type":"ai-title","aiTitle":"AI's"}"#;
