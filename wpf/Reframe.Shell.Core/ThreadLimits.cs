@@ -102,8 +102,7 @@ public static class RepoOverlap
             using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
             var start = Math.Max(0, stream.Length - bytes);
             stream.Seek(start, SeekOrigin.Begin);
-            var lines = new StreamReader(stream).ReadToEnd().Split('
-');
+            var lines = new StreamReader(stream).ReadToEnd().Split('\n');
             // The first line read from the middle of the file is a part of one.
             return start > 0 ? lines[1..] : lines;
         }

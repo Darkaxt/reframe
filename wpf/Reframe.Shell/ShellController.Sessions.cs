@@ -280,8 +280,7 @@ sealed partial class ShellController
             .Where(r => r.Id != openerId && r.Name != name && r.Launch.Provider != "gemini" && Runs(r.Id) && StatusOf(r.Id) is "busy" or "background")
             .Select(r => (Name: r.Name ?? r.Id, r.ClaudeSessionId)).ToList();
         if (busy.Count == 0) return;
-        var overlaps = await System.Threading.Tasks.Task.Run(() => RepoOverlap.Overlaps(prompt + "
-" + cwd,
+        var overlaps = await System.Threading.Tasks.Task.Run(() => RepoOverlap.Overlaps(prompt + "\n" + cwd,
             busy.Select(b => (b.Name, (IEnumerable<string>)RepoOverlap.EditedFiles(RepoOverlap.TailLines(FindTranscript(b.ClaudeSessionId))).ToList()))));
         if (overlaps.Count == 0) return;
         System.Diagnostics.Trace.WriteLine($"threads: \"{name}\" shares a working tree with busy {string.Join(", ", overlaps.Select(o => o.Thread).Distinct())}; telling {openerId}");
