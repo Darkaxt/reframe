@@ -102,6 +102,7 @@ sealed partial class ShellController
                 HeaderChanged(id);
                 return;
             case "spawn-failed":
+                Log($"session could not start: {id} the host could not start its process: {(string?)message["message"]}");
                 startErrors[id] = "spawnFailed";
                 break;
             case "exit":
@@ -174,6 +175,17 @@ sealed partial class ShellController
         RefreshTray();
     }
 
+    /// <summary>A long first prompt goes through a file, as long messages do, and Claude Code's command line carries the
+    /// line pointing at it: given whole, a prompt of 9386 characters kept "SplunkVoyager-PS-Analyzer" from starting at all
+    /// (2026-12-14). Once: the record keeps the pointer. A Gemini thread's prompt is typed in, not passed. Whether it changed.</summary>
+    bool FirstPromptThroughFile(SessionRecord record)
+    {
+        if (record.Launch.Provider == "gemini" || record.Used == true
+            || record.Launch.InitialPrompt is not { Length: > LongMessages.InlineLimit } prompt) return false;
+        record.Launch.InitialPrompt = ThroughFile(record, prompt, out _);
+        return record.Launch.InitialPrompt != prompt;
+    }
+
     /// <summary>createSession: checks the folder (offering to create it) and claude, then the session is added to
     /// the window and started. The error the dialog shows (and the WSL distribution without claude), or null.</summary>
     public async Task<(string? Error, string? Distro)> CreateSessionAsync(string windowId, NewSessionRequest request, Func<string, bool> offerToCreate, bool quiet = false)
@@ -184,6 +196,7 @@ sealed partial class ShellController
             return ("folderMissing", null);
         if (Fixture is not null || !Writable) return (null, null);
         var record = NewSession.CreateRecord(request, State.Preferences, Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Now());
+        FirstPromptThroughFile(record);
         SpawnPlans.Plan plan;
         try
         {
@@ -377,6 +390,7 @@ sealed partial class ShellController
             // Its tile was closed meanwhile, or it started. (The host's own session, not Runs: a thread moving to a new
             // client counts as running while this very start brings it back.)
             if (!State.Windows.Any(w => LayoutActions.WindowHasSession(w, sessionId)) || HostSessions.ContainsKey(sessionId) && RunStatus(sessionId) != "ended") return;
+            if (FirstPromptThroughFile(record)) Save();
             var plan = await PlanAsync(record, mode, null);
             if (!plan.Ok)
             {

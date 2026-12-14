@@ -17,14 +17,19 @@ sealed partial class ShellController
     // The model each thread's transcript showed last, and the threads whose model a change of the defaults moved.
     readonly Dictionary<string, string> seenModels = [];
     readonly HashSet<string> movedByDefaults = [];
+    // The same for the effort (EffortSync).
+    readonly Dictionary<string, string> seenEfforts = [];
+    readonly HashSet<string> effortMovedByDefaults = [];
 
     /// <summary>Settings' defaults changed: the threads that follow them take the new ones (at their next start).</summary>
     public void FollowDefaults(IReadOnlyDictionary<string, DialogDefaults> before)
     {
+        var efforts = State.Sessions.ToDictionary(s => s.Key, s => s.Value.Launch.Effort);
         foreach (var (provider, old) in before)
             foreach (var (record, oldModel) in NewSession.FollowDefaults(State, provider, old, NewSession.DefaultsFor(State.Preferences, provider)))
             {
                 if (oldModel != record.Launch.Model) movedByDefaults.Add(record.Id);
+                if (efforts.GetValueOrDefault(record.Id) != record.Launch.Effort) effortMovedByDefaults.Add(record.Id);
                 System.Diagnostics.Trace.WriteLine($"models: {record.Id} follows the new defaults ({record.Launch.Model ?? "default"}, {record.Launch.Effort ?? "default"}, {record.Launch.PermissionMode ?? "default"})");
             }
     }
@@ -36,21 +41,26 @@ sealed partial class ShellController
         {
             var claudeId = record.ClaudeSessionId;
             var known = modelFiles.GetValueOrDefault(claudeId);
-            var (file, model) = await Task.Run(() =>
+            var gemini = record.Launch.Provider == "gemini";
+            var (file, model, effort) = await Task.Run(() =>
             {
                 try
                 {
-                    var path = known ?? (record.Launch.Provider == "gemini" ? Antigravity.TranscriptFile(claudeId)
+                    var path = known ?? (gemini ? Antigravity.TranscriptFile(claudeId)
                         : ClaudeRegistry.TranscriptFile(ClaudeRegistry.Home(), claudeId));
-                    return (path, path is null ? null : ClaudeRegistry.LastModelIn(path));
+                    // A Gemini thread's effort is part of agy's model id, which the model sync keeps.
+                    var effort = path is null || gemini ? null : ModelBadge.ReadTail(path) is { } tail ? ModelBadge.FromTranscriptTail(tail)?.Effort : null;
+                    return (path, path is null ? null : ClaudeRegistry.LastModelIn(path), effort);
                 }
                 catch (Exception e) when (e is IOException or UnauthorizedAccessException)
                 {
-                    return (known, (string?)null);
+                    return (known, (string?)null, (string?)null);
                 }
             });
             if (file is not null) modelFiles[claudeId] = file;
-            if (model is null || !State.Sessions.TryGetValue(sessionId, out record)) return;
+            if (!State.Sessions.TryGetValue(sessionId, out record)) return;
+            if (effort is not null) SyncEffort(record, effort);
+            if (model is null) return;
             if (Takeover.ProviderOfModel(model) is { } provider && provider != (record.Launch.Provider ?? "chatgpt")) return;
             var previous = seenModels.GetValueOrDefault(sessionId);
             seenModels[sessionId] = model;
@@ -78,6 +88,21 @@ sealed partial class ShellController
         {
             syncingModels.Remove(sessionId);
         }
+    }
+
+    /// <summary>An /effort typed in the thread (its last turn ran with another effort) becomes the record's, as a /model does.</summary>
+    void SyncEffort(SessionRecord record, string effort)
+    {
+        var previous = seenEfforts.GetValueOrDefault(record.Id);
+        seenEfforts[record.Id] = effort;
+        var next = EffortSync.Changed(record.Launch.Effort, previous, effort, effortMovedByDefaults.Contains(record.Id));
+        if (previous is not null || next is not null) effortMovedByDefaults.Remove(record.Id);
+        if (next is null) return;
+        NewSession.StopFollowing(record.Launch, "effort");
+        System.Diagnostics.Trace.WriteLine($"models: {record.Id} runs with {next} effort (record said {record.Launch.Effort ?? "default"})");
+        record.Launch.Effort = next;
+        Save();
+        foreach (var window in windows.Values) window.ModelChanged(record.Id);
     }
 
     // ---------- which models there are (ModelCatalog) ----------
