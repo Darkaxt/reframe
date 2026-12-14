@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "ca323ade49492be7561926698b5937c48e85a3d5",
-  "scope": "Survive Windows access-denied host liveness checks during startup",
+  "sourceBase": "c9f99af8c4addf336f57b3126b298e65aea3914f",
+  "scope": "Startup survives inaccessible host PIDs; model/effort sync on background turn ends",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.215.md",
-      "sha256": "b3be39166fe7f30025659d373869ab9ca0712c226e87d07f5e6b95eea6a63d29"
+      "sha256": "68d50b4b10cd93c5ff14e11005e9a55f20bb4329a411072df0a29a9d78b33c4b"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -25,8 +25,20 @@
       "sha256": "8fa11f33076f0039cbfad98cf6c54ee114fa1254295fd74fee772a55f9ebbe85"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
+      "sha256": "019353995fdd898409eae5aee282402111359a012a708b1ef972aebb293b8ef4"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/EffortSyncTests.cs",
+      "sha256": "8d1785ebeb2711826af85b342baccc42b5fa850017b88e5fbbebbc99ebc82014"
+    },
+    {
       "file": "wpf/Reframe.Shell.Tests/HostStartTests.cs",
       "sha256": "c253f5e4d47f25109a724f947e7540b3638ce9349fdea6efea78a440fa721c01"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.cs",
+      "sha256": "41c98a37070b83e7e45dd48f38bdadfe8a200acb1fa2cc8bc7467d640d7578b1"
     }
   ],
   "checksNotYetRun": [
