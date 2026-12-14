@@ -266,8 +266,9 @@ fn tool(catalog: Option<&Catalog>) -> Value {
         "name": "open_thread",
         "description": "Open another Reframe thread: an agent of its own, in a tile the user sees and can take over, \
             running on the provider you choose: OpenAI (GPT, in Claude Code through the local proxy), Claude (Claude Code) \
-            or Gemini (Google's, in the Antigravity CLI). Use it to hand work to another model (when the user asks for \
-            GPT or Gemini, e.g. \"Gemini Neon\" is provider gemini, model gemini-4-neon) or to get a second opinion. It \
+            or Gemini (Google's, in the Antigravity CLI). Use it to hand work to another thread or model, or to get a \
+            second opinion; the delegation standard, where installed, decides when, to whom and at what effort (e.g. \
+            \"Gemini Neon\" is provider gemini, model gemini-4-neon). It \
             starts in this thread's folder, or in folder when its work belongs to another project and that thread's \
             client already trusts it (a thread of that client works or worked there; any other folder would stop at the \
             trust prompt, so Reframe opens it in yours then and tells you), with your prompt, told which thread opened it, and knows nothing else: say the task, the absolute paths it works on, what \
@@ -275,7 +276,7 @@ fn tool(catalog: Option<&Catalog>) -> Value {
             comes to you as a message; do not poll or sleep for it. read_thread shows its work, message_thread talks to \
             it (whatever its provider; SendMessage and ListAgents reach only Claude sessions). Ask it to list the \
             temporary files it makes. Once its delivery is checked, its lessons kept and its temporary files, branches \
-            and scratch cleaned up, delete it with close_thread (action delete). Threads opening threads stop 3 levels \
+            and scratch cleaned up, delete it with close_thread (action delete); a persistent service thread is kept. Threads opening threads stop 3 levels \
             below the user's thread, and a thread runs at most 6 threads it opened at a time; Reframe tells you when \
             the new thread's prompt names a repository another busy thread is editing. The reframe-threads skill, where \
             installed, has the full procedure.",
@@ -346,7 +347,7 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
              Reframe's window is open, and starts with your prompt. Talk to it with message_thread to \"{name}\" and see \
              its work with read_thread (not SendMessage or ListAgents, which reach only Claude sessions). Its replies come \
              to you as messages; do not poll for them. Once its delivery is checked, its lessons kept and its temporary \
-             files cleaned up, delete it with close_thread (action delete).",
+             files cleaned up, delete it with close_thread (action delete), unless it is a persistent service thread.",
             match folder {
                 Some(f) => format!(
                     "{f} if its client trusts that folder already (otherwise in this thread's folder, and a message tells you)"
