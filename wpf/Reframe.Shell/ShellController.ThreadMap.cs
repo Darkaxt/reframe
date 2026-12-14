@@ -29,6 +29,8 @@ sealed partial class ShellController
                 ["id"] = r.Id,
                 ["provider"] = ToolProvider(r),
                 ["model"] = r.Launch.Model,
+                // null: the provider's default effort.
+                ["effort"] = r.Launch.Effort,
                 ["conversationId"] = string.IsNullOrEmpty(r.ClaudeSessionId) ? null : r.ClaudeSessionId,
                 ["pid"] = runs && r.Pid is { } pid ? JsonValue.Create((long)pid) : null,
                 ["status"] = runs ? StatusOf(r.Id) : "ended",

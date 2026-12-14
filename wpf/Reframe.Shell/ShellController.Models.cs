@@ -59,8 +59,10 @@ sealed partial class ShellController
             });
             if (file is not null) modelFiles[claudeId] = file;
             if (!State.Sessions.TryGetValue(sessionId, out record)) return;
-            if (effort is not null) SyncEffort(record, effort);
-            if (model is null) return;
+            // A set_thread_model change not in the client yet: the turn's old model or effort is not the thread's.
+            var (staleModel, staleEffort) = StaleAfterChange(sessionId, model, effort);
+            if (effort is not null && !staleEffort) SyncEffort(record, effort);
+            if (model is null || staleModel) return;
             if (Takeover.ProviderOfModel(model) is { } provider && provider != (record.Launch.Provider ?? "chatgpt")) return;
             var previous = seenModels.GetValueOrDefault(sessionId);
             seenModels[sessionId] = model;
