@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "69348907d65ae7a5685f1d1a80fc5aa56ed30068",
+  "sourceBase": "829744a9d31062ab24c244e439737b7852ee7b7c",
   "scope": "Delegation limits, repository overlap advice, provider format contracts, Continue fix",
   "inputHashes": [
     {
@@ -62,7 +62,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ThreadLimitsTests.cs",
-      "sha256": "30068dc44f4606215c3b73634486e6e11e0d8e7ece3aee12e43bba2a04be558d"
+      "sha256": "5bfff4f3e775b79fa477b10afbf4456ac34ad8848b3d7a3873cb12c1dff059fb"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Formats.cs",
