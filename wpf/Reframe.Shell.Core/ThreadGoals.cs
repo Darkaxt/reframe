@@ -1,16 +1,13 @@
 namespace Reframe.Shell.Core;
 
-/// <summary>A thread's goal (open_thread's goal, set_goal): the condition that must hold before it may stop. A Claude or
-/// GPT thread is given it as Claude Code's own /goal (a check at each stop sends it back to work until the condition
-/// holds; Claude Code keeps it across a resume). agy has no /goal: a Gemini thread is sent back to work by Reframe at
-/// each clean stop (<see cref="Nudge"/>) until the goal is cleared, at most <see cref="MaxNudges"/> times for one goal.</summary>
+/// <summary>A thread's goal (open_thread's goal, set_goal): the condition that must hold before it may stop. Both
+/// clients have their own /goal, and the thread is given it there: Claude Code's checks the condition at each stop
+/// and sends the thread back to work until it holds (it keeps the goal across a resume; only /goal clear ends it);
+/// agy's keeps the thread working until its model marks the goal complete, and cancels it when asked to.</summary>
 public static class ThreadGoals
 {
     /// <summary>Claude Code's /goal takes at most this many characters.</summary>
     public const int MaxLength = 4000;
-
-    /// <summary>How many times a Gemini thread is sent back to work for one goal before Reframe gives up and tells its opener.</summary>
-    public const int MaxNudges = 30;
 
     /// <summary>The condition as one line (what is typed after /goal must not hold an Enter), or null for none.</summary>
     public static string? Normalize(string? goal)
@@ -21,30 +18,26 @@ public static class ThreadGoals
         return line.Length > MaxLength ? line[..MaxLength] : line;
     }
 
-    /// <summary>What to type into a running Claude Code for its goal to match the record's: "/goal ..." or "/goal clear";
-    /// null when it already does, or for a Gemini thread.</summary>
+    /// <summary>agy has no "/goal clear": its goal ends when the user asks it to cancel the goal.</summary>
+    public const string CancelGemini = "[Reframe: the thread that opened you cancelled your /goal. Stop working toward that goal now; cancel it.]";
+
+    /// <summary>What to type into the thread for its goal to match the record's: "/goal ...", or what clears it; null
+    /// when it already matches.</summary>
     public static string? ToType(SessionRecord record)
     {
-        if (record.Launch.Provider == "gemini" || record.Goal == record.GoalSent) return null;
-        return record.Goal is null ? "/goal clear" : "/goal " + record.Goal;
+        if (record.Goal == record.GoalSent) return null;
+        if (record.Goal is { } goal) return "/goal " + goal;
+        return record.Launch.Provider == "gemini" ? CancelGemini : "/goal clear";
     }
 
-    /// <summary>Whether <paramref name="askerId"/> may set <paramref name="goal"/> on <paramref name="target"/>: the thread
-    /// that opened it, the manager thread, or a Gemini thread clearing its own once it holds (Reframe's nudges have no
-    /// check of their own). A Claude or GPT thread does not clear its own /goal: Claude Code's check decides, and it can
-    /// pause the goal when truly blocked.</summary>
-    public static bool MaySet(string askerId, SessionRecord target, string? goal, string? managerThread) =>
-        target.OpenedBy == askerId || managerThread == askerId || (target.Id == askerId && goal is null && target.Launch.Provider == "gemini");
+    /// <summary>Whether the thread can take its /goal now: a running Claude Code idle or busy (/goal runs at once, and
+    /// starts a turn toward the goal when the thread was idle); agy only idle, once its first prompt is in (a slash
+    /// command typed into a busy agy is not taken at once, and the starting turn has no task yet).</summary>
+    public static bool CanTake(SessionRecord record, string status, bool firstPromptPending) =>
+        record.Launch.Provider == "gemini" ? status == "idle" && !firstPromptPending : status is "idle" or "busy";
 
-    /// <summary>Typed into a Gemini thread that stopped with its goal set.</summary>
-    public static string Nudge(string goal, string threadName) =>
-        $"[Reframe: your goal is still set: \"{goal}\". Keep working toward it now, without asking. Once it genuinely holds "
-        + $"(check the real state), clear it with set_goal (name \"{threadName}\", goal \"\") and send your report. If you are "
-        + "blocked on something only another thread or the user can fix, send that report with message_thread and clear the goal.]";
-
-    /// <summary>Told to the opener when a Gemini thread kept stopping with its goal set.</summary>
-    public static string GaveUp(string threadName, string goal) =>
-        $"[Reframe: the Gemini thread \"{threadName}\" stopped {MaxNudges} times with its goal set (\"{goal}\"); Reframe sent "
-        + "it back to work each time and has now cleared the goal. Check its work with read_thread, then set the goal again with set_goal, "
-        + "message it, or take the task over.]";
+    /// <summary>Whether <paramref name="askerId"/> may set the goal of <paramref name="target"/>: the thread that opened
+    /// it, or the manager thread. A thread does not clear its own: its client's goal check decides.</summary>
+    public static bool MaySet(string askerId, SessionRecord target, string? managerThread) =>
+        target.OpenedBy == askerId || managerThread == askerId;
 }

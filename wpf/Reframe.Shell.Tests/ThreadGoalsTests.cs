@@ -19,37 +19,38 @@ public class ThreadGoalsTests
     }
 
     [Fact]
-    public void A_claude_or_gpt_thread_is_given_its_goal_with_slash_goal_once()
+    public void A_thread_is_given_its_goal_with_its_clients_slash_goal_once()
     {
         Assert.Equal("/goal all done", ThreadGoals.ToType(Thread("chatgpt", goal: "all done")));
         Assert.Equal("/goal all done", ThreadGoals.ToType(Thread("anthropic", goal: "all done", sent: "older")));
+        Assert.Equal("/goal all done", ThreadGoals.ToType(Thread("gemini", goal: "all done")));
         Assert.Null(ThreadGoals.ToType(Thread("chatgpt", goal: "all done", sent: "all done")));
-        Assert.Equal("/goal clear", ThreadGoals.ToType(Thread("chatgpt", sent: "all done")));
         Assert.Null(ThreadGoals.ToType(Thread("chatgpt")));
-        // agy has no /goal (it would take it as a prompt): Reframe sends a Gemini thread back to work itself.
-        Assert.Null(ThreadGoals.ToType(Thread("gemini", goal: "all done")));
+        // Cleared: Claude Code's /goal clear; agy has none and cancels its goal when asked to.
+        Assert.Equal("/goal clear", ThreadGoals.ToType(Thread("chatgpt", sent: "all done")));
+        Assert.Equal(ThreadGoals.CancelGemini, ThreadGoals.ToType(Thread("gemini", sent: "all done")));
     }
 
     [Fact]
-    public void Its_opener_or_the_manager_sets_it_and_a_gemini_thread_clears_its_own()
+    public void Claude_code_takes_it_busy_or_idle_and_agy_once_idle_with_its_task()
     {
-        var child = Thread("chatgpt");
-        Assert.True(ThreadGoals.MaySet("opener", child, "x", managerThread: null));
-        Assert.True(ThreadGoals.MaySet("manager", child, "x", managerThread: "manager"));
-        Assert.False(ThreadGoals.MaySet("other", child, "x", managerThread: "manager"));
-        // Claude Code's check decides when a Claude or GPT thread's goal holds; a Gemini thread clears its own.
-        Assert.False(ThreadGoals.MaySet("child", child, null, managerThread: null));
-        Assert.True(ThreadGoals.MaySet("child", Thread("gemini"), null, managerThread: null));
-        Assert.False(ThreadGoals.MaySet("child", Thread("gemini"), "a goal of its own", managerThread: null));
+        Assert.True(ThreadGoals.CanTake(Thread("chatgpt"), "busy", firstPromptPending: false));
+        Assert.True(ThreadGoals.CanTake(Thread("anthropic"), "idle", firstPromptPending: false));
+        Assert.False(ThreadGoals.CanTake(Thread("chatgpt"), "waiting", firstPromptPending: false));
+        Assert.True(ThreadGoals.CanTake(Thread("gemini"), "idle", firstPromptPending: false));
+        Assert.False(ThreadGoals.CanTake(Thread("gemini"), "busy", firstPromptPending: false));
+        Assert.False(ThreadGoals.CanTake(Thread("gemini"), "idle", firstPromptPending: true));
     }
 
     [Fact]
-    public void A_gemini_thread_is_told_how_to_finish()
+    public void Its_opener_or_the_manager_sets_it()
     {
-        var nudge = ThreadGoals.Nudge("all done", "Render");
-        Assert.Contains("\"all done\"", nudge);
-        Assert.Contains("set_goal (name \"Render\", goal \"\")", nudge);
-        Assert.Contains(ThreadGoals.MaxNudges.ToString(), ThreadGoals.GaveUp("Render", "all done"));
+        var child = Thread("gemini");
+        Assert.True(ThreadGoals.MaySet("opener", child, managerThread: null));
+        Assert.True(ThreadGoals.MaySet("manager", child, managerThread: "manager"));
+        Assert.False(ThreadGoals.MaySet("other", child, managerThread: "manager"));
+        // Its client's goal check decides when it holds, not the thread.
+        Assert.False(ThreadGoals.MaySet("child", child, managerThread: null));
     }
 
     [Fact]

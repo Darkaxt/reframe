@@ -635,19 +635,20 @@ fn rename_tool() -> Value {
 }
 
 const GOAL_DESCRIPTION: &str = "A goal: the condition that must hold before the thread may stop, e.g. \"every image \
-    listed in D:/x/plan.md exists in D:/x/out and the report is sent\". A Claude or GPT thread gets it as Claude Code's \
-    /goal (a check at each stop sends it back to work until the condition holds; it can pause the goal itself when \
-    truly blocked); a Gemini thread is sent back to work by Reframe at each stop until it, or you, clears the goal \
-    with set_goal. Use it for batches a thread must finish without stopping after each item. At most 4000 characters.";
+    listed in D:/x/plan.md exists in D:/x/out and the report is sent\". The thread gets it as its client's own /goal, \
+    which keeps it working until the goal holds: Claude Code's (Claude, GPT) checks the condition at each stop, and the \
+    thread can pause it when truly blocked; agy's (Gemini) runs until its model marks the goal complete. A Gemini \
+    thread gets it once its first turn with your prompt has ended. Use it for batches a thread must finish without \
+    stopping after each item. At most 4000 characters.";
 
 fn goal_tool() -> Value {
     json!({
         "name": "set_goal",
         "description": "Set, change or clear the goal of a Reframe thread you opened (or the manager thread for any): the \
-            condition that must hold before it may stop (see open_thread's goal). A running Claude or GPT thread gets it \
-            as /goal at once; one not running, when it next starts. An empty goal clears it. A Gemini thread clears its \
-            own goal once it holds; a Claude or GPT thread cannot (its /goal check decides, and it can pause the goal \
-            when truly blocked). A message tells you the outcome.",
+            condition that must hold before it may stop (see open_thread's goal). A running thread gets it as /goal at \
+            once (a Gemini thread when it is next idle); one not running, when it next starts. An empty goal clears it. \
+            A thread does not set or clear its own goal: its client's goal check decides when it holds. A message tells \
+            you the outcome.",
         "inputSchema": {
             "type": "object",
             "properties": {

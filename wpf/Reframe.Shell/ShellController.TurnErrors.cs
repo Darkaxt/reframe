@@ -17,9 +17,6 @@ sealed partial class ShellController
         var error = (string?)hook["payload"]?["error"];
         switch (turnErrors.Stopped(id, error))
         {
-            case GeminiTurnErrors.Action.None when string.IsNullOrWhiteSpace(error):
-                GeminiGoalStopped(record);
-                break;
             case GeminiTurnErrors.Action.Retry:
                 System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" stopped on an error ({error}); having it continue");
                 _ = TypeIntoAsync(id, GeminiTurnErrors.Retry(error!));
