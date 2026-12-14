@@ -138,6 +138,99 @@ pub fn run(args: &[String]) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use reframe_sessions::{Lookup, Notify, Status, Tracker};
+    use std::path::Path;
+
+    const AGY_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/formats/agy");
+    const CONVERSATION: &str = "33333333-3333-4333-8333-333333333333";
+
+    fn fixture_hook(file: &str) -> Value {
+        let path = Path::new(AGY_FIXTURES).join("hooks").join(file);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn agy_hook_fixtures_map_conversation_to_idle_busy_background_and_done() {
+        let mut tracker = Tracker::new(
+            Lookup::Agy {
+                conversation_id: "".into(),
+            },
+            1,
+            0.0,
+            None,
+        );
+        for (file, event, expected_event, status, background, notify) in [
+            (
+                "SessionStart.json",
+                "SessionStart",
+                "SessionStart",
+                Status::Idle,
+                false,
+                None,
+            ),
+            (
+                "PreInvocation.json",
+                "PreInvocation",
+                "UserPromptSubmit",
+                Status::Busy,
+                false,
+                None,
+            ),
+            ("Stop-background.json", "Stop", "Stop", Status::Idle, true, None),
+            ("Stop.json", "Stop", "Stop", Status::Idle, false, Some(Notify::Done)),
+        ] {
+            let (mapped, body) = translate(event, &fixture_hook(file)).unwrap();
+            assert_eq!(mapped, expected_event, "{file}");
+            assert_eq!(body["hook_event_name"], expected_event, "{file}");
+            assert_eq!(body["session_id"], CONVERSATION, "{file}: conversationId");
+            assert_eq!(body["cwd"], "C:/Users/user/project", "{file}: cwd");
+            assert_eq!(body["model"], "gemini-example-high", "{file}: modelName");
+            assert_eq!(
+                body["transcript_path"],
+                format!("C:/Users/user/.gemini/antigravity-cli/brain/{CONVERSATION}/.system_generated/logs/transcript_full.jsonl"),
+                "{file}: transcriptPath"
+            );
+            assert!(body.get("error").is_none(), "{file}");
+            assert_eq!(
+                body.get("background"),
+                background.then(|| json!(true)).as_ref(),
+                "{file}: fullyIdle"
+            );
+            let update = tracker.hook(mapped, &body).unwrap();
+            assert_eq!(update.claude_session_id.as_deref(), Some(CONVERSATION), "{file}");
+            assert_eq!(
+                (update.status, update.background, update.notify),
+                (status, background, notify),
+                "{file}"
+            );
+        }
+    }
+
+    #[test]
+    fn agy_stop_error_fixture_preserves_the_error_for_the_shell() {
+        let (event, body) = translate("Stop", &fixture_hook("Stop-error.json")).unwrap();
+        assert_eq!(event, "Stop");
+        assert_eq!(body["error"], "The sample model refused this request.");
+    }
+
+    #[test]
+    fn agy_pre_tool_use_fixture_translates_the_tool_command_and_cwd() {
+        assert_eq!(
+            guard_payload(&fixture_hook("PreToolUse.json")).unwrap(),
+            json!({ "tool_name": "Bash", "tool_input": { "command": "echo sample" }, "cwd": "C:/Users/user/project/examples" })
+        );
+    }
+
+    #[test]
+    fn agy_sub_conversation_fixture_is_filtered_by_its_first_line() {
+        let mut input = fixture_hook("SessionStart.json");
+        let file = Path::new(AGY_FIXTURES)
+            .join("brain/44444444-4444-4444-8444-444444444444/.system_generated/logs/transcript_full.jsonl");
+        assert!(file.is_file(), "missing fixture: {}", file.display());
+        input["transcriptPath"] = json!(file.to_string_lossy());
+        assert!(is_subagent(&input));
+    }
 
     #[test]
     fn agy_hooks_become_the_status_events() {

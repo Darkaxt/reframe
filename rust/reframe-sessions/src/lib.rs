@@ -467,6 +467,56 @@ pub fn update_json(session_id: &str, instance: u64, update: &Update, revision: u
 mod tests {
     use super::*;
 
+    fn claude_hook_fixture(file: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/formats/claude/hooks")
+            .join(file);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn claude_hook_fixtures_bind_session_and_drive_busy_waiting_and_idle() {
+        const ID: &str = "11111111-1111-4111-8111-111111111111";
+        let mut tracker = Tracker::new(Lookup::Direct { home: PathBuf::new() }, 1, 0.0, None);
+        for (file, event, status, notify) in [
+            ("SessionStart.json", "SessionStart", Status::Idle, None),
+            ("UserPromptSubmit.json", "UserPromptSubmit", Status::Busy, None),
+            (
+                "Notification.json",
+                "Notification",
+                Status::Waiting,
+                Some(Notify::Waiting),
+            ),
+            ("Stop.json", "Stop", Status::Idle, Some(Notify::Done)),
+        ] {
+            let update = tracker.hook(event, &claude_hook_fixture(file)).unwrap();
+            assert_eq!(update.claude_session_id.as_deref(), Some(ID), "{file}: session_id");
+            assert_eq!(
+                (update.status, update.notify, update.background),
+                (status, notify, false),
+                "{file}"
+            );
+        }
+        assert_eq!(
+            tracker.hook("Notification", &claude_hook_fixture("Notification-idle.json")),
+            None
+        );
+    }
+
+    #[test]
+    fn claude_status_line_fixture_binds_the_session_without_changing_status() {
+        let mut tracker = Tracker::new(Lookup::Direct { home: PathBuf::new() }, 1, 0.0, None);
+        let payload = claude_hook_fixture("StatusLine.json");
+        let update = tracker.hook("StatusLine", &payload).unwrap();
+        assert_eq!(
+            update.claude_session_id.as_deref(),
+            Some("11111111-1111-4111-8111-111111111111")
+        );
+        assert_eq!((update.status, update.notify), (Status::Starting, None));
+        assert_eq!(tracker.hook("StatusLine", &payload), None);
+    }
+
     fn entry(status: Option<&str>, session_id: &str) -> Entry {
         Entry {
             pid: 7.0,

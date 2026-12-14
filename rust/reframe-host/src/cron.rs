@@ -131,6 +131,45 @@ fn tag_job(thread: &str, payload: &Value) -> Option<Value> {
 mod tests {
     use super::*;
 
+    fn claude_hook_fixture(file: &str) -> Value {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/formats/claude/hooks")
+            .join(file);
+        let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    #[test]
+    fn claude_pre_tool_use_fixture_reads_the_cron_tool_and_its_input() {
+        let Some(Answer::Reply(reply)) = answer("example", "PreToolUse", &claude_hook_fixture("PreToolUse.json"))
+        else {
+            panic!("expected a rewritten CronCreate input");
+        };
+        let input = &reply["hookSpecificOutput"]["updatedInput"];
+        assert_eq!(
+            input["prompt"],
+            "[Reframe: a scheduled job of the thread example]\nCount the sample tiles."
+        );
+        assert_eq!(input["cron"], "5 6 * * *");
+        assert_eq!(input["durable"], true);
+    }
+
+    #[test]
+    fn claude_user_prompt_submit_fixture_routes_a_tagged_prompt_to_its_owner() {
+        let Some(Answer::HandOff { reply, to }) = answer(
+            "example",
+            "UserPromptSubmit",
+            &claude_hook_fixture("UserPromptSubmit.json"),
+        ) else {
+            panic!("expected a handoff for another thread's scheduled prompt");
+        };
+        assert_eq!(reply["decision"], "block");
+        assert_eq!(to, vec![(
+            "22222222-2222-4222-8222-222222222222".to_string(),
+            "[Reframe: a scheduled job of the thread 22222222-2222-4222-8222-222222222222]\nCount the sample tiles.".to_string(),
+        )]);
+    }
+
     fn create(prompt: &str) -> Value {
         json!({ "hook_event_name": "PreToolUse", "tool_name": "CronCreate",
             "tool_input": { "cron": "7,27,47 * * * *", "durable": true, "recurring": true, "prompt": prompt } })

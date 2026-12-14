@@ -1,0 +1,12 @@
+{
+  "session_id": "11111111-1111-4111-8111-111111111111",
+  "transcript_path": "C:/Users/user/.claude/projects/example/11111111-1111-4111-8111-111111111111.jsonl",
+  "cwd": "C:/Users/user/project",
+  "version": "0.0.1",
+  "model": { "id": "claude-example-1", "display_name": "Example Model" },
+  "effort": { "level": "high" },
+  "rate_limits": {
+    "five_hour": { "used_percentage": 24.5, "resets_at": 1893456000 },
+    "seven_day": { "used_percentage": 13, "resets_at": 1893974400 }
+  }
+}

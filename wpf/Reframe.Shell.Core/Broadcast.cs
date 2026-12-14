@@ -40,7 +40,7 @@ public static class Broadcast
     public readonly record struct Target(string SessionId, bool Interrupt);
 
     /// <summary>The threads among <paramref name="sessions"/> the message goes to. Pause: those at work (busy, or with
-    /// a command in the background). Continue: those paused from here that are idle now. Clean up and the user's own:
+    /// a command in the background). Continue: those paused from here that stopped (idle, or with a command in the background). Clean up and the user's own:
     /// every thread that runs and can be typed into.</summary>
     public static List<Target> Targets(string kind, IEnumerable<string> sessions, Func<string, string> statusOf, IReadOnlySet<string> paused)
     {
@@ -51,7 +51,8 @@ public static class Broadcast
             var fits = kind switch
             {
                 Pause => status is "busy" or "background",
-                Continue => paused.Contains(id) && status is "idle" or "scheduled",
+                // Pause moves a busy thread's command to the background (Ctrl+B): a paused thread often stops with it there.
+                Continue => paused.Contains(id) && status is "idle" or "scheduled" or "background",
                 _ => status is "idle" or "scheduled" or "busy" or "background",
             };
             if (fits) targets.Add(new Target(id, status == "busy"));
@@ -76,7 +77,7 @@ public static class Broadcast
     public static string NoTarget(string kind) => kind switch
     {
         Pause => "No running thread is at work right now.",
-        Continue => "No thread paused from here is idle now.",
+        Continue => "No thread paused from here has stopped yet (threads waiting on a question are left alone).",
         _ => "No running thread can take a message right now (threads waiting on a question are left alone).",
     };
 }

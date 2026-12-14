@@ -275,7 +275,9 @@ fn tool(catalog: Option<&Catalog>) -> Value {
             comes to you as a message; do not poll or sleep for it. read_thread shows its work, message_thread talks to \
             it (whatever its provider; SendMessage and ListAgents reach only Claude sessions). Ask it to list the \
             temporary files it makes. Once its delivery is checked, its lessons kept and its temporary files, branches \
-            and scratch cleaned up, delete it with close_thread (action delete). The reframe-threads skill, where \
+            and scratch cleaned up, delete it with close_thread (action delete). Threads opening threads stop 3 levels \
+            below the user's thread, and a thread runs at most 6 threads it opened at a time; Reframe tells you when \
+            the new thread's prompt names a repository another busy thread is editing. The reframe-threads skill, where \
             installed, has the full procedure.",
         "inputSchema": {
             "type": "object",

@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7f397513fb205804ce7fc7c7bfff722425c9070c",
-  "scope": "Nested threads are listed in their topmost opener's project",
+  "sourceBase": "829744a9d31062ab24c244e439737b7852ee7b7c",
+  "scope": "Delegation limits, repository overlap advice, provider format contracts, Continue fix",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.208.md",
-      "sha256": "4f155a58569902ff7912a8960b035a5bb555dd8dbb0ea379a52489d6727848de"
+      "file": "docs/releases/v0.11.0-claudegpt.209.md",
+      "sha256": "121054767b546e052756242fa42d93013717bd778ebe2f8127405b69b2dcb691"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,15 +18,59 @@
     },
     {
       "file": "package.json",
-      "sha256": "140a4377166f26510cc02b7791e5fb1c1b7cf0451e58bc662297e78d30354d9b"
+      "sha256": "5d45d9fed9b64c5fa67be5c7fbb8dbdc2eba23db5abc916d2b144f6de1ca14bf"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/SidebarView.cs",
-      "sha256": "0026f9fa57b21473a81718567a0ae3841182e752efdfb8619c3f1e5cbb9cefa8"
+      "file": "rust/reframe-host/src/agyhook.rs",
+      "sha256": "addbe47e8f1bb10a72c90aa05ce6b3a1fbbfcbb86f9fb1c0b9bacbd3f89f6577"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/SubagentTreeTests.cs",
-      "sha256": "1a954497f5659d42d9c46fc672e70d8b45cd6a96ac89211ec5506cc5a33e5588"
+      "file": "rust/reframe-host/src/cron.rs",
+      "sha256": "474cd72e8eb8b601eae1256172aac8f55dcbd3fc6b187fe27c4ce6eb6ef44475"
+    },
+    {
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "d745043cc2f9466d520d7f742f47f3ac8d6aaf847263893ac285b6721c08a93d"
+    },
+    {
+      "file": "rust/reframe-sessions/src/lib.rs",
+      "sha256": "126dedf34b1eab2b1686b47adcb025c58935921f3362082feaa696ec39c40e47"
+    },
+    {
+      "file": "rust/reframe-transcripts/src/titles.rs",
+      "sha256": "5f648cffe0f7fb3ab01f3c7eb45e47bc6e377f92525cf08cbc3472216ebbbaca"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Broadcast.cs",
+      "sha256": "ce8cff6a32dc8f6ece31889a8fd2bb0fcc25e1a668f2915bc98f135442d3f357"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ProviderFormats.cs",
+      "sha256": "8cafd4411dd7e8e4997ac2af8632eb954b80fc9e9347d7f49fa65364e8663de1"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ThreadLimits.cs",
+      "sha256": "6afbb7bda1182f90374f1f9e5e98b832331aaff09e855c105ab34c9f1ed5a3b0"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/BroadcastTests.cs",
+      "sha256": "c3177f0262f9438321702e6d76c5ee23d6b84043e8c1b5b4e53211dc1f86da57"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ProviderFormatTests.cs",
+      "sha256": "fde8acaa159d0ede3fa9104349e52d81dadaa7079869268ca98f387dd57b3bef"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ThreadLimitsTests.cs",
+      "sha256": "5bfff4f3e775b79fa477b10afbf4456ac34ad8848b3d7a3873cb12c1dff059fb"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Formats.cs",
+      "sha256": "09a98453948bafc41e56d8604d50529f5280f081a95f60a76eb712539e495f6c"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "0a7f088f351d71008778761175882094248a19bf87f91f5d2de2f91dc93b2570"
     }
   ],
   "checksNotYetRun": [
