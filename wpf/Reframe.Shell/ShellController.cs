@@ -259,6 +259,7 @@ sealed partial class ShellController
         FollowSpawns(connection);
         services.StatusChanged += changed => Ui.InvokeAsync(() =>
         {
+            var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
             // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
             if (changed.Status != "idle" && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
@@ -282,7 +283,7 @@ sealed partial class ShellController
             WakeupStatusChanged(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);
             if (changed.Notify is "done" or "waiting") Notify(changed.SessionId, changed.Notify);
-            if (changed.Notify == "done") _ = SyncModelAsync(changed.SessionId);
+            if (TurnEnd.Ended(before, changed)) _ = SyncModelAsync(changed.SessionId);
             RefreshTray();
         });
         foreach (var session in connection.Welcome.Sessions) HostSessions[session.SessionId] = session;

@@ -29,3 +29,27 @@ public class EffortSyncTests
         Assert.Null(EffortSync.Changed("low", null, null, movedByDefaults: false));
     }
 }
+
+public class TurnEndTests
+{
+    static SessionStatus S(string status, string? notify = null) => new("s", 1, status, null, null, null, notify);
+
+    [Fact]
+    public void A_turn_that_ends_with_background_work_running_is_read_too()
+    {
+        // A thread that always leaves a shell or monitor running never gets "done": its /model and /effort must still sync.
+        Assert.True(TurnEnd.Ended(S("busy"), S("background")));
+        Assert.True(TurnEnd.Ended(S("busy"), S("idle", "done")));
+        Assert.True(TurnEnd.Ended(null, S("background")));
+    }
+
+    [Fact]
+    public void Repeated_background_statuses_are_one_turn_end()
+    {
+        Assert.False(TurnEnd.Ended(S("background"), S("background")));
+        // Its background work ending later says "done": read again (cheap, and it may have run another turn).
+        Assert.True(TurnEnd.Ended(S("background"), S("idle", "done")));
+        Assert.False(TurnEnd.Ended(S("idle"), S("busy")));
+        Assert.False(TurnEnd.Ended(S("busy"), S("waiting", "waiting")));
+    }
+}

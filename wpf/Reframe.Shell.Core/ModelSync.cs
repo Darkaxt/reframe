@@ -39,3 +39,12 @@ public static class EffortSync
         return stored is not null && !movedByDefaults ? seen : null;
     }
 }
+
+/// <summary>When a thread's turn ended, so its transcript is read for the model and effort it ran with: at "done", and
+/// also when it stops with background work still running (a thread that always leaves a shell or a monitor running never
+/// gets "done", and its /model or /effort would never reach its record or its header).</summary>
+public static class TurnEnd
+{
+    public static bool Ended(SessionStatus? before, SessionStatus now) =>
+        now.Notify == "done" || (now.Status == "background" && before?.Status != "background");
+}
