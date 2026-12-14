@@ -70,6 +70,26 @@ public class LongMessagesTests
     }
 
     [Fact]
+    public void A_first_prompt_goes_through_a_file_however_short_and_only_once()
+    {
+        var dir = TempDir();
+        try
+        {
+            var text = "[opened by the Reframe thread \"A\"]\nanalyse this script";
+            var line = LongMessages.Prepare(text, dir, DateTimeOffset.Now, inlineLimit: 0)!;
+            Assert.StartsWith("[opened by the Reframe thread \"A\"]\n[Reframe: the message (", line);
+            Assert.DoesNotContain("analyse this script", line);
+            Assert.True(LongMessages.IsPointer(line));
+            Assert.False(LongMessages.IsPointer(text));
+            Assert.False(LongMessages.IsPointer("hello"));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
     public void Old_files_are_removed()
     {
         var dir = TempDir();
