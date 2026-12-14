@@ -277,6 +277,7 @@ sealed partial class ShellController
             TaskActivityChanged(changed.SessionId);
             ReportStatusChanged(changed.SessionId);
             SyncGoals();
+            SyncModelChanges();
             MessageFilesStatusChanged(changed.SessionId);
             FirstPromptStatusChanged(changed.SessionId);
             BackgroundStatusChanged(changed.SessionId);

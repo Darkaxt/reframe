@@ -207,43 +207,51 @@ sealed partial class ShellController
 
     async Task MoveClientAsync(string id, string target)
     {
-        if (!State.Sessions.TryGetValue(id, out var record) || !HostSessions.TryGetValue(id, out var hosted)) return;
-        if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is not { } window) return;
+        if (!HostSessions.TryGetValue(id, out var hosted) || !State.Windows.Any(w => LayoutActions.WindowHasSession(w, id))) return;
         var from = clientExes.GetValueOrDefault(hosted.Pid);
+        clientMovedTo[id] = target;
+        Trace.WriteLine($"clients: moving {id} from {ClientLabel(from)} to {ClientLabel(target)}");
+        if (await RestartAsync(id, "clients", ClientLabel(target)))
+            clientGcDue = true;
+    }
+
+    /// <summary>Ends a running thread's client and resumes its conversation in a new one, in the same window (a move to
+    /// another client; a Gemini thread's new model). A wake-up it had is carried over. True when it runs again.</summary>
+    async Task<bool> RestartAsync(string id, string log, string onto)
+    {
+        if (!State.Sessions.TryGetValue(id, out var record) || !HostSessions.TryGetValue(id, out var hosted)) return false;
+        if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is not { } window) return false;
         var wake = WakeupOf(id);
         clientMoving.Add(id);
-        clientMovedTo[id] = target;
         try
         {
-            Trace.WriteLine($"clients: moving {id} from {ClientLabel(from)} to {ClientLabel(target)}");
             HostSessions.Remove(id);
             EndInHost(id, hosted);
             HostStatus.Remove(id);
             HeaderChanged(id);
             // Resumed only once its old client has exited: until then the conversation runs elsewhere.
             if (!await ExitedAsync(hosted.Pid, TimeSpan.FromSeconds(15)))
-                Trace.WriteLine($"clients: {id}: its old client (pid {hosted.Pid}) did not exit in 15 s; resuming anyway");
-            if (Quitting || !State.Sessions.ContainsKey(id)) return;
+                Trace.WriteLine($"{log}: {id}: its old client (pid {hosted.Pid}) did not exit in 15 s; resuming anyway");
+            if (Quitting || !State.Sessions.ContainsKey(id)) return false;
             record.Lifecycle = "open";
             await StartOrTakeOverAsync(id, "resume", window.Id);
             if (!HostSessions.ContainsKey(id))
             {
-                Trace.WriteLine($"clients: {id} did not start again on {ClientLabel(target)}: {startErrors.GetValueOrDefault(id) ?? "unknown"}");
+                Trace.WriteLine($"{log}: {id} did not start again on {onto}: {startErrors.GetValueOrDefault(id) ?? "unknown"}");
+                return false;
             }
-            else
+            Trace.WriteLine($"{log}: {id} runs on {onto}");
+            if (wake is not null)
             {
-                Trace.WriteLine($"clients: {id} runs on {ClientLabel(target)}");
-                clientGcDue = true;
-                if (wake is not null)
-                {
-                    carriedWakeups[id] = wake;
-                    Trace.WriteLine($"clients: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
-                }
+                carriedWakeups[id] = wake;
+                Trace.WriteLine($"{log}: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
             }
+            return true;
         }
         catch (Exception e)
         {
-            Trace.WriteLine($"clients: moving {id} failed: {e.Message}");
+            Trace.WriteLine($"{log}: restarting {id} failed: {e.Message}");
+            return false;
         }
         finally
         {

@@ -94,6 +94,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
                 move_tool(),
                 rename_tool(),
                 goal_tool(),
+                model_tool(),
             ];
             if tasks.is_some() {
                 tools.push(list_tool());
@@ -118,6 +119,9 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
             rename_thread(&message["params"]["arguments"], post)
         }
         "tools/call" if message["params"]["name"] == "set_goal" => set_goal(&message["params"]["arguments"], post),
+        "tools/call" if message["params"]["name"] == "set_thread_model" => {
+            set_model(&message["params"]["arguments"], post)
+        }
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
             None => text_result(true, "Reframe gave this thread no thread list."),
@@ -689,6 +693,60 @@ fn set_goal(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
     )
 }
 
+fn model_tool() -> Value {
+    json!({
+        "name": "set_thread_model",
+        "description": "Change the model or reasoning effort of a Reframe thread you opened (or the manager thread for             any), for example a reviewer opened at the wrong effort. Give model, reasoning_effort or both; the same             names as open_thread's. The thread keeps its conversation: a running Claude or ChatGPT thread is given             /model and /effort once it is idle; a running Gemini thread (its effort is part of agy's model id) is             restarted on the new model once it is idle and resumes its conversation; a thread not running starts with             it next time. list_threads shows each thread's model and effort. A message tells you the outcome.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The thread, as Reframe shows it (or its id)." },
+                "model": { "type": "string", "description": "The new model, as open_thread names it (for gemini the family, e.g. gemini-4-neon). Leave out to keep it." },
+                "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "The new reasoning effort. Leave out to keep it." },
+            },
+            "required": ["name"],
+        },
+    })
+}
+
+fn set_model(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+    let text = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let Some(name) = text("name") else {
+        return text_result(true, "Give the thread's name.");
+    };
+    let model = text("model");
+    let effort = match text("reasoning_effort").or_else(|| text("effort")) {
+        None => None,
+        Some(e @ ("low" | "medium" | "high" | "xhigh" | "max")) => Some(e),
+        Some(other) => {
+            return text_result(
+                true,
+                &format!("{other} is not an effort: low, medium, high, xhigh or max."),
+            )
+        }
+    };
+    if model.is_none() && effort.is_none() {
+        return text_result(true, "Give a model, a reasoning_effort or both.");
+    }
+    if !post(
+        json!({ "setModel": name, "model": model, "effort": effort })
+            .to_string()
+            .as_bytes(),
+    ) {
+        return text_result(true, "Reframe's host did not take the request (is Reframe running?).");
+    }
+    text_result(
+        false,
+        &format!("Reframe was asked to change the model or effort of \"{name}\". A message tells you the outcome."),
+    )
+}
+
 fn rename_thread(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
     let text = |key: &str| {
         arguments
@@ -714,7 +772,7 @@ fn list_tool() -> Value {
         "name": "list_threads",
         "description": "The threads Reframe has, as JSON: for each its name (as Reframe shows it), id (also its client's \
             REFRAME_SESSION environment variable), provider and model, conversationId (the Claude session or agy \
-            conversation), pid of its client while it runs, status (idle, busy, waiting, ended), folder, and for a Gemini \
+            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), folder, and for a Gemini \
             thread its hookFolder (where its agy runs). Read from the file Reframe keeps, threads.json in its profile, \
             which tools outside Reframe can read too. message_thread, read_thread and close_thread also take an id or \
             conversationId as the name.",
@@ -842,6 +900,43 @@ mod tests {
         );
         let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
         assert_eq!(refused["result"]["isError"], true);
+    }
+
+    #[test]
+    fn changes_a_threads_model_or_effort() {
+        let mut posted = Vec::new();
+        let call = rpc(
+            "tools/call",
+            json!({ "name": "set_thread_model", "arguments": { "name": " Review ", "reasoning_effort": "medium" } }),
+        );
+        let result = answer(&call, None, &mut |body| {
+            posted.push(serde_json::from_slice::<Value>(body).unwrap());
+            true
+        })
+        .unwrap();
+        assert_eq!(result["result"]["isError"], false);
+        assert_eq!(
+            posted,
+            [json!({ "setModel": "Review", "model": null, "effort": "medium" })]
+        );
+        for arguments in [
+            json!({ "name": "Review" }),
+            json!({ "name": "Review", "reasoning_effort": "turbo" }),
+            json!({ "model": "opus" }),
+        ] {
+            let bad = rpc(
+                "tools/call",
+                json!({ "name": "set_thread_model", "arguments": arguments }),
+            );
+            let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
+            assert_eq!(refused["result"]["isError"], true);
+        }
+        let list = answer(&rpc("tools/list", json!({})), None, &mut |_| true).unwrap();
+        assert!(list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "set_thread_model"));
     }
 
     #[test]
@@ -1073,7 +1168,7 @@ mod tests {
         let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
         assert_eq!(bare["result"]["instructions"], MESSAGING);
         let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 13);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 14);
         let call = rpc(
             "tools/call",
             json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),
