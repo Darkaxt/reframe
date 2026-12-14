@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "9d64e03cc087b127136c849f8157e50976d5a197",
+  "sourceBase": "3cb615f93eaae9b5adfdc1a9be9c9b55d50e6ff9",
   "scope": "Goals for threads: open_thread goal and set_goal",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.214.md",
-      "sha256": "662458069902d3f7e89a92ede242a2c3a482f58a8f8430c410123380b38e08e5"
+      "sha256": "9521133a20098d9cae6ec0d57396e1bcb419f4a6c16f5ca4f23463d49bb00587"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "2b33576aa697e298bc742fe15eda9621171dc36a601bc28cf0226d9b2e65a847"
+      "sha256": "7fd46d481787a0951b60046e63ceba9bceb70c6980283bb80efb7b72b25939e0"
     },
     {
       "file": "wpf/Reframe.Shell.Core/AppState.cs",
@@ -38,15 +38,15 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ThreadGoals.cs",
-      "sha256": "5e96db27647a1c21dde5dd17a57196e3127a6f876981664334992af1384328d1"
+      "sha256": "79341e43da24aff2e1a012c43de6a6fa888011b98554b9f116befbf7eb9aec41"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ThreadGoalsTests.cs",
-      "sha256": "5bee7be1630779abee2d4594e9c2d54c4972dd91c0e414da16ee35694007d002"
+      "sha256": "659af847adcd73989fb806d1f0a6f9319c405b0baa2c3427629f411f78a20434"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Goals.cs",
-      "sha256": "4cd5fe4fcb92ab435c20b3f77ae631635ee17a989abf070a811efb16a90133a3"
+      "sha256": "219dc33a790d53699c0d95acb1769b23a595f132739f85d0c3caa77bb2398391"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
@@ -55,10 +55,6 @@
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
       "sha256": "806f345f1249a09b2051165bb58edef2b7c6fab4a4ea1f8d8bb300e2fa7025a8"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.TurnErrors.cs",
-      "sha256": "3269fa283ac07fe833edfc72cbdb0ae2f9f61b902200ddcf55942343756bad47"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
