@@ -59,6 +59,36 @@ public class HostStartTests
     }
 
     [Fact]
+    public async Task An_inaccessible_descriptor_pid_does_not_prevent_an_authenticated_attach()
+    {
+        // PID 0 is Windows' Idle process: opening it to check HasExited is denied, even to administrators.
+        // A saved host PID may likewise have been reused by a protected process. Discovery must not crash or
+        // declare an inaccessible host dead; its authenticated pipe handshake decides whether it is usable.
+        await using var host = new FakeHost(launch: true, pid: 0);
+        var result = await ShellAttach.AttachAsync(host.ProfileDir, takeOver: false,
+            start: (_, _, _) => throw new InvalidOperationException("started a second host"));
+        try
+        {
+            Assert.True(result.Outcome == AttachOutcome.Attached, result.Message);
+            Assert.True(result.Connection!.CanStartSessions);
+            Assert.Equal("s1", Assert.Single(result.Connection.Welcome.Sessions).SessionId);
+            Assert.DoesNotContain(host.Requests, r => (string?)r["type"] is "shutdown" or "dispose");
+        }
+        finally
+        {
+            if (result.Connection is { } connection) await connection.DisposeAsync();
+            result.Lock?.Dispose();
+        }
+    }
+
+    [Fact]
+    public async Task An_absent_descriptor_pid_is_still_ignored()
+    {
+        await using var host = new FakeHost(launch: true, pid: -1);
+        Assert.Empty(HostFiles.ReadDescriptors(HostFiles.HostDir(host.ProfileDir)));
+    }
+
+    [Fact]
     public async Task A_host_of_another_build_keeps_its_sessions_beside_a_current_one_started_for_new_ones()
     {
         // Same release line, but its files differ from the ones this shell ships (a Rust-side change): it can start
