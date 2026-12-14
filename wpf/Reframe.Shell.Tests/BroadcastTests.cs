@@ -23,9 +23,11 @@ public class BroadcastTests
     }
 
     [Fact]
-    public void ContinueGoesOnlyToThreadsPausedFromHereThatAreIdleNow()
+    public void ContinueGoesOnlyToThreadsPausedFromHereThatStopped()
     {
         Assert.Equal([new("pausedIdle", false)], Targets(Broadcast.Continue, "pausedIdle", "pausedBusy", "waiting"));
+        // Pause moved its command to the background (Ctrl+B): it stopped with the command there.
+        Assert.Equal([new("bg", false)], Targets(Broadcast.Continue, "bg"));
         Assert.Empty(Targets(Broadcast.Continue));
     }
 
