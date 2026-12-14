@@ -27,6 +27,7 @@ sealed partial class ShellController
     string? adoptionFile;
     DateTime adoptionWritten;
     string? adoptedVersion;
+    string? adoptedSha;
     string? adoptionScript;
     readonly Dictionary<string, string> adoptedBinaries = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Executable of each client process (by pid): it never changes while the process lives.</summary>
@@ -156,13 +157,17 @@ sealed partial class ShellController
             foreach (var (provider, node) in clients)
                 if ((string?)node?["binary"] is { Length: > 0 } binary) adoptedBinaries[provider] = Path.GetFullPath(binary);
             var before = adoptedVersion;
+            var beforeSha = adoptedSha;
             adoptedVersion = (string?)root["version"];
+            adoptedSha = (string?)root["sha256"];
             adoptionScript = (string?)root["adoptedBy"];
             adoptionWritten = written;
-            if (before is not null && before != adoptedVersion)
-                Trace.WriteLine($"clients: client {adoptedVersion} adopted (was {before}); running threads move to it when idle");
+            // A rebuild of the same version (another executable) is a new client too.
+            var changed = before != adoptedVersion || beforeSha != adoptedSha;
+            if (before is not null && changed)
+                Trace.WriteLine($"clients: client {adoptedVersion} ({adoptedSha?[..Math.Min(12, adoptedSha.Length)]}) adopted (was {before}); running threads move to it when idle");
             // The tile headers show which threads are now on an older client.
-            if (before != adoptedVersion) foreach (var id in State.Sessions.Keys) HeaderChanged(id);
+            if (changed) foreach (var id in State.Sessions.Keys) HeaderChanged(id);
             return adoptedBinaries.Count > 0;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or System.Text.Json.JsonException or ArgumentException or NotSupportedException)

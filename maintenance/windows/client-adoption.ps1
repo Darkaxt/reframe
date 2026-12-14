@@ -36,6 +36,8 @@ function Get-ClientCandidates($PipelineActive) {
             candidate = Get-ClientProperty $e 'candidate'
             manifest = Get-ClientProperty $e 'manifest'
             manifestSha256 = Get-ClientProperty $e 'manifestSha256'
+            # A rebuild of the adopted version (another executable, e.g. a prompt overlay) the pipeline asks to replace it.
+            supersedesSameVersion = $source.origin -ceq 'pendingCandidate' -and (Get-ClientProperty $e 'supersedesSameVersion') -eq $true
         }
     }
     $entries
@@ -87,12 +89,20 @@ function Get-ClientQualificationProblems($Entry, $Verification, $Candidate, $Has
     $problems
 }
 
-# The newest qualified entry (no problems) that is newer than the current adopted version, else $null.
-function Select-ClientCandidate($Entries, [string]$CurrentVersion) {
+# Whether an entry may replace the adopted client: a newer version, or a rebuild of the same version (another executable)
+# that the pipeline flags supersedesSameVersion on its pendingCandidate. Never an older version.
+function Test-ClientAdoptable($Entry, [string]$CurrentVersion, [string]$CurrentSha256) {
+    $version = ConvertTo-ClientVersion $Entry.version
+    if (-not $version) { return $false }
     $current = if ($CurrentVersion) { ConvertTo-ClientVersion $CurrentVersion } else { $null }
-    $eligible = @($Entries | Where-Object { @($_.problems).Count -eq 0 -and (ConvertTo-ClientVersion $_.version) } |
-        Where-Object { $null -eq $current -or (ConvertTo-ClientVersion $_.version) -gt $current } |
-        Sort-Object { ConvertTo-ClientVersion $_.version } -Descending)
+    if ($null -eq $current -or $version -gt $current) { return $true }
+    $version -eq $current -and (Get-ClientProperty $Entry 'supersedesSameVersion') -eq $true -and $Entry.sha256 -cne $CurrentSha256
+}
+
+# The newest qualified entry (no problems) that may replace the current adopted client (Test-ClientAdoptable), else $null.
+function Select-ClientCandidate($Entries, [string]$CurrentVersion, [string]$CurrentSha256) {
+    $eligible = @($Entries | Where-Object { @($_.problems).Count -eq 0 -and (Test-ClientAdoptable $_ $CurrentVersion $CurrentSha256) } |
+        Sort-Object { ConvertTo-ClientVersion $_.version }, { [int][bool](Get-ClientProperty $_ 'supersedesSameVersion') } -Descending)
     if ($eligible.Count) { $eligible[0] } else { $null }
 }
 

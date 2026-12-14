@@ -66,6 +66,21 @@ Check 'older never chosen' ($null -eq (Select-ClientCandidate @($a) '2.1.322'))
 Check 'numeric version order (2.1.40 < 2.1.322)' ((Select-ClientCandidate @((WithProblems (Entry -Version '2.1.40') @()), $b) $null).version -ceq '2.1.322')
 Check 'unqualified newest skipped' ($null -eq (Select-ClientCandidate @($c) '2.1.322'))
 
+# A same-version rebuild (another executable) replaces the adopted client only when the pipeline flags it
+$rebuild = Entry -Version '2.1.322' -Sha ('f' * 64); $rebuild | Add-Member supersedesSameVersion $true
+$rebuild = WithProblems $rebuild @()
+Check 'flagged same-version rebuild chosen' ((Select-ClientCandidate @($a, $rebuild) '2.1.322' $sha).sha256 -ceq ('f' * 64))
+Check 'flagged rebuild of the adopted executable not chosen again' ($null -eq (Select-ClientCandidate @($rebuild) '2.1.322' ('f' * 64)))
+Check 'unflagged same version not chosen' ($null -eq (Select-ClientCandidate @((WithProblems (Entry -Version '2.1.322' -Sha ('f' * 64)) @())) '2.1.322' $sha))
+Check 'flag never adopts an older version' ($null -eq (Select-ClientCandidate @($rebuild) '2.1.330' $sha))
+Check 'adoptable: newer' (Test-ClientAdoptable (Entry -Version '2.1.330') '2.1.322' $sha)
+Check 'adoptable: flagged rebuild' (Test-ClientAdoptable $rebuild '2.1.322' $sha)
+Check 'not adoptable: same version unflagged' (-not (Test-ClientAdoptable (Entry -Version '2.1.322' -Sha ('f' * 64)) '2.1.322' $sha))
+$flaggedPipeline = [pscustomobject]@{ version = '2.1.322'; sha256 = $sha; releaseDirectory = 'X:\r\322'; verification = 'X:\r\322\verification.json'; supersedesSameVersion = $true
+    pendingCandidate = [pscustomobject]@{ version = '2.1.322'; sha256 = 'f' * 64; directory = 'X:\r\322b'; verification = 'X:\r\322b\v.json'; supersedesSameVersion = $true } }
+$flagged = @(Get-ClientCandidates $flaggedPipeline)
+Check 'flag read from the pending candidate only' ($flagged[1].supersedesSameVersion -and -not $flagged[0].supersedesSameVersion)
+
 # Garbage collection selection
 $root = 'D:\Tools\Reframe\clients'
 $old = "$root\anthropic\2.1.319-729f538ae4c5"; $cur = "$root\anthropic\2.1.322-11a05940383b"; $gpt = "$root\chatgpt\2.1.322-11a05940383b"

@@ -1,44 +1,40 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c9f99af8c4addf336f57b3126b298e65aea3914f",
-  "scope": "Startup survives inaccessible host PIDs; model/effort sync on background turn ends",
+  "sourceBase": "c0e51856dfecdad82f71d08817ba2c003c8715a9",
+  "scope": "Adopt a flagged same-version client rebuild",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.215.md",
-      "sha256": "68d50b4b10cd93c5ff14e11005e9a55f20bb4329a411072df0a29a9d78b33c4b"
+      "file": "docs/releases/v0.11.0-claudegpt.216.md",
+      "sha256": "70d8080a73c509611775ae72e096fdc6967a28da91d700b142c56d1262654aac"
     },
     {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
+      "file": "maintenance/windows/adopt-client.ps1",
+      "sha256": "bfd08975b1cc3139e4d93d8314970c74116f9e84ac7392f68cdc8ecd53a74129"
+    },
+    {
+      "file": "maintenance/windows/client-adoption.ps1",
+      "sha256": "3ada4e3fe6b5129017d1a29bac8808630265602112ba56507c4ed33f70a0034b"
+    },
+    {
+      "file": "maintenance/windows/test-client-adoption.ps1",
+      "sha256": "ff6f1f869987763191e661484f5cc7575030ce53ff722f3ce1aa11d62e35a383"
+    },
+    {
       "file": "package.json",
-      "sha256": "992d54017652067a5fec5c67bc9cceb2647c3eefcc8799067950def776928e58"
+      "sha256": "871a6314e81a63cb56714d2769467beac943bd51b8e64ccb94d663289101570b"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/HostFiles.cs",
-      "sha256": "8fa11f33076f0039cbfad98cf6c54ee114fa1254295fd74fee772a55f9ebbe85"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
-      "sha256": "019353995fdd898409eae5aee282402111359a012a708b1ef972aebb293b8ef4"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/EffortSyncTests.cs",
-      "sha256": "8d1785ebeb2711826af85b342baccc42b5fa850017b88e5fbbebbc99ebc82014"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/HostStartTests.cs",
-      "sha256": "c253f5e4d47f25109a724f947e7540b3638ce9349fdea6efea78a440fa721c01"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "41c98a37070b83e7e45dd48f38bdadfe8a200acb1fa2cc8bc7467d640d7578b1"
+      "file": "wpf/Reframe.Shell/ShellController.ClientUpdates.cs",
+      "sha256": "733729b018bca688e8c04335734bbdac77987785ffba1f38f2250bbabffebb98"
     }
   ],
   "checksNotYetRun": [

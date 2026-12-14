@@ -6,7 +6,8 @@ Adopt the newest qualified patched Claude client from the Codex pipeline, then d
 
 Reads the pipeline's client\active.json (installed client and pendingCandidate; never writes it). A candidate is adopted
 when its verification.json and candidate.json say it is qualified, its executable, verification and manifest hashes
-match the pipeline's record, it is newer than the current adopted client and it is not flagged configFormatChanged.
+match the pipeline's record, it is newer than the current adopted client (or a rebuild of its version with another
+executable that the pendingCandidate flags "supersedesSameVersion": true) and it is not flagged configFormatChanged.
 The executable is copied (never patched) to <InstallRoot>\clients\<provider>\<version>-<sha12>\claude.exe for both
 providers, and <InstallRoot>\client-adoption.json (the receipt the pipeline reads) is rewritten atomically.
 
@@ -42,10 +43,10 @@ try {
         $hash = { param($path) if ($path -and (Test-Path -LiteralPath $path -PathType Leaf)) { Get-Sha256 $path } else { $null } }
         $entries = @(Get-ClientCandidates $pipeline)
         $current = if ($record) { [string]$record.version } else { $null }
+        $currentSha = if ($record) { [string]$record.sha256 } else { $null }
         foreach ($entry in $entries) {
             # Hash the 300+ MB executable only for entries that could be adopted.
-            $newer = (ConvertTo-ClientVersion $entry.version) -and (-not $current -or (ConvertTo-ClientVersion $entry.version) -gt (ConvertTo-ClientVersion $current))
-            $problems = @(if (-not $newer) { 'not newer than the adopted client' } else {
+            $problems = @(if (-not (Test-ClientAdoptable $entry $current $currentSha)) { 'not newer than the adopted client' } else {
                 Get-ClientQualificationProblems $entry (& $read $entry.verification) (& $read $entry.candidate) @{
                     binary = & $hash $entry.binary; verification = & $hash $entry.verification; manifest = & $hash $entry.manifest
                 }
@@ -53,7 +54,7 @@ try {
             $entry | Add-Member -NotePropertyName problems -NotePropertyValue $problems
             $result.candidates += [ordered]@{ origin = $entry.origin; version = $entry.version; sha256 = $entry.sha256; problems = $problems }
         }
-        $chosen = Select-ClientCandidate $entries $current
+        $chosen = Select-ClientCandidate $entries $current $currentSha
         if ($chosen) {
             $clients = [ordered]@{}
             foreach ($provider in $script:ClientProviders) {

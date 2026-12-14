@@ -63,6 +63,10 @@ jobs:
       - run: dotnet test Reframe.Shell.sln -c Release --no-build
         env:
           REFRAME_RUST_HOST_DIR: ${{ github.workspace }}/rust/dist
+      # The client adoption rules (adopt-client.ps1's selection and qualification): plain PowerShell, no build needed.
+      - name: Client adoption rule tests
+        shell: pwsh
+        run: ../maintenance/windows/test-client-adoption.ps1
       # Self-contained, so that it runs on a clean Windows without the .NET desktop runtime (tests/sandbox-smoke).
       - run: dotnet publish Reframe.Shell/Reframe.Shell.csproj -c Release -r win-x64 --self-contained true -o publish/reframe-shell
       - uses: actions/upload-artifact@v7.0.2
