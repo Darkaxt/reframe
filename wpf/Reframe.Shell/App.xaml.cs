@@ -45,6 +45,24 @@ public partial class App : Application
         Microsoft.Terminal.Wpf.TerminalControl.SetDefaultSoftwareRendering(true);
     }
 
+    /// <summary>A graphics driver reset turns desktop composition off for a moment, and WindowChrome's answer to that threw
+    /// out of the message loop and ended the shell (2026-12-14). Such faults are logged and outlived; any other exception
+    /// still ends the shell, but its type and stack go to main.log first.</summary>
+    void WatchFaults()
+    {
+        DispatcherUnhandledException += (_, e) =>
+        {
+            if (!UiFaults.Survivable(e.Exception)) return;
+            e.Handled = true;
+            System.Diagnostics.Trace.WriteLine($"ui: carried on past {UiFaults.Describe(e.Exception, 4)}");
+        };
+        AppDomain.CurrentDomain.UnhandledException += (_, e) =>
+        {
+            System.Diagnostics.Trace.WriteLine($"reframe crashed: {(e.ExceptionObject is Exception error ? UiFaults.Describe(error) : e.ExceptionObject)}");
+            System.Diagnostics.Trace.Flush();
+        };
+    }
+
     protected override void OnStartup(StartupEventArgs e)
     {
         // A console helper (ConsoleHelper.cs): one request in another console, no window, then gone.
@@ -141,6 +159,7 @@ public partial class App : Application
             FileLog.Start(ProfileDir, AboutDialog.Version);
             RuntimeEvents.Start();
             UiWatchdog.Start(Dispatcher);
+            WatchFaults();
             ApplyGpuPreference();
             System.Diagnostics.Trace.WriteLine($"gpu: {(GpuAccelerated ? "hardware" : "software")} rendering");
             if (HostLauncher.FindSource(hostDir, AppContext.BaseDirectory) is { } source)
