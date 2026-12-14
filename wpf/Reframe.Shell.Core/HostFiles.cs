@@ -1,3 +1,4 @@
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Security.AccessControl;
 using System.Security.Cryptography;
@@ -48,7 +49,7 @@ public static class HostFiles
         return token;
     }
 
-    /// <summary>Descriptors of hosts whose process still runs.</summary>
+    /// <summary>Descriptors of hosts not known to have exited; an inaccessible process is checked by connecting.</summary>
     public static List<HostDescriptor> ReadDescriptors(string hostDir, Func<int, bool>? isAlive = null)
     {
         isAlive ??= Alive;
@@ -82,5 +83,8 @@ public static class HostFiles
         try { using var p = Process.GetProcessById(pid); return !p.HasExited; }
         catch (ArgumentException) { return false; }
         catch (InvalidOperationException) { return false; }
+        // Access denied is not evidence that the host exited (a saved PID may also have been reused by a protected
+        // process). Keep the candidate for the authenticated pipe handshake; do not crash startup or assume it dead.
+        catch (Win32Exception e) when (e.NativeErrorCode == 5) { return true; }
     }
 }
