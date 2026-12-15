@@ -40,7 +40,12 @@ public partial class MainWindow : Window
     protected override void OnDpiChanged(DpiScale oldDpi, DpiScale newDpi)
     {
         base.OnDpiChanged(oldDpi, newDpi);
-        foreach (var view in tiles.Values) RefitSoon(view);
+        System.Diagnostics.Trace.WriteLine($"window: display scale {oldDpi.PixelsPerInchX:0} -> {newDpi.PixelsPerInchX:0} dpi");
+        foreach (var view in tiles.Values)
+        {
+            view.Behaviour?.RefreshFont();
+            RefitSoon(view);
+        }
     }
 
     protected override void OnSourceInitialized(EventArgs e)

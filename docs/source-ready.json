@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "f8e1bb47c70e8e520def0f10d218cbc8656d8e0b",
-  "scope": "orphan cron jobs of deleted threads",
+  "sourceBase": "7e835d10043f0147f26af2eff7bf4d03c0763273",
+  "scope": "terminal dpi refresh",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.219.md",
-      "sha256": "f6b79d2d11a9d4c1f8bffc37e4221d6097b83640a9431456e2f731e2269a0671"
+      "file": "docs/releases/v0.11.0-claudegpt.220.md",
+      "sha256": "98b01fd6487fe34a3f3df003e131184b657ca9681f917eabc534e15e647e57ce"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,15 @@
     },
     {
       "file": "package.json",
-      "sha256": "944d1b1d9437b143b1e03bce00b0c2f2b07670d3f491d1b578f086c34fe13d97"
+      "sha256": "4e2bbd9030c68bf75c511b7bc73e1ed3661f9c256ede9ef3aaebb71b84631c47"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/OrphanCronJobs.cs",
-      "sha256": "c75707a2581bb20a5ee1fe8ae9c317d1d508181213192f5a371fbb10b30a195d"
+      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
+      "sha256": "99c92100476edd7e5d292adfbbc09dac1fdaf2c2cf0ad6cdd90aff4bea6794c0"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/OrphanCronJobsTests.cs",
-      "sha256": "c9d5577ea91c6a06585002fb8584dac38ead5d7936d56b0f34dc6c5b019617ee"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "27abacd33f5b7a0416ecd639d2c72ad707d4bb7e549a7ec656828cafc3f68ad6"
+      "file": "wpf/Reframe.Shell/TerminalBehaviour.cs",
+      "sha256": "74126072223b95087bb8e0d965bb1e852eaaca10a84bd1b5b8c815cab6ed2e07"
     }
   ],
   "checksNotYetRun": [
