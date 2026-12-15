@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7e835d10043f0147f26af2eff7bf4d03c0763273",
-  "scope": "terminal dpi refresh",
+  "sourceBase": "3b976bdaabee80b532d8b56db101e6259d5a2a23",
+  "scope": "prune handled message files",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.220.md",
-      "sha256": "98b01fd6487fe34a3f3df003e131184b657ca9681f917eabc534e15e647e57ce"
+      "file": "docs/releases/v0.11.0-claudegpt.221.md",
+      "sha256": "6cae6b91262ef727f601392abc05a9d90da127dcdad394a0d144ff9ea8f7c42d"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,15 +18,15 @@
     },
     {
       "file": "package.json",
-      "sha256": "4e2bbd9030c68bf75c511b7bc73e1ed3661f9c256ede9ef3aaebb71b84631c47"
+      "sha256": "49905fa0100ff1cf61c123a076f804edfe3e42d7996a6d10a9f375d19072c09c"
     },
     {
-      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
-      "sha256": "99c92100476edd7e5d292adfbbc09dac1fdaf2c2cf0ad6cdd90aff4bea6794c0"
+      "file": "wpf/Reframe.Shell.Core/LongMessages.cs",
+      "sha256": "03861fc13c946a35b33836aa855abc938f888678c3fea236754209c78d89d538"
     },
     {
-      "file": "wpf/Reframe.Shell/TerminalBehaviour.cs",
-      "sha256": "74126072223b95087bb8e0d965bb1e852eaaca10a84bd1b5b8c815cab6ed2e07"
+      "file": "wpf/Reframe.Shell.Tests/LongMessagesTests.cs",
+      "sha256": "c17e8b7a569734ca01b83052b02c5ed5aea5e94f9b13d584e3a1cd9d3060b7f7"
     }
   ],
   "checksNotYetRun": [
