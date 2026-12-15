@@ -95,6 +95,18 @@ public class ModelCatalogTests
     }
 
     [Fact]
+    public void The_tier_aliases_are_the_newest_plain_model_of_each_tier()
+    {
+        var ids = new[] { "gpt-5.6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-6-luna", "gpt-6-luna-fast", "gpt-6-sol", "gpt-6-sol-daybreak",
+            "gpt-6.1-sol", "gpt-6.1-terra", "gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.2-sol-fast", "opencode-go/gpt-6-luna", "claude-opus-5" };
+        var tiers = ModelCatalog.TierModels(ids);
+        Assert.Equal("gpt-6.2-sol", tiers["opus"]);
+        Assert.Equal("gpt-6.1-terra", tiers["sonnet"]);
+        Assert.Equal("gpt-6-luna", tiers["haiku"]);
+        Assert.Empty(ModelCatalog.TierModels(["gpt-5.4", "claude-opus-5"]));
+    }
+
+    [Fact]
     public void Agy_is_found_as_spawn_plan_finds_it()
     {
         var there = new HashSet<string> { @"C:\bin\agy.exe", @"C:\L\Microsoft\WinGet\Links\agy.exe" };

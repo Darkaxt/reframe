@@ -355,6 +355,10 @@ public static class SpawnPlans
         if (!string.IsNullOrEmpty(claudeBin)) input["claudeBin"] = claudeBin;
         if (!string.IsNullOrEmpty(adoption)) input["adoption"] = adoption;
         if (wsl is not null) input["wsl"] = wsl;
+        // A ChatGPT thread's opus/sonnet/haiku aliases follow the proxy's newest models (spawn_plan's tier_env).
+        if (record.Launch.Provider is null or "chatgpt" && ModelCatalog.Current is { OpenAi.Count: > 0 } catalog
+            && ModelCatalog.TierModels(catalog.OpenAi) is { Count: > 0 } tiers)
+            input["tierModels"] = new JsonObject([.. tiers.Select(t => KeyValuePair.Create(t.Key, (JsonNode?)t.Value))]);
         return input;
     }
 
