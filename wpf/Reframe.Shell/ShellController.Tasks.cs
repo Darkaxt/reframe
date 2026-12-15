@@ -314,6 +314,10 @@ sealed partial class ShellController
                 TaskLog($"wake: {dropped} held message(s) for the finished run thread {id} dropped");
             }
             TaskLog($"deleting {id}: its scheduled run is over");
+            // A durable cron job it made (a watchdog) would outlive it and fire in the folder's other threads.
+            if (State.Sessions.TryGetValue(id, out var run) && run.Launch.Provider != "gemini" && WslPaths.Parse(run.Cwd, WslShare) is null
+                && File.Exists(Path.Combine(run.Cwd, ".claude", "scheduled_tasks.json")))
+                RemoveOrphanCronJobs(run.Cwd, id);
         }
         shown.RetireThreads(done, "delete", confirmed: true);
     }
@@ -522,6 +526,13 @@ sealed partial class ShellController
         foreach (var item in to)
         {
             if (item?["owner"] is not JsonValue o || !o.TryGetValue<string>(out var owner) || item["prompt"] is not JsonValue p || !p.TryGetValue<string>(out var prompt)) continue;
+            if (!State.Sessions.ContainsKey(owner))
+            {
+                // Its thread was deleted (a task run's thread leaves its watchdog job behind): nobody can take it, and it
+                // would fire again every time. It is taken out of the folder's jobs, as CronDelete would.
+                RemoveOrphanCronJobs(fromId is not null && State.Sessions.TryGetValue(fromId, out var at) ? at.Cwd : null, owner);
+                continue;
+            }
             var task = new ScheduledTask($"handoff-{Guid.NewGuid():N}", "heartbeat", "Scheduled job", prompt, "ACTIVE", "", owner, "important", 0, 0, new Dictionary<string, object>());
             var wake = owner == fromId ? prompt : $"[Reframe: this scheduled job of yours came up in the thread \"{from}\", which did not run it; it is yours]\n{prompt}";
             var run = new PendingRun(task, DateTimeOffset.Now) { Wake = wake };
@@ -530,6 +541,35 @@ sealed partial class ShellController
             runs.Add(run);
         }
         foreach (var run in runs) await AdvanceAsync(run);
+    }
+
+    /// <summary>Takes the durable cron jobs of the deleted thread <paramref name="ownerId"/> out of <paramref
+    /// name="folder"/>'s <c>.claude/scheduled_tasks.json</c> (<see cref="OrphanCronJobs"/>).</summary>
+    void RemoveOrphanCronJobs(string? folder, string ownerId)
+    {
+        if (string.IsNullOrEmpty(folder) || WslPaths.Parse(folder, WslShare) is not null)
+        {
+            TaskLog($"handoff: a job of the deleted thread {ownerId} came up in {folder ?? "an unknown folder"}; not removed (not a Windows folder)");
+            return;
+        }
+        var file = Path.Combine(folder, ".claude", "scheduled_tasks.json");
+        try
+        {
+            var (text, removed) = OrphanCronJobs.Without(File.ReadAllText(file), ownerId);
+            if (text is null)
+            {
+                TaskLog($"cron: no job of the deleted thread {ownerId} in {file}");
+                return;
+            }
+            var temp = file + ".reframe.tmp";
+            File.WriteAllText(temp, text);
+            File.Move(temp, file, overwrite: true);
+            TaskLog($"handoff: removed the cron job(s) {string.Join(", ", removed)} of the deleted thread {ownerId} from {file}");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"handoff: the job(s) of the deleted thread {ownerId} could not be removed from {file}: {e.Message}");
+        }
     }
 
     /// <summary>Run now (the Tasks dialog): taken at once, the schedule going on from now.</summary>

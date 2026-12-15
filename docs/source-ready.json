@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "35fbf5349fe4f37d471048c65a5d89759e18775b",
-  "scope": "language servers are not background work",
+  "sourceBase": "f8e1bb47c70e8e520def0f10d218cbc8656d8e0b",
+  "scope": "orphan cron jobs of deleted threads",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.218.md",
-      "sha256": "b3bf36b656a72cf422d695b23cfd3f024e55d7f03f42a2986b44321e09b4c9ba"
+      "file": "docs/releases/v0.11.0-claudegpt.219.md",
+      "sha256": "f6b79d2d11a9d4c1f8bffc37e4221d6097b83640a9431456e2f731e2269a0671"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,23 +18,19 @@
     },
     {
       "file": "package.json",
-      "sha256": "18680ad0a8ade5f6abcb7271e2fd008bfa3278c2bab651233341663760f798d2"
+      "sha256": "944d1b1d9437b143b1e03bce00b0c2f2b07670d3f491d1b578f086c34fe13d97"
     },
     {
-      "file": "rust/reframe-host/src/host.rs",
-      "sha256": "b40511744796230c6e7cab0a9e6ff9f8d7db5cb0be37b1e876460028a7e341ae"
+      "file": "wpf/Reframe.Shell.Core/OrphanCronJobs.cs",
+      "sha256": "c75707a2581bb20a5ee1fe8ae9c317d1d508181213192f5a371fbb10b30a195d"
     },
     {
-      "file": "rust/reframe-sessions/src/lib.rs",
-      "sha256": "483a42c36942aba74ca36822f6048b8cae397907a2212271b7a20ac812b94c10"
+      "file": "wpf/Reframe.Shell.Tests/OrphanCronJobsTests.cs",
+      "sha256": "c9d5577ea91c6a06585002fb8584dac38ead5d7936d56b0f34dc6c5b019617ee"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/BackgroundWork.cs",
-      "sha256": "33a8ccf50d68df081e5933941740e6f34f27db4f10f2c8d079a46f40e88dc706"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/BackgroundWorkTests.cs",
-      "sha256": "4b6247860f6cf9f209228ee9563104cf85a417a6a51034eabc8a8d89b7f89afa"
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "27abacd33f5b7a0416ecd639d2c72ad707d4bb7e549a7ec656828cafc3f68ad6"
     }
   ],
   "checksNotYetRun": [
