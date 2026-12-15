@@ -34,13 +34,19 @@ public static class BackgroundWork
         if (claude is null) return null;
         var children = processes.Where(p => p.Pid != p.ParentPid).ToLookup(p => p.ParentPid);
         var shells = children[claudePid]
-            .Where(p => ToolShells.Contains(p.Exe) && p.Started >= claude.Started)
+            .Where(p => ToolShells.Contains(p.Exe) && p.Started >= claude.Started && !ClientServer(p.CommandLine))
             .OrderBy(p => p.Started).ToList();
         if (shells.Count == 0) return null;
         var labels = shells.Select(shell => Label(shell, children)).Distinct().ToList();
         var label = labels.Count > 1 ? $"{labels[0]} (+{labels.Count - 1} more)" : labels[0];
         return (Truncate(label), shells[0].Started);
     }
+
+    /// <summary>A shell the client itself keeps for the session, not work the thread left running: a stdio server such
+    /// as the language server Claude Code's LSP plugin starts (<c>cmd.exe /c pyright-langserver.cmd "--stdio"</c>).
+    /// Must match reframe-sessions' <c>client_server</c>.</summary>
+    public static bool ClientServer(string? commandLine) =>
+        commandLine is not null && commandLine.TrimEnd().TrimEnd('"', '^', ' ').EndsWith("--stdio", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>The header's and row's text: "Background: python gemini_image.py · 14 min".</summary>
     public static string Text(string label, DateTime since, DateTime now)

@@ -87,6 +87,17 @@ pub fn has_tool_shells<'a>(
     })
 }
 
+/// A tool shell the client itself keeps for the session, not work the thread left running: a stdio server such as
+/// the language server Claude Code's LSP plugin starts (`cmd.exe /c pyright-langserver.cmd "--stdio"`). Must match
+/// BackgroundWork.ClientServer in the shell.
+pub fn client_server(command_line: &str) -> bool {
+    command_line
+        .trim_end()
+        .trim_end_matches(['"', '^', ' '])
+        .to_ascii_lowercase()
+        .ends_with("--stdio")
+}
+
 /// Where a session's registry entry is, from what reframe put with it (its spawn's `meta`).
 #[derive(Clone, Debug, PartialEq)]
 pub enum Lookup {
@@ -699,6 +710,16 @@ mod tests {
             (u.status, u.notify, u.background),
             (Status::Waiting, Some(Notify::Waiting), false)
         );
+    }
+
+    #[test]
+    fn a_language_server_is_not_background_work() {
+        assert!(client_server(
+            r#"C:\WINDOWS\system32\cmd.exe /q /d /s /c "C:\Users\u\AppData\Roaming\npm\pyright-langserver.cmd ^"--stdio^"""#
+        ));
+        assert!(client_server("cmd.exe /c typescript-language-server --STDIO "));
+        assert!(!client_server(r#"bash -c "eval 'python x.py --stdio-log'""#));
+        assert!(!client_server("bash.exe"));
     }
 
     #[test]
