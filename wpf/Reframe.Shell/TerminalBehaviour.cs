@@ -100,7 +100,7 @@ sealed class TerminalBehaviour
             // made again (it starts drawing).
             painting = null;
             UpdatePainting();
-            ApplyFont();
+            if (painting != true) ApplyFont();
             if (host is not null) return;
             host = FindHost(control);
             if (host is not null) host.MessageHook += Hook;
@@ -129,7 +129,17 @@ sealed class TerminalBehaviour
         var on = control.IsVisible && window?.WindowState != System.Windows.WindowState.Minimized;
         if (painting == on) return;
         painting = on;
+        // Shown again: the font is set anew, with the display scale the tile has now. The native terminal keeps the
+        // scale it was last given, and a hidden tile could keep another monitor's (its text drawn larger or smaller
+        // than its neighbours' at the same size).
+        if (on && control.IsLoaded) ApplyFont();
         control.SetPainting(on);
+    }
+
+    /// <summary>The font set anew at the tile's current display scale (the window moved to another monitor).</summary>
+    public void RefreshFont()
+    {
+        if (control.IsLoaded) ApplyFont();
     }
 
     /// <summary>The find bar (.tile-find), above the terminal while it is open.</summary>
@@ -149,6 +159,7 @@ sealed class TerminalBehaviour
     /// (Shortcuts.TerminalFont); SetTheme's whole points are replaced by it at once.</summary>
     void ApplyFont()
     {
+        // TerminalSetFont passes the control's display scale (VisualTreeHelper.GetDpi) to the native terminal too.
         var (pt, cellHeight) = Shortcuts.TerminalFont(fontPx);
         control.SetTheme(Theme, FontFamilyName, (short)Math.Max(1, Math.Round(pt)), Background);
         control.SetFont(FontFamilyName, pt, "", $"{cellHeight}px");
