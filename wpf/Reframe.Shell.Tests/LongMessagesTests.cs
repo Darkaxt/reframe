@@ -110,4 +110,35 @@ public class LongMessagesTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void Handled_files_go_after_two_days_and_others_after_fourteen()
+    {
+        var dir = TempDir();
+        try
+        {
+            Directory.CreateDirectory(dir);
+            var at = DateTimeOffset.Now;
+            string Write(string name, bool handled, TimeSpan age)
+            {
+                var path = Path.Combine(dir, name);
+                File.WriteAllText(path, LongMessages.ForLine("Music Backend") + "\n\n" + new string('x', 3000));
+                if (handled) Assert.True(LongMessages.MarkHandled(path, "Music Backend", at, at));
+                File.SetLastWriteTimeUtc(path, DateTime.UtcNow - age);
+                return path;
+            }
+            var day = TimeSpan.FromDays(1);
+            var oldHandled = Write("old-handled.md", true, LongMessages.HandledKeepFor + day);
+            var newHandled = Write("new-handled.md", true, LongMessages.HandledKeepFor - day);
+            var oldOpen = Write("old-open.md", false, LongMessages.HandledKeepFor + day);
+            LongMessages.Prune(dir, DateTimeOffset.Now);
+            Assert.False(File.Exists(oldHandled));
+            Assert.True(File.Exists(newHandled));
+            Assert.True(File.Exists(oldOpen));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }
