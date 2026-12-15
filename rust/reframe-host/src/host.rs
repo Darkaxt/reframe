@@ -24,7 +24,8 @@ use crate::warnings::{self, Found};
 use reframe_conpty::Pty;
 use reframe_sessions::registry::Entry;
 use reframe_sessions::{
-    filetime_ms, has_tool_shells, update_json, Lookup, Read, Status, Tracker, Update, BACKGROUND_RECHECK_MS,
+    client_server, filetime_ms, has_tool_shells, update_json, Lookup, Read, Status, Tracker, Update,
+    BACKGROUND_RECHECK_MS,
 };
 use reframe_transcripts::Changes;
 
@@ -65,8 +66,15 @@ fn tool_shells(pid: u32) -> bool {
         .and_then(|s| s.parse().ok())
         .map(filetime_ms);
     let children = reframe_conpty::child_processes(pid);
+    // A language server the client keeps (reframe_sessions::client_server) is not work the thread left running.
     has_tool_shells(
-        children.iter().map(|c| (c.exe.as_str(), c.start.map(filetime_ms))),
+        children
+            .iter()
+            .filter(|c| {
+                !(c.exe.eq_ignore_ascii_case("cmd.exe")
+                    && reframe_conpty::command_line(c.pid).is_some_and(|line| client_server(&line)))
+            })
+            .map(|c| (c.exe.as_str(), c.start.map(filetime_ms))),
         parent,
         now_ms(),
     )

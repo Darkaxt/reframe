@@ -25,6 +25,20 @@ public class BackgroundWorkTests
     }
 
     [Fact]
+    public void ALanguageServerTheClientKeepsIsNotBackgroundWork()
+    {
+        // Claude Code's LSP plugin starts pyright through npm's .cmd shim and keeps it for the whole session.
+        var lsp = P(200, Claude, "cmd.exe", """C:\WINDOWS\system32\cmd.exe /q /d /s /c "C:\Users\u\AppData\Roaming\npm\pyright-langserver.cmd ^"--stdio^"" """);
+        Assert.Null(BackgroundWork.Describe(Claude, With(lsp, P(201, 200, "node.exe", "node langserver.index.js --stdio"))));
+        // Work the thread left running beside it still counts, and is what is named.
+        var processes = With(lsp, P(201, 200, "node.exe"), P(300, Claude, "bash.exe"), P(301, 300, "python.exe", "python build.py"));
+        Assert.Equal("python build.py", BackgroundWork.Describe(Claude, processes)?.Label);
+        Assert.True(BackgroundWork.ClientServer("cmd.exe /c typescript-language-server --STDIO "));
+        Assert.False(BackgroundWork.ClientServer("""bash -c "eval 'python x.py --stdio-log'" """));
+        Assert.False(BackgroundWork.ClientServer(null));
+    }
+
+    [Fact]
     public void APythonScriptIsNamedWithItsFile()
     {
         var processes = With(
