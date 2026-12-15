@@ -7,8 +7,16 @@ public static class LongMessages
     /// <summary>Messages longer than this go through a file.</summary>
     public const int InlineLimit = 1000;
 
-    /// <summary>How long the files are kept.</summary>
+    /// <summary>How long a file is kept while its message is not known to be handled: a thread's first prompt (read
+    /// when it starts), a message held for an ended thread, one whose turn has not finished.</summary>
     public static readonly TimeSpan KeepFor = TimeSpan.FromDays(14);
+
+    /// <summary>How long a handled message's file is kept (<see cref="HandledLine"/>, from when it was marked): its
+    /// recipient may read it again after a compaction the same day or the next, and a delivery can be checked.
+    /// Later its text is in the recipient's own conversation (and its history), so the file is clutter.</summary>
+    public static readonly TimeSpan HandledKeepFor = TimeSpan.FromDays(2);
+
+    const string HandledStart = "[Reframe: delivered to \"";
 
     /// <summary>The text to type in: <paramref name="text"/> itself when short; else the file it was written to (named
     /// as the thread reaches it: <paramref name="readerPath"/> maps a Windows path, e.g. for WSL), after the message's
@@ -45,7 +53,7 @@ public static class LongMessages
 
     /// <summary>The line added at the end of a message's file once its recipient finished the turn it started.</summary>
     public static string HandledLine(string recipient, DateTimeOffset deliveredAt, DateTimeOffset finishedAt) =>
-        $"[Reframe: delivered to \"{recipient}\" at {deliveredAt.ToLocalTime():yyyy-MM-dd HH:mm}; it finished that turn at "
+        $"{HandledStart}{recipient}\" at {deliveredAt.ToLocalTime():yyyy-MM-dd HH:mm}; it finished that turn at "
         + $"{finishedAt.ToLocalTime():HH:mm}. Read again later (after a compaction, or by another thread), this is not a new request.]";
 
     /// <summary>Marks a delivered message's file handled (<see cref="HandledLine"/>); false when it could not be written.</summary>
@@ -61,17 +69,29 @@ public static class LongMessages
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    /// <summary>Removes the files older than <see cref="KeepFor"/>.</summary>
+    /// <summary>Removes the files older than <see cref="KeepFor"/>, and handled ones older than <see cref="HandledKeepFor"/>.</summary>
     public static void Prune(string dir, DateTimeOffset now)
     {
         foreach (var file in Directory.EnumerateFiles(dir, "*.md"))
         {
             try
             {
-                if (now.UtcDateTime - File.GetLastWriteTimeUtc(file) > KeepFor) File.Delete(file);
+                var age = now.UtcDateTime - File.GetLastWriteTimeUtc(file);
+                if (age > KeepFor || (age > HandledKeepFor && Handled(file))) File.Delete(file);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
+    }
+
+    /// <summary>Whether the file ends with <see cref="HandledLine"/> (only its end is read).</summary>
+    static bool Handled(string file)
+    {
+        using var stream = File.OpenRead(file);
+        stream.Seek(-Math.Min(stream.Length, 1024), SeekOrigin.End);
+        using var reader = new StreamReader(stream);
+        var tail = reader.ReadToEnd().TrimEnd();
+        var last = tail[(tail.LastIndexOf('\n') + 1)..];
+        return last.StartsWith(HandledStart, StringComparison.Ordinal);
     }
 }
