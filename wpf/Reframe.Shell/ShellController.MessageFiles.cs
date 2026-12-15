@@ -59,7 +59,7 @@ sealed partial class ShellController
         {
             pending.Files.Remove(f);
             // Gone: read with read_message, which removes it.
-            if (f.SeenBusy && label is not null && File.Exists(f.Path) && !LongMessages.MarkHandled(f.Path, label, f.At, finishedAt))
+            if (f.SeenBusy && label is not null && System.IO.File.Exists(f.Path) && !LongMessages.MarkHandled(f.Path, label, f.At, finishedAt))
                 TaskLog($"{sessionId}: the message file {f.Path} could not be marked handled");
         }
         if (pending.Files.Count == 0) deliveredFiles.Remove(sessionId);
