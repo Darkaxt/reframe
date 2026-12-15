@@ -416,9 +416,62 @@ fn provider_env(mut env: Env, provider: Option<&str>) -> Env {
     env
 }
 
-fn provider_settings(provider: Option<&str>) -> Map<String, Value> {
+/// The Claude tier aliases a ChatGPT thread's Claude Code resolves (`opus`, `sonnet`, `haiku`: its subagents, its
+/// background calls, the /model picker's custom entry), as the shell found the newest GPT models of each tier
+/// (`tierModels`: `{"opus": "gpt-6.2-sol", ...}`, from models.json). Set here so they follow the proxy's model list
+/// instead of the ones the user's settings.json was last written with; a tier the shell did not find is left to it.
+fn tier_env(tiers: Option<&Value>) -> Map<String, Value> {
+    let mut env = Map::new();
+    let tier = |name: &str| {
+        tiers
+            .and_then(|t| t.get(name))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+    };
+    if let Some(top) = tier("opus") {
+        env.insert("ANTHROPIC_DEFAULT_OPUS_MODEL".into(), json!(format!("{top}[1m]")));
+        env.insert("ANTHROPIC_CUSTOM_MODEL_OPTION".into(), json!(format!("{top}[1m]")));
+        env.insert("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME".into(), json!(model_label(top)));
+    }
+    if let Some(mid) = tier("sonnet") {
+        env.insert("ANTHROPIC_DEFAULT_SONNET_MODEL".into(), json!(format!("{mid}[1m]")));
+    }
+    if let Some(light) = tier("haiku") {
+        env.insert("ANTHROPIC_DEFAULT_HAIKU_MODEL".into(), json!(format!("{light}[1m]")));
+        env.insert("ANTHROPIC_SMALL_FAST_MODEL".into(), json!(format!("{light}[1m]")));
+    }
+    env
+}
+
+/// "gpt-6.2-sol" as "GPT-6.2 Sol".
+fn model_label(id: &str) -> String {
+    let mut parts = id.split('-');
+    let head = parts.next().unwrap_or("").to_uppercase();
+    let version = parts.next().unwrap_or("");
+    let rest: Vec<String> = parts
+        .map(|w| {
+            let mut c = w.chars();
+            c.next()
+                .map(|f| f.to_uppercase().chain(c).collect())
+                .unwrap_or_default()
+        })
+        .collect();
+    let base = if version.is_empty() {
+        head
+    } else {
+        format!("{head}-{version}")
+    };
+    std::iter::once(base).chain(rest).collect::<Vec<_>>().join(" ")
+}
+
+fn provider_settings(provider: Option<&str>, tiers: Option<&Value>) -> Map<String, Value> {
     let mut out = Map::new();
     if provider != Some("anthropic") {
+        let env = tier_env(tiers);
+        if !env.is_empty() {
+            out.insert("env".into(), Value::Object(env));
+        }
         return out;
     }
     let env: Map<String, Value> = ROUTING_ENV
@@ -449,6 +502,7 @@ fn hook_settings_json(
     provider: Option<&str>,
     status_line: Option<Value>,
     message_tag: Option<Value>,
+    tiers: Option<&Value>,
 ) -> String {
     let id = encode_uri_component(session_id);
     let mut hooks = Map::new();
@@ -486,7 +540,7 @@ fn hook_settings_json(
     if let Some(line) = status_line {
         out.insert("statusLine".into(), line);
     }
-    out.extend(provider_settings(provider));
+    out.extend(provider_settings(provider, tiers));
     serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
 }
 
@@ -1077,8 +1131,9 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         }
         args.push(json!(format!("PATH={}", str_of(info, "path").unwrap_or(""))));
         args.push(json!(info_claude));
-        let settings = (provider == Some("anthropic"))
-            .then(|| serde_json::to_string(&Value::Object(provider_settings(Some("anthropic")))).unwrap_or_default());
+        let wsl_settings = provider_settings(provider, input.get("tierModels"));
+        let settings =
+            (!wsl_settings.is_empty()).then(|| serde_json::to_string(&Value::Object(wsl_settings)).unwrap_or_default());
         args.extend(
             claude_args(&session, mode, settings.as_deref(), true)
                 .into_iter()
@@ -1133,6 +1188,7 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         provider,
         status_line,
         relay.map(|relay| message_tag_hook(relay, provider)),
+        input.get("tierModels"),
     );
     let args = match &claude.via_cmd {
         Some(script) => json!(cmd_command_line(
@@ -1220,10 +1276,39 @@ mod tests {
     }
 
     #[test]
+    fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
+        let tiers = json!({ "opus": "gpt-6.2-sol", "sonnet": "gpt-6.1-terra", "haiku": "gpt-6-luna" });
+        let content: Value =
+            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, Some(&tiers))).unwrap();
+        let env = &content["env"];
+        assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "gpt-6.2-sol[1m]");
+        assert_eq!(env["ANTHROPIC_CUSTOM_MODEL_OPTION"], "gpt-6.2-sol[1m]");
+        assert_eq!(env["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"], "GPT-6.2 Sol");
+        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-6.1-terra[1m]");
+        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "gpt-6-luna[1m]");
+        assert_eq!(env["ANTHROPIC_SMALL_FAST_MODEL"], "gpt-6-luna[1m]");
+        // Without a catalog the user's settings decide; Anthropic threads keep their own routing.
+        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, None)).unwrap();
+        assert!(none.get("env").is_none());
+        let anthropic: Value = serde_json::from_str(&hook_settings_json(
+            4100,
+            "tok",
+            "s",
+            Some("anthropic"),
+            None,
+            None,
+            Some(&tiers),
+        ))
+        .unwrap();
+        assert_eq!(anthropic["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "");
+        assert_eq!(model_label("gpt-6-luna"), "GPT-6 Luna");
+    }
+
+    #[test]
     fn messages_to_other_threads_are_tagged_by_the_host() {
         let hook = message_tag_hook("C:/h/reframe-host.exe", None);
         let content: Value =
-            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, Some(hook))).unwrap();
+            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, Some(hook), None)).unwrap();
         let pre = &content["hooks"]["PreToolUse"][0];
         assert_eq!(pre["matcher"], json!("SendMessage"));
         assert_eq!(
@@ -1236,7 +1321,7 @@ mod tests {
             .unwrap()
             .ends_with(" anthropic"));
         assert_eq!(content["hooks"]["PreToolUse"][1]["matcher"], json!("CronCreate"));
-        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None)).unwrap();
+        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, None)).unwrap();
         let cron = &none["hooks"]["PreToolUse"];
         assert_eq!(cron.as_array().unwrap().len(), 2);
         assert_eq!(cron[1]["matcher"], json!(DELETE_GUARD_MATCHER));

@@ -1,16 +1,12 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "6996ea52aa26e39f66b02253534e6203d36fef6b",
-  "scope": "message inbox",
+  "sourceBase": "54135302a1fa42e3eda0b1bc5a2d77a2c4d83d4a",
+  "scope": "GPT tier aliases from the model list",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
-    },
-    {
-      "file": "docs/releases/v0.11.0-claudegpt.222.md",
-      "sha256": "ccf7be9e2e230b3e4a49904e68845f1c5e76154ee760497d75065a52c8e013a5"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,26 +15,6 @@
     {
       "file": "package.json",
       "sha256": "afaa66e30875fa6029e052a6588e64864050b1b19c9ad76ab34be334f0ac158c"
-    },
-    {
-      "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "d5e45499fd97911501a5f3f53e730a32d60c0599987385618c0b00b85d3aa2da"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/LongMessages.cs",
-      "sha256": "501928083ad8839b244c0e8bfdd528bcc4549a96ca0d03c97fade13b15ed6d10"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/LongMessagesTests.cs",
-      "sha256": "8b2867d3f0994703c64ff3db362eda579d3b7847c5e54020eb64b1f0399cc908"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.MessageFiles.cs",
-      "sha256": "05c22ef6986c42b748cf490c5709d08f4938a70c7b542ff4a6ef0b9ae3615352"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "9af0a9757421038c6b95e9fdbdf0f678e117a2709157feeb9aee188262c5baf6"
     }
   ],
   "checksNotYetRun": [

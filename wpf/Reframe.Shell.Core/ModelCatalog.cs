@@ -87,6 +87,24 @@ public static class ModelCatalog
         return null;
     }
 
+    /// <summary>The newest GPT model of each tier the proxy offers, as Claude Code's tier aliases for a ChatGPT thread
+    /// (opus = Sol, sonnet = Terra, haiku = Luna): the plain ids <c>gpt-&lt;version&gt;-&lt;tier&gt;</c>, without the
+    /// -fast or -daybreak variants. A tier the proxy does not offer is left out.</summary>
+    public static Dictionary<string, string> TierModels(IEnumerable<string> openAi)
+    {
+        var tiers = new Dictionary<string, string>();
+        foreach (var (alias, family) in new[] { ("opus", "sol"), ("sonnet", "terra"), ("haiku", "luna") })
+        {
+            var newest = openAi
+                .Select(id => (id, parts: id.Split('-')))
+                .Where(m => m.parts.Length == 3 && m.parts[0] == "gpt" && m.parts[2] == family && Version.TryParse(m.parts[1].Contains('.') ? m.parts[1] : m.parts[1] + ".0", out _))
+                .OrderByDescending(m => Version.Parse(m.parts[1].Contains('.') ? m.parts[1] : m.parts[1] + ".0"))
+                .Select(m => m.id).FirstOrDefault();
+            if (newest is not null) tiers[alias] = newest;
+        }
+        return tiers;
+    }
+
     /// <summary>The catalog <paramref name="file"/> holds, or null (missing, unreadable or not one).</summary>
     public static ModelCatalogData? Load(string file)
     {
