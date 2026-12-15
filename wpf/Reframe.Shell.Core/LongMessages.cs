@@ -18,24 +18,32 @@ public static class LongMessages
 
     const string HandledStart = "[Reframe: delivered to \"";
 
-    /// <summary>The text to type in: <paramref name="text"/> itself when short; else the file it was written to (named
-    /// as the thread reaches it: <paramref name="readerPath"/> maps a Windows path, e.g. for WSL), after the message's
-    /// first line when that is Reframe's "[...]" header. Null when the file could not be written. The file starts by
-    /// naming its <paramref name="recipient"/> (the folder is shared: another thread that finds it must not take it
-    /// for its own, nor report it as misdelivered); <paramref name="written"/> gets its path.</summary>
+    /// <summary>The text to type in: <paramref name="text"/> itself when short; else a line naming the file it was
+    /// written to (as the thread reaches it: <paramref name="readerPath"/> maps a Windows path, e.g. for WSL), after the
+    /// message's first line when that is Reframe's "[...]" header. Null when the file could not be written. The file
+    /// starts by naming its <paramref name="recipient"/> (another thread that finds it must not take it for its own,
+    /// nor report it as misdelivered); <paramref name="written"/> gets its path. With an <paramref name="inbox"/> (the
+    /// recipient thread's id) the file goes in that thread's inbox, <c>dir/&lt;inbox&gt;/</c>, and the line names the
+    /// message's id for the read_message tool (reframe-host's thread tools), which gives the text and removes the file:
+    /// once read, the text is in the thread's own conversation (and its history after a compaction).</summary>
     public static string? Prepare(string text, string dir, DateTimeOffset now, Func<string, string>? readerPath = null,
-        string? recipient = null, Action<string>? written = null, int inlineLimit = InlineLimit)
+        string? recipient = null, Action<string>? written = null, int inlineLimit = InlineLimit, string? inbox = null)
     {
         if (text.Length <= inlineLimit) return text;
         Directory.CreateDirectory(dir);
         Prune(dir, now);
-        var path = Path.Combine(dir, $"{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}.md");
+        var id = $"{now:yyyyMMdd-HHmmss}-{Guid.NewGuid().ToString("N")[..8]}";
+        var folder = inbox is null ? dir : Path.Combine(dir, inbox);
+        Directory.CreateDirectory(folder);
+        var path = Path.Combine(folder, id + ".md");
         File.WriteAllText(path, recipient is null ? text : ForLine(recipient) + "\n\n" + text);
         written?.Invoke(path);
         var shown = readerPath?.Invoke(path) ?? path;
         var firstLine = text.Split('\n', 2)[0].TrimEnd('\r');
         var header = firstLine.StartsWith('[') && firstLine.EndsWith(']') && firstLine.Length < 400 ? firstLine + "\n" : "";
-        return $"{header}[Reframe: the message ({text.Length} characters) is in the file {shown}. Read all of it and act on it as if it had been typed here.]";
+        return inbox is null
+            ? $"{header}[Reframe: the message ({text.Length} characters) is in the file {shown}. Read all of it and act on it as if it had been typed here.]"
+            : $"{header}[Reframe: the message ({text.Length} characters) waits for you: call the read_message tool with id \"{id}\" (without that tool, read the file {shown}). Act on all of it as if it had been typed here.]";
     }
 
     /// <summary>Whether <paramref name="text"/> is what <see cref="Prepare"/> gives for a message in a file (its pointer line,
@@ -43,7 +51,8 @@ public static class LongMessages
     public static bool IsPointer(string text)
     {
         var last = text.TrimEnd().Split('\n')[^1].Trim();
-        return last.StartsWith("[Reframe: the message (", StringComparison.Ordinal) && last.Contains(") is in the file ", StringComparison.Ordinal)
+        return last.StartsWith("[Reframe: the message (", StringComparison.Ordinal)
+            && (last.Contains(") is in the file ", StringComparison.Ordinal) || last.Contains(") waits for you: call the read_message tool", StringComparison.Ordinal))
             && last.EndsWith("as if it had been typed here.]", StringComparison.Ordinal);
     }
 
@@ -69,15 +78,25 @@ public static class LongMessages
         catch (UnauthorizedAccessException) { return false; }
     }
 
-    /// <summary>Removes the files older than <see cref="KeepFor"/>, and handled ones older than <see cref="HandledKeepFor"/>.</summary>
+    /// <summary>Removes the files older than <see cref="KeepFor"/>, and handled ones older than <see cref="HandledKeepFor"/>
+    /// (in the folder and the threads' inboxes), then the emptied inboxes.</summary>
     public static void Prune(string dir, DateTimeOffset now)
     {
-        foreach (var file in Directory.EnumerateFiles(dir, "*.md"))
+        foreach (var file in Directory.EnumerateFiles(dir, "*.md", SearchOption.AllDirectories))
         {
             try
             {
                 var age = now.UtcDateTime - File.GetLastWriteTimeUtc(file);
                 if (age > KeepFor || (age > HandledKeepFor && Handled(file))) File.Delete(file);
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+        foreach (var inbox in Directory.EnumerateDirectories(dir))
+        {
+            try
+            {
+                if (!Directory.EnumerateFileSystemEntries(inbox).Any()) Directory.Delete(inbox);
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }

@@ -98,6 +98,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
             ];
             if tasks.is_some() {
                 tools.push(list_tool());
+                tools.push(inbox_tool());
                 tools.extend(tasks::tools());
             }
             json!({ "tools": tools })
@@ -122,6 +123,13 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "set_thread_model" => {
             set_model(&message["params"]["arguments"], post)
         }
+        "tools/call" if message["params"]["name"] == "read_message" => match tasks {
+            Some(tasks) => read_message(tasks, &message["params"]["arguments"]),
+            None => text_result(
+                true,
+                "Reframe gave this thread no inbox: read the file the message names.",
+            ),
+        },
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
             None => text_result(true, "Reframe gave this thread no thread list."),
@@ -795,6 +803,58 @@ fn list(tasks_dir: &std::path::Path) -> Value {
     }
 }
 
+fn inbox_tool() -> Value {
+    json!({
+        "name": "read_message",
+        "description": "Read a long message Reframe left for this thread: a line \"[Reframe: the message (N characters) \
+            waits for you: call the read_message tool with id ...]\" names it. Gives its whole text and takes it out of \
+            this thread's inbox (it is in this conversation from then on, and in its history after a compaction). \
+            Act on it as if it had been typed here.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "id": { "type": "string", "description": "The message's id, as the line gives it." },
+            },
+            "required": ["id"],
+        },
+    })
+}
+
+/// A message's file in this thread's inbox (`<profile>/messages/<thread id>/<id>.md`, written by the shell's
+/// LongMessages): its text without the recipient line, and the file removed. Only this thread's inbox is reached.
+fn read_message(tasks: &Tasks, arguments: &Value) -> Value {
+    let Some(id) = arguments
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'))
+    else {
+        return text_result(true, "Give the message's id, as the line naming it gives it.");
+    };
+    let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
+    let path = profile
+        .join("messages")
+        .join(&tasks.session_id)
+        .join(format!("{id}.md"));
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return text_result(
+            true,
+            &format!(
+                "No message {id} waits for this thread. Read already, it is earlier in this conversation (or in its \
+                 history after a compaction); one kept 14 days unread is gone."
+            ),
+        );
+    };
+    let _ = std::fs::remove_file(&path);
+    let body = match text.split_once('\n') {
+        Some((first, rest)) if first.starts_with("[Reframe: a message for the thread ") => {
+            rest.trim_start_matches(['\r', '\n'])
+        }
+        _ => text.as_str(),
+    };
+    text_result(false, body)
+}
+
 fn text_result(error: bool, text: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": error })
 }
@@ -1144,6 +1204,47 @@ mod tests {
     }
 
     #[test]
+    fn reads_a_message_from_its_own_inbox_once() {
+        let profile = std::env::temp_dir().join(format!("reframe-inbox-{}", std::process::id()));
+        let inbox = profile.join("messages").join("s1");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(
+            inbox.join("20261215-170000-ab12cd34.md"),
+            "[Reframe: a message for the thread \"Docs\" only. Any other thread reading this file: it is not for you.]\n\nDo the review",
+        )
+        .unwrap();
+        std::fs::create_dir_all(profile.join("messages").join("s2")).unwrap();
+        std::fs::write(profile.join("messages").join("s2").join("x.md"), "not yours").unwrap();
+        let tasks = Tasks {
+            dir: profile.join("tasks"),
+            session_id: "s1".into(),
+        };
+        let mut never = |_: &[u8]| panic!("nothing is posted");
+        let mut call = |id: &str| {
+            answer(
+                &rpc(
+                    "tools/call",
+                    json!({ "name": "read_message", "arguments": { "id": id } }),
+                ),
+                Some(&tasks),
+                &mut never,
+            )
+            .unwrap()["result"]
+                .clone()
+        };
+        let first = call("20261215-170000-ab12cd34");
+        assert_eq!(first["isError"], json!(false));
+        assert_eq!(first["content"][0]["text"], json!("Do the review"));
+        assert!(!inbox.join("20261215-170000-ab12cd34.md").exists());
+        assert_eq!(call("20261215-170000-ab12cd34")["isError"], json!(true));
+        // Another thread's inbox, or a path, is out of reach.
+        assert_eq!(call("x")["isError"], json!(true));
+        assert_eq!(call("../s2/x")["isError"], json!(true));
+        assert!(profile.join("messages").join("s2").join("x.md").exists());
+        std::fs::remove_dir_all(&profile).unwrap();
+    }
+
+    #[test]
     fn has_the_task_tools_with_a_tasks_folder() {
         let mut never = |_: &[u8]| panic!("nothing is posted");
         assert_eq!(
@@ -1168,7 +1269,7 @@ mod tests {
         let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
         assert_eq!(bare["result"]["instructions"], MESSAGING);
         let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 14);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 15);
         let call = rpc(
             "tools/call",
             json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),

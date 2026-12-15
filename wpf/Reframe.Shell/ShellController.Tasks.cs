@@ -736,7 +736,9 @@ sealed partial class ShellController
 
     /// <summary>A long message goes to a file and the thread gets a line naming it (as a WSL thread reaches it); a short
     /// one, or one whose file could not be written, is typed in as it is. The file names the thread it is for
-    /// (<paramref name="recipient"/>, else <paramref name="record"/>'s name); <paramref name="file"/> is its path.</summary>
+    /// (<paramref name="recipient"/>, else <paramref name="record"/>'s name); <paramref name="file"/> is its path. A message
+    /// for <paramref name="record"/> itself goes in its inbox, for the read_message tool; one for a thread still to be
+    /// made (<paramref name="recipient"/>) in the shared folder.</summary>
     static string ThroughFile(SessionRecord record, string text, out string? file, string? recipient = null, int inlineLimit = LongMessages.InlineLimit)
     {
         file = null;
@@ -746,7 +748,8 @@ sealed partial class ShellController
             Func<string, string>? reader = distro is null ? null : p => WslPaths.LinuxPathOf(p, distro, WslPaths.DefaultMountRoot) ?? p;
             string? written = null;
             var prepared = LongMessages.Prepare(text, MessagesDir, DateTimeOffset.Now, reader,
-                recipient ?? StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), p => written = p, inlineLimit);
+                recipient ?? StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), p => written = p, inlineLimit,
+                inbox: recipient is null ? record.Id : null);
             file = written;
             if (prepared != text) TaskLog($"{record.Id}: a message of {text.Length} characters goes through a file");
             return prepared ?? text;

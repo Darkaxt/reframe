@@ -141,4 +141,29 @@ public class LongMessagesTests
             Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void A_message_for_a_thread_goes_in_its_inbox_and_names_its_id()
+    {
+        var dir = TempDir();
+        try
+        {
+            var text = "[message from the Reframe thread \"Navic\"; answer it with message_thread to \"Navic\"]\n" + new string('x', 4000);
+            var line = LongMessages.Prepare(text, dir, DateTimeOffset.Now, recipient: "Docs", inbox: "t1")!;
+            var file = Assert.Single(Directory.GetFiles(Path.Combine(dir, "t1")));
+            var id = Path.GetFileNameWithoutExtension(file);
+            Assert.StartsWith("[message from the Reframe thread \"Navic\"", line);
+            Assert.Contains($"call the read_message tool with id \"{id}\"", line);
+            Assert.Contains(file, line);
+            Assert.True(LongMessages.IsPointer(line));
+            // Read with the tool (which removes it), the inbox left empty goes at the next prune.
+            File.Delete(file);
+            LongMessages.Prune(dir, DateTimeOffset.Now);
+            Assert.False(Directory.Exists(Path.Combine(dir, "t1")));
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
 }
