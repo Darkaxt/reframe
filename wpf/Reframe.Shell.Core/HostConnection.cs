@@ -342,6 +342,9 @@ public sealed class HostView
     /// <summary>The view of an observer: it shows the session, but takes no input and does not resize it.</summary>
     public bool ReadOnly => connection.IsObserver;
 
+    /// <summary>Whether the connection is still open (a write that failed closes it).</summary>
+    public bool Connected => connection.IsOpen;
+
     public Task InputAsync(string data) => ReadOnly ? Task.CompletedTask :
         connection.ViewMessageAsync(ViewId, new JsonObject { ["type"] = "input", ["data"] = data });
 

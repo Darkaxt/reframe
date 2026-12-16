@@ -236,6 +236,9 @@ sealed partial class ShellController
         {
             SetStatus(Status + $" (state: {e.Message})");
         }
+        // Before anything can type into a session (the overview, the tasks, a hook from the host): the prompts the user
+        // left unsent stay theirs.
+        RestoreUnsentDrafts();
         await ConfigureOverviewAsync(services, connection);
         // The host's sessions that reframe's state does not know (started by a test or another client) are listed too.
         foreach (var session in HostSessions.Values.Where(s => !State.Sessions.ContainsKey(s.SessionId)))
@@ -370,6 +373,11 @@ sealed partial class ShellController
         StartTasks();
         StartUpdateWatch();
         StartModelCatalog();
+        Started = true;
+        ForgetUnsentDraftsFile();
+        // Started again after the render thread failed, and the old shell could not say so: said here.
+        if (App.RenderRestartedAt is { } restartedAt && !App.RenderRestartNotified && DateTimeOffset.UtcNow - restartedAt < TimeSpan.FromMinutes(2))
+            toasts?.Show("", "Reframe restarted", "The graphics driver reset and Reframe's windows could not draw any more, so Reframe restarted. Your sessions kept running.");
     }
 
     // ---------- windows ----------
@@ -553,6 +561,9 @@ sealed partial class ShellController
         updateTimer?.Stop();
         StopModelCatalog();
         StopWatchingForeignWindows();
+        // A message already being written goes in up to its Enter first: a paste left without it would sit unsent in the
+        // prompt, the run counted as given (Quitting stops any new one from starting).
+        await DrainWritesAsync(TimeSpan.FromSeconds(3));
         StopTasks();
         StopRegistry();
         if (Store is not null)
@@ -560,12 +571,25 @@ sealed partial class ShellController
             Store.Save(State, Synthetic);
             await Store.FlushAsync(2000);
         }
-        foreach (var window in windows.Values.ToList()) window.Close();
+        // Before a window is closed (one that cannot draw may never close: the process then ends on its deadline):
+        // what the user left unsent stays theirs; noted again once no window takes their keys.
+        KeepUnsentDrafts();
+        foreach (var window in windows.Values.ToList())
+            try
+            {
+                window.Close();
+            }
+            catch (Exception e)
+            {
+                // A window that cannot render any more (its render thread failed) may fail to close: the quit goes on.
+                System.Diagnostics.Trace.WriteLine($"quit: a window did not close: {UiFaults.Describe(e, 4)}");
+            }
         tray?.Dispose();
         tray = null;
         StopProxyWatch();
         toasts?.Dispose();
         toasts = null;
+        KeepUnsentDrafts();
         // Lets go of the WSL distributions started from the list (WslDistros.release at quit).
         if (wslKept && Services is { } services)
         {

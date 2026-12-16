@@ -179,6 +179,19 @@ public static class InputGuard
         changed?.TrySetResult();
     }
 
+    /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
+    public static List<string> Unsent()
+    {
+        lock (Gate) return Drafts.Where(d => d.Value.Chars > 0 || d.Value.Unknown).Select(d => d.Key).ToList();
+    }
+
+    /// <summary>A restarted shell: the session (the same process) still holds the user's unsent prompt, so it is theirs
+    /// until they send or clear it.</summary>
+    public static void Restore(string sessionId)
+    {
+        lock (Gate) Drafts[sessionId] = new Draft { Unknown = true, LastKey = DateTimeOffset.Now };
+    }
+
     /// <summary>When the user last pressed a key in the session's terminal (since its process started), or null.</summary>
     public static DateTimeOffset? LastUserKey(string sessionId)
     {
@@ -200,6 +213,12 @@ public static class InputGuard
         if (draft.Chars > 0 || draft.Unknown) return Timeout.InfiniteTimeSpan;
         var left = draft.LastKey + Quiet - now;
         return left > TimeSpan.Zero ? left : null;
+    }
+
+    /// <summary>Whether Reframe is typing into the session now (the user's input waits for it, <see cref="Defer"/>).</summary>
+    public static bool Held(string sessionId)
+    {
+        lock (Gate) return Sessions.ContainsKey(sessionId);
     }
 
     /// <summary>Whether <see cref="TakeAsync"/> would take the session's prompt at once: no other writer has it and the

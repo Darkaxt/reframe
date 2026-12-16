@@ -836,7 +836,20 @@ sealed partial class ShellController
                     PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
                     InitialPrompt: text, Follows: follows, OpenedBy: record.Id);
                 var before = State.Sessions.Keys.ToHashSet();
-                var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true);
+                // Until the new thread is made (its spawn plan comes first), a quit keeps the run for the next start; once
+                // it is, the run is given.
+                run.Typing = true;
+                var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, commit: () =>
+                {
+                    if (Quitting) return false;
+                    run.Writing = true;
+                    return true;
+                });
+                // The shell stops and the thread was not made: the run stays as it is (Typing) for KeepPendingMessages,
+                // or was kept already; it is not accounted here.
+                if (Quitting && !run.Writing) return;
+                run.Typing = false;
+                if (error == "quitting") return;
                 Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
                 // The new thread's run: it ends, as a run in the task's own thread does, once it is done and idle.
                 if (error is null && State.Sessions.Keys.FirstOrDefault(k => !before.Contains(k)) is { } made)
@@ -958,7 +971,9 @@ sealed partial class ShellController
         }
         catch (Exception e)
         {
-            Finish(run, false, $"failed: {e.Message}");
+            // A new thread's plan failing as the shell stops: kept for the next start, not accounted as failed.
+            if (Quitting && run.Typing && !run.Writing) TaskLog($"{run.Task.Id}: {e.Message} as the shell stopped; kept for the next start");
+            else Finish(run, false, $"failed: {e.Message}");
         }
         finally
         {
@@ -1017,6 +1032,12 @@ sealed partial class ShellController
     void Finish(PendingRun run, bool delivered, string result)
     {
         var task = run.Task;
+        // No longer the task's run (kept for the next start, moved or deleted meanwhile): nothing is accounted.
+        if (!pendingRuns.TryGetValue(task.Id, out var current) || current != run)
+        {
+            TaskLog($"{task.Id}: {result}; the run was no longer waiting (kept for the next start, moved or deleted), so it is not counted");
+            return;
+        }
         pendingRuns.Remove(task.Id);
         if (run.Wake is not null)
         {
@@ -1050,16 +1071,36 @@ sealed partial class ShellController
     public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own)
     {
         var running = Runs(sessionId);
+        // Declined before anything changes (the pause and its Continue stay as they are; the chat view keeps the text):
+        // the shell stops, or Reframe is typing a message into the thread right now.
+        if (Quitting || running && own is not null && InputGuard.Held(sessionId))
+        {
+            TaskLog($"chat: {text.Length} characters to {sessionId} not sent: {(Quitting ? "the shell stops" : "Reframe is typing a message into it")}");
+            return false;
+        }
         chatSentAt[sessionId] = DateTimeOffset.Now;
         SetPaused(sessionId, false, "the user wrote to it in the chat view");
         var sent = false;
         if (running && own is not null)
         {
-            // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter).
-            own.Paste(text);
-            await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-            own.WriteInput("\r");
-            sent = true;
+            // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter). A quit
+            // waits until the Enter is written, as for any message being written.
+            writesBeforeEnter++;
+            try
+            {
+                await own.PasteAsync(text);
+                await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
+                await own.WriteInputAsync("\r");
+                sent = true;
+            }
+            catch (Exception e)
+            {
+                TaskLog($"chat: writing to {sessionId} failed: {e.Message}");
+            }
+            finally
+            {
+                WriteEntered();
+            }
         }
         else if (running) sent = await TypeIntoAsync(sessionId, text, queued: false);
         TaskLog($"chat: {text.Length} characters to {sessionId}: {(sent ? "typed" : running ? "typing failed" : "not running")}");
@@ -1101,12 +1142,15 @@ sealed partial class ShellController
         using var hold = queued ? await InputGuard.TakeAsync(sessionId) : InputGuard.Hold(sessionId);
         if (!connection.IsOpen || !Runs(sessionId)) return notWritten;
         var view = connection.CreateView(sessionId);
+        var beforeEnter = false;
         try
         {
             await view.OpenAsync();
             // The last check, with nothing awaited between it and the writing.
             if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } late) return late;
             writing?.Invoke();
+            writesBeforeEnter++;
+            beforeEnter = true;
             if (interrupt)
             {
                 await view.InputAsync(Broadcast.Background);
@@ -1122,6 +1166,8 @@ sealed partial class ShellController
             await view.InputAsync("\u001b[200~" + text + "\u001b[201~");
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
             await view.InputAsync("\r");
+            beforeEnter = false;
+            WriteEntered();
             if (!idle) return Typed.Yes;
             for (var attempt = 1; ; attempt++)
             {
@@ -1145,8 +1191,94 @@ sealed partial class ShellController
         }
         finally
         {
+            if (beforeEnter) WriteEntered();
             view.Close();
             if (queued && PromptHistory.IsReframes(text)) PruneHistorySoon();
+        }
+    }
+
+    /// <summary>Messages being written that have not had their first Enter yet (<see cref="DrainWritesAsync"/>).</summary>
+    int writesBeforeEnter;
+    TaskCompletionSource? writesDrained;
+
+    void WriteEntered()
+    {
+        if (--writesBeforeEnter == 0) writesDrained?.TrySetResult();
+    }
+
+    /// <summary>Waits (at most <paramref name="max"/>) for the messages being written to have their first Enter.</summary>
+    async Task DrainWritesAsync(TimeSpan max)
+    {
+        if (writesBeforeEnter <= 0) return;
+        TaskLog($"quit: waits for {writesBeforeEnter} message(s) being written to have their Enter");
+        writesDrained = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await System.Threading.Tasks.Task.WhenAny(writesDrained.Task, System.Threading.Tasks.Task.Delay(max));
+        writesDrained = null;
+    }
+
+    /// <summary>The prompts holding what the user wrote and did not send, kept when the shell stops: their sessions run on
+    /// in the host, prompts and all, and a restarted shell must not type a message (and Enter) into them.</summary>
+    string UnsentDraftsFile => Path.Combine(App.ProfileDir, UnsentDrafts.FileName);
+
+    void KeepUnsentDrafts()
+    {
+        if (Fixture is not null || !Writable) return;
+        var kept = InputGuard.Unsent().Where(HostSessions.ContainsKey).Select(id => new UnsentDrafts.Entry(id, HostSessions[id].Pid))
+            .Where(e => e.Pid > 0).ToList();
+        try
+        {
+            UnsentDrafts.Save(UnsentDraftsFile, kept);
+            if (kept.Count > 0) TaskLog($"quit: {kept.Count} unsent prompt(s) of the user kept as theirs for the next start");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"quit: the unsent prompts were not kept: {e.Message}");
+        }
+    }
+
+    /// <summary>At the start, before anything is typed: the prompts the user left unsent in sessions still running (the
+    /// same process) stay theirs until they send or clear them.</summary>
+    void RestoreUnsentDrafts()
+    {
+        if (Fixture is not null || !Writable) return;
+        foreach (var entry in UnsentDrafts.Read(UnsentDraftsFile))
+            if (HostSessions.TryGetValue(entry.SessionId, out var hosted) && hosted.Pid == entry.Pid && hosted.ExitCode is null)
+            {
+                InputGuard.Restore(entry.SessionId);
+                TaskLog($"start: {entry.SessionId} still holds the user's unsent prompt; messages for it wait until it is sent or cleared");
+            }
+    }
+
+    /// <summary>A start that fails: the messages taken for threads meanwhile (a wake from a hook, the older ones held
+    /// for that thread) go back to the held messages, as a quit keeps them.</summary>
+    public async Task KeepWhatWaitsAfterFailedStartAsync()
+    {
+        Quitting = true;
+        if (Fixture is not null || !Writable) return;
+        // A message already being written goes in up to its Enter first, as at a quit.
+        await DrainWritesAsync(TimeSpan.FromSeconds(3));
+        try
+        {
+            KeepPendingMessages();
+        }
+        catch (Exception e)
+        {
+            TaskLog($"start failed: the waiting messages were not kept: {e.Message}");
+        }
+    }
+
+    /// <summary>The start is done: the kept prompts were restored (a start that fails before this keeps the file for
+    /// the next one).</summary>
+    void ForgetUnsentDraftsFile()
+    {
+        if (Fixture is not null || !Writable) return;
+        try
+        {
+            UnsentDrafts.Save(UnsentDraftsFile, []);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"start: the kept unsent prompts' file was not removed: {e.Message}");
         }
     }
 
@@ -1302,6 +1434,11 @@ sealed partial class ShellController
     void LeaveWakeTask()
     {
         if (Fixture is not null || Store is not { ReadOnly: false } || !State.Preferences.WakeForTasks || Environment.ProcessPath is not { } exe) return;
+        if (noWakeTask)
+        {
+            TaskLog("no wake-up task: a new shell starts now");
+            return;
+        }
         var next = tasks.Where(t => t.Active).Select(t => ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(TasksDir, t.Id)))
             .OfType<DateTimeOffset>().DefaultIfEmpty().Min();
         if (next == default)
@@ -1329,6 +1466,9 @@ sealed partial class ShellController
             try { File.Delete(file); } catch (IOException) { } catch (UnauthorizedAccessException) { }
         }
     }
+
+    /// <summary>Set when a new shell is started right away (a failed render thread): the quit leaves no wake-up task.</summary>
+    bool noWakeTask;
 
     void StopTasks()
     {

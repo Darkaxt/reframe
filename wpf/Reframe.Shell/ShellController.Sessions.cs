@@ -200,7 +200,9 @@ sealed partial class ShellController
 
     /// <summary>createSession: checks the folder (offering to create it) and claude, then the session is added to
     /// the window and started. The error the dialog shows (and the WSL distribution without claude), or null.</summary>
-    public async Task<(string? Error, string? Distro)> CreateSessionAsync(string windowId, NewSessionRequest request, Func<string, bool> offerToCreate, bool quiet = false)
+    /// <param name="commit">Asked once the plan is there, before the thread is made: false makes nothing ("quitting").</param>
+    public async Task<(string? Error, string? Distro)> CreateSessionAsync(string windowId, NewSessionRequest request, Func<string, bool> offerToCreate, bool quiet = false,
+        Func<bool>? commit = null)
     {
         var cwd = request.Cwd.Trim();
         var wsl = WslPaths.Parse(cwd, WslShare);
@@ -220,6 +222,7 @@ sealed partial class ShellController
             return ("claudeNotFound", wsl?.Distro);
         }
         if (!plan.Ok) return (plan.Error is "folderMissing" or "agyNotFound" ? plan.Error : "claudeNotFound", plan.Error == "claudeNotFound" ? wsl?.Distro : null);
+        if (commit?.Invoke() == false) return ("quitting", null);
         NewSession.Remember(State, record);
         // A thread another thread or a task opens is placed without taking the selection or the focus from the user.
         if (windows.TryGetValue(windowId, out var window))

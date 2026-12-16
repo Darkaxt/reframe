@@ -125,6 +125,34 @@ sealed class HostTerminalConnection : ITerminalConnection
         if (!InputGuard.Defer(view.SessionId, () => view.InputAsync(data))) _ = view.InputAsync(data);
     }
 
+    /// <summary><see cref="Paste"/>, done once the host has the text (after Reframe's own message, when it waited for it).</summary>
+    public Task PasteAsync(string text) => text.Length > 0 ? SendAsync(PasteText.Prepare(text, Modes.BracketedPaste)) : Task.CompletedTask;
+
+    /// <summary><see cref="WriteInput"/>, done once the host has it.</summary>
+    public Task WriteInputAsync(string data) => SendAsync(data);
+
+    Task SendAsync(string data)
+    {
+        InputGuard.NoteUser(view.SessionId, data);
+        var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        async Task Write()
+        {
+            try
+            {
+                await view.InputAsync(data);
+                // A write that failed closed the connection (HostConnection swallows it): not reported as written.
+                if (!view.Connected) throw new System.IO.IOException("the pty host connection closed while the input was written");
+                done.TrySetResult();
+            }
+            catch (Exception e)
+            {
+                done.TrySetException(e);
+            }
+        }
+        if (!InputGuard.Defer(view.SessionId, Write)) _ = Write();
+        return done.Task;
+    }
+
     (uint Rows, uint Columns)? sent;
 
     /// <summary>The size to the session, unless it is the one sent last (a refit of an unchanged tile).</summary>
