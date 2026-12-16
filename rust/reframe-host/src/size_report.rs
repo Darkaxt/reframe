@@ -123,6 +123,7 @@ fn git_with<T: Send + 'static>(
 ) -> Result<T, String> {
     let name = args[0];
     let late = || format!("git {name} did not finish within {} seconds", BUDGET.as_secs());
+    in_time(deadline)?;
     let mut command = Command::new("git");
     command
         .arg("-C")
@@ -212,6 +213,7 @@ fn tree(repo: &Path, commit: &str, deadline: Instant) -> Result<Tree, String> {
     let out = git(repo, &["ls-tree", "-r", "-l", "-z", "--full-tree", commit], deadline)?;
     let mut files = HashMap::new();
     for entry in out.split(|&b| b == 0).filter(|e| !e.is_empty()) {
+        in_time(deadline)?;
         let entry = String::from_utf8_lossy(entry);
         let Some((meta, path)) = entry.split_once('\t') else {
             continue;
@@ -333,9 +335,7 @@ fn measure_blobs(
                     "git cat-file's record for {oid} does not end where its size says"
                 ));
             }
-            if Instant::now() > deadline {
-                return Err(format!("measuring did not finish within {} seconds", BUDGET.as_secs()));
-            }
+            in_time(deadline)?;
             measures.push(measure);
         }
         Ok(measures)
@@ -347,6 +347,14 @@ fn measure_blobs(
         deadline,
         consume,
     )?
+}
+
+/// Err once the report's budget is spent, so a late report stops at the next step instead of finishing its work.
+fn in_time(deadline: Instant) -> Result<(), String> {
+    if Instant::now() > deadline {
+        return Err(format!("the report did not finish within {} seconds", BUDGET.as_secs()));
+    }
+    Ok(())
 }
 
 fn kb(bytes: u64) -> String {
@@ -387,6 +395,7 @@ fn measure_range(
     let mut wanted = Vec::new();
     let mut sides = Vec::new();
     for (path, (oid, size)) in head_tree {
+        in_time(deadline)?;
         let candidate = *size > limits.max_file_lines.min(limits.max_file_bytes) || changed.contains(path.as_str());
         if candidate && !excluded(limits, path) {
             wanted.push((oid.clone(), path.clone()));
@@ -402,6 +411,7 @@ fn measure_range(
             .map(|p| range.renames.get(p).unwrap_or(p))
             .chain(deleted)
         {
+            in_time(deadline)?;
             if let Some((oid, _)) = range.base_tree.get(path) {
                 if !excluded(limits, path) && seen.insert(path.as_str()) {
                     wanted.push((oid.clone(), path.clone()));
@@ -475,7 +485,8 @@ fn ratchet_lines(
     range: &Range,
     at_head: &Measures,
     at_base: &Measures,
-) -> Vec<String> {
+    deadline: Instant,
+) -> Result<Vec<String>, String> {
     // Donors for the split exemption: source files of the range (not tests, binary or generated) that shrank or went.
     let head_path_of: HashMap<&str, &str> = range
         .renames
@@ -494,6 +505,7 @@ fn ratchet_lines(
     let max_shrink = donors.iter().map(|(_, s)| *s).max().unwrap_or(0);
     let (mut hits, mut exempt) = (Vec::new(), Vec::new());
     for path in &range.changed {
+        in_time(deadline)?;
         let Some(now) = at_head.get(path.as_str()) else {
             continue;
         };
@@ -505,7 +517,14 @@ fn ratchet_lines(
         let before = at_base.get(old_path.as_str());
         let mut reasons: Vec<String> = size_reason(limits, now, before, created).into_iter().collect();
         let long = new_functions(now, before);
-        if !long.is_empty() {
+        if !long.is_empty() && before.is_some_and(|b| b.unscanned) {
+            reasons.push(format!(
+                "functions over the limit that could not be compared with the version before (over {}): {}; check \
+                 by hand",
+                kb(MAX_BLOB),
+                long.join(", ")
+            ));
+        } else if !long.is_empty() {
             reasons.push(format!("new function over the limit: {}", long.join(", ")));
         }
         if now.unscanned {
@@ -546,7 +565,7 @@ fn ratchet_lines(
         }
         lines.push(format!("Exempt as splits: {}.", shown.join("; ")));
     }
-    lines
+    Ok(lines)
 }
 
 /// The oversize files at head by bytes x commits in the last 90 days.
@@ -606,6 +625,7 @@ pub fn report(repo: &Path, base: Option<&str>, head: &str) -> Result<String, Str
     };
     let (at_head, at_base) = measure_range(repo, &limits, &head_tree, range.as_ref(), deadline)?;
     let commits = churn(repo, &head, deadline)?;
+    in_time(deadline)?;
     let range_text = match &base {
         Some(base) => format!("{}..{}", short(base), short(&head)),
         None => short(&head).to_string(),
@@ -620,12 +640,11 @@ pub fn report(repo: &Path, base: Option<&str>, head: &str) -> Result<String, Str
     )];
     match &range {
         None => lines.push("No base: no ratchet verdict, hotspots only.".into()),
-        Some(range) => lines.extend(ratchet_lines(&limits, &head_tree, range, &at_head, &at_base)),
+        Some(range) => lines.extend(ratchet_lines(&limits, &head_tree, range, &at_head, &at_base, deadline)?),
     }
+    in_time(deadline)?;
     lines.extend(hotspot_lines(&limits, &at_head, &commits));
-    if Instant::now() > deadline {
-        return Err(format!("the report did not finish within {} seconds", BUDGET.as_secs()));
-    }
+    in_time(deadline)?;
     Ok(lines.join("\n"))
 }
 
@@ -762,6 +781,12 @@ mod tests {
             text.contains("- `huge.rs`: created at 4096.0 KB, 2097153 lines; its functions were not checked"),
             "{text}"
         );
+
+        // Its long functions cannot be called new once it shrinks: the version before was not scanned.
+        let shrunk = commit(&repo, &[("huge.rs", long_fn("run"))], "shrink");
+        let text = report(&repo, Some(&huge), &shrunk).unwrap();
+        assert!(text.contains("could not be compared with the version before"), "{text}");
+        assert!(!text.contains("new function over the limit: `run`"), "{text}");
 
         let text = report(&repo, None, &huge).unwrap();
         assert!(text.contains("No base: no ratchet verdict, hotspots only."), "{text}");
