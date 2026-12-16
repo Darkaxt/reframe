@@ -84,10 +84,11 @@ public class BroadcastTests
         {
             new("paused", "P", "", "Reframe", "a", old),
             new("other", "O", "", "Reframe", "b", old),
+            new("released", "R", "", "Reframe", "c", old, KeptSince: now.ToUnixTimeMilliseconds()),
         };
         var expired = HeldMessages.TakeExpired(held, now, m => m.TargetId == "paused");
         Assert.Equal(["other"], expired.Select(m => m.TargetId));
-        Assert.Equal(["paused"], held.Select(m => m.TargetId));
+        Assert.Equal(["paused", "released"], held.Select(m => m.TargetId));
     }
 
     [Theory]

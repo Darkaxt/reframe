@@ -20,8 +20,8 @@ sealed partial class ShellController
         public string Text { get; } = text;
         public bool Started;
         public bool SeenBusy;
-        /// <summary>Due while the thread was paused: given when it no longer is (SetPaused).</summary>
-        public bool HeldByPause;
+        /// <summary>Being typed in: other messages still wait for it (<see cref="AwaitsFirstPrompt"/>).</summary>
+        public bool Giving;
     }
 
     /// <summary>Session id → the first prompt it waits to be given.</summary>
@@ -85,21 +85,32 @@ sealed partial class ShellController
 
     async Task GiveFirstPromptAsync(string sessionId)
     {
-        // Paused (from the top bar) after its starting turn: the first prompt waits for Continue, still first.
-        if (Paused(sessionId) && firstPrompts.TryGetValue(sessionId, out var held))
+        if (!firstPrompts.TryGetValue(sessionId, out var waiting) || waiting.Giving || !State.Sessions.TryGetValue(sessionId, out var record)) return;
+        // Paused (from the top bar) after its starting turn: the first prompt waits in the thread's queue for Continue
+        // (kept over a restart, as the queue is).
+        if (record.PausedAt is not null)
         {
-            if (!held.HeldByPause) TaskLog($"first prompt: {sessionId} waits: the thread is paused");
-            held.HeldByPause = true;
+            firstPrompts.Remove(sessionId);
+            QueueNotice(record, waiting.Text, "first prompt: the thread is paused");
             return;
         }
-        if (!firstPrompts.Remove(sessionId, out var waiting) || !State.Sessions.TryGetValue(sessionId, out var record)) return;
-        // A long one through a file, as a long message to a thread.
-        var typed = await TypeInAsync(sessionId, ThroughFile(record, waiting.Text, out var file));
-        if (typed == Typed.Yes) MessageFileDelivered(sessionId, file);
+        // Still awaited until it is in: nothing else goes in with or before it.
+        waiting.Giving = true;
+        Typed typed;
+        try
+        {
+            // A long one through a file, as a long message to a thread.
+            typed = await TypeInAsync(sessionId, ThroughFile(record, waiting.Text, out var given));
+            if (typed == Typed.Yes) MessageFileDelivered(sessionId, given);
+        }
+        finally
+        {
+            if (firstPrompts.TryGetValue(sessionId, out var still) && still == waiting) firstPrompts.Remove(sessionId);
+        }
         TaskLog(typed switch
         {
             Typed.Yes => $"first prompt: {sessionId} was given its first prompt",
-            Typed.Held => $"first prompt: {sessionId} was paused meanwhile; its first prompt waits in its queue",
+            Typed.Held => $"first prompt: {sessionId} could not take it yet; its first prompt waits in its queue",
             _ => $"first prompt: {sessionId} could not be given its first prompt",
         });
     }

@@ -49,8 +49,20 @@ sealed partial class ShellController
                 var started = DateTimeOffset.Now;
                 await AdvanceAsync(run);
                 // Delivered (or given up) first; then the thread's turn, until it has stopped.
+                var paused = false;
                 while (pendingRuns.ContainsKey(run.Task.Id) && !Quitting && DateTimeOffset.Now - started < CleanupTurnLimit)
+                {
+                    // Paused before it was asked: not asked this round (it would wait for Continue, holding up the round).
+                    if (Paused(id) && !run.Busy && pendingRuns.TryGetValue(run.Task.Id, out var still) && still == run)
+                    {
+                        pendingRuns.Remove(run.Task.Id);
+                        TaskLog($"cleanup: {id} was paused before it was asked; not asked this round");
+                        paused = true;
+                        break;
+                    }
                     await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30));
+                }
+                if (paused) continue;
                 await System.Threading.Tasks.Task.Delay(TimeSpan.FromMinutes(1));
                 while (Runs(id) && !Stopped(StatusOf(id)) && !Quitting && DateTimeOffset.Now - started < CleanupTurnLimit)
                     await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30));
