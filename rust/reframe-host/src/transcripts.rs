@@ -135,7 +135,14 @@ impl Transcripts {
                 Box::new(move || {
                     let mut titles = titles.lock().unwrap_or_else(PoisonError::into_inner);
                     Ok(if custom {
-                        json!({ "custom": titles.read_custom(&path, &session_id) })
+                        // size and changedAfter: whether the title was written after a moment (a /rename back to
+                        // an old name is told from the old title); nothing known when it cannot be read now.
+                        match titles.read_titles(&path, &session_id) {
+                            Some(read) => {
+                                json!({ "custom": read.custom, "size": read.size, "changedAfter": read.changed_after })
+                            }
+                            None => json!({ "custom": null }),
+                        }
                     } else {
                         json!(titles.read(&path, &session_id))
                     })

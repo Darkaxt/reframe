@@ -365,9 +365,10 @@ sealed partial class ShellController
 
     readonly HashSet<string> readingTitles = [];
 
-    /// <summary>The name Claude Code had when Reframe last typed /rename into each thread, and when: its transcript may still
-    /// end with that old title for a moment, so that title (only that one) is not adopted for <see cref="RenameSettle"/>.</summary>
-    readonly Dictionary<string, (string? Old, DateTimeOffset At)> toldName = [];
+    /// <summary>The name Claude Code had when Reframe last typed /rename into each thread, the name typed, when, and the
+    /// transcript's size just before: it may still end with the old title for a moment, so that title is not adopted for
+    /// <see cref="RenameSettle"/> unless it was written after that size (the user renamed it back in the CLI).</summary>
+    readonly Dictionary<string, (string? Old, string New, DateTimeOffset At, long? Size)> toldName = [];
 
     static readonly TimeSpan RenameSettle = TimeSpan.FromSeconds(30);
 
@@ -392,10 +393,18 @@ sealed partial class ShellController
         {
             var asked = ShellActions.NamesOf(record);
             var conversation = record.ClaudeSessionId!;
-            var title = ShellActions.TitleName(await services.TitleAsync(ClaudeRegistry.Home(), conversation, custom: true));
+            var read = await services.CustomTitleAsync(ClaudeRegistry.Home(), conversation);
+            var title = ShellActions.TitleName(read.Title);
             if (title is null || record.ClaudeSessionId != conversation || renaming.Contains(record.Id)
                 || !State.Sessions.ContainsKey(record.Id)) return;
-            if (toldName.TryGetValue(record.Id, out var told) && DateTimeOffset.Now - told.At < RenameSettle && title == told.Old) return;
+            if (toldName.TryGetValue(record.Id, out var told))
+            {
+                // The CLI has the new name, or this title was written after the rename: it is the user's.
+                if (title == told.New || told.Size is { } size && read.ChangedAfter >= size || DateTimeOffset.Now - told.At >= RenameSettle)
+                    toldName.Remove(record.Id);
+                else if (title == told.Old)
+                    return;
+            }
             var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
             // An automatic label (the folder's name) is not a name another thread is addressed by yet: checked too.
             if (ThreadsNamed(record.Id, title).Any(r => Runs(r.Id)))
@@ -424,8 +433,15 @@ sealed partial class ShellController
         try
         {
             var old = record.ClaudeName;
+            // Where the transcript ends now: a title written after it is the user's, not the stale old one.
+            long? size = null;
+            if (Services is { } services && record.ClaudeSessionId is { Length: > 0 } conversation && WslPaths.Parse(record.Cwd, WslShare) is null)
+            {
+                try { size = (await services.CustomTitleAsync(ClaudeRegistry.Home(), conversation)).Size; }
+                catch (HostServiceException e) { Trace.WriteLine($"rename: {record.Id} transcript not read: {e.Message}"); }
+            }
             if (!await TypeIntoAsync(record.Id, "/rename " + name)) return;
-            toldName[record.Id] = (old, DateTimeOffset.Now);
+            toldName[record.Id] = (old, name, DateTimeOffset.Now, size);
             if (record.Name == name) ShellActions.NameSynced(record, name);
             SaveSoon();
             Trace.WriteLine($"rename: {record.Id} told its name");
