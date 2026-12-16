@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "af775f4fee7011c3e39385b63a9c4e96a5369b7f",
+  "sourceBase": "13a8f664881624cf643218d041696fa42fbc9a08",
   "scope": "Per-thread compaction window: Codex catalog window for ChatGPT threads, Claude Code default for Claude threads, per-thread ctx meter",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.229.md",
-      "sha256": "37dcddea18e7ec1595c8c08a21307932afb74e938149c2a54c2b14d1c321de31"
+      "sha256": "e5092e9d1a117bd8c19ffaadc77947e550398aea7514de754bb1958664bcd2fe"
     },
     {
       "file": "docs/wpf-cutover.md",
