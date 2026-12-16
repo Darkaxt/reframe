@@ -1,12 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "54135302a1fa42e3eda0b1bc5a2d77a2c4d83d4a",
-  "scope": "GPT tier aliases from the model list",
+  "sourceBase": "99cb2a222e65d316f1958ada2358dbc065b7d293",
+  "scope": "Adopt /rename typed in the CLI",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
+    },
+    {
+      "file": "docs/releases/v0.11.0-claudegpt.224.md",
+      "sha256": "f5cf16c6250888380e0752524eb5aa884ce4763bb440e8e0e1c7fba816eeda12"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -14,7 +18,39 @@
     },
     {
       "file": "package.json",
-      "sha256": "afaa66e30875fa6029e052a6588e64864050b1b19c9ad76ab34be334f0ac158c"
+      "sha256": "4b7ba43fb0af67b370b14dfd62c532a834c6742729d88eecd62948e4c4694be5"
+    },
+    {
+      "file": "rust/reframe-host/src/transcripts.rs",
+      "sha256": "71bbf69152d57ab211a6a580d57b942f862d65be41045e52d78b3033f1da76fa"
+    },
+    {
+      "file": "rust/reframe-transcripts/src/titles.rs",
+      "sha256": "6f4c994769941c470e95a63c5446a83499d49ee87f033a99fa5a3622b7b70a68"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
+      "sha256": "7c8f0d4d059299f9d791ed9afbd1081ebbe16acf43505d65d716975b71172287"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Services.cs",
+      "sha256": "74e22be195b2ca9e112a1145c96e58625987c7c4ec6416406c17636ed4857440"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ShellActions.cs",
+      "sha256": "798e926d3bc0047dfbccb731b94c74ab668c3b2bb7d044012f59122a2df0f39e"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
+      "sha256": "0038e8fc07563cc2ba5cdf2c2fd545f7501e1ecb36538de6f9f054a16d68d45b"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
+      "sha256": "6a18199fd1dce163ce87b150667c55844fe767cedea8a6165c661f0ad676ec42"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "aecb793edcc0e222e6006c84b43c36659fb0e97cc69385d7d816ded95dba994c"
     }
   ],
   "checksNotYetRun": [
