@@ -81,6 +81,7 @@ fn measure(path: &str, blob: &[u8], max_function_lines: u64) -> Measure {
         skip: false,
         longest,
         over,
+        unscanned: false,
     }
 }
 
