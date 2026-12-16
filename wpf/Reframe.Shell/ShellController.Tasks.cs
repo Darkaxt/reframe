@@ -258,7 +258,9 @@ sealed partial class ShellController
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                TaskLog($"watch {task.Id}: state not saved: {e.Message}");
+                // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
+                TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
+                continue;
             }
             pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
             TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
@@ -618,7 +620,7 @@ sealed partial class ShellController
                 _ = TypeIntoAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
         }
         var runs = new List<PendingRun>();
-        foreach (var targetId in Held.Where(m => m.Wake || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
+        foreach (var targetId in Held.Where(m => m.Wake || m.Continues || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
             foreach (var message in HeldMessages.TakeFor(Held, targetId))
             {
                 changed = true;
@@ -722,11 +724,11 @@ sealed partial class ShellController
                 RemoveOrphanCronJobs(fromId is not null && State.Sessions.TryGetValue(fromId, out var at) ? at.Cwd : null, owner);
                 continue;
             }
-            var task = new ScheduledTask($"handoff-{Guid.NewGuid():N}", "heartbeat", "Scheduled job", prompt, "ACTIVE", "", owner, "important", 0, 0, new Dictionary<string, object>());
             var wake = owner == fromId ? prompt : $"[Reframe: this scheduled job of yours came up in the thread \"{from}\", which did not run it; it is yours]\n{prompt}";
-            var run = new PendingRun(task, DateTimeOffset.Now) { Wake = wake };
-            pendingRuns[task.Id] = run;
-            TaskLog($"handoff: a job of {owner} came up in {fromId}");
+            // As a wake-up (resumed if ended): in its queue after what was held for it.
+            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            var run = WakeRun(new HeldMessage(owner, "Scheduled job", "", from, wake, now, KeptSince: now), resume: true);
+            TaskLog($"handoff: a job of {owner} came up in {fromId} ({run.Task.Id})");
             runs.Add(run);
         }
         foreach (var run in runs) await AdvanceAsync(run);
@@ -1088,9 +1090,9 @@ sealed partial class ShellController
         // Reframe's own note when the prompt is not free (the user writes in the thread, or another message is being
         // typed in): it waits in the thread's queue (kept over a restart) instead of in memory here.
         if (queued && requeue && !text.StartsWith('/') && text != Starting && !InputGuard.Free(sessionId)
-            && State.Sessions.TryGetValue(sessionId, out var taken))
+            && State.Sessions.TryGetValue(sessionId, out var busyTarget))
         {
-            QueueNotice(taken, text, InputGuard.UserOwns(sessionId) ? "the user is writing in its thread" : "another message is being typed in");
+            QueueNotice(busyTarget, text, InputGuard.UserOwns(sessionId) ? "the user is writing in its thread" : "another message is being typed in");
             return Typed.Held;
         }
         if (queued && InputGuard.UserOwns(sessionId)) TaskLog($"typing into {sessionId} waits: the user is writing in it");

@@ -133,7 +133,8 @@ sealed partial class ShellController
         var added = Watches.NewItems(baseline ? null : state!.Items, items, newOnly, baselineNone);
         try
         {
-            Watches.WriteState(TasksDir, task.Id, new WatchState(command, items.ToDictionary(i => i.Key, i => i.Value), 0));
+            // A wake kept at a stop and not claimed yet stays kept.
+            Watches.WriteState(TasksDir, task.Id, new WatchState(command, items.ToDictionary(i => i.Key, i => i.Value), 0, Pending: state?.Pending));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

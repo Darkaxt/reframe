@@ -21,8 +21,16 @@ sealed partial class ShellController
         TaskLog($"broadcast: {sessionId} {(paused ? "paused" : "no longer paused")} ({why})");
         SaveSoon();
         if (paused) return;
-        // Time paused does not count toward the 14 days its held messages are kept.
-        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        // Time paused does not count toward the 12 hours a run waits for its thread, or the time a resumed thread has to
+        // start: their clocks start again now (their order is kept).
+        var released = DateTimeOffset.Now;
+        foreach (var waiting in pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId))
+        {
+            waiting.WaitingSince = released;
+            if (waiting.ResumedAt is not null) waiting.ResumedAt = released;
+        }
+        // Nor toward the 14 days its held messages are kept.
+        var now = released.ToUnixTimeMilliseconds();
         var restamped = false;
         for (var i = 0; i < Held.Count; i++)
             if (Held[i].TargetId == sessionId)
