@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "4fea6594ca3bdd21db1d57a161d5effaa707cb7b",
+  "sourceBase": "3697b45f3bebcf48661cb45c6831c241a6565b83",
   "scope": "A /rename typed in a thread's CLI renames the thread in Reframe",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.224.md",
-      "sha256": "77f918ae2fa84366ace1bbd3e0dcffe17116dde1a0073c8688b52907a6858b70"
+      "sha256": "d20dd1de83bf89d9c8c3b5924f90de0e0fb80902f6389d29c83810f08d0e7ae8"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -30,7 +30,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
-      "sha256": "336dfb63b202214caf8d1d94bddb8e6402b2dac78f2ddd917d82c47b01c48817"
+      "sha256": "b1ca09b6ca92ce4e17bc36ac667cc927504e087a85a9f6ab283362e05839cc7d"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Services.cs",
@@ -38,11 +38,11 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ShellActions.cs",
-      "sha256": "65f8d630bf5d38feb0fde570f2041a6ec7afd9bb0cd30d82bd321eab5418ce4c"
+      "sha256": "b9d7eada7c8c0681e279c670aa3db9ffd5064f47756a83089471e279d0be6633"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
-      "sha256": "22f94af6b9eca0b237bff7408f21abf356ad045e2093dbad70961ad3af1c0060"
+      "sha256": "9acc0cdbf8946f5ab7eac3c7b479851c17895623c17f25de1f3ccc14b82ae038"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ShellCoreTests.cs",
@@ -66,7 +66,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "f08a13dded2466c6371b3939f683b1a7d168601fb9422886d6df647714bd36b8"
+      "sha256": "a85669cc2f03eff11f4db8f4d2e43bdfb70ee7e0032fc71c4e1b3d68b5bdb8d1"
     }
   ],
   "checksNotYetRun": [
