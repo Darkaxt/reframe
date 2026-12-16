@@ -158,23 +158,37 @@ sealed partial class ShellController
         {
             // No toast was shown (none yet), and the message box has been answered.
             EndAfterDeadline();
-            KeepWhatWaitsAfterFailedStart();
-            System.Windows.Application.Current.Shutdown(1);
+            _ = EndFailedStartAsync();
             return;
         }
         noWakeTask = started;
         _ = QuitAsync();
     }
 
+    async Task EndFailedStartAsync()
+    {
+        await KeepWhatWaitsAfterFailedStartAsync();
+        System.Windows.Application.Current.Shutdown(1);
+    }
+
     static void EndAfterDeadline() => _ = Task.Delay(RenderRestartDeadline).ContinueWith(_ =>
     {
-        // The log line gets a second at most: the exit never waits on it.
-        Task.Run(() =>
+        try
         {
-            System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
-            System.Diagnostics.Trace.Flush();
-        }).Wait(TimeSpan.FromSeconds(1));
-        Environment.Exit(1);
+            // The log line gets a second at most: the exit never waits on it.
+            Task.Run(() =>
+            {
+                System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
+                System.Diagnostics.Trace.Flush();
+            }).Wait(TimeSpan.FromSeconds(1));
+        }
+        catch (AggregateException)
+        {
+        }
+        finally
+        {
+            Environment.Exit(1);
+        }
     }, TaskScheduler.Default);
 
     void Restart(InstalledUpdate update)

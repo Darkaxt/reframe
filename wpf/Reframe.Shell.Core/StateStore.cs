@@ -189,8 +189,9 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
     }
 
     /// <summary>A quit copy left by the last shell (<see cref="QuitFile"/>) becomes the file, unless the file is a newer
-    /// reframe's (never overwritten) or the copy cannot be used; then it goes. One that can be neither taken nor removed
-    /// would roll a later save back at the next start: the store is made read-only.</summary>
+    /// reframe's (never overwritten) or the copy cannot be used; then it goes. When that cannot be done, the copy stays
+    /// as it is (it may be the newest state) and the store is made read-only: a save now would be rolled back by it at the
+    /// next start, which tries again.</summary>
     void TakeQuitCopy()
     {
         try
@@ -199,23 +200,15 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
                 && StateParser.Parse(new UTF8Encoding(false).GetString(System.IO.File.ReadAllBytes(File))).Kind == StateParseKind.Newer;
             if (!primaryNewer && StateParser.Parse(new UTF8Encoding(false).GetString(System.IO.File.ReadAllBytes(QuitFile))).Kind == StateParseKind.State)
             {
-                System.IO.File.Move(QuitFile, File, true);
+                MoveOver(QuitFile, File);
                 log?.Invoke("info", "the state saved at the last quit is taken over the file (the pty host's late write may have landed after it)");
             }
             else System.IO.File.Delete(QuitFile);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            try
-            {
-                System.IO.File.Delete(QuitFile);
-                log?.Invoke("warn", $"the state saved at the last quit could not be taken, so it was removed: {e.Message}");
-            }
-            catch (Exception again) when (again is IOException or UnauthorizedAccessException)
-            {
-                ReadOnly = true;
-                log?.Invoke("error", $"the state saved at the last quit can be neither taken nor removed ({again.Message}); nothing is saved until it is");
-            }
+            ReadOnly = true;
+            log?.Invoke("error", $"the state saved at the last quit could not be taken ({e.Message}); it is kept, and nothing is saved until a later start takes it");
         }
     }
 

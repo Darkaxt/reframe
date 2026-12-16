@@ -6,7 +6,7 @@
   "inputHashes": [
     {
       "file": "docs/releases/v0.11.0-claudegpt.227.md",
-      "sha256": "3a14c17bbb3e7de76bf9e4b4ae205d568901d2e11233998d25c43141f6ea0bea"
+      "sha256": "baa7be2aae29678b0dd4f7ca60d058a20889fc14a8f4f788783de240ad98998d"
     },
     {
       "file": "package.json",
@@ -22,7 +22,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/StateStore.cs",
-      "sha256": "4b93f7e3574e446b3573c0717df7d6216db3349fb2c53c66ff566c3b1e7e7dc9"
+      "sha256": "cf2357b36ba4805f0535a810566ac3994ff339e5d44c1f2f6882803f325ff1ed"
     },
     {
       "file": "wpf/Reframe.Shell.Core/UiFaults.cs",
@@ -46,7 +46,15 @@
     },
     {
       "file": "wpf/Reframe.Shell/App.xaml.cs",
-      "sha256": "47407e03cb51b94e3f61fdb26d446c9e4dca71c3c9c452979dbc43fc0d19febd"
+      "sha256": "f0af4d6bfe7ea9c8108cb913941a7f6e2cc531001538d4614f6506d059df6cf4"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ChatView.cs",
+      "sha256": "7988629d9459b23b6d4cec97ec72cf41742c137cc1943c86c3434d7c7d8bc169"
+    },
+    {
+      "file": "wpf/Reframe.Shell/HostTerminalConnection.cs",
+      "sha256": "44f142b90ab0bce483a3eb08d3b5a88bf8c8e12e61199521911518644eaeac73"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Models.cs",
@@ -58,15 +66,15 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "ef69979e49f8feafe435a1aa2243d24028b5beba5567c8d6b6e5f2678814aac0"
+      "sha256": "9a696a29fbffd077b108a4f4c547a72a078e74a5e00e7b867f1556e5fc4f6a6a"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Update.cs",
-      "sha256": "5ae256604d0ec44b37a335cae04125501b944a121039d10bf25992203b05ef7b"
+      "sha256": "53e0f2aeb7e381c19e6a014536f4853ba9a481aef98f5a3a91ff601354be6e88"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "8c4b6e1c65a7c0f07319e29dbda8d4c73a5bc6ffc89f2aff58ad2e59a91fd860"
+      "sha256": "d70c6f9b312c79daa8ca1cd8742b4c7e38c567a0f075406b9f59b147f60b0baa"
     }
   ],
   "checksNotYetRun": [

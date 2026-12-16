@@ -227,6 +227,19 @@ sealed partial class ShellController
             {
                 Store = new StateStore(file, () => connection.IsOpen && services.Offers("state") ? new HostStateFiles(services) : null,
                     (level, message) => Ui.InvokeAsync(() => SetStatus(Status + $" (state {level}: {message})")));
+                // The last shell gave up on a host's write at its quit: that host may be an older one now (an update). It
+                // answers in order, so once it answers a read, that write is done and cannot land over the quit copy.
+                if (File.Exists(Store.QuitFile))
+                    foreach (var (older, olderServices) in olderHostServices.ToList())
+                        if (older.IsOpen && olderServices.Offers("state"))
+                            try
+                            {
+                                await new HostStateFiles(olderServices).ReadAsync(file);
+                            }
+                            catch (HostServiceException)
+                            {
+                                // An older host that cannot read it has no write on its way either.
+                            }
                 var loaded = await Store.LoadAsync();
                 State = loaded.State;
                 if (loaded.Rejected is not null) SetStatus(Status + $" (state.json set aside: {loaded.Rejected})");
