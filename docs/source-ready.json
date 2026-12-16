@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d51837434793f2a4e4f0e86d53b61e8d1f61e5f7",
-  "scope": "Size report in request_audit's brief, with the audit findings fixed",
+  "sourceBase": "88cf3ba10a83de481c54f8eee33166c2b07cea5e",
+  "scope": "Per-thread compaction window: Codex catalog window for ChatGPT threads, Claude Code default for Claude threads, per-thread ctx meter",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.228.md",
-      "sha256": "20dc9577cf66f51108a524947ca5eeecd15fe4fd49ce15b7757c4da95de1c3d7"
+      "file": "docs/releases/v0.11.0-claudegpt.229.md",
+      "sha256": "b649b43355b7482fb9419cff488a948845654e48590ac485d7551ce57ed75023"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,27 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "2dbbce6a2d3749ac8031e227a951e3605169d078c70892cffff09eb1e6c6bc11"
+      "sha256": "d5d087b7fb3d71122cb0f3994615a6fafb2b1d6b54640abc9198eef619529f41"
     },
     {
-      "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "edb3a71581b1aa51b2e437c21c995d212b537b9d1eca23c1fc4537a0784163ac"
+      "file": "rust/reframe-services/src/spawn_plan.rs",
+      "sha256": "16e884ae1e7cdf9a26340e849db3493cc18f6bccad8928af8b456d19741c4cc4"
     },
     {
-      "file": "rust/reframe-host/src/main.rs",
-      "sha256": "6ca2c8eaa1ca88e7cfdbb9fe4cdc7616eb95f54cf42c080e3e9a684ca97bb786"
+      "file": "wpf/Reframe.Shell.Core/ContextFill.cs",
+      "sha256": "b47ba2928b5d85aee62624d20a80015035eaad0a9fa7e3e12ee0f45e45bacb08"
     },
     {
-      "file": "rust/reframe-host/src/size_report.rs",
-      "sha256": "e62a25529c86f557d4f179e8dd9a1042ad2e472e571bde745989c0d49265fd8e"
+      "file": "wpf/Reframe.Shell.Tests/ContextFillTests.cs",
+      "sha256": "5f51e29061b913d83bc3ff6f0dbefdf88358ba5f6d44133456a1d38633c5af19"
     },
     {
-      "file": "rust/reframe-host/src/size_report/functions.rs",
-      "sha256": "249390be0de6769cbe877d671814875bb73b4eaa6799b97698fc8b0a74b833cd"
-    },
-    {
-      "file": "rust/reframe-host/src/size_report/rules.rs",
-      "sha256": "de0eedf90c901805f41a595015ae1fd39540be2d78213df3437777d4abcb8746"
+      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
+      "sha256": "db5def0c6c5d591af9f734f3f1a97768c5f2cfd0468917727af41dc2871f4284"
     }
   ],
   "checksNotYetRun": [
