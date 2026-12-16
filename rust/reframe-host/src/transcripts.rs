@@ -135,7 +135,9 @@ impl Transcripts {
                 Box::new(move || {
                     let mut titles = titles.lock().unwrap_or_else(PoisonError::into_inner);
                     Ok(if custom {
-                        json!({ "custom": titles.read_custom(&path, &session_id) })
+                        // before: the custom title it had before (a /rename back to it is a rename too).
+                        let read = titles.read_titles(&path, &session_id);
+                        json!({ "custom": read.custom, "before": read.before })
                     } else {
                         json!(titles.read(&path, &session_id))
                     })

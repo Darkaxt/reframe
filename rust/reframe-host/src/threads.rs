@@ -99,6 +99,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
             if tasks.is_some() {
                 tools.push(list_tool());
                 tools.push(inbox_tool());
+                tools.push(crate::audit::tool());
                 tools.extend(tasks::tools());
             }
             json!({ "tools": tools })
@@ -108,6 +109,12 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         }
         "tools/call" if message["params"]["name"] == "message_thread" => {
             let arguments = &message["params"]["arguments"];
+            if let (Some(tasks), Some(to), Some(text)) =
+                (tasks, arguments["name"].as_str(), arguments["message"].as_str())
+            {
+                // An auditor's verdict to its manager goes in the audit ledger (request_audit).
+                crate::audit::note_verdict(tasks, to, text, tasks::now_ms());
+            }
             wake(arguments, arguments["wake"].as_bool().unwrap_or(false), post)
         }
         "tools/call" if message["params"]["name"] == "wake_thread" => wake(&message["params"]["arguments"], true, post),
@@ -129,6 +136,29 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
                 true,
                 "Reframe gave this thread no inbox: read the file the message names.",
             ),
+        },
+        "tools/call" if message["params"]["name"] == "request_audit" => match tasks {
+            Some(tasks) => {
+                let models = catalog(Some(tasks)).map(|c| c.openai);
+                let mut quota = || {
+                    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
+                    let exe = reframe_services::quota::coordinator_executable(&local)
+                        .ok_or("LLM Coordinator is not installed")?;
+                    reframe_services::quota::read_codex_usage(&exe, reframe_services::quota::TIMEOUT)
+                };
+                match crate::audit::request(
+                    tasks,
+                    &message["params"]["arguments"],
+                    models.as_deref(),
+                    &mut quota,
+                    post,
+                    tasks::now_ms(),
+                ) {
+                    Ok(text) => text_result(false, &text),
+                    Err(text) => text_result(true, &text),
+                }
+            }
+            None => text_result(true, "Reframe gave this thread no audit ledger."),
         },
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
@@ -1269,7 +1299,7 @@ mod tests {
         let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
         assert_eq!(bare["result"]["instructions"], MESSAGING);
         let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 15);
+        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
         let call = rpc(
             "tools/call",
             json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),

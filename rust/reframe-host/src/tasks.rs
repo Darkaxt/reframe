@@ -271,7 +271,7 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
@@ -406,6 +406,32 @@ pub const INSTRUCTIONS: &str = "Reframe runs scheduled tasks for its threads, li
     Pause or delete tasks that are no longer needed (list_tasks, update_task, delete_task).";
 
 impl Tasks {
+    /// Whether this thread has an active task called `name` with runs left (its COUNT not used up in runs.json).
+    pub fn has_pending(&self, name: &str) -> bool {
+        std::fs::read_dir(&self.dir)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .any(|entry| {
+                let Some(fields) = load(&entry.path()) else {
+                    return false;
+                };
+                let get = |k: &str| fields.get(k).and_then(Field::text).unwrap_or("");
+                if get("name") != name || get("status") != "ACTIVE" || get("target_thread_id") != self.session_id {
+                    return false;
+                }
+                let count = get("rrule")
+                    .split(['\n', ';'])
+                    .find_map(|part| part.trim().strip_prefix("COUNT=")?.parse::<u64>().ok());
+                let runs = std::fs::read_to_string(entry.path().join("runs.json"))
+                    .ok()
+                    .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+                    .and_then(|runs| runs["runs"].as_u64())
+                    .unwrap_or(0);
+                !count.is_some_and(|count| runs >= count)
+            })
+    }
+
     pub fn call(&self, tool: &str, arguments: &Value) -> Result<String, String> {
         let text = |key: &str| {
             arguments

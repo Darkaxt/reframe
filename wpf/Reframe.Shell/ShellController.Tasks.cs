@@ -365,9 +365,10 @@ sealed partial class ShellController
 
     readonly HashSet<string> readingTitles = [];
 
-    /// <summary>The name Claude Code had when Reframe last typed /rename into each thread, and when: its transcript may still
-    /// end with that old title for a moment, so that title (only that one) is not adopted for <see cref="RenameSettle"/>.</summary>
-    readonly Dictionary<string, (string? Old, DateTimeOffset At)> toldName = [];
+    /// <summary>The name Claude Code had when Reframe last typed /rename into each thread, the name typed, and when: its
+    /// transcript may still end with the old title for a moment, so that title is not adopted for <see cref="RenameSettle"/>
+    /// unless the new name came before it (the user renamed it back in the CLI).</summary>
+    readonly Dictionary<string, (string? Old, string New, DateTimeOffset At)> toldName = [];
 
     static readonly TimeSpan RenameSettle = TimeSpan.FromSeconds(30);
 
@@ -392,10 +393,18 @@ sealed partial class ShellController
         {
             var asked = ShellActions.NamesOf(record);
             var conversation = record.ClaudeSessionId!;
-            var title = ShellActions.TitleName(await services.TitleAsync(ClaudeRegistry.Home(), conversation, custom: true));
+            var (read, before) = await services.CustomTitleAsync(ClaudeRegistry.Home(), conversation);
+            var title = ShellActions.TitleName(read);
             if (title is null || record.ClaudeSessionId != conversation || renaming.Contains(record.Id)
                 || !State.Sessions.ContainsKey(record.Id)) return;
-            if (toldName.TryGetValue(record.Id, out var told) && DateTimeOffset.Now - told.At < RenameSettle && title == told.Old) return;
+            if (toldName.TryGetValue(record.Id, out var told))
+            {
+                // The CLI has the new name (now or before this title): what follows is the user's.
+                if (title == told.New || ShellActions.TitleName(before) == told.New || DateTimeOffset.Now - told.At >= RenameSettle)
+                    toldName.Remove(record.Id);
+                else if (title == told.Old)
+                    return;
+            }
             var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
             // An automatic label (the folder's name) is not a name another thread is addressed by yet: checked too.
             if (ThreadsNamed(record.Id, title).Any(r => Runs(r.Id)))
@@ -425,7 +434,7 @@ sealed partial class ShellController
         {
             var old = record.ClaudeName;
             if (!await TypeIntoAsync(record.Id, "/rename " + name)) return;
-            toldName[record.Id] = (old, DateTimeOffset.Now);
+            toldName[record.Id] = (old, name, DateTimeOffset.Now);
             if (record.Name == name) ShellActions.NameSynced(record, name);
             SaveSoon();
             Trace.WriteLine($"rename: {record.Id} told its name");
