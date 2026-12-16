@@ -20,6 +20,8 @@ sealed partial class ShellController
         public string Text { get; } = text;
         public bool Started;
         public bool SeenBusy;
+        /// <summary>Due while the thread was paused: given when it no longer is (SetPaused).</summary>
+        public bool HeldByPause;
     }
 
     /// <summary>Session id → the first prompt it waits to be given.</summary>
@@ -83,10 +85,22 @@ sealed partial class ShellController
 
     async Task GiveFirstPromptAsync(string sessionId)
     {
+        // Paused (from the top bar) after its starting turn: the first prompt waits for Continue, still first.
+        if (Paused(sessionId) && firstPrompts.TryGetValue(sessionId, out var held))
+        {
+            if (!held.HeldByPause) TaskLog($"first prompt: {sessionId} waits: the thread is paused");
+            held.HeldByPause = true;
+            return;
+        }
         if (!firstPrompts.Remove(sessionId, out var waiting) || !State.Sessions.TryGetValue(sessionId, out var record)) return;
         // A long one through a file, as a long message to a thread.
-        var typed = await TypeIntoAsync(sessionId, ThroughFile(record, waiting.Text, out var file));
-        if (typed) MessageFileDelivered(sessionId, file);
-        TaskLog(typed ? $"first prompt: {sessionId} was given its first prompt" : $"first prompt: {sessionId} could not be given its first prompt");
+        var typed = await TypeInAsync(sessionId, ThroughFile(record, waiting.Text, out var file));
+        if (typed == Typed.Yes) MessageFileDelivered(sessionId, file);
+        TaskLog(typed switch
+        {
+            Typed.Yes => $"first prompt: {sessionId} was given its first prompt",
+            Typed.Held => $"first prompt: {sessionId} was paused meanwhile; its first prompt waits in its queue",
+            _ => $"first prompt: {sessionId} could not be given its first prompt",
+        });
     }
 }

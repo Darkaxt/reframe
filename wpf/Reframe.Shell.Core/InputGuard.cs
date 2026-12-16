@@ -39,9 +39,13 @@ public static class InputGuard
     /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.</summary>
     public static void NoteUser(string sessionId, string data) => NoteUser(sessionId, data, DateTimeOffset.Now);
 
+    /// <summary>The user sent something (Enter) in a session: raised on the thread that noted it, after the note.</summary>
+    public static event Action<string>? Sent;
+
     public static void NoteUser(string sessionId, string data, DateTimeOffset now)
     {
         TaskCompletionSource? changed = null;
+        var sent = false;
         lock (Gate)
         {
             if (!Drafts.TryGetValue(sessionId, out var draft)) Drafts[sessionId] = draft = new Draft();
@@ -114,6 +118,7 @@ public static class InputGuard
                     case '\r':
                         // Sent: the prompt is empty again.
                         SentAt[sessionId] = now;
+                        sent = true;
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
@@ -142,6 +147,7 @@ public static class InputGuard
             draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         changed.TrySetResult();
+        if (sent) Sent?.Invoke(sessionId);
     }
 
     /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);
@@ -154,12 +160,6 @@ public static class InputGuard
             foreach (var old in SentAt.Where(e => e.Value < since).Select(e => e.Key).ToList()) SentAt.Remove(old);
             return SentAt.Keys.ToList();
         }
-    }
-
-    /// <summary>When the user last sent something (Enter) in the session, while <see cref="SentSince"/> still keeps it.</summary>
-    public static DateTimeOffset? LastSent(string sessionId)
-    {
-        lock (Gate) return SentAt.TryGetValue(sessionId, out var at) ? at : null;
     }
 
     /// <summary>A rename made in Reframe supersedes what the user sent before it: those Enters are no longer checked.</summary>

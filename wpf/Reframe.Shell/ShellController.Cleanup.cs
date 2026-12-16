@@ -37,6 +37,12 @@ sealed partial class ShellController
             {
                 if (Quitting) return;
                 if (!State.Sessions.TryGetValue(id, out var record)) continue;
+                // A paused thread is not asked (its turn would wait for Continue, holding up the round): next round.
+                if (record.PausedAt is not null)
+                {
+                    TaskLog($"cleanup: {id} is paused; not asked this round");
+                    continue;
+                }
                 var name = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
                 var run = WakeRun(new HeldMessage(id, name, "", "Reframe", text, DateTimeOffset.Now.ToUnixTimeMilliseconds()), resume: true);
                 TaskLog($"cleanup: asks {id}");

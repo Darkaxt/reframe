@@ -20,6 +20,14 @@ sealed partial class ShellController
     {
         public ScheduledTask Task { get; } = task;
         public DateTimeOffset Since { get; } = since;
+        /// <summary>Its place in its thread's queue: when it was sent (a held message keeps its first time across a
+        /// restart), the oldest going in first.</summary>
+        public DateTimeOffset Order { get; init; } = since;
+        /// <summary>Since when it waits for its thread to take it (TaskWaitLimit): time paused does not count.</summary>
+        public DateTimeOffset WaitingSince { get; set; } = since;
+        /// <summary>A scheduled run: the task's runs before it was taken, written back if the shell stops before it is
+        /// given (then it is due again at the next start).</summary>
+        public TaskRuns? Before { get; init; }
         public DateTimeOffset? ResumedAt { get; set; }
         public bool Busy { get; set; }
         /// <summary>For a wake-up: the thread that sent it, told when it could not be delivered.</summary>
@@ -188,6 +196,7 @@ sealed partial class ShellController
         try
         {
             Directory.CreateDirectory(TasksDir);
+            ReleaseOnUserSend();
             taskWatcher = new FileSystemWatcher(TasksDir)
             {
                 IncludeSubdirectories = true,
@@ -268,9 +277,8 @@ sealed partial class ShellController
         TickClientUpdates(now);
         TickImages(now);
         TickPromptHistory(now);
-        ReleasePausedByUser();
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
-        foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
+        foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
         AdoptRenames(now);
         SyncNames();
@@ -457,7 +465,7 @@ sealed partial class ShellController
     void Take(ScheduledTask task, TaskRuns runs, DateTimeOffset now, string why)
     {
         ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { LastRunAt = now.ToUnixTimeMilliseconds(), Runs = runs.Runs + 1 });
-        pendingRuns[task.Id] = new PendingRun(task, now);
+        pendingRuns[task.Id] = new PendingRun(task, now) { Before = runs };
         TaskLog($"{task.Id}: run taken ({why})");
         TasksChanged?.Invoke();
     }
@@ -523,7 +531,17 @@ sealed partial class ShellController
     PendingRun WakeRun(HeldMessage message, bool resume)
     {
         var task = new ScheduledTask($"wake-{Guid.NewGuid():N}", "heartbeat", message.TargetName, message.Text, "ACTIVE", "", message.TargetId, "important", 0, 0, new Dictionary<string, object>());
-        var run = new PendingRun(task, DateTimeOffset.Now) { Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message };
+        var run = new PendingRun(task, DateTimeOffset.Now)
+        {
+            Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message,
+            Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt),
+        };
+        // The shell stops: the queue was already kept for the next start (KeepPendingMessages), so this one is too.
+        if (Quitting)
+        {
+            Hold(message with { Wake = resume });
+            return run;
+        }
         pendingRuns[task.Id] = run;
         return run;
     }
@@ -553,22 +571,26 @@ sealed partial class ShellController
     {
         if (Held.Count == 0) return;
         var changed = false;
-        foreach (var message in HeldMessages.TakeExpired(Held, now))
+        // A paused thread's messages wait for Continue, however long: they do not expire meanwhile.
+        foreach (var message in HeldMessages.TakeExpired(Held, now, m => Paused(m.TargetId)))
         {
             changed = true;
             TaskLog($"wake: held message for {message.TargetId} expired");
             if (Runs(message.AskerId))
                 _ = TypeIntoAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
         }
+        var runs = new List<PendingRun>();
         foreach (var targetId in Held.Where(m => m.Wake || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
             foreach (var message in HeldMessages.TakeFor(Held, targetId))
             {
                 changed = true;
                 var run = WakeRun(message, resume: message.Wake);
                 TaskLog($"wake: held message delivered to {targetId} ({run.Task.Id})");
-                _ = AdvanceAsync(run);
+                runs.Add(run);
             }
         if (changed) SaveHeld();
+        // All in the queue first, so the first to go in takes the others with it, oldest first.
+        foreach (var run in runs) _ = AdvanceAsync(run);
     }
 
     /// <summary>The shell stops (an update's restart, Reload, Quit): the messages still waiting for their thread (a
@@ -577,20 +599,35 @@ sealed partial class ShellController
     void KeepPendingMessages()
     {
         var kept = 0;
-        foreach (var run in pendingRuns.Values.Where(r => r.Wake is not null).ToList())
+        foreach (var run in pendingRuns.Values.ToList())
         {
             if (run.Busy)
             {
                 TaskLog($"{run.Task.Id}: was being delivered to {run.Task.TargetThreadId} as the shell stopped");
                 continue;
             }
-            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake!, run.Since.ToUnixTimeMilliseconds(), Wake: run.HoldIfEnded is null));
-            pendingRuns.Remove(run.Task.Id);
-            kept++;
+            if (KeepForNextStart(run)) kept++;
         }
         if (kept == 0) return;
         SaveHeld();
-        TaskLog($"wake: {kept} undelivered message(s) kept for the next start");
+        TaskLog($"wake: {kept} undelivered message(s) and run(s) kept for the next start");
+    }
+
+    /// <summary>A run not given yet, as the shell stops: a message is held (with its first time); a watch's wake,
+    /// whose items were already saved as seen, is held as the message it would have typed; a scheduled run is given
+    /// back (the task's runs as they were before it was taken), so it is due again at the next start.</summary>
+    bool KeepForNextStart(PendingRun run)
+    {
+        var at = run.Order.ToUnixTimeMilliseconds();
+        if (run.Wake is not null)
+            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null));
+        else if (run.WatchItems is not null)
+            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, "", "Reframe", RunTextOf(run), at, Wake: true));
+        else if (run.Before is { } before)
+            ScheduledTasks.WriteRuns(TasksDir, run.Task.Id, before);
+        else return false;
+        pendingRuns.Remove(run.Task.Id);
+        return true;
     }
 
     /// <summary>A Claude Code cron job of one thread fired in another (Claude Code keeps durable jobs per folder), and
@@ -667,6 +704,14 @@ sealed partial class ShellController
 
     async Task AdvanceAsync(PendingRun run)
     {
+        // A caller holding a run across a wait (another thread's message to its sender first) may find it given or
+        // replaced meanwhile: only the run still waiting under its id, and not being given, goes on.
+        if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run) return;
+        if (Quitting)
+        {
+            if (KeepForNextStart(run)) SaveHeld();
+            return;
+        }
         run.Busy = true;
         try
         {
@@ -681,6 +726,7 @@ sealed partial class ShellController
             {
                 if (run.WaitedFor != "paused") TaskLog($"{task.Id}: waits: its thread is paused");
                 run.WaitedFor = "paused";
+                run.WaitingSince = DateTimeOffset.Now;
                 return;
             }
             if (task.NewChat)
@@ -737,38 +783,44 @@ sealed partial class ShellController
                 if (CanTypeInNow(record))
                 {
                     typedInto[record.Id] = DateTimeOffset.Now;
-                    // The other messages waiting for this thread go in with this one, oldest first. One a minute, a
-                    // busy thread with many reporting children got its reports an hour late.
-                    var batch = new List<PendingRun> { run };
-                    var parts = new List<string> { ThroughFile(record, RunTextOf(run), out var file) };
-                    var files = new List<string?> { file };
-                    if (run.Wake is not null)
-                        foreach (var other in pendingRuns.Values.Where(r => r != run && !r.Busy && r.Wake is not null && r.ResumedAt is null
-                            && r.Task.TargetThreadId == record.Id).OrderBy(r => r.Since).ToList())
-                        {
-                            // A message over the inline limit goes in as a short line naming its file: room for one more.
-                            if (parts.Sum(p => p.Length) > BatchedMessagesLimit - LongMessages.InlineLimit) break;
-                            var part = ThroughFile(record, RunTextOf(other), out var otherFile);
-                            other.Busy = true;
-                            batch.Add(other);
-                            parts.Add(part);
-                            files.Add(otherFile);
-                        }
+                    // The other messages waiting for this thread go in with this one, oldest first (one sent just now
+                    // does not pass those that waited, e.g. while the thread was paused). One a minute, a busy thread
+                    // with many reporting children got its reports an hour late.
+                    var waiting = run.Wake is null ? new List<PendingRun> { run } : pendingRuns.Values.Where(r => r == run || !r.Busy && r.Wake is not null && r.ResumedAt is null
+                        && r.Task.TargetThreadId == record.Id).OrderBy(r => r.Order).ToList();
+                    var batch = new List<PendingRun>();
+                    var parts = new List<string>();
+                    var files = new List<string?>();
+                    foreach (var next in waiting)
+                    {
+                        // A message over the inline limit goes in as a short line naming its file: room for one more.
+                        if (batch.Count > 0 && parts.Sum(p => p.Length) > BatchedMessagesLimit - LongMessages.InlineLimit) break;
+                        parts.Add(ThroughFile(record, RunTextOf(next), out var file));
+                        files.Add(file);
+                        batch.Add(next);
+                        next.Busy = true;
+                    }
                     if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
-                    bool typed;
+                    Typed typed;
                     try
                     {
-                        typed = await TypeIntoAsync(record.Id, string.Join("\n\n", parts));
+                        typed = await TypeInAsync(record.Id, string.Join("\n\n", parts), requeue: false);
                     }
                     finally
                     {
-                        foreach (var other in batch.Skip(1)) other.Busy = false;
+                        foreach (var other in batch.Where(b => b != run)) other.Busy = false;
                     }
-                    if (!typed) typedInto.Remove(record.Id);
-                    else foreach (var f in files) MessageFileDelivered(record.Id, f);
-                    foreach (var done in batch) Finish(done, typed, typed ? "delivered" : "could not type into its thread");
+                    if (typed != Typed.Yes) typedInto.Remove(record.Id);
+                    if (typed == Typed.Held)
+                    {
+                        // Paused while it waited for its turn to type: the runs stay in the queue as they are.
+                        TaskLog($"{task.Id}: not typed: its thread was paused meanwhile");
+                        return;
+                    }
+                    if (typed == Typed.Yes) foreach (var f in files) MessageFileDelivered(record.Id, f);
+                    foreach (var done in batch) Finish(done, typed == Typed.Yes, typed == Typed.Yes ? "delivered" : "could not type into its thread");
                 }
-                else if (DateTimeOffset.Now - run.Since > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
+                else if (DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
                 else if ((AwaitsFirstPrompt(record.Id) ? "waiting for its first prompt" : StatusOf(record.Id)) is var status && status != run.WaitedFor)
                 {
                     TaskLog($"{task.Id}: waits: its thread is {status}");
@@ -917,20 +969,27 @@ sealed partial class ShellController
     /// <summary>Types the text into the thread (a bracketed paste, then Enter a moment later), through a view of its own.
     /// Reframe's own messages (queued) wait in the thread's queue while the user writes in it; the user's own (a
     /// broadcast, the chat view's) do not.</summary>
-    async Task<bool> TypeIntoAsync(string sessionId, string text, bool interrupt = false, bool queued = true)
+    async Task<bool> TypeIntoAsync(string sessionId, string text, bool interrupt = false, bool queued = true) =>
+        await TypeInAsync(sessionId, text, interrupt, queued) != Typed.No;
+
+    /// <summary>What became of a message for a thread: typed in, not typed, or held back because the thread is paused
+    /// (queued as a notice, unless <c>requeue</c> is false: then the caller keeps it).</summary>
+    enum Typed { No, Yes, Held }
+
+    /// <summary><see cref="TypeIntoAsync"/>, telling a message held back by a pause from one typed in. Reframe's own
+    /// (queued) messages for a paused thread wait in its queue, checked again once it is their turn to type (the
+    /// thread may have been paused while they waited); /goal waits for Continue (not given), other slash commands such as
+    /// /model or /rename go in (they start no turn); a Gemini thread's starting message too.</summary>
+    async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, bool queued = true, bool requeue = true)
     {
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
-        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return false;
-        // A paused thread's notices wait in its queue (a slash command such as /model or /rename does not start a turn).
-        if (queued && !text.StartsWith('/') && State.Sessions.TryGetValue(sessionId, out var paused) && paused.PausedAt is not null)
-        {
-            QueueNotice(paused, text, "paused");
-            return true;
-        }
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return Typed.No;
+        if (queued && HeldBack(sessionId, text, requeue) is { } early) return early;
         if (queued && InputGuard.UserOwns(sessionId)) TaskLog($"typing into {sessionId} waits: the user is writing in it");
         // The user's own typing into this thread waits until the message is in.
         using var hold = queued ? await InputGuard.TakeAsync(sessionId) : InputGuard.Hold(sessionId);
-        if (!connection.IsOpen || !Runs(sessionId)) return false;
+        if (!connection.IsOpen || !Runs(sessionId)) return Typed.No;
+        if (queued && HeldBack(sessionId, text, requeue) is { } late) return late;
         var view = connection.CreateView(sessionId);
         try
         {
@@ -950,26 +1009,26 @@ sealed partial class ShellController
             await view.InputAsync("\u001b[200~" + text + "\u001b[201~");
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
             await view.InputAsync("\r");
-            if (!idle) return true;
+            if (!idle) return Typed.Yes;
             for (var attempt = 1; ; attempt++)
             {
                 if (await System.Threading.Tasks.Task.WhenAny(taken.Task, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(5))) == taken.Task)
                 {
                     if (attempt > 1) TaskLog($"typing into {sessionId}: taken after Enter number {attempt} ({text.Length} characters)");
-                    return true;
+                    return Typed.Yes;
                 }
                 if (attempt == 4 || !Runs(sessionId)) break;
                 await view.InputAsync("\r");
             }
             if (submitWaits.GetValueOrDefault(sessionId) == taken) submitWaits.Remove(sessionId);
             TaskLog($"typing into {sessionId}: the prompt was not taken ({text.Length} characters; still {StatusOf(sessionId)} after 4 Enters)");
-            return false;
+            return Typed.No;
         }
         catch (Exception e)
         {
             Trace.WriteLine($"typing into {sessionId} failed: {e.Message}");
             TaskLog($"typing into {sessionId} failed: {e.Message}");
-            return false;
+            return Typed.No;
         }
         finally
         {

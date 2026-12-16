@@ -52,13 +52,42 @@ public class BroadcastTests
     }
 
     [Fact]
-    public void TheUsersLastPromptIsKnown()
+    public void TheUsersPromptIsToldWhenSentOnly()
     {
         var id = "paused-" + Guid.NewGuid().ToString("N");
-        Assert.Null(InputGuard.LastSent(id));
-        var t = DateTimeOffset.Now;
-        InputGuard.NoteUser(id, "go on\r", t);
-        Assert.Equal(t, InputGuard.LastSent(id));
+        var told = 0;
+        void Note(string s)
+        {
+            if (s == id) told++;
+        }
+        InputGuard.Sent += Note;
+        try
+        {
+            InputGuard.NoteUser(id, "go on", DateTimeOffset.Now);
+            InputGuard.NoteUser(id, "\u001b\r", DateTimeOffset.Now);
+            Assert.Equal(0, told);
+            InputGuard.NoteUser(id, "\r", DateTimeOffset.Now);
+            Assert.Equal(1, told);
+        }
+        finally
+        {
+            InputGuard.Sent -= Note;
+        }
+    }
+
+    [Fact]
+    public void HeldMessagesOfAPausedThreadDoNotExpire()
+    {
+        var now = DateTimeOffset.Now;
+        var old = (now - LongMessages.KeepFor - TimeSpan.FromHours(1)).ToUnixTimeMilliseconds();
+        var held = new List<HeldMessage>
+        {
+            new("paused", "P", "", "Reframe", "a", old),
+            new("other", "O", "", "Reframe", "b", old),
+        };
+        var expired = HeldMessages.TakeExpired(held, now, m => m.TargetId == "paused");
+        Assert.Equal(["other"], expired.Select(m => m.TargetId));
+        Assert.Equal(["paused"], held.Select(m => m.TargetId));
     }
 
     [Theory]

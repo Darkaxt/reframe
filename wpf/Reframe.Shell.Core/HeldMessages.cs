@@ -43,11 +43,12 @@ public static class HeldMessages
     }
 
     /// <summary>Removes and returns the messages held longer than <see cref="LongMessages.KeepFor"/>.</summary>
-    public static List<HeldMessage> TakeExpired(List<HeldMessage> messages, DateTimeOffset now)
+    public static List<HeldMessage> TakeExpired(List<HeldMessage> messages, DateTimeOffset now, Func<HeldMessage, bool>? spared = null)
     {
         var limit = (now - LongMessages.KeepFor).ToUnixTimeMilliseconds();
-        var expired = messages.Where(m => m.HeldAt < limit).ToList();
-        messages.RemoveAll(m => m.HeldAt < limit);
+        bool Expired(HeldMessage m) => m.HeldAt < limit && spared?.Invoke(m) != true;
+        var expired = messages.Where(Expired).ToList();
+        messages.RemoveAll(Expired);
         return expired;
     }
 }
