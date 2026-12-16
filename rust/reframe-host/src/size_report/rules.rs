@@ -47,10 +47,12 @@ impl Default for Limits {
     }
 }
 
-/// Reads `.audit-size.toml`: integer keys and the `exclude` string array (on one line or several). Unknown keys are
-/// left alone, so the skill can add keys before Reframe knows them.
+/// Reads `.audit-size.toml`: the four integer keys and the `exclude` string array (on one line or several). Anything
+/// else (an unknown or repeated key, a table, a malformed value) rejects the whole file, so a typo never applies half
+/// a configuration; the report then uses the defaults and says why.
 pub(super) fn parse_config(text: &str) -> Result<Limits, String> {
     let mut limits = Limits::default();
+    let mut seen: Vec<String> = Vec::new();
     let mut pending: Option<(String, String)> = None;
     for raw in text.lines() {
         let line = strip_toml_comment(raw);
@@ -58,20 +60,27 @@ pub(super) fn parse_config(text: &str) -> Result<Limits, String> {
         if let Some((key, mut value)) = pending.take() {
             value.push(' ');
             value.push_str(line);
-            if value.contains(']') {
+            if line.contains(']') {
                 set_key(&mut limits, &key, &value)?;
             } else {
                 pending = Some((key, value));
             }
             continue;
         }
-        if line.is_empty() || line.starts_with('[') {
+        if line.is_empty() {
             continue;
+        }
+        if line.starts_with('[') {
+            return Err(format!("tables are not part of it (`{line}`)"));
         }
         let (key, value) = line
             .split_once('=')
             .ok_or_else(|| format!("`{line}` is not `key = value`"))?;
         let (key, value) = (key.trim().to_string(), value.trim().to_string());
+        if seen.contains(&key) {
+            return Err(format!("`{key}` is given twice"));
+        }
+        seen.push(key.clone());
         if value.starts_with('[') && !value.contains(']') {
             pending = Some((key, value));
         } else {
@@ -102,63 +111,94 @@ fn strip_toml_comment(line: &str) -> String {
 
 fn set_key(limits: &mut Limits, key: &str, value: &str) -> Result<(), String> {
     let number = || {
-        value
-            .replace('_', "")
+        let digits = value.replace('_', "");
+        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!("`{key}` must be a whole number, not `{value}`"));
+        }
+        digits
             .parse::<u64>()
-            .map_err(|_| format!("`{key}` must be a whole number, not `{value}`"))
+            .map_err(|_| format!("`{key}` is too large (`{value}`)"))
     };
     match key {
         "max_file_bytes" => limits.max_file_bytes = number()?,
         "max_file_lines" => limits.max_file_lines = number()?,
         "max_function_lines" => limits.max_function_lines = number()?,
         "growth_slack_bytes" => limits.growth_slack_bytes = number()?,
-        "exclude" => {
-            let inner = value
-                .trim()
-                .strip_prefix('[')
-                .and_then(|v| v.trim_end().strip_suffix(']'))
-                .ok_or_else(|| format!("`exclude` must be an array of strings, not `{value}`"))?;
-            let mut globs = Vec::new();
-            let mut current: Option<(char, String)> = None;
-            for c in inner.chars() {
-                match current.as_mut() {
-                    Some((q, text)) if c == *q => {
-                        globs.push(std::mem::take(text));
-                        current = None;
-                    }
-                    Some((_, text)) => text.push(c),
-                    None if c == '"' || c == '\'' => current = Some((c, String::new())),
-                    None if c == ',' || c.is_whitespace() => {}
-                    None => return Err(format!("`exclude` must be an array of strings, not `{value}`")),
-                }
-            }
-            if current.is_some() {
-                return Err("a string in `exclude` is not closed".into());
-            }
-            limits.exclude = globs;
-        }
-        _ => {}
+        "exclude" => limits.exclude = string_array(value).map_err(|why| format!("`exclude` {why}"))?,
+        _ => return Err(format!("`{key}` is not a known key")),
     }
     Ok(())
 }
 
-/// `*` matches within a path segment, `**` across segments (`**/` also matches no folder), `?` one character.
+/// `["a", 'b',]`: strings separated by commas (one trailing comma allowed), nothing after the `]`.
+fn string_array(value: &str) -> Result<Vec<String>, String> {
+    let wrong = || format!("must be an array of strings, not `{value}`");
+    let inner = value.trim().strip_prefix('[').ok_or_else(wrong)?;
+    let mut chars = inner.chars().peekable();
+    let mut out = Vec::new();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        match chars.next() {
+            Some(']') => break,
+            Some(quote @ ('"' | '\'')) => {
+                let mut text = String::new();
+                loop {
+                    match chars.next() {
+                        Some(c) if c == quote => break,
+                        Some(c) => text.push(c),
+                        None => return Err("has a string that is not closed".into()),
+                    }
+                }
+                out.push(text);
+                while chars.peek().is_some_and(|c| c.is_whitespace()) {
+                    chars.next();
+                }
+                match chars.next() {
+                    Some(',') => {}
+                    Some(']') => break,
+                    _ => return Err(wrong()),
+                }
+            }
+            _ => return Err(wrong()),
+        }
+    }
+    if chars.any(|c| !c.is_whitespace()) {
+        return Err(wrong());
+    }
+    Ok(out)
+}
+
+/// `*` matches within a path segment, `**` across segments (`**/` also matches no folder), `?` one character. Each
+/// (pattern, text) position is decided once, so a pattern with many stars stays quick.
 fn glob(pattern: &[u8], text: &[u8]) -> bool {
-    match pattern.first() {
-        None => text.is_empty(),
-        Some(b'*') if pattern.get(1) == Some(&b'*') => {
-            if let Some(rest) = pattern[2..].strip_prefix(b"/") {
-                (0..=text.len()).any(|i| (i == 0 || text[i - 1] == b'/') && glob(rest, &text[i..]))
+    let mut memo = vec![None; (pattern.len() + 1) * (text.len() + 1)];
+    glob_at(pattern, text, 0, 0, &mut memo)
+}
+
+fn glob_at(p: &[u8], t: &[u8], i: usize, j: usize, memo: &mut [Option<bool>]) -> bool {
+    let slot = i * (t.len() + 1) + j;
+    if let Some(known) = memo[slot] {
+        return known;
+    }
+    let matched = match p.get(i) {
+        None => j == t.len(),
+        Some(b'*') if p.get(i + 1) == Some(&b'*') => {
+            if p.get(i + 2) == Some(&b'/') {
+                (j..=t.len()).any(|k| (k == j || t[k - 1] == b'/') && glob_at(p, t, i + 3, k, memo))
             } else {
-                (0..=text.len()).any(|i| glob(&pattern[2..], &text[i..]))
+                (j..=t.len()).any(|k| glob_at(p, t, i + 2, k, memo))
             }
         }
-        Some(b'*') => (0..=text.len())
-            .take_while(|&i| i == 0 || text[i - 1] != b'/')
-            .any(|i| glob(&pattern[1..], &text[i..])),
-        Some(b'?') => text.first().is_some_and(|&c| c != b'/') && glob(&pattern[1..], &text[1..]),
-        Some(&c) => text.first() == Some(&c) && glob(&pattern[1..], &text[1..]),
-    }
+        Some(b'*') => (j..=t.len())
+            .take_while(|&k| k == j || t[k - 1] != b'/')
+            .any(|k| glob_at(p, t, i + 1, k, memo)),
+        Some(b'?') => t.get(j).is_some_and(|&c| c != b'/') && glob_at(p, t, i + 1, j + 1, memo),
+        Some(&c) => t.get(j) == Some(&c) && glob_at(p, t, i + 1, j + 1, memo),
+    };
+    memo[slot] = Some(matched);
+    matched
 }
 
 /// A pattern ending in `/` names a folder anywhere in the path (or that path from the root when it has a `/` inside);
@@ -197,20 +237,33 @@ pub(super) fn excluded(limits: &Limits, path: &str) -> bool {
         || limits.exclude.iter().any(|p| excluded_by(p, path))
 }
 
-/// Test files are reported but never ratcheted.
+/// Test files are reported but never ratcheted: a test folder, or a test name (`test_x`, `x_test`, `x.test.ts`,
+/// `XTests.cs`, `XTest.java`; the capital marks the word, so `contests.rs` is no test).
 pub(super) fn is_test(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let parts: Vec<&str> = lower.split('/').collect();
+    let parts: Vec<&str> = path.split('/').collect();
     let (name, folders) = parts.split_last().unwrap_or((&"", &[]));
+    let in_test_folder = folders.iter().any(|f| {
+        let f = f.to_ascii_lowercase();
+        matches!(
+            f.as_str(),
+            "test" | "tests" | "__tests__" | "spec" | "testdata" | "fixtures"
+        ) || f.ends_with(".tests")
+            || f.ends_with(".test")
+    });
     let stem = name.split('.').next().unwrap_or(name);
-    folders.iter().any(|f| {
-        matches!(*f, "test" | "tests" | "__tests__" | "spec" | "testdata" | "fixtures") || f.ends_with(".tests")
-    }) || stem.starts_with("test_")
-        || stem.ends_with("_test")
-        || stem.ends_with("_tests")
-        || stem.ends_with("tests")
-        || name.contains(".test.")
-        || name.contains(".spec.")
+    let lower = stem.to_ascii_lowercase();
+    let lower_name = name.to_ascii_lowercase();
+    in_test_folder
+        || lower.starts_with("test_")
+        || ["_test", "_tests", "-test", "-tests"]
+            .iter()
+            .any(|s| lower.ends_with(s))
+        || ["Test", "Tests"]
+            .iter()
+            .any(|s| stem.ends_with(s) && stem.len() > s.len())
+        || lower_name.contains(".test.")
+        || lower_name.contains(".spec.")
+        || lower_name.contains(".tests.")
 }
 
 #[cfg(test)]
@@ -220,7 +273,7 @@ mod tests {
     #[test]
     fn config_reads_the_skill_keys() {
         let limits = parse_config(
-            "# sizes\nmax_file_bytes = 65_536 # 64 KB\nmax_function_lines = 200\nexclude = [\n  \"docs/\", # docs\n  'gen/*.cs',\n]\nfuture_key = 1\n",
+            "# sizes\nmax_file_bytes = 65_536 # 64 KB\nmax_function_lines = 200\nexclude = [\n  \"docs/\", # docs\n  'gen/*.cs',\n]\n",
         )
         .unwrap();
         assert_eq!(limits.max_file_bytes, 65_536);
@@ -229,6 +282,18 @@ mod tests {
         assert_eq!(limits.exclude, vec!["docs/".to_string(), "gen/*.cs".to_string()]);
         assert!(parse_config("max_file_bytes = big").is_err());
         assert!(parse_config("exclude = [\"a\"").is_err());
+        for bad in [
+            "max_file_bytes = 1\nmax_file_bytes = 2",
+            "exclude = [\"a\" \"b\"]",
+            "exclude = [\"a\"] x",
+            "max_file_byte = 1",
+            "[table]",
+            "growth_slack_bytes = -1",
+            "growth_slack_bytes = 99999999999999999999999",
+        ] {
+            assert!(parse_config(bad).is_err(), "{bad}");
+        }
+        assert_eq!(parse_config("exclude = []").unwrap().exclude, Vec::<String>::new());
     }
 
     #[test]
@@ -263,9 +328,21 @@ mod tests {
             "src/foo_test.go",
             "a/b.test.ts",
             "FooTests.cs",
+            "src/WidgetTest.cs",
+            "src/Widget.Tests.cs",
         ] {
             assert!(is_test(path), "{path}");
         }
-        assert!(!is_test("src/testing_utils.rs") && !is_test("src/attest.rs"));
+        for path in [
+            "src/testing_utils.rs",
+            "src/attest.rs",
+            "src/contests.rs",
+            "src/Test.cs",
+            "src/Latest.cs",
+        ] {
+            assert!(!is_test(path), "{path}");
+        }
+        let stars = format!("{}x", "*".repeat(30));
+        assert!(!glob(stars.as_bytes(), "a".repeat(200).as_bytes()));
     }
 }

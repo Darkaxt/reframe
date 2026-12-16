@@ -155,7 +155,17 @@ fn signature(line: &str, lang: Lang) -> Option<String> {
     }
     let paren = line.find('(')?;
     let before = &line[..paren];
-    if before.contains('=') || before.contains('"') || before.contains(" new ") {
+    if before.contains('=') || before.contains('"') {
+        return None;
+    }
+    // A type with a primary constructor (`class StateStore(string path)`) or a `new` expression is no function.
+    let declares_type = before.split(|c: char| !is_ident(c)).any(|word| {
+        matches!(
+            word,
+            "class" | "struct" | "record" | "interface" | "enum" | "union" | "namespace" | "new" | "extends"
+        )
+    });
+    if declares_type {
         return None;
     }
     let first_word: String = line.chars().take_while(|c| is_ident(*c)).collect();
@@ -205,6 +215,17 @@ fn code_of(line: &str) -> String {
     out
 }
 
+/// A signature seen without its `{` yet.
+struct Pending {
+    name: String,
+    start: usize,
+    /// Parentheses still open: the parameter list goes on.
+    parens: i64,
+    /// Lines since the parameter list closed (a return type or where clause), at most three.
+    after: usize,
+    in_where: bool,
+}
+
 /// Every top-level function or method (functions nested in one are part of it) and its length in lines. None when the
 /// language is not measured.
 pub(super) fn functions(path: &str, text: &str) -> Option<Vec<(String, u64)>> {
@@ -216,23 +237,52 @@ pub(super) fn functions(path: &str, text: &str) -> Option<Vec<(String, u64)>> {
     let mut depth: i64 = 0;
     // (name, first line, depth before it, whether its body has opened)
     let mut current: Option<(String, usize, i64, bool)> = None;
-    let mut pending: Option<(String, usize, usize)> = None;
+    let mut pending: Option<Pending> = None;
     for (i, raw) in text.lines().enumerate() {
         let code = code_of(raw);
         let trimmed = code.trim();
         if current.is_none() {
-            if let Some(name) = signature(trimmed, lang) {
-                if trimmed.contains('{') {
-                    current = Some((name, i, depth, false));
-                    pending = None;
-                } else if !trimmed.contains(';') {
-                    pending = Some((name, i, 0));
+            let parens = trimmed.matches('(').count() as i64 - trimmed.matches(')').count() as i64;
+            let mut continued = false;
+            if let Some(mut p) = pending.take() {
+                if p.parens > 0 {
+                    // Inside the parameter list, however many lines it takes.
+                    continued = true;
+                    p.parens += parens;
+                    if p.parens <= 0 && trimmed.contains('{') {
+                        current = Some((p.name, p.start, depth, false));
+                    } else if p.parens > 0 || !(trimmed.contains(';') || trimmed.contains('}')) {
+                        pending = Some(p);
+                    }
+                } else {
+                    // After it: a return type, a where clause or the `{`; anything else was a call, not a signature.
+                    let follows = p.in_where || ["{", "->", "where", ":", ")"].iter().any(|s| trimmed.starts_with(s));
+                    if follows && !trimmed.contains(';') && p.after < 3 {
+                        continued = true;
+                        if trimmed.contains('{') {
+                            current = Some((p.name, p.start, depth, false));
+                        } else {
+                            p.after += 1;
+                            p.in_where |= trimmed.starts_with("where");
+                            p.parens += parens;
+                            pending = Some(p);
+                        }
+                    }
                 }
-            } else if let Some((name, start, waited)) = pending.take() {
-                if trimmed.contains('{') {
-                    current = Some((name, start, depth, false));
-                } else if !trimmed.contains(';') && !trimmed.contains('}') && waited < 4 {
-                    pending = Some((name, start, waited + 1));
+            }
+            if !continued {
+                if let Some(name) = signature(trimmed, lang) {
+                    if trimmed.contains('{') {
+                        current = Some((name, i, depth, false));
+                    } else if !trimmed.contains(';') {
+                        pending = Some(Pending {
+                            name,
+                            start: i,
+                            parens,
+                            after: 0,
+                            in_where: false,
+                        });
+                    }
                 }
             }
         }
@@ -320,5 +370,17 @@ mod tests {
         let go = "func (s *Server) Handle(w http.ResponseWriter) {\n\tw.Write(nil)\n}\n";
         assert_eq!(functions("a.go", go).unwrap(), vec![("Handle".into(), 3)]);
         assert!(functions("a.md", "text").is_none());
+        // A primary-constructor class is a type, not a function; its methods are.
+        let primary = "public sealed class Store(string path)\n{\n    public void Save()\n    {\n    }\n}\n";
+        assert_eq!(functions("S.cs", primary).unwrap(), vec![("Save".into(), 3)]);
+        // A call without a semicolon does not claim the class after it.
+        let call = "setup(app)\nclass C {\n  run() {\n  }\n}\n";
+        assert_eq!(functions("c.ts", call).unwrap(), vec![("run".into(), 2)]);
+        // A long parameter list is followed to its `{`.
+        let params = format!(
+            "pub fn request(\n{}) -> Result<(), String> {{\n    Ok(())\n}}\n",
+            "    a: [u8; 4],\n".repeat(8)
+        );
+        assert_eq!(functions("r.rs", &params).unwrap(), vec![("request".into(), 12)]);
     }
 }
