@@ -77,6 +77,7 @@ public static class StateJson
             Opt(o, "goal", s.Goal);
             Opt(o, "goalSent", s.GoalSent);
             Opt(o, "notify", s.Notify);
+            Opt(o, "pausedAt", s.PausedAt);
             return Done(o, s);
         }
 

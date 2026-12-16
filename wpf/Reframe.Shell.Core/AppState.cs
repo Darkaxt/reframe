@@ -131,6 +131,9 @@ public sealed class SessionRecord : StateObject
     public string? GoalSent { get; set; }
     /// <summary>Its notifications: true on, false muted, null its default (<see cref="Notifications.Muted"/>).</summary>
     public bool? Notify { get; set; }
+    /// <summary>When the top bar's Pause paused it (ms since the epoch), until Continue or the user's own prompt: the
+    /// messages and task runs for it wait meanwhile. Kept here so a restart keeps the pause.</summary>
+    public double? PausedAt { get; set; }
 }
 
 public sealed class LaunchOptions : StateObject

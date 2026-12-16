@@ -45,7 +45,8 @@ sealed partial class ShellController
     {
         if (Quitting || !Writable) return;
         foreach (var record in State.Sessions.Values.ToList())
-            if (ThreadGoals.ToType(record) is { } text && !goaling.Contains(record.Id) && Runs(record.Id)
+            // A paused thread's goal waits too: /goal can send it back to work.
+            if (ThreadGoals.ToType(record) is { } text && !goaling.Contains(record.Id) && Runs(record.Id) && record.PausedAt is null
                 && ThreadGoals.CanTake(record, StatusOf(record.Id), firstPrompts.ContainsKey(record.Id)))
                 _ = GiveGoalAsync(record, text);
     }

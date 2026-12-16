@@ -156,6 +156,12 @@ public static class InputGuard
         }
     }
 
+    /// <summary>When the user last sent something (Enter) in the session, while <see cref="SentSince"/> still keeps it.</summary>
+    public static DateTimeOffset? LastSent(string sessionId)
+    {
+        lock (Gate) return SentAt.TryGetValue(sessionId, out var at) ? at : null;
+    }
+
     /// <summary>A rename made in Reframe supersedes what the user sent before it: those Enters are no longer checked.</summary>
     public static void ForgetSent(string sessionId)
     {

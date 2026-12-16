@@ -250,7 +250,8 @@ sealed partial class ShellController
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false }) return;
         var now = DateTimeOffset.Now;
         // A watch polls even while its last wake waits for its thread: new items merge into that wake.
-        foreach (var task in tasks.Where(t => t.Active && (t.IsWatch || !pendingRuns.ContainsKey(t.Id))))
+        // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
+        foreach (var task in tasks.Where(t => t.Active && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)))
         {
             var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
             if (task.IsWatch)
@@ -267,6 +268,7 @@ sealed partial class ShellController
         TickClientUpdates(now);
         TickImages(now);
         TickPromptHistory(now);
+        ReleasePausedByUser();
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
@@ -674,6 +676,13 @@ sealed partial class ShellController
                 Finish(run, false, "its thread is not in Reframe any more");
                 return;
             }
+            // Paused from the top bar: it waits, not resumed nor typed into, until Continue (no time limit meanwhile).
+            if (record.PausedAt is not null)
+            {
+                if (run.WaitedFor != "paused") TaskLog($"{task.Id}: waits: its thread is paused");
+                run.WaitedFor = "paused";
+                return;
+            }
             if (task.NewChat)
             {
                 var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, record.Id)) ?? State.Windows.FirstOrDefault();
@@ -890,6 +899,7 @@ sealed partial class ShellController
     {
         var running = Runs(sessionId);
         chatSentAt[sessionId] = DateTimeOffset.Now;
+        SetPaused(sessionId, false, "the user wrote to it in the chat view");
         var sent = false;
         if (running && own is not null)
         {
@@ -911,6 +921,12 @@ sealed partial class ShellController
     {
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
         if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return false;
+        // A paused thread's notices wait in its queue (a slash command such as /model or /rename does not start a turn).
+        if (queued && !text.StartsWith('/') && State.Sessions.TryGetValue(sessionId, out var paused) && paused.PausedAt is not null)
+        {
+            QueueNotice(paused, text, "paused");
+            return true;
+        }
         if (queued && InputGuard.UserOwns(sessionId)) TaskLog($"typing into {sessionId} waits: the user is writing in it");
         // The user's own typing into this thread waits until the message is in.
         using var hold = queued ? await InputGuard.TakeAsync(sessionId) : InputGuard.Hold(sessionId);

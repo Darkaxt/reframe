@@ -36,26 +36,32 @@ public static class Broadcast
         _ => null,
     };
 
-    /// <summary>A thread to type into, and whether it gets Ctrl+B first.</summary>
-    public readonly record struct Target(string SessionId, bool Interrupt);
+    /// <summary>A thread the message is for, whether it gets Ctrl+B first, and whether nothing is typed into it (Quiet):
+    /// Pause only marks a thread that is not at work as paused, and Continue only clears the mark of one that has ended.</summary>
+    public readonly record struct Target(string SessionId, bool Interrupt, bool Quiet = false);
 
-    /// <summary>The threads among <paramref name="sessions"/> the message goes to. Pause: those at work (busy, or with
-    /// a command in the background). Continue: those paused from here that stopped (idle, or with a command in the background). Clean up and the user's own:
-    /// every thread that runs and can be typed into.</summary>
+    /// <summary>The threads among <paramref name="sessions"/> the message is for (<paramref name="statusOf"/> says
+    /// "ended" for one that does not run). Pause: every running thread; those at work (busy, or with a command in the
+    /// background) are asked to pause, the others only marked paused (Quiet), unless they already are. While a thread is
+    /// paused, the messages and runs for it wait. Continue: every paused thread, whatever it is doing; one that has ended
+    /// is only unmarked. Clean up and the user's own: every thread that runs and can be typed into.</summary>
     public static List<Target> Targets(string kind, IEnumerable<string> sessions, Func<string, string> statusOf, IReadOnlySet<string> paused)
     {
         var targets = new List<Target>();
         foreach (var id in sessions.Distinct())
         {
             var status = statusOf(id);
-            var fits = kind switch
+            var running = status is not ("ended" or "error");
+            Target? target = kind switch
             {
-                Pause => status is "busy" or "background",
-                // Pause moves a busy thread's command to the background (Ctrl+B): a paused thread often stops with it there.
-                Continue => paused.Contains(id) && status is "idle" or "scheduled" or "background",
-                _ => status is "idle" or "scheduled" or "busy" or "background",
+                Pause when status is "busy" or "background" => new Target(id, status == "busy"),
+                Pause when running && !paused.Contains(id) => new Target(id, false, Quiet: true),
+                Continue when paused.Contains(id) => new Target(id, false, Quiet: !running),
+                Pause or Continue => null,
+                _ when status is "idle" or "scheduled" or "busy" or "background" => new Target(id, status == "busy"),
+                _ => null,
             };
-            if (fits) targets.Add(new Target(id, status == "busy"));
+            if (target is { } t) targets.Add(t);
         }
         return targets;
     }
@@ -66,8 +72,8 @@ public static class Broadcast
         var threads = count == 1 ? "1 thread" : $"{count} threads";
         return kind switch
         {
-            Pause => $"Ask {threads} to reach a safe pause point?",
-            Continue => $"Tell {threads} paused from here to continue?",
+            Pause => $"Pause {threads}? Those at work are asked to reach a safe pause point; messages and task runs for them wait until Continue.",
+            Continue => $"Tell {threads} paused to continue? The messages and task runs that waited for them follow.",
             Cleanup => $"Ask {threads} to clean up old files first?",
             _ => $"Send the message to {threads}?",
         };
@@ -76,8 +82,8 @@ public static class Broadcast
     /// <summary>Why nothing is sent, by message.</summary>
     public static string NoTarget(string kind) => kind switch
     {
-        Pause => "No running thread is at work right now.",
-        Continue => "No thread paused from here has stopped yet (threads waiting on a question are left alone).",
+        Pause => "No running thread to pause (those already paused stay paused).",
+        Continue => "No thread is paused.",
         _ => "No running thread can take a message right now (threads waiting on a question are left alone).",
     };
 }
