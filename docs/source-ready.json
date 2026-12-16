@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "e88267bda4219c8ea9d785555b862aeb72b85479",
+  "sourceBase": "614840ef316093168ec3226109870d6647893216",
   "scope": "Pause holds every message until Continue; the pause survives restarts",
   "inputHashes": [
     {
@@ -82,7 +82,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "bba913972b45621bf841b19c80c7cc227e820128adab9ba318bfcc51213c2053"
+      "sha256": "2dab7c5e708c5125e4bb5325cf66055b499e12676cd06140fbf2fe28a61b1791"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
