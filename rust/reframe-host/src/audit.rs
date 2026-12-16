@@ -264,7 +264,8 @@ fn history(entries: &[Value], threads: &[Value], project: &str, manager: &Value)
             let until = requests.get(i + 1).and_then(|r| r["at"].as_i64()).unwrap_or(i64::MAX);
             let verdict = entries
                 .iter()
-                .filter(|e| {
+                .rev()
+                .find(|e| {
                     let at = e["at"].as_i64().unwrap_or(0);
                     e["kind"] == "verdict"
                         && at >= from
@@ -276,7 +277,6 @@ fn history(entries: &[Value], threads: &[Value], project: &str, manager: &Value)
                                 && squash(field(t, "name")) == squash(field(request, "auditor"))
                         })
                 })
-                .last()
                 .cloned()
                 .map(|mut v| {
                     if v["head"].is_null() {
@@ -659,7 +659,7 @@ mod tests {
         };
         let args = json!({ "project": "Reframe", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap() });
         let mut posts: Vec<Value> = Vec::new();
-        let models = vec!["gpt-6.3-astra".to_string()];
+        let models = ["gpt-6.3-astra".to_string()];
 
         // A worker is refused and told its manager.
         let worker = Tasks {
