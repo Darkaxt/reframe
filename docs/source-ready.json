@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "174ffcbbd0b3438a3f96e383d304ffbe68c9a49c",
+  "sourceBase": "b786d1bf516fe5b350e402bc63133b491c869042",
   "scope": "A /rename typed in a thread's CLI renames the thread in Reframe",
   "inputHashes": [
     {
@@ -66,7 +66,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "71465f81919819f94e6891f14f48bda8256f525576a1520137d131bbe2a37f8f"
+      "sha256": "6acaab629b8318515b448835c01817b3608c5653528015b2f1de86ed545ae5b8"
     }
   ],
   "checksNotYetRun": [
