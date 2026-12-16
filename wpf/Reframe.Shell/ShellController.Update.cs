@@ -29,7 +29,7 @@ sealed partial class ShellController
         {
             return UpdateWatch.Pending(File.ReadAllText(file), AboutDialog.Version, File.Exists);
         }
-        catch (IOException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
@@ -81,40 +81,87 @@ sealed partial class ShellController
     /// <summary>The tray's Reload: the shell starts again as its shortcut starts it. A managed start (REFRAME_APP_LAUNCHER) runs
     /// that launcher once this shell has gone (hash checks, client adoption, the installed release and its pins); without one the
     /// shell restarts into the installed update, or itself. The sessions keep running in their host.</summary>
-    void Reload(string? why = null)
+    void Reload()
     {
-        if (Quitting || Environment.ProcessPath is not { } exe) return;
-        if (why is not null) toasts?.Show("", "Reframe is restarting", $"{why} It comes back in a few seconds. Your sessions keep running.");
+        if (Quitting) return;
+        if (StartReplacement(null)) _ = QuitAsync();
+    }
+
+    /// <summary>Starts the shell that takes this one's place (it waits for this one to go), as Reload does; false when
+    /// none could be started. <paramref name="why"/>: the notification says why Reframe restarts.</summary>
+    bool StartReplacement(string? why)
+    {
+        if (Environment.ProcessPath is not { } exe) return false;
         if (Environment.GetEnvironmentVariable("REFRAME_APP_LAUNCHER") is { Length: > 0 } launcher && Path.IsPathFullyQualified(launcher)
             && launcher.EndsWith(".vbs", StringComparison.OrdinalIgnoreCase) && File.Exists(launcher))
         {
             System.Diagnostics.Trace.WriteLine($"update: reload through {launcher}");
-            // The launcher checks the release and the clients before the shell is back (up to about 20 s): say so, or it looks like a crash.
-            if (why is null) toasts?.Show("", "Reframe is reloading", "It comes back in a few seconds. Your sessions keep running.");
             // The launcher picks the release to start, so there is no version to name here.
-            Restart(new InstalledUpdate(AboutDialog.Version, exe), [App.RelaunchArgument, launcher], throughLauncher: true);
-            return;
+            if (!StartShell(new InstalledUpdate(AboutDialog.Version, exe), [App.RelaunchArgument, launcher], throughLauncher: true)) return false;
         }
-        Restart(PendingUpdate() ?? new InstalledUpdate(AboutDialog.Version, exe));
+        else if (!StartShell(PendingUpdate() ?? new InstalledUpdate(AboutDialog.Version, exe))) return false;
+        // The launcher checks the release and the clients before the shell is back (up to about 20 s): say so, or it looks like a crash.
+        toasts?.Show("", why is null ? "Reframe is reloading" : "Reframe is restarting",
+            $"{(why is null ? "" : why + " ")}It comes back in a few seconds. Your sessions keep running.");
+        return true;
     }
 
-    /// <summary>WPF's render thread failed (App.WatchFaults): no window can paint again, so the shell restarts as the tray's
-    /// Reload does, keeping its queue and state as any quit does. Closing windows that cannot render may throw and stop
-    /// that quit halfway, so the process ends after 15 s regardless, before the new shell (which waits for this one) gives
-    /// up and hands over to it.</summary>
+    /// <summary>The environment variable a shell restarted after its render thread failed is started with: when, in Unix
+    /// milliseconds (App reads it, and takes it out of its own environment).</summary>
+    public const string RenderRestartVariable = "REFRAME_RENDER_RESTARTED";
+
+    /// <summary>The longest the old shell takes to go once a new one is started for a failed render thread; the new
+    /// shell waits longer for it (App.OnStartup's --after-pid), so it never hands over to the old one.</summary>
+    public static readonly TimeSpan RenderRestartDeadline = TimeSpan.FromSeconds(45);
+
+    /// <summary>True once the start is done: until then a failed render thread restarts the shell without saving (a state
+    /// made halfway would be).</summary>
+    public bool Started { get; private set; }
+
+    /// <summary>WPF's render thread failed (App.WatchFaults): no window can paint again, so the shell restarts as the
+    /// tray's Reload does. After the start it quits as any quit does (state, queue, unsent drafts kept; no wake-up task,
+    /// as the new shell starts at once); during the start it only ends, as a failed start always did. Should no new
+    /// shell start, it still quits (the sessions keep running) and says so. Closing windows that cannot render may stop
+    /// the quit halfway, so the process ends after <see cref="RenderRestartDeadline"/> regardless.</summary>
     public void RestartAfterRenderFailure()
     {
-        _ = Task.Delay(TimeSpan.FromSeconds(15)).ContinueWith(_ =>
+        _ = Task.Delay(RenderRestartDeadline).ContinueWith(_ =>
         {
-            System.Diagnostics.Trace.WriteLine("ui: the shell had not finished quitting 15 s after its render thread failed; it ends now");
+            System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
             System.Diagnostics.Trace.Flush();
             Environment.Exit(1);
         }, TaskScheduler.Default);
         if (Quitting) return;
-        Reload("The graphics driver reset and Reframe's windows could not draw any more.");
+        var started = false;
+        try
+        {
+            Environment.SetEnvironmentVariable(RenderRestartVariable, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
+            started = StartReplacement("The graphics driver reset and Reframe's windows could not draw any more.");
+        }
+        catch (Exception error)
+        {
+            System.Diagnostics.Trace.WriteLine($"ui: no new shell could be started: {UiFaults.Describe(error, 4)}");
+        }
+        if (!started)
+        {
+            System.Diagnostics.Trace.WriteLine("ui: no new shell started after the render thread failed; Reframe quits (its sessions keep running)");
+            toasts?.Show("", "Reframe stopped", "The graphics driver reset and Reframe's windows could not draw any more. Start Reframe again; your sessions keep running.");
+        }
+        if (!Started)
+        {
+            System.Windows.Application.Current.Shutdown(1);
+            return;
+        }
+        noWakeTask = started;
+        _ = QuitAsync();
     }
 
-    void Restart(InstalledUpdate update, IReadOnlyList<string>? arguments = null, bool throughLauncher = false)
+    void Restart(InstalledUpdate update)
+    {
+        if (StartShell(update)) _ = QuitAsync();
+    }
+
+    bool StartShell(InstalledUpdate update, IReadOnlyList<string>? arguments = null, bool throughLauncher = false)
     {
         System.Diagnostics.Trace.WriteLine(throughLauncher ? "update: restarting through the launcher" : $"update: restarting into {update.Version}");
         var start = new ProcessStartInfo(update.Executable) { UseShellExecute = false, WorkingDirectory = Path.GetDirectoryName(update.Executable)! };
@@ -124,12 +171,12 @@ sealed partial class ShellController
         try
         {
             Process.Start(start);
+            return true;
         }
         catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException)
         {
             System.Diagnostics.Trace.WriteLine($"update: could not start {update.Version}: {error.Message}");
-            return;
+            return false;
         }
-        _ = QuitAsync();
     }
 }

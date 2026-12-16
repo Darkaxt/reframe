@@ -296,10 +296,14 @@ public static class ScheduledTasks
     {
         var folder = Path.Combine(dir, id);
         if (!Directory.Exists(folder)) return;
-        File.WriteAllText(Path.Combine(folder, RunsFile), JsonSerializer.Serialize(new
+        // Replaced whole, so a process ending mid-write (a shell that had to end) never leaves half a file.
+        var file = Path.Combine(folder, RunsFile);
+        var temp = file + $".{Environment.ProcessId}.tmp";
+        File.WriteAllText(temp, JsonSerializer.Serialize(new
         {
             lastRunAt = runs.LastRunAt, runs = runs.Runs, lastResult = runs.LastResult, lastResultAt = runs.LastResultAt,
         }));
+        File.Move(temp, file, true);
     }
 
     // ---------- when ----------

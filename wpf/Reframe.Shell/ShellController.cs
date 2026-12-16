@@ -344,6 +344,7 @@ sealed partial class ShellController
     public async Task StartAsync(bool hidden)
     {
         await AttachAsync();
+        RestoreUnsentDrafts();
         if (State.Windows.Count == 0) State.Windows.Add(WindowState.Empty(Guid.NewGuid().ToString()));
         var restored = LayoutActions.WindowsToRestore(State.Windows);
         if (restored.Count != State.Windows.Count)
@@ -370,6 +371,7 @@ sealed partial class ShellController
         StartTasks();
         StartUpdateWatch();
         StartModelCatalog();
+        Started = true;
     }
 
     // ---------- windows ----------
@@ -553,14 +555,27 @@ sealed partial class ShellController
         updateTimer?.Stop();
         StopModelCatalog();
         StopWatchingForeignWindows();
+        // A message already being written goes in up to its Enter first: a paste left without it would sit unsent in the
+        // prompt, the run counted as given (Quitting stops any new one from starting).
+        await DrainWritesAsync(TimeSpan.FromSeconds(3));
         StopTasks();
+        KeepUnsentDrafts();
         StopRegistry();
         if (Store is not null)
         {
             Store.Save(State, Synthetic);
             await Store.FlushAsync(2000);
         }
-        foreach (var window in windows.Values.ToList()) window.Close();
+        foreach (var window in windows.Values.ToList())
+            try
+            {
+                window.Close();
+            }
+            catch (Exception e)
+            {
+                // A window that cannot render any more (its render thread failed) may fail to close: the quit goes on.
+                System.Diagnostics.Trace.WriteLine($"quit: a window did not close: {UiFaults.Describe(e, 4)}");
+            }
         tray?.Dispose();
         tray = null;
         StopProxyWatch();

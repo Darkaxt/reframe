@@ -2,31 +2,67 @@
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
   "sourceBase": "c541e3b55b7da361dcb2ff6b71f73e2a69238f8f",
-  "scope": "A failed WPF render thread (graphics driver reset) restarts the shell instead of ending it",
+  "scope": "A failed WPF render thread restarts the shell; restarts and quits keep unsent prompts, writes, runs and state",
   "inputHashes": [
     {
       "file": "docs/releases/v0.11.0-claudegpt.227.md",
-      "sha256": "94396c820a58bb74ab63c45abcecefd410e940880f5a167c86b966993169b442"
+      "sha256": "1ce776c7641d657774b0a6176931e473b5dcfa63ab55adc3e61ea03347a3b1ff"
     },
     {
       "file": "package.json",
       "sha256": "d3183c1c480806d1f8284296c7d4fe3563a92319f1e781a8e7681bc54b94ea74"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
+      "sha256": "18df67aa3961e638de2d2bf05c77994a2ddd169bd285f356e4b35edcaf1173c4"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
+      "sha256": "e5190c32bccb2b85e5779526bb96be04a09acf923212e3cae5a35607a6616b44"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/StateStore.cs",
+      "sha256": "652fa406708d2f837f4b09609598f51482e4cb5bc68358f4a4d444074b832320"
+    },
+    {
       "file": "wpf/Reframe.Shell.Core/UiFaults.cs",
       "sha256": "ba3bfae387f4c514d3dcf34c2d83da16fb2f4b7514b205ec26bff85c2243304c"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/UnsentDrafts.cs",
+      "sha256": "a0ecf37436b27d2a52c828c8c7bf431995d09416c50fd19eb3f1a38eabc5e2ae"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/UiFaultsTests.cs",
       "sha256": "d38dd909dcf369e44cca54307f8196a3beea6c608534d8db0feadde08a7e741e"
     },
     {
+      "file": "wpf/Reframe.Shell.Tests/UnsentDraftsTests.cs",
+      "sha256": "0432a8cf5ba664b0fd21e9844cc86e5d52c9d75c04d0d10ab4782ed96efcc4de"
+    },
+    {
       "file": "wpf/Reframe.Shell/App.xaml.cs",
-      "sha256": "ac06a4465c96535d07573e2d7e117908632a8598dde7da29be8dc289ab88d415"
+      "sha256": "0cd21b531474a734cadf0423804ce2ef4f25546147da97108b853cc129f1d0a7"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Models.cs",
+      "sha256": "807b394a9a101ca8d9bfbc9fff83b0529d78ccb7734e5074b43691841261d4cb"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "0c0125dd7ae3fd0970d3cdc56a2459f1314b2f0be74093dd829d6013f6509997"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "076d2f890d25f83dc1f26adef10997025cd29b02fe6ac1bb6b8c66df4ba790dc"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Update.cs",
-      "sha256": "ed3eaa05a60d756ec49a7c792c02ea75220d7f1efdca23839de8be01eb8dd259"
+      "sha256": "eb825af61ce6c7f698867c94634775407e090b69a617d2d05776d7acda887b2d"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.cs",
+      "sha256": "8dfc618c95a82030c34ad1aa86f17eb2ea1e9c9d0a1f91b23e0d5b8826d2693f"
     }
   ],
   "checksNotYetRun": [

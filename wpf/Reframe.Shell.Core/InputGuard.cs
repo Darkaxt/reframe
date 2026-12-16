@@ -179,6 +179,19 @@ public static class InputGuard
         changed?.TrySetResult();
     }
 
+    /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
+    public static List<string> Unsent()
+    {
+        lock (Gate) return Drafts.Where(d => d.Value.Chars > 0 || d.Value.Unknown).Select(d => d.Key).ToList();
+    }
+
+    /// <summary>A restarted shell: the session (the same process) still holds the user's unsent prompt, so it is theirs
+    /// until they send or clear it.</summary>
+    public static void Restore(string sessionId)
+    {
+        lock (Gate) Drafts[sessionId] = new Draft { Unknown = true, LastKey = DateTimeOffset.Now };
+    }
+
     /// <summary>When the user last pressed a key in the session's terminal (since its process started), or null.</summary>
     public static DateTimeOffset? LastUserKey(string sessionId)
     {

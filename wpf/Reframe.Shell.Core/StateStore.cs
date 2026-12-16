@@ -165,6 +165,12 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
             unsaved = null;
             last = newest;
         }
+        if (last is null) return;
+        SaveHere(last);
+        // The host checked its revision before it was given up on, so its write can still land over this one: once it
+        // is done (within a few seconds), the newest state is written here again.
+        if (await Task.WhenAny(done, Task.Delay(3000)) != done) return;
+        lock (gate) last = newest;
         if (last is not null) SaveHere(last);
     }
 

@@ -120,7 +120,15 @@ sealed partial class ShellController
     void StopModelCatalog()
     {
         catalogTimer?.Stop();
-        try { catalogAgy?.Kill(entireProcessTree: true); } catch (InvalidOperationException) { }
+        try
+        {
+            catalogAgy?.Kill(entireProcessTree: true);
+        }
+        catch (Exception e)
+        {
+            // Already gone, or part of its tree could not be ended (AggregateException): the quit goes on.
+            if (e is not InvalidOperationException) System.Diagnostics.Trace.WriteLine($"models: the agy asked for models was not ended: {e.Message}");
+        }
     }
 
     /// <summary>The catalog saved last is used at once; agy and the proxy are asked again now and once a day (checked
