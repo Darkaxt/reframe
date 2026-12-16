@@ -46,12 +46,26 @@ public partial class App : Application
     }
 
     /// <summary>A graphics driver reset turns desktop composition off for a moment, and WindowChrome's answer to that threw
-    /// out of the message loop and ended the shell (2026-12-14). Such faults are logged and outlived; any other exception
-    /// still ends the shell, but its type and stack go to main.log first.</summary>
-    void WatchFaults()
+    /// out of the message loop and ended the shell (2026-12-14). Such faults are logged and outlived. A reset can also kill
+    /// WPF's render thread (2026-12-16), after which no window paints again: the shell then restarts as the tray's Reload
+    /// does, its sessions running on in their host. Any other exception still ends the shell, but its type and stack go
+    /// to main.log first.</summary>
+    void WatchFaults(ShellController shell)
     {
+        var restarting = false;
         DispatcherUnhandledException += (_, e) =>
         {
+            if (UiFaults.RenderThreadFailed(e.Exception))
+            {
+                // Every later paint fails the same way until the shell has gone: only the first one restarts it.
+                e.Handled = true;
+                if (restarting) return;
+                restarting = true;
+                System.Diagnostics.Trace.WriteLine($"ui: the render thread failed, so Reframe restarts: {UiFaults.Describe(e.Exception, 4)}");
+                System.Diagnostics.Trace.Flush();
+                shell.RestartAfterRenderFailure();
+                return;
+            }
             if (!UiFaults.Survivable(e.Exception)) return;
             e.Handled = true;
             System.Diagnostics.Trace.WriteLine($"ui: carried on past {UiFaults.Describe(e.Exception, 4)}");
@@ -159,7 +173,7 @@ public partial class App : Application
             FileLog.Start(ProfileDir, AboutDialog.Version);
             RuntimeEvents.Start();
             UiWatchdog.Start(Dispatcher);
-            WatchFaults();
+            WatchFaults(shell);
             ApplyGpuPreference();
             System.Diagnostics.Trace.WriteLine($"gpu: {(GpuAccelerated ? "hardware" : "software")} rendering");
             if (HostLauncher.FindSource(hostDir, AppContext.BaseDirectory) is { } source)

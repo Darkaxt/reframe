@@ -8,6 +8,15 @@ public static class UiFaults
     /// it runs again when composition is back, so skipping the one call loses nothing.</summary>
     public const int CompositionDisabled = unchecked((int)0x80263001);
 
+    /// <summary>UCEERR_RENDERTHREADFAILURE: WPF's render thread failed, as it did when the graphics driver reset under hardware
+    /// rendering (2026-12-16). Its composition channel is dead for good, so the windows can no longer paint: the shell
+    /// restarts (<see cref="RenderThreadFailed"/>) instead of ending.</summary>
+    public const int RenderThreadFailure = unchecked((int)0x88980406);
+
+    /// <summary>Whether <paramref name="error"/> is WPF's render thread failing (the shell restarts).</summary>
+    public static bool RenderThreadFailed(Exception error) =>
+        error is System.Runtime.InteropServices.COMException { HResult: RenderThreadFailure };
+
     /// <summary>Whether the UI thread may carry on past <paramref name="error"/>.</summary>
     public static bool Survivable(Exception error) =>
         error is System.Runtime.InteropServices.COMException { HResult: CompositionDisabled };
