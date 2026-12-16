@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a320e28623d3087e94dcd79226f649e746de0ae8",
+  "sourceBase": "15002ca1fbecf3bf8c99398567e415df972b08eb",
   "scope": "CLI rename back to the old name adopted at once; request_audit thread tool with audit ledger",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.225.md",
-      "sha256": "a15dd4f6e981cef73b3353dfe157d2bde0eb8884b2604724eb2c079cd4c7ec8f"
+      "sha256": "8b816c4bf0b346f572cad8bafd42658537034e0b413703f22ee5dede30f41275"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "14c5e40341b052818749f7fd960934a383b020c247ef2961b7c9e2b5756b7b28"
+      "sha256": "a0863b7e42a57d19137c64278dc4aa9f528da5dc2569a5c66a11a21ec20e7000"
     },
     {
       "file": "rust/reframe-host/src/main.rs",
@@ -54,7 +54,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "96700bd33413ee869a90ccd76ed873bb699cd8b2b2c16ce1573d5a74d6f1d32d"
+      "sha256": "55a25c9c7a36e6bca32d9d7a6dcf82185442304aec40e74006abf24510ea4752"
     }
   ],
   "checksNotYetRun": [
