@@ -16,7 +16,7 @@
     "--name",
     "Shop",
     "--settings",
-    "{\"env\":{\"CLAUDE_CODE_MAX_CONTEXT_TOKENS\":\"272000\",\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\":\"272000\"}}"
+    "{\"env\":{\"CLAUDE_CODE_AUTO_COMPACT_WINDOW\":\"272000\"}}"
   ],
   "cwd": "C:\\Users\\<user>",
   "env": {
