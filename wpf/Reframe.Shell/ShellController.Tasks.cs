@@ -363,7 +363,7 @@ sealed partial class ShellController
     /// while Reframe typed a message, or a title written late, is still seen. The reads are incremental.</summary>
     static readonly TimeSpan RenameWatch = TimeSpan.FromSeconds(60);
 
-    readonly HashSet<string> adopting = [];
+    readonly HashSet<string> readingTitles = [];
 
     /// <summary>The name Claude Code had when Reframe last typed /rename into each thread, and when: its transcript may still
     /// end with that old title for a moment, so that title (only that one) is not adopted for <see cref="RenameSettle"/>.</summary>
@@ -381,13 +381,13 @@ sealed partial class ShellController
         foreach (var id in sent)
             if (State.Sessions.TryGetValue(id, out var record) && record.Launch.Provider != "gemini"
                 && record.ClaudeSessionId is { Length: > 0 } && WslPaths.Parse(record.Cwd, WslShare) is null
-                && !adopting.Contains(id) && !renaming.Contains(id) && ShellActions.NameToSync(record) is null)
+                && !readingTitles.Contains(id) && !renaming.Contains(id) && ShellActions.NameToSync(record) is null)
                 _ = AdoptRenameAsync(services, record);
     }
 
     async Task AdoptRenameAsync(HostServices services, SessionRecord record)
     {
-        adopting.Add(record.Id);
+        readingTitles.Add(record.Id);
         try
         {
             var asked = ShellActions.NamesOf(record);
@@ -414,7 +414,7 @@ sealed partial class ShellController
         }
         finally
         {
-            adopting.Remove(record.Id);
+            readingTitles.Remove(record.Id);
         }
     }
 
