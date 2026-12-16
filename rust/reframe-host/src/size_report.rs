@@ -470,7 +470,7 @@ fn ratchet_lines(
         .filter_map(|(path, m)| {
             let now_path = head_path_of.get(path.as_str()).copied().unwrap_or(path.as_str());
             let now = head_tree.get(now_path).map_or(0, |(_, s)| *s);
-            (now < m.bytes).then_some((path.as_str(), m.bytes - now))
+            m.bytes.checked_sub(now).filter(|&s| s > 0).map(|s| (path.as_str(), s))
         })
         .collect();
     let max_shrink = donors.iter().map(|(_, s)| *s).max().unwrap_or(0);
