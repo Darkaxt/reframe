@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "e4d0203473c1e58b3bb81decba3c6b987eabc089",
+  "sourceBase": "6cf0da33277459931470e841c6b2a21d94f9b610",
   "scope": "Size report in request_audit's brief, with the audit findings fixed",
   "inputHashes": [
     {
@@ -30,7 +30,7 @@
     },
     {
       "file": "rust/reframe-host/src/size_report.rs",
-      "sha256": "bf42776874cc1a599e333f3938ea20686d19b0f966dd7a79d5e64f1c221967be"
+      "sha256": "e62a25529c86f557d4f179e8dd9a1042ad2e472e571bde745989c0d49265fd8e"
     },
     {
       "file": "rust/reframe-host/src/size_report/functions.rs",
