@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7a5076d1328fb3cfcaf3fdd9fcb59e70ce972343",
+  "sourceBase": "d2b4e1568c7310da4933555fb0907513f260eff9",
   "scope": "CLI rename back to the old name adopted at once; request_audit thread tool with audit ledger",
   "inputHashes": [
     {
