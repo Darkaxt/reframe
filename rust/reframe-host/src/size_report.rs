@@ -37,6 +37,8 @@ struct Measure {
     skip: bool,
     longest: Option<(String, u64)>,
     over: Vec<(String, u64)>,
+    /// Over MAX_BLOB: measured without its functions.
+    unscanned: bool,
 }
 
 /// What base..head changes.
@@ -97,10 +99,12 @@ fn measure_large(reader: &mut impl Read, size: u64) -> std::io::Result<Measure> 
         last = chunk[n - 1];
         left -= n as u64;
     }
+    let skip = start.contains(&0) || is_generated(&start);
     Ok(Measure {
         bytes: size,
         lines: lines + u64::from(last != b'\n'),
-        skip: start.contains(&0) || is_generated(&start),
+        skip,
+        unscanned: !skip,
         ..Measure::default()
     })
 }
@@ -124,6 +128,8 @@ fn git_with<T: Send + 'static>(
         .arg(repo)
         .args(["-c", "core.quotepath=off"])
         .args(args)
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -172,8 +178,14 @@ fn git_with<T: Send + 'static>(
         Err(RecvTimeoutError::Timeout) => return Err(late()),
         Err(RecvTimeoutError::Disconnected) => return Err(format!("reading git {name}'s output failed")),
     };
+    if Instant::now() > deadline {
+        return Err(late());
+    }
     if !status.success() {
-        let err = err_rx.recv_timeout(Duration::from_secs(1)).unwrap_or_default();
+        let wait = deadline
+            .saturating_duration_since(Instant::now())
+            .min(Duration::from_secs(1));
+        let err = err_rx.recv_timeout(wait).unwrap_or_default();
         let err = String::from_utf8_lossy(&err);
         return Err(format!("git {name}: {}", err.trim().lines().last().unwrap_or("failed")));
     }
@@ -183,9 +195,9 @@ fn git_with<T: Send + 'static>(
 fn git(repo: &Path, args: &[&str], deadline: Instant) -> Result<Vec<u8>, String> {
     git_with(repo, args, None, deadline, |mut out| {
         let mut bytes = Vec::new();
-        let _ = out.read_to_end(&mut bytes);
-        bytes
-    })
+        out.read_to_end(&mut bytes).map(|_| bytes)
+    })?
+    .map_err(|e| format!("reading git {}'s output failed ({e})", args[0]))
 }
 
 fn resolve(repo: &Path, rev: &str, deadline: Instant) -> Result<String, String> {
@@ -206,9 +218,10 @@ fn tree(repo: &Path, commit: &str, deadline: Instant) -> Result<Tree, String> {
         let fields: Vec<&str> = meta.split_whitespace().collect();
         if let [mode, "blob", oid, size] = fields.as_slice() {
             if *mode != "120000" {
-                if let Ok(size) = size.parse::<u64>() {
-                    files.insert(path.to_string(), (oid.to_string(), size));
-                }
+                let size = size
+                    .parse::<u64>()
+                    .map_err(|_| format!("git ls-tree gave the size `{size}` for {path}"))?;
+                files.insert(path.to_string(), (oid.to_string(), size));
             }
         }
     }
@@ -265,14 +278,16 @@ fn churn(repo: &Path, head: &str, deadline: Instant) -> Result<HashMap<String, u
         deadline,
         |out| {
             let mut counts: HashMap<String, u64> = HashMap::new();
-            for line in std::io::BufReader::new(out).lines().map_while(Result::ok) {
+            for line in std::io::BufReader::new(out).lines() {
+                let line = line?;
                 if !line.is_empty() {
                     *counts.entry(line).or_default() += 1;
                 }
             }
-            counts
+            Ok::<_, std::io::Error>(counts)
         },
-    )
+    )?
+    .map_err(|e| format!("reading git log's output failed ({e})"))
 }
 
 /// Reads the blobs (id, path) through one `git cat-file --batch`, measuring each as it streams by. Every blob asked
@@ -299,7 +314,7 @@ fn measure_blobs(
             let mut header = String::new();
             reader.read_line(&mut header).map_err(broken)?;
             let size = match header.split_whitespace().collect::<Vec<_>>().as_slice() {
-                [_, "blob", size] => size.parse::<u64>().ok(),
+                [got, "blob", size] if got == oid => size.parse::<u64>().ok(),
                 _ => None,
             }
             .ok_or_else(|| format!("git cat-file has no blob {oid} for {path} (`{}`)", header.trim()))?;
@@ -312,6 +327,14 @@ fn measure_blobs(
             };
             let mut newline = [0u8; 1];
             reader.read_exact(&mut newline).map_err(broken)?;
+            if newline != [b'\n'] {
+                return Err(format!(
+                    "git cat-file's record for {oid} does not end where its size says"
+                ));
+            }
+            if Instant::now() > deadline {
+                return Err(format!("measuring did not finish within {} seconds", BUDGET.as_secs()));
+            }
             measures.push(measure);
         }
         Ok(measures)
@@ -425,26 +448,20 @@ fn size_reason(limits: &Limits, now: &Measure, before: Option<&Measure>, created
     })
 }
 
-/// The functions over the limit at head that were not over it before in the same file (by name, counting repeats),
-/// nor, for a created file, in the files it may have been split from (`moved`).
-fn new_functions(now: &Measure, before: Option<&Measure>, moved: Option<&HashSet<&str>>) -> Vec<String> {
+/// The functions over the limit at head that were not over it before in the same file (by name, counting repeats).
+fn new_functions(now: &Measure, before: Option<&Measure>) -> Vec<String> {
     let mut known: HashMap<&str, usize> = HashMap::new();
     for (name, _) in before.map(|m| m.over.as_slice()).unwrap_or_default() {
         *known.entry(name.as_str()).or_default() += 1;
     }
     now.over
         .iter()
-        .filter(|(name, _)| {
-            if moved.is_some_and(|m| m.contains(name.as_str())) {
-                return false;
+        .filter(|(name, _)| match known.get_mut(name.as_str()) {
+            Some(n) if *n > 0 => {
+                *n -= 1;
+                false
             }
-            match known.get_mut(name.as_str()) {
-                Some(n) if *n > 0 => {
-                    *n -= 1;
-                    false
-                }
-                _ => true,
-            }
+            _ => true,
         })
         .map(|(name, n)| format!("`{name}` ({n} lines)"))
         .collect()
@@ -474,11 +491,6 @@ fn ratchet_lines(
         })
         .collect();
     let max_shrink = donors.iter().map(|(_, s)| *s).max().unwrap_or(0);
-    let moved: HashSet<&str> = donors
-        .iter()
-        .filter_map(|(path, _)| at_base.get(*path))
-        .flat_map(|m| m.over.iter().map(|(name, _)| name.as_str()))
-        .collect();
     let (mut hits, mut exempt) = (Vec::new(), Vec::new());
     for path in &range.changed {
         let Some(now) = at_head.get(path.as_str()) else {
@@ -491,9 +503,15 @@ fn ratchet_lines(
         let created = !range.base_tree.contains_key(old_path);
         let before = at_base.get(old_path.as_str());
         let mut reasons: Vec<String> = size_reason(limits, now, before, created).into_iter().collect();
-        let long = new_functions(now, before, created.then_some(&moved));
+        let long = new_functions(now, before);
         if !long.is_empty() {
             reasons.push(format!("new function over the limit: {}", long.join(", ")));
+        }
+        if now.unscanned {
+            reasons.push(format!(
+                "its functions were not checked (over {}): check them by hand",
+                kb(MAX_BLOB)
+            ));
         }
         if reasons.is_empty() {
             continue;
@@ -604,6 +622,9 @@ pub fn report(repo: &Path, base: Option<&str>, head: &str) -> Result<String, Str
         Some(range) => lines.extend(ratchet_lines(&limits, &head_tree, range, &at_head, &at_base)),
     }
     lines.extend(hotspot_lines(&limits, &at_head, &commits));
+    if Instant::now() > deadline {
+        return Err(format!("the report did not finish within {} seconds", BUDGET.as_secs()));
+    }
     Ok(lines.join("\n"))
 }
 
@@ -737,7 +758,7 @@ mod tests {
         let huge = commit(&repo, &[("huge.rs", "a\n".repeat((MAX_BLOB / 2 + 1) as usize))], "huge");
         let text = report(&repo, Some(&split), &huge).unwrap();
         assert!(
-            text.contains("- `huge.rs`: created at 4096.0 KB, 2097153 lines."),
+            text.contains("- `huge.rs`: created at 4096.0 KB, 2097153 lines; its functions were not checked"),
             "{text}"
         );
 

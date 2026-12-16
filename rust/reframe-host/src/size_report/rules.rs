@@ -111,11 +111,18 @@ fn strip_toml_comment(line: &str) -> String {
 
 fn set_key(limits: &mut Limits, key: &str, value: &str) -> Result<(), String> {
     let number = || {
-        let digits = value.replace('_', "");
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        // TOML integers: digits, single underscores between digits, no leading zero.
+        let b = value.as_bytes();
+        let decimal = b.first().is_some_and(u8::is_ascii_digit)
+            && b.last().is_some_and(u8::is_ascii_digit)
+            && b.iter().all(|c| c.is_ascii_digit() || *c == b'_')
+            && !value.contains("__")
+            && !(b[0] == b'0' && b.len() > 1);
+        if !decimal {
             return Err(format!("`{key}` must be a whole number, not `{value}`"));
         }
-        digits
+        value
+            .replace('_', "")
             .parse::<u64>()
             .map_err(|_| format!("`{key}` is too large (`{value}`)"))
     };
@@ -238,7 +245,7 @@ pub(super) fn excluded(limits: &Limits, path: &str) -> bool {
 }
 
 /// Test files are reported but never ratcheted: a test folder, or a test name (`test_x`, `x_test`, `x.test.ts`,
-/// `XTests.cs`, `XTest.java`; the capital marks the word, so `contests.rs` is no test).
+/// `XTests.cs`, `XTest.java`, a Rust `tests.rs` module; the capital marks the word, so `contests.rs` is no test).
 pub(super) fn is_test(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let (name, folders) = parts.split_last().unwrap_or((&"", &[]));
@@ -254,6 +261,8 @@ pub(super) fn is_test(path: &str) -> bool {
     let lower = stem.to_ascii_lowercase();
     let lower_name = name.to_ascii_lowercase();
     in_test_folder
+        || stem == "tests"
+        || stem == "test"
         || lower.starts_with("test_")
         || ["_test", "_tests", "-test", "-tests"]
             .iter()
@@ -289,6 +298,10 @@ mod tests {
             "max_file_byte = 1",
             "[table]",
             "growth_slack_bytes = -1",
+            "max_file_bytes = _999999",
+            "max_file_bytes = 49__152",
+            "max_file_bytes = 0999999",
+            "max_file_bytes = 49152_",
             "growth_slack_bytes = 99999999999999999999999",
         ] {
             assert!(parse_config(bad).is_err(), "{bad}");
@@ -330,6 +343,7 @@ mod tests {
             "FooTests.cs",
             "src/WidgetTest.cs",
             "src/Widget.Tests.cs",
+            "rust/x/src/overview/tests.rs",
         ] {
             assert!(is_test(path), "{path}");
         }
