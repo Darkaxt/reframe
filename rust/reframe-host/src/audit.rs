@@ -78,7 +78,7 @@ pub fn tool() -> Value {
                 "head": { "type": "string", "description": "The commit (or worktree) to ship." },
                 "brief_file": { "type": "string", "description": "Absolute path of the brief (the auditor skill's brief): sent as it is." },
                 "base": { "type": "string", "description": "The last audited deployment's commit. Default: the last commit an auditor authorized for this project." },
-                "repo_dir": { "type": "string", "description": "The repository's folder: its open GitHub issues labelled audit (through gh) are appended to the brief, so the auditor rechecks them." },
+                "repo_dir": { "type": "string", "description": "The repository's folder: its open GitHub issues labelled audit (through gh) are appended to the brief, so the auditor rechecks them, and the size report (the auditor skill's size ratchet, measured at base and head through git)." },
                 "status": { "type": "boolean", "description": "Only report the project's last audit request and verdict." },
             },
             "required": ["project"],
@@ -618,12 +618,22 @@ pub fn request(
         },
         None => String::new(),
     };
+    // The size ratchet (auditor skill), measured at base and head through git, so the brief carries it ready.
+    let sizes = match text("repo_dir") {
+        Some(repo) => match crate::size_report::report(Path::new(repo), Some(base.as_str()), head) {
+            Ok(report) => format!("\n\n{report}"),
+            Err(why) => format!(
+                "\n\nSize report: not run ({why}); follow the auditor skill's \"Size ratchet\" git steps yourself."
+            ),
+        },
+        None => String::new(),
+    };
     let ask = format!(
         "\n\nThis audit's request id is {id}. Start the first line of each verdict you send me with message_thread \
          (follow-up rounds too) with `VERDICT: AUTHORIZE at <commit> for {id}` or `VERDICT: BLOCK at <commit> for {id}`, \
          naming the exact commit you reviewed: Reframe records it."
     );
-    let mut body = format!("{brief}{issues}{ask}");
+    let mut body = format!("{brief}{issues}{sizes}{ask}");
     if body.chars().count() > MAX_BRIEF {
         let folder = dir.join("audits");
         let file = folder.join(format!("{id}.md"));
