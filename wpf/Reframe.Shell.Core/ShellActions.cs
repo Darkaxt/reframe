@@ -42,14 +42,26 @@ public static class ShellActions
     public static string? NameToSync(SessionRecord record) =>
         record.HasClaudeName && record.Name is { } name && record.ClaudeName != name ? name : null;
 
-    /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
-    /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
-    /// rename here wins), nor when it already is the name; true when the name changed.</summary>
-    public static bool AdoptClaudeTitle(SessionRecord record, string? title)
+    /// <summary>A session's names as they were when its title was asked for.</summary>
+    public readonly record struct Names(string? Name, string? ClaudeName, bool HasClaudeName);
+
+    public static Names NamesOf(SessionRecord record) => new(record.Name, record.ClaudeName, record.HasClaudeName);
+
+    /// <summary>A custom title as a thread name: trimmed, at most 100 characters; null when empty.</summary>
+    public static string? TitleName(string? title)
     {
         var trimmed = title?.Trim() ?? "";
-        if (trimmed.Length == 0) return false;
-        if (trimmed.Length > 100) trimmed = trimmed[..100];
+        return trimmed.Length == 0 ? null : trimmed.Length > 100 ? trimmed[..100].TrimEnd() : trimmed;
+    }
+
+    /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
+    /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
+    /// rename here wins), nor when the names changed since the title was asked for (<paramref name="asked"/>: a rename
+    /// here meanwhile, told or not, is newer), nor when it already is the name; true when the name changed.</summary>
+    public static bool AdoptClaudeTitle(SessionRecord record, string? title, Names? asked = null)
+    {
+        if (TitleName(title) is not { } trimmed) return false;
+        if (asked is { } before && before != NamesOf(record)) return false;
         if (record.HasClaudeName && record.ClaudeName == trimmed) return false;
         if (NameToSync(record) is not null) return false;
         NameSynced(record, trimmed);

@@ -270,7 +270,7 @@ sealed partial class ShellController
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
-        AdoptRenames();
+        AdoptRenames(now);
         SyncNames();
         SyncGoals();
         SyncModelChanges();
@@ -359,32 +359,54 @@ sealed partial class ShellController
                 _ = RenameRunningAsync(record, name);
     }
 
+    /// <summary>How long after the user sent something in a thread its transcript is checked for a /rename: an Enter held
+    /// while Reframe typed a message, or a title written late, is still seen. The reads are incremental.</summary>
+    static readonly TimeSpan RenameWatch = TimeSpan.FromSeconds(60);
+
+    readonly HashSet<string> adopting = [];
+
     /// <summary>A /rename the user typed in a Claude or ChatGPT thread's CLI renames the thread here too: the threads the
-    /// user sent something in since the last tick are checked for a new custom title in their transcript.</summary>
-    void AdoptRenames()
+    /// user sent something in within <see cref="RenameWatch"/> are checked for a new custom title in their transcript.
+    /// Not while a rename made here is still to be told to the CLI or being typed: that one wins.</summary>
+    void AdoptRenames(DateTimeOffset now)
     {
-        var sent = InputGuard.TakeSent();
-        if (sent.Count == 0 || Fixture is not null || Services is not { } services) return;
+        var sent = InputGuard.SentSince(now - RenameWatch);
+        if (sent.Count == 0 || Fixture is not null || !Writable || Services is not { } services) return;
         foreach (var id in sent)
             if (State.Sessions.TryGetValue(id, out var record) && record.Launch.Provider != "gemini"
-                && record.ClaudeSessionId is { Length: > 0 } && WslPaths.Parse(record.Cwd, WslShare) is null)
+                && record.ClaudeSessionId is { Length: > 0 } && WslPaths.Parse(record.Cwd, WslShare) is null
+                && !adopting.Contains(id) && !renaming.Contains(id) && ShellActions.NameToSync(record) is null)
                 _ = AdoptRenameAsync(services, record);
     }
 
     async Task AdoptRenameAsync(HostServices services, SessionRecord record)
     {
+        adopting.Add(record.Id);
         try
         {
-            var title = await services.TitleAsync(ClaudeRegistry.Home(), record.ClaudeSessionId!, custom: true);
-            var before = record.Name;
-            if (!ShellActions.AdoptClaudeTitle(record, title)) return;
+            var asked = ShellActions.NamesOf(record);
+            var conversation = record.ClaudeSessionId!;
+            var title = ShellActions.TitleName(await services.TitleAsync(ClaudeRegistry.Home(), conversation, custom: true));
+            if (title is null || record.ClaudeSessionId != conversation || renaming.Contains(record.Id)
+                || !State.Sessions.ContainsKey(record.Id)) return;
+            var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+            if (title != label && ThreadsNamed(record.Id, title).Any(r => Runs(r.Id)))
+            {
+                Trace.WriteLine($"rename: {record.Id} renamed \"{title}\" in its CLI, not adopted: a running thread has that name");
+                return;
+            }
+            if (!ShellActions.AdoptClaudeTitle(record, title, asked)) return;
             SaveSoon();
-            SessionChanged(record.Id);
-            Trace.WriteLine($"rename: {record.Id} renamed in its CLI, from \"{before}\" to \"{record.Name}\"");
+            NameChanged(record.Id);
+            Trace.WriteLine($"rename: {record.Id} renamed in its CLI, from \"{label}\" to \"{record.Name}\"");
         }
         catch (HostServiceException e)
         {
             Trace.WriteLine($"rename: {record.Id} title not read: {e.Message}");
+        }
+        finally
+        {
+            adopting.Remove(record.Id);
         }
     }
 

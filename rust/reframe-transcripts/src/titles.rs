@@ -60,9 +60,10 @@ impl TranscriptTitles {
         self.read_both(home, session_id).0
     }
 
-    /// The session's current custom title (`--name` or `/rename`), ignoring AI titles.
+    /// The session's current custom title (`--name` or `/rename`), ignoring AI titles. None when the transcript cannot
+    /// be read now: what was read before may be older than a rename made since, and the caller adopts the answer.
     pub fn read_custom(&mut self, home: &Path, session_id: &str) -> Option<String> {
-        self.read_both(home, session_id).1
+        self.read_now(home, session_id).ok().and_then(|(_, custom)| custom)
     }
 
     fn read_both(&mut self, home: &Path, session_id: &str) -> (Option<String>, Option<String>) {
@@ -86,8 +87,11 @@ impl TranscriptTitles {
             None => return Ok((None, None)),
         };
         let Ok(size) = fs::metadata(&file).map(|m| m.len()) else {
-            self.known.remove(session_id);
-            return Ok((None, None));
+            // Gone from where it was (move_thread moves the conversation to another project folder): looked for again.
+            return match self.known.remove(session_id) {
+                Some(_) => self.read_now(home, session_id),
+                None => Ok((None, None)),
+            };
         };
         if let Some(prior) = prior.filter(|p| p.size == size) {
             return Ok((prior.title.clone(), prior.custom.clone()));
@@ -175,6 +179,15 @@ mod tests {
         assert_eq!(titles.read(dir.path(), "s").as_deref(), Some("later"));
         assert_eq!(titles.read_custom(dir.path(), "s").as_deref(), Some("renamed"));
         assert_eq!(titles.read(dir.path(), "missing"), None);
+        // Moved to another project folder (move_thread), then renamed: found again in the same call.
+        drop(handle);
+        let moved = dir.path().join("projects/q/s.jsonl");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&file, &moved).unwrap();
+        let mut handle = File::options().append(true).open(&moved).unwrap();
+        writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"moved\"}}").unwrap();
+        assert_eq!(titles.read_custom(dir.path(), "s").as_deref(), Some("moved"));
+        fs::rename(&moved, &file).unwrap();
         drop(handle);
         fs::remove_file(&file).unwrap();
         assert_eq!(titles.read(dir.path(), "s"), None);

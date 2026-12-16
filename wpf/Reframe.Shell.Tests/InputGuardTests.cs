@@ -25,14 +25,18 @@ public class InputGuardTests
     }
 
     [Fact]
-    public void A_sent_prompt_is_noted_once()
+    public void A_sent_prompt_is_checked_for_a_while()
     {
         var id = "sent-" + Guid.NewGuid().ToString("N");
-        InputGuard.NoteUser(id, "/rename x");
-        Assert.DoesNotContain(id, InputGuard.TakeSent());
-        InputGuard.NoteUser(id, "\r");
-        Assert.Contains(id, InputGuard.TakeSent());
-        Assert.DoesNotContain(id, InputGuard.TakeSent());
+        var t = DateTimeOffset.Now;
+        InputGuard.NoteUser(id, "/rename x", t);
+        Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        InputGuard.NoteUser(id, "\r", t);
+        // Seen at every check within the time (an Enter held or a transcript written late), then forgotten.
+        Assert.Contains(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        Assert.Contains(id, InputGuard.SentSince(t));
+        Assert.DoesNotContain(id, InputGuard.SentSince(t + TimeSpan.FromSeconds(1)));
+        Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
         InputGuard.Forget(id);
     }
 

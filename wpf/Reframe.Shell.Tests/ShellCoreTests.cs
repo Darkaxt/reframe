@@ -66,6 +66,10 @@ public class ShellCoreTests
         Assert.Equal(("s1", "idle", "fix the build", "c1"), (listed.SessionId, listed.Status, listed.Name, listed.ClaudeSessionId));
         Assert.Equal("busy", (await changed.Task.WaitAsync(Wait)).Status);
         Assert.Equal("A title", await services.TitleAsync(@"C:\claude", "c1"));
+        // A custom title is only one answered as { custom }; an older host's plain title may be an AI title.
+        Assert.Null(HostServices.CustomTitle(System.Text.Json.Nodes.JsonValue.Create("A title")));
+        Assert.Equal("Mine", HostServices.CustomTitle(System.Text.Json.Nodes.JsonNode.Parse("""{"custom":"Mine"}""")));
+        Assert.Null(HostServices.CustomTitle(System.Text.Json.Nodes.JsonNode.Parse("""{"custom":null}""")));
 
         var failed = await Assert.ThrowsAsync<HostServiceException>(() => connection.CallAsync("nope", "x"));
         Assert.Equal("unknown-method", failed.Code);

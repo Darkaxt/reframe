@@ -22,8 +22,8 @@ public static class InputGuard
     static readonly Dictionary<string, (int Holds, List<Func<Task>> Waiting)> Sessions = new();
     static readonly Dictionary<string, Draft> Drafts = new();
 
-    /// <summary>The sessions the user sent something in (Enter) since <see cref="TakeSent"/> last ran.</summary>
-    static readonly HashSet<string> Sent = new();
+    /// <summary>When the user last sent something (Enter) in each session, until <see cref="SentSince"/> forgets it.</summary>
+    static readonly Dictionary<string, DateTimeOffset> SentAt = new();
     static readonly Dictionary<string, SemaphoreSlim> Turns = new();
 
     sealed class Draft
@@ -113,7 +113,7 @@ public static class InputGuard
                 {
                     case '\r':
                         // Sent: the prompt is empty again.
-                        Sent.Add(sessionId);
+                        SentAt[sessionId] = now;
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
@@ -144,14 +144,15 @@ public static class InputGuard
         changed.TrySetResult();
     }
 
-    /// <summary>The sessions the user sent something in since the last call (e.g. a /rename typed in the CLI), once each.</summary>
-    public static List<string> TakeSent()
+    /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);
+    /// older ones are forgotten. An Enter typed while Reframe holds the input, or a transcript written late, is still
+    /// seen at a later call within that time.</summary>
+    public static List<string> SentSince(DateTimeOffset since)
     {
         lock (Gate)
         {
-            var sent = Sent.ToList();
-            Sent.Clear();
-            return sent;
+            foreach (var old in SentAt.Where(e => e.Value < since).Select(e => e.Key).ToList()) SentAt.Remove(old);
+            return SentAt.Keys.ToList();
         }
     }
 
