@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7fd6571e1ba6dedc61cd755a032368b40a357c61",
+  "sourceBase": "7a5076d1328fb3cfcaf3fdd9fcb59e70ce972343",
   "scope": "CLI rename back to the old name adopted at once; request_audit thread tool with audit ledger",
   "inputHashes": [
     {
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "5a807d8e65fea9cbeb8b9a17f2ae176e3fa25c9c481b2628f7b6a00f168b1ba1"
+      "sha256": "8822c7a63308e0653be3fed044ac14747d358dbbcdd890bb5559167755aa64fd"
     },
     {
       "file": "rust/reframe-host/src/main.rs",
