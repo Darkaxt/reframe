@@ -701,11 +701,10 @@ mod tests {
             ),
             (Some("openai"), Some("gpt-6.3-astra"), Some("high"))
         );
-        assert!(posts[0]["prompt"].as_str().unwrap().contains(
-            "auditor.
-
-Audit it."
-        ));
+        assert!(posts[0]["prompt"]
+            .as_str()
+            .unwrap()
+            .contains("deployment.\n\nAudit it."));
         assert!(issues_text(&[
             json!({ "number": 7, "title": "T", "labels": [{ "name": "audit" }, { "name": "audit:deferred" }] })
         ])
