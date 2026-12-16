@@ -258,13 +258,20 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
         }
     };
     let dir = profile(tasks);
-    let me = read_threads(&dir)
+    let Some(me) = read_threads(&dir)
         .ok()
         .and_then(|threads| threads.into_iter().find(|t| field(t, "id") == tasks.session_id))
-        .unwrap_or(Value::Null);
+    else {
+        return Some(
+            " Your verdict was not recorded: Reframe's thread list does not show this thread yet. Send it again in a \
+             minute."
+                .into(),
+        );
+    };
     let entry = json!({
         "kind": "verdict", "at": now_ms, "request": request, "verdict": verdict, "head": head,
         "auditor": tasks.session_id, "auditorName": field(&me, "name"), "auditorProvider": field(&me, "provider"),
+        "auditorOpenedBy": field(&me, "openedBy"),
     });
     Some(match append(&dir, &entry) {
         Ok(()) => format!(" Reframe recorded your {verdict} at {head} for {request}."),
@@ -272,18 +279,27 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
     })
 }
 
-/// Whether a verdict came from the auditor a request was given to: its thread id when known, else (a thread opened
-/// for it) the name and provider it was opened with.
+/// Whether a verdict came from the auditor a request was given to: the thread it woke (by id), or the thread it
+/// opened (the manager opened it, with that name and provider). Deferred and pending requests went to no auditor.
 fn answers(verdict: &Value, request: &Value) -> bool {
     verdict["kind"] == "verdict"
         && field(verdict, "request") == field(request, "id")
-        && match request["auditorId"].as_str().filter(|id| !id.is_empty()) {
-            Some(id) => field(verdict, "auditor") == id,
-            None => {
-                field(verdict, "auditorProvider") == field(request, "provider")
+        && match field(request, "decision") {
+            "wake" => {
+                !field(request, "auditorId").is_empty() && field(verdict, "auditor") == field(request, "auditorId")
+            }
+            "launch" => {
+                field(verdict, "auditorOpenedBy") == field(request, "manager")
+                    && field(verdict, "auditorProvider") == field(request, "provider")
                     && squash(field(verdict, "auditorName")) == squash(field(request, "auditor"))
             }
+            _ => false,
         }
+}
+
+/// A project's ledger key: its name ignoring case and outer spaces (not squashed: C and C++ differ).
+fn project_key(project: &str) -> String {
+    project.trim().to_lowercase()
 }
 
 /// A manager's requests for a project, oldest first, each with the latest verdict that answered it.
@@ -292,7 +308,7 @@ fn history(entries: &[Value], project: &str, manager_id: &str) -> Vec<(Value, Op
         .iter()
         .filter(|e| {
             e["kind"] == "request"
-                && squash(field(e, "project")) == squash(project)
+                && project_key(field(e, "project")) == project_key(project)
                 && field(e, "manager") == manager_id
         })
         .map(|request| {
@@ -571,23 +587,21 @@ pub fn request(
         statuses[choice].weekly.unwrap_or(0.0)
     );
     let auditor = find_auditor(&threads, seat.provider, &[my_name, project], &tasks.session_id);
-    // A running auditor on another model or effort is changed first, once idle; the brief waits for that.
+    // An auditor on another model or effort is changed first; the brief waits until Reframe confirms the change (the
+    // change may be refused, e.g. for an auditor the owner made, and must not be skipped).
     if let Some(thread) = auditor {
-        let drifted = field(thread, "model") != seat.model || thread["effort"].as_str() != Some(EFFORT);
-        let running = !matches!(field(thread, "status"), "" | "ended");
-        if drifted {
+        if field(thread, "model") != seat.model || thread["effort"].as_str() != Some(EFFORT) {
             send(
                 post,
                 json!({ "setModel": field(thread, "id"), "model": seat.model, "effort": EFFORT }),
             )?;
-            if running {
-                return Ok(format!(
-                    "model: \"{}\" runs on another model or effort; Reframe sets it to {} at effort {EFFORT} once it is \
-                     idle and tells you. Call request_audit again after that message: the brief is not sent before.",
-                    field(thread, "name"),
-                    seat.model
-                ));
-            }
+            return Ok(format!(
+                "model: \"{}\" is on another model or effort; Reframe was asked to set it to {} at effort {EFFORT} and \
+                 tells you the outcome in a message. Once it is set, call request_audit again: the brief is not sent \
+                 before. If the change is refused, ask the user to change it.",
+                field(thread, "name"),
+                seat.model
+            ));
         }
     }
     let issues = match text("repo_dir") {
@@ -812,7 +826,8 @@ mod tests {
         assert_eq!(status["verdict"]["verdict"], "AUTHORIZE");
         assert_eq!(status["lastAuthorized"], sha);
 
-        // Wake: the ended auditor gets its effort fixed, then the brief, both by id; the base comes from the ledger.
+        // A drifted auditor (ended here) gets only the change, by id; once it is set, the brief, by id, with the base
+        // from the ledger.
         posts.clear();
         let mut post = |b: &[u8]| {
             posts.push(serde_json::from_slice(b).unwrap());
@@ -820,9 +835,19 @@ mod tests {
         };
         let next = json!({ "project": "Reframe", "head": "def5678", "brief_file": brief.to_str().unwrap() });
         let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3000).unwrap();
+        assert!(out.starts_with("model"), "{out}");
+        assert_eq!((posts.len(), &posts[0]["setModel"]), (1, &json!("a1")));
+        threads(json!([
+            { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": "m1", "status": "ended" },
+        ]));
+        posts.clear();
+        let mut post = |b: &[u8]| {
+            posts.push(serde_json::from_slice(b).unwrap());
+            true
+        };
+        let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3100).unwrap();
         assert!(out.starts_with("wake"), "{out}");
-        assert_eq!(posts[0]["setModel"], "a1");
-        assert_eq!(posts[1]["wake"], "a1");
+        assert_eq!((posts.len(), &posts[0]["wake"]), (1, &json!("a1")));
         let ledger = ledger_entries(&dir);
         assert_eq!(ledger.last().unwrap()["base"], sha);
         assert_eq!(ledger.last().unwrap()["auditorId"], "a1");

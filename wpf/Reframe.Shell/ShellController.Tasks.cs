@@ -435,7 +435,7 @@ sealed partial class ShellController
             var old = record.ClaudeName;
             // Where the transcript ends now: a title written after it is the user's, not the stale old one.
             long? size = null;
-            if (Services is { } services && record.ClaudeSessionId is { Length: > 0 } conversation)
+            if (Services is { } services && record.ClaudeSessionId is { Length: > 0 } conversation && WslPaths.Parse(record.Cwd, WslShare) is null)
             {
                 try { size = (await services.CustomTitleAsync(ClaudeRegistry.Home(), conversation)).Size; }
                 catch (HostServiceException e) { Trace.WriteLine($"rename: {record.Id} transcript not read: {e.Message}"); }
