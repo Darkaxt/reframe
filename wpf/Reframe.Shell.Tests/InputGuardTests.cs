@@ -37,6 +37,12 @@ public class InputGuardTests
         Assert.Contains(id, InputGuard.SentSince(t));
         Assert.DoesNotContain(id, InputGuard.SentSince(t + TimeSpan.FromSeconds(1)));
         Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        // A rename made in Reframe after the Enter: that Enter is no longer checked (it would read the old title).
+        InputGuard.NoteUser(id, "\r", t);
+        var state = new AppState();
+        state.Sessions[id] = new SessionRecord { Id = id, Name = "A" };
+        ShellActions.Rename(state, id, "B");
+        Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
         InputGuard.Forget(id);
     }
 

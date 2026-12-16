@@ -33,6 +33,8 @@ public static class ShellActions
             record.HasClaudeName = true;
         }
         record.Name = trimmed.Length > 0 ? trimmed : null;
+        // What the user sent before is older than this rename: its transcript's title is no longer checked for one.
+        InputGuard.ForgetSent(sessionId);
         return true;
     }
 

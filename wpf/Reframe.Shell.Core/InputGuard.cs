@@ -156,6 +156,12 @@ public static class InputGuard
         }
     }
 
+    /// <summary>A rename made in Reframe supersedes what the user sent before it: those Enters are no longer checked.</summary>
+    public static void ForgetSent(string sessionId)
+    {
+        lock (Gate) SentAt.Remove(sessionId);
+    }
+
     /// <summary>The session started again (a new process): its prompt is empty.</summary>
     public static void Forget(string sessionId)
     {
