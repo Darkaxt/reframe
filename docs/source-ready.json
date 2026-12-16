@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "88cf3ba10a83de481c54f8eee33166c2b07cea5e",
+  "sourceBase": "dae05cfbbdb8eda825ee5a908cddcfb95663fcdc",
   "scope": "Per-thread compaction window: Codex catalog window for ChatGPT threads, Claude Code default for Claude threads, per-thread ctx meter",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.229.md",
-      "sha256": "b649b43355b7482fb9419cff488a948845654e48590ac485d7551ce57ed75023"
+      "sha256": "608837629e6ca54ee0d2fd2100f0146962cd08a2680bffeed7a128ba89bc9c99"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,15 +22,15 @@
     },
     {
       "file": "rust/reframe-services/src/spawn_plan.rs",
-      "sha256": "16e884ae1e7cdf9a26340e849db3493cc18f6bccad8928af8b456d19741c4cc4"
+      "sha256": "9936367fa10fad596b665c781644985b8a5834022a3ebdcc4debb50427b7b208"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ContextFill.cs",
-      "sha256": "b47ba2928b5d85aee62624d20a80015035eaad0a9fa7e3e12ee0f45e45bacb08"
+      "sha256": "22845aa0655d5572eb377c90dc0ca7614e87e54cbb9b78d4baeba99461451cdf"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ContextFillTests.cs",
-      "sha256": "5f51e29061b913d83bc3ff6f0dbefdf88358ba5f6d44133456a1d38633c5af19"
+      "sha256": "5570fc8f98d7cc12c61af80577975e13f025fc75fc2e5de55f2648ac7fc76f74"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
