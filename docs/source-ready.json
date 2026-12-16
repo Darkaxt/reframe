@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d4a48c84b9da567e8e81e3eb2f19449c9e10d9f4",
+  "sourceBase": "d51837434793f2a4e4f0e86d53b61e8d1f61e5f7",
   "scope": "Size report in request_audit's brief, with the audit findings fixed",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.228.md",
-      "sha256": "364da5eb631f482a9ea3ab6deef23f3472d7a8e62bb971df6cbc51b76f3218be"
+      "sha256": "20dc9577cf66f51108a524947ca5eeecd15fe4fd49ce15b7757c4da95de1c3d7"
     },
     {
       "file": "docs/wpf-cutover.md",
