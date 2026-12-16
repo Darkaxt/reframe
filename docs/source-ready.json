@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a3f6332995dcd9a58da576c0a3f00499327d4cd3",
+  "sourceBase": "e4d0203473c1e58b3bb81decba3c6b987eabc089",
   "scope": "Size report in request_audit's brief, with the audit findings fixed",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.228.md",
-      "sha256": "8d9b34cdcae6ef386468094b9f5e7fe9a8bef5c9852b7efcd2a22dd6db7d2429"
+      "sha256": "364da5eb631f482a9ea3ab6deef23f3472d7a8e62bb971df6cbc51b76f3218be"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -30,7 +30,7 @@
     },
     {
       "file": "rust/reframe-host/src/size_report.rs",
-      "sha256": "1395829226cf252baf44003aa5b04540196dd7ad14dde9c1e44a95afa846635f"
+      "sha256": "bf42776874cc1a599e333f3938ea20686d19b0f966dd7a79d5e64f1c221967be"
     },
     {
       "file": "rust/reframe-host/src/size_report/functions.rs",
@@ -38,7 +38,7 @@
     },
     {
       "file": "rust/reframe-host/src/size_report/rules.rs",
-      "sha256": "606dea3a174f453e8b10da1b6ae92ef9d19999f41a64a39388b94d554b6b06c2"
+      "sha256": "de0eedf90c901805f41a595015ae1fd39540be2d78213df3437777d4abcb8746"
     }
   ],
   "checksNotYetRun": [
