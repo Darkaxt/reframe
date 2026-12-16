@@ -371,7 +371,7 @@ sealed partial class ShellController
                 _ = AdoptRenameAsync(services, record);
     }
 
-    async Task AdoptRenameAsync(Services services, SessionRecord record)
+    async Task AdoptRenameAsync(HostServices services, SessionRecord record)
     {
         try
         {
