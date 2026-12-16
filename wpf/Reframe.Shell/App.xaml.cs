@@ -233,6 +233,7 @@ public partial class App : Application
                     // A start that fails must not leave a process with no window holding the profile (every later
                     // launch hands over to it and nothing opens): say why, then end.
                     System.Diagnostics.Trace.WriteLine($"reframe could not start: {error}");
+                    shell.KeepWhatWaitsAfterFailedStart();
                     MessageBox.Show($"Reframe could not start: {error.Message}\n\nThe details are in main.log.", "Reframe",
                         MessageBoxButton.OK, MessageBoxImage.Error);
                     Shutdown(1);

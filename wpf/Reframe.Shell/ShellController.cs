@@ -571,6 +571,9 @@ sealed partial class ShellController
             Store.Save(State, Synthetic);
             await Store.FlushAsync(2000);
         }
+        // Before a window is closed (one that cannot draw may never close: the process then ends on its deadline):
+        // what the user left unsent stays theirs; noted again once no window takes their keys.
+        KeepUnsentDrafts();
         foreach (var window in windows.Values.ToList())
             try
             {
@@ -586,7 +589,6 @@ sealed partial class ShellController
         StopProxyWatch();
         toasts?.Dispose();
         toasts = null;
-        // Once no window can take the user's keys: what they left unsent stays theirs at the next start.
         KeepUnsentDrafts();
         // Lets go of the WSL distributions started from the list (WslDistros.release at quit).
         if (wslKept && Services is { } services)

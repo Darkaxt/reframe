@@ -91,18 +91,30 @@ public class StateStoreTests : IDisposable
         Assert.Equal(["k"], Parse(host.Files[File_]!).PinnedChats!);
     }
 
-    /// <summary>A host that reads at once and writes only when let go (its write landing on the file here, late).</summary>
+    /// <summary>A host that answers in order, as the pty host does (a read waits for the write before it), and writes
+    /// only when let go (its write landing on the file here, late).</summary>
     sealed class LateHost(string file) : IStateFiles
     {
         public readonly TaskCompletionSource Go = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        Task before = Task.CompletedTask;
 
-        public Task<(string? Content, long Revision)> ReadAsync(string f) =>
-            Task.FromResult((File.Exists(f) ? File.ReadAllText(f) : null, 1L));
+        public async Task<(string? Content, long Revision)> ReadAsync(string f)
+        {
+            await before;
+            return (File.Exists(f) ? File.ReadAllText(f) : null, 1L);
+        }
 
-        public async Task<long> WriteAsync(string f, string content, long revision, bool backup)
+        public Task<long> WriteAsync(string f, string content, long revision, bool backup)
         {
             Entered.TrySetResult();
+            var write = WriteLateAsync(content);
+            before = write;
+            return write;
+        }
+
+        async Task<long> WriteLateAsync(string content)
+        {
             await Go.Task;
             File.WriteAllText(file, content);
             return 2;
@@ -119,27 +131,31 @@ public class StateStoreTests : IDisposable
         state.RecentFolders.Add(@"C:\old");
         store.Save(state);
         await host.Entered.Task;
-        state.RecentFolders.Add(@"C:
-ew");
+        state.RecentFolders.Add(@"C:\later");
         store.Save(state);
         await store.FlushAsync(50);
-        Assert.Equal([@"C:\old", @"C:
-ew"], Parse(File.ReadAllText(File_)).RecentFolders);
-        Assert.Equal([@"C:\old", @"C:
-ew"], Parse(File.ReadAllText(store.QuitFile)).RecentFolders);
-        // The host's write, checked before it was given up on, lands over the file.
+        Assert.Equal([@"C:\old", @"C:\later"], Parse(File.ReadAllText(File_)).RecentFolders);
+        Assert.Equal([@"C:\old", @"C:\later"], Parse(File.ReadAllText(store.QuitFile)).RecentFolders);
+        // The next start loads while the host's write, checked before it was given up on, is still on its way.
+        var next = new StateStore(File_, host);
+        var loading = next.LoadAsync();
+        Assert.False(loading.IsCompleted);
         host.Go.SetResult();
-        await store.Settle();
-        Assert.Equal([@"C:\old"], Parse(File.ReadAllText(File_)).RecentFolders);
-        // The next start takes the quit copy.
-        var next = new StateStore(File_, (IStateFiles?)null);
-        Assert.Equal([@"C:\old", @"C:
-ew"], (await next.LoadAsync()).State.RecentFolders);
+        Assert.Equal([@"C:\old", @"C:\later"], (await loading).State.RecentFolders);
+        Assert.Equal([@"C:\old", @"C:\later"], Parse(File.ReadAllText(File_)).RecentFolders);
         Assert.False(File.Exists(next.QuitFile));
         // One that cannot be used goes, and the file stays.
         File.WriteAllText(next.QuitFile, "not json");
-        Assert.Equal([@"C:\old", @"C:
-ew"], (await new StateStore(File_, (IStateFiles?)null).LoadAsync()).State.RecentFolders);
+        Assert.Equal([@"C:\old", @"C:\later"], (await new StateStore(File_, (IStateFiles?)null).LoadAsync()).State.RecentFolders);
+        Assert.False(File.Exists(next.QuitFile));
+        // A newer reframe's file is never replaced by one.
+        var newer = """{ "version": 999 }""";
+        File.WriteAllText(File_, newer);
+        File.WriteAllText(next.QuitFile, StateJson.ToText(AppState.CreateDefault()));
+        var third = new StateStore(File_, (IStateFiles?)null);
+        await third.LoadAsync();
+        Assert.True(third.ReadOnly);
+        Assert.Equal(newer, File.ReadAllText(File_));
         Assert.False(File.Exists(next.QuitFile));
     }
 

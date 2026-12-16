@@ -132,6 +132,8 @@ sealed partial class ShellController
             EndAfterDeadline();
             return;
         }
+        // Armed before the new shell and the notification (which can take long): the new shell waits longer.
+        if (Started) EndAfterDeadline();
         var started = false;
         if (relaunch)
             try
@@ -152,9 +154,11 @@ sealed partial class ShellController
             // Still starting (no notifications yet): a message box, drawn by Windows, not by the failed renderer.
             else System.Windows.MessageBox.Show(StartAgain, "Reframe stopped", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
         }
-        EndAfterDeadline();
         if (!Started)
         {
+            // No toast was shown (none yet), and the message box has been answered.
+            EndAfterDeadline();
+            KeepWhatWaitsAfterFailedStart();
             System.Windows.Application.Current.Shutdown(1);
             return;
         }
@@ -164,8 +168,12 @@ sealed partial class ShellController
 
     static void EndAfterDeadline() => _ = Task.Delay(RenderRestartDeadline).ContinueWith(_ =>
     {
-        System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
-        System.Diagnostics.Trace.Flush();
+        // The log line gets a second at most: the exit never waits on it.
+        Task.Run(() =>
+        {
+            System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
+            System.Diagnostics.Trace.Flush();
+        }).Wait(TimeSpan.FromSeconds(1));
         Environment.Exit(1);
     }, TaskScheduler.Default);
 

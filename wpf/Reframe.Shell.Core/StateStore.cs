@@ -46,8 +46,22 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
     /// <summary>Loads (StateLoader: file, else .bak, else defaults); an unusable file is set aside first.</summary>
     public async Task<StateLoadResult> LoadAsync()
     {
-        TakeQuitCopy();
         var served = Served();
+        if (System.IO.File.Exists(QuitFile))
+        {
+            // The host answers its requests in order: once it answers this read, a write the last shell gave up on is
+            // done, so it cannot land over the quit copy taken now.
+            if (served is not null)
+                try
+                {
+                    await served.ReadAsync(File);
+                }
+                catch (Exception e)
+                {
+                    log?.Invoke("warn", $"the pty host did not answer before the state saved at the last quit was taken: {e.Message}");
+                }
+            TakeQuitCopy();
+        }
         var result = served is null
             ? await StateLoader.LoadFileAsync(File)
             : await StateLoader.LoadAsync(File, async f => { var (c, r) = await served.ReadAsync(f); return (c, r); });
@@ -174,13 +188,16 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
         if (last is not null) SaveHere(last);
     }
 
-    /// <summary>A quit copy left by the last shell (<see cref="QuitFile"/>) becomes the file; one that cannot be used goes.</summary>
+    /// <summary>A quit copy left by the last shell (<see cref="QuitFile"/>) becomes the file, unless the file is a newer
+    /// reframe's (never overwritten) or the copy cannot be used; then it goes. One that can be neither taken nor removed
+    /// would roll a later save back at the next start: the store is made read-only.</summary>
     void TakeQuitCopy()
     {
         try
         {
-            if (!System.IO.File.Exists(QuitFile)) return;
-            if (StateParser.Parse(new UTF8Encoding(false).GetString(System.IO.File.ReadAllBytes(QuitFile))).Kind == StateParseKind.State)
+            var primaryNewer = System.IO.File.Exists(File)
+                && StateParser.Parse(new UTF8Encoding(false).GetString(System.IO.File.ReadAllBytes(File))).Kind == StateParseKind.Newer;
+            if (!primaryNewer && StateParser.Parse(new UTF8Encoding(false).GetString(System.IO.File.ReadAllBytes(QuitFile))).Kind == StateParseKind.State)
             {
                 System.IO.File.Move(QuitFile, File, true);
                 log?.Invoke("info", "the state saved at the last quit is taken over the file (the pty host's late write may have landed after it)");
@@ -189,7 +206,16 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            log?.Invoke("warn", $"the state saved at the last quit could not be taken: {e.Message}");
+            try
+            {
+                System.IO.File.Delete(QuitFile);
+                log?.Invoke("warn", $"the state saved at the last quit could not be taken, so it was removed: {e.Message}");
+            }
+            catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+            {
+                ReadOnly = true;
+                log?.Invoke("error", $"the state saved at the last quit can be neither taken nor removed ({again.Message}); nothing is saved until it is");
+            }
         }
     }
 
@@ -277,9 +303,28 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
         if (IsGood()) System.IO.File.Copy(File, BackupFile, true);
         bool quitting;
         lock (gate) quitting = abandoned;
-        if (quitting) System.IO.File.Copy(temp, QuitFile + ".tmp", true);
+        // The quit copy first: newer than the file at every moment. One that cannot be written goes, so an older copy
+        // never rolls this state back at the next start.
+        if (quitting)
+            try
+            {
+                System.IO.File.Copy(temp, QuitFile + ".tmp", true);
+                MoveOver(QuitFile + ".tmp", QuitFile);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                log?.Invoke("warn", $"the quit copy of the state was not written: {e.Message}");
+                foreach (var stale in new[] { QuitFile, QuitFile + ".tmp" })
+                    try
+                    {
+                        System.IO.File.Delete(stale);
+                    }
+                    catch (Exception again) when (again is IOException or UnauthorizedAccessException)
+                    {
+                        log?.Invoke("error", $"{Path.GetFileName(stale)} could not be removed: {again.Message}");
+                    }
+            }
         MoveOver(temp, File);
-        if (quitting) MoveOver(QuitFile + ".tmp", QuitFile);
         remote = null;
     }
 

@@ -215,6 +215,12 @@ public static class InputGuard
         return left > TimeSpan.Zero ? left : null;
     }
 
+    /// <summary>Whether Reframe is typing into the session now (the user's input waits for it, <see cref="Defer"/>).</summary>
+    public static bool Held(string sessionId)
+    {
+        lock (Gate) return Sessions.ContainsKey(sessionId);
+    }
+
     /// <summary>Whether <see cref="TakeAsync"/> would take the session's prompt at once: no other writer has it and the
     /// user does not own it.</summary>
     public static bool Free(string sessionId)

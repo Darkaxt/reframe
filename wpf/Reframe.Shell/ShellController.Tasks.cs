@@ -1070,10 +1070,19 @@ sealed partial class ShellController
     /// <summary>A message the user wrote in the chat view: typed into the running thread as Reframe's own messages are.</summary>
     public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own)
     {
+        // The shell stops: not sent (the chat view keeps the text), as nothing would be there to finish writing it.
+        if (Quitting) return false;
         var running = Runs(sessionId);
         chatSentAt[sessionId] = DateTimeOffset.Now;
         SetPaused(sessionId, false, "the user wrote to it in the chat view");
         var sent = false;
+        // While Reframe types into the thread, the tile's keys would wait for it, unawaited (a quit could drop them):
+        // not sent now, the chat view keeps the text for another try.
+        if (running && own is not null && InputGuard.Held(sessionId))
+        {
+            TaskLog($"chat: {text.Length} characters to {sessionId} not sent: Reframe is typing a message into it");
+            return false;
+        }
         if (running && own is not null)
         {
             // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter). A quit
@@ -1236,6 +1245,22 @@ sealed partial class ShellController
                 InputGuard.Restore(entry.SessionId);
                 TaskLog($"start: {entry.SessionId} still holds the user's unsent prompt; messages for it wait until it is sent or cleared");
             }
+    }
+
+    /// <summary>A start that fails: the messages taken for threads meanwhile (a wake from a hook, the older ones held
+    /// for that thread) go back to the held messages, as a quit keeps them.</summary>
+    public void KeepWhatWaitsAfterFailedStart()
+    {
+        Quitting = true;
+        if (Fixture is not null || !Writable) return;
+        try
+        {
+            KeepPendingMessages();
+        }
+        catch (Exception e)
+        {
+            TaskLog($"start failed: the waiting messages were not kept: {e.Message}");
+        }
     }
 
     /// <summary>The start is done: the kept prompts were restored (a start that fails before this keeps the file for
