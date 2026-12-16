@@ -52,11 +52,8 @@ public class ContextFillTests
             Assert.Equal(500_000, ContextFill.CompactWindow(session, dir));
             File.WriteAllText(session, """{"hooks":{}}""");
             File.WriteAllText(Path.Combine(dir, "settings.json"), """{"env":{}}""");
-            if (Environment.GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW") is null)
-            {
-                Assert.Null(ContextFill.CompactWindow(session, dir));
-                Assert.Null(ContextFill.CompactWindow(null, dir));
-            }
+            Assert.Null(ContextFill.CompactWindow(session, dir));
+            Assert.Null(ContextFill.CompactWindow(null, dir));
         }
         finally
         {

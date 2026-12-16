@@ -400,13 +400,20 @@ fn claude_env(base: &Env, extra: &Env) -> Env {
     env
 }
 
+/// A Claude thread runs without the proxy's routing and without a compaction window from Reframe's own environment
+/// (a CLAUDE_CODE_AUTO_COMPACT_WINDOW set for the ChatGPT threads), so Claude Code compacts it at its default for the
+/// model. A ChatGPT thread's window comes from its session settings ([`provider_settings`]), which override the
+/// environment.
 fn provider_env(mut env: Env, provider: Option<&str>) -> Env {
     if provider != Some("anthropic") {
         return env;
     }
     let keys: Vec<String> = env
         .keys()
-        .filter(|k| ROUTING_ENV.iter().any(|r| r.eq_ignore_ascii_case(k)))
+        .filter(|k| {
+            ROUTING_ENV.iter().any(|r| r.eq_ignore_ascii_case(k))
+                || k.eq_ignore_ascii_case("CLAUDE_CODE_AUTO_COMPACT_WINDOW")
+        })
         .cloned()
         .collect();
     for key in keys {
@@ -1387,6 +1394,13 @@ mod tests {
         assert_eq!(codex_context_window(&fs, &env, None), None);
         env.insert("CODEX_HOME".into(), json!("D:\\codex"));
         assert_eq!(codex_context_window(&fs, &env, Some("gpt-6.2-sol")), Some(400_000));
+        let mut base = Env::new();
+        base.insert("claude_code_auto_compact_window".into(), json!("272000"));
+        base.insert("Path".into(), json!("C:\\w"));
+        assert!(provider_env(base.clone(), Some("anthropic"))
+            .get("claude_code_auto_compact_window")
+            .is_none());
+        assert_eq!(provider_env(base, None)["claude_code_auto_compact_window"], "272000");
         let settings = provider_settings(Some("openai"), None, Some(500_000));
         assert_eq!(settings["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "500000");
         assert_eq!(settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "500000");

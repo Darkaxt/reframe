@@ -74,10 +74,10 @@ public sealed record ContextFill(long Tokens, long? Window, DateTimeOffset? At)
 
     /// <summary>A thread's auto-compaction window: CLAUDE_CODE_AUTO_COMPACT_WINDOW from the <c>env</c> of its session
     /// settings (<paramref name="sessionSettings"/>, the file Reframe starts it with), else of Claude Code's settings.json
-    /// in <paramref name="home"/>, else from the environment (only that key is read); null when none sets it.</summary>
+    /// in <paramref name="home"/> (only that key is read); null when neither sets it. Reframe's own environment does not
+    /// count: a Claude thread is started without its CLAUDE_CODE_AUTO_COMPACT_WINDOW.</summary>
     public static long? CompactWindow(string? sessionSettings, string home) =>
-        WindowIn(sessionSettings) ?? WindowIn(Path.Combine(home, "settings.json"))
-        ?? Parse(Environment.GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW"));
+        WindowIn(sessionSettings) ?? WindowIn(Path.Combine(home, "settings.json"));
 
     static long? WindowIn(string? file)
     {
