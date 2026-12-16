@@ -279,22 +279,29 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
     })
 }
 
-/// Whether a verdict came from the auditor a request was given to: the thread it woke (by id), or the thread it
-/// opened (the manager opened it, with that name and provider). Deferred and pending requests went to no auditor.
-fn answers(verdict: &Value, request: &Value) -> bool {
-    verdict["kind"] == "verdict"
-        && field(verdict, "request") == field(request, "id")
-        && match field(request, "decision") {
-            "wake" => {
-                !field(request, "auditorId").is_empty() && field(verdict, "auditor") == field(request, "auditorId")
-            }
-            "launch" => {
-                field(verdict, "auditorOpenedBy") == field(request, "manager")
-                    && field(verdict, "auditorProvider") == field(request, "provider")
-                    && squash(field(verdict, "auditorName")) == squash(field(request, "auditor"))
-            }
-            _ => false,
-        }
+/// The latest verdict from the auditor a request was given to. A wake names that thread's id. A launch's thread had
+/// no id yet: the first verdict naming the request from a thread the manager opened on that provider (only the
+/// launched auditor was given the request id) binds its id, whatever it is called by then, and only that thread's
+/// later verdicts count. Deferred and pending requests went to no auditor.
+fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
+    let mut verdicts = entries
+        .iter()
+        .filter(|v| v["kind"] == "verdict" && field(v, "request") == field(request, "id"));
+    let auditor = match field(request, "decision") {
+        "wake" => field(request, "auditorId"),
+        "launch" => verdicts
+            .clone()
+            .find(|v| {
+                field(v, "auditorOpenedBy") == field(request, "manager")
+                    && field(v, "auditorProvider") == field(request, "provider")
+            })
+            .map(|v| field(v, "auditor"))?,
+        _ => return None,
+    };
+    if auditor.is_empty() {
+        return None;
+    }
+    verdicts.rfind(|v| field(v, "auditor") == auditor)
 }
 
 /// A project's ledger key: its name ignoring case and outer spaces (not squashed: C and C++ differ).
@@ -312,7 +319,7 @@ fn history(entries: &[Value], project: &str, manager_id: &str) -> Vec<(Value, Op
                 && field(e, "manager") == manager_id
         })
         .map(|request| {
-            let verdict = entries.iter().rev().find(|e| answers(e, request)).cloned();
+            let verdict = answer(entries, request).cloned();
             (request.clone(), verdict)
         })
         .collect()
@@ -784,7 +791,7 @@ mod tests {
         // The auditor answers: only a full verdict line from the thread opened for the request is recorded.
         threads(json!([
             { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
-            { "id": "x1", "name": "Other", "provider": "openai", "openedBy": "m1" },
+            { "id": "x1", "name": "Other", "provider": "claude", "openedBy": "m1" },
         ]));
         let auditor = Tasks {
             dir: dir.join("tasks"),
@@ -811,6 +818,12 @@ mod tests {
             2000,
         );
         assert_eq!(note_verdict(&auditor, "Just a note", 2001), None);
+        // The launched auditor, renamed since, is bound by its first verdict; a sibling cannot replace it.
+        threads(json!([
+            { "id": "a1", "name": "Renamed", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
+            { "id": "x1", "name": "Reframe Auditor", "provider": "openai", "openedBy": "m1" },
+        ]));
+        note_verdict(&other, "VERDICT: BLOCK at abcdef0 for reframe-1000", 2100);
         let status: Value = serde_json::from_str(
             &request(
                 &manager,
@@ -824,6 +837,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status["verdict"]["verdict"], "AUTHORIZE");
+        assert_eq!(status["verdict"]["auditor"], "a1");
         assert_eq!(status["lastAuthorized"], sha);
 
         // A drifted auditor (ended here) gets only the change, by id; once it is set, the brief, by id, with the base
