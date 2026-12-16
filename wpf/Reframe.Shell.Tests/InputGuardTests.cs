@@ -99,6 +99,7 @@ public class InputGuardTests
     public async Task Reframes_messages_queue_until_the_user_sends_their_prompt()
     {
         InputGuard.NoteUser("q1", "half a thou", DateTimeOffset.Now - InputGuard.Quiet);
+        Assert.False(InputGuard.Free("q1"));
         var first = InputGuard.TakeAsync("q1");
         var second = InputGuard.TakeAsync("q1");
         await Task.Delay(100);
@@ -110,8 +111,11 @@ public class InputGuardTests
         Assert.False(second.IsCompleted);
         // The user's keys meanwhile wait for the message.
         Assert.True(InputGuard.Defer("q1", () => Task.CompletedTask));
+        // Another message being typed in: not free either.
+        Assert.False(InputGuard.Free("q1"));
         one.Dispose();
         (await second.WaitAsync(TimeSpan.FromSeconds(5))).Dispose();
+        Assert.True(InputGuard.Free("q1"));
     }
 
     [Fact]

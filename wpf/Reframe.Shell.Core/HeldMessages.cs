@@ -7,7 +7,11 @@ namespace Reframe.Shell.Core;
 /// <param name="Text">The full text to type in, with its "[message from …]" header.</param>
 /// <param name="Wake">Delivered at the next tick even when its thread has ended (resumed then), as message_thread's
 /// wake: true; else it waits for its thread to run.</param>
-public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false);
+/// <param name="HeldAt">When it was sent: its place in its thread's queue.</param>
+/// <param name="KeptSince">When its <see cref="LongMessages.KeepFor"/> started, if not <paramref name="HeldAt"/> (a notice
+/// queued ahead of older ones, a message kept at a stop, a thread's pause released).</param>
+/// <param name="Continues">The top bar's Continue kept at a stop: its thread stays paused until it is typed in.</param>
+public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>
@@ -43,11 +47,12 @@ public static class HeldMessages
     }
 
     /// <summary>Removes and returns the messages held longer than <see cref="LongMessages.KeepFor"/>.</summary>
-    public static List<HeldMessage> TakeExpired(List<HeldMessage> messages, DateTimeOffset now)
+    public static List<HeldMessage> TakeExpired(List<HeldMessage> messages, DateTimeOffset now, Func<HeldMessage, bool>? spared = null)
     {
         var limit = (now - LongMessages.KeepFor).ToUnixTimeMilliseconds();
-        var expired = messages.Where(m => m.HeldAt < limit).ToList();
-        messages.RemoveAll(m => m.HeldAt < limit);
+        bool Expired(HeldMessage m) => (m.KeptSince ?? m.HeldAt) < limit && spared?.Invoke(m) != true;
+        var expired = messages.Where(Expired).ToList();
+        messages.RemoveAll(Expired);
         return expired;
     }
 }

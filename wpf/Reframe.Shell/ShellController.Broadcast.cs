@@ -3,34 +3,153 @@ using Reframe.Shell.Core;
 namespace Reframe.Shell;
 
 /// <summary>The top bar's messages to running threads (Broadcast): typed into each thread as NotifyAsync types a
-/// warning's note, with Ctrl+B first for a busy one. The threads paused from here are remembered while the shell runs,
-/// for Continue to go to them only.</summary>
+/// warning's note, with Ctrl+B first for a busy one. Pause marks the threads paused (SessionRecord.PausedAt, kept across
+/// restarts): until Continue is typed in, or until the user sends a prompt in the thread, the messages for it
+/// (message_thread, held messages, reports, Reframe's own notices) wait in its queue and its scheduled tasks, watches and
+/// goal wait. Continue goes first in every paused thread's queue, the rest following it.</summary>
 sealed partial class ShellController
 {
-    readonly HashSet<string> pausedHere = [];
+    bool Paused(string sessionId) => State.Sessions.TryGetValue(sessionId, out var record) && record.PausedAt is not null;
+
+    /// <summary>Marks or unmarks the thread. Any change but Continue's own delivery (<paramref name="continued"/>) drops a
+    /// Continue still waiting for it: a new Pause, or the user's own prompt, supersedes it.</summary>
+    void SetPaused(string sessionId, bool paused, string why, bool continued = false)
+    {
+        if (!continued) DropContinue(sessionId, why);
+        if (!State.Sessions.TryGetValue(sessionId, out var record) || (record.PausedAt is not null) == paused) return;
+        record.PausedAt = paused ? DateTimeOffset.Now.ToUnixTimeMilliseconds() : null;
+        TaskLog($"broadcast: {sessionId} {(paused ? "paused" : "no longer paused")} ({why})");
+        SaveSoon();
+        if (paused) return;
+        // Time paused does not count toward the 12 hours a run waits for its thread, or the time a resumed thread has to
+        // start: their clocks start again now (their order is kept).
+        var released = DateTimeOffset.Now;
+        foreach (var waiting in pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId))
+        {
+            waiting.WaitingSince = released;
+            if (waiting.ResumedAt is not null) waiting.ResumedAt = released;
+        }
+        // Nor toward the 14 days its held messages are kept.
+        var now = released.ToUnixTimeMilliseconds();
+        var restamped = false;
+        for (var i = 0; i < Held.Count; i++)
+            if (Held[i].TargetId == sessionId)
+            {
+                Held[i] = Held[i] with { KeptSince = now };
+                restamped = true;
+            }
+        if (restamped) SaveHeld();
+    }
+
+    /// <summary>Drops the Continue waiting for the thread, queued or kept: one being typed in is superseded (not written,
+    /// or if already written, it no longer unmarks the thread).</summary>
+    void DropContinue(string sessionId, string why)
+    {
+        foreach (var waiting in pendingRuns.Values.Where(r => r.Continues && r.Task.TargetThreadId == sessionId).ToList())
+        {
+            waiting.Superseded = true;
+            if (!waiting.Busy) pendingRuns.Remove(waiting.Task.Id);
+            TaskLog($"{waiting.Task.Id}: Continue for {sessionId} dropped ({why})");
+        }
+        if (Held.RemoveAll(m => m.Continues && m.TargetId == sessionId) > 0)
+        {
+            SaveHeld();
+            TaskLog($"held Continue for {sessionId} dropped ({why})");
+        }
+    }
+
+    bool ContinueWaits(string sessionId) =>
+        pendingRuns.Values.Any(r => r.Continues && !r.Superseded && r.Task.TargetThreadId == sessionId)
+        || Held.Any(m => m.Continues && m.TargetId == sessionId);
+
+    bool releasingOnSend;
+
+    /// <summary>A prompt the user sends in a paused thread (Enter in its tile, or the chat view's own connection)
+    /// releases it at once, before anything else (a reload, a rename) can lose the signal.</summary>
+    void ReleaseOnUserSend()
+    {
+        if (releasingOnSend) return;
+        releasingOnSend = true;
+        InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+        {
+            if (Writable) SetPaused(id, false, "the user sent a prompt in it");
+        });
+    }
 
     /// <summary>The threads the message would go to: those of <paramref name="scope"/> (null: every session).</summary>
     public List<Broadcast.Target> BroadcastTargets(string kind, IEnumerable<string>? scope)
     {
         if (Connection is not { IsOpen: true, IsObserver: false }) return [];
-        pausedHere.RemoveWhere(id => !Runs(id));
-        var sessions = (scope ?? State.Sessions.Keys).Where(Runs).ToList();
-        return Broadcast.Targets(kind, sessions, StatusOf, pausedHere);
+        var sessions = (scope ?? State.Sessions.Keys).Where(State.Sessions.ContainsKey).ToList();
+        // A paused thread whose Continue still waits counts as running for a new Pause, which drops that Continue.
+        var paused = sessions.Where(id => Paused(id) && !(kind == Broadcast.Pause && ContinueWaits(id))).ToHashSet();
+        return Broadcast.Targets(kind, sessions, id => Runs(id) ? StatusOf(id) : "ended", paused);
     }
 
-    /// <summary>Types <paramref name="text"/> into each target; the number of threads it reached.</summary>
+    /// <summary>Types <paramref name="text"/> into each target (Continue: queued first for each); the number of
+    /// threads it reached.</summary>
     public async Task<int> BroadcastAsync(string kind, string text, IReadOnlyList<Broadcast.Target> targets)
     {
         if (Connection is not { IsOpen: true, IsObserver: false }) return 0;
-        var sent = await Task.WhenAll(targets.Select(target => TypeIntoAsync(target.SessionId, text, target.Interrupt, queued: false)));
-        for (var i = 0; i < targets.Count; i++)
+        if (kind == Broadcast.Continue)
         {
-            if (!sent[i]) continue;
-            if (kind == Broadcast.Pause) pausedHere.Add(targets[i].SessionId);
-            else if (kind == Broadcast.Continue) pausedHere.Remove(targets[i].SessionId);
+            foreach (var target in targets)
+                // An ended thread is only unmarked; a running one stays paused until its Continue is typed in.
+                if (target.Quiet) SetPaused(target.SessionId, false, "Continue");
+                else Continue(target.SessionId, text);
+            System.Diagnostics.Trace.WriteLine($"broadcast: continue for {targets.Count} threads");
+            return targets.Count;
         }
+        // Every target is paused before anything is typed: the pause holds whether or not its request goes in.
+        if (kind == Broadcast.Pause)
+            foreach (var target in targets) SetPaused(target.SessionId, true, "Pause");
+        var typed = targets.Where(t => !t.Quiet).ToList();
+        var sent = await Task.WhenAll(typed.Select(target => TypeIntoAsync(target.SessionId, text, target.Interrupt, queued: false)));
         var reached = sent.Count(s => s);
-        System.Diagnostics.Trace.WriteLine($"broadcast: {kind} sent to {reached} of {targets.Count} threads");
-        return reached;
+        System.Diagnostics.Trace.WriteLine($"broadcast: {kind} sent to {reached} of {typed.Count} threads{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");
+        return reached + (kind == Broadcast.Pause ? targets.Count - typed.Count : 0);
+    }
+
+    /// <summary>Continue for one running paused thread: first in its queue, ahead of what waited for it (its held messages
+    /// are queued now too), and delivered as the queue is (once the thread can take it: not into a question, a busy
+    /// Gemini thread or the user's draft), the rest following in the same batch. The thread stays paused until it is
+    /// typed in, so nothing else (a goal, a notice) goes in before it.</summary>
+    void Continue(string sessionId, string text)
+    {
+        if (!State.Sessions.TryGetValue(sessionId, out var record)) return;
+        DropContinue(sessionId, "a new Continue replaces it");
+        var held = HeldMessages.TakeFor(Held, sessionId);
+        foreach (var message in held.Where(m => !m.Continues)) WakeRun(message, resume: message.Wake);
+        if (held.Count > 0) SaveHeld();
+        var now = DateTimeOffset.Now;
+        var first = pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order).DefaultIfEmpty(now).Min();
+        var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now);
+        run.Continues = true;
+        _ = AdvanceAsync(run);
+    }
+
+    /// <summary>Reframe's own message for a thread, delivered as a wake-up is (in its queue by <paramref name="order"/>,
+    /// default now; kept over a restart; held if the thread has ended), instead of typed in now.</summary>
+    PendingRun QueueNotice(SessionRecord record, string text, string why, DateTimeOffset? order = null)
+    {
+        var name = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        var at = order?.ToUnixTimeMilliseconds() ?? now;
+        var run = WakeRun(new HeldMessage(record.Id, name, "", "Reframe", text, at, KeptSince: now), resume: false);
+        TaskLog($"{run.Task.Id}: {why}: a notice of {text.Length} characters for {record.Id} waits in its queue");
+        return run;
+    }
+
+    /// <summary>Whether a queued message for a paused thread is held back (<see cref="TypeInAsync"/>): null to type it.</summary>
+    Typed? HeldBack(string sessionId, string text, bool requeue)
+    {
+        if (!State.Sessions.TryGetValue(sessionId, out var record) || record.PausedAt is null) return null;
+        // A new Gemini thread's starting message: its handshake finishes; its first prompt then waits in its queue.
+        if (text == Starting && firstPrompts.ContainsKey(sessionId)) return null;
+        // A goal would send it back to work: not given now (SyncGoals gives it once the thread continues).
+        if (text.StartsWith("/goal", StringComparison.Ordinal)) return Typed.No;
+        if (text.StartsWith('/')) return null;
+        if (requeue) QueueNotice(record, text, "paused");
+        return Typed.Held;
     }
 }

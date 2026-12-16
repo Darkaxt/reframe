@@ -39,9 +39,13 @@ public static class InputGuard
     /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.</summary>
     public static void NoteUser(string sessionId, string data) => NoteUser(sessionId, data, DateTimeOffset.Now);
 
+    /// <summary>The user sent something (Enter) in a session: raised on the thread that noted it, after the note.</summary>
+    public static event Action<string>? Sent;
+
     public static void NoteUser(string sessionId, string data, DateTimeOffset now)
     {
         TaskCompletionSource? changed = null;
+        var sent = false;
         lock (Gate)
         {
             if (!Drafts.TryGetValue(sessionId, out var draft)) Drafts[sessionId] = draft = new Draft();
@@ -114,6 +118,7 @@ public static class InputGuard
                     case '\r':
                         // Sent: the prompt is empty again.
                         SentAt[sessionId] = now;
+                        sent = true;
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
@@ -142,6 +147,7 @@ public static class InputGuard
             draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         changed.TrySetResult();
+        if (sent) Sent?.Invoke(sessionId);
     }
 
     /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);
@@ -194,6 +200,14 @@ public static class InputGuard
         if (draft.Chars > 0 || draft.Unknown) return Timeout.InfiniteTimeSpan;
         var left = draft.LastKey + Quiet - now;
         return left > TimeSpan.Zero ? left : null;
+    }
+
+    /// <summary>Whether <see cref="TakeAsync"/> would take the session's prompt at once: no other writer has it and the
+    /// user does not own it.</summary>
+    public static bool Free(string sessionId)
+    {
+        lock (Gate)
+            return (!Turns.TryGetValue(sessionId, out var turn) || turn.CurrentCount > 0) && Wait(sessionId, DateTimeOffset.Now) is null;
     }
 
     /// <summary>The session's queue: waits for the messages before this one, then until the user does not own the

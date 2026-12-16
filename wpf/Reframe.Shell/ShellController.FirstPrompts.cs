@@ -20,6 +20,8 @@ sealed partial class ShellController
         public string Text { get; } = text;
         public bool Started;
         public bool SeenBusy;
+        /// <summary>Being typed in: other messages still wait for it (<see cref="AwaitsFirstPrompt"/>).</summary>
+        public bool Giving;
     }
 
     /// <summary>Session id → the first prompt it waits to be given.</summary>
@@ -83,10 +85,33 @@ sealed partial class ShellController
 
     async Task GiveFirstPromptAsync(string sessionId)
     {
-        if (!firstPrompts.Remove(sessionId, out var waiting) || !State.Sessions.TryGetValue(sessionId, out var record)) return;
-        // A long one through a file, as a long message to a thread.
-        var typed = await TypeIntoAsync(sessionId, ThroughFile(record, waiting.Text, out var file));
-        if (typed) MessageFileDelivered(sessionId, file);
-        TaskLog(typed ? $"first prompt: {sessionId} was given its first prompt" : $"first prompt: {sessionId} could not be given its first prompt");
+        if (!firstPrompts.TryGetValue(sessionId, out var waiting) || waiting.Giving || !State.Sessions.TryGetValue(sessionId, out var record)) return;
+        // Paused (from the top bar) after its starting turn: the first prompt waits in the thread's queue for Continue
+        // (kept over a restart, as the queue is).
+        if (record.PausedAt is not null)
+        {
+            firstPrompts.Remove(sessionId);
+            QueueNotice(record, waiting.Text, "first prompt: the thread is paused");
+            return;
+        }
+        // Still awaited until it is in: nothing else goes in with or before it.
+        waiting.Giving = true;
+        Typed typed;
+        try
+        {
+            // A long one through a file, as a long message to a thread.
+            typed = await TypeInAsync(sessionId, ThroughFile(record, waiting.Text, out var given));
+            if (typed == Typed.Yes) MessageFileDelivered(sessionId, given);
+        }
+        finally
+        {
+            if (firstPrompts.TryGetValue(sessionId, out var still) && still == waiting) firstPrompts.Remove(sessionId);
+        }
+        TaskLog(typed switch
+        {
+            Typed.Yes => $"first prompt: {sessionId} was given its first prompt",
+            Typed.Held => $"first prompt: {sessionId} could not take it yet; its first prompt waits in its queue",
+            _ => $"first prompt: {sessionId} could not be given its first prompt",
+        });
     }
 }

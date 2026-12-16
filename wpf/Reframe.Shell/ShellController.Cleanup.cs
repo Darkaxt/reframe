@@ -37,14 +37,32 @@ sealed partial class ShellController
             {
                 if (Quitting) return;
                 if (!State.Sessions.TryGetValue(id, out var record)) continue;
+                // A paused thread is not asked (its turn would wait for Continue, holding up the round): next round.
+                if (record.PausedAt is not null)
+                {
+                    TaskLog($"cleanup: {id} is paused; not asked this round");
+                    continue;
+                }
                 var name = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
                 var run = WakeRun(new HeldMessage(id, name, "", "Reframe", text, DateTimeOffset.Now.ToUnixTimeMilliseconds()), resume: true);
                 TaskLog($"cleanup: asks {id}");
                 var started = DateTimeOffset.Now;
                 await AdvanceAsync(run);
                 // Delivered (or given up) first; then the thread's turn, until it has stopped.
+                var paused = false;
                 while (pendingRuns.ContainsKey(run.Task.Id) && !Quitting && DateTimeOffset.Now - started < CleanupTurnLimit)
+                {
+                    // Paused before it was asked: not asked this round (it would wait for Continue, holding up the round).
+                    if (Paused(id) && !run.Busy && pendingRuns.TryGetValue(run.Task.Id, out var still) && still == run)
+                    {
+                        pendingRuns.Remove(run.Task.Id);
+                        TaskLog($"cleanup: {id} was paused before it was asked; not asked this round");
+                        paused = true;
+                        break;
+                    }
                     await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30));
+                }
+                if (paused) continue;
                 await System.Threading.Tasks.Task.Delay(TimeSpan.FromMinutes(1));
                 while (Runs(id) && !Stopped(StatusOf(id)) && !Quitting && DateTimeOffset.Now - started < CleanupTurnLimit)
                     await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30));
