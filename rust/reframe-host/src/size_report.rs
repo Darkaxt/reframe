@@ -328,7 +328,7 @@ fn measure_blobs(
             };
             let mut newline = [0u8; 1];
             reader.read_exact(&mut newline).map_err(broken)?;
-            if newline != [b'\n'] {
+            if newline[0] != b'\n' {
                 return Err(format!(
                     "git cat-file's record for {oid} does not end where its size says"
                 ));
