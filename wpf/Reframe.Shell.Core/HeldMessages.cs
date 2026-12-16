@@ -10,7 +10,8 @@ namespace Reframe.Shell.Core;
 /// <param name="HeldAt">When it was sent: its place in its thread's queue.</param>
 /// <param name="KeptSince">When its <see cref="LongMessages.KeepFor"/> started, if not <paramref name="HeldAt"/> (a notice
 /// queued ahead of older ones, a message kept at a stop, a thread's pause released).</param>
-public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null);
+/// <param name="Continues">The top bar's Continue kept at a stop: its thread stays paused until it is typed in.</param>
+public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

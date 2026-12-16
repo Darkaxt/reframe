@@ -51,6 +51,10 @@ public class WatchesTests
             Assert.False(ScheduledTasks.Load(dir).Single().IsWatch);
             Watches.WriteState(dir, task.Id, new WatchState("x", new() { ["#1"] = "#1 a" }, 2, "y"));
             Assert.Equal(("x", "#1 a", 2, "y"), Watches.ReadState(dir, task.Id) is { } s ? (s.Command, s.Items["#1"], s.Failures, s.Failing) : default);
+            Assert.Null(Watches.ReadState(dir, task.Id)!.Pending);
+            // A wake kept at a stop: its items come back with the state.
+            Watches.WriteState(dir, task.Id, new WatchState("x", new() { ["#1"] = "#1 a" }, 0, Pending: ["#2 b", "#3 c"]));
+            Assert.Equal(["#2 b", "#3 c"], Watches.ReadState(dir, task.Id)!.Pending!);
         }
         finally
         {

@@ -33,14 +33,26 @@ sealed partial class ShellController
         if (restamped) SaveHeld();
     }
 
+    /// <summary>Drops the Continue waiting for the thread, queued or kept: one being typed in is superseded (not written,
+    /// or if already written, it no longer unmarks the thread).</summary>
     void DropContinue(string sessionId, string why)
     {
-        foreach (var waiting in pendingRuns.Values.Where(r => r.Continues && !r.Busy && r.Task.TargetThreadId == sessionId).ToList())
+        foreach (var waiting in pendingRuns.Values.Where(r => r.Continues && r.Task.TargetThreadId == sessionId).ToList())
         {
-            pendingRuns.Remove(waiting.Task.Id);
+            waiting.Superseded = true;
+            if (!waiting.Busy) pendingRuns.Remove(waiting.Task.Id);
             TaskLog($"{waiting.Task.Id}: Continue for {sessionId} dropped ({why})");
         }
+        if (Held.RemoveAll(m => m.Continues && m.TargetId == sessionId) > 0)
+        {
+            SaveHeld();
+            TaskLog($"held Continue for {sessionId} dropped ({why})");
+        }
     }
+
+    bool ContinueWaits(string sessionId) =>
+        pendingRuns.Values.Any(r => r.Continues && !r.Superseded && r.Task.TargetThreadId == sessionId)
+        || Held.Any(m => m.Continues && m.TargetId == sessionId);
 
     bool releasingOnSend;
 
@@ -61,7 +73,8 @@ sealed partial class ShellController
     {
         if (Connection is not { IsOpen: true, IsObserver: false }) return [];
         var sessions = (scope ?? State.Sessions.Keys).Where(State.Sessions.ContainsKey).ToList();
-        var paused = sessions.Where(Paused).ToHashSet();
+        // A paused thread whose Continue still waits counts as running for a new Pause, which drops that Continue.
+        var paused = sessions.Where(id => Paused(id) && !(kind == Broadcast.Pause && ContinueWaits(id))).ToHashSet();
         return Broadcast.Targets(kind, sessions, id => Runs(id) ? StatusOf(id) : "ended", paused);
     }
 
@@ -98,7 +111,7 @@ sealed partial class ShellController
         if (!State.Sessions.TryGetValue(sessionId, out var record)) return;
         DropContinue(sessionId, "a new Continue replaces it");
         var held = HeldMessages.TakeFor(Held, sessionId);
-        foreach (var message in held) WakeRun(message, resume: message.Wake);
+        foreach (var message in held.Where(m => !m.Continues)) WakeRun(message, resume: message.Wake);
         if (held.Count > 0) SaveHeld();
         var now = DateTimeOffset.Now;
         var first = pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order).DefaultIfEmpty(now).Min();

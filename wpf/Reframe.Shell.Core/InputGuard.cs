@@ -202,6 +202,14 @@ public static class InputGuard
         return left > TimeSpan.Zero ? left : null;
     }
 
+    /// <summary>Whether <see cref="TakeAsync"/> would take the session's prompt at once: no other writer has it and the
+    /// user does not own it.</summary>
+    public static bool Free(string sessionId)
+    {
+        lock (Gate)
+            return (!Turns.TryGetValue(sessionId, out var turn) || turn.CurrentCount > 0) && Wait(sessionId, DateTimeOffset.Now) is null;
+    }
+
     /// <summary>The session's queue: waits for the messages before this one, then until the user does not own the
     /// prompt, and holds the user's input while the caller types. Dispose when the message is in.</summary>
     public static async Task<IDisposable> TakeAsync(string sessionId, CancellationToken cancel = default)

@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d8f421720b32b2fe8690a6380bab770d8aefca5a",
+  "sourceBase": "8246a64fc547bbbacf3e8228be362f31583f242c",
   "scope": "Pause holds every message until Continue; the pause survives restarts",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.226.md",
-      "sha256": "f4b21ab9f1566a4cfbe30d02d034930ba6d5525761d7d41a7b5782c3a1ebf16b"
+      "sha256": "3a6aeac879dde106a957426f6d749aff794f5f3a9bf5cb3a38bbc49259aa0036"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -30,7 +30,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/HeldMessages.cs",
-      "sha256": "1fdf9eb55c8418c9ecb9f3aa82650f78a37b3bed6c6e0ce418506ee1b12640ed"
+      "sha256": "14b66b7a8d8239d80c910384be03d6acbd27d20284defe6c45e8c1a4177aefd9"
     },
     {
       "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
@@ -46,7 +46,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/BroadcastTests.cs",
-      "sha256": "3dd70816998fb793153344a315bd2d291f2dfd47a4a73ff5b1533d896c5c386c"
+      "sha256": "ff2615a1620aff5a05fe6ee2db09659755828fa593376bffd45b6edf7e1f6461"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Broadcast.cs",
@@ -54,15 +54,15 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Broadcast.cs",
-      "sha256": "ac0bf60d6266a67675a38f2e8845e652be30d09f242d4e55e561dff33f31bec5"
+      "sha256": "5bb312fde4efc8deeb6dd27ee98acc7d32f1cb915a5ff30a3c77376248a70b68"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Cleanup.cs",
-      "sha256": "224cf5d95ec95a4df49b3d090c511e291f479bc3ec39cf7d6ac620c44a8f75ff"
+      "sha256": "5d72d063258e1cd378c1cbadcaada292e7ced534b20f550d8143065e17de7578"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
-      "sha256": "1618419153915ae8b9769da766b6b8a06dd3d902dc24f2e0d9e6bc0a8853f818"
+      "sha256": "d86a08604d7c1e7efb176539882af34a7eb374099a167373e5e30c8f515cca5d"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Goals.cs",
@@ -70,7 +70,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "44f3905af6e7b41e2fcc59e6a2615f5fda312f89311652da4f90ffe2c4b2673d"
+      "sha256": "9962bc6c8e17d83bcc4c5dae42aeb0e483165a04079f0c1fb52ea8de9ef12337"
     }
   ],
   "checksNotYetRun": [
