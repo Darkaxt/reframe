@@ -24,8 +24,9 @@ public static class UnsentDrafts
         File.Move(temp, file, true);
     }
 
-    /// <summary>The entries kept (none when there is no readable file), and the file taken away: they hold once.</summary>
-    public static List<Entry> Take(string file)
+    /// <summary>The entries kept (none when there is no readable file). The file stays until the start is done
+    /// (<see cref="Save"/> with none), so a start that fails keeps them for the next.</summary>
+    public static List<Entry> Read(string file)
     {
         var entries = new List<Entry>();
         try
@@ -39,13 +40,6 @@ public static class UnsentDrafts
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
             // None kept, or not readable: nothing is held.
-        }
-        try
-        {
-            File.Delete(file);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
         }
         return entries;
     }

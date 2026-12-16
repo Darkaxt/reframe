@@ -845,6 +845,9 @@ sealed partial class ShellController
                     run.Writing = true;
                     return true;
                 });
+                // The shell stops and the thread was not made: the run stays as it is (Typing) for KeepPendingMessages,
+                // or was kept already; it is not accounted here.
+                if (Quitting && !run.Writing) return;
                 run.Typing = false;
                 if (error == "quitting") return;
                 Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
@@ -968,7 +971,9 @@ sealed partial class ShellController
         }
         catch (Exception e)
         {
-            Finish(run, false, $"failed: {e.Message}");
+            // A new thread's plan failing as the shell stops: kept for the next start, not accounted as failed.
+            if (Quitting && run.Typing && !run.Writing) TaskLog($"{run.Task.Id}: {e.Message} as the shell stopped; kept for the next start");
+            else Finish(run, false, $"failed: {e.Message}");
         }
         finally
         {
@@ -1027,6 +1032,12 @@ sealed partial class ShellController
     void Finish(PendingRun run, bool delivered, string result)
     {
         var task = run.Task;
+        // No longer the task's run (kept for the next start, moved or deleted meanwhile): nothing is accounted.
+        if (!pendingRuns.TryGetValue(task.Id, out var current) || current != run)
+        {
+            TaskLog($"{task.Id}: {result}; the run was no longer waiting (kept for the next start, moved or deleted), so it is not counted");
+            return;
+        }
         pendingRuns.Remove(task.Id);
         if (run.Wake is not null)
         {
@@ -1065,10 +1076,19 @@ sealed partial class ShellController
         var sent = false;
         if (running && own is not null)
         {
-            // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter).
-            own.Paste(text);
-            await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-            own.WriteInput("\r");
+            // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter). A quit
+            // waits for its Enter as for any message being written.
+            writesBeforeEnter++;
+            try
+            {
+                own.Paste(text);
+                await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
+                own.WriteInput("\r");
+            }
+            finally
+            {
+                WriteEntered();
+            }
             sent = true;
         }
         else if (running) sent = await TypeIntoAsync(sessionId, text, queued: false);
@@ -1210,12 +1230,27 @@ sealed partial class ShellController
     void RestoreUnsentDrafts()
     {
         if (Fixture is not null || !Writable) return;
-        foreach (var entry in UnsentDrafts.Take(UnsentDraftsFile))
+        foreach (var entry in UnsentDrafts.Read(UnsentDraftsFile))
             if (HostSessions.TryGetValue(entry.SessionId, out var hosted) && hosted.Pid == entry.Pid && hosted.ExitCode is null)
             {
                 InputGuard.Restore(entry.SessionId);
                 TaskLog($"start: {entry.SessionId} still holds the user's unsent prompt; messages for it wait until it is sent or cleared");
             }
+    }
+
+    /// <summary>The start is done: the kept prompts were restored (a start that fails before this keeps the file for
+    /// the next one).</summary>
+    void ForgetUnsentDraftsFile()
+    {
+        if (Fixture is not null || !Writable) return;
+        try
+        {
+            UnsentDrafts.Save(UnsentDraftsFile, []);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"start: the kept unsent prompts' file was not removed: {e.Message}");
+        }
     }
 
     /// <summary>Just before a queued message is written: the shell stopping keeps it (in the queue for the next start), a

@@ -33,6 +33,9 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
 
     public string File { get; } = file;
     public string BackupFile => File + ".bak";
+    /// <summary>The newest state, written beside the file once the host was given up on at a quit: the host's late write
+    /// can still land over the file, so the next load takes this one instead.</summary>
+    public string QuitFile => File + ".quit";
     /// <summary>The file is a newer reframe's (or the store was made read-only): nothing is written.</summary>
     public bool ReadOnly { get; set; }
 
@@ -43,6 +46,7 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
     /// <summary>Loads (StateLoader: file, else .bak, else defaults); an unusable file is set aside first.</summary>
     public async Task<StateLoadResult> LoadAsync()
     {
+        TakeQuitCopy();
         var served = Served();
         var result = served is null
             ? await StateLoader.LoadFileAsync(File)
@@ -165,13 +169,28 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
             unsaved = null;
             last = newest;
         }
-        if (last is null) return;
-        SaveHere(last);
-        // The host checked its revision before it was given up on, so its write can still land over this one: once it
-        // is done (within a few seconds), the newest state is written here again.
-        if (await Task.WhenAny(done, Task.Delay(3000)) != done) return;
-        lock (gate) last = newest;
+        // The host checked its revision before it was given up on, so its write can still land over this one: the quit
+        // copy beside it (SaveHere) is what the next load takes.
         if (last is not null) SaveHere(last);
+    }
+
+    /// <summary>A quit copy left by the last shell (<see cref="QuitFile"/>) becomes the file; one that cannot be used goes.</summary>
+    void TakeQuitCopy()
+    {
+        try
+        {
+            if (!System.IO.File.Exists(QuitFile)) return;
+            if (StateParser.Parse(new UTF8Encoding(false).GetString(System.IO.File.ReadAllBytes(QuitFile))).Kind == StateParseKind.State)
+            {
+                System.IO.File.Move(QuitFile, File, true);
+                log?.Invoke("info", "the state saved at the last quit is taken over the file (the pty host's late write may have landed after it)");
+            }
+            else System.IO.File.Delete(QuitFile);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            log?.Invoke("warn", $"the state saved at the last quit could not be taken: {e.Message}");
+        }
     }
 
     async Task DrainAsync()
@@ -256,19 +275,28 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
             stream.Flush(true);
         }
         if (IsGood()) System.IO.File.Copy(File, BackupFile, true);
+        bool quitting;
+        lock (gate) quitting = abandoned;
+        if (quitting) System.IO.File.Copy(temp, QuitFile + ".tmp", true);
+        MoveOver(temp, File);
+        if (quitting) MoveOver(QuitFile + ".tmp", QuitFile);
+        remote = null;
+    }
+
+    static void MoveOver(string from, string to)
+    {
         for (var attempt = 0; ; attempt++)
         {
             try
             {
-                System.IO.File.Move(temp, File, true);
-                break;
+                System.IO.File.Move(from, to, true);
+                return;
             }
             catch (Exception e) when (attempt < 4 && e is IOException or UnauthorizedAccessException)
             {
                 Thread.Sleep(20 * (attempt + 1));
             }
         }
-        remote = null;
     }
 
     bool IsGood()

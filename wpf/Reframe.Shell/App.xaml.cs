@@ -73,19 +73,27 @@ public partial class App : Application
     bool renderRestart;
 
     /// <summary>When this shell was started by one whose render thread failed (<see cref="ShellController.RenderRestartVariable"/>).</summary>
-    static DateTimeOffset? RenderRestartedAt;
+    public static DateTimeOffset? RenderRestartedAt { get; private set; }
+
+    /// <summary>The shell that restarted this one told the user so (its notification); else this one does.</summary>
+    public static bool RenderRestartNotified { get; private set; }
 
     /// <summary>The render thread failed (at the start or later): the shell restarts once. Every later paint fails the
     /// same way until it has gone, and is only absorbed. A failure within two minutes of the restart such a failure
-    /// caused restarts nothing (false: the shell ends with the error, as before), so a renderer that keeps failing cannot
-    /// restart it over and over.</summary>
+    /// caused starts no new shell, so a renderer that keeps failing cannot restart it over and over: a started shell
+    /// still quits as any quit does (state and queue kept) and says to start Reframe again; one still starting ends
+    /// with the error, as before (false).</summary>
     bool RestartForRenderFailure(ShellController shell, Exception error)
     {
         if (renderRestart) return true;
         if (RenderRestartedAt is { } at && DateTimeOffset.UtcNow - at < TimeSpan.FromMinutes(2))
         {
-            System.Diagnostics.Trace.WriteLine($"ui: the render thread failed again {(DateTimeOffset.UtcNow - at).TotalSeconds:0} s after the restart the last failure caused; not restarted again: {UiFaults.Describe(error, 4)}");
-            return false;
+            System.Diagnostics.Trace.WriteLine($"ui: the render thread failed again {(DateTimeOffset.UtcNow - at).TotalSeconds:0} s after the restart the last failure caused; no new shell is started: {UiFaults.Describe(error, 4)}");
+            if (!shell.Started) return false;
+            renderRestart = true;
+            System.Diagnostics.Trace.Flush();
+            shell.RestartAfterRenderFailure(relaunch: false);
+            return true;
         }
         renderRestart = true;
         System.Diagnostics.Trace.WriteLine($"ui: the render thread failed, so Reframe restarts: {UiFaults.Describe(error, 4)}");
@@ -125,7 +133,10 @@ public partial class App : Application
         if (relaunch is null && Environment.GetEnvironmentVariable(ShellController.RenderRestartVariable) is { } restartedAt)
         {
             Environment.SetEnvironmentVariable(ShellController.RenderRestartVariable, null);
-            if (long.TryParse(restartedAt, out var ms)) RenderRestartedAt = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            // "<unix ms>", with ":notified" when the old shell's notification already said so.
+            var parts = restartedAt.Split(':');
+            if (long.TryParse(parts[0], out var ms)) RenderRestartedAt = DateTimeOffset.FromUnixTimeMilliseconds(ms);
+            RenderRestartNotified = parts.Length > 1 && parts[1] == "notified";
         }
         // The profile and routes as reframe.exe took them: --profile, the managed launcher's REFRAME_USER_DATA, or a
         // direct start's reframe-config.json (LaunchConfig), whose routes go into this process's environment (and so

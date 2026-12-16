@@ -236,6 +236,9 @@ sealed partial class ShellController
         {
             SetStatus(Status + $" (state: {e.Message})");
         }
+        // Before anything can type into a session (the overview, the tasks, a hook from the host): the prompts the user
+        // left unsent stay theirs.
+        RestoreUnsentDrafts();
         await ConfigureOverviewAsync(services, connection);
         // The host's sessions that reframe's state does not know (started by a test or another client) are listed too.
         foreach (var session in HostSessions.Values.Where(s => !State.Sessions.ContainsKey(s.SessionId)))
@@ -344,7 +347,6 @@ sealed partial class ShellController
     public async Task StartAsync(bool hidden)
     {
         await AttachAsync();
-        RestoreUnsentDrafts();
         if (State.Windows.Count == 0) State.Windows.Add(WindowState.Empty(Guid.NewGuid().ToString()));
         var restored = LayoutActions.WindowsToRestore(State.Windows);
         if (restored.Count != State.Windows.Count)
@@ -372,6 +374,10 @@ sealed partial class ShellController
         StartUpdateWatch();
         StartModelCatalog();
         Started = true;
+        ForgetUnsentDraftsFile();
+        // Started again after the render thread failed, and the old shell could not say so: said here.
+        if (App.RenderRestartedAt is { } restartedAt && !App.RenderRestartNotified && DateTimeOffset.UtcNow - restartedAt < TimeSpan.FromMinutes(2))
+            toasts?.Show("", "Reframe restarted", "The graphics driver reset and Reframe's windows could not draw any more, so Reframe restarted. Your sessions kept running.");
     }
 
     // ---------- windows ----------
@@ -559,7 +565,6 @@ sealed partial class ShellController
         // prompt, the run counted as given (Quitting stops any new one from starting).
         await DrainWritesAsync(TimeSpan.FromSeconds(3));
         StopTasks();
-        KeepUnsentDrafts();
         StopRegistry();
         if (Store is not null)
         {
@@ -581,6 +586,8 @@ sealed partial class ShellController
         StopProxyWatch();
         toasts?.Dispose();
         toasts = null;
+        // Once no window can take the user's keys: what they left unsent stays theirs at the next start.
+        KeepUnsentDrafts();
         // Lets go of the WSL distributions started from the list (WslDistros.release at quit).
         if (wslKept && Services is { } services)
         {

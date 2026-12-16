@@ -7,22 +7,21 @@ namespace Reframe.Shell.Tests;
 public class UnsentDraftsTests
 {
     [Fact]
-    public void Kept_prompts_come_back_once_and_none_removes_the_file()
+    public void Kept_prompts_stay_until_the_start_is_done_and_none_removes_the_file()
     {
         var dir = Directory.CreateTempSubdirectory("reframe-unsent-");
         try
         {
             var file = Path.Combine(dir.FullName, UnsentDrafts.FileName);
             UnsentDrafts.Save(file, [new("s1", 42), new("s2", 7)]);
-            Assert.Equal([new UnsentDrafts.Entry("s1", 42), new UnsentDrafts.Entry("s2", 7)], UnsentDrafts.Take(file));
-            Assert.False(File.Exists(file));
-            Assert.Empty(UnsentDrafts.Take(file));
-            UnsentDrafts.Save(file, [new("s1", 42)]);
+            Assert.Equal([new UnsentDrafts.Entry("s1", 42), new UnsentDrafts.Entry("s2", 7)], UnsentDrafts.Read(file));
+            // A start that fails before it is done finds them again.
+            Assert.Equal([new UnsentDrafts.Entry("s1", 42), new UnsentDrafts.Entry("s2", 7)], UnsentDrafts.Read(file));
             UnsentDrafts.Save(file, []);
             Assert.False(File.Exists(file));
+            Assert.Empty(UnsentDrafts.Read(file));
             File.WriteAllText(file, "not json");
-            Assert.Empty(UnsentDrafts.Take(file));
-            Assert.False(File.Exists(file));
+            Assert.Empty(UnsentDrafts.Read(file));
         }
         finally
         {

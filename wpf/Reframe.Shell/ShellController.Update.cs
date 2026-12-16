@@ -107,7 +107,8 @@ sealed partial class ShellController
     }
 
     /// <summary>The environment variable a shell restarted after its render thread failed is started with: when, in Unix
-    /// milliseconds (App reads it, and takes it out of its own environment).</summary>
+    /// milliseconds, followed by ":notified" when this shell's notification said so (App reads it, and takes it out of
+    /// its own environment).</summary>
     public const string RenderRestartVariable = "REFRAME_RENDER_RESTARTED";
 
     /// <summary>The longest the old shell takes to go once a new one is started for a failed render thread; the new
@@ -122,31 +123,36 @@ sealed partial class ShellController
     /// tray's Reload does. After the start it quits as any quit does (state, queue, unsent drafts kept; no wake-up task,
     /// as the new shell starts at once); during the start it only ends, as a failed start always did. Should no new
     /// shell start, it still quits (the sessions keep running) and says so. Closing windows that cannot render may stop
-    /// the quit halfway, so the process ends after <see cref="RenderRestartDeadline"/> regardless.</summary>
-    public void RestartAfterRenderFailure()
+    /// the quit halfway, so the process ends after <see cref="RenderRestartDeadline"/> regardless. Without
+    /// <paramref name="relaunch"/> (the render thread failed again right after such a restart) no new shell is started.</summary>
+    public void RestartAfterRenderFailure(bool relaunch = true)
     {
-        _ = Task.Delay(RenderRestartDeadline).ContinueWith(_ =>
+        if (Quitting)
         {
-            System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
-            System.Diagnostics.Trace.Flush();
-            Environment.Exit(1);
-        }, TaskScheduler.Default);
-        if (Quitting) return;
+            EndAfterDeadline();
+            return;
+        }
         var started = false;
-        try
-        {
-            Environment.SetEnvironmentVariable(RenderRestartVariable, DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
-            started = StartReplacement("The graphics driver reset and Reframe's windows could not draw any more.");
-        }
-        catch (Exception error)
-        {
-            System.Diagnostics.Trace.WriteLine($"ui: no new shell could be started: {UiFaults.Describe(error, 4)}");
-        }
+        if (relaunch)
+            try
+            {
+                var at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString();
+                Environment.SetEnvironmentVariable(RenderRestartVariable, toasts is null ? at : at + ":notified");
+                started = StartReplacement("The graphics driver reset and Reframe's windows could not draw any more.");
+            }
+            catch (Exception error)
+            {
+                System.Diagnostics.Trace.WriteLine($"ui: no new shell could be started: {UiFaults.Describe(error, 4)}");
+            }
         if (!started)
         {
+            const string StartAgain = "The graphics driver reset and Reframe's windows could not draw any more. Start Reframe again; your sessions keep running.";
             System.Diagnostics.Trace.WriteLine("ui: no new shell started after the render thread failed; Reframe quits (its sessions keep running)");
-            toasts?.Show("", "Reframe stopped", "The graphics driver reset and Reframe's windows could not draw any more. Start Reframe again; your sessions keep running.");
+            if (toasts is not null) toasts.Show("", "Reframe stopped", StartAgain);
+            // Still starting (no notifications yet): a message box, drawn by Windows, not by the failed renderer.
+            else System.Windows.MessageBox.Show(StartAgain, "Reframe stopped", System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Warning);
         }
+        EndAfterDeadline();
         if (!Started)
         {
             System.Windows.Application.Current.Shutdown(1);
@@ -155,6 +161,13 @@ sealed partial class ShellController
         noWakeTask = started;
         _ = QuitAsync();
     }
+
+    static void EndAfterDeadline() => _ = Task.Delay(RenderRestartDeadline).ContinueWith(_ =>
+    {
+        System.Diagnostics.Trace.WriteLine($"ui: the shell had not gone {RenderRestartDeadline.TotalSeconds:0} s after its render thread failed; it ends now");
+        System.Diagnostics.Trace.Flush();
+        Environment.Exit(1);
+    }, TaskScheduler.Default);
 
     void Restart(InstalledUpdate update)
     {

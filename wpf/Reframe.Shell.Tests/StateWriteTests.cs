@@ -91,6 +91,58 @@ public class StateStoreTests : IDisposable
         Assert.Equal(["k"], Parse(host.Files[File_]!).PinnedChats!);
     }
 
+    /// <summary>A host that reads at once and writes only when let go (its write landing on the file here, late).</summary>
+    sealed class LateHost(string file) : IStateFiles
+    {
+        public readonly TaskCompletionSource Go = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Entered = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task<(string? Content, long Revision)> ReadAsync(string f) =>
+            Task.FromResult((File.Exists(f) ? File.ReadAllText(f) : null, 1L));
+
+        public async Task<long> WriteAsync(string f, string content, long revision, bool backup)
+        {
+            Entered.TrySetResult();
+            await Go.Task;
+            File.WriteAllText(file, content);
+            return 2;
+        }
+    }
+
+    [Fact]
+    public async Task The_state_saved_at_a_quit_after_giving_up_on_the_host_wins_over_its_late_write()
+    {
+        File.WriteAllText(File_, StateJson.ToText(AppState.CreateDefault()));
+        var host = new LateHost(File_);
+        var store = new StateStore(File_, host);
+        var state = (await store.LoadAsync()).State;
+        state.RecentFolders.Add(@"C:\old");
+        store.Save(state);
+        await host.Entered.Task;
+        state.RecentFolders.Add(@"C:
+ew");
+        store.Save(state);
+        await store.FlushAsync(50);
+        Assert.Equal([@"C:\old", @"C:
+ew"], Parse(File.ReadAllText(File_)).RecentFolders);
+        Assert.Equal([@"C:\old", @"C:
+ew"], Parse(File.ReadAllText(store.QuitFile)).RecentFolders);
+        // The host's write, checked before it was given up on, lands over the file.
+        host.Go.SetResult();
+        await store.Settle();
+        Assert.Equal([@"C:\old"], Parse(File.ReadAllText(File_)).RecentFolders);
+        // The next start takes the quit copy.
+        var next = new StateStore(File_, (IStateFiles?)null);
+        Assert.Equal([@"C:\old", @"C:
+ew"], (await next.LoadAsync()).State.RecentFolders);
+        Assert.False(File.Exists(next.QuitFile));
+        // One that cannot be used goes, and the file stays.
+        File.WriteAllText(next.QuitFile, "not json");
+        Assert.Equal([@"C:\old", @"C:
+ew"], (await new StateStore(File_, (IStateFiles?)null).LoadAsync()).State.RecentFolders);
+        Assert.False(File.Exists(next.QuitFile));
+    }
+
     [Fact]
     public async Task Without_a_host_writes_here_atomically_and_keeps_the_good_file_as_backup()
     {
