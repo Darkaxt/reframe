@@ -681,7 +681,8 @@ sealed partial class ShellController
         {
             // Its items are kept with the watch and given again at the next start, as the watch's own run.
             var state = Watches.ReadState(TasksDir, run.Task.Id) ?? new WatchState(Watches.CommandKey(run.Task), new Dictionary<string, string>(), 0);
-            Watches.WriteState(TasksDir, run.Task.Id, state with { Pending = items });
+            // With any kept earlier and not claimed yet (merged, the later line winning).
+            Watches.WriteState(TasksDir, run.Task.Id, state with { Pending = Watches.Merge(state.Pending ?? [], items) });
         }
         else if (run.Before is { } before)
             ScheduledTasks.WriteRuns(TasksDir, run.Task.Id, before);

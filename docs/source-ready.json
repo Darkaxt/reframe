@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2d5de2478a1b354240060a7b90513ba2ba77baba",
+  "sourceBase": "e88267bda4219c8ea9d785555b862aeb72b85479",
   "scope": "Pause holds every message until Continue; the pause survives restarts",
   "inputHashes": [
     {
@@ -66,7 +66,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Broadcast.cs",
-      "sha256": "b5455e8a61e4e2382d2f82853764b306280d3b102a7785050313d46b4a6f3b87"
+      "sha256": "446c127db790131f58a34a0409d93837399ce39bb88e87be9a639684d0a77fe4"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Cleanup.cs",
@@ -82,7 +82,11 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "77572e3a28cf106e25adda25bd84e0f8b340bdb85d26a815ea3324dfa72e814a"
+      "sha256": "bba913972b45621bf841b19c80c7cc227e820128adab9ba318bfcc51213c2053"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
+      "sha256": "0c1da20e66d5bb24a24e0f28660208ec8dcd9f7ee5800cb33f046f0dab238106"
     }
   ],
   "checksNotYetRun": [
