@@ -6,8 +6,10 @@ namespace Reframe.Shell.Core;
 
 /// <summary>How full a Claude Code thread's context is, from its transcript: the input of its last main-conversation
 /// request (input, cache read and cache creation tokens), or, after a compaction with no request yet, what the
-/// compaction left. Measured against the auto-compaction window when one is set (CLAUDE_CODE_AUTO_COMPACT_WINDOW),
-/// which is where the thread compacts, not the model's whole window.</summary>
+/// compaction left. Measured against the thread's own auto-compaction window when one is set
+/// (CLAUDE_CODE_AUTO_COMPACT_WINDOW: a ChatGPT thread's model window from the Codex catalog, which Reframe puts in its
+/// session settings), which is where the thread compacts. A Claude thread compacts at Claude Code's default for its
+/// model, which Reframe cannot see: its tokens are shown without a percentage.</summary>
 public sealed record ContextFill(long Tokens, long? Window, DateTimeOffset? At)
 {
     /// <summary>How much of the end of the transcript is read: a turn's usage line is never far from the end.</summary>
@@ -19,7 +21,7 @@ public sealed record ContextFill(long Tokens, long? Window, DateTimeOffset? At)
     public string Short => Percent is { } p ? $"{Math.Round(p):0}%" : Thousands(Tokens);
 
     public string Describe() =>
-        $"Context: {Thousands(Tokens)} tokens" + (Window is { } w ? $" of the {Thousands(w)} auto-compaction window" : "")
+        $"Context: {Thousands(Tokens)} tokens" + (Window is { } w ? $" of the {Thousands(w)} auto-compaction window" : ", compacted at Claude Code's default for the model")
         + (At is { } at ? $"\nAs of {at.ToLocalTime():HH:mm}, from the transcript" : "\nFrom the transcript");
 
     static string Thousands(long tokens) => tokens >= 1000 ? $"{tokens / 1000.0:0}k" : tokens.ToString(CultureInfo.InvariantCulture);
@@ -70,15 +72,18 @@ public sealed record ContextFill(long Tokens, long? Window, DateTimeOffset? At)
         return null;
     }
 
-    /// <summary>The auto-compaction window: CLAUDE_CODE_AUTO_COMPACT_WINDOW from the environment, else from the
-    /// <c>env</c> of Claude Code's settings.json in <paramref name="home"/> (only that key is read); null when not set.</summary>
-    public static long? CompactWindow(string home)
+    /// <summary>A thread's auto-compaction window: CLAUDE_CODE_AUTO_COMPACT_WINDOW from the <c>env</c> of its session
+    /// settings (<paramref name="sessionSettings"/>, the file Reframe starts it with), else of Claude Code's settings.json
+    /// in <paramref name="home"/> (only that key is read); null when neither sets it. Reframe's own environment does not
+    /// count: a Claude thread is started without its CLAUDE_CODE_AUTO_COMPACT_WINDOW.</summary>
+    public static long? CompactWindow(string? sessionSettings, string home) =>
+        WindowIn(sessionSettings) ?? WindowIn(Path.Combine(home, "settings.json"));
+
+    static long? WindowIn(string? file)
     {
-        if (Parse(Environment.GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW")) is { } set) return set;
         try
         {
-            var file = Path.Combine(home, "settings.json");
-            if (!File.Exists(file)) return null;
+            if (file is null || !File.Exists(file)) return null;
             using var doc = JsonDocument.Parse(File.ReadAllText(file), new JsonDocumentOptions { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
             return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("env", out var env) && env.ValueKind == JsonValueKind.Object
                 && env.TryGetProperty("CLAUDE_CODE_AUTO_COMPACT_WINDOW", out var value)

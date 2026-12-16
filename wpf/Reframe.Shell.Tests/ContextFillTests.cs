@@ -44,10 +44,16 @@ public class ContextFillTests
             var file = Path.Combine(dir, "t.jsonl");
             File.WriteAllText(file, new string('x', ContextFill.TailBytes) + "\n" + Main + "\n");
             Assert.Equal(115_908, ContextFill.Read(file, null)!.Tokens);
+            var session = Path.Combine(dir, "s-1.json");
             File.WriteAllText(Path.Combine(dir, "settings.json"), """{"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"272000"}}""");
-            if (Environment.GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW") is null) Assert.Equal(272_000, ContextFill.CompactWindow(dir));
+            Assert.Equal(272_000, ContextFill.CompactWindow(session, dir));
+            // A ChatGPT thread's own window, from the session settings Reframe started it with, comes first.
+            File.WriteAllText(session, """{"hooks":{},"env":{"CLAUDE_CODE_AUTO_COMPACT_WINDOW":"500000"}}""");
+            Assert.Equal(500_000, ContextFill.CompactWindow(session, dir));
+            File.WriteAllText(session, """{"hooks":{}}""");
             File.WriteAllText(Path.Combine(dir, "settings.json"), """{"env":{}}""");
-            if (Environment.GetEnvironmentVariable("CLAUDE_CODE_AUTO_COMPACT_WINDOW") is null) Assert.Null(ContextFill.CompactWindow(dir));
+            Assert.Null(ContextFill.CompactWindow(session, dir));
+            Assert.Null(ContextFill.CompactWindow(null, dir));
         }
         finally
         {

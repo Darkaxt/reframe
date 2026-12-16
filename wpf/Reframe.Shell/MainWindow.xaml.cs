@@ -410,7 +410,7 @@ public partial class MainWindow : Window
                 if (file is null) return;
                 var length = new FileInfo(file).Length;
                 if (file == known.File && length == known.Length) return;
-                var fill = ContextFill.Read(file, ContextFill.CompactWindow(home));
+                var fill = ContextFill.Read(file, ContextFill.CompactWindow(Path.Combine(App.ProfileDir, "hooks", sessionId + ".json"), home));
                 Dispatcher.BeginInvoke(() =>
                 {
                     contextReads[sessionId] = (file, length, contextReads.GetValueOrDefault(sessionId).At);

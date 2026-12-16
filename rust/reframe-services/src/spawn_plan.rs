@@ -385,111 +385,10 @@ fn cmd_command_line(script: &str, args: &[String]) -> String {
     format!("/d /s /c \"{}\"", quoted.join(" "))
 }
 
-// ----- the environment (env.ts, providers.ts) -----
+// ----- the environment and provider settings (env.ts, providers.ts): providers.rs -----
 
-fn claude_env(base: &Env, extra: &Env) -> Env {
-    let mut env = Env::new();
-    for (key, value) in base {
-        if value.is_string() && !PARENT_SESSION_MARKERS.iter().any(|m| m.eq_ignore_ascii_case(key)) {
-            env.insert(key.clone(), value.clone());
-        }
-    }
-    for (key, value) in extra {
-        env.insert(key.clone(), value.clone());
-    }
-    env
-}
-
-fn provider_env(mut env: Env, provider: Option<&str>) -> Env {
-    if provider != Some("anthropic") {
-        return env;
-    }
-    let keys: Vec<String> = env
-        .keys()
-        .filter(|k| ROUTING_ENV.iter().any(|r| r.eq_ignore_ascii_case(k)))
-        .cloned()
-        .collect();
-    for key in keys {
-        env.shift_remove(&key);
-    }
-    env.insert("ANTHROPIC_BASE_URL".into(), json!("https://api.anthropic.com"));
-    env
-}
-
-/// The Claude tier aliases a ChatGPT thread's Claude Code resolves (`opus`, `sonnet`, `haiku`: its subagents, its
-/// background calls, the /model picker's custom entry), as the shell found the newest GPT models of each tier
-/// (`tierModels`: `{"opus": "gpt-6.2-sol", ...}`, from models.json). Set here so they follow the proxy's model list
-/// instead of the ones the user's settings.json was last written with; a tier the shell did not find is left to it.
-fn tier_env(tiers: Option<&Value>) -> Map<String, Value> {
-    let mut env = Map::new();
-    let tier = |name: &str| {
-        tiers
-            .and_then(|t| t.get(name))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|m| !m.is_empty())
-    };
-    if let Some(top) = tier("opus") {
-        env.insert("ANTHROPIC_DEFAULT_OPUS_MODEL".into(), json!(format!("{top}[1m]")));
-        env.insert("ANTHROPIC_CUSTOM_MODEL_OPTION".into(), json!(format!("{top}[1m]")));
-        env.insert("ANTHROPIC_CUSTOM_MODEL_OPTION_NAME".into(), json!(model_label(top)));
-    }
-    if let Some(mid) = tier("sonnet") {
-        env.insert("ANTHROPIC_DEFAULT_SONNET_MODEL".into(), json!(format!("{mid}[1m]")));
-    }
-    if let Some(light) = tier("haiku") {
-        env.insert("ANTHROPIC_DEFAULT_HAIKU_MODEL".into(), json!(format!("{light}[1m]")));
-        env.insert("ANTHROPIC_SMALL_FAST_MODEL".into(), json!(format!("{light}[1m]")));
-    }
-    env
-}
-
-/// "gpt-6.2-sol" as "GPT-6.2 Sol".
-fn model_label(id: &str) -> String {
-    let mut parts = id.split('-');
-    let head = parts.next().unwrap_or("").to_uppercase();
-    let version = parts.next().unwrap_or("");
-    let rest: Vec<String> = parts
-        .map(|w| {
-            let mut c = w.chars();
-            c.next()
-                .map(|f| f.to_uppercase().chain(c).collect())
-                .unwrap_or_default()
-        })
-        .collect();
-    let base = if version.is_empty() {
-        head
-    } else {
-        format!("{head}-{version}")
-    };
-    std::iter::once(base).chain(rest).collect::<Vec<_>>().join(" ")
-}
-
-fn provider_settings(provider: Option<&str>, tiers: Option<&Value>) -> Map<String, Value> {
-    let mut out = Map::new();
-    if provider != Some("anthropic") {
-        let env = tier_env(tiers);
-        if !env.is_empty() {
-            out.insert("env".into(), Value::Object(env));
-        }
-        return out;
-    }
-    let env: Map<String, Value> = ROUTING_ENV
-        .iter()
-        .map(|k| {
-            let v = if *k == "ANTHROPIC_BASE_URL" {
-                "https://api.anthropic.com"
-            } else {
-                ""
-            };
-            ((*k).to_owned(), json!(v))
-        })
-        .collect();
-    out.insert("env".into(), Value::Object(env));
-    out.insert("apiKeyHelper".into(), json!(""));
-    out.insert("model".into(), json!("sonnet"));
-    out
-}
+mod providers;
+use providers::{claude_env, provider_env, provider_settings, thread_window};
 
 /// The tools whose calls the host's delete guard checks.
 pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Write|Edit";
@@ -499,10 +398,9 @@ fn hook_settings_json(
     port: u64,
     token: &str,
     session_id: &str,
-    provider: Option<&str>,
     status_line: Option<Value>,
     message_tag: Option<Value>,
-    tiers: Option<&Value>,
+    provider_settings: Map<String, Value>,
 ) -> String {
     let id = encode_uri_component(session_id);
     let mut hooks = Map::new();
@@ -540,7 +438,7 @@ fn hook_settings_json(
     if let Some(line) = status_line {
         out.insert("statusLine".into(), line);
     }
-    out.extend(provider_settings(provider, tiers));
+    out.extend(provider_settings);
     serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
 }
 
@@ -1055,6 +953,7 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
 
     let wsl = input.get("wsl").filter(|w| w.is_object());
     let share = wsl.and_then(|w| str_of(w, "share")).unwrap_or("");
+    let (window, window_note) = thread_window(fs, &env, provider, &session, input.get("tierModels"));
 
     // A Gemini thread: agy, in a Windows folder.
     if provider == Some("gemini") {
@@ -1131,7 +1030,8 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         }
         args.push(json!(format!("PATH={}", str_of(info, "path").unwrap_or(""))));
         args.push(json!(info_claude));
-        let wsl_settings = provider_settings(provider, input.get("tierModels"));
+        warnings.extend(window_note);
+        let wsl_settings = provider_settings(provider, input.get("tierModels"), window);
         let settings =
             (!wsl_settings.is_empty()).then(|| serde_json::to_string(&Value::Object(wsl_settings)).unwrap_or_default());
         args.extend(
@@ -1181,14 +1081,14 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
     let status_line = capture
         .then(|| status_line_settings(fs, port, token, &id, claude_home, relay))
         .flatten();
+    warnings.extend(window_note);
     let content = hook_settings_json(
         port,
         token,
         &id,
-        provider,
         status_line,
         relay.map(|relay| message_tag_hook(relay, provider)),
-        input.get("tierModels"),
+        provider_settings(provider, input.get("tierModels"), window),
     );
     let args = match &claude.via_cmd {
         Some(script) => json!(cmd_command_line(
@@ -1230,324 +1130,4 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn claude_in_chrome_is_set_by_the_launch_not_left_to_the_cli_when_chosen() {
-        let args_of = |launch: Value| {
-            let session = json!({ "claudeSessionId": "s1", "launch": launch });
-            claude_args(&session, "new", None, false)
-        };
-        let on = args_of(json!({ "provider": "anthropic", "chrome": true }));
-        assert!(on.contains(&"--chrome".to_owned()) && !on.contains(&"--no-chrome".to_owned()));
-        let off = args_of(json!({ "provider": "anthropic", "chrome": false }));
-        assert!(off.contains(&"--no-chrome".to_owned()) && !off.contains(&"--chrome".to_owned()));
-        let unset = args_of(json!({ "provider": "anthropic" }));
-        assert!(!unset.iter().any(|a| a == "--chrome" || a == "--no-chrome"));
-    }
-
-    #[test]
-    fn the_host_gives_sessions_its_thread_tools() {
-        let config: Value =
-            serde_json::from_str(&thread_tools_config("C:/h/reframe-host.exe", 4100, "tok", "s 1", None)).unwrap();
-        assert_eq!(
-            config,
-            json!({ "mcpServers": { "reframe": { "type": "stdio", "command": "C:/h/reframe-host.exe",
-                "args": ["--thread-tools", "http://127.0.0.1:4100/hook/s%201/OpenThread", "tok"] } } })
-        );
-        let config: Value = serde_json::from_str(&thread_tools_config(
-            "C:/h/reframe-host.exe",
-            4100,
-            "tok",
-            "s",
-            Some("D:/p/tasks"),
-        ))
-        .unwrap();
-        assert_eq!(
-            config["mcpServers"]["reframe"]["args"],
-            json!([
-                "--thread-tools",
-                "http://127.0.0.1:4100/hook/s/OpenThread",
-                "tok",
-                "D:/p/tasks"
-            ])
-        );
-    }
-
-    #[test]
-    fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
-        let tiers = json!({ "opus": "gpt-6.2-sol", "sonnet": "gpt-6.1-terra", "haiku": "gpt-6-luna" });
-        let content: Value =
-            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, Some(&tiers))).unwrap();
-        let env = &content["env"];
-        assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "gpt-6.2-sol[1m]");
-        assert_eq!(env["ANTHROPIC_CUSTOM_MODEL_OPTION"], "gpt-6.2-sol[1m]");
-        assert_eq!(env["ANTHROPIC_CUSTOM_MODEL_OPTION_NAME"], "GPT-6.2 Sol");
-        assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-6.1-terra[1m]");
-        assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "gpt-6-luna[1m]");
-        assert_eq!(env["ANTHROPIC_SMALL_FAST_MODEL"], "gpt-6-luna[1m]");
-        // Without a catalog the user's settings decide; Anthropic threads keep their own routing.
-        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, None)).unwrap();
-        assert!(none.get("env").is_none());
-        let anthropic: Value = serde_json::from_str(&hook_settings_json(
-            4100,
-            "tok",
-            "s",
-            Some("anthropic"),
-            None,
-            None,
-            Some(&tiers),
-        ))
-        .unwrap();
-        assert_eq!(anthropic["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "");
-        assert_eq!(model_label("gpt-6-luna"), "GPT-6 Luna");
-    }
-
-    #[test]
-    fn messages_to_other_threads_are_tagged_by_the_host() {
-        let hook = message_tag_hook("C:/h/reframe-host.exe", None);
-        let content: Value =
-            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, Some(hook), None)).unwrap();
-        let pre = &content["hooks"]["PreToolUse"][0];
-        assert_eq!(pre["matcher"], json!("SendMessage"));
-        assert_eq!(
-            pre["hooks"][0]["command"],
-            json!("\"C:/h/reframe-host.exe\" --tag-message openai")
-        );
-        let anthropic = message_tag_hook("C:/h/reframe-host.exe", Some("anthropic"));
-        assert!(anthropic[0]["hooks"][0]["command"]
-            .as_str()
-            .unwrap()
-            .ends_with(" anthropic"));
-        assert_eq!(content["hooks"]["PreToolUse"][1]["matcher"], json!("CronCreate"));
-        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, None)).unwrap();
-        let cron = &none["hooks"]["PreToolUse"];
-        assert_eq!(cron.as_array().unwrap().len(), 2);
-        assert_eq!(cron[1]["matcher"], json!(DELETE_GUARD_MATCHER));
-        assert_eq!(
-            cron[1]["hooks"][0]["url"],
-            json!("http://127.0.0.1:4100/hook/s/PreToolUse")
-        );
-        assert_eq!(
-            content["hooks"]["PreToolUse"][2]["matcher"],
-            json!(DELETE_GUARD_MATCHER)
-        );
-        assert_eq!(cron[0]["matcher"], json!("CronCreate"));
-        assert_eq!(
-            cron[0]["hooks"][0]["url"],
-            json!("http://127.0.0.1:4100/hook/s/PreToolUse")
-        );
-    }
-
-    #[test]
-    fn status_line_is_captured_and_relayed_to_the_users_own() {
-        let home = "C:/u/.claude";
-        let settings = win32_join(&[home, "settings.json"]);
-        let with = |text: &str| FixtureFs(json!({ "files": { settings.clone(): text } }));
-        let relay = Some("C:/h/reframe-host.exe");
-        // No status line of the user's (no settings, or none set): curl posts the input.
-        let direct = status_line_settings(&FixtureFs(json!({})), 4100, "tok", "s 1", home, relay).unwrap();
-        let unset = status_line_settings(&with(r#"{"theme":"dark"}"#), 4100, "tok", "s 1", home, relay);
-        assert_eq!(unset.as_ref(), Some(&direct));
-        assert!(direct["command"].as_str().unwrap().starts_with("curl.exe "));
-        assert!(direct["command"]
-            .as_str()
-            .unwrap()
-            .contains("http://127.0.0.1:4100/hook/s%201/StatusLine"));
-        // The user's own: relayed through the host, its other settings kept.
-        let own = with(r#"{"statusLine":{"type":"command","command":"\"C:/x.exe\" go","padding":0}}"#);
-        let relayed = status_line_settings(&own, 4100, "tok", "s 1", home, relay).unwrap();
-        let hex: String = "\"C:/x.exe\" go".bytes().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(
-            relayed["command"],
-            json!(format!(
-                "\"C:/h/reframe-host.exe\" --status-line-relay http://127.0.0.1:4100/hook/s%201/StatusLine tok {hex}"
-            ))
-        );
-        assert_eq!(relayed["padding"], json!(0));
-        // Without a relay the user's status line is left alone.
-        assert_eq!(status_line_settings(&own, 4100, "tok", "s 1", home, None), None);
-        // Settings that are not JSON count as a status line of the user's that cannot be relayed.
-        assert_eq!(status_line_settings(&with("{"), 4100, "tok", "s 1", home, relay), None);
-    }
-
-    /// A fixture's made-up disk (spawn-plan.fixtures.test.ts fixtureFs).
-    struct FixtureFs(Value);
-
-    impl PlanFs for FixtureFs {
-        fn is_file(&self, file: &str) -> bool {
-            self.0["files"].get(file).is_some()
-        }
-        fn read_file(&self, file: &str) -> Option<String> {
-            self.0["files"].get(file).and_then(Value::as_str).map(str::to_owned)
-        }
-        fn exists(&self, file: &str) -> bool {
-            self.is_file(file) || self.is_dir(file)
-        }
-        fn is_dir(&self, dir: &str) -> bool {
-            self.0["dirs"].as_array().is_some_and(|d| d.iter().any(|x| x == dir))
-        }
-        fn transcript_exists(&self, home: &str, id: &str) -> bool {
-            self.0["transcripts"]
-                .as_array()
-                .is_some_and(|t| t.iter().any(|x| x[0] == home && x[1] == id))
-        }
-    }
-
-    #[test]
-    fn matches_the_shared_fixtures() {
-        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test/spawn-plan-fixtures");
-        let mut names: Vec<_> = fs::read_dir(root.join("inputs"))
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.ends_with(".json"))
-            .collect();
-        names.sort();
-        assert!(names.len() > 30);
-        let mut failed = Vec::new();
-        for name in &names {
-            let fixture: Value = serde_json::from_slice(&fs::read(root.join("inputs").join(name)).unwrap()).unwrap();
-            let plan = spawn_plan(&fixture["input"], &FixtureFs(fixture["fs"].clone())).unwrap();
-            let actual = serde_json::to_string_pretty(&plan).unwrap() + "\n";
-            let expected = fs::read_to_string(root.join("expected").join(name))
-                .unwrap()
-                .replace("\r\n", "\n");
-            if actual != expected {
-                failed.push(format!("{name}:\n{actual}"));
-            }
-        }
-        assert!(
-            failed.is_empty(),
-            "differs from the TypeScript plans:\n{}",
-            failed.join("\n")
-        );
-    }
-
-    #[test]
-    fn a_gemini_thread_runs_agy_with_its_hooks_and_thread_tools() {
-        let agy = "C:\\u\\AppData\\Local\\Microsoft\\WinGet\\Links\\agy.exe";
-        let home = "C:\\u\\.gemini\\antigravity-cli";
-        let input = |mode: &str, launch: Value, used: bool| {
-            json!({
-                "session": { "id": "s1", "claudeSessionId": "c1", "cwd": "D:\\p", "launch": launch, "used": used },
-                "mode": mode, "env": { "USERPROFILE": "C:\\u", "LOCALAPPDATA": "C:\\u\\AppData\\Local", "Path": "C:\\w" },
-                "claudeHome": "C:\\u\\.claude", "settingsDir": "D:\\r\\hooks", "hooks": { "port": 4100, "token": "tok" },
-                "statusLineRelay": "C:\\h\\reframe-host.exe", "tasksDir": "D:\\r\\tasks",
-            })
-        };
-        let transcript = agy_transcript(home, "c1");
-        let fs = FixtureFs(json!({ "files": { agy: "", transcript.clone(): "" }, "dirs": ["D:\\p"] }));
-        let launch = json!({ "provider": "gemini", "model": "gemini-4-neon", "effort": "high", "permissionMode": "bypassPermissions",
-            "initialPrompt": "hi", "addDirs": ["D:\\x"] });
-        let plan = spawn_plan(&input("new", launch.clone(), false), &fs).unwrap();
-        assert_eq!(plan["ok"], json!(true));
-        assert_eq!(plan["file"], json!(agy));
-        assert_eq!(
-            plan["args"],
-            json!([
-                "--model",
-                "gemini-4-neon-high",
-                "--dangerously-skip-permissions",
-                "--add-dir",
-                "D:\\r\\hooks\\s1-agy",
-                "--add-dir",
-                "D:\\x",
-                "-i",
-                "hi"
-            ])
-        );
-        assert_eq!(plan["env"]["REFRAME_SESSION"], json!("s1"));
-        assert_eq!(plan["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], json!("true"));
-        assert_eq!(plan["meta"], json!({ "agy": { "home": home, "conversationId": "c1" } }));
-        assert!(plan.get("settings").is_none());
-        let files = plan["files"].as_array().unwrap();
-        assert_eq!(files[0]["file"], json!("D:\\r\\hooks\\s1-agy\\.agents\\hooks.json"));
-        let hooks: Value = serde_json::from_str(files[0]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            hooks["reframe"]["Stop"][0]["command"],
-            json!("\"C:\\h\\reframe-host.exe\" --agy-hook http://127.0.0.1:4100/hook/s1/ tok Stop")
-        );
-        let guard = &hooks["reframe"]["PreToolUse"][0];
-        assert_eq!(guard["matcher"], json!(AGY_DELETE_GUARD_MATCHER));
-        assert_eq!(
-            guard["hooks"][0]["command"],
-            json!(r#""C:\h\reframe-host.exe" --agy-hook http://127.0.0.1:4100/hook/s1/ tok PreToolUse allow"#)
-        );
-        let tools: Value = serde_json::from_str(files[1]["content"].as_str().unwrap()).unwrap();
-        assert_eq!(
-            tools["mcpServers"]["reframe"]["args"],
-            json!([
-                "--thread-tools",
-                "http://127.0.0.1:4100/hook/s1/OpenThread",
-                "tok",
-                "D:\\r\\tasks"
-            ])
-        );
-        // Resumed: its conversation, no first prompt again.
-        let resumed = spawn_plan(&input("resume", launch.clone(), true), &fs).unwrap();
-        assert_eq!(resumed["mode"], json!("resume"));
-        assert_eq!(
-            &resumed["args"].as_array().unwrap()[..2],
-            &[json!("--conversation"), json!("c1")]
-        );
-        assert!(!resumed["args"].as_array().unwrap().contains(&json!("-i")));
-        // Without agy, or a used conversation agy has no transcript of: the tile says why.
-        let no_agy = FixtureFs(json!({ "dirs": ["D:\\p"] }));
-        assert_eq!(
-            spawn_plan(&input("new", launch.clone(), false), &no_agy).unwrap()["error"],
-            json!("agyNotFound")
-        );
-        let gone = FixtureFs(json!({ "files": { agy: "" }, "dirs": ["D:\\p"] }));
-        assert_eq!(
-            spawn_plan(&input("resume", launch, true), &gone).unwrap()["error"],
-            json!("transcriptMissing")
-        );
-        // The effort picks agy's variant of the model.
-        assert_eq!(agy_model("gemini-4-neon", Some("max")), "gemini-4-neon-xhigh");
-        assert_eq!(agy_model("gemini-4-carbon", Some("xhigh")), "gemini-4-carbon-high");
-        assert_eq!(agy_model("gemini-4-carbon", Some("low")), "gemini-4-carbon-low");
-        assert_eq!(agy_model("gemini-4-hydrogen", None), "gemini-4-hydrogen-high");
-        assert_eq!(agy_model("gemini-4-neon-xhigh", Some("low")), "gemini-4-neon-xhigh");
-        assert_eq!(
-            agy_model("gemini-pro-orchestrator-neon", Some("low")),
-            "gemini-pro-orchestrator-neon"
-        );
-        // agy on PATH comes first; the other permission modes.
-        let on_path = FixtureFs(json!({ "files": { "C:\\w\\agy.exe": "", agy: "" }, "dirs": ["D:\\p"] }));
-        let plan = spawn_plan(
-            &input(
-                "new",
-                json!({ "provider": "gemini", "permissionMode": "acceptEdits" }),
-                false,
-            ),
-            &on_path,
-        )
-        .unwrap();
-        assert_eq!(plan["file"], json!("C:\\w\\agy.exe"));
-        assert_eq!(
-            &plan["args"].as_array().unwrap()[..2],
-            &[json!("--mode"), json!("accept-edits")]
-        );
-    }
-
-    #[test]
-    fn refuses_bad_input() {
-        assert!(spawn_plan(&json!({}), &RealFs).is_err());
-        let input = json!({ "session": { "id": "a", "claudeSessionId": "b", "cwd": "c" }, "mode": "fresh", "env": {}, "claudeHome": "h", "settingsDir": "d", "hooks": { "port": 1, "token": "t" } });
-        assert_eq!(
-            spawn_plan(&input, &RealFs).unwrap_err(),
-            "freshClaudeSessionId is required"
-        );
-    }
-
-    #[test]
-    fn normalises_paths_as_node() {
-        assert_eq!(win32_join(&["C:/a//b/", "x.json"]), "C:\\a\\b\\x.json");
-        assert_eq!(win32_join(&["C:\\a\\npm", "..\\pnpm\\x.js"]), "C:\\a\\pnpm\\x.js");
-        assert_eq!(win32_join(&["\\\\server\\share\\d", "f"]), "\\\\server\\share\\d\\f");
-        assert_eq!(win32_dirname("C:\\a\\b.cmd"), "C:\\a");
-        assert_eq!(win32_dirname("C:\\b.cmd"), "C:\\");
-        assert_eq!(encode_uri_component("s 1/é?"), "s%201%2F%C3%A9%3F");
-    }
-}
+mod tests;
