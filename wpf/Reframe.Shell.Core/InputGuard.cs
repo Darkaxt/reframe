@@ -21,6 +21,9 @@ public static class InputGuard
     static readonly object Gate = new();
     static readonly Dictionary<string, (int Holds, List<Func<Task>> Waiting)> Sessions = new();
     static readonly Dictionary<string, Draft> Drafts = new();
+
+    /// <summary>When the user last sent something (Enter) in each session, until <see cref="SentSince"/> forgets it.</summary>
+    static readonly Dictionary<string, DateTimeOffset> SentAt = new();
     static readonly Dictionary<string, SemaphoreSlim> Turns = new();
 
     sealed class Draft
@@ -110,6 +113,7 @@ public static class InputGuard
                 {
                     case '\r':
                         // Sent: the prompt is empty again.
+                        SentAt[sessionId] = now;
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
@@ -138,6 +142,24 @@ public static class InputGuard
             draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         changed.TrySetResult();
+    }
+
+    /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);
+    /// older ones are forgotten. An Enter typed while Reframe holds the input, or a transcript written late, is still
+    /// seen at a later call within that time.</summary>
+    public static List<string> SentSince(DateTimeOffset since)
+    {
+        lock (Gate)
+        {
+            foreach (var old in SentAt.Where(e => e.Value < since).Select(e => e.Key).ToList()) SentAt.Remove(old);
+            return SentAt.Keys.ToList();
+        }
+    }
+
+    /// <summary>A rename made in Reframe supersedes what the user sent before it: those Enters are no longer checked.</summary>
+    public static void ForgetSent(string sessionId)
+    {
+        lock (Gate) SentAt.Remove(sessionId);
     }
 
     /// <summary>The session started again (a new process): its prompt is empty.</summary>

@@ -16,15 +16,24 @@ const TAIL_BYTES: u64 = 512 * 1024;
 
 /// The latest title in transcript lines (JSONL). A custom title and an AI title count alike: the later wins.
 pub fn latest_title(text: &str) -> Option<String> {
+    latest(text, true)
+}
+
+/// The latest custom title in transcript lines (from --name or /rename): the name the user gave the session.
+pub fn latest_custom_title(text: &str) -> Option<String> {
+    latest(text, false)
+}
+
+fn latest(text: &str, ai: bool) -> Option<String> {
     text.split('\n').rev().find_map(|line| {
-        if !line.contains("\"custom-title\"") && !line.contains("\"ai-title\"") {
+        if !line.contains("\"custom-title\"") && !(ai && line.contains("\"ai-title\"")) {
             return None;
         }
         // a line cut by the tail, or one being written, is not JSON
         let entry: Value = serde_json::from_str(line).ok()?;
         let field = match entry.get("type")?.as_str()? {
             "custom-title" => "customTitle",
-            "ai-title" => "aiTitle",
+            "ai-title" if ai => "aiTitle",
             _ => return None,
         };
         let title = js::trim(entry.get(field)?.as_str()?);
@@ -36,6 +45,7 @@ struct Known {
     file: PathBuf,
     size: u64,
     title: Option<String>,
+    custom: Option<String>,
 }
 
 /// Titles per Claude session id of one Claude Code folder, as TranscriptTitles keeps them.
@@ -47,27 +57,44 @@ pub struct TranscriptTitles {
 impl TranscriptTitles {
     /// The session's current title; what was read before if the transcript cannot be read now.
     pub fn read(&mut self, home: &Path, session_id: &str) -> Option<String> {
+        self.read_both(home, session_id).0
+    }
+
+    /// The session's current custom title (`--name` or `/rename`), ignoring AI titles. None when the transcript cannot
+    /// be read now: what was read before may be older than a rename made since, and the caller adopts the answer.
+    pub fn read_custom(&mut self, home: &Path, session_id: &str) -> Option<String> {
+        self.read_now(home, session_id).ok().and_then(|(_, custom)| custom)
+    }
+
+    fn read_both(&mut self, home: &Path, session_id: &str) -> (Option<String>, Option<String>) {
         match self.read_now(home, session_id) {
-            Ok(title) => title,
-            Err(_) => self.known.get(session_id).and_then(|k| k.title.clone()),
+            Ok(both) => both,
+            Err(_) => self
+                .known
+                .get(session_id)
+                .map(|k| (k.title.clone(), k.custom.clone()))
+                .unwrap_or_default(),
         }
     }
 
-    fn read_now(&mut self, home: &Path, session_id: &str) -> io::Result<Option<String>> {
+    fn read_now(&mut self, home: &Path, session_id: &str) -> io::Result<(Option<String>, Option<String>)> {
         let prior = self.known.get(session_id);
         let file = match prior
             .map(|p| p.file.clone())
             .or_else(|| find_transcript(home, session_id))
         {
             Some(file) => file,
-            None => return Ok(None),
+            None => return Ok((None, None)),
         };
         let Ok(size) = fs::metadata(&file).map(|m| m.len()) else {
-            self.known.remove(session_id);
-            return Ok(None);
+            // Gone from where it was (move_thread moves the conversation to another project folder): looked for again.
+            return match self.known.remove(session_id) {
+                Some(_) => self.read_now(home, session_id),
+                None => Ok((None, None)),
+            };
         };
         if let Some(prior) = prior.filter(|p| p.size == size) {
-            return Ok(prior.title.clone());
+            return Ok((prior.title.clone(), prior.custom.clone()));
         }
         // Grown: only what was added (a title there is newer); otherwise the end of the file.
         let grown = prior.filter(|p| size > p.size);
@@ -80,15 +107,17 @@ impl TranscriptTitles {
             text = js::after_first_line(&text).to_string();
         }
         let title = latest_title(&text).or_else(|| grown.and_then(|p| p.title.clone()));
+        let custom = latest_custom_title(&text).or_else(|| grown.and_then(|p| p.custom.clone()));
         self.known.insert(
             session_id.to_string(),
             Known {
                 file,
                 size,
                 title: title.clone(),
+                custom: custom.clone(),
             },
         );
-        Ok(title)
+        Ok((title, custom))
     }
 }
 
@@ -146,7 +175,19 @@ mod tests {
         assert_eq!(titles.read(dir.path(), "s").as_deref(), Some("first"));
         writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"renamed\"}}").unwrap();
         assert_eq!(titles.read(dir.path(), "s").as_deref(), Some("renamed"));
+        writeln!(handle, "{{\"type\":\"ai-title\",\"aiTitle\":\"later\"}}").unwrap();
+        assert_eq!(titles.read(dir.path(), "s").as_deref(), Some("later"));
+        assert_eq!(titles.read_custom(dir.path(), "s").as_deref(), Some("renamed"));
         assert_eq!(titles.read(dir.path(), "missing"), None);
+        // Moved to another project folder (move_thread), then renamed: found again in the same call.
+        drop(handle);
+        let moved = dir.path().join("projects/q/s.jsonl");
+        fs::create_dir_all(moved.parent().unwrap()).unwrap();
+        fs::rename(&file, &moved).unwrap();
+        let mut handle = File::options().append(true).open(&moved).unwrap();
+        writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"moved\"}}").unwrap();
+        assert_eq!(titles.read_custom(dir.path(), "s").as_deref(), Some("moved"));
+        fs::rename(&moved, &file).unwrap();
         drop(handle);
         fs::remove_file(&file).unwrap();
         assert_eq!(titles.read(dir.path(), "s"), None);

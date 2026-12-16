@@ -270,6 +270,7 @@ sealed partial class ShellController
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
+        AdoptRenames(now);
         SyncNames();
         SyncGoals();
         SyncModelChanges();
@@ -358,12 +359,73 @@ sealed partial class ShellController
                 _ = RenameRunningAsync(record, name);
     }
 
+    /// <summary>How long after the user sent something in a thread its transcript is checked for a /rename: an Enter held
+    /// while Reframe typed a message, or a title written late, is still seen. The reads are incremental.</summary>
+    static readonly TimeSpan RenameWatch = TimeSpan.FromSeconds(60);
+
+    readonly HashSet<string> readingTitles = [];
+
+    /// <summary>The name Claude Code had when Reframe last typed /rename into each thread, and when: its transcript may still
+    /// end with that old title for a moment, so that title (only that one) is not adopted for <see cref="RenameSettle"/>.</summary>
+    readonly Dictionary<string, (string? Old, DateTimeOffset At)> toldName = [];
+
+    static readonly TimeSpan RenameSettle = TimeSpan.FromSeconds(30);
+
+    /// <summary>A /rename the user typed in a Claude or ChatGPT thread's CLI renames the thread here too: the threads the
+    /// user sent something in within <see cref="RenameWatch"/> are checked for a new custom title in their transcript.
+    /// Not while a rename made here is still to be told to the CLI or being typed: that one wins.</summary>
+    void AdoptRenames(DateTimeOffset now)
+    {
+        var sent = InputGuard.SentSince(now - RenameWatch);
+        if (sent.Count == 0 || Fixture is not null || !Writable || Services is not { } services) return;
+        foreach (var id in sent)
+            if (State.Sessions.TryGetValue(id, out var record) && record.Launch.Provider != "gemini"
+                && record.ClaudeSessionId is { Length: > 0 } && WslPaths.Parse(record.Cwd, WslShare) is null
+                && !readingTitles.Contains(id) && !renaming.Contains(id) && ShellActions.NameToSync(record) is null)
+                _ = AdoptRenameAsync(services, record);
+    }
+
+    async Task AdoptRenameAsync(HostServices services, SessionRecord record)
+    {
+        readingTitles.Add(record.Id);
+        try
+        {
+            var asked = ShellActions.NamesOf(record);
+            var conversation = record.ClaudeSessionId!;
+            var title = ShellActions.TitleName(await services.TitleAsync(ClaudeRegistry.Home(), conversation, custom: true));
+            if (title is null || record.ClaudeSessionId != conversation || renaming.Contains(record.Id)
+                || !State.Sessions.ContainsKey(record.Id)) return;
+            if (toldName.TryGetValue(record.Id, out var told) && DateTimeOffset.Now - told.At < RenameSettle && title == told.Old) return;
+            var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+            // An automatic label (the folder's name) is not a name another thread is addressed by yet: checked too.
+            if (ThreadsNamed(record.Id, title).Any(r => Runs(r.Id)))
+            {
+                Trace.WriteLine($"rename: {record.Id} renamed \"{title}\" in its CLI, not adopted: a running thread has that name");
+                return;
+            }
+            if (!ShellActions.AdoptClaudeTitle(record, title, asked)) return;
+            SaveSoon();
+            NameChanged(record.Id);
+            Trace.WriteLine($"rename: {record.Id} renamed in its CLI, from \"{label}\" to \"{record.Name}\"");
+        }
+        catch (HostServiceException e)
+        {
+            Trace.WriteLine($"rename: {record.Id} title not read: {e.Message}");
+        }
+        finally
+        {
+            readingTitles.Remove(record.Id);
+        }
+    }
+
     async Task RenameRunningAsync(SessionRecord record, string name)
     {
         renaming.Add(record.Id);
         try
         {
+            var old = record.ClaudeName;
             if (!await TypeIntoAsync(record.Id, "/rename " + name)) return;
+            toldName[record.Id] = (old, DateTimeOffset.Now);
             if (record.Name == name) ShellActions.NameSynced(record, name);
             SaveSoon();
             Trace.WriteLine($"rename: {record.Id} told its name");

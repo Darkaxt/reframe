@@ -214,6 +214,39 @@ public class ShellActionTests
     }
 
     [Fact]
+    public void A_rename_typed_in_the_cli_becomes_the_thread_name()
+    {
+        // Started with --name "Splunk Voyager Auditor", then /rename in its CLI.
+        var started = new SessionRecord { Id = "a", Name = "Splunk Voyager Auditor" };
+        Assert.False(ShellActions.AdoptClaudeTitle(started, "Splunk Voyager Auditor"));
+        Assert.True(ShellActions.AdoptClaudeTitle(started, " SplunkVoyager Auditor "));
+        Assert.Equal("SplunkVoyager Auditor", started.Name);
+        Assert.Null(ShellActions.NameToSync(started));
+        Assert.False(ShellActions.AdoptClaudeTitle(started, "SplunkVoyager Auditor"));
+        Assert.False(ShellActions.AdoptClaudeTitle(started, null));
+        // Renamed here but not told yet: the CLI's old title does not undo it.
+        var state = Full();
+        var s1 = state.Sessions["s1"];
+        ShellActions.Rename(state, "s1", "DualSouls");
+        Assert.False(ShellActions.AdoptClaudeTitle(s1, s1.ClaudeName));
+        Assert.Equal("DualSouls", s1.Name);
+        Assert.False(ShellActions.AdoptClaudeTitle(s1, "Other"));
+        Assert.Equal("DualSouls", s1.Name);
+        // Asked for while A was the name, answered after a rename here to B was told to the CLI: B stays.
+        var raced = new SessionRecord { Id = "r", Name = "A" };
+        ShellActions.NameSynced(raced, "A");
+        var asked = ShellActions.NamesOf(raced);
+        raced.Name = "B";
+        ShellActions.NameSynced(raced, "B");
+        Assert.False(ShellActions.AdoptClaudeTitle(raced, "A", asked));
+        Assert.Equal(("B", "B"), (raced.Name, raced.ClaudeName));
+        Assert.True(ShellActions.AdoptClaudeTitle(raced, "C", ShellActions.NamesOf(raced)));
+        Assert.Equal("C", raced.Name);
+        Assert.Equal("x", ShellActions.TitleName(" " + new string('x', 1) + " "));
+        Assert.Null(ShellActions.TitleName("  "));
+    }
+
+    [Fact]
     public void Permission_mode_is_set_for_the_next_start_and_default_clears_it()
     {
         var state = Full();

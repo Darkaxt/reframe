@@ -33,6 +33,8 @@ public static class ShellActions
             record.HasClaudeName = true;
         }
         record.Name = trimmed.Length > 0 ? trimmed : null;
+        // What the user sent before is older than this rename: its transcript's title is no longer checked for one.
+        InputGuard.ForgetSent(sessionId);
         return true;
     }
 
@@ -41,6 +43,34 @@ public static class ShellActions
     /// coordinator's records) follows Reframe's.</summary>
     public static string? NameToSync(SessionRecord record) =>
         record.HasClaudeName && record.Name is { } name && record.ClaudeName != name ? name : null;
+
+    /// <summary>A session's names as they were when its title was asked for.</summary>
+    public readonly record struct Names(string? Name, string? ClaudeName, bool HasClaudeName);
+
+    public static Names NamesOf(SessionRecord record) => new(record.Name, record.ClaudeName, record.HasClaudeName);
+
+    /// <summary>A custom title as a thread name: trimmed, at most 100 characters; null when empty.</summary>
+    public static string? TitleName(string? title)
+    {
+        var trimmed = title?.Trim() ?? "";
+        return trimmed.Length == 0 ? null : trimmed.Length > 100 ? trimmed[..100].TrimEnd() : trimmed;
+    }
+
+    /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
+    /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
+    /// rename here wins), nor when the names changed since the title was asked for (<paramref name="asked"/>: a rename
+    /// here meanwhile, told or not, is newer), nor when it already is the name; true when the name changed.</summary>
+    public static bool AdoptClaudeTitle(SessionRecord record, string? title, Names? asked = null)
+    {
+        if (TitleName(title) is not { } trimmed) return false;
+        if (asked is { } before && before != NamesOf(record)) return false;
+        if (record.HasClaudeName && record.ClaudeName == trimmed) return false;
+        if (NameToSync(record) is not null) return false;
+        NameSynced(record, trimmed);
+        if (record.Name == trimmed) return false;
+        record.Name = trimmed;
+        return true;
+    }
 
     /// <summary>Records that Claude Code has <paramref name="name"/> now (told by /rename or started with --name).</summary>
     public static void NameSynced(SessionRecord record, string name)

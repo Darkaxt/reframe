@@ -25,6 +25,28 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void A_sent_prompt_is_checked_for_a_while()
+    {
+        var id = "sent-" + Guid.NewGuid().ToString("N");
+        var t = DateTimeOffset.Now;
+        InputGuard.NoteUser(id, "/rename x", t);
+        Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        InputGuard.NoteUser(id, "\r", t);
+        // Seen at every check within the time (an Enter held or a transcript written late), then forgotten.
+        Assert.Contains(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        Assert.Contains(id, InputGuard.SentSince(t));
+        Assert.DoesNotContain(id, InputGuard.SentSince(t + TimeSpan.FromSeconds(1)));
+        Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        // A rename made in Reframe after the Enter: that Enter is no longer checked (it would read the old title).
+        InputGuard.NoteUser(id, "\r", t);
+        var state = new AppState();
+        state.Sessions[id] = new SessionRecord { Id = id, Name = "A" };
+        ShellActions.Rename(state, id, "B");
+        Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
+        InputGuard.Forget(id);
+    }
+
+    [Fact]
     public void The_terminals_answers_to_the_programs_queries_are_not_the_user_writing()
     {
         var t = DateTimeOffset.Now;

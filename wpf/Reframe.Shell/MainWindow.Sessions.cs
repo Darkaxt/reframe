@@ -49,6 +49,12 @@ public partial class MainWindow
             Strings.T("takeover.detail"), Strings.T("takeover.confirm"));
     }
 
+    /// <summary>The session was renamed: its tile's label shows the name.</summary>
+    public void NameChanged(string sessionId)
+    {
+        if (!discarded && tiles.TryGetValue(sessionId, out var view)) view.Label.Text = LabelOf(sessionId);
+    }
+
     /// <summary>The session started, ended or failed: its tile shows its terminal or the card anew.</summary>
     public void SessionChanged(string sessionId)
     {

@@ -127,11 +127,18 @@ impl Transcripts {
             }
             "title" => {
                 let session_id = session_id(params)?;
+                // custom: only the name the user gave (--name, /rename), not an AI title, answered as { custom }: an
+                // older host ignores the flag and answers a plain title, which may be an AI title.
+                let custom = params.get("custom").and_then(Value::as_bool) == Some(true);
                 let titles = self.home(&home).titles.clone();
                 let path = PathBuf::from(&home);
                 Box::new(move || {
                     let mut titles = titles.lock().unwrap_or_else(PoisonError::into_inner);
-                    Ok(json!(titles.read(&path, &session_id)))
+                    Ok(if custom {
+                        json!({ "custom": titles.read_custom(&path, &session_id) })
+                    } else {
+                        json!(titles.read(&path, &session_id))
+                    })
                 })
             }
             "invalidate" => {

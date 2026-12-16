@@ -167,6 +167,17 @@ sealed partial class ShellController
         return SidebarDrop.TryDrop(record, target, State.Sessions, out store);
     }
 
+    /// <summary>A thread was renamed: its tile's label, the list, the tray and threads.json show it now; the tile itself
+    /// (its terminal, a chat view's unsent text) stays as it is.</summary>
+    void NameChanged(string sessionId)
+    {
+        foreach (var window in windows.Values) window.NameChanged(sessionId);
+        CaptureWindow?.NameChanged(sessionId);
+        ListChanged();
+        RefreshTray();
+        WriteThreadMap();
+    }
+
     void SessionChanged(string sessionId)
     {
         foreach (var window in windows.Values) window.SessionChanged(sessionId);

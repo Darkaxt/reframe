@@ -44,7 +44,7 @@ sealed partial class ShellController
         }
         if (!ShellActions.Rename(State, target.Id, to)) return "not renamed: the thread is gone";
         Save();
-        SessionChanged(target.Id);
+        NameChanged(target.Id);
         SyncNames();
         Trace.WriteLine($"rename: {target.Id} renamed to \"{to}\"");
         return $"renamed from \"{label}\" to \"{to}\"";
