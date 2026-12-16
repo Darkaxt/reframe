@@ -6,11 +6,15 @@
   "inputHashes": [
     {
       "file": "docs/releases/v0.11.0-claudegpt.227.md",
-      "sha256": "baa7be2aae29678b0dd4f7ca60d058a20889fc14a8f4f788783de240ad98998d"
+      "sha256": "79b061ced27cd416afd651a169802f5c2c19a8656900e6205481b71d4618179a"
     },
     {
       "file": "package.json",
       "sha256": "d3183c1c480806d1f8284296c7d4fe3563a92319f1e781a8e7681bc54b94ea74"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/HostConnection.cs",
+      "sha256": "c6bdd2faebbe87bb5e780ae2e13bdb39f71e253729813675057434211dace7b1"
     },
     {
       "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
@@ -22,7 +26,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/StateStore.cs",
-      "sha256": "cf2357b36ba4805f0535a810566ac3994ff339e5d44c1f2f6882803f325ff1ed"
+      "sha256": "652fa406708d2f837f4b09609598f51482e4cb5bc68358f4a4d444074b832320"
     },
     {
       "file": "wpf/Reframe.Shell.Core/UiFaults.cs",
@@ -31,10 +35,6 @@
     {
       "file": "wpf/Reframe.Shell.Core/UnsentDrafts.cs",
       "sha256": "37df45e1b4943da6955a515a2742174969c6f92862e04921bae26173366a1f41"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
-      "sha256": "2b7c0ef71b237b0a07b2c1447b71cc4a7fa2d926b132c5703d30d00f45c3d69d"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/UiFaultsTests.cs",
@@ -50,11 +50,11 @@
     },
     {
       "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "7988629d9459b23b6d4cec97ec72cf41742c137cc1943c86c3434d7c7d8bc169"
+      "sha256": "1e606e6d058f04ad9fa337f6025f76d6fa6d18b5bb37418693c64f1e43913e3c"
     },
     {
       "file": "wpf/Reframe.Shell/HostTerminalConnection.cs",
-      "sha256": "44f142b90ab0bce483a3eb08d3b5a88bf8c8e12e61199521911518644eaeac73"
+      "sha256": "5f498f3c8f253f6278423909c982bb9cdb367e85ebed49cae46b2c6496fac5e8"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Models.cs",
@@ -74,7 +74,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "d70c6f9b312c79daa8ca1cd8742b4c7e38c567a0f075406b9f59b147f60b0baa"
+      "sha256": "8c4b6e1c65a7c0f07319e29dbda8d4c73a5bc6ffc89f2aff58ad2e59a91fd860"
     }
   ],
   "checksNotYetRun": [

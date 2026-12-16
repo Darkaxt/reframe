@@ -140,6 +140,8 @@ sealed class HostTerminalConnection : ITerminalConnection
             try
             {
                 await view.InputAsync(data);
+                // A write that failed closed the connection (HostConnection swallows it): not reported as written.
+                if (!view.Connected) throw new System.IO.IOException("the pty host connection closed while the input was written");
                 done.TrySetResult();
             }
             catch (Exception e)

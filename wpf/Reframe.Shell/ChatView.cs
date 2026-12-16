@@ -117,7 +117,7 @@ sealed class ChatView : Border
                 Refresh(true);
                 ShowPending(true);
             }
-            else status.Text = "Not sent: the session is not running, Reframe is typing into it or stopping. Try again.";
+            else status.Text = "Not sent: the session is not running, Reframe is typing into it or stopping, or the connection closed while writing (check the session before sending again).";
             input.Focus();
         }
         input.PreviewKeyDown += (_, e) =>
