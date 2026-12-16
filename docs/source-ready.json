@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "3697b45f3bebcf48661cb45c6831c241a6565b83",
+  "sourceBase": "174ffcbbd0b3438a3f96e383d304ffbe68c9a49c",
   "scope": "A /rename typed in a thread's CLI renames the thread in Reframe",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.224.md",
-      "sha256": "d20dd1de83bf89d9c8c3b5924f90de0e0fb80902f6389d29c83810f08d0e7ae8"
+      "sha256": "f74153cbbd9be355bd50ac5da8df94d6379e810b94cdbe9c2fb39a2fd548c9d6"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -66,7 +66,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "a85669cc2f03eff11f4db8f4d2e43bdfb70ee7e0032fc71c4e1b3d68b5bdb8d1"
+      "sha256": "71465f81919819f94e6891f14f48bda8256f525576a1520137d131bbe2a37f8f"
     }
   ],
   "checksNotYetRun": [
