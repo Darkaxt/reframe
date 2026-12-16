@@ -465,13 +465,56 @@ fn model_label(id: &str) -> String {
     std::iter::once(base).chain(rest).collect::<Vec<_>>().join(" ")
 }
 
-fn provider_settings(provider: Option<&str>, tiers: Option<&Value>) -> Map<String, Value> {
+/// The context window Claude Code assumes for a model it does not know, and the one Reframe gives a ChatGPT thread
+/// whose model the Codex catalog does not list.
+const FALLBACK_CONTEXT_WINDOW: u64 = 272_000;
+
+/// A ChatGPT thread's context window: the model's `context_window` in the Codex model catalog
+/// (`<CODEX_HOME or USERPROFILE/.codex>/models_cache.json`), the same limit the proxy's Codex backend enforces, so the
+/// thread compacts where its model's window ends rather than at one window for every model. The proxy's variants
+/// (`-fast`, `-daybreak`) and Claude Code's `[1m]` tag are the base model's window. None when the catalog does not
+/// list the model.
+fn codex_context_window(fs: &dyn PlanFs, env: &Env, model: Option<&str>) -> Option<u64> {
+    let model = model?.trim().to_ascii_lowercase();
+    let mut model = model.strip_suffix("[1m]").unwrap_or(&model).to_owned();
+    for suffix in ["-fast", "-daybreak"] {
+        if let Some(base) = model.strip_suffix(suffix) {
+            model = base.to_owned();
+        }
+    }
+    let var = |name: &str| {
+        env.iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .and_then(|(_, v)| v.as_str())
+            .filter(|v| !v.is_empty())
+    };
+    let home = match var("CODEX_HOME") {
+        Some(home) => home.to_owned(),
+        None => win32_join(&[var("USERPROFILE")?, ".codex"]),
+    };
+    let catalog: Value = serde_json::from_str(&fs.read_file(&win32_join(&[&home, "models_cache.json"]))?).ok()?;
+    catalog
+        .get("models")?
+        .as_array()?
+        .iter()
+        .find(|m| str_of(m, "slug").is_some_and(|slug| slug.eq_ignore_ascii_case(&model)))?
+        .get("context_window")?
+        .as_u64()
+        .filter(|w| *w > 0)
+}
+
+/// The session settings for the thread's provider. A ChatGPT thread gets its model's context window
+/// (`window`, else [`FALLBACK_CONTEXT_WINDOW`]) as both the window Claude Code assumes for the model
+/// (CLAUDE_CODE_MAX_CONTEXT_TOKENS) and where it compacts (CLAUDE_CODE_AUTO_COMPACT_WINDOW); a Claude thread is
+/// left to Claude Code's own default for its model.
+fn provider_settings(provider: Option<&str>, tiers: Option<&Value>, window: Option<u64>) -> Map<String, Value> {
     let mut out = Map::new();
     if provider != Some("anthropic") {
-        let env = tier_env(tiers);
-        if !env.is_empty() {
-            out.insert("env".into(), Value::Object(env));
-        }
+        let mut env = tier_env(tiers);
+        let window = window.unwrap_or(FALLBACK_CONTEXT_WINDOW).to_string();
+        env.insert("CLAUDE_CODE_MAX_CONTEXT_TOKENS".into(), json!(window));
+        env.insert("CLAUDE_CODE_AUTO_COMPACT_WINDOW".into(), json!(window));
+        out.insert("env".into(), Value::Object(env));
         return out;
     }
     let env: Map<String, Value> = ROUTING_ENV
@@ -499,10 +542,9 @@ fn hook_settings_json(
     port: u64,
     token: &str,
     session_id: &str,
-    provider: Option<&str>,
     status_line: Option<Value>,
     message_tag: Option<Value>,
-    tiers: Option<&Value>,
+    provider_settings: Map<String, Value>,
 ) -> String {
     let id = encode_uri_component(session_id);
     let mut hooks = Map::new();
@@ -540,7 +582,7 @@ fn hook_settings_json(
     if let Some(line) = status_line {
         out.insert("statusLine".into(), line);
     }
-    out.extend(provider_settings(provider, tiers));
+    out.extend(provider_settings);
     serde_json::to_string_pretty(&Value::Object(out)).unwrap_or_default()
 }
 
@@ -1055,6 +1097,11 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
 
     let wsl = input.get("wsl").filter(|w| w.is_object());
     let share = wsl.and_then(|w| str_of(w, "share")).unwrap_or("");
+    let window = if provider == Some("anthropic") || provider == Some("gemini") {
+        None
+    } else {
+        codex_context_window(fs, &env, session.get("launch").and_then(|l| nonempty(l, "model")))
+    };
 
     // A Gemini thread: agy, in a Windows folder.
     if provider == Some("gemini") {
@@ -1131,7 +1178,7 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         }
         args.push(json!(format!("PATH={}", str_of(info, "path").unwrap_or(""))));
         args.push(json!(info_claude));
-        let wsl_settings = provider_settings(provider, input.get("tierModels"));
+        let wsl_settings = provider_settings(provider, input.get("tierModels"), window);
         let settings =
             (!wsl_settings.is_empty()).then(|| serde_json::to_string(&Value::Object(wsl_settings)).unwrap_or_default());
         args.extend(
@@ -1185,10 +1232,9 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         port,
         token,
         &id,
-        provider,
         status_line,
         relay.map(|relay| message_tag_hook(relay, provider)),
-        input.get("tierModels"),
+        provider_settings(provider, input.get("tierModels"), window),
     );
     let args = match &claude.via_cmd {
         Some(script) => json!(cmd_command_line(
@@ -1278,8 +1324,15 @@ mod tests {
     #[test]
     fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
         let tiers = json!({ "opus": "gpt-6.2-sol", "sonnet": "gpt-6.1-terra", "haiku": "gpt-6-luna" });
-        let content: Value =
-            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, Some(&tiers))).unwrap();
+        let content: Value = serde_json::from_str(&hook_settings_json(
+            4100,
+            "tok",
+            "s",
+            None,
+            None,
+            provider_settings(None, Some(&tiers), None),
+        ))
+        .unwrap();
         let env = &content["env"];
         assert_eq!(env["ANTHROPIC_DEFAULT_OPUS_MODEL"], "gpt-6.2-sol[1m]");
         assert_eq!(env["ANTHROPIC_CUSTOM_MODEL_OPTION"], "gpt-6.2-sol[1m]");
@@ -1287,28 +1340,70 @@ mod tests {
         assert_eq!(env["ANTHROPIC_DEFAULT_SONNET_MODEL"], "gpt-6.1-terra[1m]");
         assert_eq!(env["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "gpt-6-luna[1m]");
         assert_eq!(env["ANTHROPIC_SMALL_FAST_MODEL"], "gpt-6-luna[1m]");
-        // Without a catalog the user's settings decide; Anthropic threads keep their own routing.
-        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, None)).unwrap();
-        assert!(none.get("env").is_none());
+        // Without a tier catalog the user's settings decide the aliases; the window still has its fallback.
+        let none: Value = serde_json::from_str(&hook_settings_json(
+            4100,
+            "tok",
+            "s",
+            None,
+            None,
+            provider_settings(None, None, None),
+        ))
+        .unwrap();
+        assert!(none["env"].get("ANTHROPIC_DEFAULT_OPUS_MODEL").is_none());
+        assert_eq!(none["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "272000");
         let anthropic: Value = serde_json::from_str(&hook_settings_json(
             4100,
             "tok",
             "s",
-            Some("anthropic"),
             None,
             None,
-            Some(&tiers),
+            provider_settings(Some("anthropic"), Some(&tiers), None),
         ))
         .unwrap();
         assert_eq!(anthropic["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "");
+        assert!(anthropic["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none());
+        assert!(anthropic["env"].get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").is_none());
         assert_eq!(model_label("gpt-6-luna"), "GPT-6 Luna");
+    }
+
+    #[test]
+    fn chatgpt_threads_compact_at_their_models_codex_window() {
+        let fs = FixtureFs(json!({ "files": {
+            "C:\\Users\\u\\.codex\\models_cache.json": r#"{"models":[
+                {"slug":"gpt-6.2-sol","context_window":500000},
+                {"slug":"gpt-6.3-astra","context_window":272000}]}"#,
+            "D:\\codex\\models_cache.json": r#"{"models":[{"slug":"gpt-6.2-sol","context_window":400000}]}"#
+        } }));
+        let mut env = Env::new();
+        env.insert("USERPROFILE".into(), json!("C:\\Users\\u"));
+        assert_eq!(codex_context_window(&fs, &env, Some("gpt-6.2-sol")), Some(500_000));
+        assert_eq!(
+            codex_context_window(&fs, &env, Some("gpt-6.2-sol-fast[1m]")),
+            Some(500_000)
+        );
+        assert_eq!(codex_context_window(&fs, &env, Some("gpt-6.3-astra")), Some(272_000));
+        assert_eq!(codex_context_window(&fs, &env, Some("gpt-9-unknown")), None);
+        assert_eq!(codex_context_window(&fs, &env, None), None);
+        env.insert("CODEX_HOME".into(), json!("D:\\codex"));
+        assert_eq!(codex_context_window(&fs, &env, Some("gpt-6.2-sol")), Some(400_000));
+        let settings = provider_settings(Some("openai"), None, Some(500_000));
+        assert_eq!(settings["env"]["CLAUDE_CODE_MAX_CONTEXT_TOKENS"], "500000");
+        assert_eq!(settings["env"]["CLAUDE_CODE_AUTO_COMPACT_WINDOW"], "500000");
     }
 
     #[test]
     fn messages_to_other_threads_are_tagged_by_the_host() {
         let hook = message_tag_hook("C:/h/reframe-host.exe", None);
-        let content: Value =
-            serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, Some(hook), None)).unwrap();
+        let content: Value = serde_json::from_str(&hook_settings_json(
+            4100,
+            "tok",
+            "s",
+            None,
+            Some(hook),
+            provider_settings(None, None, None),
+        ))
+        .unwrap();
         let pre = &content["hooks"]["PreToolUse"][0];
         assert_eq!(pre["matcher"], json!("SendMessage"));
         assert_eq!(
@@ -1321,7 +1416,15 @@ mod tests {
             .unwrap()
             .ends_with(" anthropic"));
         assert_eq!(content["hooks"]["PreToolUse"][1]["matcher"], json!("CronCreate"));
-        let none: Value = serde_json::from_str(&hook_settings_json(4100, "tok", "s", None, None, None, None)).unwrap();
+        let none: Value = serde_json::from_str(&hook_settings_json(
+            4100,
+            "tok",
+            "s",
+            None,
+            None,
+            provider_settings(None, None, None),
+        ))
+        .unwrap();
         let cron = &none["hooks"]["PreToolUse"];
         assert_eq!(cron.as_array().unwrap().len(), 2);
         assert_eq!(cron[1]["matcher"], json!(DELETE_GUARD_MATCHER));
