@@ -109,13 +109,17 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         }
         "tools/call" if message["params"]["name"] == "message_thread" => {
             let arguments = &message["params"]["arguments"];
-            if let (Some(tasks), Some(to), Some(text)) =
-                (tasks, arguments["name"].as_str(), arguments["message"].as_str())
+            let mut result = wake(arguments, arguments["wake"].as_bool().unwrap_or(false), post);
+            // A verdict line in a message Reframe took goes in the audit ledger (request_audit), and the answer says so.
+            if let (Some(tasks), Some(text), false) = (tasks, arguments["message"].as_str(), result["isError"] == true)
             {
-                // An auditor's verdict to its manager goes in the audit ledger (request_audit).
-                crate::audit::note_verdict(tasks, to, text, tasks::now_ms());
+                if let Some(note) = crate::audit::note_verdict(tasks, text, tasks::now_ms()) {
+                    if let Some(Value::String(answer)) = result.pointer_mut("/content/0/text") {
+                        answer.push_str(&note);
+                    }
+                }
             }
-            wake(arguments, arguments["wake"].as_bool().unwrap_or(false), post)
+            result
         }
         "tools/call" if message["params"]["name"] == "wake_thread" => wake(&message["params"]["arguments"], true, post),
         "tools/call" if message["params"]["name"] == "read_thread" => read(&message["params"]["arguments"], post),

@@ -67,9 +67,9 @@ public class ShellCoreTests
         Assert.Equal("busy", (await changed.Task.WaitAsync(Wait)).Status);
         Assert.Equal("A title", await services.TitleAsync(@"C:\claude", "c1"));
         // A custom title is only one answered as { custom }; an older host's plain title may be an AI title.
-        Assert.Equal((null, null), HostServices.CustomTitles(System.Text.Json.Nodes.JsonValue.Create("A title")));
-        Assert.Equal(("Mine", "Old"), HostServices.CustomTitles(System.Text.Json.Nodes.JsonNode.Parse("""{"custom":"Mine","before":"Old"}""")));
-        Assert.Equal((null, null), HostServices.CustomTitles(System.Text.Json.Nodes.JsonNode.Parse("""{"custom":null}""")));
+        Assert.Equal(new CustomTitle(null, null, null), HostServices.CustomTitles(System.Text.Json.Nodes.JsonValue.Create("A title")));
+        Assert.Equal(new CustomTitle("Mine", 900, 400), HostServices.CustomTitles(System.Text.Json.Nodes.JsonNode.Parse("""{"custom":"Mine","size":900,"changedAfter":400}""")));
+        Assert.Equal(new CustomTitle(null, null, null), HostServices.CustomTitles(System.Text.Json.Nodes.JsonNode.Parse("""{"custom":null}""")));
 
         var failed = await Assert.ThrowsAsync<HostServiceException>(() => connection.CallAsync("nope", "x"));
         Assert.Equal("unknown-method", failed.Code);

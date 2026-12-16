@@ -52,8 +52,7 @@ struct Known {
     size: u64,
     title: Option<String>,
     custom: Option<String>,
-    /// The custom title the session had before its current one (they differ).
-    before: Option<String>,
+    changed_after: u64,
 }
 
 /// A session's titles as read now.
@@ -62,8 +61,11 @@ pub struct Titles {
     pub title: Option<String>,
     /// The current custom title (`--name` or `/rename`), ignoring AI titles.
     pub custom: Option<String>,
-    /// The custom title before that one, as far as the read part of the transcript shows.
-    pub before: Option<String>,
+    /// The transcript's size when read.
+    pub size: u64,
+    /// The current custom title was written after this offset (the start of the read that first saw it): a title
+    /// written after a moment whose size was `s` has `changed_after >= s`.
+    pub changed_after: u64,
 }
 
 /// Titles per Claude session id of one Claude Code folder, as TranscriptTitles keeps them.
@@ -84,12 +86,12 @@ impl TranscriptTitles {
     /// The session's current custom title (`--name` or `/rename`), ignoring AI titles. None when the transcript cannot
     /// be read now: what was read before may be older than a rename made since, and the caller adopts the answer.
     pub fn read_custom(&mut self, home: &Path, session_id: &str) -> Option<String> {
-        self.read_titles(home, session_id).custom
+        self.read_titles(home, session_id).and_then(|t| t.custom)
     }
 
-    /// The session's titles now; nothing when the transcript cannot be read now (see read_custom).
-    pub fn read_titles(&mut self, home: &Path, session_id: &str) -> Titles {
-        self.read_now(home, session_id).unwrap_or_default()
+    /// The session's titles now; None when the transcript cannot be read now (see read_custom).
+    pub fn read_titles(&mut self, home: &Path, session_id: &str) -> Option<Titles> {
+        self.read_now(home, session_id).ok()
     }
 
     fn read_now(&mut self, home: &Path, session_id: &str) -> io::Result<Titles> {
@@ -112,7 +114,8 @@ impl TranscriptTitles {
             return Ok(Titles {
                 title: prior.title.clone(),
                 custom: prior.custom.clone(),
-                before: prior.before.clone(),
+                size,
+                changed_after: prior.changed_after,
             });
         }
         // Grown: only what was added (a title there is newer); otherwise the end of the file.
@@ -126,10 +129,11 @@ impl TranscriptTitles {
             text = js::after_first_line(&text).to_string();
         }
         let title = latest_title(&text).or_else(|| grown.and_then(|p| p.title.clone()));
-        let (mut custom, mut before) = grown.map(|p| (p.custom.clone(), p.before.clone())).unwrap_or_default();
+        let (mut custom, mut changed_after) = grown.map(|p| (p.custom.clone(), p.changed_after)).unwrap_or_default();
         for next in custom_titles(&text) {
             if custom.as_deref() != Some(next.as_str()) {
-                before = custom.replace(next);
+                custom = Some(next);
+                changed_after = start;
             }
         }
         self.known.insert(
@@ -139,10 +143,15 @@ impl TranscriptTitles {
                 size,
                 title: title.clone(),
                 custom: custom.clone(),
-                before: before.clone(),
+                changed_after,
             },
         );
-        Ok(Titles { title, custom, before })
+        Ok(Titles {
+            title,
+            custom,
+            size,
+            changed_after,
+        })
     }
 }
 
@@ -203,15 +212,15 @@ mod tests {
         writeln!(handle, "{{\"type\":\"ai-title\",\"aiTitle\":\"later\"}}").unwrap();
         assert_eq!(titles.read(dir.path(), "s").as_deref(), Some("later"));
         assert_eq!(titles.read_custom(dir.path(), "s").as_deref(), Some("renamed"));
-        // Renamed to B, then back to the first name: the title before tells the new "renamed" from the old one.
-        writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"B\"}}").unwrap();
+        // A repeated title is not a change; renamed to B and back after a moment: written after it.
+        writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"renamed\"}}").unwrap();
+        let moment = titles.read_titles(dir.path(), "s").unwrap();
+        assert!(moment.changed_after < moment.size);
         writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"B\"}}").unwrap();
         writeln!(handle, "{{\"type\":\"custom-title\",\"customTitle\":\"renamed\"}}").unwrap();
-        let read = titles.read_titles(dir.path(), "s");
-        assert_eq!(
-            (read.custom.as_deref(), read.before.as_deref()),
-            (Some("renamed"), Some("B"))
-        );
+        let read = titles.read_titles(dir.path(), "s").unwrap();
+        assert_eq!(read.custom.as_deref(), Some("renamed"));
+        assert!(read.changed_after >= moment.size);
         assert_eq!(titles.read(dir.path(), "missing"), None);
         // Moved to another project folder (move_thread), then renamed: found again in the same call.
         drop(handle);

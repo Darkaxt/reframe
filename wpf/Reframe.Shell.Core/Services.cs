@@ -21,6 +21,9 @@ public sealed record SessionStatus(string SessionId, int Instance, string Status
 
 public sealed record TranscriptItem(string SessionId, double ModifiedAt, string? Cwd, string? Title);
 
+/// <summary>A session's custom title and where it was written (<see cref="HostServices.CustomTitles"/>).</summary>
+public sealed record CustomTitle(string? Title, long? Size, long? ChangedAfter);
+
 /// <summary>The v1 services the shell uses: <c>sessions</c>, <c>transcripts</c> and <c>state</c> (read only, for now).</summary>
 public sealed class HostServices
 {
@@ -116,12 +119,14 @@ public sealed class HostServices
 
     /// <summary>Claude Code's title of a session, or null; with <paramref name="custom"/> only the name the user gave it
     /// (--name or /rename), not an AI title.</summary>
-    /// <summary>A custom title answer, <c>{ custom, before }</c>: the session's custom title and the one it had before. An
-    /// older host ignores the flag and answers its latest title as a plain string, which may be an AI title: none then.</summary>
-    public static (string? Title, string? Before) CustomTitles(JsonNode? result)
+    /// <summary>A custom title answer, <c>{ custom, size, changedAfter }</c>: the session's custom title, the transcript's
+    /// size and the offset after which that title was written (none known when it could not be read). An older host
+    /// ignores the flag and answers its latest title as a plain string, which may be an AI title: none then.</summary>
+    public static CustomTitle CustomTitles(JsonNode? result)
     {
         static string? Text(JsonNode? node) => node is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
-        return result is JsonObject o ? (Text(o["custom"]), Text(o["before"])) : (null, null);
+        static long? Number(JsonNode? node) => node is JsonValue v && v.TryGetValue<long>(out var n) ? n : null;
+        return result is JsonObject o ? new(Text(o["custom"]), Number(o["size"]), Number(o["changedAfter"])) : new(null, null, null);
     }
 
     public async Task<string?> TitleAsync(string home, string claudeSessionId)
@@ -132,10 +137,10 @@ public sealed class HostServices
     }
 
     /// <summary><c>transcripts.title { custom: true }</c>: the name the user gave the session (--name, /rename), never an AI
-    /// title, and the custom title before it.</summary>
-    public async Task<(string? Title, string? Before)> CustomTitleAsync(string home, string claudeSessionId)
+    /// title, with where it was written (<see cref="CustomTitles"/>).</summary>
+    public async Task<CustomTitle> CustomTitleAsync(string home, string claudeSessionId)
     {
-        if (!Offers("transcripts")) return (null, null);
+        if (!Offers("transcripts")) return new(null, null, null);
         return CustomTitles(await connection.CallAsync("transcripts", "title", new JsonObject { ["home"] = home, ["sessionId"] = claudeSessionId, ["custom"] = true }));
     }
 

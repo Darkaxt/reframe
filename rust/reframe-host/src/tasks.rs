@@ -426,9 +426,10 @@ impl Tasks {
                 let runs = std::fs::read_to_string(entry.path().join("runs.json"))
                     .ok()
                     .and_then(|text| serde_json::from_str::<Value>(&text).ok())
-                    .and_then(|runs| runs["runs"].as_u64())
-                    .unwrap_or(0);
-                !count.is_some_and(|count| runs >= count)
+                    .unwrap_or(Value::Null);
+                // A one-shot that ran (even when the run failed and its count went back) is not pending any more.
+                let ran = !runs["lastRunAt"].is_null() && count == Some(1);
+                !ran && !count.is_some_and(|count| runs["runs"].as_u64().unwrap_or(0) >= count)
             })
     }
 
