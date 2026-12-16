@@ -214,6 +214,27 @@ public class ShellActionTests
     }
 
     [Fact]
+    public void A_rename_typed_in_the_cli_becomes_the_thread_name()
+    {
+        // Started with --name "Splunk Voyager Auditor", then /rename in its CLI.
+        var started = new SessionRecord { Id = "a", Name = "Splunk Voyager Auditor" };
+        Assert.False(ShellActions.AdoptClaudeTitle(started, "Splunk Voyager Auditor"));
+        Assert.True(ShellActions.AdoptClaudeTitle(started, " SplunkVoyager Auditor "));
+        Assert.Equal("SplunkVoyager Auditor", started.Name);
+        Assert.Null(ShellActions.NameToSync(started));
+        Assert.False(ShellActions.AdoptClaudeTitle(started, "SplunkVoyager Auditor"));
+        Assert.False(ShellActions.AdoptClaudeTitle(started, null));
+        // Renamed here but not told yet: the CLI's old title does not undo it.
+        var state = Full();
+        var s1 = state.Sessions["s1"];
+        ShellActions.Rename(state, "s1", "DualSouls");
+        Assert.False(ShellActions.AdoptClaudeTitle(s1, s1.ClaudeName));
+        Assert.Equal("DualSouls", s1.Name);
+        Assert.False(ShellActions.AdoptClaudeTitle(s1, "Other"));
+        Assert.Equal("DualSouls", s1.Name);
+    }
+
+    [Fact]
     public void Permission_mode_is_set_for_the_next_start_and_default_clears_it()
     {
         var state = Full();

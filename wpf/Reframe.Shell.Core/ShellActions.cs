@@ -42,6 +42,22 @@ public static class ShellActions
     public static string? NameToSync(SessionRecord record) =>
         record.HasClaudeName && record.Name is { } name && record.ClaudeName != name ? name : null;
 
+    /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
+    /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
+    /// rename here wins), nor when it already is the name; true when the name changed.</summary>
+    public static bool AdoptClaudeTitle(SessionRecord record, string? title)
+    {
+        var trimmed = title?.Trim() ?? "";
+        if (trimmed.Length == 0) return false;
+        if (trimmed.Length > 100) trimmed = trimmed[..100];
+        if (record.HasClaudeName && record.ClaudeName == trimmed) return false;
+        if (NameToSync(record) is not null) return false;
+        NameSynced(record, trimmed);
+        if (record.Name == trimmed) return false;
+        record.Name = trimmed;
+        return true;
+    }
+
     /// <summary>Records that Claude Code has <paramref name="name"/> now (told by /rename or started with --name).</summary>
     public static void NameSynced(SessionRecord record, string name)
     {

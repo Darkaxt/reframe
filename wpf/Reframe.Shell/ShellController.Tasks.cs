@@ -270,6 +270,7 @@ sealed partial class ShellController
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Since).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
+        AdoptRenames();
         SyncNames();
         SyncGoals();
         SyncModelChanges();
@@ -356,6 +357,35 @@ sealed partial class ShellController
             // agy has no /rename (it would take it as a prompt): a Gemini thread's name is Reframe's alone.
             if (record.Launch.Provider != "gemini" && ShellActions.NameToSync(record) is { } name && !renaming.Contains(record.Id) && Runs(record.Id) && StatusOf(record.Id) == "idle")
                 _ = RenameRunningAsync(record, name);
+    }
+
+    /// <summary>A /rename the user typed in a Claude or ChatGPT thread's CLI renames the thread here too: the threads the
+    /// user sent something in since the last tick are checked for a new custom title in their transcript.</summary>
+    void AdoptRenames()
+    {
+        var sent = InputGuard.TakeSent();
+        if (sent.Count == 0 || Fixture is not null || Services is not { } services) return;
+        foreach (var id in sent)
+            if (State.Sessions.TryGetValue(id, out var record) && record.Launch.Provider != "gemini"
+                && record.ClaudeSessionId is { Length: > 0 } && WslPaths.Parse(record.Cwd, WslShare) is null)
+                _ = AdoptRenameAsync(services, record);
+    }
+
+    async Task AdoptRenameAsync(Services services, SessionRecord record)
+    {
+        try
+        {
+            var title = await services.TitleAsync(ClaudeRegistry.Home(), record.ClaudeSessionId!, custom: true);
+            var before = record.Name;
+            if (!ShellActions.AdoptClaudeTitle(record, title)) return;
+            SaveSoon();
+            SessionChanged(record.Id);
+            Trace.WriteLine($"rename: {record.Id} renamed in its CLI, from \"{before}\" to \"{record.Name}\"");
+        }
+        catch (HostServiceException e)
+        {
+            Trace.WriteLine($"rename: {record.Id} title not read: {e.Message}");
+        }
     }
 
     async Task RenameRunningAsync(SessionRecord record, string name)

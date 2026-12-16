@@ -21,6 +21,9 @@ public static class InputGuard
     static readonly object Gate = new();
     static readonly Dictionary<string, (int Holds, List<Func<Task>> Waiting)> Sessions = new();
     static readonly Dictionary<string, Draft> Drafts = new();
+
+    /// <summary>The sessions the user sent something in (Enter) since <see cref="TakeSent"/> last ran.</summary>
+    static readonly HashSet<string> Sent = new();
     static readonly Dictionary<string, SemaphoreSlim> Turns = new();
 
     sealed class Draft
@@ -110,6 +113,7 @@ public static class InputGuard
                 {
                     case '\r':
                         // Sent: the prompt is empty again.
+                        Sent.Add(sessionId);
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
@@ -138,6 +142,17 @@ public static class InputGuard
             draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         changed.TrySetResult();
+    }
+
+    /// <summary>The sessions the user sent something in since the last call (e.g. a /rename typed in the CLI), once each.</summary>
+    public static List<string> TakeSent()
+    {
+        lock (Gate)
+        {
+            var sent = Sent.ToList();
+            Sent.Clear();
+            return sent;
+        }
     }
 
     /// <summary>The session started again (a new process): its prompt is empty.</summary>

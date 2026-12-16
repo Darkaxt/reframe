@@ -25,6 +25,18 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void A_sent_prompt_is_noted_once()
+    {
+        var id = "sent-" + Guid.NewGuid().ToString("N");
+        InputGuard.NoteUser(id, "/rename x");
+        Assert.DoesNotContain(id, InputGuard.TakeSent());
+        InputGuard.NoteUser(id, "\r");
+        Assert.Contains(id, InputGuard.TakeSent());
+        Assert.DoesNotContain(id, InputGuard.TakeSent());
+        InputGuard.Forget(id);
+    }
+
+    [Fact]
     public void The_terminals_answers_to_the_programs_queries_are_not_the_user_writing()
     {
         var t = DateTimeOffset.Now;

@@ -114,11 +114,12 @@ public sealed class HostServices
         return (items, (bool?)result?["hasMore"] ?? false);
     }
 
-    /// <summary>Claude Code's title of a session, or null.</summary>
-    public async Task<string?> TitleAsync(string home, string claudeSessionId)
+    /// <summary>Claude Code's title of a session, or null; with <paramref name="custom"/> only the name the user gave it
+    /// (--name or /rename), not an AI title.</summary>
+    public async Task<string?> TitleAsync(string home, string claudeSessionId, bool custom = false)
     {
         if (!Offers("transcripts")) return null;
-        var result = await connection.CallAsync("transcripts", "title", new JsonObject { ["home"] = home, ["sessionId"] = claudeSessionId });
+        var result = await connection.CallAsync("transcripts", "title", new JsonObject { ["home"] = home, ["sessionId"] = claudeSessionId, ["custom"] = custom });
         return result is JsonValue v && v.TryGetValue<string>(out var title) ? title : null;
     }
 
