@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "60ca4967e08074cf458c2ea22399cd3c1b6748c2",
+  "sourceBase": "2f17132ed6c25d4647881f336c14490c84dbbcef",
   "scope": "History change-model dialog uses the New Session model and effort picker",
   "inputHashes": [
     {
@@ -22,15 +22,15 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ChatHistory.cs",
-      "sha256": "7dfc650630710345acddf551e973a2e85e8f025db58c71804afdd50585670106"
+      "sha256": "ea920750fd5d35fff3c0cde0fab36f657fb918e72756c8418d49d8ae50348ed7"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ChatHistoryTests.cs",
-      "sha256": "69221bf4fe71fbafbc4bb2441529d87e36b20b8f44efbed9e616e2ad62eeb039"
+      "sha256": "9b989a69faa870edcfba219ba5b63b03f6743e0c18398cc769cff8b2059cf77a"
     },
     {
       "file": "wpf/Reframe.Shell/ChatModelDialog.cs",
-      "sha256": "003149e768764bc8b89c629ab1787f86580a90d69c618933f2e5efbbd90bbae4"
+      "sha256": "4406712105ade727b160bcc7d608de45ff3beb9d089ab691de12843f274d3152"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.History.cs",
