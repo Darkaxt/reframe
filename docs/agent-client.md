@@ -77,6 +77,18 @@ Ported means code exists, not that it has passed live qualification. Verified en
 | tweakcc-fixed and lobotomized patches | Not yet complete | Scope and provenance guidance adapted; per-patch comparison pending. |
 | WPF runtime selection and chat | Ported, partial | Native ModelToggles.Fill remains separate from explicit API IDs. Guest interaction checks pending. |
 
+### Native Reframe integration replacements
+
+These replace Reframe-owned relays only. User-configured OpenClaude hooks, especially PreToolUse enforcement, are a separate requirement.
+
+| Native integration | Rust agent path | Remaining check |
+|---|---|---|
+| Busy, idle, stop, prompt hook relay | `agent` submit/approve/done events and `AgentStatus` | Queue and disconnect behavior in WPF |
+| Statusline context meter and model badge | Session status at open and after main responses or compaction, including cached input | Check live rendering; absent usage hides meter |
+| Per-thread Node MCP for Reframe tools | `Bridge::schemas/call` uses `threads::answer` in process | End-to-end dispatch, task ownership and replies |
+| Transcript-tail model and effort sync | Host status carries resolved model and effort to the agent badge | Verify resume and changes, exclude native background reconciliation |
+| PTY typing for messages, goal, model and effort | Direct submit and launch parameters; goal handled by Session | Complete typed control changes and queued delivery |
+
 ## Port decisions and evidence
 
 [Windows CI at 2bf5bb2](https://github.com/Darkaxt/reframe/actions/runs/50164601704): 198 Rust and 699 WPF tests passed, one Rust test ignored. With isolated profiles and no API-key environment, the packaged CLI listed the catalog and refused missing Anthropic and Gemini keys. The authenticated host fetched direct quota without appending it to JSONL, approved exactly one synthetic workspace Read and received the expected GPT response. After clean host shutdown, the CLI resumed that file and repeated the exact answer without another tool call. This tests the pipe and console, not WPF interaction.

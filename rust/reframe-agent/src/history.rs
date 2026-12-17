@@ -21,6 +21,7 @@ pub struct History {
     cwd: String,
     pub messages: Vec<Value>,
     pub bytes: usize,
+    pub input_tokens: Option<u64>,
     broken: bool,
 }
 
@@ -57,6 +58,7 @@ impl History {
             cwd: cwd.display().to_string(),
             messages: vec![],
             bytes: 0,
+            input_tokens: None,
             broken: false,
         };
         if resume {
@@ -94,6 +96,7 @@ impl History {
                 if row["subtype"] == "compact_boundary" {
                     history.messages.clear();
                     history.bytes = 0;
+                    history.input_tokens = None;
                 }
                 if row["message"].is_object() {
                     history.push(row["message"].take(), line.len())?;
@@ -126,6 +129,13 @@ impl History {
         self.bytes += size;
         if self.bytes > MAX_ACTIVE || self.messages.len() >= 4096 {
             return Err("Active context limit exceeded".into());
+        }
+        if message["role"] == "assistant" {
+            self.input_tokens = ["input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]
+                .into_iter()
+                .filter_map(|key| message["usage"][key].as_u64())
+                .try_fold(0_u64, u64::checked_add)
+                .filter(|n| *n > 0 && *n <= i64::MAX as u64);
         }
         self.messages
             .push(json!({"role":message["role"].take(),"content":message["content"].take()}));
@@ -164,6 +174,7 @@ impl History {
         if compact {
             self.messages.clear();
             self.bytes = 0;
+            self.input_tokens = None;
         }
         if row["message"].is_object() {
             self.push(row["message"].take(), data.len())?;
@@ -203,6 +214,7 @@ pub fn import_native(source: &Path, destination: &Path, root: &Path, provider: &
             cwd: root.display().to_string(),
             messages: vec![],
             bytes: 0,
+            input_tokens: None,
             broken: false,
         };
         history.append(provider, Value::Null, "init")?;

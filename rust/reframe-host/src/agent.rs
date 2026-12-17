@@ -119,8 +119,8 @@ impl Agents {
         let cancel = Arc::<AtomicBool>::default();
         if method == "open" {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            Session::open(&root, &path, p["resume"] == true, provider, cancel, None)?;
-            return Ok(json!(true));
+            let session = Session::open(&root, &path, p["resume"] == true, provider, cancel, None)?;
+            return Ok(session.status());
         }
         let prompt = string("text")?.to_owned();
         let (answers, rx) = mpsc::sync_channel(1);
@@ -150,6 +150,7 @@ impl Agents {
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut session = Session::open(&root, &path, true, provider, cancel, None)?;
+                    ui.status(session.status())?;
                     if let Some(config) = std::env::var_os("REFRAME_AGENT_CONFIG") {
                         session.enable_extensions(std::path::Path::new(&config), &mut ui)?;
                     }
@@ -191,6 +192,9 @@ impl Bridge {
     }
 }
 impl Ui for Bridge {
+    fn status(&mut self, status: Value) -> Result<(), String> {
+        self.event(status)
+    }
     fn local(&mut self, text: &str) -> Result<(), String> {
         if text.len() > 6000 {
             return Err("Local result too large for chat; use the recovery CLI".into());

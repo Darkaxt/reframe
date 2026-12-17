@@ -8,6 +8,19 @@ namespace Reframe.Shell;
 
 sealed partial class ShellController
 {
+    readonly Dictionary<string, ContextFill> agentContexts = [];
+    public ContextFill? AgentContext(string id) => agentContexts.GetValueOrDefault(id);
+
+    void AgentMetrics(string id, JsonObject data)
+    {
+        if ((string?)data["model"] is not { Length: > 0 } model) return;
+        modelsInUse[id] = new ModelInUse(model, (string?)data["effort"]);
+        if ((long?)data["inputTokens"] is > 0 and { } tokens)
+            agentContexts[id] = new ContextFill(tokens, (long?)data["window"], null);
+        else agentContexts.Remove(id);
+        foreach (var window in windows.Values) window.ModelChanged(id);
+    }
+
     readonly Dictionary<string, string> agentPreviews = [];
     public string AgentPreview(string sessionId) => agentPreviews.GetValueOrDefault(sessionId, "");
     public static string AgentPath(string conversation) => Path.Combine(App.ProfileDir, "agent-sessions", Guid.Parse(conversation).ToString() + ".jsonl");
@@ -52,12 +65,13 @@ sealed partial class ShellController
         var instance = ++instances;
         var request = AgentRequest(record, instance);
         request["resume"] = resume;
-        await connection.CallAsync("agent", "open", request);
+        var status = await connection.CallAsync("agent", "open", request);
         if (!ReferenceEquals(connection, Connection) || !connection.IsOpen || Quitting) throw new IOException("Host disconnected");
         HostSessions[record.Id] = new HostSession(record.Id, instance, 0, null, null, record.ClaudeSessionId);
         endedAt.Remove(record.Id);
         startErrors.Remove(record.Id);
         agentPreviews.Remove(record.Id);
+        if (status is JsonObject metrics) AgentMetrics(record.Id, metrics);
         AgentStatus(record, instance, "idle");
     }
 
@@ -100,9 +114,12 @@ sealed partial class ShellController
 
     void AgentEvent(string id, int instance, JsonObject data)
     {
-        if (!State.Sessions.TryGetValue(id, out var record) || !record.Launch.UseRustAgent) return;
+        if (HostSessions.GetValueOrDefault(id)?.Instance != instance || !State.Sessions.TryGetValue(id, out var record) || !record.Launch.UseRustAgent) return;
         switch ((string?)data["kind"])
         {
+            case "status":
+                AgentMetrics(id, data);
+                break;
             case "thread":
                 HostEventReceived(new JsonObject { ["type"] = "hook", ["message"] = new JsonObject
                 {

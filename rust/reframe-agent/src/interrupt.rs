@@ -1,41 +1,75 @@
-//! Interrupt only synchronous provider I/O on this turn's Windows worker.
+//! Windows can leave a synchronous recv pending after socket shutdown. Bound
+//! that wait below TLS without restarting a request or losing TLS framing.
+//! Transport API: https://github.com/algesten/ureq/tree/3.6.0/src/unversioned/transport
 use std::{
-    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
-    sync::Mutex,
+    io,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{
-    Threading::{GetCurrentThreadId, OpenThread, THREAD_TERMINATE},
-    IO::CancelSynchronousIo,
+use ureq::{
+    unversioned::{
+        resolver::DefaultResolver,
+        transport::{Buffers, ConnectionDetails, Connector, NativeTlsConnector, NextTimeout, TcpConnector, Transport},
+    },
+    Error,
 };
 
-#[derive(Default)]
-pub struct Pending(Mutex<Option<OwnedHandle>>);
-pub struct Request<'a>(&'a Pending);
-impl Pending {
-    pub fn enter(&self) -> Result<Request<'_>, String> {
-        // SAFETY: this is the calling thread, still alive. CancelSynchronousIo
-        // requires THREAD_TERMINATE; no process or other worker is targeted.
-        let raw = unsafe { OpenThread(THREAD_TERMINATE, 0, GetCurrentThreadId()) };
-        if raw.is_null() {
-            return Err("Could not register provider cancellation".into());
-        }
-        // SAFETY: OpenThread returned a new, non-null, exclusively owned handle.
-        let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some(handle);
-        Ok(Request(self))
-    }
+#[derive(Debug, Default, Clone)]
+pub struct Stop(Arc<AtomicBool>);
+impl Stop {
     pub fn cancel(&self) {
-        if let Some(thread) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            // SAFETY: the lock keeps this exact handle alive and prevents the
-            // request guard from completing until cancellation has been issued.
-            unsafe {
-                CancelSynchronousIo(thread.as_raw_handle());
-            }
-        }
+        self.0.store(true, Ordering::Release);
+    }
+    pub fn agent(&self, config: ureq::config::Config) -> ureq::Agent {
+        let chain = ().chain(TcpConnector::default()).chain(self.clone()).chain(NativeTlsConnector::default());
+        ureq::Agent::with_parts(config, chain, DefaultResolver::default())
     }
 }
-impl Drop for Request<'_> {
-    fn drop(&mut self) {
-        self.0 .0.lock().unwrap_or_else(|e| e.into_inner()).take();
+#[derive(Debug)]
+pub struct Interruptible<T>(T, Stop);
+impl<T: Transport> Connector<T> for Stop {
+    type Out = Interruptible<T>;
+    fn connect(&self, _: &ConnectionDetails<'_>, transport: Option<T>) -> Result<Option<Self::Out>, Error> {
+        Ok(transport.map(|tcp| Interruptible(tcp, self.clone())))
+    }
+}
+impl<T: Transport> Transport for Interruptible<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.0.buffers()
+    }
+    fn is_open(&mut self) -> bool {
+        self.0.is_open()
+    }
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        self.0.transmit_output(amount, timeout)
+    }
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
+        let start = Instant::now();
+        let budget = timeout.for_read();
+        let slice = Duration::from_millis(500);
+        loop {
+            if self.1 .0.load(Ordering::Acquire) {
+                return Err(Error::Io(io::Error::other("Cancelled")));
+            }
+            let remaining = if budget.after.is_not_happening() {
+                Duration::MAX
+            } else {
+                budget.after.saturating_sub(start.elapsed())
+            };
+            if remaining.is_zero() {
+                return Err(Error::Timeout(budget.reason));
+            }
+            let wait = NextTimeout {
+                after: remaining.min(slice).into(),
+                ..budget
+            };
+            match self.0.await_input(wait) {
+                Err(Error::Timeout(_)) if remaining > slice => continue,
+                result => return result,
+            }
+        }
     }
 }

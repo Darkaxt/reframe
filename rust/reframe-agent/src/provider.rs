@@ -10,7 +10,7 @@ pub struct Provider {
     pub model: String,
     pub effort: Option<String>,
     agent: ureq::Agent,
-    pending: std::sync::Arc<crate::interrupt::Pending>,
+    pending: crate::interrupt::Stop,
 }
 
 fn secret(name: &str) -> Result<String, String> {
@@ -35,7 +35,7 @@ impl Provider {
             "gemini" if model.starts_with("gemini-") => (model.to_owned(), effort),
             _ => return Err(format!("Expected a full model ID for {name}; no provider fallback")),
         };
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .tls_config(
                 TlsConfig::builder()
                     .provider(TlsProvider::NativeTls)
@@ -47,14 +47,15 @@ impl Provider {
             .timeout_resolve(Some(Duration::from_secs(15)))
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_global(Some(Duration::from_secs(600)))
-            .build()
-            .new_agent();
+            .build();
+        let pending = crate::interrupt::Stop::default();
+        let agent = pending.agent(config);
         Ok(Self {
             name: name.into(),
             model,
             effort,
             agent,
-            pending: Default::default(),
+            pending,
         })
     }
 
@@ -117,7 +118,6 @@ impl Provider {
         };
         let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         drop(request);
-        let _request = self.pending.enter()?;
         let mut response = post
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
@@ -156,7 +156,6 @@ mod tests {
         let interrupt = provider.interrupt();
         let (tx, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
-            let _request = provider.pending.enter().unwrap();
             let mut response = provider.agent.get(url).call().unwrap();
             let mut reader = response.body_mut().as_reader();
             let mut byte = [0];

@@ -397,7 +397,11 @@ public partial class MainWindow : Window
     void ReadContext(string sessionId, TileView tile)
     {
         if (state.Sessions.GetValueOrDefault(sessionId) is not { ClaudeSessionId.Length: > 0 } record || !record.Launch.UseRustAgent && record.Launch.Provider == "gemini") return;
-        var agent = record.Launch.UseRustAgent;
+        if (record.Launch.UseRustAgent)
+        {
+            tile.Meters.ShowContext(shell.AgentContext(sessionId), true);
+            return;
+        }
         var now = DateTimeOffset.Now;
         var known = contextReads.GetValueOrDefault(sessionId);
         if (now - known.At < TimeSpan.FromSeconds(10)) return;
@@ -408,16 +412,15 @@ public partial class MainWindow : Window
             try
             {
                 var home = ClaudeRegistry.Home();
-                var file = agent ? ShellController.AgentPath(transcriptId)
-                    : known.File is { } f && f.EndsWith(transcriptId + ".jsonl", StringComparison.OrdinalIgnoreCase) && File.Exists(f) ? f : ClaudeRegistry.TranscriptFile(home, transcriptId);
+                var file = known.File is { } f && f.EndsWith(transcriptId + ".jsonl", StringComparison.OrdinalIgnoreCase) && File.Exists(f) ? f : ClaudeRegistry.TranscriptFile(home, transcriptId);
                 if (file is null) return;
                 var length = new FileInfo(file).Length;
                 if (file == known.File && length == known.Length) return;
-                var fill = ContextFill.Read(file, agent ? null : ContextFill.CompactWindow(Path.Combine(App.ProfileDir, "hooks", sessionId + ".json"), home));
+                var fill = ContextFill.Read(file, ContextFill.CompactWindow(Path.Combine(App.ProfileDir, "hooks", sessionId + ".json"), home));
                 Dispatcher.BeginInvoke(() =>
                 {
                     contextReads[sessionId] = (file, length, contextReads.GetValueOrDefault(sessionId).At);
-                    if (tiles.TryGetValue(sessionId, out var shown) && shown == tile) tile.Meters.ShowContext(fill, agent);
+                    if (tiles.TryGetValue(sessionId, out var shown) && shown == tile) tile.Meters.ShowContext(fill);
                 });
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

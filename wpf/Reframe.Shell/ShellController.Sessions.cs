@@ -128,6 +128,8 @@ sealed partial class ShellController
         // A new process starts with an empty prompt, and with its launch model and effort until it reports.
         InputGuard.Forget(id);
         modelsInUse.Remove(id);
+        agentContexts.Remove(id);
+        agentPreviews.Remove(id);
         HostSessions.Remove(id);
         LeaveOlderHost(id);
         HostStatus.Remove(id);
