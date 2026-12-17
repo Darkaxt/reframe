@@ -79,8 +79,14 @@ impl Provider {
                 .header("anthropic-version", "2023-06-01")
                 .header("x-api-key", secret("ANTHROPIC_API_KEY")?),
             "chatgpt" => {
-                let key = secret("CODEX_API_KEY")?;
-                let account = secret("CODEX_ACCOUNT_ID").or_else(|_| secret("CHATGPT_ACCOUNT_ID"))?;
+                let (key, account) = if let Ok(key) = secret("CODEX_API_KEY") {
+                    (
+                        key,
+                        secret("CODEX_ACCOUNT_ID").or_else(|_| secret("CHATGPT_ACCOUNT_ID"))?,
+                    )
+                } else {
+                    crate::oauth::credentials()?
+                };
                 request = codex::request(&request, self.effort.as_deref())?;
                 self.agent
                     .post("https://chatgpt.com/backend-api/codex/responses")

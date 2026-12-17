@@ -1,6 +1,10 @@
 //! Shared recovery CLI / host agent. Adapted from OpenClaude query.ts and query/toolFailureLoopGuard.ts
 //! https://github.com/Twigpine/openclaude @ 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
+mod oauth;
+#[allow(unsafe_code)]
+mod vault;
+pub use oauth::login_openai;
 mod codex;
 mod codex_schema;
 mod codex_stream;

@@ -11,7 +11,7 @@ use std::{
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
   [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl] [--config TRUSTED.json] [-p PROMPT]
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
-ChatGPT: direct Codex (CODEX_API_KEY and CODEX_ACCOUNT_ID). Anthropic: ANTHROPIC_API_KEY.
+ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 Interactive: /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
@@ -39,6 +39,9 @@ impl Ui for Console {
     }
 }
 fn run() -> Result<(), String> {
+    if env::args().skip(1).eq(["--login-openai"]) {
+        return reframe_agent::login_openai();
+    }
     let mut args = env::args().skip(1);
     let mut provider = None;
     let mut model = None;

@@ -293,7 +293,7 @@ sealed class NewSessionDialog
         {
             "gemini" => "Direct Gemini API · separate billing via GEMINI_API_KEY. For Antigravity (agy) login use Native CLI.",
             "anthropic" => "Direct Claude API · separate billing via ANTHROPIC_API_KEY. For subscription use Native CLI.",
-            _ => "Direct Codex · enter a base model ID. Requires CODEX_API_KEY and CODEX_ACCOUNT_ID; no proxy variants.",
+            _ => "Direct Codex · sign in with reframe-agent --login-openai. Enter a base model ID, not a proxy variant.",
         } : T(provider switch { "anthropic" => "dialog.providerNote.anthropic", "gemini" => "dialog.providerNote.gemini", _ => "dialog.providerNote.chatgpt" });
         if (MissingKey) note.Text += $" {RequiredKey} is not set.";
         start.IsEnabled = !busy && !MissingKey && Folder.Text.Trim() != "";
