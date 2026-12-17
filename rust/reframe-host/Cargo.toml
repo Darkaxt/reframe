@@ -7,6 +7,7 @@ rust-version.workspace = true
 description = "Reframe's PTY host: owns the claude sessions (ConPTY) and their terminal mirrors, reached over a named pipe."
 
 [dependencies]
+reframe-agent = { path = "../reframe-agent" }
 reframe-conpty = { path = "../reframe-conpty" }
 reframe-transcripts = { path = "../reframe-transcripts" }
 reframe-services = { path = "../reframe-services" }

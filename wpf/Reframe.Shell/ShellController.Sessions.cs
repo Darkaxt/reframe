@@ -90,6 +90,9 @@ sealed partial class ShellController
         if (!HostSessions.TryGetValue(id, out var hosted) || hosted.Instance != instance) return;
         switch (type)
         {
+            case "agent":
+                if (message["data"] is JsonObject data) AgentEvent(id, instance, data);
+                return;
             case "spawned":
                 endedAt.Remove(id);
                 HostSessions[id] = hosted with { Pid = (int?)message["pid"] ?? 0 };
@@ -210,6 +213,26 @@ sealed partial class ShellController
             return ("folderMissing", null);
         if (Fixture is not null || !Writable) return (null, null);
         var record = NewSession.CreateRecord(request, State.Preferences, Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Now());
+        if (request.UseRustAgent)
+        {
+            if (NewSession.RustAgentRequestError(request, WslShare) is { } validation) return (validation, null);
+            if (commit?.Invoke() == false) return ("quitting", null);
+            try { await OpenAgentAsync(record, false); }
+            catch (Exception e) when (e is IOException or HostServiceException)
+            {
+                SetStatus($"Agent: {e.Message}");
+                return ("agentStartFailed", null);
+            }
+            NewSession.Remember(State, record);
+            if (windows.TryGetValue(windowId, out var agentWindow))
+            {
+                if (quiet) agentWindow.PlaceSessionQuietly(record.Id);
+                else agentWindow.PlaceSession(record.Id, null);
+            }
+            else Save();
+            if (record.Launch.InitialPrompt is { Length: > 0 } initial) await SubmitAgentAsync(record, initial);
+            return (null, null);
+        }
         FirstPromptThroughFile(record);
         SpawnPlans.Plan plan;
         try
@@ -365,6 +388,13 @@ sealed partial class ShellController
         try
         {
             startErrors.Remove(sessionId);
+            if (record.Launch.UseRustAgent && Fixture is null)
+            {
+                if (Runs(sessionId) || !State.Windows.Any(w => LayoutActions.WindowHasSession(w, sessionId))) return;
+                await OpenAgentAsync(record, mode != "new");
+                SessionChanged(sessionId);
+                return;
+            }
             await WaitForImages(record.ClaudeSessionId);
             // A capture starts nothing: the error a start would end in is what it shows.
             if (Fixture is not null)

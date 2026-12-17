@@ -19,7 +19,8 @@ public sealed record NewSessionRequest(
     /// <summary>The id of the thread that opened it (open_thread), recorded as its owner.</summary>
     string? OpenedBy = null,
     /// <summary>The choices taken from the provider's defaults (<see cref="NewSession.FollowFields"/>): they follow the defaults.</summary>
-    IReadOnlyList<string>? Follows = null);
+    IReadOnlyList<string>? Follows = null,
+    bool UseRustAgent = false);
 
 /// <summary>The dialog's starting values for a provider (defaultsFor).</summary>
 public sealed record DialogDefaults(string? Model, string? Effort, string? PermissionMode, IReadOnlyList<string> AddDirs);
@@ -118,6 +119,20 @@ public static partial class NewSession
         ["gemini"] = Path.Combine(documents, "Gemini"),
     };
 
+    public static string? RustAgentRequestError(NewSessionRequest request, string? wslShare = null)
+    {
+        if (!request.UseRustAgent) return null;
+        var cwd = request.Cwd.Trim();
+        if ((cwd.StartsWith('/') && !cwd.StartsWith("//", StringComparison.Ordinal)) || WslPaths.Parse(cwd, wslShare) is not null)
+            return "agentWindowsOnly";
+        if (Plain(request.Model) is not { } model || model.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
+            || model.Equals("default", StringComparison.OrdinalIgnoreCase)
+            || (request.Provider == "anthropic" && ModelNames.Claude.Contains(model, StringComparer.OrdinalIgnoreCase))
+            || (request.Provider == "gemini" && ModelNames.StaticGemini.Concat(ModelNames.Gemini).Contains(ModelNames.GeminiFamily(model), StringComparer.OrdinalIgnoreCase)))
+            return "agentModelRequired";
+        return null;
+    }
+
     /// <summary>createSession's record for a request (the folder and claude already checked).</summary>
     public static SessionRecord CreateRecord(NewSessionRequest request, Preferences preferences, string id, string claudeSessionId, double now)
     {
@@ -132,14 +147,15 @@ public static partial class NewSession
             Launch = new LaunchOptions
             {
                 Provider = StateValues.Providers.Contains(request.Provider) ? request.Provider : "chatgpt",
-                Model = string.IsNullOrWhiteSpace(request.Model) ? null : request.Model.Trim(),
-                Effort = effort,
-                PermissionMode = PermissionModes.FirstOrDefault(m => m == request.PermissionMode),
-                Worktree = request.Worktree ? true : null,
-                WorktreeName = request.Worktree && !string.IsNullOrWhiteSpace(request.WorktreeName) ? request.WorktreeName.Trim() : null,
-                AddDirs = CleanAddDirs(request.AddDirs),
+                UseRustAgent = request.UseRustAgent,
+                Model = Plain(request.Model),
+                Effort = request.UseRustAgent ? null : effort,
+                PermissionMode = request.UseRustAgent ? null : PermissionModes.FirstOrDefault(m => m == request.PermissionMode),
+                Worktree = !request.UseRustAgent && request.Worktree ? true : null,
+                WorktreeName = !request.UseRustAgent && request.Worktree ? Plain(request.WorktreeName) : null,
+                AddDirs = request.UseRustAgent ? null : CleanAddDirs(request.AddDirs),
                 InitialPrompt = CleanPrompt(request.InitialPrompt),
-                FollowsDefaults = request.Follows?.Where(FollowFields.Contains).Distinct().ToList() is { Count: > 0 } follows ? follows : null,
+                FollowsDefaults = !request.UseRustAgent && request.Follows?.Where(FollowFields.Contains).Distinct().ToList() is { Count: > 0 } follows ? follows : null,
             },
             Lifecycle = "open",
             CreatedAt = now,
@@ -155,6 +171,7 @@ public static partial class NewSession
         var cwd = record.Cwd;
         state.RecentFolders = [cwd, .. state.RecentFolders.Where(f => !string.Equals(f, cwd, StringComparison.OrdinalIgnoreCase))];
         if (state.RecentFolders.Count > MaxRecentFolders) state.RecentFolders.RemoveRange(MaxRecentFolders, state.RecentFolders.Count - MaxRecentFolders);
+        if (record.Launch.UseRustAgent) return;
         // The provider's defaults are Settings' (a new session no longer replaces them with its own choices): a session
         // before any were set leaves them as they were then, so the next one starts the same.
         var set = state.Preferences.ProviderDefaults ??= new ProviderDefaultsSet();
@@ -189,7 +206,7 @@ public static partial class NewSession
         foreach (var record in state.Sessions.Values)
         {
             var launch = record.Launch;
-            if ((launch.Provider ?? "chatgpt") != provider || launch.FollowsDefaults is not { } follows) continue;
+            if (launch.UseRustAgent || (launch.Provider ?? "chatgpt") != provider || launch.FollowsDefaults is not { } follows) continue;
             var oldModel = launch.Model;
             var any = false;
             if (follows.Contains("model") && Plain(before.Model) != Plain(after.Model) && Plain(launch.Model) != Plain(after.Model))

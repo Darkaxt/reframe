@@ -119,6 +119,45 @@ public class NewSessionTests
     }
 
     [Fact]
+    public void Agent_runtime_round_trips_without_native_options_or_default_changes()
+    {
+        var state = AppState.CreateDefault();
+        state.Preferences.DefaultEffort = "high";
+        var request = new NewSessionRequest(@"D:\shop", "gemini", Worktree: true, WorktreeName: "branch", Model: " gemini-2.5-flash ",
+            Effort: "low", PermissionMode: "bypassPermissions", AddDirs: [@"D:\lib"], InitialPrompt: " go ", Follows: NewSession.FollowFields, UseRustAgent: true);
+        var agent = NewSession.CreateRecord(request, state.Preferences, "agent", "ca", 0);
+        NewSession.Remember(state, agent);
+        Assert.Null(state.Preferences.ProviderDefaults);
+        state.Sessions["native"] = NewSession.CreateRecord(new NewSessionRequest(@"D:\shop", "gemini"), state.Preferences, "native", "cn", 0);
+        var json = StateJson.Write(state);
+        Assert.False(json["sessions"]!["native"]!["launch"]!.AsObject().ContainsKey("useRustAgent"));
+        var parsed = StateParser.Parse(StateJson.Format(json)).State!;
+        Assert.False(parsed.Sessions["native"].Launch.UseRustAgent);
+        var launch = parsed.Sessions["agent"].Launch;
+        Assert.True(launch.UseRustAgent);
+        Assert.Equal(("gemini", "gemini-2.5-flash", "go"), (launch.Provider, launch.Model, launch.InitialPrompt));
+        Assert.Null(launch.PermissionMode);
+        Assert.Null(launch.Effort);
+        Assert.Null(launch.Worktree);
+        Assert.Null(launch.WorktreeName);
+        Assert.Null(launch.AddDirs);
+        Assert.Null(launch.FollowsDefaults);
+    }
+
+    [Theory]
+    [InlineData(@"D:\shop", "gemini-2.5-flash", null)]
+    [InlineData(@"D:\shop", "gemini-4-neon-xhigh", "agentModelRequired")]
+    [InlineData(@"D:\shop", "  ", "agentModelRequired")]
+    [InlineData(@"\\wsl.localhost\Ubuntu\home", "gemini-2.5-flash", "agentWindowsOnly")]
+    [InlineData("/home/user", "gemini-2.5-flash", "agentWindowsOnly")]
+    public void Agent_runtime_requires_a_Windows_folder_and_explicit_API_model(string cwd, string model, string? error)
+    {
+        var request = new NewSessionRequest(cwd, "gemini", Model: model, UseRustAgent: true);
+        Assert.Equal(error, NewSession.RustAgentRequestError(request));
+        Assert.Null(NewSession.RustAgentRequestError(request with { UseRustAgent = false }));
+    }
+
+    [Fact]
     public void Creating_puts_the_folder_first_among_eight_recent_ones_and_keeps_the_provider_s_defaults()
     {
         var state = AppState.CreateDefault();

@@ -12,6 +12,7 @@
 #[cfg(not(windows))]
 compile_error!("reframe-host runs on Windows (ConPTY); elsewhere reframe uses its Node host");
 
+mod agent;
 mod agyhook;
 mod audit;
 mod cron;

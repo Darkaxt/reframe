@@ -111,6 +111,7 @@ pub enum Input {
         conn: u64,
     },
     Process(ProcessEvent),
+    Agent(crate::agent::Event),
     Hook(HookMessage),
     Tick,
     /// A service request's work finished (see transcripts.rs).
@@ -235,6 +236,7 @@ pub struct Host {
     /// Starts processes; their events come back through `inputs`.
     inputs: UnboundedSender<Input>,
     sessions: Vec<Session>,
+    agents: crate::agent::Agents,
     views: BTreeMap<ViewKey, View>,
     connections: HashMap<u64, Connection>,
     /// The connection of the attached reframe.
@@ -322,6 +324,7 @@ impl Host {
             files,
             inputs,
             sessions: Vec::new(),
+            agents: Default::default(),
             views: BTreeMap::new(),
             connections: HashMap::new(),
             client: None,
@@ -377,6 +380,11 @@ impl Host {
             Input::Closed { conn } => self.closed(conn),
             Input::Process(ProcessEvent::Data { serial, data }) => self.output(serial, &data),
             Input::Process(ProcessEvent::Exited { serial, code }) => self.exited(serial, code),
+            Input::Agent(event) => {
+                if let Some(message) = self.agents.event(event) {
+                    self.emit(message);
+                }
+            }
             Input::Hook(message) => self.hook(message),
             Input::Tick => return self.tick(Instant::now()),
             Input::SvcDone { conn, id, outcome } => self.svc_answer(conn, id, outcome),
@@ -583,6 +591,7 @@ impl Host {
             return;
         }
         self.client = None;
+        self.agents.clear();
         self.attached.store(false, Ordering::SeqCst);
         self.idle_since = Instant::now();
         self.log("reframe detached", json!({ "sessions": self.sessions.len() }));
@@ -669,6 +678,13 @@ impl Host {
                 message: format!("{service}.{method} is not for an observer"),
             };
             return self.svc_answer(conn, id, Err(error));
+        }
+        if service == "agent" {
+            let outcome = self
+                .agents
+                .request(conn, method, params, self.inputs.clone())
+                .map_err(|message| SvcError { code: "agent", message });
+            return self.svc_answer(conn, id, outcome);
         }
         if service == OBSERVER {
             let outcome = match method {
@@ -1018,6 +1034,7 @@ impl Host {
 
     /// Forgets a session; with an instance, only if it is still that one (a newer start must survive).
     fn dispose(&mut self, session_id: &str, instance: Option<u64>) {
+        self.agents.dispose(session_id, instance);
         let Some(index) = self
             .sessions
             .iter()

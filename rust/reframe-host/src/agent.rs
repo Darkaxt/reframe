@@ -1,0 +1,225 @@
+//! In-process turns for the authenticated primary. Idle agents keep no runtime or transcript copy.
+use crate::{host::Input, tasks::Tasks, threads};
+use reframe_agent::{Provider, Session, Ui};
+use serde_json::{json, Value};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        mpsc, Arc,
+    },
+    time::Duration,
+};
+use tokio::sync::mpsc::UnboundedSender;
+
+#[derive(Default)]
+pub struct Agents(HashMap<String, Turn>);
+struct Turn {
+    instance: u64,
+    conn: u64,
+    cancel: Arc<AtomicBool>,
+    answers: mpsc::SyncSender<(u64, bool)>,
+}
+impl Turn {
+    fn stop(&self) {
+        self.cancel.store(true, Ordering::Release);
+        let _ = self.answers.try_send((0, false));
+    }
+}
+impl Drop for Turn {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+pub struct Event {
+    conn: u64,
+    id: String,
+    instance: u64,
+    data: Value,
+}
+impl Agents {
+    pub fn dispose(&mut self, id: &str, instance: Option<u64>) {
+        if self.0.get(id).is_some_and(|t| instance.is_none_or(|i| i == t.instance)) {
+            self.0.remove(id);
+        }
+    }
+    pub fn clear(&mut self) {
+        self.0.clear()
+    }
+    pub fn event(&mut self, event: Event) -> Option<Value> {
+        let t = self.0.get(&event.id)?;
+        if t.instance != event.instance || t.conn != event.conn {
+            return None;
+        }
+        if event.data["kind"] == "done" {
+            self.0.remove(&event.id);
+        }
+        Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":event.data}))
+    }
+    pub fn request(
+        &mut self,
+        conn: u64,
+        method: &str,
+        p: &Value,
+        inputs: UnboundedSender<Input>,
+    ) -> Result<Value, String> {
+        let string = |key: &str| {
+            p[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Missing {key}"))
+        };
+        let id = string("sessionId")?.to_owned();
+        let instance = p["instance"].as_u64().ok_or("Missing instance")?;
+        if let Some(t) = self.0.get(&id) {
+            if t.conn != conn || t.instance != instance {
+                return Err("Stale session instance".into());
+            }
+            match method {
+                "cancel" => t.stop(),
+                "answer" => t
+                    .answers
+                    .try_send((
+                        p["token"].as_u64().ok_or("Missing approval token")?,
+                        p["approved"] == true,
+                    ))
+                    .map_err(|_| "Stale approval")?,
+                _ => return Err("A turn is already running".into()),
+            }
+            return Ok(json!(true));
+        }
+        if method != "submit" && method != "open" {
+            return Err("No active agent turn".into());
+        }
+        let conversation = string("conversation")?;
+        for value in [id.as_str(), conversation] {
+            if value.len() != 36 || !value.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+                return Err("Invalid session identifier".into());
+            }
+        }
+        let root = PathBuf::from(string("cwd")?);
+        let profile = PathBuf::from(string("profile")?);
+        if !profile.is_absolute() {
+            return Err("Expected an absolute profile".into());
+        }
+        let dir = profile.join("agent-sessions");
+        let path = dir.join(format!("{conversation}.jsonl"));
+        let provider = Provider::new(
+            string("provider")?,
+            string("model")?,
+            p["effort"].as_str().map(str::to_owned),
+        )?;
+        let cancel = Arc::<AtomicBool>::default();
+        if method == "open" {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+            Session::open(&root, &path, p["resume"] == true, provider, cancel, None)?;
+            return Ok(json!(true));
+        }
+        let prompt = string("text")?.to_owned();
+        let (answers, rx) = mpsc::sync_channel(1);
+        let mut ui = Bridge {
+            inputs,
+            conn,
+            instance,
+            tasks: Tasks {
+                session_id: id.clone(),
+                dir: profile.join("tasks"),
+            },
+            cancel: cancel.clone(),
+            rx,
+            token: 0,
+        };
+        let turn = Turn {
+            instance,
+            conn,
+            cancel: cancel.clone(),
+            answers,
+        };
+        std::thread::Builder::new()
+            .name("agent-turn".into())
+            .stack_size(4 * 1024 * 1024)
+            .spawn(move || {
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut session = Session::open(&root, &path, true, provider, cancel, None)?;
+                    session.turn(&prompt, &mut ui)
+                }))
+                .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
+                let _ = ui.event(json!({"kind":"done","error":outcome.err()}));
+            })
+            .map_err(|e| e.to_string())?;
+        self.0.insert(id, turn);
+        Ok(json!(true))
+    }
+}
+struct Bridge {
+    inputs: UnboundedSender<Input>,
+    conn: u64,
+    instance: u64,
+    tasks: Tasks,
+    cancel: Arc<AtomicBool>,
+    rx: mpsc::Receiver<(u64, bool)>,
+    token: u64,
+}
+impl Bridge {
+    fn event(&self, data: Value) -> Result<(), String> {
+        self.inputs
+            .send(Input::Agent(Event {
+                conn: self.conn,
+                id: self.tasks.session_id.clone(),
+                instance: self.instance,
+                data,
+            }))
+            .map_err(|_| "Host closed".into())
+    }
+}
+impl Ui for Bridge {
+    fn delta(&mut self, text: &str) -> Result<(), String> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err("Cancelled".into());
+        }
+        self.event(json!({"kind":"delta","text":text}))
+    }
+    fn approve(&mut self, name: &str, input: &Value) -> bool {
+        self.token += 1;
+        if self
+            .event(json!({"kind":"approve","name":name,"input":input,"token":self.token}))
+            .is_err()
+        {
+            return false;
+        }
+        matches!(self.rx.recv_timeout(Duration::from_secs(300)),Ok((token,true)) if self.token==token)
+    }
+    fn schemas(&self) -> Vec<Value> {
+        let response = threads::answer(&json!({"id":1,"method":"tools/list"}), Some(&self.tasks), &mut |_| {
+            false
+        })
+        .unwrap_or_default();
+        response["result"]["tools"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|t| json!({"name":t["name"],"description":t["description"],"input_schema":t["inputSchema"]}))
+            .collect()
+    }
+    fn call(&mut self, name: &str, input: &Value) -> Result<String, String> {
+        let message = json!({"id":1,"method":"tools/call","params":{"name":name,"arguments":input}});
+        let reply = threads::answer(&message, Some(&self.tasks), &mut |bytes| {
+            let Ok(payload) = serde_json::from_slice::<Value>(bytes) else {
+                return false;
+            };
+            !self.cancel.load(Ordering::Acquire) && self.event(json!({"kind":"thread","payload":payload})).is_ok()
+        })
+        .ok_or("Thread tool returned no answer")?;
+        let result = &reply["result"];
+        let text = result["content"][0]["text"]
+            .as_str()
+            .ok_or("Invalid thread tool result")?
+            .to_owned();
+        if result["isError"] == true {
+            Err(text)
+        } else {
+            Ok(text)
+        }
+    }
+}

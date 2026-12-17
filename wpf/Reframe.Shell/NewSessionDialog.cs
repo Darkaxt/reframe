@@ -32,7 +32,10 @@ sealed class NewSessionDialog
     /// <summary>Creates the session; the task's result is the error (and the WSL distribution without claude), or none.</summary>
     public Func<NewSessionRequest, Task<(string? Error, string? Distro)>>? Create { get; set; }
 
-    readonly ComboBox providerBox, modelBox, effortBox, permissionBox, profileBox;
+    readonly ComboBox providerBox, modelBox, effortBox, permissionBox, profileBox, runtimeBox;
+    readonly TextBox agentModelBox;
+    readonly FrameworkElement nativeModels, agentModelField, advancedField;
+    bool UseRustAgent => Selected(runtimeBox) == "agent";
     readonly ModelToggles modelToggles;
     readonly FrameworkElement profileField;
     readonly TextBox nameBox, promptBox, worktreeNameBox, addDirsBox;
@@ -114,6 +117,8 @@ sealed class NewSessionDialog
         }
         Add(new TextBlock { Text = T("dialog.title"), FontSize = 15, FontWeight = FontWeights.Bold, LineHeight = 21, LineStackingStrategy = LineStackingStrategy.BlockLineHeight });
 
+        runtimeBox = Select([("native", "Native CLI"), ("agent", "Reframe Agent")]);
+        Add(Field("Runtime", runtimeBox));
         providerBox = Select(StateValues.Providers.Select(p => (p, NewSession.ProviderName(p))));
         Pick(providerBox, provider);
         Add(Field(T("dialog.provider"), providerBox));
@@ -151,7 +156,12 @@ sealed class NewSessionDialog
         pair.Children.Add(modelField);
         pair.Children.Add(effortField);
         AutomationProperties.SetName(modelBox, T("dialog.model"));
+        nativeModels = pair;
         Add(pair);
+        agentModelBox = Input("Provider API model ID (required)");
+        agentModelField = Field("API model ID", agentModelBox);
+        agentModelField.Visibility = Visibility.Collapsed;
+        Add(agentModelField);
 
         Folder = Input(T("dialog.folderPlaceholder"));
         Folder.Text = preset?.Cwd ?? "";
@@ -223,6 +233,7 @@ sealed class NewSessionDialog
         var advanced = new StackPanel();
         advanced.Children.Add(summary);
         advanced.Children.Add(body);
+        advancedField = advanced;
         Add(advanced);
 
         error = Text("");
@@ -244,6 +255,8 @@ sealed class NewSessionDialog
         Add(buttons);
 
         providerBox.SelectionChanged += (_, _) => PickProvider(Selected(providerBox));
+        runtimeBox.SelectionChanged += (_, _) => ShowRuntime();
+        agentModelBox.TextChanged += (_, _) => ShowError(null, null);
         ApplyDefaults();
         ShowProfiles();
         ShowNote();
@@ -254,7 +267,22 @@ sealed class NewSessionDialog
         Frame = frame;
     }
 
-    void ShowNote() => note.Text = T(provider switch { "anthropic" => "dialog.providerNote.anthropic", "gemini" => "dialog.providerNote.gemini", _ => "dialog.providerNote.chatgpt" });
+    void ShowRuntime()
+    {
+        var native = UseRustAgent ? Visibility.Collapsed : Visibility.Visible;
+        nativeModels.Visibility = advancedField.Visibility = worktreeBox.Visibility = native;
+        agentModelField.Visibility = UseRustAgent ? Visibility.Visible : Visibility.Collapsed;
+        worktreeField.Visibility = !UseRustAgent && worktreeBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        profileField.Visibility = !UseRustAgent && profileBox.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
+        ShowNote();
+        ShowError(null, null);
+    }
+
+    void ShowNote() => note.Text = UseRustAgent
+        ? provider == "gemini"
+            ? "Windows only. Gemini requires a Google API key and a Gemini API model ID. Antigravity (agy) login and model aliases are not used."
+            : "Windows only. Enter an explicit provider model ID. Native CLI profiles and launch options do not apply."
+        : T(provider switch { "anthropic" => "dialog.providerNote.anthropic", "gemini" => "dialog.providerNote.gemini", _ => "dialog.providerNote.chatgpt" });
 
     /// <summary>The provider's defaults (an effort picked here stays).</summary>
     void ApplyDefaults()
@@ -288,7 +316,7 @@ sealed class NewSessionDialog
         foreach (var profile in profiles) profileBox.Items.Add(new ComboBoxItem { Content = profile.Name, Tag = profile.Id });
         profileBox.SelectedIndex = 0;
         profileBox.SelectionChanged += OnProfileChanged;
-        profileField.Visibility = profiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        profileField.Visibility = !UseRustAgent && profiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void OnProfileChanged(object sender, SelectionChangedEventArgs e) => ApplyProfile();
@@ -314,6 +342,7 @@ sealed class NewSessionDialog
         if (next == provider || next == "") return;
         var previous = provider;
         provider = next;
+        agentModelBox.Clear();
         // The provider's own location of this workspace; else the folder moved from one workspace root to the other.
         var location = preset?.Locations?.FirstOrDefault(l => l.Provider == next)?.Cwd;
         Folder.Text = location is { Length: > 0 } ? location
@@ -362,6 +391,10 @@ sealed class NewSessionDialog
     /// defaults (with no other profile picked) follow them.</summary>
     public NewSessionRequest Request()
     {
+        if (UseRustAgent)
+            return new(Folder.Text.Trim(), provider, nameBox.Text.Trim(), Model: agentModelBox.Text.Trim(),
+                InitialPrompt: promptBox.Text.Trim(), UseRustAgent: true);
+
         var model = modelToggles.Value is { Length: > 0 } m ? m : null;
         // null: nothing chosen yet (Settings' default); "": the CLI's own.
         var effort = Selected(effortBox);
@@ -376,12 +409,18 @@ sealed class NewSessionDialog
     public async Task SubmitAsync()
     {
         if (busy || Create is null || Folder.Text.Trim() == "") return;
+        var request = Request();
+        if (NewSession.RustAgentRequestError(request, Environment.GetEnvironmentVariable("REFRAME_WSL_SHARE")) is { } validationError)
+        {
+            ShowError(validationError, null);
+            return;
+        }
         busy = true;
         start.IsEnabled = false;
         (string? Error, string? Distro) result;
         try
         {
-            result = await Create(Request());
+            result = await Create(request);
         }
         finally
         {
@@ -400,7 +439,13 @@ sealed class NewSessionDialog
             error.Visibility = Visibility.Collapsed;
             return;
         }
-        var text = distro is not null ? Strings.T("error.claudeNotFoundInWsl", ("distro", distro)) : T($"dialog.error.{code}");
+        var text = code switch
+        {
+            "agentStartFailed" => "Reframe Agent could not open this session. Check the API model ID and host status.",
+            "agentWindowsOnly" => "Reframe Agent requires a Windows folder, not a WSL folder.",
+            "agentModelRequired" => "Enter a provider API model ID, not a native CLI alias.",
+            _ => distro is not null ? Strings.T("error.claudeNotFoundInWsl", ("distro", distro)) : T($"dialog.error.{code}"),
+        };
         if (code == "claudeNotFound" && distro is null) text += " " + T("error.claudeOnlyInWsl");
         error.Text = text;
         error.Visibility = Visibility.Visible;

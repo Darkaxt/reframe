@@ -138,6 +138,8 @@ public sealed class SessionRecord : StateObject
 
 public sealed class LaunchOptions : StateObject
 {
+    /// <summary>Use the Reframe Agent runtime instead of the provider's native CLI.</summary>
+    public bool UseRustAgent { get; set; }
     public string? Provider { get; set; }
     public string? Model { get; set; }
     public string? Effort { get; set; }

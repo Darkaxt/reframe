@@ -1,0 +1,133 @@
+using System.IO;
+using System.Text.Json.Nodes;
+using System.Windows;
+using System.Windows.Controls;
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+sealed partial class ShellController
+{
+    readonly Dictionary<string, string> agentPreviews = [];
+    public string AgentPreview(string sessionId) => agentPreviews.GetValueOrDefault(sessionId, "");
+    public static string AgentPath(string conversation) => Path.Combine(App.ProfileDir, "agent-sessions", Guid.Parse(conversation).ToString() + ".jsonl");
+
+    static JsonObject AgentRequest(SessionRecord record, int instance) => new()
+    {
+        ["sessionId"] = record.Id, ["instance"] = instance, ["conversation"] = record.ClaudeSessionId,
+        ["profile"] = App.ProfileDir, ["cwd"] = record.Cwd, ["model"] = record.Launch.Model,
+        ["provider"] = record.Launch.Provider, ["effort"] = record.Launch.Effort,
+    };
+
+    void AgentStatus(SessionRecord record, int instance, string status)
+    {
+        var id = record.Id;
+        if (HostSessions.GetValueOrDefault(id)?.Instance != instance) return;
+        HostStatus[id] = new SessionStatus(id, instance, status, record.Name, record.ClaudeSessionId, record.Cwd, null);
+        TaskActivityChanged(id);
+        ReportStatusChanged(id);
+        WakeupStatusChanged(id);
+        foreach (var window in windows.Values) window.HostStatusChanged(id);
+        RefreshTray();
+    }
+
+    async Task OpenAgentAsync(SessionRecord record, bool resume)
+    {
+        if (Connection is not { IsOpen: true, IsObserver: false } connection) throw new IOException("No agent host");
+        var instance = ++instances;
+        var request = AgentRequest(record, instance);
+        request["resume"] = resume;
+        await connection.CallAsync("agent", "open", request);
+        if (!ReferenceEquals(connection, Connection) || !connection.IsOpen || Quitting) throw new IOException("Host disconnected");
+        HostSessions[record.Id] = new HostSession(record.Id, instance, 0, null, null, record.ClaudeSessionId);
+        endedAt.Remove(record.Id);
+        startErrors.Remove(record.Id);
+        agentPreviews.Remove(record.Id);
+        AgentStatus(record, instance, "idle");
+    }
+
+    public async Task<bool> SendAgentAsync(string sessionId, string text) => await SendChatMessageAsync(sessionId, text, null);
+
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text)
+    {
+        var id = record.Id;
+        if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
+        var request = AgentRequest(record, host.Instance);
+        request["text"] = text;
+        agentPreviews.Remove(id);
+        AgentStatus(record, host.Instance, "busy");
+        try
+        {
+            await connection.CallAsync("agent", "submit", request);
+            record.Used = true;
+            record.LastActiveAt = Now();
+            Save();
+            return true;
+        }
+        catch (Exception e) when (e is IOException or HostServiceException)
+        {
+            agentPreviews[id] = "Submission could not be confirmed. Check the transcript before retrying. " + e.Message;
+            AgentStatus(record, host.Instance, "idle");
+            return false;
+        }
+    }
+
+    public void StopAgent(string sessionId) => _ = ControlAgentAsync(sessionId, "cancel", new JsonObject());
+
+    async Task ControlAgentAsync(string id, string method, JsonObject request)
+    {
+        if (Connection is not { IsOpen: true } connection || !HostSessions.TryGetValue(id, out var host)) return;
+        request["sessionId"] = id;
+        request["instance"] = host.Instance;
+        try { await connection.CallAsync("agent", method, request); }
+        catch (Exception e) when (e is IOException or HostServiceException) { Log($"Agent {method}: {e.Message}"); }
+    }
+
+    void AgentEvent(string id, int instance, JsonObject data)
+    {
+        if (!State.Sessions.TryGetValue(id, out var record) || !record.Launch.UseRustAgent) return;
+        switch ((string?)data["kind"])
+        {
+            case "thread":
+                HostEventReceived(new JsonObject { ["type"] = "hook", ["message"] = new JsonObject
+                {
+                    ["sessionId"] = id, ["event"] = "OpenThread", ["payload"] = data["payload"]?.DeepClone(),
+                }});
+                break;
+            case "delta":
+                var text = AgentPreview(id) + (string?)data["text"];
+                agentPreviews[id] = text.Length <= 8192 ? text : text[^8192..];
+                break;
+            case "approve":
+                AgentStatus(record, instance, "waiting");
+                var token = (long?)data["token"];
+                var approved = !Quitting && ConfirmAgentTool(record, data);
+                if (HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
+                AgentStatus(record, instance, "busy");
+                _ = ControlAgentAsync(id, "answer", new JsonObject { ["token"] = token, ["approved"] = approved });
+                break;
+            case "done":
+                if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
+                else agentPreviews.Remove(id);
+                AgentStatus(record, instance, "idle");
+                Notify(id, "done");
+                break;
+        }
+    }
+
+    bool ConfirmAgentTool(SessionRecord record, JsonObject data)
+    {
+        if (windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner) return false;
+        var dialog = new Window { Owner = owner, Title = "Allow agent action once?", Width = 680, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var panel = new DockPanel { Margin = new Thickness(16) };
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        var deny = new Button { Content = "Deny", IsCancel = true, IsDefault = true, Padding = new Thickness(12, 6, 12, 6) };
+        var allow = new Button { Content = "Allow once", Padding = deny.Padding, Margin = new Thickness(12, 0, 0, 0) };
+        allow.Click += (_, _) => dialog.DialogResult = true;
+        buttons.Children.Add(deny); buttons.Children.Add(allow); DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons);
+        panel.Children.Add(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Text = $"{Label(record)}\n{record.Cwd}\nTool: {data["name"]}\n\n{data["input"]?.ToJsonString()}" });
+        dialog.Content = panel;
+        return dialog.ShowDialog() == true;
+    }
+}

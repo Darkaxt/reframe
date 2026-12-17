@@ -67,7 +67,10 @@ sealed class ChatView : Border
         BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 6, 6, 6), Margin = new Thickness(16, 4, 28, 0),
         MaxWidth = 860, Visibility = Visibility.Collapsed,
     };
-    readonly Action<string, bool> fork;
+    readonly Action<string, bool>? fork;
+    readonly Func<string, string>? transcriptPath;
+    readonly Func<string>? livePreview;
+    readonly TextBlock preview = new() { Visibility = Visibility.Collapsed };
     readonly List<string> history = [];
     int historyAt = -1;
     readonly Border side = new() { Width = 300, Visibility = Visibility.Collapsed, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 6, 18, 14), VerticalAlignment = VerticalAlignment.Top };
@@ -82,13 +85,16 @@ sealed class ChatView : Border
     long offset;
 
     public ChatView(Func<string> claudeSessionId, Func<string, Task<bool>> send, Func<string> permission, Action<FrameworkElement> permissionMenu,
-        Func<IReadOnlyList<(string Name, string Detail)>> scheduled, Func<string> model, Action interrupt, Action<string, bool> fork, Func<string> title, Func<string?> provider,
-        Func<string> sessionStatus, Action showTerminal, Func<string?>? effort = null)
+        Func<IReadOnlyList<(string Name, string Detail)>> scheduled, Func<string> model, Action interrupt, Action<string, bool>? fork, Func<string> title, Func<string?> provider,
+        Func<string> sessionStatus, Action? showTerminal, Func<string?>? effort = null,
+        Func<string, string>? transcriptPath = null, Func<string>? livePreview = null)
     {
         conversation = claudeSessionId;
         providerOf = provider;
         this.sessionStatus = sessionStatus;
         this.fork = fork;
+        this.transcriptPath = transcriptPath;
+        this.livePreview = livePreview;
         this.scheduled = scheduled;
         Background = B("terminalBrush");
         var input = new TextBox
@@ -103,17 +109,19 @@ sealed class ChatView : Border
         async Task Send()
         {
             var text = input.Text.Trim();
-            if (text.Length == 0) return;
+            if (text.Length == 0 || !input.IsEnabled || (transcriptPath is not null && sessionStatus() == "busy")) return;
+            var baseline = this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text);
             input.IsEnabled = false;
-            var sent = await send(text);
-            input.IsEnabled = true;
+            bool sent;
+            try { sent = await send(text); }
+            finally { input.IsEnabled = true; }
             if (sent)
             {
                 if (!attached) JumpToLatest();
                 historyAt = -1;
                 input.Clear();
                 status.Text = "";
-                pending.Add((text, this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text), DateTime.UtcNow));
+                pending.Add((text, baseline, DateTime.UtcNow));
                 Refresh(true);
                 ShowPending(true);
             }
@@ -122,7 +130,7 @@ sealed class ChatView : Border
         }
         input.PreviewKeyDown += (_, e) =>
         {
-            if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted)
+            if (transcriptPath is null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted)
             {
                 e.Handled = true;
                 input.SelectedText = (pasted.Contains(' ') ? "\"" + pasted + "\"" : pasted) + " ";
@@ -176,7 +184,7 @@ sealed class ChatView : Border
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
             menu.IsOpen = true;
         };
-        stopButton = Round("\uE71A", "Interrupt the model (Esc in the terminal)", false);
+        stopButton = Round("\uE71A", transcriptPath is null ? "Interrupt the model (Esc in the terminal)" : "Stop response", false);
         stopButton.Visibility = Visibility.Collapsed;
         stopButton.Click += (_, _) => interrupt();
         var sendButton = Round("\uE74A", "Send (Enter)", true);
@@ -191,9 +199,12 @@ sealed class ChatView : Border
         DockPanel.SetDock(modelChip, Dock.Right);
         DockPanel.SetDock(stopButton, Dock.Right);
         DockPanel.SetDock(sendButton, Dock.Right);
-        bar.Children.Add(plus);
-        bar.Children.Add(mode);
-        bar.Children.Add(modelChip);
+        if (transcriptPath is null)
+        {
+            bar.Children.Add(plus);
+            bar.Children.Add(mode);
+            bar.Children.Add(modelChip);
+        }
         bar.Children.Add(sendButton);
         bar.Children.Add(stopButton);
         bar.Children.Add(status);
@@ -221,7 +232,7 @@ sealed class ChatView : Border
             Style = S("IconButton"), Width = double.NaN, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Answer it in the terminal",
             Content = new TextBlock { Text = "Open the terminal", Style = S("Text12"), Foreground = B("textBrush"), Margin = new Thickness(10, 2, 10, 2) },
         };
-        openTerminal.Click += (_, _) => showTerminal();
+        openTerminal.Click += (_, _) => showTerminal?.Invoke();
         var waitingRow = new DockPanel();
         DockPanel.SetDock(openTerminal, Dock.Right);
         waitingRow.Children.Add(openTerminal);
@@ -251,6 +262,14 @@ sealed class ChatView : Border
         rows.Children.Add(earlier);
         rows.Children.Add(turnRows);
         rows.Children.Add(later);
+        if (livePreview is not null)
+        {
+            preview.Style = S("Text13");
+            preview.Foreground = B("textBrush");
+            preview.TextWrapping = TextWrapping.Wrap;
+            preview.Margin = new Thickness(0, 8, 16, 8);
+            rows.Children.Add(preview);
+        }
         scroll.ScrollChanged += (_, e) =>
         {
             if (e.VerticalChange < 0 && scroll.VerticalOffset < 40) LoadEarlier();
@@ -394,6 +413,7 @@ sealed class ChatView : Border
             Refresh(false);
             RefreshSide();
             UpdateWorking();
+            RefreshPreview();
         }, Dispatcher);
         IsVisibleChanged += (_, _) =>
         {
@@ -405,6 +425,8 @@ sealed class ChatView : Border
                 side.Visibility = sideOpen && !timelineOpen ? Visibility.Visible : Visibility.Collapsed;
                 Refresh(false);
                 RefreshSide();
+                UpdateWorking();
+                RefreshPreview();
                 timer.Start();
             }
             else timer.Stop();
@@ -460,6 +482,11 @@ sealed class ChatView : Border
         }
         if (path is not null && File.Exists(path)) return path;
         pathFor = id;
+        if (transcriptPath is not null)
+        {
+            var candidate = transcriptPath(id);
+            return File.Exists(candidate) ? path = candidate : null;
+        }
         if (providerOf() == "gemini") return path = Antigravity.TranscriptFile(id);
         try
         {
@@ -782,8 +809,22 @@ sealed class ChatView : Border
             view.Children.Add(column);
         }
         pendingView = view;
-        rows.Children.Add(view);
+        if (preview.Parent is null) rows.Children.Add(view);
+        else rows.Children.Insert(rows.Children.IndexOf(preview), view);
         if (toEnd) scroll.ScrollToEnd();
+    }
+
+    void RefreshPreview()
+    {
+        if (livePreview is null) return;
+        const int maxPreview = 6000;
+        var text = attached ? livePreview() : "";
+        if (text.Length > maxPreview) text = "…" + text[^maxPreview..];
+        if (text == preview.Text) return;
+        var atEnd = attached && scroll.VerticalOffset >= scroll.ScrollableHeight - 24;
+        preview.Text = text;
+        preview.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (atEnd) scroll.ScrollToEnd();
     }
 
     /// <summary>The clipboard's image saved as a file (the way a pasted image reaches the terminal), or null.</summary>
@@ -822,6 +863,11 @@ sealed class ChatView : Border
             _ => false,
         };
         var now = sessionStatus();
+        if (transcriptPath is not null)
+        {
+            stopButton.Visibility = now == "busy" ? Visibility.Visible : Visibility.Collapsed;
+            return;
+        }
         waitingBar.Visibility = now == "waiting" ? Visibility.Visible : Visibility.Collapsed;
         if (now == "busy") working = true;
         else if (now is "idle" or "scheduled" or "waiting" or "background" or "ended" or "error" or "starting" or "detached") working = false;
@@ -1114,9 +1160,9 @@ sealed class ChatView : Border
     /// <summary>Right-click menu to continue the conversation as a new thread from this message (before it) or this answer (after it).</summary>
     ContextMenu? ForkMenu(string? uuid, bool before)
     {
-        if (uuid is null) return null;
+        if (uuid is null || fork is not { } forkMessage) return null;
         var item = new MenuItem { Header = before ? "Fork a new thread from before this message" : "Fork a new thread from here" };
-        item.Click += (_, _) => fork(uuid, before);
+        item.Click += (_, _) => forkMessage(uuid, before);
         var menu = new ContextMenu();
         menu.Items.Add(item);
         return menu;

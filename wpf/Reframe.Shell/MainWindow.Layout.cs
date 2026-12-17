@@ -324,6 +324,9 @@ public partial class MainWindow
         var label = LabelOf(sessionId);
         var cwd = record?.Cwd ?? "";
         var provider = record?.Launch.Provider ?? "chatgpt";
+        var usesAgent = record?.Launch.UseRustAgent == true;
+        var agentRunning = usesAgent && hostSessions.TryGetValue(sessionId, out var agentHost) && agentHost.ExitCode is null
+            && shell.ErrorOf(sessionId) is null;
 
         TerminalControl? control = null;
         HostTerminalConnection? terminal = null;
@@ -344,7 +347,7 @@ public partial class MainWindow
             noticeTimer.Stop();
             noticeTimer.Start();
         }
-        if (shell.ConnectionOf(sessionId) is { IsOpen: true } host && hostSessions.ContainsKey(sessionId) && shell.ErrorOf(sessionId) is null)
+        if (!usesAgent && shell.ConnectionOf(sessionId) is { IsOpen: true } host && hostSessions.ContainsKey(sessionId) && shell.ErrorOf(sessionId) is null)
         {
             control = new TerminalControl { AutoResize = true };
             terminal = new HostTerminalConnection(host.CreateView(sessionId), control);
@@ -448,7 +451,12 @@ public partial class MainWindow
         DockPanel.SetDock(head, Dock.Top);
         head.MouseRightButtonUp += (_, e) =>
         {
-            ShowMenu(TileMenuOf(sessionId), head, null, sessionId);
+            var menu = TileMenuOf(sessionId);
+            if (usesAgent)
+                menu.RemoveAll(item => item.Action == "changeModel" || item.Submenu?.Any(child =>
+                    child.Action?.StartsWith("permission:", StringComparison.Ordinal) == true ||
+                    child.Action?.StartsWith("provider:", StringComparison.Ordinal) == true) == true);
+            ShowMenu(menu, head, null, sessionId);
             e.Handled = true;
         };
         HeaderDragSource(head, Layout.TileKey(sessionId), false);
@@ -462,13 +470,28 @@ public partial class MainWindow
             DockPanel.SetDock(behaviour.FindBar, Dock.Top);
             body.Children.Add(behaviour.FindBar);
         }
-        var terminalHost = control is not null ? new Border { Margin = new Thickness(6, 4, 2, 2), Child = control } : EndedCard(sessionId);
+        FrameworkElement? terminalHost = control is not null ? new Border { Margin = new Thickness(6, 4, 2, 2), Child = control }
+            : agentRunning ? null : EndedCard(sessionId);
         var content = new Grid();
-        content.Children.Add(terminalHost);
+        if (terminalHost is not null) content.Children.Add(terminalHost);
         body.Children.Add(content);
-        // Chat / Terminal: the same session, read from its transcript (ChatView); the terminal keeps running underneath.
+        SessionRecord? CurrentRecord() => state.Sessions.GetValueOrDefault(sessionId);
+        IReadOnlyList<(string Name, string Detail)> ChatTasks() => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
+        {
+            var next = t.Active ? ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id)) : null;
+            return (t.Name, $"{ScheduledTasks.Describe(t.RRule)} · {(!t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs")}");
+        }).ToList();
         Action<bool>? setChat = null;
-        if (control is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
+        if (agentRunning)
+        {
+            // Native agent sessions have no terminal and do not follow the global Chat / Terminal preference.
+            content.Children.Add(new ChatView(() => CurrentRecord()?.ClaudeSessionId ?? "", text => shell.SendAgentAsync(sessionId, text),
+                () => "Default", _ => { }, ChatTasks, () => "default", () => shell.StopAgent(sessionId), null,
+                () => CurrentRecord()?.Name ?? "Thread", () => CurrentRecord()?.Launch.Provider,
+                () => shell.StatusOf(sessionId), null, transcriptPath: ShellController.AgentPath,
+                livePreview: () => shell.AgentPreview(sessionId)));
+        }
+        else if (control is not null && terminalHost is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
         {
             ChatView? chat = null;
             var chatToggle = new Button
@@ -486,11 +509,7 @@ public partial class MainWindow
                     chat = new ChatView(() => state.Sessions.GetValueOrDefault(sessionId)?.ClaudeSessionId ?? transcriptId, text => shell.SendChatMessageAsync(sessionId, text, terminal),
                         () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.PermissionMode ?? "Default",
                         target => { if (state.Sessions.GetValueOrDefault(sessionId) is { } own) ShowMenu([.. ContextMenus.PermissionMenu(own, true).Submenu!], target, null, sessionId); },
-                        () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
-                        {
-                            var next = t.Active ? ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id)) : null;
-                            return (t.Name, $"{ScheduledTasks.Describe(t.RRule)} · {(!t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs")}");
-                        }).ToList(),
+                        ChatTasks,
                         () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.Model ?? "default", () => terminal.WriteInput("\u001b"),
                         async (uuid, before) =>
                         {
@@ -573,7 +592,7 @@ public partial class MainWindow
             // terminal's native window took the press away, so the click was lost and the header flickered.
             for (var at = e.OriginalSource as DependencyObject; at is not null && at != body; at = at is Visual ? VisualTreeHelper.GetParent(at) : LogicalTreeHelper.GetParent(at))
                 if (at is ButtonBase) return;
-            if (control is not null && terminalHost.Visibility == Visibility.Visible && FindHost(control) is { } host) FocusTerminal(host);
+            if (control is not null && terminalHost?.Visibility == Visibility.Visible && FindHost(control) is { } host) FocusTerminal(host);
         };
         tiles[sessionId] = view;
         ShowTaskMark(view);

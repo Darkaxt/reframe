@@ -218,6 +218,7 @@ public static class StateParser
         var l = new LaunchOptions
         {
             Provider = o.OptEnum("provider", StateValues.Providers),
+            UseRustAgent = o.OptBool("useRustAgent") ?? false,
             Model = o.OptStr("model"),
             Effort = o.OptEnum("effort", StateValues.EffortLevels),
             PermissionMode = o.OptEnum("permissionMode", StateValues.PermissionModes),

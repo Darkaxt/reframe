@@ -66,7 +66,7 @@ fn session_of(url: &str) -> Option<String> {
     crate::hooks::decode_uri_component(rest.split('/').next()?)
 }
 
-fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) -> bool) -> Option<Value> {
+pub(crate) fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) -> bool) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let result = match method {

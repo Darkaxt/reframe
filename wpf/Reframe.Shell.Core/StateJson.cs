@@ -93,6 +93,7 @@ public static class StateJson
             Opt(o, "addDirs", l.AddDirs);
             Opt(o, "initialPrompt", l.InitialPrompt);
             Opt(o, "worktreeCreated", l.WorktreeCreated);
+            if (l.UseRustAgent) o["useRustAgent"] = true;
             Opt(o, "followsDefaults", l.FollowsDefaults);
             return Done(o, l);
         }

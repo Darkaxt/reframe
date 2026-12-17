@@ -398,7 +398,7 @@ sealed partial class ShellController
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false }) return;
         foreach (var record in State.Sessions.Values.ToList())
             // agy has no /rename (it would take it as a prompt): a Gemini thread's name is Reframe's alone.
-            if (record.Launch.Provider != "gemini" && ShellActions.NameToSync(record) is { } name && !renaming.Contains(record.Id) && Runs(record.Id) && StatusOf(record.Id) == "idle")
+            if (!record.Launch.UseRustAgent && record.Launch.Provider != "gemini" && ShellActions.NameToSync(record) is { } name && !renaming.Contains(record.Id) && Runs(record.Id) && StatusOf(record.Id) == "idle")
                 _ = RenameRunningAsync(record, name);
     }
 
@@ -1025,7 +1025,7 @@ sealed partial class ShellController
     {
         "idle" => true,
         "background" when record.Launch.Provider == "gemini" => true,
-        "busy" or "background" => record.Launch.Provider != "gemini" && !windows.Values.Any(w => w.IsIn(record.Id)),
+        "busy" or "background" => !record.Launch.UseRustAgent && record.Launch.Provider != "gemini" && !windows.Values.Any(w => w.IsIn(record.Id)),
         _ => false,
     };
 
@@ -1141,6 +1141,13 @@ sealed partial class ShellController
         // The user's own typing into this thread waits until the message is in.
         using var hold = queued ? await InputGuard.TakeAsync(sessionId) : InputGuard.Hold(sessionId);
         if (!connection.IsOpen || !Runs(sessionId)) return notWritten;
+        if (State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent)
+        {
+            if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } held) return held;
+            if (StatusOf(sessionId) != "idle") return notWritten;
+            writing?.Invoke();
+            return await SubmitAgentAsync(agent, text) ? Typed.Yes : Typed.No;
+        }
         var view = connection.CreateView(sessionId);
         var beforeEnter = false;
         try
