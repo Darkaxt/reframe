@@ -56,7 +56,9 @@ sealed class ModelToggles
 
     string Main => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
     string Speed => fast.IsChecked == true ? "fast" : ultrafast.IsChecked == true ? "ultrafast" : "";
-    bool IsMain(string model) => model.Length > 0 && ModelNames.OpenAiMain.Contains(model, StringComparer.OrdinalIgnoreCase);
+    /// <summary>A main model of the list the select was filled from (<see cref="ids"/>), not of a newer one.</summary>
+    bool IsMain(string model) =>
+        model.Length > 0 && ids.Any(id => string.Equals(ModelNames.Variant(id).Main, model, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The select filled with <paramref name="provider"/>'s models (<see cref="ModelNames.Options"/>, "Default"
     /// first), <paramref name="model"/> picked (listed by its name when it is not one of them), and the toggles for it.
@@ -67,7 +69,9 @@ sealed class ModelToggles
         box.Items.Clear();
         var (options, selected) = ModelNames.Options(provider, model);
         foreach (var (id, label, _) in options) box.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
-        if (exact && provider == "gemini" && model?.Trim() is { Length: > 0 } full && !string.Equals(full, selected, StringComparison.OrdinalIgnoreCase))
+        // Only an id that is a family with agy's effort suffix: "default" and other ids are listed as Options lists them.
+        if (exact && provider == "gemini" && model?.Trim() is { Length: > 0 } full
+            && !string.Equals(ModelNames.GeminiFamily(full), full, StringComparison.OrdinalIgnoreCase))
         {
             box.Items.Add(new ComboBoxItem { Content = ModelNames.Label(full), Tag = full });
             selected = full;
