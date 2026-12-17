@@ -15,7 +15,8 @@ const MAX_ACTIVE: usize = 8 * 1024 * 1024;
 pub struct History {
     file: File,
     _lock: File,
-    id: Uuid,
+    pub id: Uuid,
+    pub goal: Option<String>,
     parent: Option<String>,
     cwd: String,
     pub messages: Vec<Value>,
@@ -29,6 +30,9 @@ fn err(e: impl std::fmt::Display) -> String {
 
 impl History {
     pub fn open(path: &Path, cwd: &Path, provider: &str, resume: bool) -> Result<Self, String> {
+        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+            return Err("Expected a UUID.jsonl session file".into());
+        }
         let id = Uuid::parse_str(path.file_stem().and_then(|s| s.to_str()).unwrap_or_default())
             .map_err(|_| "Expected a UUID.jsonl session file")?;
         let lock = OpenOptions::new()
@@ -49,6 +53,7 @@ impl History {
             _lock: lock,
             id,
             parent: None,
+            goal: None,
             cwd: cwd.display().to_string(),
             messages: vec![],
             bytes: 0,
@@ -83,6 +88,9 @@ impl History {
                     );
                 }
                 history.parent = Some(row["uuid"].as_str().ok_or("Missing record id")?.to_owned());
+                if row["subtype"] == "agent_goal" {
+                    history.goal = row["goal"].as_str().map(str::to_owned);
+                }
                 if row["subtype"] == "compact_boundary" {
                     history.messages.clear();
                     history.bytes = 0;
@@ -133,6 +141,9 @@ impl History {
         let mut row = json!({"uuid":id,"parentUuid":self.parent,"sessionId":self.id.to_string(),"cwd":self.cwd,"timestamp":OffsetDateTime::now_utc().format(&Rfc3339).map_err(err)?,"isSidechain":false,"agentProvider":provider,"type":if subtype.is_empty(){message["role"].as_str().ok_or("Missing role")?}else{"system"}});
         if !subtype.is_empty() {
             row["subtype"] = json!(subtype);
+        }
+        if subtype == "agent_goal" {
+            row["goal"] = json!(self.goal);
         }
         if !message.is_null() {
             row["message"] = message;

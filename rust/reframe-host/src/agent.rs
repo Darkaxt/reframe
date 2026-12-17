@@ -142,6 +142,9 @@ impl Agents {
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     let mut session = Session::open(&root, &path, true, provider, cancel, None)?;
+                    if let Some(config) = std::env::var_os("REFRAME_AGENT_CONFIG") {
+                        session.enable_extensions(std::path::Path::new(&config), &mut ui)?;
+                    }
                     session.turn(&prompt, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
@@ -181,14 +184,22 @@ impl Ui for Bridge {
         self.event(json!({"kind":"delta","text":text}))
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool {
-        self.token += 1;
+        // Never reuse an approval id across turns, even if a dialog outlives its turn.
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+        self.token = NEXT.fetch_add(1, Ordering::Relaxed);
         if self
             .event(json!({"kind":"approve","name":name,"input":input,"token":self.token}))
             .is_err()
         {
             return false;
         }
-        matches!(self.rx.recv_timeout(Duration::from_secs(300)),Ok((token,true)) if self.token==token)
+        match self.rx.recv_timeout(Duration::from_secs(300)) {
+            Ok((token, approved)) if self.token == token => approved,
+            _ => {
+                self.cancel.store(true, Ordering::Release);
+                false
+            }
+        }
     }
     fn schemas(&self) -> Vec<Value> {
         let response = threads::answer(&json!({"id":1,"method":"tools/list"}), Some(&self.tasks), &mut |_| {

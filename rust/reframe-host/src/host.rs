@@ -504,6 +504,7 @@ impl Host {
         } else {
             // One reframe per profile: a new connection is the reframe now (the old one quit or is about to).
             if let Some(old) = self.client.filter(|&c| c != conn) {
+                self.agents.clear();
                 if let Some(connection) = self.connections.get_mut(&old) {
                     connection.state = ConnectionState::Done;
                     let _ = connection

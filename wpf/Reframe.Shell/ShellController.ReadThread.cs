@@ -41,7 +41,8 @@ sealed partial class ShellController
     /// TranscriptReader.MaxRead, parsed off the UI thread); no file when it has no transcript yet.</summary>
     async Task<(string? File, string Digest)> DigestAsync(SessionRecord target, int turns)
     {
-        var file = ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
+        var file = target.Launch.UseRustAgent ? AgentPath(target.ClaudeSessionId)
+            : ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
         if (file is null || !File.Exists(file)) return (null, "Its transcript was not found (it may not have started yet).");
         var digest = await System.Threading.Tasks.Task.Run(() =>
         {

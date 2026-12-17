@@ -383,8 +383,9 @@ public partial class MainWindow : Window
         lastUsage = usage;
         foreach (var (id, tile) in tiles)
         {
-            tile.Meters.Show(usage.GetValueOrDefault(id));
-            if (usage.ContainsKey(id)) ReadContext(id, tile);
+            var agent = state.Sessions.GetValueOrDefault(id)?.Launch.UseRustAgent == true;
+            if (!agent) tile.Meters.Show(usage.GetValueOrDefault(id));
+            if (agent || usage.ContainsKey(id)) ReadContext(id, tile);
         }
     }
 
@@ -395,7 +396,8 @@ public partial class MainWindow : Window
     /// when the transcript grew, off the UI thread (a Gemini thread has no such transcript: none shown).</summary>
     void ReadContext(string sessionId, TileView tile)
     {
-        if (state.Sessions.GetValueOrDefault(sessionId) is not { ClaudeSessionId.Length: > 0 } record || record.Launch.Provider == "gemini") return;
+        if (state.Sessions.GetValueOrDefault(sessionId) is not { ClaudeSessionId.Length: > 0 } record || !record.Launch.UseRustAgent && record.Launch.Provider == "gemini") return;
+        var agent = record.Launch.UseRustAgent;
         var now = DateTimeOffset.Now;
         var known = contextReads.GetValueOrDefault(sessionId);
         if (now - known.At < TimeSpan.FromSeconds(10)) return;
@@ -406,15 +408,16 @@ public partial class MainWindow : Window
             try
             {
                 var home = ClaudeRegistry.Home();
-                var file = known.File is { } f && f.EndsWith(transcriptId + ".jsonl", StringComparison.OrdinalIgnoreCase) && File.Exists(f) ? f : ClaudeRegistry.TranscriptFile(home, transcriptId);
+                var file = agent ? ShellController.AgentPath(transcriptId)
+                    : known.File is { } f && f.EndsWith(transcriptId + ".jsonl", StringComparison.OrdinalIgnoreCase) && File.Exists(f) ? f : ClaudeRegistry.TranscriptFile(home, transcriptId);
                 if (file is null) return;
                 var length = new FileInfo(file).Length;
                 if (file == known.File && length == known.Length) return;
-                var fill = ContextFill.Read(file, ContextFill.CompactWindow(Path.Combine(App.ProfileDir, "hooks", sessionId + ".json"), home));
+                var fill = ContextFill.Read(file, agent ? null : ContextFill.CompactWindow(Path.Combine(App.ProfileDir, "hooks", sessionId + ".json"), home));
                 Dispatcher.BeginInvoke(() =>
                 {
                     contextReads[sessionId] = (file, length, contextReads.GetValueOrDefault(sessionId).At);
-                    if (tiles.TryGetValue(sessionId, out var shown) && shown == tile) tile.Meters.ShowContext(fill);
+                    if (tiles.TryGetValue(sessionId, out var shown) && shown == tile) tile.Meters.ShowContext(fill, agent);
                 });
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)

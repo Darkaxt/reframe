@@ -71,7 +71,13 @@ impl Provider {
         })
     }
 
-    pub fn query(&self, mut request: Value, ui: &mut dyn Ui) -> Result<Value, String> {
+    pub fn query(
+        &self,
+        mut request: Value,
+        ui: &mut dyn Ui,
+        session: uuid::Uuid,
+        agent: Option<uuid::Uuid>,
+    ) -> Result<Value, String> {
         let gemini = self.name == "gemini";
         let mut post = match self.name.as_str() {
             "gemini" => {
@@ -88,15 +94,26 @@ impl Provider {
                 if let Ok(key) = secret("ANTHROPIC_API_KEY") {
                     post.header("x-api-key", key)
                 } else {
+                    let token = secret("CLAUDE_CODE_OAUTH_TOKEN").or_else(|_| subscription())?;
                     post.header("anthropic-beta", "oauth-2025-04-20")
-                        .header("Authorization", format!("Bearer {}", subscription()?))
+                        .header("Authorization", format!("Bearer {token}"))
                 }
             }
             "chatgpt" => {
                 if let Some(effort) = &self.effort {
                     request["output_config"] = json!({"effort":effort});
                 }
-                self.agent.post("http://127.0.0.1:8317/v1/messages")
+                // claude-code-proxy request_identity.rs: preserve cache affinity without
+                // mixing the parent and a subagent's independent history.
+                let post = self
+                    .agent
+                    .post("http://127.0.0.1:8317/v1/messages")
+                    .header("x-claude-code-session-id", session.to_string());
+                if let Some(id) = agent {
+                    post.header("x-claude-code-agent-id", id.to_string())
+                } else {
+                    post
+                }
             }
             _ => return Err("Unknown provider".into()),
         };

@@ -256,6 +256,32 @@ public class HostStartTests
             Assert.Equal(pid, descriptor.Pid);
             Assert.True(File.Exists(Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}", HostLauncher.Exe)));
 
+            // Exercise the real primary pipe and in-process engine without network access or a CLI.
+            var conversation = Guid.NewGuid().ToString();
+            var session = Guid.NewGuid().ToString();
+            var request = new System.Text.Json.Nodes.JsonObject
+            {
+                ["profile"] = profile, ["cwd"] = profile, ["conversation"] = conversation, ["sessionId"] = session,
+                ["instance"] = 1, ["provider"] = "chatgpt", ["model"] = "gpt-6.2-sol",
+            };
+            var client = result.Connection;
+            await client.CallAsync("agent", "open", request.DeepClone().AsObject()).WaitAsync(Wait);
+            Assert.True(File.Exists(Path.Combine(profile, "agent-sessions", conversation + ".jsonl")));
+            var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            client.HostEvent += message =>
+            {
+                if ((string?)message["type"] == "agent" && (string?)message["sessionId"] == session && (string?)message["data"]?["kind"] == "done")
+                    done.TrySetResult(message["data"]?["error"] is null);
+            };
+            request["text"] = "/goal clear";
+            await client.CallAsync("agent", "submit", request.DeepClone().AsObject()).WaitAsync(Wait);
+            Assert.True(await done.Task.WaitAsync(Wait));
+            request["resume"] = true;
+            await client.CallAsync("agent", "open", request.DeepClone().AsObject()).WaitAsync(Wait);
+            request["provider"] = "anthropic";
+            request["model"] = "claude-haiku-4-5";
+            await Assert.ThrowsAsync<HostServiceException>(() => client.CallAsync("agent", "open", request));
+
             // A later client (here a take-over) finds the running host: no second host is started.
             var again = await ShellAttach.AttachAsync(profile, takeOver: true,
                 start: (_, _, _) => throw new InvalidOperationException("started a second host"));

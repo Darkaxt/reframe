@@ -61,8 +61,14 @@ sealed class UsageMeters
     }
 
     /// <summary>The context's fill ("ctx 43%"), or null to hide it: warning from 70% of the compaction window, danger from 90%.</summary>
-    public void ShowContext(ContextFill? fill)
+    public void ShowContext(ContextFill? fill, bool agent = false)
     {
+        if (agent)
+        {
+            // Agent sessions share the host. A per-thread process charge would be misleading.
+            foreach (var child in Element.Children.OfType<StackPanel>()) child.Visibility = Visibility.Collapsed;
+            Element.Visibility = fill is null ? Visibility.Collapsed : Visibility.Visible;
+        }
         if (fill is null)
         {
             context.Visibility = Visibility.Collapsed;
@@ -70,8 +76,9 @@ sealed class UsageMeters
         }
         context.Text = "ctx " + fill.Short;
         context.Foreground = B(fill.Percent is >= 90 ? "dangerBrush" : fill.Percent is >= 70 ? "warnBrush" : "mutedBrush");
-        context.ToolTip = fill.Describe();
-        AutomationProperties.SetName(context, fill.Describe());
+        var description = agent ? $"Reframe Agent: {fill.Tokens:N0} input tokens on the last request" : fill.Describe();
+        context.ToolTip = description;
+        AutomationProperties.SetName(context, description);
         context.Visibility = Visibility.Visible;
     }
 
