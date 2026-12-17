@@ -39,6 +39,13 @@ public class ChatHistoryTests
         Assert.Null(record.Launch.Model);
         ChatHistory.SelectProvider(state, record, "chatgpt", "gpt-5.5", modelGiven: true);
         Assert.Equal("gpt-5.5", record.Launch.Model);
+        // An effort given sets it ("" the default); none given leaves it.
+        ChatHistory.SelectProvider(state, record, "chatgpt", "gpt-5.5", modelGiven: true, effort: "xhigh");
+        Assert.Equal("xhigh", record.Launch.Effort);
+        ChatHistory.SelectProvider(state, record, "chatgpt", "gpt-5.5", modelGiven: true);
+        Assert.Equal("xhigh", record.Launch.Effort);
+        ChatHistory.SelectProvider(state, record, "chatgpt", "gpt-5.5", modelGiven: true, effort: "");
+        Assert.Null(record.Launch.Effort);
         Assert.True(ChatHistory.ValidModel(""));
         Assert.False(ChatHistory.ValidModel("a\nb"));
         Assert.False(ChatHistory.ValidModel(new string('m', 301)));
@@ -47,9 +54,12 @@ public class ChatHistoryTests
     [Fact]
     public void TheModelEditorStartsFromTheCommonRoute()
     {
-        Assert.Equal(("anthropic", "opus"), ChatHistory.ModelEditOf([Ended("a", "anthropic", "opus"), Ended("b", "anthropic", "opus")]));
-        Assert.Equal(("anthropic", null), ChatHistory.ModelEditOf([Ended("a", "anthropic", "opus"), Ended("b", "anthropic", "sonnet")]));
-        Assert.Equal(("chatgpt", null), ChatHistory.ModelEditOf([Ended("a", "anthropic", "opus"), Ended("b", null, "opus")]));
+        Assert.Equal(("anthropic", "opus", (string?)null), ChatHistory.ModelEditOf([Ended("a", "anthropic", "opus"), Ended("b", "anthropic", "opus")]));
+        Assert.Equal(("anthropic", (string?)null, (string?)null), ChatHistory.ModelEditOf([Ended("a", "anthropic", "opus"), Ended("b", "anthropic", "sonnet")]));
+        Assert.Equal(("chatgpt", (string?)null, (string?)null), ChatHistory.ModelEditOf([Ended("a", "anthropic", "opus"), Ended("b", null, "opus")]));
+        var (a, b) = (Ended("a", "chatgpt", "gpt-6.2-sol"), Ended("b", "chatgpt", "gpt-6.2-sol"));
+        a.Launch.Effort = b.Launch.Effort = "high";
+        Assert.Equal(("chatgpt", "gpt-6.2-sol", "high"), ChatHistory.ModelEditOf([a, b]));
     }
 
     [Fact]

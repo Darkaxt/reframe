@@ -36,24 +36,35 @@ public static class ChatHistory
 
     /// <summary>selectProvider: the record's route of its next start (provider; model as given, else kept only on
     /// the same route; an empty model is the provider's default), put into the state.</summary>
-    public static SessionRecord SelectProvider(AppState state, SessionRecord record, string provider, string? model = null, bool modelGiven = false)
+    /// <summary>The chat's provider, and with <paramref name="modelGiven"/> its model; an <paramref name="effort"/> given
+    /// (null: unchanged) sets its effort, "" or an unknown level the default.</summary>
+    public static SessionRecord SelectProvider(AppState state, SessionRecord record, string provider, string? model = null, bool modelGiven = false,
+        string? effort = null)
     {
         record.Launch.Model = modelGiven
             ? (string.IsNullOrEmpty(model) ? null : model)
             : ModelForProviderChange(record.Launch.Provider, provider, record.Launch.Model);
         if (modelGiven) NewSession.StopFollowing(record.Launch, "model");
+        if (effort is not null)
+        {
+            record.Launch.Effort = NewSession.EffortLevels.FirstOrDefault(l => l == effort);
+            NewSession.StopFollowing(record.Launch, "effort");
+        }
         record.Launch.Provider = provider;
         state.Sessions[record.Id] = record;
         return record;
     }
 
-    /// <summary>editChatModels: the dialog's provider (the records' common one, else ChatGPT) and model (their common one).</summary>
-    public static (string Provider, string? Model) ModelEditOf(IReadOnlyList<SessionRecord> records)
+    /// <summary>editChatModels: the dialog's provider (the records' common one, else ChatGPT), model and effort (their
+    /// common ones).</summary>
+    public static (string Provider, string? Model, string? Effort) ModelEditOf(IReadOnlyList<SessionRecord> records)
     {
-        var provider = records.FirstOrDefault()?.Launch.Provider ?? "chatgpt";
+        var first = records.FirstOrDefault();
+        var provider = first?.Launch.Provider ?? "chatgpt";
         var same = records.All(r => (r.Launch.Provider ?? "chatgpt") == provider);
-        var model = same && records.All(r => r.Launch.Model == records.FirstOrDefault()?.Launch.Model) ? records.FirstOrDefault()?.Launch.Model : null;
-        return (same ? provider : "chatgpt", model);
+        var model = same && records.All(r => r.Launch.Model == first?.Launch.Model) ? first?.Launch.Model : null;
+        var effort = records.All(r => r.Launch.Effort == first?.Launch.Effort) ? first?.Launch.Effort : null;
+        return (same ? provider : "chatgpt", model, effort);
     }
 
     /// <summary>A used chat's conversation is kept by its client (Claude Code for Claude and ChatGPT, Antigravity for

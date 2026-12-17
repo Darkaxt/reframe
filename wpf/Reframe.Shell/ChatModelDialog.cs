@@ -11,8 +11,9 @@ namespace Reframe.Shell;
 /// <summary>
 /// ChatModelDialog.tsx: the selected chats' provider and model (empty: the provider's default), applied to the
 /// eligible ones by <see cref="Apply"/> (changeChatModels); its error is shown under the note. Shown in a
-/// <see cref="ModalHost"/> (.modal, 520 px). Provider and model are picked as in the New Session dialog: the provider's
-/// own models by name (<see cref="ModelNames.Options"/>), with Fast, Ultrafast and Daybreak for OpenAI models.
+/// <see cref="ModalHost"/> (.modal, 520 px). Provider, model and effort are picked as in the New Session dialog: the
+/// provider's own models by name (<see cref="ModelNames.Options"/>), Fast, Ultrafast and Daybreak below for OpenAI
+/// models, and the effort beside them.</summary>
 /// </summary>
 sealed class ChatModelDialog
 {
@@ -23,10 +24,11 @@ sealed class ChatModelDialog
     /// <summary>The model select (focused when the dialog opens).</summary>
     public Control Model => modelBox;
     public event Action? CloseRequested;
-    /// <summary>Applies provider and model; the task's result is the error to show, or null (then the dialog closes).</summary>
-    public Func<string, string, Task<string?>>? Apply { get; set; }
+    /// <summary>Applies provider, model and effort ("" for the defaults); the task's result is the error to show, or null
+    /// (then the dialog closes).</summary>
+    public Func<string, string, string, Task<string?>>? Apply { get; set; }
 
-    readonly ComboBox provider, modelBox;
+    readonly ComboBox provider, modelBox, effortBox;
     readonly ModelToggles modelToggles;
     readonly TextBlock note, error;
     readonly Button cancel, submit;
@@ -49,8 +51,15 @@ sealed class ChatModelDialog
         return field;
     }
 
-    public ChatModelDialog(int count, string initialProvider, string? initialModel)
+    public ChatModelDialog(int count, string initialProvider, string? initialModel, string? initialEffort)
     {
+        // A Gemini model kept with agy's effort suffix (the model sync) shows as its family and that effort.
+        if (initialProvider == "gemini" && initialModel?.Trim() is { Length: > 0 } full
+            && ModelNames.GeminiFamily(full) is var family && !string.Equals(family, full, StringComparison.OrdinalIgnoreCase))
+        {
+            initialEffort = full[(family.Length + 1)..].ToLowerInvariant();
+            initialModel = family;
+        }
         var content = new StackPanel();
         void Add(UIElement e, double gap = 12)
         {
@@ -72,14 +81,27 @@ sealed class ChatModelDialog
         provider.MinHeight = 30;
         Add(Field("Model provider", provider), 24);
 
-        // The provider's models as the New Session dialog lists them, the toggles below for OpenAI models.
+        // Model and effort side by side, as the New Session dialog: the provider's models by name, the toggles below for
+        // OpenAI models.
         modelBox = new ComboBox { Style = S("SettingComboBox"), HorizontalAlignment = HorizontalAlignment.Stretch, Height = 30 };
+        effortBox = new ComboBox { Style = S("SettingComboBox"), HorizontalAlignment = HorizontalAlignment.Stretch, Height = 30 };
+        foreach (var (value, label) in new[] { ("", T("dialog.effortDefault")) }.Concat(NewSession.EffortLevels.Select(l => (l, l))))
+            effortBox.Items.Add(new ComboBoxItem { Content = label, Tag = value });
+        effortBox.SelectedIndex = Math.Max(0, effortBox.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => (string)i.Tag == (initialEffort ?? "")));
         modelToggles = new ModelToggles(modelBox);
         var modelStack = new StackPanel();
         modelStack.Children.Add(modelBox);
         modelStack.Children.Add(modelToggles.Panel);
-        Add(Field("Model", modelStack));
-        AutomationProperties.SetName(modelBox, "Model");
+        var pair = new Grid();
+        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(3, GridUnitType.Star) });
+        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
+        pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
+        var modelField = Field(T("dialog.model"), modelStack);
+        var effortField = Field(T("dialog.effort"), effortBox);
+        Grid.SetColumn(effortField, 2);
+        pair.Children.Add(modelField);
+        pair.Children.Add(effortField);
+        Add(pair);
         ShowModels(initialModel);
 
         // .provider-note: 13 px, muted, line-height 1.45; its margin (0 0 14px) adds to the gap below it.
@@ -127,12 +149,13 @@ sealed class ChatModelDialog
 
     string Provider => (provider.SelectedItem as ComboBoxItem)?.Tag as string ?? "chatgpt";
 
-    /// <summary>The provider's models in the select as the New Session dialog lists them, <paramref name="model"/> picked.
-    /// This dialog has no effort select, so a Gemini model with its effort is kept as it is (#333).</summary>
-    void ShowModels(string? model) => modelToggles.Fill(Provider, model, exact: true);
+    /// <summary>The provider's models in the select as the New Session dialog lists them, <paramref name="model"/> picked.</summary>
+    void ShowModels(string? model) => modelToggles.Fill(Provider, model);
+
+    string Effort => (effortBox.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
 
     void ShowNote() => note.Text =
-        $"Applies {ProviderName(Provider)} and this model to the selected eligible chats, including chats currently using another provider. Provider default uses that provider’s default. Existing conversations are preserved.";
+        $"Applies {ProviderName(Provider)}, this model and effort to the selected eligible chats, including chats currently using another provider. Provider default uses that provider’s default. Existing conversations are preserved.";
 
     void Close()
     {
@@ -150,18 +173,18 @@ sealed class ChatModelDialog
         }
         busy = true;
         ShowError("");
-        foreach (var control in new Control[] { provider, modelBox, cancel, submit }) control.IsEnabled = false;
+        foreach (var control in new Control[] { provider, modelBox, effortBox, cancel, submit }) control.IsEnabled = false;
         modelToggles.Panel.IsEnabled = false;
         ((TextBlock)submit.Content).Text = "Applying…";
         string? failure;
         try
         {
-            failure = await Apply(Provider, model);
+            failure = await Apply(Provider, model, Effort);
         }
         finally
         {
             busy = false;
-            foreach (var control in new Control[] { provider, modelBox, cancel, submit }) control.IsEnabled = true;
+            foreach (var control in new Control[] { provider, modelBox, effortBox, cancel, submit }) control.IsEnabled = true;
             modelToggles.Panel.IsEnabled = true;
             ((TextBlock)submit.Content).Text = "Apply to selected chats";
         }

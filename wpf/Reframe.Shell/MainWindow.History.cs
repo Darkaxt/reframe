@@ -85,7 +85,7 @@ public partial class MainWindow
 
     // ---------- provider and model ----------
 
-    async Task SelectProviderAsync(ListItemRef item, string provider, string? model = null, bool modelGiven = false)
+    async Task SelectProviderAsync(ListItemRef item, string provider, string? model = null, bool modelGiven = false, string? effort = null)
     {
         var record = await InactiveChatAsync(item);
         if (!shell.HistoryBusy.Add(record.ClaudeSessionId)) throw new HistoryError(ChatHistory.Busy);
@@ -94,7 +94,7 @@ public partial class MainWindow
             AssertStillInactive(record);
             if (record.Used == true && (record.Launch.Provider == "gemini") != (provider == "gemini"))
                 throw new HistoryError(ChatHistory.ClientSwitch);
-            ChatHistory.SelectProvider(state, record, provider, model, modelGiven);
+            ChatHistory.SelectProvider(state, record, provider, model, modelGiven, effort);
             Saved();
         }
         finally
@@ -107,13 +107,13 @@ public partial class MainWindow
     void EditChatModels(IReadOnlyList<ListItemRef> items)
     {
         if (modal is not null) return;
-        var (provider, model) = ChatHistory.ModelEditOf([.. items.Select(RecordOf).OfType<SessionRecord>()]);
-        var dialog = new ChatModelDialog(items.Count, provider, model)
+        var (provider, model, effort) = ChatHistory.ModelEditOf([.. items.Select(RecordOf).OfType<SessionRecord>()]);
+        var dialog = new ChatModelDialog(items.Count, provider, model, effort)
         {
-            Apply = async (chosen, typed) =>
+            Apply = async (chosen, typed, pickedEffort) =>
             {
                 if (shell.ChatBatchRunning) return "Another batch or shutdown is already running.";
-                await RunChatBatchAsync(items, "model", chosen, typed);
+                await RunChatBatchAsync(items, "model", chosen, typed, effort: pickedEffort);
                 return null;
             },
         };
@@ -316,7 +316,7 @@ public partial class MainWindow
 
     /// <summary>runChatBatch: each distinct chat checked, then archived/deleted together or its route changed; the
     /// report shows progress and the outcome of each.</summary>
-    async Task RunChatBatchAsync(IReadOnlyList<ListItemRef> items, string operation, string? provider = null, string? model = null, bool preConfirmed = false, bool quiet = false)
+    async Task RunChatBatchAsync(IReadOnlyList<ListItemRef> items, string operation, string? provider = null, string? model = null, bool preConfirmed = false, bool quiet = false, string? effort = null)
     {
         if (shell.ChatBatchRunning || shell.Quitting) throw new HistoryError("Another batch or shutdown is already running.");
         shell.ChatBatchRunning = true;
@@ -357,7 +357,7 @@ public partial class MainWindow
                 try
                 {
                     if (provider is null) throw new HistoryError("Choose an explicit provider.");
-                    if (operation == "model") await SelectProviderAsync(item, provider, model?.Trim(), modelGiven: true);
+                    if (operation == "model") await SelectProviderAsync(item, provider, model?.Trim(), modelGiven: true, effort: effort ?? "");
                     else await SelectProviderAsync(item, provider);
                     results.Add(entry);
                 }

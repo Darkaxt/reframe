@@ -61,21 +61,13 @@ sealed class ModelToggles
         model.Length > 0 && ids.Any(id => string.Equals(ModelNames.Variant(id).Main, model, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>The select filled with <paramref name="provider"/>'s models (<see cref="ModelNames.Options"/>, "Default"
-    /// first), <paramref name="model"/> picked (listed by its name when it is not one of them), and the toggles for it.
-    /// <paramref name="exact"/> lists and picks a Gemini id with its effort (gemini-4-neon-xhigh) as it is instead of its
-    /// family, for a dialog that has no effort select.</summary>
-    public void Fill(string provider, string? model, bool exact = false)
+    /// first), <paramref name="model"/> picked (listed by its name when it is not one of them; a Gemini model by its
+    /// family, the effort select picking agy's variant), and the toggles for it.</summary>
+    public void Fill(string provider, string? model)
     {
         box.Items.Clear();
         var (options, selected) = ModelNames.Options(provider, model);
         foreach (var (id, label, _) in options) box.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
-        // Only an id that is a family with agy's effort suffix: "default" and other ids are listed as Options lists them.
-        if (exact && provider == "gemini" && model?.Trim() is { Length: > 0 } full
-            && !string.Equals(ModelNames.GeminiFamily(full), full, StringComparison.OrdinalIgnoreCase))
-        {
-            box.Items.Add(new ComboBoxItem { Content = ModelNames.Label(full), Tag = full });
-            selected = full;
-        }
         var index = box.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => (string)i.Tag == selected);
         box.SelectedIndex = Math.Max(0, index);
         Show(provider, model);
