@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b72dc9145ca5298f3c9f8254422400a379d497e0",
-  "scope": "History change-model dialog uses the New Session model picker",
+  "sourceBase": "b65998c46cf8637453943db8a0cf32bcceaa1670",
+  "scope": "History change-model dialog uses the New Session model and effort picker",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.231.md",
-      "sha256": "8a57909095f2970618de9d34ef7201db014e148695ae91b2d88ecee5aac4af32"
+      "sha256": "3719d79a00310ba62731189f224846c60ecf720091daa46714bee8477fdef6f9"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,19 +22,23 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ChatHistory.cs",
-      "sha256": "ecb216f0df8d7d96fa2bfdef757af9a0e5e6de27f2e4744b75cbc3fdda54e378"
+      "sha256": "7dfc650630710345acddf551e973a2e85e8f025db58c71804afdd50585670106"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ChatHistoryTests.cs",
+      "sha256": "69221bf4fe71fbafbc4bb2441529d87e36b20b8f44efbed9e616e2ad62eeb039"
     },
     {
       "file": "wpf/Reframe.Shell/ChatModelDialog.cs",
-      "sha256": "7bd0751cebb91e02a82a290b35f035ad2cbab2108a405e832796f26895b437a1"
+      "sha256": "003149e768764bc8b89c629ab1787f86580a90d69c618933f2e5efbbd90bbae4"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.History.cs",
-      "sha256": "a0dc082100de3ac7b78bd182499870aa2f2d786bed35edec6f5c6588582a15de"
+      "sha256": "acdbec02399597fc8addad0c45318b4d4f7e8d5e8e87f953fa1290ea6fd06e9e"
     },
     {
       "file": "wpf/Reframe.Shell/ModelToggles.cs",
-      "sha256": "db077007035ad17d647a76fb15300cc55445b64b92feafccf2ee7f9ec12d8b08"
+      "sha256": "dd968048ee2a0d6a3c887e045139d64636603aa262b88dd83f68e9cb3d491b26"
     },
     {
       "file": "wpf/Reframe.Shell/NewSessionDialog.cs",
