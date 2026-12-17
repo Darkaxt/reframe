@@ -24,13 +24,13 @@ Close the source thread before taking over. `--session-dir DIR` chooses a new se
 
 A turn includes global CLAUDE.md and workspace CLAUDE.md/AGENTS.md when present. Only work in a directory you trust with the selected provider. Every tool requires approval; an approved shell is not sandboxed. The Read/Write/Edit/Grep/Glob tools handle bounded UTF-8 data within the workspace; Read before replacing an existing file. Bash and PowerShell commands run in the foreground. Agent runs an isolated same-model read-only search, with a separate read ledger. In the GUI the host dispatches thread tools through its existing handlers; an accepted request does not imply the UI completed it.
 
-For explicit, trusted stdio MCP servers and synchronous Bash command hooks, pass `--config <file>` or set `REFRAME_AGENT_CONFIG` to an absolute file path for the host. This enables executable code. Do not put credentials in the file. The CLI asks before enabling it, the host asks per turn. Configuration example:
+The CLI and host load `permissions` and `hooks` from `%USERPROFILE%/.openclaude/settings.json` (or absolute `OPENCLAUDE_CONFIG_DIR`), then workspace `.openclaude/settings.json` and `.openclaude/settings.local.json`, then an explicit file (`--config <file>` or absolute `REFRAME_AGENT_CONFIG` for the host). Permission lists and hook groups accumulate; later explicit modes override earlier modes. This does not import Claude Code settings or credentials. Managed settings, sandbox settings and plugins are not covered. Only the explicit file can add stdio MCP servers. The CLI asks before enabling executable settings for the console session, the host per turn, using the same snapshot displayed for approval. Noninteractive runs cannot approve these configurations. Keep credentials out of commands. Configuration example:
 
 ```json
 {"mcpServers":{"example":{"command":"D:/Tools/example.exe","args":["--stdio"]}},"hooks":{"PreToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":"exit 1"}]}]}}
 ```
 
-`/skills` and `/commands` list user and project skills and namespaced Markdown commands. Project skills take precedence; restricted frontmatter and argument substitution are supported, not inline shell execution or privilege overrides. Text Read uses one-based line numbers and continuation offsets; project guidance is loaded verbatim without granting edit authority.
+`/skills` and `/commands` list user and project skills and namespaced Markdown commands. The model-callable `Skill` tool honors `disable-model-invocation` independently from typed `user-invocable` commands. Legacy user `.claude` skills remain manual only. Restricted frontmatter and argument substitution are supported, not inline shell execution or privilege overrides. Text Read uses one-based line numbers and continuation offsets; project guidance is loaded verbatim without granting edit authority.
 
 The explicit config accepts `permissions` with `deny`, `ask`, `allow` lists of whole tools or MCP server names, and `defaultMode` of `default`, `plan` (Read/Glob/Grep only) or `dontAsk` (unmatched tools denied). Unsupported selectors and modes stop configuration before commands start. Local allow rules do not replace action approval.
 
@@ -92,6 +92,8 @@ These replace Reframe-owned relays only. User-configured OpenClaude hooks, espec
 | PTY typing for messages, goal, model and effort | Direct submit and launch parameters; goal handled by Session | Complete typed control changes and queued delivery |
 
 ## Port decisions and evidence
+
+[Windows CI at 4231773](https://github.com/Darkaxt/reframe/actions/runs/50176281423) **failed packaged smoke**: managed stop rejected a running `schtasks.exe` child; visual job skipped. Before that, 215 Rust tests passed (one ignored), including parent-exit descendant cleanup, a real matching Bash hook preventing an approved Write, and notebook edits with stale snapshot rejection. All 699 WPF tests passed. This does not establish clean packaged shutdown.
 
 [Windows CI at cebe563](https://github.com/Darkaxt/reframe/actions/runs/50173657229): 211 Rust and 699 WPF tests passed, one Rust test ignored. The packaged host forked an idle synthetic conversation after a direct Read turn; the original stayed byte-identical. The packaged CLI changed model and effort locally, forked the host transcript, and resumed the original after host shutdown without a second Read. This does not qualify WPF interaction, file rollback or task migration.
 

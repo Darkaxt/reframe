@@ -157,7 +157,7 @@ impl Agents {
         let cancel = Arc::<AtomicBool>::default();
         if method == "open" {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            let session = Session::open(&root, &path, p["resume"] == true, provider, cancel, None)?;
+            let session = Session::open(&root, &path, p["resume"] == true, provider, cancel)?;
             return Ok(session.status());
         }
         let prompt = string("text")?.to_owned();
@@ -187,11 +187,10 @@ impl Agents {
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut session = Session::open(&root, &path, true, provider, cancel, None)?;
+                    let mut session = Session::open(&root, &path, true, provider, cancel)?;
                     ui.status(session.status())?;
-                    if let Some(config) = std::env::var_os("REFRAME_AGENT_CONFIG") {
-                        session.enable_extensions(std::path::Path::new(&config), &mut ui)?;
-                    }
+                    let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
+                    session.configure(config.as_deref(), &mut ui)?;
                     session.turn(&prompt, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));

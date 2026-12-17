@@ -25,6 +25,20 @@ pub fn expand(root: &Path, claude_home: &Path, prompt: &str) -> Result<String, S
         return Ok(prompt.to_owned());
     };
     let (name, args) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+    render(root, claude_home, name, args, false)
+}
+
+/// OpenClaude SkillTool: a model invocation is distinct from a typed command.
+pub fn invoke(root: &Path, home: &Path, input: &serde_json::Value) -> Result<String, String> {
+    let name = input["skill"].as_str().ok_or("Expected skill name")?.trim();
+    let args = match input.get("args") {
+        None | Some(serde_json::Value::Null) => "",
+        Some(value) => value.as_str().ok_or("Expected string arguments")?,
+    };
+    render(root, home, name.strip_prefix('/').unwrap_or(name), args, true)
+}
+
+fn render(root: &Path, claude_home: &Path, name: &str, args: &str, by_model: bool) -> Result<String, String> {
     if name.len() > 256 || !name.split(':').all(valid_component) {
         return Err("invalid local slash command name".into());
     }
@@ -32,13 +46,20 @@ pub fn expand(root: &Path, claude_home: &Path, prompt: &str) -> Result<String, S
     if args.len() > MAX_ARGS {
         return Err("local command arguments exceed size limit".into());
     }
-    let entries = discover(root, claude_home)?;
+    let entries = if by_model {
+        discover(root, claude_home)?
+    } else {
+        manual_entries(root, claude_home)?
+    };
     let entry = entries
         .get(name)
         .ok_or_else(|| format!("unknown local command /{name}"))?;
     let text = load(entry)?;
     let doc = parse(&text)?;
-    if !doc.invocable {
+    if by_model && !doc.model_invocable {
+        return Err(format!("/{name} disables model invocation"));
+    }
+    if !by_model && !doc.invocable {
         return Err(format!("/{name} is not user-invocable"));
     }
     let dir = entry.path.parent().unwrap_or(&entry.base).to_string_lossy();
@@ -53,10 +74,18 @@ pub fn expand(root: &Path, claude_home: &Path, prompt: &str) -> Result<String, S
     }
 }
 
+fn manual_entries(root: &Path, legacy: &Path) -> Result<BTreeMap<String, Entry>, String> {
+    let mut entries = discover(root, &crate::settings::home()?)?;
+    for (name, entry) in discover(root, legacy)? {
+        entries.entry(name).or_insert(entry);
+    }
+    Ok(entries)
+}
+
 /// List user-invocable local prompts in deterministic name order.
 pub fn list(root: &Path, claude_home: &Path) -> Result<String, String> {
     let mut rows = Vec::new();
-    for (name, entry) in discover(root, claude_home)? {
+    for (name, entry) in manual_entries(root, claude_home)? {
         match load(&entry).and_then(|text| {
             let doc = parse(&text)?;
             if !doc.invocable {
@@ -297,6 +326,7 @@ struct Document<'a> {
     hint: Option<&'a str>,
     arguments: Vec<&'a str>,
     invocable: bool,
+    model_invocable: bool,
 }
 
 fn has_shell_marker(s: &str) -> bool {
@@ -321,6 +351,7 @@ fn parse(text: &str) -> Result<Document<'_>, String> {
         hint: None,
         arguments: Vec::new(),
         invocable: true,
+        model_invocable: true,
     };
     let mut lines = text.split_inclusive('\n');
     if lines.next().map(|line| line.trim_end_matches(['\r', '\n'])) == Some("---") {
@@ -365,6 +396,11 @@ fn parse(text: &str) -> Result<Document<'_>, String> {
                 }
                 "context" if value != "inline" => return Err("unsupported local command context".into()),
                 "model" if value != "inherit" => return Err("unsupported local command model override".into()),
+                "disable-model-invocation" => match value {
+                    "true" => doc.model_invocable = false,
+                    "false" => (),
+                    _ => return Err("unsupported disable-model-invocation frontmatter".into()),
+                },
                 "user-invocable" => match value {
                     "true" => (),
                     "false" => doc.invocable = false,
@@ -537,6 +573,23 @@ mod tests {
             assert!(parse(text).is_err(), "accepted {text}");
         }
         assert!(!parse("---\nuser-invocable: false\n---\nbody").unwrap().invocable);
+    }
+
+    #[test]
+    fn typed_and_model_skill_permissions_are_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let home = root.join("user");
+        let skill = root.join(".openclaude/skills/demo");
+        fs::create_dir_all(&skill).unwrap();
+        let path = skill.join("SKILL.md");
+        let input = serde_json::json!({"skill":"/demo", "args":"hello"});
+        fs::write(&path, "---\ndisable-model-invocation: true\n---\n$0").unwrap();
+        assert!(invoke(root, &home, &input).is_err());
+        assert!(expand(root, &home, "/demo hello").unwrap().ends_with("hello"));
+        fs::write(&path, "---\nuser-invocable: false\n---\n$0").unwrap();
+        assert!(expand(root, &home, "/demo hello").is_err());
+        assert!(invoke(root, &home, &input).unwrap().ends_with("hello"));
     }
 
     #[test]

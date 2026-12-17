@@ -90,11 +90,7 @@ fn run() -> Result<(), String> {
     let interactive = prompt.is_none() && io::stdin().is_terminal() && io::stderr().is_terminal();
     let mut ui = Console { interactive };
     if let Some(path) = &config {
-        let path = path.canonicalize().map_err(|e| e.to_string())?;
-        if !ui.approve("Enable config (runs local commands)", &serde_json::json!(path)) {
-            return Err("Configuration not approved".into());
-        }
-        config = Some(path);
+        config = Some(path.canonicalize().map_err(|e| e.to_string())?);
     }
     if point.is_some() != fork.is_some() || fork.is_some() && (resume.is_some() || import.is_some()) {
         return Err(HELP.into());
@@ -124,7 +120,8 @@ fn run() -> Result<(), String> {
         reframe_agent::import_native(&source, &path, &root, &provider.name)?;
         eprintln!("Imported into {} (source unchanged)", path.display());
     }
-    let mut session = Session::open(&root, &path, continuing, provider, Arc::default(), config.as_deref())?;
+    let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
+    session.configure(config.as_deref(), &mut ui)?;
     eprintln!("Session: {}", path.display());
     if let Some(text) = prompt {
         session.console_turn(&text, &mut ui)?;

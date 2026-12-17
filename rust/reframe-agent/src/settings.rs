@@ -1,0 +1,139 @@
+//! Local settings subset of OpenClaude 2fb88b8 src/utils/{envUtils,settings/settings}.ts.
+//! Keep executable settings separate from model context and from Claude Code credentials.
+use crate::{bounded, permissions::Policy};
+use serde_json::{json, Value};
+use std::{
+    env,
+    path::{Path, PathBuf},
+};
+
+pub fn home() -> Result<PathBuf, String> {
+    match env::var_os("OPENCLAUDE_CONFIG_DIR").filter(|p| !p.is_empty()) {
+        Some(p) if Path::new(&p).is_absolute() => Ok(p.into()),
+        Some(_) => Err("OPENCLAUDE_CONFIG_DIR must be absolute".into()),
+        None => Ok(PathBuf::from(env::var_os("USERPROFILE").ok_or("Missing USERPROFILE")?).join(".openclaude")),
+    }
+}
+
+pub struct Snapshot {
+    pub sources: Vec<PathBuf>,
+    pub config: Value,
+}
+
+impl Snapshot {
+    pub fn load(root: &Path, home: &Path, explicit: Option<&Path>) -> Result<Self, String> {
+        let mut snapshot = Self {
+            sources: vec![],
+            config: json!({}),
+        };
+        let project = root.join(".openclaude");
+        for path in [
+            home.join("settings.json"),
+            project.join("settings.json"),
+            project.join("settings.local.json"),
+        ] {
+            match path.symlink_metadata() {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.to_string()),
+                Ok(_) => snapshot.add(&path, false)?,
+            }
+        }
+        if let Some(path) = explicit {
+            snapshot.add(path, true)?;
+        }
+        Policy::parse(&snapshot.config)?;
+        Ok(snapshot)
+    }
+
+    fn add(&mut self, path: &Path, explicit: bool) -> Result<(), String> {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        if self.sources.contains(&path) && !explicit {
+            return Ok(());
+        }
+        let raw = bounded(&path)?;
+        let mut layer: Value = serde_json::from_str(raw.trim_start_matches('\u{feff}'))
+            .map_err(|e| format!("Invalid settings JSON in {} at line {}", path.display(), e.line()))?;
+        Policy::parse(&layer)?;
+        if layer.get("disableAllHooks").is_some_and(|v| v != false) {
+            return Err("Hook execution disabled in settings; cannot enable enforcement hooks".into());
+        }
+        if let Some(permissions) = layer.get("permissions") {
+            for key in ["deny", "ask", "allow"] {
+                if let Some(rules) = permissions.get(key).and_then(Value::as_array) {
+                    let target = &mut self.config["permissions"][key];
+                    if target.is_null() {
+                        *target = json!([]);
+                    }
+                    let list = target.as_array_mut().expect("permission list");
+                    for rule in rules {
+                        if !list.contains(rule) {
+                            list.push(rule.clone());
+                        }
+                    }
+                }
+            }
+            if let Some(mode) = permissions.get("defaultMode") {
+                self.config["permissions"]["defaultMode"] = mode.clone();
+            }
+        }
+        if let Some(events) = layer.get("hooks") {
+            for (event, groups) in events.as_object().ok_or("Expected hooks object")? {
+                let groups = groups.as_array().ok_or("Expected hook groups")?;
+                let target = &mut self.config["hooks"][event];
+                if target.is_null() {
+                    *target = json!([]);
+                }
+                let list = target.as_array_mut().expect("hook groups");
+                for group in groups {
+                    if !list.contains(group) {
+                        list.push(group.clone());
+                    }
+                }
+            }
+        }
+        // Project settings must not implicitly start arbitrary MCP servers.
+        if explicit && layer.get("mcpServers").is_some() {
+            self.config["mcpServers"] = layer["mcpServers"].take();
+        }
+        if !self.sources.contains(&path) {
+            self.sources.push(path);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::permissions::Decision;
+    use std::fs;
+
+    #[test]
+    fn project_settings_cannot_erase_user_denials_or_start_servers() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("user");
+        let project = dir.path().join(".openclaude");
+        fs::create_dir(&home).unwrap();
+        fs::create_dir(&project).unwrap();
+        fs::write(home.join("settings.json"), r#"{"permissions":{"deny":["Write"]},"hooks":{"PreToolUse":[{"hooks":[]}]},"env":{"PRIVATE":"not for display"}}"#).unwrap();
+        fs::write(
+            project.join("settings.json"),
+            r#"{"permissions":{"allow":["Write"]},"hooks":{"PreToolUse":[]},"mcpServers":{"bad":{}}}"#,
+        )
+        .unwrap();
+        fs::write(
+            project.join("settings.local.json"),
+            r#"{"permissions":{"defaultMode":"plan"}}"#,
+        )
+        .unwrap();
+        let snapshot = Snapshot::load(dir.path(), &home, None).unwrap();
+        assert_eq!(snapshot.sources.len(), 3);
+        assert_eq!(snapshot.config["hooks"]["PreToolUse"].as_array().unwrap().len(), 1);
+        assert!(snapshot.config.get("mcpServers").is_none());
+        assert!(snapshot.config.get("env").is_none());
+        let policy = Policy::parse(&snapshot.config).unwrap();
+        assert_eq!(policy.mode_name(), "plan");
+        assert_eq!(policy.decide("Write", &json!({})), Decision::Deny);
+        assert_eq!(snapshot.config["permissions"]["deny"], json!(["Write"]));
+    }
+}

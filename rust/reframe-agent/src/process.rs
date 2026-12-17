@@ -443,7 +443,28 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
         return Ok(out);
     };
     for (event, groups) in events.as_object().ok_or("expected hooks object")? {
+        if !matches!(
+            event.as_str(),
+            "PreToolUse"
+                | "PostToolUse"
+                | "PostToolUseFailure"
+                | "PermissionDenied"
+                | "UserPromptSubmit"
+                | "PreCompact"
+                | "PostCompact"
+                | "Stop"
+        ) {
+            return Err(format!(
+                "Unsupported hook event: {event}; not starting with incomplete hooks"
+            ));
+        }
         for group in groups.as_array().ok_or("expected hook groups array")? {
+            if group
+                .as_object()
+                .is_none_or(|fields| fields.keys().any(|key| !matches!(key.as_str(), "matcher" | "hooks")))
+            {
+                return Err("Unsupported command hook group condition".into());
+            }
             let matcher = match group.get("matcher") {
                 None => "",
                 Some(m) => m.as_str().ok_or("expected matcher string")?,

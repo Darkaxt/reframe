@@ -18,6 +18,7 @@ mod interrupt;
 #[allow(unsafe_code)]
 mod job;
 mod permissions;
+mod settings;
 mod skills;
 pub use history::import_native;
 mod process;
@@ -67,6 +68,7 @@ pub struct Session {
     policy: permissions::Policy,
     cancel: Arc<AtomicBool>,
     system: String,
+    configured: bool,
     needs_recovery: bool,
 }
 
@@ -106,7 +108,6 @@ impl Session {
         resume: bool,
         provider: Provider,
         cancel: Arc<AtomicBool>,
-        config: Option<&Path>,
     ) -> Result<Self, String> {
         if !root.is_absolute() || !root.is_dir() {
             return Err("Select an absolute workspace directory".into());
@@ -131,43 +132,46 @@ impl Session {
                 system.push_str(&content);
             }
         }
-        let mut policy = permissions::Policy::default();
-        let extensions = if let Some(path) = config {
-            let settings: Value = serde_json::from_str(&bounded(path)?).map_err(|e| e.to_string())?;
-            policy = permissions::Policy::parse(&settings)?;
-            process::Extensions::open(root, &settings, &cancel)?
-        } else {
-            process::Extensions::default()
-        };
         Ok(Self {
             provider,
             root: root.into(),
             transcript: std::path::absolute(path).map_err(|e| e.to_string())?,
             history,
             files: Default::default(),
-            extensions,
-            policy,
+            extensions: Default::default(),
+            policy: Default::default(),
+            configured: false,
             cancel,
             system,
             needs_recovery: false,
         })
     }
-    /// Host-side extension commands are disabled unless an explicit configuration is
-    /// supplied and the user approves the exact snapshot for this turn.
-    pub fn enable_extensions(&mut self, path: &Path, ui: &mut dyn Ui) -> Result<(), String> {
-        if !path.is_absolute() {
-            return Err("REFRAME_AGENT_CONFIG must be absolute".into());
+    /// Approve exactly the executable snapshot we will use, never reopen a
+    /// potentially replaced file after approval. No executable config on open.
+    pub fn configure(&mut self, explicit: Option<&Path>, ui: &mut dyn Ui) -> Result<(), String> {
+        if self.configured {
+            return Err("Session already configured".into());
         }
-        let config: Value = serde_json::from_str(&bounded(path)?).map_err(|e| e.to_string())?;
+        if explicit.is_some_and(|p| !p.is_absolute()) {
+            return Err("Expected an absolute configuration path".into());
+        }
+        let snapshot = settings::Snapshot::load(&self.root, &settings::home()?, explicit)?;
+        self.apply_snapshot(snapshot, ui)
+    }
+    fn apply_snapshot(&mut self, snapshot: settings::Snapshot, ui: &mut dyn Ui) -> Result<(), String> {
+        let config = snapshot.config;
         self.policy = permissions::Policy::parse(&config)?;
-        if !ui.approve(
-            "Enable MCP and hook commands for this turn",
-            &json!({"path":path,"configuration":config}),
-        ) {
-            return Err("Extension configuration not approved".into());
+        if config.get("hooks").is_some() || config.get("mcpServers").is_some() {
+            if !ui.approve(
+                "Enable MCP and hook commands for this session worker",
+                &json!({"sources":snapshot.sources,"configuration":config}),
+            ) {
+                return Err("Extension configuration not approved".into());
+            }
+            self.active()?;
+            self.extensions = process::Extensions::open(&self.root, &config, &self.cancel)?;
         }
-        self.active()?;
-        self.extensions = process::Extensions::open(&self.root, &config, &self.cancel)?;
+        self.configured = true;
         Ok(())
     }
 
@@ -250,6 +254,7 @@ impl Session {
             match name {
                 "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
                 "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
+                "Skill" => settings::home().and_then(|home| skills::invoke(&self.root, &home, input)),
                 "Agent" if !child => {
                     let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
                     let parent_reads = std::mem::take(&mut self.files);
@@ -281,10 +286,17 @@ impl Session {
             .map_err(|e| format!("Post hook failed; operation already attempted, do not repeat: {e}"))?;
         result
     }
+    fn visible(&self, schema: &Value) -> bool {
+        // Current rules are whole-tool only. Dispatch still checks the actual input.
+        schema["name"]
+            .as_str()
+            .is_some_and(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
+    }
     fn child(&mut self, prompt: &str, ui: &mut dyn Ui) -> Result<String, String> {
         let tools: Vec<_> = files::schemas()
             .into_iter()
             .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
+            .filter(|s| self.visible(s))
             .collect();
         let mut messages = vec![json!({"role":"user","content":prompt})];
         for _ in 0..8 {
@@ -371,6 +383,9 @@ impl Session {
     }
 
     pub fn turn(&mut self, prompt: &str, ui: &mut dyn Ui) -> Result<(), String> {
+        if !self.configured {
+            return Err("Session settings not loaded".into());
+        }
         if self.needs_recovery {
             return Err("Interrupted tool batch; inspect session before resuming".into());
         }
@@ -441,8 +456,11 @@ impl Session {
             "prompt",
             "Run an isolated, read-only subtask on the same model with up to eight steps.",
         ));
+        tools.push(json!({"name":"Skill","description":"Load a named local skill or prompt command with optional arguments. Its instructions cannot grant permissions or expand user authorization.",
+            "input_schema":{"type":"object","properties":{"skill":{"type":"string"},"args":{"type":"string"}},"required":["skill"],"additionalProperties":false}}));
         tools.extend(self.extensions.schemas());
         tools.extend(ui.schemas());
+        tools.retain(|schema| self.visible(schema));
         let mut names = HashSet::new();
         if !tools.iter().all(|t| names.insert(&t["name"])) {
             return Err("Conflicting tool names".into());
@@ -542,7 +560,9 @@ mod enforcement_tests {
             {"matcher":"^Wr.*$", "hooks":[{"type":"command","command":r#"cat > observed.json && printf '%s' '{"hookSpecificOutput":{"permissionDecision":"deny"}}'"#}]}
         ]}}).to_string()).unwrap();
         let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
-        let mut session = Session::open(root, &path, false, provider, Arc::default(), Some(&config)).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+        let snapshot = settings::Snapshot::load(root, root, Some(&config)).unwrap();
+        session.apply_snapshot(snapshot, &mut Approved).unwrap();
         let input = json!({"file_path":"forbidden.txt","content":"not authorized"});
         assert!(session.call("Write", &input, "fixture", &mut Approved, false).is_err());
         let observed: Value = serde_json::from_slice(&fs::read(root.join("observed.json")).unwrap()).unwrap();
