@@ -29,6 +29,9 @@ sealed class NewSessionDialog
     public Border Frame { get; }
     public TextBox Folder { get; }
     public ComboBox ProviderBox => providerBox;
+    public ComboBox RuntimeBox => runtimeBox;
+    public ComboBox AgentCatalogBox => agentCatalogBox;
+    public ComboBox AgentEffortBox => agentEffortBox;
     public event Action? CloseRequested;
     /// <summary>Creates the session; the task's result is the error (and the WSL distribution without claude), or none.</summary>
     public Func<NewSessionRequest, Task<(string? Error, string? Distro)>>? Create { get; set; }

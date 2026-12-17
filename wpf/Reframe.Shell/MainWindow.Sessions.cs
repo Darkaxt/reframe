@@ -30,7 +30,7 @@ public partial class MainWindow
         };
         ShowModal(dialog.Frame);
         modal!.Closed += () => newSessionDialog = null;
-        _ = FillAgentCatalogAsync(dialog);
+        if (!Capturing) _ = FillAgentCatalogAsync(dialog);
         if (!Capturing) Dispatcher.BeginInvoke(() =>
         {
             Keyboard.Focus(dialog.Folder);
@@ -87,6 +87,20 @@ public partial class MainWindow
         await dialog.SubmitAsync();
         await DiagCapture.SettleAsync(Dispatcher, 300);
         DiagCapture.Save(popup, root, dir, "new-session-error", modal?.Overlay);
+        CloseModal();
+        OpenNewSession();
+        if (newSessionDialog is not { } agent) throw new InvalidOperationException("Agent picker fixture did not open.");
+        agent.ProviderBox.SelectedIndex = StateValues.Providers.ToList().IndexOf("chatgpt");
+        agent.RuntimeBox.SelectedIndex = 1;
+        agent.SetAgentCatalog(System.Text.Json.Nodes.JsonNode.Parse("""[{"id":"codexplan","model":"gpt-5.6-sol","efforts":["high"],"context":272000}]""")!.AsArray());
+        agent.AgentCatalogBox.SelectedIndex = 1;
+        agent.AgentEffortBox.SelectedIndex = 1;
+        foreach (var provider in new[] { "chatgpt", "gemini", "anthropic" })
+        {
+            agent.ProviderBox.SelectedIndex = StateValues.Providers.ToList().IndexOf(provider);
+            await Dispatcher.InvokeAsync(() => root.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+            DiagCapture.Save(popup, root, dir, "new-session-agent-" + provider, modal?.Overlay);
+        }
         CloseModal();
     }
 
