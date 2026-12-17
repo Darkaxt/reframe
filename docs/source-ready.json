@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "902e6f29c7e976f49aee1d8dca5a15ae34b95faf",
-  "scope": "request_audit: reset credits keep an auditor seat under the quota floors eligible",
+  "sourceBase": "2f17132ed6c25d4647881f336c14490c84dbbcef",
+  "scope": "History change-model dialog uses the New Session model and effort picker",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.230.md",
-      "sha256": "3bb07b2c2675890421dfff2867b24c6681bdc1987657268efbb5e34dc7ff859f"
+      "file": "docs/releases/v0.11.0-claudegpt.231.md",
+      "sha256": "3719d79a00310ba62731189f224846c60ecf720091daa46714bee8477fdef6f9"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,35 @@
     },
     {
       "file": "package.json",
-      "sha256": "5efa8ad905953255cad7ac15bfc9125d05a3d484769a4ce2761fe0ec54244d4d"
+      "sha256": "03504ddd3527ea5065c0f19a10cd09499a49e611c3fbe66b1736656faea6ff88"
     },
     {
-      "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "15358e986436f4b7c792dac75fd83a5517c8e564f1931002439eabc7f0eb2275"
+      "file": "wpf/Reframe.Shell.Core/ChatHistory.cs",
+      "sha256": "ea920750fd5d35fff3c0cde0fab36f657fb918e72756c8418d49d8ae50348ed7"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ChatHistoryTests.cs",
+      "sha256": "9b989a69faa870edcfba219ba5b63b03f6743e0c18398cc769cff8b2059cf77a"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ChatModelDialog.cs",
+      "sha256": "4406712105ade727b160bcc7d608de45ff3beb9d089ab691de12843f274d3152"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.History.cs",
+      "sha256": "acdbec02399597fc8addad0c45318b4d4f7e8d5e8e87f953fa1290ea6fd06e9e"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ModelToggles.cs",
+      "sha256": "dd968048ee2a0d6a3c887e045139d64636603aa262b88dd83f68e9cb3d491b26"
+    },
+    {
+      "file": "wpf/Reframe.Shell/NewSessionDialog.cs",
+      "sha256": "149dd57adc2fefdfa888083b844b9e672bff7be533483653ae6604e3db0984cc"
+    },
+    {
+      "file": "wpf/Reframe.Shell/Theme/Forms.xaml",
+      "sha256": "e28a6c460d78dd76f4036a4e27cad678a0463ce490d9fd90ef1f1079e932fa86"
     }
   ],
   "checksNotYetRun": [

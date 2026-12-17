@@ -15,6 +15,9 @@ sealed class ModelToggles
     readonly ComboBox box;
     readonly CheckBox fast, ultrafast, daybreak;
     bool openAi, showing;
+    /// <summary>The proxy's model list as it was when the select was filled: a refresh while the picker is open does not
+    /// change what a checked toggle means.</summary>
+    IReadOnlyList<string> ids = ModelNames.OpenAi;
     public readonly WrapPanel Panel = new() { Margin = new Thickness(0, 6, 0, 0) };
     /// <summary>A toggle was set or cleared by the user.</summary>
     public event Action? Changed;
@@ -53,15 +56,31 @@ sealed class ModelToggles
 
     string Main => (box.SelectedItem as ComboBoxItem)?.Tag as string ?? "";
     string Speed => fast.IsChecked == true ? "fast" : ultrafast.IsChecked == true ? "ultrafast" : "";
-    bool IsMain(string model) => model.Length > 0 && ModelNames.OpenAiMain.Contains(model, StringComparer.OrdinalIgnoreCase);
+    /// <summary>A main model of the list the select was filled from (<see cref="ids"/>), not of a newer one.</summary>
+    bool IsMain(string model) =>
+        model.Length > 0 && ids.Any(id => string.Equals(ModelNames.Variant(id).Main, model, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The select filled with <paramref name="provider"/>'s models (<see cref="ModelNames.Options"/>, "Default"
+    /// first), <paramref name="model"/> picked (listed by its name when it is not one of them; a Gemini model by its
+    /// family, the effort select picking agy's variant), and the toggles for it.</summary>
+    public void Fill(string provider, string? model)
+    {
+        box.Items.Clear();
+        var (options, selected) = ModelNames.Options(provider, model);
+        foreach (var (id, label, _) in options) box.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
+        var index = box.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => (string)i.Tag == selected);
+        box.SelectedIndex = Math.Max(0, index);
+        Show(provider, model);
+    }
 
     /// <summary>The toggles for <paramref name="model"/> (the full id), once the select shows <paramref name="provider"/>'s models.</summary>
     public void Show(string provider, string? model)
     {
+        ids = ModelNames.OpenAi;
         openAi = provider is not ("anthropic" or "gemini");
         showing = true;
         var (_, isDaybreak, speed) = ModelNames.Variant(model ?? "");
-        var known = model is { Length: > 0 } && ModelNames.OpenAi.Contains(model, StringComparer.OrdinalIgnoreCase);
+        var known = model is { Length: > 0 } && ids.Contains(model, StringComparer.OrdinalIgnoreCase);
         fast.IsChecked = known && speed == "fast";
         ultrafast.IsChecked = known && speed == "ultrafast";
         daybreak.IsChecked = known && isDaybreak;
@@ -75,7 +94,6 @@ sealed class ModelToggles
     {
         Panel.Visibility = openAi ? Visibility.Visible : Visibility.Collapsed;
         var main = Main;
-        var ids = ModelNames.OpenAi;
         if (!openAi || !IsMain(main))
         {
             foreach (var toggle in new[] { fast, ultrafast, daybreak })
@@ -108,7 +126,6 @@ sealed class ModelToggles
         {
             var main = Main;
             if (!openAi || !IsMain(main)) return main;
-            var ids = ModelNames.OpenAi;
             return ModelNames.VariantId(ids, main, daybreak.IsChecked == true, Speed)
                 ?? ModelNames.VariantId(ids, main, false, "")
                 ?? ids.FirstOrDefault(id => string.Equals(ModelNames.Variant(id).Main, main, StringComparison.OrdinalIgnoreCase))
