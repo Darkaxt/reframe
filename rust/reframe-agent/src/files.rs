@@ -1,0 +1,665 @@
+// Tool contracts adapted from https://github.com/Twigpine/openclaude at 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
+use globset::{GlobBuilder, GlobMatcher};
+use regex::RegexBuilder;
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::VecDeque,
+    fs::{self, File, Metadata},
+    io::{self, Read, Write},
+    path::{Component, Path, PathBuf},
+};
+
+const MAX_FILE: usize = 1024 * 1024;
+const MAX_SCAN_BYTES: usize = 16 * MAX_FILE;
+const MAX_OUTPUT: usize = 64 * 1024;
+const MAX_ENTRIES: usize = 10_000;
+const MAX_DEPTH: usize = 32;
+const MAX_ROWS: usize = 2_000;
+const TRUNCATED: &str = "[Results truncated or scan limit reached]";
+
+pub fn schemas() -> Vec<Value> {
+    let string = json!({"type":"string"});
+    let uint = json!({"type":"integer","minimum":0});
+    let boolean = json!({"type":"boolean"});
+    let tool = |name, description, properties, required| {
+        json!({
+            "name": name, "description": description,
+            "input_schema": {
+                "type":"object", "properties":properties, "required":required,
+                "additionalProperties":false
+            }
+        })
+    };
+    vec![
+        tool(
+            "Read",
+            "Read numbered UTF-8 lines in the workspace; offset is zero-based (lines to skip).",
+            json!({
+                "file_path":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
+            }),
+            json!(["file_path"]),
+        ),
+        tool(
+            "Write",
+            "Atomically write UTF-8 text within the workspace. Overwriting requires a successful Read of the current content.",
+            json!({"file_path":string,"content":string}),
+            json!(["file_path", "content"]),
+        ),
+        tool(
+            "Edit",
+            "Atomically replace exact text after a successful Read of the current content; old_string must be unique unless replace_all is true.",
+            json!({"file_path":string,"old_string":string,"new_string":string,"replace_all":boolean}),
+            json!(["file_path", "old_string", "new_string"]),
+        ),
+        tool(
+            "Grep",
+            "Search bounded workspace UTF-8 files using line-based Rust regex; skips hidden paths during traversal.",
+            json!({
+                "pattern":string,"path":string,"glob":string,"-i":boolean,"-n":boolean,"head_limit":uint,"offset":uint,
+                "output_mode":{"enum":["files_with_matches","content","count"]}
+            }),
+            json!(["pattern"]),
+        ),
+        tool(
+            "Glob",
+            "Find workspace files matching a glob, newest first within a bounded scan; skips hidden paths.",
+            json!({"pattern":string,"path":string}),
+            json!(["pattern"]),
+        ),
+    ]
+}
+
+fn text<'a>(input: &'a Value, key: &str) -> Result<&'a str, String> {
+    input[key].as_str().ok_or_else(|| format!("Expected string: {key}"))
+}
+
+fn number(input: &Value, key: &str, default: usize) -> Result<usize, String> {
+    match input.get(key) {
+        None => Ok(default),
+        Some(value) => value
+            .as_u64()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| format!("Expected nonnegative integer: {key}")),
+    }
+}
+
+fn flag(input: &Value, key: &str, default: bool) -> Result<bool, String> {
+    input.get(key).map_or(Ok(default), |v| {
+        v.as_bool().ok_or_else(|| format!("Expected boolean: {key}"))
+    })
+}
+
+fn reparse(meta: &Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        meta.file_attributes() & 0x400 != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
+fn normal_component(name: &std::ffi::OsStr) -> bool {
+    #[cfg(windows)]
+    {
+        let name = name.to_string_lossy();
+        let stem = name.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+        let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+            || ["COM", "LPT"].iter().any(|prefix| {
+                stem.strip_prefix(prefix).is_some_and(|n| {
+                    matches!(
+                        n,
+                        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                })
+            });
+        !reserved && !name.ends_with(['.', ' ']) && !name.chars().any(|c| c < ' ' || "<>:\"|?*".contains(c))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = name;
+        true
+    }
+}
+
+fn io_error(error: io::Error) -> String {
+    error.to_string()
+}
+
+struct Workspace<'a> {
+    supplied: &'a Path,
+    canonical: PathBuf,
+}
+
+impl<'a> Workspace<'a> {
+    fn resolve(&self, raw: &Path, missing_leaf: bool) -> Result<PathBuf, String> {
+        let relative = if raw.is_absolute() {
+            raw.strip_prefix(&self.canonical)
+                .or_else(|_| raw.strip_prefix(self.supplied))
+                .map_err(|_| "Absolute path is outside workspace".to_string())?
+        } else {
+            raw
+        };
+        let mut path = self.canonical.clone();
+        let mut parts = relative.components().peekable();
+        while let Some(part) = parts.next() {
+            match part {
+                Component::CurDir => continue,
+                Component::Normal(name) if normal_component(name) => path.push(name),
+                _ => return Err("Unsupported path component".into()),
+            }
+            match fs::symlink_metadata(&path) {
+                Ok(meta) if reparse(&meta) => return Err("Workspace links and reparse points are not followed".into()),
+                Ok(_) => {}
+                Err(e) if missing_leaf && parts.peek().is_none() && e.kind() == io::ErrorKind::NotFound => {
+                    return Ok(path)
+                }
+                Err(e) => return Err(io_error(e)),
+            }
+        }
+        let result = fs::canonicalize(path).map_err(io_error)?;
+        if !result.starts_with(&self.canonical) {
+            return Err("Path resolved outside workspace".into());
+        }
+        Ok(result)
+    }
+}
+
+fn bytes(path: &Path, max: usize) -> Result<Vec<u8>, String> {
+    let meta = fs::symlink_metadata(path).map_err(io_error)?;
+    if reparse(&meta) || !meta.is_file() || meta.len() > max as u64 {
+        return Err("Expected a regular file within the byte limit".into());
+    }
+    let mut result = Vec::new();
+    File::open(path)
+        .map_err(io_error)?
+        .take((max + 1) as u64)
+        .read_to_end(&mut result)
+        .map_err(io_error)?;
+    if result.len() > max {
+        return Err("File exceeded the byte limit while reading".into());
+    }
+    Ok(result)
+}
+
+fn utf8(data: &[u8]) -> Result<&str, String> {
+    if data.contains(&0) {
+        return Err("Binary files are not supported".into());
+    }
+    std::str::from_utf8(data).map_err(|_| "File is not UTF-8".into())
+}
+
+fn replace(workspace: &Workspace<'_>, path: &Path, content: &str, original: Option<&[u8]>) -> Result<String, String> {
+    if content.len() > MAX_FILE {
+        return Err("Content exceeds the byte limit".into());
+    }
+    utf8(content.as_bytes())?;
+    let existing = match fs::symlink_metadata(path) {
+        Ok(meta) if original.is_some() && meta.is_file() && !reparse(&meta) => Some(meta),
+        Ok(_) if original.is_none() => return Err("Target appeared before creation; Read it before overwriting".into()),
+        Ok(_) => return Err("Target is not a regular file".into()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound && original.is_none() => None,
+        Err(e) => return Err(io_error(e)),
+    };
+    let parent = path.parent().ok_or("Missing target directory")?;
+    workspace.resolve(parent, false)?;
+    let mut temp = tempfile::NamedTempFile::new_in(parent).map_err(io_error)?;
+    temp.write_all(content.as_bytes()).map_err(io_error)?;
+    if let Some(meta) = &existing {
+        temp.as_file().set_permissions(meta.permissions()).map_err(io_error)?;
+    }
+    temp.as_file().sync_all().map_err(io_error)?;
+    if let Some(previous) = original {
+        workspace.resolve(path, false)?;
+        if bytes(path, MAX_FILE)? != previous {
+            return Err("File changed during replacement; Read it again".into());
+        }
+        temp.persist(path)
+    } else {
+        workspace.resolve(parent, false)?;
+        temp.persist_noclobber(path)
+    }
+    .map_err(|e| io_error(e.error))?;
+    Ok(format!("Wrote {} bytes", content.len()))
+}
+
+#[derive(Default)]
+struct Output {
+    text: String,
+    truncated: bool,
+}
+impl Output {
+    fn line(&mut self, line: &str) -> bool {
+        if self.text.len() + line.len() + 1 > MAX_OUTPUT - TRUNCATED.len() {
+            self.truncated = true;
+            return false;
+        }
+        self.text.push_str(line);
+        self.text.push('\n');
+        true
+    }
+    fn finish(mut self) -> String {
+        if self.truncated {
+            self.text.push_str(TRUNCATED);
+        }
+        self.text
+    }
+}
+
+fn glob(pattern: &str) -> Result<GlobMatcher, String> {
+    if pattern.is_empty() || pattern.len() > 1024 {
+        return Err("Invalid glob length".into());
+    }
+    GlobBuilder::new(pattern)
+        .literal_separator(true)
+        .build()
+        .map(|g| g.compile_matcher())
+        .map_err(|e| e.to_string())
+}
+
+fn matches_glob(matcher: Option<&GlobMatcher>, relative: &Path) -> bool {
+    matcher.is_none_or(|m| m.is_match(relative) || relative.file_name().is_some_and(|name| m.is_match(Path::new(name))))
+}
+
+#[derive(Default)]
+struct Scan {
+    entries: usize,
+    partial: bool,
+    files: Vec<(PathBuf, Metadata)>,
+}
+impl Scan {
+    fn walk(&mut self, directory: &Path, depth: usize, base: &Path, matcher: Option<&GlobMatcher>) {
+        if depth >= MAX_DEPTH {
+            self.partial = true;
+            return;
+        }
+        let Ok(entries) = fs::read_dir(directory) else {
+            self.partial = true;
+            return;
+        };
+        for entry in entries {
+            if self.entries == MAX_ENTRIES {
+                self.partial = true;
+                return;
+            }
+            self.entries += 1;
+            let Ok(entry) = entry else {
+                self.partial = true;
+                continue;
+            };
+            let name = entry.file_name();
+            if name.to_string_lossy().starts_with('.') || !normal_component(&name) {
+                continue;
+            }
+            let path = entry.path();
+            let Ok(meta) = fs::symlink_metadata(&path) else {
+                self.partial = true;
+                continue;
+            };
+            if reparse(&meta) {
+                continue;
+            }
+            if meta.is_dir() {
+                self.walk(&path, depth + 1, base, matcher);
+            } else if meta.is_file() && matches_glob(matcher, path.strip_prefix(base).unwrap_or(&path)) {
+                self.files.push((path, meta));
+            }
+        }
+    }
+}
+
+fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String, String> {
+    let path = workspace.resolve(
+        Path::new(if input.get("path").is_some() {
+            text(input, "path")?
+        } else {
+            "."
+        }),
+        false,
+    )?;
+    let pattern = text(input, "pattern")?;
+    let matcher = if name == "Glob" {
+        Some(glob(pattern)?)
+    } else if input.get("glob").is_some() {
+        Some(glob(text(input, "glob")?)?)
+    } else {
+        None
+    };
+    let mut scan = Scan::default();
+    let meta = fs::symlink_metadata(&path).map_err(io_error)?;
+    if !reparse(&meta) && meta.is_dir() {
+        scan.walk(&path, 0, &path, matcher.as_ref());
+    } else if name == "Grep" && !reparse(&meta) && meta.is_file() {
+        if matches_glob(matcher.as_ref(), Path::new(path.file_name().ok_or("Missing name")?)) {
+            scan.files.push((path, meta));
+        }
+    } else {
+        return Err("Expected a search directory (or a regular file for Grep)".into());
+    }
+    let mut output = Output {
+        truncated: scan.partial,
+        ..Output::default()
+    };
+    if name == "Glob" {
+        scan.files
+            .sort_by(|(a, am), (b, bm)| bm.modified().ok().cmp(&am.modified().ok()).then_with(|| a.cmp(b)));
+        for (i, (path, _)) in scan.files.iter().enumerate() {
+            if i == MAX_ROWS {
+                output.truncated = true;
+                break;
+            }
+            if !output.line(
+                &path
+                    .strip_prefix(&workspace.canonical)
+                    .unwrap_or(path)
+                    .display()
+                    .to_string(),
+            ) {
+                break;
+            }
+        }
+        return Ok(output.finish());
+    }
+    if pattern.len() > 4096 {
+        return Err("Regex exceeds the pattern limit".into());
+    }
+    let regex = RegexBuilder::new(pattern)
+        .case_insensitive(flag(input, "-i", false)?)
+        .size_limit(1024 * 1024)
+        .dfa_size_limit(1024 * 1024)
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mode = if input.get("output_mode").is_some() {
+        text(input, "output_mode")?
+    } else {
+        "files_with_matches"
+    };
+    if !matches!(mode, "files_with_matches" | "content" | "count") {
+        return Err("Invalid output_mode".into());
+    }
+    let numbered = flag(input, "-n", true)?;
+    let limit = match number(input, "head_limit", 250)? {
+        0 => MAX_ROWS,
+        n => n.min(MAX_ROWS),
+    };
+    let mut skip = number(input, "offset", 0)?;
+    let mut emitted = 0;
+    let mut emit = |row: &str| {
+        if skip > 0 {
+            skip -= 1;
+            return true;
+        }
+        if emitted == limit {
+            output.truncated = true;
+            return false;
+        }
+        emitted += 1;
+        output.line(row)
+    };
+    scan.files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut remaining = MAX_SCAN_BYTES;
+    let mut partial = false;
+    'files: for (path, meta) in scan.files {
+        if remaining == 0 {
+            partial = true;
+            break;
+        }
+        if meta.len() > remaining.min(MAX_FILE) as u64 {
+            partial = true;
+            continue;
+        }
+        let Ok(path) = workspace.resolve(&path, false) else {
+            partial = true;
+            continue;
+        };
+        let Ok(data) = bytes(&path, remaining.min(MAX_FILE)) else {
+            partial = true;
+            continue;
+        };
+        remaining -= data.len();
+        let Ok(content) = utf8(&data) else {
+            continue;
+        };
+        let label = path.strip_prefix(&workspace.canonical).unwrap_or(&path).display();
+        let mut count = 0;
+        for (i, line) in content.lines().enumerate() {
+            if !regex.is_match(line) {
+                continue;
+            }
+            count += 1;
+            match mode {
+                "files_with_matches" => {
+                    if !emit(&label.to_string()) {
+                        break 'files;
+                    }
+                    break;
+                }
+                "content" => {
+                    let row = if numbered {
+                        format!("{label}:{}:{line}", i + 1)
+                    } else {
+                        format!("{label}:{line}")
+                    };
+                    if !emit(&row) {
+                        break 'files;
+                    }
+                }
+                _ => {}
+            }
+        }
+        if mode == "count" && count > 0 && !emit(&format!("{label}:{count}")) {
+            break;
+        }
+    }
+    output.truncated |= partial;
+    Ok(output.finish())
+}
+
+const MAX_READS: usize = 256;
+
+#[derive(Default)]
+pub struct Files {
+    reads: VecDeque<(PathBuf, [u8; 32])>,
+}
+
+impl Files {
+    fn require_read(&self, path: &Path) -> Result<Vec<u8>, String> {
+        let (_, expected) = self
+            .reads
+            .iter()
+            .find(|(key, _)| key == path)
+            .ok_or("Read the existing file before modifying it")?;
+        let data = bytes(path, MAX_FILE)?;
+        let actual: [u8; 32] = Sha256::digest(&data).into();
+        if actual != *expected {
+            return Err("File changed since the last Read; Read it again".into());
+        }
+        Ok(data)
+    }
+
+    pub fn run(&mut self, root: &Path, name: &str, input: &Value) -> Result<String, String> {
+        let canonical = fs::canonicalize(root).map_err(io_error)?;
+        if !canonical.is_dir() {
+            return Err("Workspace root is not a directory".into());
+        }
+        let workspace = Workspace {
+            supplied: root,
+            canonical,
+        };
+        match name {
+            "Read" => {
+                let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
+                let data = bytes(&path, MAX_FILE)?;
+                let offset = number(input, "offset", 0)?;
+                let limit = number(input, "limit", MAX_ROWS)?;
+                if !(1..=MAX_ROWS).contains(&limit) {
+                    return Err("Invalid Read limit".into());
+                }
+                let mut output = Output::default();
+                for (i, line) in utf8(&data)?.lines().enumerate().skip(offset) {
+                    if i - offset == limit {
+                        output.truncated = true;
+                        break;
+                    }
+                    if !output.line(&format!("{}\t{line}", i + 1)) {
+                        break;
+                    }
+                }
+                self.reads.retain(|(key, _)| key != &path);
+                if self.reads.len() == MAX_READS {
+                    self.reads.pop_front();
+                }
+                self.reads.push_back((path, Sha256::digest(&data).into()));
+                Ok(output.finish())
+            }
+            "Write" => {
+                let path = workspace.resolve(Path::new(text(input, "file_path")?), true)?;
+                let original = match fs::symlink_metadata(&path) {
+                    Ok(_) => Some(self.require_read(&path)?),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(io_error(e)),
+                };
+                let result = replace(&workspace, &path, text(input, "content")?, original.as_deref())?;
+                self.reads.retain(|(key, _)| key != &path);
+                Ok(result)
+            }
+            "Edit" => {
+                let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
+                let original = self.require_read(&path)?;
+                let content = utf8(&original)?;
+                let old = text(input, "old_string")?;
+                let new = text(input, "new_string")?;
+                if old.is_empty() || old == new {
+                    return Err("Edit requires a nonempty old_string and a different new_string".into());
+                }
+                let count = content.matches(old).count();
+                if count == 0 || (count != 1 && !flag(input, "replace_all", false)?) {
+                    return Err(format!("Expected a unique match; found {count}"));
+                }
+                if new
+                    .len()
+                    .saturating_mul(count)
+                    .saturating_add(content.len() - count * old.len())
+                    > MAX_FILE
+                {
+                    return Err("Edited content would exceed the byte limit".into());
+                }
+                let result = replace(&workspace, &path, &content.replace(old, new), Some(&original))?;
+                self.reads.retain(|(key, _)| key != &path);
+                Ok(result)
+            }
+            "Grep" | "Glob" => search(&workspace, name, input),
+            _ => Err(format!("Unknown file tool: {name}")),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(root: &Path, name: &str, input: &Value) -> Result<String, String> {
+        Files::default().run(root, name, input)
+    }
+
+    #[test]
+    fn edits_are_unique_and_preserve_line_endings() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut files = Files::default();
+        files
+            .run(
+                root,
+                "Write",
+                &json!({"file_path":"a","content":"first\r\nhi\r\nhi\r\n"}),
+            )
+            .unwrap();
+        files.run(root, "Read", &json!({"file_path":"a"})).unwrap();
+        assert!(files
+            .run(
+                root,
+                "Edit",
+                &json!({"file_path":"a","old_string":"hi","new_string":"bye"})
+            )
+            .unwrap_err()
+            .contains("unique"));
+        files
+            .run(
+                root,
+                "Edit",
+                &json!({"file_path":"a","old_string":"hi","new_string":"bye","replace_all":true}),
+            )
+            .unwrap();
+        assert_eq!(fs::read(root.join("a")).unwrap(), b"first\r\nbye\r\nbye\r\n");
+        assert!(files
+            .run(root, "Read", &json!({"file_path":"a","offset":1,"limit":1}))
+            .unwrap()
+            .starts_with("2\tbye\n"));
+    }
+
+    #[test]
+    fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("a");
+        let read = json!({"file_path":"a"});
+        let write = json!({"file_path":"a","content":"new"});
+        let edit = json!({"file_path":"a","old_string":"was","new_string":"new"});
+        let mut files = Files::default();
+        fs::write(&path, "was").unwrap();
+        assert!(files.run(root, "Write", &write).is_err());
+        assert!(files.run(root, "Edit", &edit).is_err());
+        files.run(root, "Read", &read).unwrap();
+        fs::write(&path, "was changed").unwrap();
+        assert!(files.run(root, "Write", &write).is_err());
+        assert!(files.run(root, "Edit", &edit).is_err());
+        let workspace = Workspace {
+            supplied: root,
+            canonical: fs::canonicalize(root).unwrap(),
+        };
+        let canonical_path = workspace.resolve(Path::new("a"), false).unwrap();
+        assert!(replace(&workspace, &canonical_path, "new", None).is_err());
+        assert!(replace(&workspace, &canonical_path, "new", Some(b"was")).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"was changed");
+        files.run(root, "Read", &read).unwrap();
+        files.run(root, "Write", &write).unwrap();
+        assert!(files.run(root, "Write", &write).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn rejects_escape_and_supports_glob_and_grep() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("nested")).unwrap();
+        fs::write(root.join("nested/a.txt"), "No\nYES\n").unwrap();
+        assert!(run(root, "Write", &json!({"file_path":"../escape","content":"no"})).is_err());
+        assert!(run(root, "Glob", &json!({"pattern":"**/*.txt"}))
+            .unwrap()
+            .contains("a.txt"));
+        assert!(run(
+            root,
+            "Grep",
+            &json!({"pattern":"yes","glob":"*.txt","-i":true,"output_mode":"content"})
+        )
+        .unwrap()
+        .contains("a.txt:2:YES"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_for_read_write_and_search() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        assert!(run(dir.path(), "Read", &json!({"file_path":"link/secret.txt"})).is_err());
+        assert!(run(dir.path(), "Write", &json!({"file_path":"link/new","content":"no"})).is_err());
+        assert!(!run(dir.path(), "Glob", &json!({"pattern":"**/*.txt"}))
+            .unwrap()
+            .contains("secret"));
+    }
+}

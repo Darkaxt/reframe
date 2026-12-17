@@ -1,0 +1,771 @@
+// Hook conventions adapted from https://github.com/Twigpine/openclaude/blob/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78/src/types/hooks.ts
+use serde_json::{json, Value};
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::thread;
+use std::time::{Duration, Instant};
+
+const OUTPUT: usize = 128 * 1024;
+const INPUT: usize = 64 * 1024;
+const TICK: Duration = Duration::from_millis(20);
+const RPC_TIMEOUT: Duration = Duration::from_secs(30);
+const MAX_TOOLS: usize = 128;
+
+type Result<T> = std::result::Result<T, String>;
+
+fn checkpoint(cancel: &AtomicBool, until: Instant) -> Result<()> {
+    if cancel.load(Ordering::Relaxed) {
+        Err("process cancelled".into())
+    } else if Instant::now() >= until {
+        Err("process deadline exceeded".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn io_error(e: std::io::Error) -> String {
+    e.to_string()
+}
+
+fn root_path(root: &Path) -> Result<PathBuf> {
+    let root = root.canonicalize().map_err(io_error)?;
+    if !root.is_dir() {
+        return Err("workspace is not a directory".into());
+    }
+    Ok(root)
+}
+
+fn inside(path: &Path, root: &Path) -> bool {
+    path.components()
+        .zip(root.components())
+        .all(|(a, b)| a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase())
+        && path.components().count() >= root.components().count()
+}
+
+fn search_path(root: &Path) -> Vec<PathBuf> {
+    std::env::var_os("PATH")
+        .into_iter()
+        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
+        .filter(|p| p.is_absolute())
+        .filter_map(|p| p.canonicalize().ok())
+        .filter(|p| p.is_dir() && !inside(p, root))
+        .collect()
+}
+
+fn exe_at(path: &Path) -> Option<PathBuf> {
+    let path = path.canonicalize().ok()?;
+    (path.is_file() && path.extension()?.eq_ignore_ascii_case("exe")).then_some(path)
+}
+
+fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        return exe_at(path).ok_or_else(|| "configured executable is not an existing .exe".into());
+    }
+    if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
+        return Err("expected an absolute executable or a bare PATH executable name".into());
+    }
+    let file = if path.extension().is_none() {
+        format!("{name}.exe")
+    } else {
+        name.to_owned()
+    };
+    search_path(root)
+        .iter()
+        .find_map(|dir| exe_at(&dir.join(&file)).filter(|exe| !inside(exe, root)))
+        .ok_or_else(|| format!("executable not found on absolute PATH: {name}"))
+}
+
+fn system_exe(relative: &str) -> Option<PathBuf> {
+    let windows = PathBuf::from(std::env::var_os("SystemRoot")?);
+    windows
+        .is_absolute()
+        .then(|| windows.join(relative))
+        .and_then(|p| exe_at(&p))
+}
+
+fn command(root: &Path, exe: &Path) -> Command {
+    let mut cmd = Command::new(exe);
+    cmd.current_dir(root).env_clear();
+    for key in [
+        "SystemRoot",
+        "WINDIR",
+        "TEMP",
+        "TMP",
+        "USERPROFILE",
+        "HOMEDRIVE",
+        "HOMEPATH",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "ProgramFiles",
+        "ProgramFiles(x86)",
+        "ProgramData",
+        "OS",
+        "PATHEXT",
+    ] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    if let Ok(path) = std::env::join_paths(search_path(root)) {
+        cmd.env("PATH", path);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    cmd
+}
+
+struct OwnedChild(Child);
+
+impl Drop for OwnedChild {
+    fn drop(&mut self) {
+        if matches!(self.0.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        // Best effort: taskkill snapshots the live tree. Never target a PID we
+        // already observed exiting. No job-object containment is available here.
+        if let Some(exe) = system_exe("System32/taskkill.exe") {
+            if let Ok(mut kill) = command(Path::new(&exe).parent().unwrap_or(Path::new(".")), &exe)
+                .args(["/PID", &self.0.id().to_string(), "/T", "/F"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                let until = Instant::now() + Duration::from_secs(1);
+                while matches!(kill.try_wait(), Ok(None)) && Instant::now() < until {
+                    thread::sleep(TICK);
+                }
+                let _ = kill.kill();
+                let _ = kill.wait();
+            }
+        }
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+fn capture(reader: impl Read + Send + 'static) -> Receiver<Result<Vec<u8>>> {
+    let (tx, rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let result = reader
+            .take((OUTPUT + 1) as u64)
+            .read_to_end(&mut bytes)
+            .map_err(io_error)
+            .and_then(|_| {
+                if bytes.len() > OUTPUT {
+                    Err("process output exceeded limit".into())
+                } else {
+                    Ok(bytes)
+                }
+            });
+        let _ = tx.send(result);
+    });
+    rx
+}
+
+fn write_pipe(mut writer: impl Write + Send + 'static) -> (SyncSender<Vec<u8>>, Receiver<String>) {
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(1);
+    let (error_tx, error_rx) = mpsc::sync_channel(1);
+    thread::spawn(move || {
+        for bytes in rx {
+            if let Err(e) = writer.write_all(&bytes).and_then(|_| writer.flush()) {
+                let _ = error_tx.send(io_error(e));
+                break;
+            }
+        }
+    });
+    (tx, error_rx)
+}
+
+fn shell_command(root: &Path, name: &str, script: &str) -> Result<Command> {
+    if script.is_empty() || script.len() > INPUT || script.contains('\0') {
+        return Err("invalid shell command length or content".into());
+    }
+    let mut cmd = match name {
+        "Bash" => {
+            let git_bash = resolve(root, "git")
+                .ok()
+                .and_then(|git| exe_at(&git.parent()?.parent()?.join("bin/bash.exe")).filter(|p| !inside(p, root)));
+            let exe = git_bash.map(Ok).unwrap_or_else(|| resolve(root, "bash"))?;
+            if system_exe("System32/bash.exe").as_ref() == Some(&exe) {
+                return Err("Windows WSL Bash shim is not supported; install native Git Bash".into());
+            }
+            let mut cmd = command(root, &exe);
+            cmd.args(["--noprofile", "--norc", "-c", script]);
+            cmd
+        }
+        "PowerShell" => {
+            let exe = resolve(root, "pwsh").or_else(|_| {
+                system_exe("System32/WindowsPowerShell/v1.0/powershell.exe")
+                    .ok_or_else(|| "PowerShell executable not found".to_owned())
+            })?;
+            let mut cmd = command(root, &exe);
+            cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
+            cmd
+        }
+        _ => return Err("unknown shell tool".into()),
+    };
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    Ok(cmd)
+}
+
+fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result<()> {
+    if slot.is_none() {
+        match rx.try_recv() {
+            Ok(result) => *slot = Some(result?),
+            Err(mpsc::TryRecvError::Disconnected) => return Err("output reader disappeared".into()),
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+    }
+    Ok(())
+}
+
+fn one_shot(mut cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
+    checkpoint(cancel, until)?;
+    let mut child = OwnedChild(
+        cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
+            .spawn()
+            .map_err(io_error)?,
+    );
+    let write_error = input.map(|bytes| {
+        let (tx, rx) = write_pipe(child.0.stdin.take().expect("piped stdin"));
+        let _ = tx.try_send(bytes);
+        rx
+    });
+    let out = capture(child.0.stdout.take().expect("piped stdout"));
+    let err = capture(child.0.stderr.take().expect("piped stderr"));
+    let (mut stdout, mut stderr) = (None, None);
+    loop {
+        checkpoint(cancel, until)?;
+        if let Some(error) = write_error.as_ref().and_then(|rx| rx.try_recv().ok()) {
+            return Err(format!("stdin write failed: {error}"));
+        }
+        collect(&mut stdout, &out)?;
+        collect(&mut stderr, &err)?;
+        if let (Some(a), Some(b)) = (&stdout, &stderr) {
+            if let Some(status) = child.0.try_wait().map_err(io_error)? {
+                let a = String::from_utf8_lossy(a).into_owned();
+                let b = String::from_utf8_lossy(b).into_owned();
+                return if status.success() {
+                    Ok((a, b))
+                } else {
+                    Err(format!("process exited with {status}\n{a}\n{b}"))
+                };
+            }
+        }
+        thread::sleep(TICK);
+    }
+}
+
+pub fn shell(root: &Path, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
+    let root = root_path(root)?;
+    let script = input
+        .get("command")
+        .and_then(Value::as_str)
+        .ok_or("expected command string")?;
+    if input.get("run_in_background").is_some_and(|v| v != false) {
+        return Err("background shell execution is unsupported".into());
+    }
+    let millis = match input.get("timeout") {
+        None => 120_000,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=600_000).contains(n))
+            .ok_or("timeout must be 1..=600000 milliseconds")?,
+    };
+    let (stdout, stderr) = one_shot(
+        shell_command(&root, name, script)?,
+        None,
+        Instant::now() + Duration::from_millis(millis),
+        cancel,
+    )?;
+    let separator = if stdout.is_empty() || stderr.is_empty() {
+        ""
+    } else {
+        "\n"
+    };
+    Ok(format!("{stdout}{separator}{stderr}"))
+}
+
+fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {
+    let (tx, rx) = mpsc::sync_channel(4);
+    thread::spawn(move || {
+        let mut reader = BufReader::new(stdout);
+        loop {
+            let mut bytes = Vec::new();
+            let frame = match reader.by_ref().take((OUTPUT + 1) as u64).read_until(b'\n', &mut bytes) {
+                Ok(0) => break,
+                Ok(n) if n > OUTPUT || bytes.last() != Some(&b'\n') => {
+                    Err("oversized or unterminated MCP frame".into())
+                }
+                Ok(_) => serde_json::from_slice(&bytes).map_err(|e| format!("invalid MCP JSON: {e}")),
+                Err(e) => Err(io_error(e)),
+            };
+            let invalid = frame.is_err();
+            if tx.send(frame).is_err() || invalid {
+                break;
+            }
+        }
+    });
+    rx
+}
+
+struct Server {
+    _child: OwnedChild,
+    writer: SyncSender<Vec<u8>>,
+    write_errors: Receiver<String>,
+    frames: Receiver<Result<Value>>,
+    id: u64,
+}
+
+impl Server {
+    fn send(&self, frame: &Value, until: Instant, cancel: &AtomicBool) -> Result<()> {
+        let mut bytes = message_bytes(frame)?;
+        bytes.push(b'\n');
+        loop {
+            checkpoint(cancel, until)?;
+            match self.writer.try_send(bytes) {
+                Ok(()) => return Ok(()),
+                Err(TrySendError::Full(returned)) => bytes = returned,
+                Err(TrySendError::Disconnected(_)) => return Err("MCP stdin closed".into()),
+            }
+            thread::sleep(TICK);
+        }
+    }
+
+    fn request(&mut self, method: &str, params: Value, until: Instant, cancel: &AtomicBool) -> Result<Value> {
+        self.id = self.id.checked_add(1).ok_or("MCP request ID overflow")?;
+        let id = self.id;
+        self.send(
+            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
+            until,
+            cancel,
+        )?;
+        loop {
+            checkpoint(cancel, until)?;
+            if let Ok(error) = self.write_errors.try_recv() {
+                return Err(format!("MCP stdin write failed: {error}"));
+            }
+            let frame = match self.frames.recv_timeout(TICK) {
+                Ok(frame) => frame?,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => return Err("MCP stdout closed".into()),
+            };
+            if frame["jsonrpc"] != "2.0" {
+                return Err("invalid MCP JSON-RPC version".into());
+            }
+            if let Some(method) = frame.get("method").and_then(Value::as_str) {
+                if let Some(server_id) = frame.get("id") {
+                    let mut reply = json!({"jsonrpc":"2.0","id":server_id});
+                    if method == "ping" {
+                        reply["result"] = json!({});
+                    } else {
+                        reply["error"] = json!({"code":-32601,"message":"Method not supported"});
+                    }
+                    self.send(&reply, until, cancel)?;
+                }
+                continue;
+            }
+            if frame["id"].as_u64() != Some(id) {
+                return Err("unexpected MCP response ID".into());
+            }
+            if let Some(error) = frame.get("error") {
+                return Err(format!("MCP error: {error}"));
+            }
+            return frame.get("result").cloned().ok_or_else(|| "missing MCP result".into());
+        }
+    }
+
+    fn open(root: &Path, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
+        let config = config.as_object().ok_or("expected MCP server configuration object")?;
+        if config
+            .keys()
+            .any(|key| !matches!(key.as_str(), "type" | "command" | "args"))
+            || config.get("type").is_some_and(|v| v != "stdio")
+        {
+            return Err("MCP supports only stdio command/args configuration (no env overrides)".into());
+        }
+        let exe = resolve(
+            root,
+            config
+                .get("command")
+                .and_then(Value::as_str)
+                .ok_or("MCP command required")?,
+        )?;
+        let mut cmd = command(root, &exe);
+        if let Some(args) = config.get("args") {
+            for arg in args.as_array().ok_or("expected MCP args array")? {
+                cmd.arg(arg.as_str().ok_or("expected MCP argument string")?);
+            }
+        }
+        checkpoint(cancel, until)?;
+        let mut child = OwnedChild(
+            cmd.stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+                .map_err(io_error)?,
+        );
+        let (writer, write_errors) = write_pipe(child.0.stdin.take().expect("piped stdin"));
+        let frames = read_frames(child.0.stdout.take().expect("piped stdout"));
+        let mut server = Self {
+            _child: child,
+            writer,
+            write_errors,
+            frames,
+            id: 0,
+        };
+        let result = server.request("initialize", json!({"protocolVersion":"2025-03-26","clientInfo":{"name":"reframe-agent","version":env!("CARGO_PKG_VERSION")},"capabilities":{}}), until, cancel)?;
+        match result["protocolVersion"].as_str() {
+            Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25") => {}
+            _ => return Err("unsupported MCP protocol version".into()),
+        }
+        server.send(
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            until,
+            cancel,
+        )?;
+        Ok(server)
+    }
+}
+
+fn message_bytes(value: &Value) -> Result<Vec<u8>> {
+    struct Limited(Vec<u8>);
+    impl Write for Limited {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            if bytes.len() > INPUT - self.0.len() {
+                return Err(std::io::Error::other("process input exceeded limit"));
+            }
+            self.0.extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = Limited(Vec::new());
+    serde_json::to_writer(&mut output, value).map_err(|e| e.to_string())?;
+    Ok(output.0)
+}
+
+struct Tool {
+    server: usize,
+    remote: String,
+    schema: Value,
+}
+
+struct Hook {
+    event: String,
+    matcher: String,
+    command: String,
+    timeout: Duration,
+}
+
+#[derive(Default)]
+pub struct Extensions {
+    root: PathBuf,
+    servers: Vec<Option<Server>>,
+    tools: Vec<Tool>,
+    hooks: Vec<Hook>,
+}
+
+fn hook_list(config: &Value) -> Result<Vec<Hook>> {
+    let mut out = Vec::new();
+    let Some(events) = config.get("hooks") else {
+        return Ok(out);
+    };
+    for (event, groups) in events.as_object().ok_or("expected hooks object")? {
+        for group in groups.as_array().ok_or("expected hook groups array")? {
+            let matcher = match group.get("matcher") {
+                None => "",
+                Some(m) => m.as_str().ok_or("expected matcher string")?,
+            };
+            if matcher != ".*"
+                && matcher != "*"
+                && !matcher
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'|'))
+            {
+                return Err("hook matcher supports exact names, | alternatives or * / .* only".into());
+            }
+            for hook in group
+                .get("hooks")
+                .and_then(Value::as_array)
+                .ok_or("expected nested hooks array")?
+            {
+                let fields = hook.as_object().ok_or("expected command hook object")?;
+                if hook["type"] != "command"
+                    || fields
+                        .keys()
+                        .any(|k| !matches!(k.as_str(), "type" | "command" | "timeout"))
+                {
+                    return Err("only synchronous command hooks with optional timeout are supported".into());
+                }
+                let command = hook["command"]
+                    .as_str()
+                    .filter(|s| !s.is_empty() && s.len() <= INPUT && !s.contains('\0'))
+                    .ok_or("expected valid hook command string")?;
+                let seconds = match hook.get("timeout") {
+                    None => 30,
+                    Some(v) => v
+                        .as_u64()
+                        .filter(|n| (1..=60).contains(n))
+                        .ok_or("hook timeout must be 1..=60 seconds")?,
+                };
+                if out.len() >= 32 {
+                    return Err("too many command hooks".into());
+                }
+                out.push(Hook {
+                    event: event.clone(),
+                    matcher: matcher.to_owned(),
+                    command: command.to_owned(),
+                    timeout: Duration::from_secs(seconds),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn hook_decision(stdout: &str) -> Result<()> {
+    let stdout = stdout.trim();
+    if stdout.is_empty() {
+        return Ok(());
+    }
+    let response: Value = serde_json::from_str(stdout).map_err(|_| "non-empty hook stdout must be a JSON object")?;
+    let fields = response.as_object().ok_or("expected hook response object")?;
+    for (key, value) in fields {
+        let allowed = match key.as_str() {
+            "continue" => value == true,
+            "decision" => value == "approve",
+            "reason" | "stopReason" | "systemMessage" => value.is_string(),
+            "suppressOutput" => value.is_boolean(),
+            "hookSpecificOutput" => value.as_object().is_some_and(|fields| {
+                fields.iter().all(|(key, value)| match key.as_str() {
+                    "hookEventName" | "permissionDecisionReason" => value.is_string(),
+                    "permissionDecision" => matches!(value.as_str(), Some("allow" | "passthrough")),
+                    _ => false,
+                })
+            }),
+            _ => false,
+        };
+        if !allowed {
+            return Err(format!("hook blocked execution or returned unsupported field: {key}"));
+        }
+    }
+    Ok(())
+}
+
+fn tool_component(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
+}
+
+impl Extensions {
+    pub fn open(root: &Path, config: &Value, cancel: &AtomicBool) -> Result<Self> {
+        if !config.is_object() && !config.is_null() {
+            return Err("expected extension configuration object".into());
+        }
+        let mut ext = Self {
+            root: root_path(root)?,
+            hooks: hook_list(config)?,
+            ..Self::default()
+        };
+        let Some(servers) = config.get("mcpServers") else {
+            return Ok(ext);
+        };
+        let servers = servers.as_object().ok_or("expected mcpServers object")?;
+        if servers.len() > 8 {
+            return Err("too many MCP servers".into());
+        }
+        let until = Instant::now() + RPC_TIMEOUT;
+        for (name, config) in servers {
+            if !tool_component(name) {
+                return Err("invalid MCP server name".into());
+            }
+            let mut server = Server::open(&ext.root, config, until, cancel).map_err(|e| format!("MCP {name}: {e}"))?;
+            let mut params = json!({});
+            let mut done = false;
+            for _ in 0..16 {
+                let result = server.request("tools/list", params, until, cancel)?;
+                for tool in result["tools"].as_array().ok_or("missing MCP tool list")? {
+                    let remote = tool["name"]
+                        .as_str()
+                        .filter(|name| tool_component(name))
+                        .ok_or("invalid MCP tool name")?;
+                    let local = format!("mcp__{name}__{remote}");
+                    if ext.tools.len() >= MAX_TOOLS
+                        || local.len() > 64
+                        || ext.tools.iter().any(|tool| tool.schema["name"] == local)
+                    {
+                        return Err("too many, duplicate or oversized MCP tool names".into());
+                    }
+                    if !tool["inputSchema"].is_object() || tool["inputSchema"]["type"] != "object" {
+                        return Err("MCP tool requires an object inputSchema".into());
+                    }
+                    let schema = json!({"name":local,"description":tool["description"].as_str().unwrap_or(""),"input_schema":tool["inputSchema"]});
+                    message_bytes(&schema)?;
+                    ext.tools.push(Tool {
+                        server: ext.servers.len(),
+                        remote: remote.to_owned(),
+                        schema,
+                    });
+                }
+                match result.get("nextCursor") {
+                    None => {
+                        done = true;
+                        break;
+                    }
+                    Some(cursor) if cursor.is_string() => params = json!({"cursor":cursor}),
+                    _ => return Err("invalid MCP pagination cursor".into()),
+                }
+            }
+            if !done {
+                return Err("MCP tool list exceeded pagination limit".into());
+            }
+            ext.servers.push(Some(server));
+        }
+        Ok(ext)
+    }
+
+    pub fn schemas(&self) -> Vec<Value> {
+        self.tools.iter().map(|tool| tool.schema.clone()).collect()
+    }
+
+    pub fn run(&mut self, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
+        if !input.is_object() {
+            return Err("MCP tool arguments must be an object".into());
+        }
+        let tool = self
+            .tools
+            .iter()
+            .find(|t| t.schema["name"] == name)
+            .ok_or("unknown MCP tool")?;
+        let server = &mut self.servers[tool.server];
+        let params = json!({"name":tool.remote,"arguments":input});
+        let result = server.as_mut().ok_or("MCP server is disconnected")?.request(
+            "tools/call",
+            params,
+            Instant::now() + RPC_TIMEOUT,
+            cancel,
+        );
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                *server = None;
+                return Err(error);
+            }
+        };
+        if !result.is_object() {
+            return Err("invalid MCP tool result".into());
+        }
+        if result["isError"] == true {
+            return Err(format!("MCP tool failed: {result}"));
+        }
+        // Preserve structured content and non-text content instead of pretending
+        // all MCP responses are a single text block.
+        let serialized = result.to_string();
+        if serialized.len() > OUTPUT {
+            return Err("MCP result exceeded output limit".into());
+        }
+        Ok(serialized)
+    }
+
+    pub fn hook(&mut self, event: &str, payload: &Value, cancel: &AtomicBool) -> Result<()> {
+        let mut hooks = self.hooks.iter().filter(|h| h.event == event).peekable();
+        if hooks.peek().is_none() {
+            return Ok(());
+        }
+        let discriminator = ["tool_name", "source", "trigger", "notification_type"]
+            .iter()
+            .find_map(|key| payload.get(key).and_then(Value::as_str));
+        let mut input = payload.as_object().cloned().ok_or("expected hook payload object")?;
+        input.insert("hook_event_name".into(), json!(event));
+        let mut bytes = message_bytes(&Value::Object(input))?;
+        bytes.push(b'\n');
+        let overall = Instant::now() + Duration::from_secs(60);
+        for hook in hooks {
+            let matches = match hook.matcher.as_str() {
+                "" | "*" | ".*" => true,
+                pattern => {
+                    let name = discriminator.ok_or("missing event discriminator for scoped hook")?;
+                    pattern.split('|').any(|p| p == name)
+                }
+            };
+            if !matches {
+                continue;
+            }
+            let until = overall.min(Instant::now() + hook.timeout);
+            let cmd = shell_command(&self.root, "Bash", &hook.command)?;
+            let (stdout, _) =
+                one_shot(cmd, Some(bytes.clone()), until, cancel).map_err(|e| format!("{event} hook failed: {e}"))?;
+            hook_decision(&stdout)?;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hook_policy_fails_closed() {
+        for output in [
+            "",
+            "{}",
+            r#"{"continue":true}"#,
+            r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
+        ] {
+            assert!(hook_decision(output).is_ok(), "{output}");
+        }
+        for output in [
+            "not JSON",
+            "null",
+            r#"{"continue":false}"#,
+            r#"{"decision":"block"}"#,
+            r#"{"async":true}"#,
+            r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
+            r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#,
+        ] {
+            assert!(hook_decision(output).is_err(), "{output}");
+        }
+    }
+
+    #[test]
+    fn hook_config_rejects_unsupported_matchers_and_actions() {
+        for (matcher, action) in [
+            ("Bash|PowerShell", "command"),
+            (".*", "command"),
+            ("B.*", "command"),
+            ("Bash", "http"),
+        ] {
+            let config =
+                json!({"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":[{"type":action,"command":"true"}]}]}});
+            assert_eq!(hook_list(&config).is_ok(), (matcher != "B.*") && action == "command");
+        }
+    }
+
+    #[test]
+    fn frame_bound_and_line_end() {
+        let valid = read_frames(&b"{\"id\":1}\r\n"[..]);
+        assert_eq!(valid.recv().unwrap().unwrap()["id"], 1);
+        assert!(read_frames(&b"{}"[..]).recv().unwrap().is_err());
+        assert!(read_frames(std::io::Cursor::new(vec![b' '; OUTPUT + 1]))
+            .recv()
+            .unwrap()
+            .is_err());
+        assert!(message_bytes(&json!("X".repeat(INPUT - 2))).is_ok());
+        assert!(message_bytes(&json!("X".repeat(INPUT))).is_err());
+    }
+}

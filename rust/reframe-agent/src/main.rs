@@ -1,0 +1,126 @@
+//! Portable recovery console. Inspiration: https://github.com/Twigpine/openclaude @ 2fb88b8.
+use reframe_agent::{Provider, Session, Ui};
+use serde_json::Value;
+use std::{
+    env, fs,
+    io::{self, IsTerminal, Write},
+    path::PathBuf,
+    sync::Arc,
+};
+
+const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
+  [--session-dir DIR | --resume UUID.jsonl] [--config TRUSTED.json] [-p PROMPT]
+Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
+ChatGPT: local Messages proxy on 8317. Anthropic: ANTHROPIC_API_KEY or current Claude login.
+Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
+Interactive: /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+struct Console {
+    interactive: bool,
+}
+impl Ui for Console {
+    fn delta(&mut self, text: &str) -> Result<(), String> {
+        let safe: String = text
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+            .collect();
+        let mut out = io::stdout().lock();
+        write!(out, "{safe}")
+            .and_then(|_| out.flush())
+            .map_err(|e| e.to_string())
+    }
+    fn approve(&mut self, name: &str, input: &Value) -> bool {
+        if !self.interactive {
+            return false;
+        }
+        eprintln!("\nTool: {name:?}\nArguments: {input}\nAllow once? Type yes to proceed:");
+        let mut reply = String::new();
+        io::stdin().read_line(&mut reply).is_ok() && reply.trim() == "yes"
+    }
+}
+fn run() -> Result<(), String> {
+    let mut args = env::args().skip(1);
+    let mut provider = None;
+    let mut model = None;
+    let mut effort = None;
+    let mut resume = None;
+    let mut dir = None;
+    let mut prompt = None;
+    let mut config = None;
+    while let Some(flag) = args.next() {
+        if matches!(flag.as_str(), "-h" | "--help") {
+            println!("{HELP}");
+            return Ok(());
+        }
+        let arg = args.next().ok_or(HELP)?;
+        match flag.as_str() {
+            "--provider" => provider = Some(arg),
+            "--model" => model = Some(arg),
+            "--effort" => effort = Some(arg),
+            "--resume" => resume = Some(PathBuf::from(arg)),
+            "--session-dir" => dir = Some(PathBuf::from(arg)),
+            "--config" => config = Some(PathBuf::from(arg)),
+            "-p" | "--print" => prompt = Some(arg),
+            _ => return Err(HELP.into()),
+        }
+    }
+    let provider = Provider::new(&provider.ok_or(HELP)?, &model.ok_or(HELP)?, effort)?;
+    let interactive = prompt.is_none() && io::stdin().is_terminal() && io::stderr().is_terminal();
+    let mut ui = Console { interactive };
+    if let Some(path) = &config {
+        let path = path.canonicalize().map_err(|e| e.to_string())?;
+        if !ui.approve("Enable config (runs local commands)", &serde_json::json!(path)) {
+            return Err("Configuration not approved".into());
+        }
+        config = Some(path);
+    }
+    let continuing = resume.is_some();
+    let path = if let Some(path) = resume {
+        if dir.is_some() {
+            return Err(HELP.into());
+        }
+        path
+    } else {
+        let folder = match dir {
+            Some(d) => d,
+            None => {
+                PathBuf::from(env::var_os("USERPROFILE").ok_or("Missing USERPROFILE")?).join(".reframe-agent/sessions")
+            }
+        };
+        fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+        folder.join(format!("{}.jsonl", uuid::Uuid::new_v4()))
+    };
+    let root = env::current_dir().map_err(|e| e.to_string())?;
+    let mut session = Session::open(&root, &path, continuing, provider, Arc::default(), config.as_deref())?;
+    eprintln!("Session: {}", path.display());
+    if let Some(text) = prompt {
+        session.turn(&text, &mut ui)?;
+        println!();
+        return Ok(());
+    }
+    loop {
+        if interactive {
+            eprint!("\n> ");
+        }
+        let mut line = String::new();
+        if io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 || line.trim() == "/exit" {
+            break;
+        }
+        if line.trim().is_empty() {
+            continue;
+        }
+        if let Err(e) = session.turn(line.trim_end(), &mut ui) {
+            if !interactive {
+                return Err(e);
+            }
+            eprintln!("\n{e:?}");
+        }
+        println!();
+    }
+    Ok(())
+}
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("{e:?}");
+        std::process::exit(1)
+    }
+}

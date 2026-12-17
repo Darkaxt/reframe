@@ -15,10 +15,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - run: rustup component add rustfmt clippy
+      - run: cargo metadata --format-version 1 > $null
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: agent-lock
+          path: rust/Cargo.lock
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p reframe-host
+      - run: cargo build --release --locked -p reframe-host -p reframe-agent
+      - run: ./target/release/reframe-agent.exe --help
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: reframe-agent-win-x64
+          path: rust/target/release/reframe-agent.exe
+          if-no-files-found: error
       # The conformance tests' stand-in for LLM Coordinator (never the real one).
       - run: cargo build --release --locked -p reframe-services --example fake-coordinator
       # The host as the package ships it (maintenance/package-shell.ps1): reframe-host.exe (static CRT,
