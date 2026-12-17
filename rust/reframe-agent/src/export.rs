@@ -225,10 +225,10 @@ fn messages_for_export(messages: &[Value]) -> Vec<Value> {
             let role = if content.iter().all(|block| block["type"] == "tool_result") {
                 "tool"
             } else {
-                match message["role"].as_str() {
-                    Some(role @ ("user" | "assistant" | "system" | "tool")) => role,
-                    _ => "unknown",
-                }
+                message["role"]
+                    .as_str()
+                    .filter(|role| matches!(*role, "user" | "assistant" | "system" | "tool"))
+                    .unwrap_or("unknown")
             };
             Some(json!({"sourceIndex":index, "type":role, "role":role, "content":content}))
         })
