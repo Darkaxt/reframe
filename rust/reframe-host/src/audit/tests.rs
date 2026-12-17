@@ -241,16 +241,29 @@ fn launches_wakes_defers_and_records_verdicts() {
     assert_eq!(posts[0]["setModel"], "a1");
     assert_eq!(posts[1]["wake"], "a1");
 
-    // An auditor the owner opened (no opener) on another model and effort: not changed, the brief at once.
+    // An auditor the owner opened (no opener) on another model: nothing sent, nothing recorded, nothing changed.
     threads(json!([
-        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.2-sol", "effort": "medium", "openedBy": null, "status": "idle" },
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.2-sol", "effort": "high", "openedBy": null, "status": "idle" },
     ]));
+    let entries = ledger_entries(&dir).len();
     posts.clear();
     let mut post = |b: &[u8]| {
         posts.push(serde_json::from_slice(b).unwrap());
         true
     };
     let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3600).unwrap();
+    assert!(out.starts_with("model") && out.contains("No audit was sent"), "{out}");
+    assert!(posts.is_empty());
+    assert_eq!(ledger_entries(&dir).len(), entries);
+    // On the seat's model at another effort: not changed, the brief at once.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": null, "status": "idle" },
+    ]));
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3650).unwrap();
     assert!(out.starts_with("wake") && out.contains("The owner opened it"), "{out}");
     assert_eq!((posts.len(), &posts[0]["wake"]), (1, &json!("a1")));
 

@@ -71,9 +71,10 @@ pub fn tool() -> Value {
             unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
             exists (an auditor you opened that runs on another model is changed first and you call again once told; \
-            on another effort it gets the change and the brief together; one the owner opened keeps his settings \
-            and gets the brief), or, when no seat is eligible, schedules the audit once at the quota's reset (the \
-            deployment then goes ahead; record it as deferred). The brief carries a request id; the auditor answers you with \
+            on another effort it gets the change and the brief together; one the owner opened is not changed: on \
+            another model you are asked to have the owner switch it, on another effort it gets the brief), or, when \
+            no seat is eligible, schedules the audit once at the quota's reset (the deployment then goes ahead; \
+            record it as deferred). The brief carries a request id; the auditor answers you with \
             message_thread, its first line `VERDICT: AUTHORIZE at <commit> for <id>` or `VERDICT: BLOCK at <commit> \
             for <id>`, and Reframe records it. Follow-up rounds go to the same thread with message_thread. With status: true, nothing is \
             started: the project's last request and verdict and its last authorized commit are returned.",
@@ -639,18 +640,29 @@ pub fn request(
     // An auditor this manager opened, on another model, is changed first: the brief waits until Reframe confirms the
     // change. On another effort only, it gets the change and the brief together (an /effort typed in it reaches the
     // record only after its next turn, so waiting for the record could loop). One the owner opened is not changed
-    // (set_thread_model refuses it): it keeps his settings and gets the brief, and the answer says what it runs on.
+    // (set_thread_model refuses it): on another model nothing is sent (an audit on another model is not the seat's);
+    // on another effort only, it gets the brief and the answer says what it runs on.
     let mut effort_note = String::new();
     if let Some(thread) = auditor {
         let (model, effort) = (field(thread, "model"), thread["effort"].as_str().unwrap_or("default"));
         let model_differs = model != seat.model;
         if model_differs || effort != EFFORT {
+            if field(thread, "openedBy").is_empty() && model_differs {
+                return Ok(format!(
+                    "model: \"{}\" was opened by the owner and its record shows {model}, not {}. No audit was sent and \
+                     nothing was changed (Reframe does not change an auditor the owner opened). Ask the owner to switch \
+                     it to {} at effort {EFFORT}: end it and use the History's change-model dialog, or type /model in it \
+                     and let it finish a turn. Then call request_audit again.",
+                    field(thread, "name"),
+                    seat.model,
+                    seat.model
+                ));
+            }
             if field(thread, "openedBy").is_empty() {
                 effort_note = format!(
-                    " The owner opened it and its record shows {model} at effort {effort}, not {} at {EFFORT}: Reframe \
-                     does not change it (a /model or /effort typed in it shows in the record after its next turn). Ask \
-                     the owner if it should run on {} at {EFFORT}.",
-                    seat.model, seat.model
+                    " The owner opened it and its record shows effort {effort}, not {EFFORT}: Reframe does not change \
+                     it (an /effort typed in it shows in the record after its next turn). Ask the owner if it should \
+                     run at {EFFORT}."
                 );
             } else {
                 send(

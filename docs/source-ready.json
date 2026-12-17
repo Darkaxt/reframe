@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c2ecf36c966035ae5d368e015e1be6b3ea910c70",
+  "sourceBase": "db2ae997a13261e776df743c17c24f33b0f48c7e",
   "scope": "request_audit no longer loops on an auditor the owner opened",
   "inputHashes": [
     {
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "8c4da5d8da2126b61f154d52f5329ac2f479e0ccc581e0c2f561be77f16e696e"
+      "sha256": "a9e2b0b354526afd7b350ed3fadee43e7d6f8a489fdbdefd22ba3eaddda827f9"
     },
     {
       "file": "rust/reframe-host/src/audit/tests.rs",
