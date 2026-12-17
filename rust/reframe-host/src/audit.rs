@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 
 use crate::tasks::Tasks;
 
-/// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too.
+/// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too. Not
+/// while the provider reports rate-limit reset credits (`resetCredits`, Codex only): the owner can reset the limits
+/// when they run out, so the seat stays eligible. Reframe never spends a credit itself.
 const WEEKLY_FLOOR: f64 = 25.0;
 const SHORT_FLOOR: f64 = 10.0;
 const EFFORT: &str = "high";
@@ -63,7 +65,8 @@ pub fn tool() -> Value {
         "name": "request_audit",
         "description": "The pre-deployment audit (the auditor skill), done by Reframe: for a manager thread (one the \
             user opened) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
-            Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%), \
+            Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
+            unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
             exists (when it runs on another model or effort, Reframe changes that first and you call again once \
             told), or, when no seat is eligible, schedules the audit once at the quota's reset (the deployment then \
@@ -122,6 +125,18 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
     let Some(left) = weekly else {
         return unknown("weekly window not reported");
     };
+    let credits = provider["resetCredits"].as_u64().unwrap_or(0);
+    if !blocked.is_empty() && credits > 0 {
+        return SeatStatus {
+            eligible: true,
+            weekly: Some(left),
+            eligible_at: Some(now),
+            note: format!(
+                "below the floor, but {credits} reset credit{} held: the owner can reset its limits when they run out",
+                if credits == 1 { "" } else { "s" }
+            ),
+        };
+    }
     if !blocked.is_empty() {
         let at = blocked.iter().flatten().copied().reduce(f64::max);
         return SeatStatus {
@@ -723,6 +738,20 @@ mod tests {
             100.0,
         );
         assert_eq!((low.eligible, low.eligible_at), (false, Some(9000.0)));
+        // Reset credits keep a seat under the floors eligible; none (or null) does not.
+        let credited = seat_status(
+            Some(&json!({ "state": "available", "resetCredits": 1,
+                "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+            100.0,
+        );
+        assert_eq!((credited.eligible, credited.weekly), (true, Some(20.0)));
+        assert!(credited.note.contains("1 reset credit held"));
+        let spent = seat_status(
+            Some(&json!({ "state": "available", "resetCredits": 0,
+                "windows": [window(300.0, 50.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+            100.0,
+        );
+        assert!(!spent.eligible);
         assert!(!seat_status(Some(&json!({ "state": "stale", "windows": [] })), 100.0).eligible);
         assert!(!seat_status(None, 100.0).eligible);
         assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
