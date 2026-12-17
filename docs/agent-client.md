@@ -75,7 +75,7 @@ Ported means code exists, not that it has passed live qualification. Verified en
 | Move, fork, archive, recovery across profiles | Partial | Host and CLI fork verified at `cebe563`. Agent archive/restore uses the profile-local JSONL including inline images and compact segments, not the native history helper. Archive metadata keeps thread ID separate from conversation ID, model and effort. Move scheduled tasks before retirement; no automatic transfer or cross-profile migration. WPF interaction pending. |
 | Hooks, permissions, plugins, MCP | Ported, partial | Matching denial verified at `4231773`. Layered local settings, approved stdio servers and capability-gated resource lists, templates and text reads. Resource results capped at 64 KiB, 16 pages per server; no binary persistence, implicit reconnect or silent partial lists. Full event set, managed settings, plugins, dynamic discovery and remote transports pending. |
 | Skills, commands, goals, subagents | Ported, partial | Manual skills, goal loop, read-only child; command and agent catalog not yet complete. |
-| Compaction, context, memory | Ported, partial | Synthetic 130,656,073-byte compacted history resumed at 8412c3f. Model-specific budgets and matched long-running comparison not yet. |
+| Compaction, context, memory | Ported, partial | Synthetic 130,656,073-byte compacted history resumed at 8412c3f. Measured budgets for known windows at `46dc8a3`; unknown windows still use byte estimates. Matched long-running comparison pending. |
 | tweakcc-fixed and lobotomized patches | Not yet complete | Scope and provenance guidance adapted; per-patch comparison pending. |
 | WPF runtime selection and chat | Ported, partial | Native ModelToggles.Fill remains separate from explicit API IDs. Guest interaction checks pending. |
 
@@ -92,6 +92,10 @@ These replace Reframe-owned relays only. User-configured OpenClaude hooks, espec
 | PTY typing for messages, goal, model and effort | Direct submit and launch parameters; goal handled by Session | Complete typed control changes and queued delivery |
 
 ## Port decisions and evidence
+
+[Windows CI at 48e8494](https://github.com/Darkaxt/reframe/actions/runs/50180503976) passed, but inspecting the 1280×800 captures revealed only ChatGPT showed Agent (catalog and high effort). Switching providers correctly restored Native CLI; the fixture failed to opt back in for Gemini and Anthropic. Those two images are not direct-route evidence. `303d3f1` integrates the upstream .233 shutdown fix (#348).
+
+[Windows CI at 5243625](https://github.com/Darkaxt/reframe/actions/runs/50180031765) passed 219 Rust and 706 WPF tests including archive integrity and state round trips. [Windows CI at 46dc8a3](https://github.com/Darkaxt/reframe/actions/runs/50179043766) passed 219 Rust and 699 WPF tests including image-aware context budgeting. One Rust test ignored in each. Seven isolated checks at `46dc8a3` repeated catalog/key, direct usage, tool continuation/context, host fork, CLI controls/fork and cross-resume checks, and verified noninteractive refusal of executable project settings without a history change.
 
 [Windows CI at 18bdbf8](https://github.com/Darkaxt/reframe/actions/runs/50177794539) passed 217 Rust and 699 WPF tests including settings precedence and separate manual/model Skill access. [Windows CI at 234e3ad](https://github.com/Darkaxt/reframe/actions/runs/50178440954) passed 218 Rust and 699 WPF tests including a real resource-only stdio fixture, pagination, template discovery, metadata filtering and text read. One Rust test ignored in each run.
 

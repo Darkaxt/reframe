@@ -98,7 +98,13 @@ public partial class MainWindow
         foreach (var provider in new[] { "chatgpt", "gemini", "anthropic" })
         {
             agent.ProviderBox.SelectedIndex = StateValues.Providers.ToList().IndexOf(provider);
+            // Provider changes must restore Native CLI, even after explicitly opting into Agent elsewhere.
+            if (provider != "chatgpt" && agent.Request().UseRustAgent)
+                throw new InvalidOperationException($"Switching to {provider} retained the direct API runtime.");
+            agent.RuntimeBox.SelectedIndex = 1;
             await Dispatcher.InvokeAsync(() => root.UpdateLayout(), DispatcherPriority.ApplicationIdle);
+            if (!agent.Request().UseRustAgent || agent.Request().Provider != provider)
+                throw new InvalidOperationException($"Direct {provider} was not selected.");
             DiagCapture.Save(popup, root, dir, "new-session-agent-" + provider, modal?.Overlay);
         }
         CloseModal();

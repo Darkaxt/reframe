@@ -327,6 +327,7 @@ sealed class NewSessionDialog
         nativeModels.Visibility = advancedField.Visibility = worktreeBox.Visibility = native;
         agentModelField.Visibility = UseRustAgent ? Visibility.Visible : Visibility.Collapsed;
         agentCodexFields.Visibility = UseDirectCodex ? Visibility.Visible : Visibility.Collapsed;
+        nameBox.Tag = UseRustAgent ? "Optional thread name" : T("dialog.namePlaceholder");
         agentModelBox.Tag = UseDirectCodex ? "Exact model ID (overrides the Codex picker)" : "Provider API model ID (required)";
         worktreeField.Visibility = !UseRustAgent && worktreeBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         profileField.Visibility = !UseRustAgent && profileBox.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
