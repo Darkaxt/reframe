@@ -4,13 +4,15 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using Reframe.Shell.Core;
+using static Reframe.Shell.Core.Strings;
 
 namespace Reframe.Shell;
 
 /// <summary>
-/// ChatModelDialog.tsx: the selected chats' provider and exact model (empty: the provider's default), applied to the
+/// ChatModelDialog.tsx: the selected chats' provider and model (empty: the provider's default), applied to the
 /// eligible ones by <see cref="Apply"/> (changeChatModels); its error is shown under the note. Shown in a
-/// <see cref="ModalHost"/> (.modal, 520 px).
+/// <see cref="ModalHost"/> (.modal, 520 px). Provider and model are picked as in the New Session dialog: the provider's
+/// own models by name (<see cref="ModelNames.Options"/>), with Fast, Ultrafast and Daybreak for OpenAI models.
 /// </summary>
 sealed class ChatModelDialog
 {
@@ -18,17 +20,19 @@ sealed class ChatModelDialog
     static Style S(string key) => (Style)Application.Current.FindResource(key);
 
     public Border Frame { get; }
-    public TextBox Model { get; }
+    /// <summary>The model select (focused when the dialog opens).</summary>
+    public Control Model => modelBox;
     public event Action? CloseRequested;
     /// <summary>Applies provider and model; the task's result is the error to show, or null (then the dialog closes).</summary>
     public Func<string, string, Task<string?>>? Apply { get; set; }
 
-    readonly ComboBox provider;
+    readonly ComboBox provider, modelBox;
+    readonly ModelToggles modelToggles;
     readonly TextBlock note, error;
     readonly Button cancel, submit;
     bool busy;
 
-    static string ProviderName(string p) => StateValues.ProviderLabel(p);
+    static string ProviderName(string p) => NewSession.ProviderName(p);
 
     static TextBlock Text(string text, string style = "Text13") => new() { Text = text, Style = S(style), TextWrapping = TextWrapping.Wrap };
 
@@ -68,12 +72,15 @@ sealed class ChatModelDialog
         provider.MinHeight = 30;
         Add(Field("Model provider", provider), 24);
 
-        Model = new TextBox { Style = S("SearchBox"), Tag = "Provider default", Text = initialModel ?? "", MaxLength = 300 };
-        SpellCheck.SetIsEnabled(Model, false);
-        // The model suggestions as the New Session dialog offers them (ChatModelDialog.tsx has none: added on request).
-        Suggestions.Attach(Model);
-        Model.MinHeight = 32;
-        Add(Field("Model", Model));
+        // The provider's models as the New Session dialog lists them, the toggles below for OpenAI models.
+        modelBox = new ComboBox { Style = S("SettingComboBox"), HorizontalAlignment = HorizontalAlignment.Stretch, Height = 30 };
+        modelToggles = new ModelToggles(modelBox);
+        var modelStack = new StackPanel();
+        modelStack.Children.Add(modelBox);
+        modelStack.Children.Add(modelToggles.Panel);
+        Add(Field("Model", modelStack));
+        AutomationProperties.SetName(modelBox, "Model");
+        ShowModels(initialModel);
 
         // .provider-note: 13 px, muted, line-height 1.45; its margin (0 0 14px) adds to the gap below it.
         note = Text("");
@@ -84,7 +91,7 @@ sealed class ChatModelDialog
         Add(note);
         provider.SelectionChanged += (_, _) =>
         {
-            Model.Text = "";
+            ShowModels(null);
             ShowNote();
         };
         ShowNote();
@@ -108,7 +115,7 @@ sealed class ChatModelDialog
         var (frame, _) = ModalHost.Frame(520, content);
         frame.PreviewKeyDown += async (_, e) =>
         {
-            if (e.Key == Key.Enter && !busy && Keyboard.FocusedElement is not ComboBox)
+            if (e.Key == Key.Enter && !busy && Keyboard.FocusedElement is not (ComboBox or ComboBoxItem))
             {
                 e.Handled = true;
                 await SubmitAsync();
@@ -120,8 +127,21 @@ sealed class ChatModelDialog
 
     string Provider => (provider.SelectedItem as ComboBoxItem)?.Tag as string ?? "chatgpt";
 
+    /// <summary>The provider's models in the select, <paramref name="model"/> picked (listed by its name when it is not one
+    /// of them), as NewSessionDialog.ShowModels.</summary>
+    void ShowModels(string? model)
+    {
+        modelBox.Items.Clear();
+        var (options, selected) = ModelNames.Options(Provider, model);
+        foreach (var (id, label, _) in options)
+            modelBox.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
+        var index = modelBox.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => (string)i.Tag == selected);
+        modelBox.SelectedIndex = Math.Max(0, index);
+        modelToggles.Show(Provider, model);
+    }
+
     void ShowNote() => note.Text =
-        $"Applies {ProviderName(Provider)} and this exact model ID to the selected eligible chats, including chats currently using another provider. Leave Model empty to use that provider’s default. Existing conversations are preserved.";
+        $"Applies {ProviderName(Provider)} and this model to the selected eligible chats, including chats currently using another provider. Provider default uses that provider’s default. Existing conversations are preserved.";
 
     void Close()
     {
@@ -131,7 +151,7 @@ sealed class ChatModelDialog
     async Task SubmitAsync()
     {
         if (busy || Apply is null) return;
-        var model = Model.Text.Trim();
+        var model = modelToggles.Value.Trim();
         if (!ChatHistory.ValidModel(model))
         {
             ShowError("Invalid selected chats/provider/model.");
@@ -139,7 +159,8 @@ sealed class ChatModelDialog
         }
         busy = true;
         ShowError("");
-        foreach (var control in new Control[] { provider, Model, cancel, submit }) control.IsEnabled = false;
+        foreach (var control in new Control[] { provider, modelBox, cancel, submit }) control.IsEnabled = false;
+        modelToggles.Panel.IsEnabled = false;
         ((TextBlock)submit.Content).Text = "Applying…";
         string? failure;
         try
@@ -149,7 +170,8 @@ sealed class ChatModelDialog
         finally
         {
             busy = false;
-            foreach (var control in new Control[] { provider, Model, cancel, submit }) control.IsEnabled = true;
+            foreach (var control in new Control[] { provider, modelBox, cancel, submit }) control.IsEnabled = true;
+            modelToggles.Panel.IsEnabled = true;
             ((TextBlock)submit.Content).Text = "Apply to selected chats";
         }
         if (failure is null) CloseRequested?.Invoke();
