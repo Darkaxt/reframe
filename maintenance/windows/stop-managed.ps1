@@ -30,6 +30,10 @@ do {
   if($child.Name -ieq 'reframe-ptyhost.exe' -or $child.Name -ieq 'reframe-host.exe'){$hosts+=[int]$child.ProcessId;continue}
   # The app's model lookup (agy models, hidden, at most a minute), its proxy sign-in check (claude-code-proxy.exe codex
   # auth status, at most 20 s) and their children: they end by themselves, and are waited for below.
+  # Its wake-up task check (ShellController.Tasks Schtasks: the system schtasks.exe, started by the app itself, on its
+  # own "Reframe wake-up <12 hex>" task only (ScheduledTasks.WakeTaskName), at most 10 s) is waited for too. It is no
+  # parent to trust: a child it started is checked like any other.
+  if($child.Name -ieq 'schtasks.exe' -and $child.ParentProcessId -eq $primary.Id -and $child.ExecutablePath -ieq (Join-Path ([Environment]::SystemDirectory) 'schtasks.exe') -and $child.CommandLine -cmatch '^\S*(?i:schtasks(\.exe)?)"?\s+/(Query|Delete|Create)\s+/TN\s+"Reframe wake-up [0-9a-f]{12}"(\s|$)'){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$ids+=$child.ProcessId;continue}
   if($child.Name -ieq 'agy.exe' -or $child.Name -ieq 'claude-code-proxy.exe' -or $child.ParentProcessId -in $helperIds){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$helperIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
   if($child.ExecutablePath -cne $active.executable){throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath); inspect its lifecycle first."}
   $handle=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue

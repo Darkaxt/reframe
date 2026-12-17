@@ -1,0 +1,293 @@
+use super::*;
+
+fn temp() -> PathBuf {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!("reframe-audit-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(dir.join("tasks")).unwrap();
+    dir
+}
+
+fn window(minutes: f64, remaining: f64, resets: f64) -> Value {
+    json!({ "status": "current", "windowMinutes": minutes, "remainingPercent": remaining, "resetsAt": resets })
+}
+
+fn quota(codex: (f64, f64), claude: (f64, f64)) -> Value {
+    json!({ "ok": true, "quota": { "providers": [
+        { "id": "codex", "state": "available", "windows": [window(300.0, codex.0, 2000.0), window(10080.0, codex.1, 9000.0)] },
+        { "id": "claude", "state": "available", "windows": [window(300.0, claude.0, 3000.0), window(10080.0, claude.1, 8000.0)] },
+    ] } })
+}
+
+#[test]
+fn seats_follow_the_floors() {
+    let q = quota((50.0, 75.0), (50.0, 56.0));
+    let codex = seat_status(q["quota"]["providers"].get(0), 100.0);
+    assert!(codex.eligible);
+    assert_eq!(codex.weekly, Some(75.0));
+    let low = seat_status(
+        Some(&json!({ "state": "available", "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+        100.0,
+    );
+    assert_eq!((low.eligible, low.eligible_at), (false, Some(9000.0)));
+    // Reset credits keep a seat under the floors eligible; none (or null) does not.
+    let credited = seat_status(
+        Some(&json!({ "state": "available", "resetCredits": 1,
+            "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+        100.0,
+    );
+    assert_eq!((credited.eligible, credited.weekly), (true, Some(20.0)));
+    assert!(credited.note.contains("1 reset credit held"));
+    let spent = seat_status(
+        Some(&json!({ "state": "available", "resetCredits": 0,
+            "windows": [window(300.0, 50.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+        100.0,
+    );
+    assert!(!spent.eligible);
+    let monthly = seat_status(
+        Some(&json!({ "state": "available",
+            "windows": [window(10080.0, 99.0, 9000.0), window(43200.0, 5.0, 99000.0)] })),
+        100.0,
+    );
+    assert_eq!((monthly.eligible, monthly.weekly), (true, Some(99.0)));
+    // A seat above its floors wins over a credited one with more weekly left (its short window is spent).
+    let healthy = SeatStatus {
+        weekly: Some(40.0),
+        ..seat_status(
+            Some(&json!({ "state": "available", "windows": [window(10080.0, 40.0, 9000.0)] })),
+            100.0,
+        )
+    };
+    let short_spent = seat_status(
+        Some(&json!({ "state": "available", "resetCredits": 1,
+            "windows": [window(300.0, 3.0, 2000.0), window(10080.0, 60.0, 9000.0)] })),
+        100.0,
+    );
+    assert!(short_spent.credited);
+    assert_eq!(choose_seat(&[short_spent.clone(), healthy.clone()]), Some(1));
+    assert_eq!(choose_seat(&[short_spent, low.clone()]), Some(0));
+    assert!(!seat_status(Some(&json!({ "state": "stale", "windows": [] })), 100.0).eligible);
+    assert!(!seat_status(None, 100.0).eligible);
+    assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
+    assert_eq!(
+        parse_verdict("VERDICT: AUTHORIZE at 183d359889923630976c3198aa5e4d9704ac1911 for reframe-1."),
+        Some(Ok((
+            "AUTHORIZE".into(),
+            "183d359889923630976c3198aa5e4d9704ac1911".into(),
+            "reframe-1".into()
+        )))
+    );
+    assert!(matches!(parse_verdict("VERDICT: BLOCK at deadbeef"), Some(Err(_))));
+    assert!(matches!(
+        parse_verdict("VERDICT: AUTHORIZE for reframe-1"),
+        Some(Err(_))
+    ));
+    assert_eq!(parse_verdict("Criteria: ..."), None);
+}
+
+#[test]
+fn launches_wakes_defers_and_records_verdicts() {
+    let dir = temp();
+    let threads = |extra: Value| {
+        let mut list = vec![json!({ "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null })];
+        if let Value::Array(more) = extra {
+            list.extend(more);
+        }
+        std::fs::write(dir.join("threads.json"), json!({ "threads": list }).to_string()).unwrap();
+    };
+    threads(json!([{ "id": "w1", "name": "Worker", "provider": "openai", "openedBy": "m1" }]));
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "Audit it.").unwrap();
+    let manager = Tasks {
+        dir: dir.join("tasks"),
+        session_id: "m1".into(),
+    };
+    let args =
+        json!({ "project": "Reframe", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap() });
+    let mut posts: Vec<Value> = Vec::new();
+    let models = ["gpt-6.3-astra".to_string()];
+    let healthy = || Ok(quota((50.0, 75.0), (50.0, 56.0)));
+
+    // A worker is refused and told its manager.
+    let worker = Tasks {
+        dir: dir.join("tasks"),
+        session_id: "w1".into(),
+    };
+    let refused = request(&worker, &args, Some(&models), &mut healthy.clone(), &mut |_| true, 1000).unwrap_err();
+    assert!(refused.contains("\"Reframe\""), "{refused}");
+
+    // Launch on the seat with more weekly left.
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &args, Some(&models), &mut healthy.clone(), &mut post, 1000).unwrap();
+    assert!(out.starts_with("launch"), "{out}");
+    assert_eq!(posts[0]["name"], "Reframe Auditor");
+    assert_eq!(
+        (
+            posts[0]["provider"].as_str(),
+            posts[0]["model"].as_str(),
+            posts[0]["effort"].as_str()
+        ),
+        (Some("openai"), Some("gpt-6.3-astra"), Some("high"))
+    );
+    let prompt = posts[0]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains("deployment.\n\nAudit it.") && prompt.contains("for reframe-1000"),
+        "{prompt}"
+    );
+    assert!(issues_text(&[
+        json!({ "number": 7, "title": "T", "labels": [{ "name": "audit" }, { "name": "audit:deferred" }] })
+    ])
+    .ends_with("- #7 [deferred] T"));
+
+    // The auditor answers: only a full verdict line from the thread opened for the request is recorded.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
+        { "id": "x1", "name": "Other", "provider": "claude", "openedBy": "m1" },
+    ]));
+    let auditor = Tasks {
+        dir: dir.join("tasks"),
+        session_id: "a1".into(),
+    };
+    let other = Tasks {
+        dir: dir.join("tasks"),
+        session_id: "x1".into(),
+    };
+    let sha = "183d359889923630976c3198aa5e4d9704ac1911";
+    assert!(
+        note_verdict(&other, "VERDICT: AUTHORIZE at abcdef0 for reframe-1000", 1500)
+            .unwrap()
+            .contains("recorded")
+    );
+    assert!(
+        note_verdict(&auditor, &format!("VERDICT: AUTHORIZE at {sha}\nCriteria"), 1800)
+            .unwrap()
+            .contains("not recorded")
+    );
+    note_verdict(
+        &auditor,
+        &format!("VERDICT: AUTHORIZE at {sha} for reframe-1000\nCriteria: ..."),
+        2000,
+    );
+    assert_eq!(note_verdict(&auditor, "Just a note", 2001), None);
+    // The launched auditor, renamed since, is bound by its first verdict; a sibling cannot replace it.
+    threads(json!([
+        { "id": "a1", "name": "Renamed", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
+        { "id": "x1", "name": "Reframe Auditor", "provider": "openai", "openedBy": "m1" },
+    ]));
+    note_verdict(&other, "VERDICT: BLOCK at abcdef0 for reframe-1000", 2100);
+    let status: Value = serde_json::from_str(
+        &request(
+            &manager,
+            &json!({ "project": "reframe", "status": true }),
+            None,
+            &mut || Err("unused".into()),
+            &mut |_| true,
+            2500,
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status["verdict"]["verdict"], "AUTHORIZE");
+    assert_eq!(status["verdict"]["auditor"], "a1");
+    assert_eq!(status["lastAuthorized"], sha);
+
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.2-sol", "effort": "medium", "openedBy": "m1", "status": "ended" },
+    ]));
+    // An auditor on another model (ended here) gets only the change, by id; once it is set, the brief, by id, with the base
+    // from the ledger.
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let next = json!({ "project": "Reframe", "head": "def5678", "brief_file": brief.to_str().unwrap() });
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3000).unwrap();
+    assert!(out.starts_with("model"), "{out}");
+    assert_eq!((posts.len(), &posts[0]["setModel"]), (1, &json!("a1")));
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": "m1", "status": "ended" },
+    ]));
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3100).unwrap();
+    assert!(out.starts_with("wake"), "{out}");
+    assert_eq!((posts.len(), &posts[0]["wake"]), (1, &json!("a1")));
+    let ledger = ledger_entries(&dir);
+    assert_eq!(ledger.last().unwrap()["base"], sha);
+    assert_eq!(ledger.last().unwrap()["auditorId"], "a1");
+
+    // A running auditor on another effort only: the change and the brief together (no loop when the record lags).
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": null, "openedBy": "m1", "status": "busy" },
+    ]));
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3500).unwrap();
+    assert!(out.starts_with("wake") && out.contains("effort default"), "{out}");
+    assert!(out.contains("may start this audit at its previous effort"), "{out}");
+    assert_eq!(posts.len(), 2);
+    assert_eq!(posts[0]["setModel"], "a1");
+    assert_eq!(posts[1]["wake"], "a1");
+
+    // An auditor the owner opened (no opener) on another model: nothing sent, nothing recorded, nothing changed.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.2-sol", "effort": "high", "openedBy": null, "status": "idle" },
+    ]));
+    let entries = ledger_entries(&dir).len();
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3600).unwrap();
+    assert!(out.starts_with("model") && out.contains("No audit was sent"), "{out}");
+    assert!(posts.is_empty());
+    assert_eq!(ledger_entries(&dir).len(), entries);
+    // On the seat's model at another effort: not changed, the brief at once.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": null, "status": "idle" },
+    ]));
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3650).unwrap();
+    assert!(out.starts_with("wake") && out.contains("The owner opened it"), "{out}");
+    assert_eq!((posts.len(), &posts[0]["wake"]), (1, &json!("a1")));
+
+    // A chat named after its folder ("Reframe Auditor" is its folder's leaf) is no auditor: one is opened instead.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": null, "named": false, "status": "ended" },
+    ]));
+    let out = request(
+        &manager,
+        &next,
+        Some(&models),
+        &mut healthy.clone(),
+        &mut |_| true,
+        3700,
+    )
+    .unwrap();
+    assert!(out.starts_with("launch"), "{out}");
+
+    // No eligible seat: scheduled once at the earliest reset, then pending (recorded too).
+    let low = || Ok(quota((50.0, 20.0), (50.0, 10.0)));
+    let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 4000).unwrap();
+    assert!(out.starts_with("defer"), "{out}");
+    let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 5000).unwrap();
+    assert!(out.starts_with("pending"), "{out}");
+    assert_eq!(ledger_entries(&dir).last().unwrap()["decision"], "pending");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
