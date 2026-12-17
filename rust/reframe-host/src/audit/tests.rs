@@ -197,9 +197,9 @@ fn launches_wakes_defers_and_records_verdicts() {
     assert_eq!(status["lastAuthorized"], sha);
 
     threads(json!([
-        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.2-sol", "effort": "medium", "openedBy": "m1", "status": "ended" },
     ]));
-    // A drifted auditor (ended here) gets only the change, by id; once it is set, the brief, by id, with the base
+    // An auditor on another model (ended here) gets only the change, by id; once it is set, the brief, by id, with the base
     // from the ledger.
     posts.clear();
     let mut post = |b: &[u8]| {
@@ -210,6 +210,7 @@ fn launches_wakes_defers_and_records_verdicts() {
     let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3000).unwrap();
     assert!(out.starts_with("model"), "{out}");
     assert_eq!((posts.len(), &posts[0]["setModel"]), (1, &json!("a1")));
+    assert_eq!(posts[0]["audit"], true);
     threads(json!([
         { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": "m1", "status": "ended" },
     ]));
