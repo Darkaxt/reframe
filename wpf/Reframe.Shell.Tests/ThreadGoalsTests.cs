@@ -54,6 +54,21 @@ public class ThreadGoalsTests
     }
 
     [Fact]
+    public void Request_audit_may_change_an_auditor_the_owner_opened()
+    {
+        var owners = Thread("chatgpt", openedBy: null);
+        owners.Name = "Pathweft Auditor";
+        Assert.False(ThreadGoals.MaySet("manager", owners, managerThread: null));
+        Assert.True(ThreadGoals.MaySetAuditor("manager", owners, managerThread: null));
+        // Not another thread the owner opened, nor an auditor another thread opened.
+        owners.Name = "Pathweft";
+        Assert.False(ThreadGoals.MaySetAuditor("manager", owners, managerThread: null));
+        var others = Thread("chatgpt", openedBy: "another manager");
+        others.Name = "Pathweft Auditor";
+        Assert.False(ThreadGoals.MaySetAuditor("manager", others, managerThread: null));
+    }
+
+    [Fact]
     public void The_goal_is_kept_in_the_state()
     {
         var state = AppState.CreateDefault();

@@ -40,4 +40,10 @@ public static class ThreadGoals
     /// it, or the manager thread. A thread does not clear its own: its client's goal check decides.</summary>
     public static bool MaySet(string askerId, SessionRecord target, string? managerThread) =>
         target.OpenedBy == askerId || managerThread == askerId;
+
+    /// <summary>request_audit's change of an auditor's model or effort: also an auditor the owner opened (no opener),
+    /// which a project's manager may not otherwise change. Only threads named "... Auditor".</summary>
+    public static bool MaySetAuditor(string askerId, SessionRecord target, string? managerThread) =>
+        MaySet(askerId, target, managerThread)
+        || string.IsNullOrEmpty(target.OpenedBy) && StateValues.SessionLabel(target.Name, target.ClaudeName, target.Cwd).Replace(" ", "").EndsWith("Auditor", StringComparison.OrdinalIgnoreCase);
 }
