@@ -60,6 +60,14 @@ public class ChatHistoryTests
         var (a, b) = (Ended("a", "chatgpt", "gpt-6.2-sol"), Ended("b", "chatgpt", "gpt-6.2-sol"));
         a.Launch.Effort = b.Launch.Effort = "high";
         Assert.Equal(("chatgpt", "gpt-6.2-sol", "high"), ChatHistory.ModelEditOf([a, b]));
+        // #340: agy's suffixed id (the model sync) and family + effort (a new thread) are the same route.
+        var (synced, created) = (Ended("c", "gemini", "gemini-4-neon-xhigh"), Ended("d", "gemini", "gemini-4-neon"));
+        created.Launch.Effort = "xhigh";
+        Assert.Equal(("gemini", "gemini-4-neon", "xhigh"), ChatHistory.ModelEditOf([synced, created]));
+        Assert.Equal(("gemini", "gemini-4-neon", "xhigh"), ChatHistory.ModelEditOf([synced]));
+        // Two families sharing a suffix share only the effort.
+        Assert.Equal(("gemini", (string?)null, "high"),
+            ChatHistory.ModelEditOf([Ended("e", "gemini", "gemini-4-neon-high"), Ended("f", "gemini", "gemini-4-carbon-high")]));
     }
 
     [Fact]

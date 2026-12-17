@@ -13,7 +13,7 @@ namespace Reframe.Shell;
 /// eligible ones by <see cref="Apply"/> (changeChatModels); its error is shown under the note. Shown in a
 /// <see cref="ModalHost"/> (.modal, 520 px). Provider, model and effort are picked as in the New Session dialog: the
 /// provider's own models by name (<see cref="ModelNames.Options"/>), Fast, Ultrafast and Daybreak below for OpenAI
-/// models, and the effort beside them.</summary>
+/// models, and the effort beside them.
 /// </summary>
 sealed class ChatModelDialog
 {
@@ -53,13 +53,6 @@ sealed class ChatModelDialog
 
     public ChatModelDialog(int count, string initialProvider, string? initialModel, string? initialEffort)
     {
-        // A Gemini model kept with agy's effort suffix (the model sync) shows as its family and that effort.
-        if (initialProvider == "gemini" && initialModel?.Trim() is { Length: > 0 } full
-            && ModelNames.GeminiFamily(full) is var family && !string.Equals(family, full, StringComparison.OrdinalIgnoreCase))
-        {
-            initialEffort = full[(family.Length + 1)..].ToLowerInvariant();
-            initialModel = family;
-        }
         var content = new StackPanel();
         void Add(UIElement e, double gap = 12)
         {
@@ -97,6 +90,7 @@ sealed class ChatModelDialog
         pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
         pair.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
         var modelField = Field(T("dialog.model"), modelStack);
+        AutomationProperties.SetName(modelBox, T("dialog.model"));
         var effortField = Field(T("dialog.effort"), effortBox);
         Grid.SetColumn(effortField, 2);
         pair.Children.Add(modelField);

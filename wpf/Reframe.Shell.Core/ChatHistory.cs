@@ -35,9 +35,8 @@ public static class ChatHistory
         (current ?? "chatgpt") == next ? model : null;
 
     /// <summary>selectProvider: the record's route of its next start (provider; model as given, else kept only on
-    /// the same route; an empty model is the provider's default), put into the state.</summary>
-    /// <summary>The chat's provider, and with <paramref name="modelGiven"/> its model; an <paramref name="effort"/> given
-    /// (null: unchanged) sets its effort, "" or an unknown level the default.</summary>
+    /// the same route; an empty model is the provider's default), put into the state. An <paramref name="effort"/>
+    /// given (null: unchanged) sets its effort, "" or an unknown level the default.</summary>
     public static SessionRecord SelectProvider(AppState state, SessionRecord record, string provider, string? model = null, bool modelGiven = false,
         string? effort = null)
     {
@@ -56,15 +55,26 @@ public static class ChatHistory
     }
 
     /// <summary>editChatModels: the dialog's provider (the records' common one, else ChatGPT), model and effort (their
-    /// common ones).</summary>
+    /// common ones). A Gemini model kept with agy's effort suffix (the model sync: gemini-4-neon-xhigh) counts as its
+    /// family and that effort, so it matches a record holding gemini-4-neon and xhigh.</summary>
     public static (string Provider, string? Model, string? Effort) ModelEditOf(IReadOnlyList<SessionRecord> records)
     {
-        var first = records.FirstOrDefault();
-        var provider = first?.Launch.Provider ?? "chatgpt";
-        var same = records.All(r => (r.Launch.Provider ?? "chatgpt") == provider);
-        var model = same && records.All(r => r.Launch.Model == first?.Launch.Model) ? first?.Launch.Model : null;
-        var effort = records.All(r => r.Launch.Effort == first?.Launch.Effort) ? first?.Launch.Effort : null;
+        var routes = records.Select(RouteOf).ToList();
+        var first = routes.FirstOrDefault();
+        var provider = first.Provider ?? "chatgpt";
+        var same = routes.All(r => (r.Provider ?? "chatgpt") == provider);
+        var model = same && routes.All(r => r.Model == first.Model) ? first.Model : null;
+        var effort = routes.All(r => r.Effort == first.Effort) ? first.Effort : null;
         return (same ? provider : "chatgpt", model, effort);
+    }
+
+    static (string? Provider, string? Model, string? Effort) RouteOf(SessionRecord record)
+    {
+        var (provider, model, effort) = (record.Launch.Provider, record.Launch.Model?.Trim(), record.Launch.Effort);
+        if (provider == "gemini" && model is { Length: > 0 } && ModelNames.GeminiFamily(model) is var family
+            && !string.Equals(family, model, StringComparison.OrdinalIgnoreCase))
+            return (provider, family, model[(family.Length + 1)..].ToLowerInvariant());
+        return (provider, model, effort);
     }
 
     /// <summary>A used chat's conversation is kept by its client (Claude Code for Claude and ChatGPT, Antigravity for

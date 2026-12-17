@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b65998c46cf8637453943db8a0cf32bcceaa1670",
+  "sourceBase": "60ca4967e08074cf458c2ea22399cd3c1b6748c2",
   "scope": "History change-model dialog uses the New Session model and effort picker",
   "inputHashes": [
     {
