@@ -36,7 +36,7 @@ pub fn schemas() -> Vec<Value> {
     vec![
         tool(
             "Read",
-            "Read workspace text, PNG/JPEG/WebP/GIF images, or Jupyter notebook cell sources. Zero-based offset and limit apply to text lines or notebook cells, not images.",
+            "Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cell sources. For text, offset is the starting line (1-based; 0 means 1) and limit is a line count. Notebook offset is a zero-based cell index and limit is a cell count. Images do not accept ranges.",
             json!({
                 "file_path":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
             }),
@@ -137,6 +137,17 @@ struct Workspace<'a> {
 }
 
 impl<'a> Workspace<'a> {
+    fn new(root: &'a Path) -> Result<Self, String> {
+        let canonical = fs::canonicalize(root).map_err(io_error)?;
+        if !canonical.is_dir() {
+            return Err("Workspace root is not a directory".into());
+        }
+        Ok(Self {
+            supplied: root,
+            canonical,
+        })
+    }
+
     fn resolve(&self, raw: &Path, missing_leaf: bool) -> Result<PathBuf, String> {
         let relative = if raw.is_absolute() {
             raw.strip_prefix(&self.canonical)
@@ -192,6 +203,64 @@ fn utf8(data: &[u8]) -> Result<&str, String> {
         return Err("Binary files are not supported".into());
     }
     std::str::from_utf8(data).map_err(|_| "File is not UTF-8".into())
+}
+
+/// Read project guidance verbatim under the workspace and file byte limits.
+/// Unlike tool Read, this neither formats/paginates text nor authorizes mutations.
+pub fn read_raw_text(root: &Path, path: &Path) -> Result<String, String> {
+    let path = Workspace::new(root)?.resolve(path, false)?;
+    let data = bytes(&path, MAX_FILE)?;
+    Ok(utf8(&data)?.to_owned())
+}
+
+fn numbered_text(content: &str, start: usize, limit: usize) -> Result<String, String> {
+    use std::fmt::Write as _;
+
+    // Reserve room for the range and continuation metadata, even on a full page.
+    const FOOTER_BUDGET: usize = 256;
+    if content.is_empty() {
+        return Ok("<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>".into());
+    }
+    let total = content.lines().count();
+    if start > total {
+        return Ok(format!("<system-reminder>Warning: the file exists but is shorter than the provided offset ({start}). The file has {total} lines.</system-reminder>"));
+    }
+
+    let mut rendered = String::new();
+    let mut next = start;
+    let mut capped = false;
+    for line in content.lines().skip(start - 1).take(limit) {
+        let prefix = format!("{next:>6}→");
+        if rendered.len() + prefix.len() + line.len() + 1 > MAX_OUTPUT - FOOTER_BUDGET {
+            if next == start {
+                return Err(format!(
+                    "Line {start} exceeds the Read output byte limit ({total} total lines). To skip it, use offset {}.",
+                    start + 1
+                ));
+            }
+            capped = true;
+            break;
+        }
+        if next != start {
+            rendered.push('\n');
+        }
+        rendered.push_str(&prefix);
+        rendered.push_str(line);
+        next += 1;
+    }
+    if next <= total {
+        let status = if capped {
+            "Read output byte limit reached"
+        } else {
+            "Read line limit reached"
+        };
+        let _ = write!(
+            rendered,
+            "\n[{status}: showing lines {start}–{} of {total}; next offset: {next}]",
+            next - 1
+        );
+    }
+    Ok(rendered)
 }
 
 fn replace(workspace: &Workspace<'_>, path: &Path, content: &str, original: Option<&[u8]>) -> Result<String, String> {
@@ -580,39 +649,23 @@ impl Files {
     }
 
     pub fn run(&mut self, root: &Path, name: &str, input: &Value) -> Result<String, String> {
-        let canonical = fs::canonicalize(root).map_err(io_error)?;
-        if !canonical.is_dir() {
-            return Err("Workspace root is not a directory".into());
-        }
-        let workspace = Workspace {
-            supplied: root,
-            canonical,
-        };
+        let workspace = Workspace::new(root)?;
         match name {
             "Read" => {
-                let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
-                let data = bytes(&path, MAX_FILE)?;
-                let offset = number(input, "offset", 0)?;
+                let offset = number(input, "offset", 1)?.max(1);
                 let limit = number(input, "limit", MAX_ROWS)?;
                 if !(1..=MAX_ROWS).contains(&limit) {
                     return Err("Invalid Read limit".into());
                 }
-                let mut output = Output::default();
-                for (i, line) in utf8(&data)?.lines().enumerate().skip(offset) {
-                    if i - offset == limit {
-                        output.truncated = true;
-                        break;
-                    }
-                    if !output.line(&format!("{}\t{line}", i + 1)) {
-                        break;
-                    }
-                }
+                let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
+                let data = bytes(&path, MAX_FILE)?;
+                let output = numbered_text(utf8(&data)?, offset, limit)?;
                 self.reads.retain(|(key, _)| key != &path);
                 if self.reads.len() == MAX_READS {
                     self.reads.pop_front();
                 }
                 self.reads.push_back((path, Sha256::digest(&data).into()));
-                Ok(output.finish())
+                Ok(output)
             }
             "Write" => {
                 let path = workspace.resolve(Path::new(text(input, "file_path")?), true)?;
@@ -780,9 +833,59 @@ mod tests {
             .unwrap();
         assert_eq!(fs::read(root.join("a")).unwrap(), b"first\r\nbye\r\nbye\r\n");
         assert!(files
-            .run(root, "Read", &json!({"file_path":"a","offset":1,"limit":1}))
+            .run(root, "Read", &json!({"file_path":"a","offset":2,"limit":1}))
             .unwrap()
-            .starts_with("2\tbye\n"));
+            .starts_with("     2→bye\n"));
+    }
+
+    #[test]
+    fn text_read_continuation_does_not_skip_or_duplicate_lines() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("a"), "first\r\n\r\nthird\r\n").unwrap();
+        for offset in [0, 1] {
+            let page = run(root, "Read", &json!({"file_path":"a","offset":offset,"limit":2})).unwrap();
+            assert!(page.starts_with("     1→first\n     2→\n"));
+            assert!(page.contains("lines 1–2 of 3; next offset: 3"));
+        }
+        assert_eq!(
+            run(root, "Read", &json!({"file_path":"a","offset":3})).unwrap(),
+            "     3→third"
+        );
+        assert!(run(root, "Read", &json!({"file_path":"a","offset":4}))
+            .unwrap()
+            .contains("shorter than"));
+    }
+
+    #[test]
+    fn text_read_byte_cap_keeps_whole_lines_and_reports_resume_offset() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let long = "é".repeat(20_000);
+        fs::write(root.join("a"), format!("{long}\n{long}\nend")).unwrap();
+        let page = run(root, "Read", &json!({"file_path":"a"})).unwrap();
+        assert!(page.len() <= MAX_OUTPUT);
+        assert_eq!(page.lines().next().unwrap(), format!("     1→{long}"));
+        assert!(page.contains("byte limit reached: showing lines 1–1 of 3; next offset: 2"));
+        let next = run(root, "Read", &json!({"file_path":"a","offset":2})).unwrap();
+        assert_eq!(next, format!("     2→{long}\n     3→end"));
+    }
+
+    #[test]
+    fn guidance_reads_preserve_raw_text_without_granting_edit_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let original = "# Heading\r\n\r\n  indented\r\n";
+        fs::write(root.join("CLAUDE.md"), original).unwrap();
+        assert_eq!(read_raw_text(root, Path::new("CLAUDE.md")).unwrap(), original);
+        assert!(read_raw_text(root, Path::new("../CLAUDE.md")).is_err());
+        assert!(run(
+            root,
+            "Edit",
+            &json!({"file_path":"CLAUDE.md","old_string":"Heading","new_string":"Changed"})
+        )
+        .is_err());
+        assert_eq!(fs::read_to_string(root.join("CLAUDE.md")).unwrap(), original);
     }
 
     #[test]

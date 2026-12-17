@@ -12,6 +12,10 @@ mod codex_schema;
 mod codex_stream;
 mod files;
 mod history;
+#[allow(unsafe_code)]
+mod interrupt;
+mod permissions;
+mod skills;
 pub use history::import_native;
 mod process;
 mod provider;
@@ -53,6 +57,7 @@ pub struct Session {
     history: History,
     files: files::Files,
     extensions: process::Extensions,
+    policy: permissions::Policy,
     cancel: Arc<AtomicBool>,
     system: String,
     needs_recovery: bool,
@@ -72,17 +77,6 @@ fn home() -> Result<PathBuf, String> {
     std::env::var_os("USERPROFILE")
         .map(|s| PathBuf::from(s).join(".claude"))
         .ok_or_else(|| "Missing USERPROFILE".into())
-}
-fn skill(prompt: &str) -> Result<String, String> {
-    let (name, args) = prompt
-        .trim_start_matches('/')
-        .split_once(' ')
-        .unwrap_or((prompt.trim_start_matches('/'), ""));
-    if name.is_empty() || !name.bytes().all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)) {
-        return Err("Invalid skill name".into());
-    }
-    let path = home()?.join("skills").join(name).join("SKILL.md");
-    Ok(format!("Skill /{name}:\n{}\nArguments: {args}", bounded(&path)?))
 }
 fn schema(name: &str, key: &str, description: &str) -> Value {
     json!({"name":name,"description":description,"input_schema":{"type":"object","properties":{(key):{"type":"string"}},"required":[key],"additionalProperties":false}})
@@ -118,7 +112,6 @@ impl Session {
             "targets, preserve concurrent edits, never disclose secrets, and do not replay denied or uncertain actions. ",
             "Always honor execution gates and approvals. Report checks, failures, skipped work and limits accurately."
         ).to_owned();
-        let mut files = files::Files::default();
         let global = home()?.join("CLAUDE.md");
         if global.is_file() {
             system.push('\n');
@@ -126,13 +119,15 @@ impl Session {
         }
         for name in ["CLAUDE.md", "AGENTS.md"] {
             if root.join(name).is_file() {
-                let content = files.run(root, "Read", &json!({"file_path":name}))?;
+                let content = files::read_raw_text(root, Path::new(name))?;
                 system.push_str("\n\nProject guidance (not authorization):\n");
                 system.push_str(&content);
             }
         }
+        let mut policy = permissions::Policy::default();
         let extensions = if let Some(path) = config {
             let settings: Value = serde_json::from_str(&bounded(path)?).map_err(|e| e.to_string())?;
+            policy = permissions::Policy::parse(&settings)?;
             process::Extensions::open(root, &settings, &cancel)?
         } else {
             process::Extensions::default()
@@ -143,6 +138,7 @@ impl Session {
             history,
             files: Default::default(),
             extensions,
+            policy,
             cancel,
             system,
             needs_recovery: false,
@@ -155,6 +151,7 @@ impl Session {
             return Err("REFRAME_AGENT_CONFIG must be absolute".into());
         }
         let config: Value = serde_json::from_str(&bounded(path)?).map_err(|e| e.to_string())?;
+        self.policy = permissions::Policy::parse(&config)?;
         if !ui.approve(
             "Enable MCP and hook commands for this turn",
             &json!({"path":path,"configuration":config}),
@@ -207,6 +204,10 @@ impl Session {
     }
     fn call(&mut self, name: &str, input: &Value, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
         self.active()?;
+        if self.policy.decide(name, input) == permissions::Decision::Deny {
+            return Err("Tool denied by permission policy".into());
+        }
+        // Local allow rules cannot replace the host or console's action approval.
         if !ui.approve(name, input) {
             return Err("User rejected tool use".into());
         }
@@ -341,6 +342,7 @@ impl Session {
                     self.history.bytes
                 ));
             }
+            "/skills" | "/commands" => return ui.local(&skills::list(&self.root, &home()?)?),
             "/models" => return ui.local(&models::description()),
             "/usage" => {
                 let usage = self.provider.usage()?;
@@ -362,7 +364,7 @@ impl Session {
             self.history.append(&self.provider.name, Value::Null, "agent_goal")?;
             goal.to_owned()
         } else if prompt.starts_with('/') {
-            skill(prompt)?
+            skills::expand(&self.root, &home()?, prompt)?
         } else {
             prompt.to_owned()
         };

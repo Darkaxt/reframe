@@ -28,6 +28,10 @@ For explicit, trusted stdio MCP servers and synchronous Bash command hooks, pass
 {"mcpServers":{"example":{"command":"D:/Tools/example.exe","args":["--stdio"]}},"hooks":{"PreToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":"exit 1"}]}]}}
 ```
 
+`/skills` and `/commands` list user and project skills and namespaced Markdown commands. Project skills take precedence; restricted frontmatter and argument substitution are supported, not inline shell execution or privilege overrides. Text Read uses one-based line numbers and continuation offsets; project guidance is loaded verbatim without granting edit authority.
+
+The explicit config accepts `permissions` with `deny`, `ask`, `allow` lists of whole tools or MCP server names, and `defaultMode` of `default`, `plan` (Read/Glob/Grep only) or `dontAsk` (unmatched tools denied). Unsupported selectors and modes stop configuration before commands start. Local allow rules do not replace action approval.
+
 This is not a drop-in replacement for a separately managed CLI's enforcement hooks, plugins or permission settings. Keep native sessions for workflows requiring those integrations. In particular, foreground process cancellation is best effort, not Windows Job Object containment. Host cancellation shuts down the turn’s HTTP pool. DNS, TCP connect and independent OAuth exchange can still wait for their own timeouts. No background shell, dynamic MCP refresh, or native archive/move/fork migration is claimed.
 
 ## Delivery plan
@@ -38,6 +42,7 @@ This is not a drop-in replacement for a separately managed CLI's enforcement hoo
 
 - Compare against [OpenClaude 0.39.0, 2fb88b8](https://github.com/Twigpine/openclaude/tree/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78), not an inferred clone of an official binary. Use its registries, build flags, source and tests together: `src/tools`, `src/commands` and `src/services/api` include helpers, tests and conditional features, not just public entry points. Track every reachable feature or explicit platform difference; a directory count is not a parity score. Review changes reported by the two-hour upstream watch before moving the pin.
 - The adopted Windows reference is Claude compatibility **2.1.336**, tweakcc-fixed **2.9.44** (`45c64c676ff42885acd5f8be24b786e5fcd584f6`), lobotomized-claude-code `50afbbec5207d8edb56af495761521c4e90a6600`, local profile `auth2-prot1`. Keep Rust versioning independent. Compare the selected profile, not every available patch or the older standalone installation. Its manifest contains 19,016 selected IDs, including 9,572 tool-result, 2,266 slash-command and 1,423 system-reminder IDs. These are selection counts, **not** 19,016 different behaviors or verified ports.
+- The first versioned hash comparison found 18,040 unchanged, 754 replaced and 194 empty entries. All 18,988 applied hashes matched trimmed profile bodies. Another 28 selected IDs lacked applied hashes; do not infer their behavior or classify them as empty. This measures the adopted profile, not Rust parity.
 - For each batch record upstream paths and fixtures, Rust/UI counterparts, passing evidence, and deviations with reasons. Distinguish native alternatives, disabled-by-default behavior, and unimplemented work. Keep synthetic fixtures free of real tokens, instructions and conversation data. Do not copy native installer, PE or bytecode patch machinery into the Rust runtime.
 
 ### Implementation order and exit checks

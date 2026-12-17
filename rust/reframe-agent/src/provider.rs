@@ -10,6 +10,7 @@ pub struct Provider {
     pub model: String,
     pub effort: Option<String>,
     agent: ureq::Agent,
+    pending: std::sync::Arc<crate::interrupt::Pending>,
 }
 
 fn secret(name: &str) -> Result<String, String> {
@@ -53,6 +54,7 @@ impl Provider {
             model,
             effort,
             agent,
+            pending: Default::default(),
         })
     }
 
@@ -60,7 +62,11 @@ impl Provider {
     /// another turn's requests, even when no stream delta is arriving.
     pub fn interrupt(&self) -> impl Fn() + Send + Sync + 'static {
         let agent = self.agent.clone();
-        move || agent.clone().shutdown()
+        let pending = self.pending.clone();
+        move || {
+            agent.clone().shutdown();
+            pending.cancel();
+        }
     }
 
     fn codex_login() -> Result<(String, String), String> {
@@ -111,6 +117,7 @@ impl Provider {
         };
         let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         drop(request);
+        let _request = self.pending.enter()?;
         let mut response = post
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
@@ -149,6 +156,7 @@ mod tests {
         let interrupt = provider.interrupt();
         let (tx, rx) = mpsc::channel();
         let worker = thread::spawn(move || {
+            let _request = provider.pending.enter().unwrap();
             let mut response = provider.agent.get(url).call().unwrap();
             let mut reader = response.body_mut().as_reader();
             let mut byte = [0];
