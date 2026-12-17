@@ -12,35 +12,69 @@ sealed partial class ShellController
     public async Task<string?> ForkSessionAsync(string windowId, string sessionId, string uuid, bool before)
     {
         if (!Writable || Fixture is not null || !State.Sessions.TryGetValue(sessionId, out var record)) return null;
-        var source = FindTranscript(record.ClaudeSessionId);
+        var agent = record.Launch.UseRustAgent;
+        var source = agent ? AgentPath(record.ClaudeSessionId) : FindTranscript(record.ClaudeSessionId);
         if (source is null || !windows.TryGetValue(windowId, out var window))
         {
             SetStatus(Status + " (fork: the conversation was not found)");
             return null;
         }
         var newId = Guid.NewGuid().ToString();
-        List<string>? cut;
-        try
+        if (agent)
         {
-            var lines = await Task.Run(() =>
+            if (Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(sessionId, out var host)
+                || StatusOf(sessionId) != "idle")
             {
-                using var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                return reader.ReadToEnd().Split('\n');
-            });
-            cut = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
-            if (cut is { Count: > 0 })
-                await File.WriteAllLinesAsync(Path.Combine(Path.GetDirectoryName(source)!, newId + ".jsonl"), cut);
+                SetStatus(Status + " (fork: wait for the agent to be idle)");
+                return null;
+            }
+            var request = AgentRequest(record, host.Instance);
+            request["at"] = uuid;
+            request["before"] = before;
+            request["destination"] = newId;
+            try
+            {
+                var result = await connection.CallAsync("agent", "fork", request);
+                if ((bool?)result != true || !Writable || !ReferenceEquals(connection, Connection)
+                    || !ReferenceEquals(State.Sessions.GetValueOrDefault(sessionId), record)
+                    || !ReferenceEquals(windows.GetValueOrDefault(windowId), window)
+                    || record.Cwd != (string?)request["cwd"] || record.ClaudeSessionId != (string?)request["conversation"])
+                {
+                    Log($"fork: session changed; check {newId}.jsonl before retrying");
+                    return null;
+                }
+            }
+            catch (Exception e) when (e is IOException or HostServiceException)
+            {
+                SetStatus(Status + $" (fork: {e.Message}; check {newId}.jsonl before retrying)");
+                return null;
+            }
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        else
         {
-            Log($"fork failed: {e.Message}");
-            return null;
-        }
-        if (cut is not { Count: > 0 })
-        {
-            SetStatus(Status + " (fork: nothing to continue from there)");
-            return null;
+            List<string>? cut;
+            try
+            {
+                var lines = await Task.Run(() =>
+                {
+                    using var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                    using var reader = new StreamReader(stream);
+                    return reader.ReadToEnd().Split('\n');
+                });
+                cut = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
+                if (cut is { Count: > 0 })
+                    await File.WriteAllLinesAsync(Path.Combine(Path.GetDirectoryName(source)!, newId + ".jsonl"), cut);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                Log($"fork failed: {e.Message}");
+                return null;
+            }
+            if (cut is not { Count: > 0 })
+            {
+                SetStatus(Status + " (fork: nothing to continue from there)");
+                return null;
+            }
         }
         var copy = new SessionRecord
         {
@@ -53,6 +87,7 @@ sealed partial class ShellController
             LastActiveAt = Now(),
             Launch = new LaunchOptions
             {
+                UseRustAgent = agent,
                 Provider = record.Launch.Provider, Model = record.Launch.Model, Effort = record.Launch.Effort,
                 PermissionMode = record.Launch.PermissionMode, AddDirs = record.Launch.AddDirs,
             },

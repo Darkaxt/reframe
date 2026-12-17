@@ -11,6 +11,8 @@ mod codex;
 mod codex_schema;
 mod codex_stream;
 mod files;
+mod fork;
+pub use fork::fork_session;
 mod history;
 mod interrupt;
 mod permissions;

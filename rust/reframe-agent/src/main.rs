@@ -9,7 +9,7 @@ use std::{
 };
 
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
-  [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl] [--config TRUSTED.json] [-p PROMPT]
+  [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl | --fork UUID.jsonl --before|--after MESSAGE_UUID] [--config TRUSTED.json] [-p PROMPT]
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
 ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
@@ -53,6 +53,8 @@ fn run() -> Result<(), String> {
     let mut effort = None;
     let mut resume = None;
     let mut import = None;
+    let mut fork = None;
+    let mut point = None;
     let mut dir = None;
     let mut prompt = None;
     let mut config = None;
@@ -75,6 +77,8 @@ fn run() -> Result<(), String> {
             "--model" => model = Some(arg),
             "--effort" => effort = Some(arg),
             "--resume" => resume = Some(PathBuf::from(arg)),
+            "--fork" if fork.is_none() => fork = Some(PathBuf::from(arg)),
+            "--before" | "--after" if point.is_none() => point = Some((arg, flag == "--before")),
             "--import-claude" => import = Some(PathBuf::from(arg)),
             "--session-dir" => dir = Some(PathBuf::from(arg)),
             "--config" => config = Some(PathBuf::from(arg)),
@@ -92,7 +96,10 @@ fn run() -> Result<(), String> {
         }
         config = Some(path);
     }
-    let continuing = resume.is_some() || import.is_some();
+    if point.is_some() != fork.is_some() || fork.is_some() && (resume.is_some() || import.is_some()) {
+        return Err(HELP.into());
+    }
+    let continuing = resume.is_some() || import.is_some() || fork.is_some();
     let path = if let Some(path) = resume {
         if dir.is_some() || import.is_some() {
             return Err(HELP.into());
@@ -109,6 +116,10 @@ fn run() -> Result<(), String> {
         folder.join(format!("{}.jsonl", uuid::Uuid::new_v4()))
     };
     let root = env::current_dir().map_err(|e| e.to_string())?;
+    if let (Some(source), Some((at, before))) = (fork, point) {
+        reframe_agent::fork_session(&source, &path, &root, &provider.name, &at, before)?;
+        eprintln!("Forked into {} (source unchanged; goals not inherited)", path.display());
+    }
     if let Some(source) = import {
         reframe_agent::import_native(&source, &path, &root, &provider.name)?;
         eprintln!("Imported into {} (source unchanged)", path.display());

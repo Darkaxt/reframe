@@ -41,6 +41,36 @@ pub struct Event {
     instance: u64,
     data: Value,
 }
+pub fn fork(p: &Value) -> Result<Value, String> {
+    let field = |key: &str| {
+        p[key]
+            .as_str()
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("Missing {key}"))
+    };
+    let profile = PathBuf::from(field("profile")?);
+    let root = PathBuf::from(field("cwd")?);
+    if !profile.is_absolute() || !root.is_absolute() {
+        return Err("Expected absolute profile and workspace".into());
+    }
+    let path = |key: &str| {
+        let id = field(key)?;
+        if id.len() != 36 || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+            return Err("Invalid conversation".to_string());
+        }
+        Ok(profile.join("agent-sessions").join(format!("{id}.jsonl")))
+    };
+    reframe_agent::fork_session(
+        &path("conversation")?,
+        &path("destination")?,
+        &root,
+        field("provider")?,
+        field("at")?,
+        p["before"].as_bool().ok_or("Missing cut direction")?,
+    )?;
+    Ok(json!(true))
+}
+
 impl Agents {
     pub fn dispose(&mut self, id: &str, instance: Option<u64>) {
         if self.0.get(id).is_some_and(|t| instance.is_none_or(|i| i == t.instance)) {

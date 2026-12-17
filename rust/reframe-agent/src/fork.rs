@@ -1,0 +1,151 @@
+//! Non-destructive branch at a chat message. See Reframe TranscriptFork and
+//! https://github.com/Twigpine/openclaude @ 2fb88b8 session persistence.
+use crate::history::History;
+use fs2::FileExt;
+use serde_json::{json, Value};
+use std::{
+    fs::{File, OpenOptions},
+    io::{BufRead, BufReader, Read, Write},
+    path::Path,
+};
+use uuid::Uuid;
+
+fn id(path: &Path) -> Result<Uuid, String> {
+    let stem = path.file_stem().and_then(|v| v.to_str()).unwrap_or_default();
+    Uuid::parse_str(stem)
+        .ok()
+        .filter(|v| format!("{v}.jsonl") == path.file_name().unwrap_or_default().to_string_lossy())
+        .ok_or_else(|| "Expected UUID.jsonl".into())
+}
+fn io(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Stream only the selected prefix. Never carry pending goals to another
+/// thread, rewrite text inside messages, or publish a partial tool batch.
+pub fn fork_session(
+    source: &Path,
+    destination: &Path,
+    root: &Path,
+    provider: &str,
+    at: &str,
+    before: bool,
+) -> Result<(), String> {
+    let from = id(source)?.to_string();
+    let to = id(destination)?.to_string();
+    if from == to || Uuid::parse_str(at).is_err() {
+        return Err("Invalid branch point or destination".into());
+    }
+    let folder = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(source.with_extension("lock"))
+        .map_err(io)?;
+    lock.try_lock_exclusive()
+        .map_err(|_| "Source is in use; wait until idle")?;
+    let mut reader = BufReader::new(File::open(source).map_err(io)?);
+    let staging = tempfile::tempdir_in(folder).map_err(io)?;
+    let candidate = staging.path().join(format!("{to}.jsonl"));
+    let mut out = File::create_new(&candidate).map_err(io)?;
+    let mut line = Vec::new();
+    loop {
+        line.clear();
+        let n = reader
+            .by_ref()
+            .take(crate::history::MAX_RECORD + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(io)?;
+        if n == 0 {
+            return Err("Branch point not found".into());
+        }
+        if n as u64 > crate::history::MAX_RECORD || line.last() != Some(&b'\n') {
+            return Err("Invalid source record".into());
+        }
+        let mut row: Value = serde_json::from_slice(&line).map_err(io)?;
+        if row["sessionId"] != from {
+            return Err("Source session mismatch".into());
+        }
+        let selected = row["uuid"] == at;
+        if selected {
+            if row["type"] != if before { "user" } else { "assistant" } {
+                return Err("Expected a chat message boundary".into());
+            }
+            if before {
+                break;
+            }
+        }
+        row["sessionId"] = json!(to);
+        if row["subtype"] == "agent_goal" {
+            row["goal"] = Value::Null;
+        }
+        serde_json::to_writer(&mut out, &row).map_err(io)?;
+        out.write_all(b"\n").map_err(io)?;
+        if selected {
+            break;
+        }
+    }
+    out.sync_all().map_err(io)?;
+    drop(out);
+    let checked = History::open(&candidate, root, provider, true)?;
+    if checked.messages.is_empty() {
+        return Err("No messages before this point".into());
+    }
+    drop(checked);
+    // Same volume, atomic no-clobber publication. The private staging link is removed on drop.
+    std::fs::hard_link(candidate, destination).map_err(io)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn fork_preserves_text_and_source_but_not_goals_or_unfinished_calls() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let new_path = || root.join(format!("{}.jsonl", Uuid::new_v4()));
+        let source = new_path();
+        let dest = new_path();
+        let mut h = History::open(&source, root, "chatgpt", false).unwrap();
+        h.goal = Some("only here".into());
+        h.append("chatgpt", Value::Null, "agent_goal").unwrap();
+        h.append("chatgpt", json!({"role":"user","content":h.id.to_string()}), "")
+            .unwrap();
+        h.append("chatgpt", json!({"role":"assistant","content":"answer"}), "")
+            .unwrap();
+        h.append("chatgpt", json!({"role":"user","content":"later"}), "")
+            .unwrap();
+        h.append(
+            "chatgpt",
+            json!({"role":"assistant","content":[{"type":"tool_use","id":"pending"}]}),
+            "",
+        )
+        .unwrap();
+        let original = std::fs::read_to_string(&source).unwrap();
+        let ids: Vec<_> = original
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<Value>(line).unwrap()["uuid"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        let fork = |at: usize, before: bool| fork_session(&source, &dest, root, "chatgpt", &ids[at], before);
+        assert!(fork(3, false).is_err());
+        drop(h);
+        assert!(fork(5, false).is_err());
+        assert!(!dest.exists());
+        fork(4, true).unwrap();
+        assert!(fork(3, false).is_err());
+        let copy = History::open(&dest, root, "chatgpt", true).unwrap();
+        assert_eq!(copy.messages.len(), 2);
+        assert!(copy.goal.is_none());
+        assert_eq!(copy.messages[0]["content"], id(&source).unwrap().to_string());
+        assert_eq!(std::fs::read_to_string(source).unwrap(), original);
+    }
+}

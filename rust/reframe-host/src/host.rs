@@ -680,6 +680,29 @@ impl Host {
             };
             return self.svc_answer(conn, id, Err(error));
         }
+        if service == "agent" && method == "fork" {
+            let inputs = self.inputs.clone();
+            let params = params.clone();
+            let answer_id = id.clone();
+            if let Err(e) = std::thread::Builder::new().name("agent-fork".into()).spawn(move || {
+                let outcome = crate::agent::fork(&params).map_err(|message| SvcError { code: "agent", message });
+                let _ = inputs.send(Input::SvcDone {
+                    conn,
+                    id: answer_id,
+                    outcome,
+                });
+            }) {
+                self.svc_answer(
+                    conn,
+                    id,
+                    Err(SvcError {
+                        code: "agent",
+                        message: e.to_string(),
+                    }),
+                );
+            }
+            return;
+        }
         if service == "agent" {
             let outcome = self
                 .agents

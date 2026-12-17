@@ -486,7 +486,11 @@ public partial class MainWindow
         {
             // Native agent sessions have no terminal and do not follow the global Chat / Terminal preference.
             content.Children.Add(new ChatView(() => CurrentRecord()?.ClaudeSessionId ?? "", text => shell.SendAgentAsync(sessionId, text),
-                () => "Default", _ => { }, ChatTasks, () => "default", () => shell.StopAgent(sessionId), null,
+                () => "Default", _ => { }, ChatTasks, () => CurrentRecord()?.Launch.Model ?? "default", () => shell.StopAgent(sessionId),
+                async (uuid, before) =>
+                {
+                    if (await shell.ForkSessionAsync(WindowId, sessionId, uuid, before) is { } fork) OfferTasksToFork(sessionId, fork);
+                },
                 () => CurrentRecord()?.Name ?? "Thread", () => CurrentRecord()?.Launch.Provider,
                 () => shell.StatusOf(sessionId), null, transcriptPath: ShellController.AgentPath,
                 livePreview: () => shell.AgentPreview(sessionId)));

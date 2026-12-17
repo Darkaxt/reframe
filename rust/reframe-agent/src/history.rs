@@ -9,7 +9,7 @@ use std::{
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 use uuid::Uuid;
 
-const MAX_RECORD: u64 = 4 * 1024 * 1024;
+pub(crate) const MAX_RECORD: u64 = 4 * 1024 * 1024;
 const MAX_ACTIVE: usize = 8 * 1024 * 1024;
 
 pub struct History {
