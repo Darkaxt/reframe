@@ -144,6 +144,58 @@ public class NewSessionTests
         Assert.Null(launch.FollowsDefaults);
     }
 
+    [Fact]
+    public void The_Codex_picker_only_offers_base_models_and_persistable_efforts()
+    {
+        var models = JsonNode.Parse("""
+            [
+              {"id":"codexplan","model":"Plan","efforts":["high","turbo","low","high",false],"context":128000},
+              {"id":"gpt-6.2-sol-fast","model":"Proxy","efforts":["high"],"context":128000},
+              {"id":"codexspark","model":"Spark","efforts":[],"context":null},
+              {"id":"codexplan","model":"Duplicate","efforts":["low"],"context":null},
+              {"id":42}
+            ]
+            """)!.AsArray();
+        var choices = NewSession.ReadCodexModels(models);
+        Assert.Equal(new[] { "codexplan", "codexspark" }, choices.Select(m => m.Id));
+        Assert.Equal("Plan", choices[0].Label);
+        Assert.Equal(128000L, choices[0].Context);
+        Assert.Equal(new[] { "high", "low" }, choices[0].Efforts);
+        Assert.Null(choices[1].Context);
+        Assert.Empty(choices[1].Efforts);
+    }
+
+    [Theory]
+    [InlineData("codexplan", null)]
+    [InlineData("codexspark", null)]
+    [InlineData("gpt-5.3-codex-spark", null)]
+    [InlineData("gpt-6.2-sol-fast", "agentModelRequired")]
+    [InlineData("gpt-6.2-sol-ultrafast", "agentModelRequired")]
+    [InlineData("gpt-6-sol-daybreak-fast", "agentModelRequired")]
+    [InlineData("opus", "agentModelRequired")]
+    public void Direct_Codex_accepts_base_IDs_but_not_proxy_variants_or_native_aliases(string model, string? error)
+    {
+        var request = new NewSessionRequest(@"D:\shop", "chatgpt", Model: model, UseRustAgent: true);
+        Assert.Equal(error, NewSession.RustAgentRequestError(request));
+        Assert.Null(NewSession.RustAgentRequestError(request with { UseRustAgent = false }));
+    }
+
+    [Theory]
+    [InlineData("low", "low")]
+    [InlineData(null, null)]
+    [InlineData("", null)]
+    [InlineData("turbo", null)]
+    public void Direct_Codex_round_trips_only_explicit_valid_effort_without_using_Settings(string? selected, string? expected)
+    {
+        var state = AppState.CreateDefault();
+        state.Preferences.DefaultEffort = "high";
+        var request = new NewSessionRequest(@"D:\shop", "chatgpt", Model: "codexplan", Effort: selected, UseRustAgent: true);
+        NewSession.Remember(state, NewSession.CreateRecord(request, state.Preferences, "agent", "ca", 0));
+        Assert.Null(state.Preferences.ProviderDefaults);
+        var launch = StateParser.Parse(StateJson.ToText(state)).State!.Sessions["agent"].Launch;
+        Assert.Equal(expected, launch.Effort);
+    }
+
     [Theory]
     [InlineData(@"D:\shop", "gemini-2.5-flash", null)]
     [InlineData(@"D:\shop", "gemini-4-neon-xhigh", "agentModelRequired")]

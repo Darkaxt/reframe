@@ -12,6 +12,21 @@ sealed partial class ShellController
     public string AgentPreview(string sessionId) => agentPreviews.GetValueOrDefault(sessionId, "");
     public static string AgentPath(string conversation) => Path.Combine(App.ProfileDir, "agent-sessions", Guid.Parse(conversation).ToString() + ".jsonl");
 
+    public async Task<JsonArray?> AgentCatalogAsync()
+    {
+        if (Connection is not { IsOpen: true, IsObserver: false } connection) return null;
+        try
+        {
+            var models = await connection.CallAsync("agent", "models");
+            return ReferenceEquals(connection, Connection) && connection.IsOpen ? models as JsonArray : null;
+        }
+        catch (Exception e) when (e is IOException or HostServiceException)
+        {
+            Log($"Agent catalog unavailable: {e.Message}");
+            return null;
+        }
+    }
+
     static JsonObject AgentRequest(SessionRecord record, int instance) => new()
     {
         ["sessionId"] = record.Id, ["instance"] = instance, ["conversation"] = record.ClaudeSessionId,
@@ -108,6 +123,7 @@ sealed partial class ShellController
                 break;
             case "done":
                 if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
+                else if ((string?)data["local"] is { } local) agentPreviews[id] = local;
                 else agentPreviews.Remove(id);
                 AgentStatus(record, instance, "idle");
                 Notify(id, "done");

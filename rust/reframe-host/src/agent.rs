@@ -64,6 +64,9 @@ impl Agents {
         p: &Value,
         inputs: UnboundedSender<Input>,
     ) -> Result<Value, String> {
+        if method == "models" {
+            return Ok(reframe_agent::models::catalog());
+        }
         let string = |key: &str| {
             p[key]
                 .as_str()
@@ -129,6 +132,7 @@ impl Agents {
             cancel: cancel.clone(),
             rx,
             token: 0,
+            local: None,
         };
         let turn = Turn {
             instance,
@@ -148,7 +152,7 @@ impl Agents {
                     session.turn(&prompt, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
-                let _ = ui.event(json!({"kind":"done","error":outcome.err()}));
+                let _ = ui.event(json!({"kind":"done","error":outcome.err(),"local":ui.local}));
             })
             .map_err(|e| e.to_string())?;
         self.0.insert(id, turn);
@@ -163,6 +167,7 @@ struct Bridge {
     cancel: Arc<AtomicBool>,
     rx: mpsc::Receiver<(u64, bool)>,
     token: u64,
+    local: Option<String>,
 }
 impl Bridge {
     fn event(&self, data: Value) -> Result<(), String> {
@@ -177,6 +182,13 @@ impl Bridge {
     }
 }
 impl Ui for Bridge {
+    fn local(&mut self, text: &str) -> Result<(), String> {
+        if text.len() > 6000 {
+            return Err("Local result too large for chat; use the recovery CLI".into());
+        }
+        self.local = Some(text.into());
+        Ok(())
+    }
     fn delta(&mut self, text: &str) -> Result<(), String> {
         if self.cancel.load(Ordering::Acquire) {
             return Err("Cancelled".into());

@@ -24,23 +24,16 @@ impl Provider {
     pub fn new(name: &str, model: &str, effort: Option<String>) -> Result<Self, String> {
         if model.is_empty()
             || model.len() > 128
-            || !model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+            || (name != "chatgpt" && !model.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c)))
         {
             return Err("Supply an exact provider model ID".into());
         }
-        match name {
-            "chatgpt" if model.starts_with("gpt-") => {
-                if ["-fast", "-ultrafast", "-daybreak"]
-                    .iter()
-                    .any(|suffix| model.ends_with(suffix))
-                {
-                    return Err("Choose a direct Codex model, not a proxy variant".into());
-                }
-            }
-            "anthropic" if model.starts_with("claude-") => (),
-            "gemini" if model.starts_with("gemini-") => (),
+        let (model, effort) = match name {
+            "chatgpt" => crate::models::resolve(model, effort.as_deref())?,
+            "anthropic" if model.starts_with("claude-") => (model.to_owned(), effort),
+            "gemini" if model.starts_with("gemini-") => (model.to_owned(), effort),
             _ => return Err(format!("Expected a full model ID for {name}; no provider fallback")),
-        }
+        };
         let agent = ureq::Agent::config_builder()
             .tls_config(
                 TlsConfig::builder()
@@ -56,10 +49,29 @@ impl Provider {
             .new_agent();
         Ok(Self {
             name: name.into(),
-            model: model.into(),
+            model,
             effort,
             agent,
         })
+    }
+
+    fn codex_login() -> Result<(String, String), String> {
+        if let Ok(key) = secret("CODEX_API_KEY") {
+            Ok((
+                key,
+                secret("CODEX_ACCOUNT_ID").or_else(|_| secret("CHATGPT_ACCOUNT_ID"))?,
+            ))
+        } else {
+            crate::oauth::credentials()
+        }
+    }
+
+    pub fn usage(&self) -> Result<Value, String> {
+        if self.name != "chatgpt" {
+            return Err("Usage lookup requires the direct Codex provider".into());
+        }
+        let (key, account) = Self::codex_login()?;
+        crate::usage::usage(&self.agent, &key, &account)
     }
 
     pub fn query(&self, mut request: Value, ui: &mut dyn Ui) -> Result<Value, String> {
@@ -79,14 +91,7 @@ impl Provider {
                 .header("anthropic-version", "2023-06-01")
                 .header("x-api-key", secret("ANTHROPIC_API_KEY")?),
             "chatgpt" => {
-                let (key, account) = if let Ok(key) = secret("CODEX_API_KEY") {
-                    (
-                        key,
-                        secret("CODEX_ACCOUNT_ID").or_else(|_| secret("CHATGPT_ACCOUNT_ID"))?,
-                    )
-                } else {
-                    crate::oauth::credentials()?
-                };
+                let (key, account) = Self::codex_login()?;
                 request = codex::request(&request, self.effort.as_deref())?;
                 self.agent
                     .post("https://chatgpt.com/backend-api/codex/responses")

@@ -30,11 +30,18 @@ public partial class MainWindow
         };
         ShowModal(dialog.Frame);
         modal!.Closed += () => newSessionDialog = null;
+        _ = FillAgentCatalogAsync(dialog);
         if (!Capturing) Dispatcher.BeginInvoke(() =>
         {
             Keyboard.Focus(dialog.Folder);
             dialog.Folder.CaretIndex = dialog.Folder.Text.Length;
         }, DispatcherPriority.Input);
+    }
+
+    async Task FillAgentCatalogAsync(NewSessionDialog dialog)
+    {
+        if (await shell.AgentCatalogAsync() is { } models && ReferenceEquals(newSessionDialog, dialog))
+            dialog.SetAgentCatalog(models);
     }
 
     /// <summary>offerToCreateFolder: whether to create the missing folder.</summary>

@@ -119,6 +119,28 @@ public static partial class NewSession
         ["gemini"] = Path.Combine(documents, "Gemini"),
     };
 
+    public sealed record CodexModel(string Id, string Label, IReadOnlyList<string> Efforts, long? Context);
+
+    static bool IsCodexModelId(string id) =>
+        id.Length <= 128 && Regex.IsMatch(id, @"\A(?:codexplan|codexspark|gpt-[0-9][a-zA-Z0-9.-]*)\z") &&
+        !new[] { "-fast", "-ultrafast", "-daybreak", "-low", "-medium", "-high", "-xhigh" }
+            .Any(suffix => id.EndsWith(suffix, StringComparison.OrdinalIgnoreCase));
+
+    public static IReadOnlyList<CodexModel> ReadCodexModels(JsonArray models)
+    {
+        static string? Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? Plain(text) : null;
+        var result = new List<CodexModel>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var model in models.OfType<JsonObject>())
+        {
+            if (Text(model["id"]) is not { } id || !IsCodexModelId(id) || !seen.Add(id)) continue;
+            var efforts = (model["efforts"] as JsonArray ?? []).Select(Text).OfType<string>().Where(EffortLevels.Contains).Distinct().ToList();
+            long? context = model["context"] is JsonValue number && number.TryGetValue<long>(out var size) && size > 0 ? size : null;
+            result.Add(new(id, Text(model["model"]) ?? id, efforts, context));
+        }
+        return result;
+    }
+
     public static string? RustAgentRequestError(NewSessionRequest request, string? wslShare = null)
     {
         if (!request.UseRustAgent) return null;
@@ -127,6 +149,7 @@ public static partial class NewSession
             return "agentWindowsOnly";
         if (Plain(request.Model) is not { } model || model.Any(c => char.IsWhiteSpace(c) || char.IsControl(c))
             || model.Equals("default", StringComparison.OrdinalIgnoreCase)
+            || (request.Provider == "chatgpt" && !IsCodexModelId(model))
             || (request.Provider == "anthropic" && ModelNames.Claude.Contains(model, StringComparer.OrdinalIgnoreCase))
             || (request.Provider == "gemini" && ModelNames.StaticGemini.Concat(ModelNames.Gemini).Contains(ModelNames.GeminiFamily(model), StringComparer.OrdinalIgnoreCase)))
             return "agentModelRequired";
@@ -136,7 +159,10 @@ public static partial class NewSession
     /// <summary>createSession's record for a request (the folder and claude already checked).</summary>
     public static SessionRecord CreateRecord(NewSessionRequest request, Preferences preferences, string id, string claudeSessionId, double now)
     {
-        var effort = request.Effort == "" ? null : EffortLevels.FirstOrDefault(l => l == (request.Effort ?? preferences.DefaultEffort));
+        var requestedEffort = request.UseRustAgent
+            ? (request.Provider == "chatgpt" ? request.Effort : null)
+            : (request.Effort ?? preferences.DefaultEffort);
+        var effort = EffortLevels.FirstOrDefault(l => l == requestedEffort);
         return new SessionRecord
         {
             Id = id,
@@ -149,7 +175,7 @@ public static partial class NewSession
                 Provider = StateValues.Providers.Contains(request.Provider) ? request.Provider : "chatgpt",
                 UseRustAgent = request.UseRustAgent,
                 Model = Plain(request.Model),
-                Effort = request.UseRustAgent ? null : effort,
+                Effort = effort,
                 PermissionMode = request.UseRustAgent ? null : PermissionModes.FirstOrDefault(m => m == request.PermissionMode),
                 Worktree = !request.UseRustAgent && request.Worktree ? true : null,
                 WorktreeName = !request.UseRustAgent && request.Worktree ? Plain(request.WorktreeName) : null,

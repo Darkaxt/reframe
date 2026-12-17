@@ -1,7 +1,9 @@
 //! Shared recovery CLI / host agent. Adapted from OpenClaude query.ts and query/toolFailureLoopGuard.ts
 //! https://github.com/Twigpine/openclaude @ 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
 #![deny(unsafe_code)]
+pub mod models;
 mod oauth;
+mod usage;
 #[allow(unsafe_code)]
 mod vault;
 pub use oauth::login_openai;
@@ -33,6 +35,9 @@ pub const CLAUDE_COMPAT_VERSION: &str = "2.1.336";
 
 pub trait Ui {
     fn delta(&mut self, text: &str) -> Result<(), String>;
+    fn local(&mut self, text: &str) -> Result<(), String> {
+        self.delta(text)
+    }
     fn approve(&mut self, name: &str, input: &Value) -> bool;
     fn schemas(&self) -> Vec<Value> {
         Vec::new()
@@ -317,13 +322,38 @@ impl Session {
         if prompt.trim().is_empty() || prompt.len() > 131072 {
             return Err("Expected a nonempty prompt up to 128 KiB".into());
         }
-        if prompt == "/compact" {
-            return self.compact(ui);
+        self.active()?;
+        let effort = self.provider.effort.as_deref().unwrap_or("provider default");
+        match prompt.trim() {
+            "/status" | "/model" => {
+                return ui.local(&format!(
+                    "{} · {} · effort: {effort}",
+                    self.provider.name, self.provider.model
+                ))
+            }
+            "/effort" => return ui.local(effort),
+            "/context" => {
+                let limit =
+                    models::context(&self.provider.model).map_or_else(|| "unknown".into(), |n| format!("{n} tokens"));
+                return ui.local(&format!(
+                    "Active history: {} messages, {} serialized bytes. Model input limit: {limit}.",
+                    self.history.messages.len(),
+                    self.history.bytes
+                ));
+            }
+            "/models" => return ui.local(&models::description()),
+            "/usage" => {
+                let usage = self.provider.usage()?;
+                self.active()?;
+                return ui.local(&serde_json::to_string_pretty(&usage).map_err(|e| e.to_string())?);
+            }
+            "/compact" => return self.compact(ui),
+            _ => {}
         }
         let prompt = if prompt == "/goal clear" {
             self.history.goal = None;
             self.history.append(&self.provider.name, Value::Null, "agent_goal")?;
-            return ui.delta("Goal cleared");
+            return ui.local("Goal cleared");
         } else if let Some(goal) = prompt.strip_prefix("/goal ") {
             if goal.trim().is_empty() || goal.len() > 4000 {
                 return Err("Invalid goal".into());

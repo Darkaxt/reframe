@@ -14,7 +14,8 @@ Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions
 ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
-Interactive: /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+--models: pinned Codex catalog (JSON), not live entitlements.
+Interactive: /status, /models, /effort, /context, /usage, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
     interactive: bool,
 }
@@ -39,6 +40,10 @@ impl Ui for Console {
     }
 }
 fn run() -> Result<(), String> {
+    if env::args().skip(1).eq(["--models"]) {
+        println!("{}", reframe_agent::models::catalog());
+        return Ok(());
+    }
     if env::args().skip(1).eq(["--login-openai"]) {
         return reframe_agent::login_openai();
     }

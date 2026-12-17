@@ -1,3 +1,4 @@
+using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -33,9 +34,12 @@ sealed class NewSessionDialog
     public Func<NewSessionRequest, Task<(string? Error, string? Distro)>>? Create { get; set; }
 
     readonly ComboBox providerBox, modelBox, effortBox, permissionBox, profileBox, runtimeBox;
+    readonly ComboBox agentCatalogBox, agentEffortBox;
     readonly TextBox agentModelBox;
-    readonly FrameworkElement nativeModels, agentModelField, advancedField;
+    readonly FrameworkElement nativeModels, agentModelField, agentCodexFields, advancedField;
+    IReadOnlyList<NewSession.CodexModel> codexModels = [];
     bool UseRustAgent => Selected(runtimeBox) == "agent";
+    bool UseDirectCodex => UseRustAgent && provider == "chatgpt";
     readonly ModelToggles modelToggles;
     readonly FrameworkElement profileField;
     readonly TextBox nameBox, promptBox, worktreeNameBox, addDirsBox;
@@ -158,7 +162,19 @@ sealed class NewSessionDialog
         AutomationProperties.SetName(modelBox, T("dialog.model"));
         nativeModels = pair;
         Add(pair);
-        agentModelBox = Input("Provider API model ID (required)");
+        agentCatalogBox = Select([("", T("dialog.modelPlaceholder"))]);
+        agentEffortBox = Select([("", T("dialog.effortDefault"))]);
+        var codexFields = new Grid();
+        foreach (var column in pair.ColumnDefinitions)
+            codexFields.ColumnDefinitions.Add(new ColumnDefinition { Width = column.Width });
+        var codexEffortField = Field(T("dialog.effort"), agentEffortBox);
+        Grid.SetColumn(codexEffortField, 2);
+        codexFields.Children.Add(Field("Codex model", agentCatalogBox));
+        codexFields.Children.Add(codexEffortField);
+        agentCodexFields = codexFields;
+        agentCodexFields.Visibility = Visibility.Collapsed;
+        Add(agentCodexFields);
+        agentModelBox = Input("Exact model ID (overrides the Codex picker)");
         agentModelField = Field("API model ID", agentModelBox);
         agentModelField.Visibility = Visibility.Collapsed;
         Add(agentModelField);
@@ -256,7 +272,13 @@ sealed class NewSessionDialog
 
         providerBox.SelectionChanged += (_, _) => PickProvider(Selected(providerBox));
         runtimeBox.SelectionChanged += (_, _) => ShowRuntime();
-        agentModelBox.TextChanged += (_, _) => ShowError(null, null);
+        agentCatalogBox.SelectionChanged += (_, _) => { ShowCodexEfforts(); ShowError(null, null); };
+        agentModelBox.TextChanged += (_, _) =>
+        {
+            // Enabling/disabling the override drops any earlier explicit effort choice.
+            if (UseDirectCodex) ShowCodexEfforts();
+            ShowError(null, null);
+        };
         ApplyDefaults();
         ShowProfiles();
         ShowNote();
@@ -267,11 +289,42 @@ sealed class NewSessionDialog
         Frame = frame;
     }
 
+    public void SetAgentCatalog(JsonArray models)
+    {
+        var selected = Selected(agentCatalogBox);
+        codexModels = NewSession.ReadCodexModels(models);
+        agentCatalogBox.Items.Clear();
+        agentCatalogBox.Items.Add(new ComboBoxItem { Content = T("dialog.modelPlaceholder"), Tag = "" });
+        foreach (var model in codexModels)
+            agentCatalogBox.Items.Add(new ComboBoxItem
+            {
+                Content = model.Label == model.Id ? model.Id : $"{model.Label} ({model.Id})",
+                Tag = model.Id,
+                ToolTip = model.Context is { } size ? $"{size:N0} token context" : null,
+            });
+        Pick(agentCatalogBox, selected);
+        agentCatalogBox.IsEnabled = codexModels.Count > 0;
+    }
+
+    void ShowCodexEfforts()
+    {
+        var model = codexModels.FirstOrDefault(m => m.Id == Selected(agentCatalogBox));
+        var efforts = string.IsNullOrWhiteSpace(agentModelBox.Text) ? model?.Efforts : null;
+        agentEffortBox.Items.Clear();
+        agentEffortBox.Items.Add(new ComboBoxItem { Content = T("dialog.effortDefault"), Tag = "" });
+        if (efforts is not null)
+            foreach (var effort in efforts) agentEffortBox.Items.Add(new ComboBoxItem { Content = effort, Tag = effort });
+        agentEffortBox.SelectedIndex = 0;
+        agentEffortBox.IsEnabled = efforts is { Count: > 0 };
+    }
+
     void ShowRuntime()
     {
         var native = UseRustAgent ? Visibility.Collapsed : Visibility.Visible;
         nativeModels.Visibility = advancedField.Visibility = worktreeBox.Visibility = native;
         agentModelField.Visibility = UseRustAgent ? Visibility.Visible : Visibility.Collapsed;
+        agentCodexFields.Visibility = UseDirectCodex ? Visibility.Visible : Visibility.Collapsed;
+        agentModelBox.Tag = UseDirectCodex ? "Exact model ID (overrides the Codex picker)" : "Provider API model ID (required)";
         worktreeField.Visibility = !UseRustAgent && worktreeBox.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         profileField.Visibility = !UseRustAgent && profileBox.Items.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
         ShowNote();
@@ -293,7 +346,7 @@ sealed class NewSessionDialog
         {
             "gemini" => "Direct Gemini API · separate billing via GEMINI_API_KEY. For Antigravity (agy) login use Native CLI.",
             "anthropic" => "Direct Claude API · separate billing via ANTHROPIC_API_KEY. For subscription use Native CLI.",
-            _ => "Direct Codex · sign in with reframe-agent --login-openai. Enter a base model ID, not a proxy variant.",
+            _ => "Direct Codex · sign in with reframe-agent --login-openai. Pick a catalog model or enter an exact base model ID, not a proxy variant.",
         } : T(provider switch { "anthropic" => "dialog.providerNote.anthropic", "gemini" => "dialog.providerNote.gemini", _ => "dialog.providerNote.chatgpt" });
         if (MissingKey) note.Text += $" {RequiredKey} is not set.";
         start.IsEnabled = !busy && !MissingKey && Folder.Text.Trim() != "";
@@ -360,6 +413,7 @@ sealed class NewSessionDialog
         // Switching providers never opts a new provider into a separately billed API.
         Pick(runtimeBox, "native");
         agentModelBox.Clear();
+        Pick(agentCatalogBox, "");
         // The provider's own location of this workspace; else the folder moved from one workspace root to the other.
         var location = preset?.Locations?.FirstOrDefault(l => l.Provider == next)?.Cwd;
         Folder.Text = location is { Length: > 0 } ? location
@@ -409,8 +463,13 @@ sealed class NewSessionDialog
     public NewSessionRequest Request()
     {
         if (UseRustAgent)
-            return new(Folder.Text.Trim(), provider, nameBox.Text.Trim(), Model: agentModelBox.Text.Trim(),
+        {
+            var exact = agentModelBox.Text.Trim();
+            var usesCatalog = UseDirectCodex && exact == "";
+            return new(Folder.Text.Trim(), provider, nameBox.Text.Trim(), Model: usesCatalog ? Selected(agentCatalogBox) : exact,
+                Effort: usesCatalog && Selected(agentEffortBox) is { Length: > 0 } selectedEffort ? selectedEffort : null,
                 InitialPrompt: promptBox.Text.Trim(), UseRustAgent: true);
+        }
 
         var model = modelToggles.Value is { Length: > 0 } m ? m : null;
         // null: nothing chosen yet (Settings' default); "": the CLI's own.

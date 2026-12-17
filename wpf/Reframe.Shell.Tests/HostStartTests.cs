@@ -265,13 +265,15 @@ public class HostStartTests
                 ["instance"] = 1, ["provider"] = "chatgpt", ["model"] = "gpt-6.2-sol",
             };
             var client = result.Connection;
+            var catalog = (await client.CallAsync("agent", "models").WaitAsync(Wait))!.AsArray();
+            Assert.Contains(NewSession.ReadCodexModels(catalog), m => m.Id == "codexplan" && m.Efforts.Contains("high"));
             await client.CallAsync("agent", "open", request.DeepClone().AsObject()).WaitAsync(Wait);
             Assert.True(File.Exists(Path.Combine(profile, "agent-sessions", conversation + ".jsonl")));
             var done = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             client.HostEvent += message =>
             {
                 if ((string?)message["type"] == "agent" && (string?)message["sessionId"] == session && (string?)message["data"]?["kind"] == "done")
-                    done.TrySetResult(message["data"]?["error"] is null);
+                    done.TrySetResult(message["data"]?["error"] is null && (string?)message["data"]?["local"] == "Goal cleared");
             };
             request["text"] = "/goal clear";
             await client.CallAsync("agent", "submit", request.DeepClone().AsObject()).WaitAsync(Wait);
