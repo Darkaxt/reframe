@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 
 use crate::tasks::Tasks;
 
-/// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too.
+/// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too. Not
+/// while the provider reports rate-limit reset credits (`resetCredits`, Codex only): the owner can reset the limits
+/// when they run out, so the seat stays eligible. Reframe never spends a credit itself.
 const WEEKLY_FLOOR: f64 = 25.0;
 const SHORT_FLOOR: f64 = 10.0;
 const EFFORT: &str = "high";
@@ -56,6 +58,8 @@ struct SeatStatus {
     /// When it becomes eligible (seconds since the epoch), when known.
     eligible_at: Option<f64>,
     note: String,
+    /// Eligible only through reset credits (below a floor): a seat that is not wins over it.
+    credited: bool,
 }
 
 pub fn tool() -> Value {
@@ -63,7 +67,8 @@ pub fn tool() -> Value {
         "name": "request_audit",
         "description": "The pre-deployment audit (the auditor skill), done by Reframe: for a manager thread (one the \
             user opened) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
-            Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%), \
+            Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
+            unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
             exists (when it runs on another model or effort, Reframe changes that first and you call again once \
             told), or, when no seat is eligible, schedules the audit once at the quota's reset (the deployment then \
@@ -98,6 +103,7 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
         weekly: None,
         eligible_at: None,
         note: note.into(),
+        credited: false,
     };
     let Some(provider) = provider.filter(|p| p["state"] == "available") else {
         return unknown("no current quota reading");
@@ -110,7 +116,11 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
         }
         let remaining = window["remainingPercent"].as_f64().unwrap_or(0.0);
         let resets = seconds(&window["resetsAt"]);
-        if window["windowMinutes"].as_f64().unwrap_or(0.0) >= 10080.0 {
+        let minutes = window["windowMinutes"].as_f64().unwrap_or(0.0);
+        if minutes > 10080.0 {
+            continue;
+        }
+        if minutes == 10080.0 {
             weekly = Some(remaining);
             if remaining < WEEKLY_FLOOR {
                 blocked.push(resets);
@@ -122,6 +132,19 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
     let Some(left) = weekly else {
         return unknown("weekly window not reported");
     };
+    let credits = provider["resetCredits"].as_u64().unwrap_or(0);
+    if !blocked.is_empty() && credits > 0 {
+        return SeatStatus {
+            eligible: true,
+            weekly: Some(left),
+            eligible_at: Some(now),
+            note: format!(
+                "below the floor, but {credits} reset credit{} held: the owner can reset its limits when they run out",
+                if credits == 1 { "" } else { "s" }
+            ),
+            credited: true,
+        };
+    }
     if !blocked.is_empty() {
         let at = blocked.iter().flatten().copied().reduce(f64::max);
         return SeatStatus {
@@ -129,6 +152,7 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
             weekly: Some(left),
             eligible_at: at,
             note: "below the floor".into(),
+            credited: false,
         };
     }
     SeatStatus {
@@ -136,7 +160,21 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
         weekly: Some(left),
         eligible_at: Some(now),
         note: "ok".into(),
+        credited: false,
     }
+}
+
+/// The seat that audits: an eligible one, a seat above its floors before one eligible only through reset credits,
+/// then the one with more weekly left.
+fn choose_seat(statuses: &[SeatStatus]) -> Option<usize> {
+    (0..statuses.len()).filter(|&i| statuses[i].eligible).max_by(|&a, &b| {
+        statuses[b].credited.cmp(&statuses[a].credited).then(
+            statuses[a]
+                .weekly
+                .partial_cmp(&statuses[b].weekly)
+                .unwrap_or(std::cmp::Ordering::Equal),
+        )
+    })
 }
 
 fn squash(text: &str) -> String {
@@ -555,12 +593,7 @@ pub fn request(
         })
     };
     let task_name = format!("Audit {project}");
-    let Some(choice) = (0..SEATS.len()).filter(|&i| statuses[i].eligible).max_by(|&a, &b| {
-        statuses[a]
-            .weekly
-            .partial_cmp(&statuses[b].weekly)
-            .unwrap_or(std::cmp::Ordering::Equal)
-    }) else {
+    let Some(choice) = choose_seat(&statuses) else {
         if tasks.has_pending(&task_name) {
             record("pending", None, None)?;
             return Ok(format!(
@@ -588,11 +621,17 @@ pub fn request(
     };
     let seat = &SEATS[choice];
     let my_name = field(me, "name");
-    let reason = format!(
+    let mut reason = format!(
         "{} has {:.0}% weekly left",
         seat.label,
         statuses[choice].weekly.unwrap_or(0.0)
     );
+    if statuses[choice].credited {
+        reason.push_str(
+            ", below its quota floor: it runs on the reset credit, so tell the owner this audit may need a reset if the \
+             auditor stops answering",
+        );
+    }
     let auditor = find_auditor(&threads, seat.provider, &[my_name, project], &tasks.session_id);
     // An auditor on another model or effort is changed first; the brief waits until Reframe confirms the change (the
     // change may be refused, e.g. for an auditor the owner made, and must not be skipped).
@@ -723,6 +762,42 @@ mod tests {
             100.0,
         );
         assert_eq!((low.eligible, low.eligible_at), (false, Some(9000.0)));
+        // Reset credits keep a seat under the floors eligible; none (or null) does not.
+        let credited = seat_status(
+            Some(&json!({ "state": "available", "resetCredits": 1,
+                "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+            100.0,
+        );
+        assert_eq!((credited.eligible, credited.weekly), (true, Some(20.0)));
+        assert!(credited.note.contains("1 reset credit held"));
+        let spent = seat_status(
+            Some(&json!({ "state": "available", "resetCredits": 0,
+                "windows": [window(300.0, 50.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+            100.0,
+        );
+        assert!(!spent.eligible);
+        let monthly = seat_status(
+            Some(&json!({ "state": "available",
+                "windows": [window(10080.0, 99.0, 9000.0), window(43200.0, 5.0, 99000.0)] })),
+            100.0,
+        );
+        assert_eq!((monthly.eligible, monthly.weekly), (true, Some(99.0)));
+        // A seat above its floors wins over a credited one with more weekly left (its short window is spent).
+        let healthy = SeatStatus {
+            weekly: Some(40.0),
+            ..seat_status(
+                Some(&json!({ "state": "available", "windows": [window(10080.0, 40.0, 9000.0)] })),
+                100.0,
+            )
+        };
+        let short_spent = seat_status(
+            Some(&json!({ "state": "available", "resetCredits": 1,
+                "windows": [window(300.0, 3.0, 2000.0), window(10080.0, 60.0, 9000.0)] })),
+            100.0,
+        );
+        assert!(short_spent.credited);
+        assert_eq!(choose_seat(&[short_spent.clone(), healthy.clone()]), Some(1));
+        assert_eq!(choose_seat(&[short_spent, low.clone()]), Some(0));
         assert!(!seat_status(Some(&json!({ "state": "stale", "windows": [] })), 100.0).eligible);
         assert!(!seat_status(None, 100.0).eligible);
         assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
