@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "db2ae997a13261e776df743c17c24f33b0f48c7e",
+  "sourceBase": "77578a5bf738ffb23d79c2333a4f3c2294b49ce3",
   "scope": "request_audit no longer loops on an auditor the owner opened",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.232.md",
-      "sha256": "01fa291b7b0397ec13c8232886433391793135a593ab7cf584b3847e6081637f"
+      "sha256": "b44bc830d4842aed2d9cf6f11bff168bca9e83708327557312882aa63dee09cf"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,11 +22,11 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "a9e2b0b354526afd7b350ed3fadee43e7d6f8a489fdbdefd22ba3eaddda827f9"
+      "sha256": "4c3a9f7c4c11ca6bcdb511fc818b56d59d726d2804d347553ecf25bdacc402db"
     },
     {
       "file": "rust/reframe-host/src/audit/tests.rs",
-      "sha256": "7fd2e0ae5d15ad41a6fd0ed9a43c0d374c0463e42163944787f0e2ba0cfd7524"
+      "sha256": "94a84513d24236814fceb45d9065edbefa6cc4f1f119a17f026aae74eb993d53"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
