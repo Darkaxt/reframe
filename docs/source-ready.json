@@ -1,16 +1,12 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "77578a5bf738ffb23d79c2333a4f3c2294b49ce3",
-  "scope": "request_audit no longer loops on an auditor the owner opened",
+  "sourceBase": "d181c359e42f2b83aa393edb3563ed7ec5aae394",
+  "scope": "Maintenance stop waits for the app's wake-up task check",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
-    },
-    {
-      "file": "docs/releases/v0.11.0-claudegpt.232.md",
-      "sha256": "b44bc830d4842aed2d9cf6f11bff168bca9e83708327557312882aa63dee09cf"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,18 +15,6 @@
     {
       "file": "package.json",
       "sha256": "ead47aad455134d32323000ca5dbb090c0f4e2bb706ef5e621efac22eee8fd2f"
-    },
-    {
-      "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "4c3a9f7c4c11ca6bcdb511fc818b56d59d726d2804d347553ecf25bdacc402db"
-    },
-    {
-      "file": "rust/reframe-host/src/audit/tests.rs",
-      "sha256": "94a84513d24236814fceb45d9065edbefa6cc4f1f119a17f026aae74eb993d53"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
-      "sha256": "d8ae2dd2272087b6e04a1d4cdb2f5547311308c75dba624850cd42a9d8676c45"
     }
   ],
   "checksNotYetRun": [
