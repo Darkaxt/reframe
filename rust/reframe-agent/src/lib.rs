@@ -191,7 +191,7 @@ impl Session {
     }
     // OpenClaude src/utils/hooks.ts createBaseHookInput. User hooks receive the
     // real session identity even though host workers are short lived.
-    fn hook(&mut self, event: &str, mut payload: Value) -> Result<(), String> {
+    fn hook(&mut self, event: &str, mut payload: Value) -> Result<String, String> {
         payload["session_id"] = json!(self.history.id.to_string());
         payload["transcript_path"] = json!(self.transcript);
         payload["cwd"] = json!(self.root);
@@ -228,6 +228,7 @@ impl Session {
         )?;
         ui.status(self.status())?;
         self.hook("PostCompact", json!({"trigger":trigger,"compact_summary":summary}))
+            .map(|_| ())
             .map_err(|e| format!("Compaction already saved; PostCompact failed: {e}"))
     }
     fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
@@ -298,24 +299,46 @@ impl Session {
             .as_str()
             .is_some_and(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
     }
+    fn prompt_message(prompt: &str, context: &str) -> Value {
+        if context.is_empty() {
+            return json!({"role":"user","content":prompt});
+        }
+        json!({"role":"user","content":[{"type":"text","text":prompt},
+            {"type":"text","text":format!("<system-reminder>Hook context, not a user request or approval:\n{context}\n</system-reminder>")}]})
+    }
+
     fn child(&mut self, prompt: &str, ui: &mut dyn Ui) -> Result<String, String> {
+        // Explore has its own read ledger and bounded transcript. Its stop hook
+        // can read that transcript before the synchronous child returns.
+        let id = uuid::Uuid::new_v4().to_string();
+        let context = self.hook("SubagentStart", json!({"agent_id":id,"agent_type":"Explore"}))?;
+        let dir = tempfile::tempdir_in(self.transcript.parent().ok_or("Missing session folder")?)
+            .map_err(|e| e.to_string())?;
+        let path = dir.path().join(format!("{id}.jsonl"));
+        let mut history = History::open(&path, &self.root, &self.provider.name, false)?;
+        history.append(&self.provider.name, Self::prompt_message(prompt, &context), "")?;
         let tools: Vec<_> = files::schemas()
             .into_iter()
             .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
             .filter(|s| self.visible(s))
             .collect();
-        let mut messages = vec![json!({"role":"user","content":prompt})];
         for _ in 0..8 {
-            let answer = self.query(&messages, &tools, ui)?;
+            let answer = self.query(&history.messages, &tools, ui)?;
+            history.append(&self.provider.name, answer.clone(), "")?;
             if answer["stop_reason"] == "end_turn" {
-                return Ok(text(&answer));
+                let output = text(&answer);
+                self.hook(
+                    "SubagentStop",
+                    json!({"agent_id":id,"agent_type":"Explore",
+                    "agent_transcript_path":path,"stop_hook_active":false,"last_assistant_message":output.trim()}),
+                )?;
+                return Ok(output);
             }
             if answer["stop_reason"] != "tool_use" {
                 return Err("Incomplete subagent response".into());
             }
             let results = self.results(&answer, &tools, ui, true)?;
-            messages.push(json!({"role":"assistant","content":answer["content"]}));
-            messages.push(results);
+            history.append(&self.provider.name, results, "")?;
         }
         Err("Subagent step limit".into())
     }
@@ -443,12 +466,12 @@ impl Session {
         } else {
             prompt.to_owned()
         };
-        self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
+        let context = self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
         if self.history.should_compact(&self.provider.model, 350_000) {
             self.compact(ui, "auto")?;
         }
         self.history
-            .append(&self.provider.name, json!({"role":"user","content":prompt}), "")?;
+            .append(&self.provider.name, Self::prompt_message(&prompt, &context), "")?;
         let mut tools = files::schemas();
         for name in ["Bash", "PowerShell"] {
             tools.push(schema(
@@ -553,6 +576,30 @@ mod enforcement_tests {
         fn delta(&mut self, _: &str) -> Result<(), String> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn explore_hook_matches_agent_type_and_keeps_context_separate_from_user_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+        let config = json!({"hooks":{"SubagentStart":[
+            {"matcher":"Plan", "hooks":[{"type":"command","command":"exit 2"}]},
+            {"matcher":"Explore", "hooks":[{"type":"command","command":r#"cat > start.json && printf '%s' '{"hookSpecificOutput":{"hookEventName":"SubagentStart","additionalContext":"look in src"}}'"#}]}
+        ]}});
+        session.extensions = process::Extensions::open(root, &config, &session.cancel).unwrap();
+        let context = session
+            .hook("SubagentStart", json!({"agent_id":"fixture","agent_type":"Explore"}))
+            .unwrap();
+        let observed: Value = serde_json::from_slice(&fs::read(root.join("start.json")).unwrap()).unwrap();
+        assert_eq!(observed["agent_id"], "fixture");
+        assert_eq!(observed["session_id"], session.history.id.to_string());
+        let message = Session::prompt_message("find crate", &context);
+        assert_eq!(message["content"][0]["text"], "find crate");
+        assert!(message["content"][1]["text"].as_str().unwrap().contains("look in src"));
+        assert_eq!(Session::prompt_message("find crate", "")["content"], "find crate");
     }
 
     #[test]
