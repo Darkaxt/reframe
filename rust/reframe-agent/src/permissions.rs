@@ -37,6 +37,12 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub fn server_denied(&self, name: &str) -> bool {
+        self.deny
+            .iter()
+            .any(|rule| matches!(rule, Rule::McpServer(server) if server == name))
+    }
+
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::Default => "default",

@@ -283,7 +283,11 @@ fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {
     rx
 }
 
+mod resources;
+
 struct Server {
+    resources: bool,
+    tools: bool,
     _child: OwnedChild,
     writer: SyncSender<Vec<u8>>,
     write_errors: Receiver<String>,
@@ -377,6 +381,8 @@ impl Server {
         let (writer, write_errors) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let frames = read_frames(child.0.stdout.take().expect("piped stdout"));
         let mut server = Self {
+            resources: false,
+            tools: false,
             _child: child,
             writer,
             write_errors,
@@ -388,6 +394,8 @@ impl Server {
             Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25") => {}
             _ => return Err("unsupported MCP protocol version".into()),
         }
+        server.resources = result["capabilities"]["resources"].is_object();
+        server.tools = result["capabilities"]["tools"].is_object();
         server.send(
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             until,
@@ -433,6 +441,7 @@ struct Hook {
 pub struct Extensions {
     root: PathBuf,
     servers: Vec<Option<Server>>,
+    resource_servers: std::collections::BTreeMap<String, usize>,
     tools: Vec<Tool>,
     hooks: Vec<Hook>,
 }
@@ -585,10 +594,17 @@ impl Extensions {
         }
         let until = Instant::now() + RPC_TIMEOUT;
         for (name, config) in servers {
-            if !tool_component(name) {
+            if !tool_component(name) || name.len() > 64 || name.contains("__") {
                 return Err("invalid MCP server name".into());
             }
             let mut server = Server::open(&ext.root, config, until, cancel).map_err(|e| format!("MCP {name}: {e}"))?;
+            if server.resources {
+                ext.resource_servers.insert(name.clone(), ext.servers.len());
+            }
+            if !server.tools {
+                ext.servers.push(Some(server));
+                continue;
+            }
             let mut params = json!({});
             let mut done = false;
             for _ in 0..16 {
@@ -634,7 +650,11 @@ impl Extensions {
     }
 
     pub fn schemas(&self) -> Vec<Value> {
-        self.tools.iter().map(|tool| tool.schema.clone()).collect()
+        let mut schemas: Vec<_> = self.tools.iter().map(|tool| tool.schema.clone()).collect();
+        if !self.resource_servers.is_empty() {
+            schemas.extend(resources::schemas());
+        }
+        schemas
     }
 
     pub fn run(&mut self, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {

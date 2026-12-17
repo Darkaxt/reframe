@@ -159,8 +159,11 @@ impl Session {
         self.apply_snapshot(snapshot, ui)
     }
     fn apply_snapshot(&mut self, snapshot: settings::Snapshot, ui: &mut dyn Ui) -> Result<(), String> {
-        let config = snapshot.config;
+        let mut config = snapshot.config;
         self.policy = permissions::Policy::parse(&config)?;
+        if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
+            servers.retain(|name, _| !self.policy.server_denied(name));
+        }
         if config.get("hooks").is_some() || config.get("mcpServers").is_some() {
             if !ui.approve(
                 "Enable MCP and hook commands for this session worker",
@@ -261,6 +264,9 @@ impl Session {
                     let result = self.child(prompt, ui);
                     self.files = parent_reads;
                     result
+                }
+                "ListMcpResourcesTool" | "ListMcpResourceTemplatesTool" | "ReadMcpResourceTool" => {
+                    self.extensions.resource(name, input, &self.cancel)
                 }
                 _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
                 _ => ui.call(name, input),
