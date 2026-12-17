@@ -92,7 +92,7 @@ public partial class MainWindow
         try
         {
             AssertStillInactive(record);
-            if (record.Used && (record.Launch.Provider == "gemini") != (provider == "gemini"))
+            if (record.Used == true && (record.Launch.Provider == "gemini") != (provider == "gemini"))
                 throw new HistoryError(ChatHistory.ClientSwitch);
             ChatHistory.SelectProvider(state, record, provider, model, modelGiven);
             Saved();
