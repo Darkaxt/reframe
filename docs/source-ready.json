@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "13a8f664881624cf643218d041696fa42fbc9a08",
-  "scope": "Per-thread compaction window: Codex catalog window for ChatGPT threads, Claude Code default for Claude threads, per-thread ctx meter",
+  "sourceBase": "2ccedf79181ea32276f7547db502ec6af3c8b697",
+  "scope": "request_audit: reset credits keep an auditor seat under the quota floors eligible",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.229.md",
-      "sha256": "e5092e9d1a117bd8c19ffaadc77947e550398aea7514de754bb1958664bcd2fe"
+      "file": "docs/releases/v0.11.0-claudegpt.230.md",
+      "sha256": "a46e60315d896883a4fec1578d3a6dbf179809248f1c9171e61712d1bbfa0bf8"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,31 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "d5d087b7fb3d71122cb0f3994615a6fafb2b1d6b54640abc9198eef619529f41"
+      "sha256": "5efa8ad905953255cad7ac15bfc9125d05a3d484769a4ce2761fe0ec54244d4d"
     },
     {
-      "file": "rust/reframe-services/src/spawn_plan.rs",
-      "sha256": "f0c8df8f42275fbd85291444a46c776728c2a99a53961970c9447565f7f1ce58"
-    },
-    {
-      "file": "rust/reframe-services/src/spawn_plan/providers.rs",
-      "sha256": "790c9b4117e426df67ccaada215e540c959076e5338b3a7a4d81931b08df03b6"
-    },
-    {
-      "file": "rust/reframe-services/src/spawn_plan/tests.rs",
-      "sha256": "947f5ffd29a0a6d50437c312cf5172c6d9dc83be7148240f7ebd25f97c6aa1d3"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/ContextFill.cs",
-      "sha256": "22845aa0655d5572eb377c90dc0ca7614e87e54cbb9b78d4baeba99461451cdf"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/ContextFillTests.cs",
-      "sha256": "5570fc8f98d7cc12c61af80577975e13f025fc75fc2e5de55f2648ac7fc76f74"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.xaml.cs",
-      "sha256": "db5def0c6c5d591af9f734f3f1a97768c5f2cfd0468917727af41dc2871f4284"
+      "file": "rust/reframe-host/src/audit.rs",
+      "sha256": "5b1825bbb8dd882d65a525338d46b01efcc7f4509353a4b6cf37e4e9965a8b74"
     }
   ],
   "checksNotYetRun": [
