@@ -43,6 +43,7 @@ impl Provider {
             )
             .proxy(None)
             .max_redirects(0)
+            .timeout_resolve(Some(Duration::from_secs(15)))
             .timeout_connect(Some(Duration::from_secs(15)))
             .timeout_global(Some(Duration::from_secs(600)))
             .build()
@@ -53,6 +54,13 @@ impl Provider {
             effort,
             agent,
         })
+    }
+
+    /// Host providers are per turn. Interrupt their entire connection pool, never
+    /// another turn's requests, even when no stream delta is arriving.
+    pub fn interrupt(&self) -> impl Fn() + Send + Sync + 'static {
+        let agent = self.agent.clone();
+        move || agent.clone().shutdown()
     }
 
     fn codex_login() -> Result<(String, String), String> {
@@ -120,5 +128,44 @@ impl Provider {
         } else {
             stream::parse(reader, self.name == "gemini", &mut |s| ui.delta(s))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        sync::mpsc,
+        thread,
+    };
+
+    #[test]
+    fn cancel_interrupts_a_stalled_response_without_replaying() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", server.local_addr().unwrap());
+        let provider = Provider::new("chatgpt", "gpt-6.2-sol", None).unwrap();
+        let interrupt = provider.interrupt();
+        let (tx, rx) = mpsc::channel();
+        let worker = thread::spawn(move || {
+            let mut response = provider.agent.get(url).call().unwrap();
+            let mut reader = response.body_mut().as_reader();
+            let mut byte = [0];
+            reader.read_exact(&mut byte).unwrap();
+            tx.send(byte[0]).unwrap();
+            tx.send(u8::from(reader.read_exact(&mut byte).is_err())).unwrap();
+        });
+        let (mut socket, _) = server.accept().unwrap();
+        socket
+            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx")
+            .unwrap();
+        let wait = Duration::from_secs(5);
+        assert_eq!(rx.recv_timeout(wait).unwrap(), b'x');
+        interrupt();
+        assert_eq!(rx.recv_timeout(wait).unwrap(), 1);
+        worker.join().unwrap();
+        server.set_nonblocking(true).unwrap();
+        assert_eq!(server.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
     }
 }

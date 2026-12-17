@@ -28,7 +28,7 @@ For explicit, trusted stdio MCP servers and synchronous Bash command hooks, pass
 {"mcpServers":{"example":{"command":"D:/Tools/example.exe","args":["--stdio"]}},"hooks":{"PreToolUse":[{"matcher":"Write|Edit","hooks":[{"type":"command","command":"exit 1"}]}]}}
 ```
 
-This is not a drop-in replacement for a separately managed CLI's enforcement hooks, plugins or permission settings. Keep native sessions for workflows requiring those integrations. In particular, foreground process cancellation is best effort, not Windows Job Object containment. Provider reads can wait until the next event or timeout. No background shell, dynamic MCP refresh, or native archive/move/fork migration is claimed.
+This is not a drop-in replacement for a separately managed CLI's enforcement hooks, plugins or permission settings. Keep native sessions for workflows requiring those integrations. In particular, foreground process cancellation is best effort, not Windows Job Object containment. Host cancellation shuts down the turn’s HTTP pool. DNS, TCP connect and independent OAuth exchange can still wait for their own timeouts. No background shell, dynamic MCP refresh, or native archive/move/fork migration is claimed.
 
 ## Delivery plan
 
@@ -61,7 +61,7 @@ Ported means code exists, not that it has passed live qualification. Verified en
 | Capability | State | Evidence or gap |
 |---|---|---|
 | Shared Rust library, WPF host, portable CLI | Verified (8412c3f) | Synthetic named-pipe host, approval, CLI resume; prior provider transport only. |
-| Direct Codex request, strict tool schemas, stable history, SSE | Ported, partial | Source-derived fixtures; browser OAuth with isolated Windows storage or explicit environment credentials. Require terminal event before tools. Browser OAuth and isolated direct GPT turn verified at `3bf41f9`. Live refresh, usage, model discovery and variants not yet verified. |
+| Direct Codex request, strict tool schemas, stable history, SSE | Ported, partial | Source-derived fixtures; browser OAuth with isolated Windows storage or explicit environment credentials. Require terminal event before tools. Browser OAuth verified at `3bf41f9`; direct usage, tool continuation and cross-resume verified at `2bf5bb2`. Live refresh, discovery and variants not yet verified. |
 | Gemini and Claude | Ported, partial | Explicit API keys only; native by default. Separate billing and absent-key state in picker. No live direct-key qualification. |
 | File tools, foreground shells, thread tools | Ported, partial | Previous Read smoke. Image Read (2 MiB signature check, one per batch), notebook v4 sources only. No notebook edits, PDF or background shell yet. |
 | Native Claude JSONL | Ported, partial | `--import-claude STOPPED.jsonl` in matching directory creates a new UUID, never modifies source. Linear active lineage only, 64 MiB input, no preserved segments or archive discovery. |
@@ -73,6 +73,8 @@ Ported means code exists, not that it has passed live qualification. Verified en
 | WPF runtime selection and chat | Ported, partial | Native ModelToggles.Fill remains separate from explicit API IDs. Guest interaction checks pending. |
 
 ## Port decisions and evidence
+
+[Windows CI at 2bf5bb2](https://github.com/Darkaxt/reframe/actions/runs/50164601704): 198 Rust and 699 WPF tests passed, one Rust test ignored. With isolated profiles and no API-key environment, the packaged CLI listed the catalog and refused missing Anthropic and Gemini keys. The authenticated host fetched direct quota without appending it to JSONL, approved exactly one synthetic workspace Read and received the expected GPT response. After clean host shutdown, the CLI resumed that file and repeated the exact answer without another tool call. This tests the pipe and console, not WPF interaction.
 
 [Windows CI at 3bf41f9](https://github.com/Darkaxt/reframe/actions/runs/50156909634): 191 Rust and 687 WPF tests passed, one Rust test ignored. The portable CLI completed user-operated OpenAI OAuth. The packaged host then used that separate encrypted login in an isolated workspace with no environment credentials, returned the exact requested streamed text from `gpt-6.2-sol`, wrote three JSONL rows, used no tools and exited cleanly. The earlier proxy-based tool and resume smoke below is historical; it does not qualify those paths on direct Codex.
 

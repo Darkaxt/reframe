@@ -20,11 +20,14 @@ struct Turn {
     conn: u64,
     cancel: Arc<AtomicBool>,
     answers: mpsc::SyncSender<(u64, bool)>,
+    interrupt: Box<dyn Fn() + Send + Sync>,
 }
 impl Turn {
     fn stop(&self) {
-        self.cancel.store(true, Ordering::Release);
-        let _ = self.answers.try_send((0, false));
+        if !self.cancel.swap(true, Ordering::AcqRel) {
+            (self.interrupt)();
+            let _ = self.answers.try_send((0, false));
+        }
     }
 }
 impl Drop for Turn {
@@ -139,6 +142,7 @@ impl Agents {
             conn,
             cancel: cancel.clone(),
             answers,
+            interrupt: Box::new(provider.interrupt()),
         };
         std::thread::Builder::new()
             .name("agent-turn".into())
@@ -152,7 +156,12 @@ impl Agents {
                     session.turn(&prompt, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
-                let _ = ui.event(json!({"kind":"done","error":outcome.err(),"local":ui.local}));
+                let error = if ui.cancel.load(Ordering::Acquire) {
+                    Some("Cancelled; inspect any actions already started before retrying".to_owned())
+                } else {
+                    outcome.err()
+                };
+                let _ = ui.event(json!({"kind":"done","error":error,"local":ui.local}));
             })
             .map_err(|e| e.to_string())?;
         self.0.insert(id, turn);

@@ -210,12 +210,14 @@ fn normalize(tokens: &Value, old: &Value) -> Result<Value, String> {
         .ok_or("Missing token expiration")?;
     Ok(json!({"access_token":access,"refresh_token":refresh,"account_id":account_id,"expires":expiry}))
 }
-fn storage() -> Result<(PathBuf, File), String> {
-    let dir = PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?).join("ReframeAgent");
+fn directory() -> Result<PathBuf, String> {
+    Ok(PathBuf::from(env::var_os("LOCALAPPDATA").ok_or("Missing LOCALAPPDATA")?).join("ReframeAgent"))
+}
+fn storage(dir: &Path) -> Result<(PathBuf, File), String> {
     if !dir.is_absolute() {
         return Err("Invalid login directory".into());
     }
-    fs::create_dir_all(&dir).map_err(|_| "Cannot create login directory")?;
+    fs::create_dir_all(dir).map_err(|_| "Cannot create login directory")?;
     let lock = OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -238,7 +240,7 @@ fn save(path: &Path, record: &Value) -> Result<(), String> {
     Ok(())
 }
 pub fn login_openai() -> Result<(), String> {
-    let (path, _lock) = storage()?;
+    let (path, _lock) = storage(&directory()?)?;
     let listener = TcpListener::bind("127.0.0.1:1455")
         .map_err(|_| "OpenAI sign-in needs localhost port 1455; it is unavailable")?;
     let state = random()?;
@@ -277,7 +279,16 @@ pub fn login_openai() -> Result<(), String> {
     Ok(())
 }
 pub fn credentials() -> Result<(String, String), String> {
-    let (path, _lock) = storage()?;
+    credentials_in(&directory()?, |token| {
+        exchange(&[
+            ("client_id", CLIENT),
+            ("grant_type", "refresh_token"),
+            ("refresh_token", token),
+        ])
+    })
+}
+fn credentials_in(dir: &Path, refresh: impl FnOnce(&str) -> Result<Value, String>) -> Result<(String, String), String> {
+    let (path, _lock) = storage(dir)?;
     let mut data = Vec::new();
     File::open(&path)
         .map_err(|_| "Run reframe-agent --login-openai first")?
@@ -294,12 +305,7 @@ pub fn credentials() -> Result<(String, String), String> {
             return Err("OpenAI refresh cooling down".into());
         }
         let token = field(&record, "refresh_token").ok_or("Sign in again")?;
-        let next = exchange(&[
-            ("client_id", CLIENT),
-            ("grant_type", "refresh_token"),
-            ("refresh_token", token),
-        ])
-        .and_then(|tokens| normalize(&tokens, &record));
+        let next = refresh(token).and_then(|tokens| normalize(&tokens, &record));
         match next {
             Ok(new) => record = new,
             Err(e) => {
@@ -335,6 +341,31 @@ mod tests {
         assert!(callback("GET /auth/callback?state=x&error=access_denied HTTP/1.1", "x")
             .unwrap()
             .is_err());
+    }
+    #[test]
+    fn refresh_excludes_competitors_and_does_not_replay_failed_exchanges() {
+        let dir = tempfile::tempdir().unwrap();
+        let dir = dir.path();
+        let path = dir.join("openai.dpapi");
+        let expired = json!({"expires":0,"refresh_token":"previous","account_id":"sample"});
+        save(&path, &expired).unwrap();
+        let result = credentials_in(dir, |token| {
+            assert_eq!(token, "previous");
+            let conflict = credentials_in(dir, |_| panic!("duplicate refresh")).unwrap_err();
+            assert!(conflict.contains("in progress"));
+            Ok(json!({"access_token":"fresh","refresh_token":"rotated","expires_in":600}))
+        })
+        .unwrap();
+        assert_eq!(result.0, "fresh");
+        assert_eq!(
+            credentials_in(dir, |_| panic!("refreshed a fresh login")).unwrap(),
+            result
+        );
+        save(&path, &expired).unwrap();
+        assert!(credentials_in(dir, |_| Err("uncertain".into())).is_err());
+        assert!(credentials_in(dir, |_| panic!("replayed"))
+            .unwrap_err()
+            .contains("cooling down"));
     }
     #[test]
     fn login_is_encrypted_and_refresh_preserves_identity() {
