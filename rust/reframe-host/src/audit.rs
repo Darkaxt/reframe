@@ -72,8 +72,8 @@ pub fn tool() -> Value {
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
             exists (an auditor you opened that runs on another model is changed first and you call again once told; \
             on another effort it gets the change and the brief together; one the owner opened keeps his settings \
-            and gets the brief), or, when no seat is eligible, schedules the audit once at the quota's reset (the deployment then \
-            goes ahead; record it as deferred). The brief carries a request id; the auditor answers you with \
+            and gets the brief), or, when no seat is eligible, schedules the audit once at the quota's reset (the \
+            deployment then goes ahead; record it as deferred). The brief carries a request id; the auditor answers you with \
             message_thread, its first line `VERDICT: AUTHORIZE at <commit> for <id>` or `VERDICT: BLOCK at <commit> \
             for <id>`, and Reframe records it. Follow-up rounds go to the same thread with message_thread. With status: true, nothing is \
             started: the project's last request and verdict and its last authorized commit are returned.",
@@ -225,8 +225,6 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
     thread
 }
 
-/// The manager's persistent auditor on this provider: "<manager> Auditor" or "<project> Auditor", matched ignoring case
-/// and spacing; only one the owner made or this manager opened.
 /// The persistent auditor: "<manager or project> Auditor" by its own name (not a folder's leaf, `named` false), compared
 /// ignoring case and spaces only, opened by the owner or by this manager.
 fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
