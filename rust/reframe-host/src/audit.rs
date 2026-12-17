@@ -70,9 +70,11 @@ pub fn tool() -> Value {
             Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
             unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
-            exists (when it runs on another model or effort, Reframe changes that first and you call again once \
-            told), or, when no seat is eligible, schedules the audit once at the quota's reset (the deployment then \
-            goes ahead; record it as deferred). The brief carries a request id; the auditor answers you with \
+            exists (an auditor you opened that runs on another model is changed first and you call again once told; \
+            on another effort it gets the change and the brief together; one the owner opened is not changed: on \
+            another model you are asked to have the owner switch it, on another effort it gets the brief), or, when \
+            no seat is eligible, schedules the audit once at the quota's reset (the deployment then goes ahead; \
+            record it as deferred). The brief carries a request id; the auditor answers you with \
             message_thread, its first line `VERDICT: AUTHORIZE at <commit> for <id>` or `VERDICT: BLOCK at <commit> \
             for <id>`, and Reframe records it. Follow-up rounds go to the same thread with message_thread. With status: true, nothing is \
             started: the project's last request and verdict and its last authorized commit are returned.",
@@ -224,14 +226,16 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
     thread
 }
 
-/// The manager's persistent auditor on this provider: "<manager> Auditor" or "<project> Auditor", matched ignoring case
-/// and spacing; only one the owner made or this manager opened.
+/// The persistent auditor: "<manager or project> Auditor" by its own name (not a folder's leaf, `named` false), compared
+/// ignoring case and spaces only, opened by the owner or by this manager.
 fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
+    let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
-        let key = squash(name) + "auditor";
+        let wanted = key(name) + "auditor";
         threads.iter().find(|t| {
             field(t, "provider") == provider
-                && squash(field(t, "name")) == key
+                && t["named"].as_bool() != Some(false)
+                && key(field(t, "name")) == wanted
                 && (field(t, "openedBy").is_empty() || field(t, "openedBy") == manager_id)
         })
     })
@@ -633,21 +637,53 @@ pub fn request(
         );
     }
     let auditor = find_auditor(&threads, seat.provider, &[my_name, project], &tasks.session_id);
-    // An auditor on another model or effort is changed first; the brief waits until Reframe confirms the change (the
-    // change may be refused, e.g. for an auditor the owner made, and must not be skipped).
+    // An auditor this manager opened, on another model, is changed first: the brief waits until Reframe confirms the
+    // change. On another effort only, it gets the change and the brief together (an /effort typed in it reaches the
+    // record only after its next turn, so waiting for the record could loop). One the owner opened is not changed
+    // (set_thread_model refuses it): on another model nothing is sent (an audit on another model is not the seat's);
+    // on another effort only, it gets the brief and the answer says what it runs on.
+    let mut effort_note = String::new();
     if let Some(thread) = auditor {
-        if field(thread, "model") != seat.model || thread["effort"].as_str() != Some(EFFORT) {
-            send(
-                post,
-                json!({ "setModel": field(thread, "id"), "model": seat.model, "effort": EFFORT }),
-            )?;
-            return Ok(format!(
-                "model: \"{}\" is on another model or effort; Reframe was asked to set it to {} at effort {EFFORT} and \
-                 tells you the outcome in a message. Once it is set, call request_audit again: the brief is not sent \
-                 before. If the change is refused, ask the user to change it.",
-                field(thread, "name"),
-                seat.model
-            ));
+        let (model, effort) = (field(thread, "model"), thread["effort"].as_str().unwrap_or("default"));
+        let model_differs = model != seat.model;
+        if model_differs || effort != EFFORT {
+            if field(thread, "openedBy").is_empty() && model_differs {
+                return Ok(format!(
+                    "model: \"{}\" was opened by the owner and its record shows {model}, not {}. No audit was sent and \
+                     nothing was changed (Reframe does not change an auditor the owner opened). Ask the owner to switch \
+                     it to {} at effort {EFFORT}: end it and use the History's change-model dialog, or type /model in it \
+                     and let it finish a turn. Then call request_audit again.",
+                    field(thread, "name"),
+                    seat.model,
+                    seat.model
+                ));
+            }
+            if field(thread, "openedBy").is_empty() {
+                effort_note = format!(
+                    " The owner opened it and its record shows effort {effort}, not {EFFORT}: Reframe does not change \
+                     it (an /effort typed in it shows in the record after its next turn). Ask the owner if it should \
+                     run at {EFFORT}."
+                );
+            } else {
+                send(
+                    post,
+                    json!({ "setModel": field(thread, "id"), "model": seat.model, "effort": EFFORT }),
+                )?;
+                if model_differs {
+                    return Ok(format!(
+                        "model: \"{}\" is on another model; Reframe was asked to set it to {} at effort {EFFORT} and \
+                         tells you the outcome in a message. Once it is set, call request_audit again: the brief is not \
+                         sent before.",
+                        field(thread, "name"),
+                        seat.model
+                    ));
+                }
+                effort_note = format!(
+                    " Its record showed effort {effort}: Reframe was asked to set {EFFORT} (a message tells you the \
+                     outcome). The brief was sent without waiting: a running auditor may start this audit at its \
+                     previous effort. Do not call request_audit again for it."
+                );
+            }
         }
     }
     let issues = match text("repo_dir") {
@@ -717,7 +753,7 @@ pub fn request(
             record("wake", Some(seat), Some(thread))?;
             Ok(format!(
                 "wake: \"{}\" was given the brief, request {id} ({reason}; seats: {seats_text}). Its verdict comes to you \
-                 as a message; follow-up rounds go to it with message_thread.",
+                 as a message; follow-up rounds go to it with message_thread.{effort_note}",
                 field(thread, "name")
             ))
         }
@@ -725,255 +761,4 @@ pub fn request(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn temp() -> PathBuf {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let dir = std::env::temp_dir().join(format!("reframe-audit-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(dir.join("tasks")).unwrap();
-        dir
-    }
-
-    fn window(minutes: f64, remaining: f64, resets: f64) -> Value {
-        json!({ "status": "current", "windowMinutes": minutes, "remainingPercent": remaining, "resetsAt": resets })
-    }
-
-    fn quota(codex: (f64, f64), claude: (f64, f64)) -> Value {
-        json!({ "ok": true, "quota": { "providers": [
-            { "id": "codex", "state": "available", "windows": [window(300.0, codex.0, 2000.0), window(10080.0, codex.1, 9000.0)] },
-            { "id": "claude", "state": "available", "windows": [window(300.0, claude.0, 3000.0), window(10080.0, claude.1, 8000.0)] },
-        ] } })
-    }
-
-    #[test]
-    fn seats_follow_the_floors() {
-        let q = quota((50.0, 75.0), (50.0, 56.0));
-        let codex = seat_status(q["quota"]["providers"].get(0), 100.0);
-        assert!(codex.eligible);
-        assert_eq!(codex.weekly, Some(75.0));
-        let low = seat_status(
-            Some(
-                &json!({ "state": "available", "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] }),
-            ),
-            100.0,
-        );
-        assert_eq!((low.eligible, low.eligible_at), (false, Some(9000.0)));
-        // Reset credits keep a seat under the floors eligible; none (or null) does not.
-        let credited = seat_status(
-            Some(&json!({ "state": "available", "resetCredits": 1,
-                "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
-            100.0,
-        );
-        assert_eq!((credited.eligible, credited.weekly), (true, Some(20.0)));
-        assert!(credited.note.contains("1 reset credit held"));
-        let spent = seat_status(
-            Some(&json!({ "state": "available", "resetCredits": 0,
-                "windows": [window(300.0, 50.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
-            100.0,
-        );
-        assert!(!spent.eligible);
-        let monthly = seat_status(
-            Some(&json!({ "state": "available",
-                "windows": [window(10080.0, 99.0, 9000.0), window(43200.0, 5.0, 99000.0)] })),
-            100.0,
-        );
-        assert_eq!((monthly.eligible, monthly.weekly), (true, Some(99.0)));
-        // A seat above its floors wins over a credited one with more weekly left (its short window is spent).
-        let healthy = SeatStatus {
-            weekly: Some(40.0),
-            ..seat_status(
-                Some(&json!({ "state": "available", "windows": [window(10080.0, 40.0, 9000.0)] })),
-                100.0,
-            )
-        };
-        let short_spent = seat_status(
-            Some(&json!({ "state": "available", "resetCredits": 1,
-                "windows": [window(300.0, 3.0, 2000.0), window(10080.0, 60.0, 9000.0)] })),
-            100.0,
-        );
-        assert!(short_spent.credited);
-        assert_eq!(choose_seat(&[short_spent.clone(), healthy.clone()]), Some(1));
-        assert_eq!(choose_seat(&[short_spent, low.clone()]), Some(0));
-        assert!(!seat_status(Some(&json!({ "state": "stale", "windows": [] })), 100.0).eligible);
-        assert!(!seat_status(None, 100.0).eligible);
-        assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
-        assert_eq!(
-            parse_verdict("VERDICT: AUTHORIZE at 183d359889923630976c3198aa5e4d9704ac1911 for reframe-1."),
-            Some(Ok((
-                "AUTHORIZE".into(),
-                "183d359889923630976c3198aa5e4d9704ac1911".into(),
-                "reframe-1".into()
-            )))
-        );
-        assert!(matches!(parse_verdict("VERDICT: BLOCK at deadbeef"), Some(Err(_))));
-        assert!(matches!(
-            parse_verdict("VERDICT: AUTHORIZE for reframe-1"),
-            Some(Err(_))
-        ));
-        assert_eq!(parse_verdict("Criteria: ..."), None);
-    }
-
-    #[test]
-    fn launches_wakes_defers_and_records_verdicts() {
-        let dir = temp();
-        let threads = |extra: Value| {
-            let mut list = vec![json!({ "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null })];
-            if let Value::Array(more) = extra {
-                list.extend(more);
-            }
-            std::fs::write(dir.join("threads.json"), json!({ "threads": list }).to_string()).unwrap();
-        };
-        threads(json!([{ "id": "w1", "name": "Worker", "provider": "openai", "openedBy": "m1" }]));
-        let brief = dir.join("brief.md");
-        std::fs::write(&brief, "Audit it.").unwrap();
-        let manager = Tasks {
-            dir: dir.join("tasks"),
-            session_id: "m1".into(),
-        };
-        let args = json!({ "project": "Reframe", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap() });
-        let mut posts: Vec<Value> = Vec::new();
-        let models = ["gpt-6.3-astra".to_string()];
-        let healthy = || Ok(quota((50.0, 75.0), (50.0, 56.0)));
-
-        // A worker is refused and told its manager.
-        let worker = Tasks {
-            dir: dir.join("tasks"),
-            session_id: "w1".into(),
-        };
-        let refused = request(&worker, &args, Some(&models), &mut healthy.clone(), &mut |_| true, 1000).unwrap_err();
-        assert!(refused.contains("\"Reframe\""), "{refused}");
-
-        // Launch on the seat with more weekly left.
-        let mut post = |b: &[u8]| {
-            posts.push(serde_json::from_slice(b).unwrap());
-            true
-        };
-        let out = request(&manager, &args, Some(&models), &mut healthy.clone(), &mut post, 1000).unwrap();
-        assert!(out.starts_with("launch"), "{out}");
-        assert_eq!(posts[0]["name"], "Reframe Auditor");
-        assert_eq!(
-            (
-                posts[0]["provider"].as_str(),
-                posts[0]["model"].as_str(),
-                posts[0]["effort"].as_str()
-            ),
-            (Some("openai"), Some("gpt-6.3-astra"), Some("high"))
-        );
-        let prompt = posts[0]["prompt"].as_str().unwrap();
-        assert!(
-            prompt.contains("deployment.\n\nAudit it.") && prompt.contains("for reframe-1000"),
-            "{prompt}"
-        );
-        assert!(issues_text(&[
-            json!({ "number": 7, "title": "T", "labels": [{ "name": "audit" }, { "name": "audit:deferred" }] })
-        ])
-        .ends_with("- #7 [deferred] T"));
-
-        // The auditor answers: only a full verdict line from the thread opened for the request is recorded.
-        threads(json!([
-            { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
-            { "id": "x1", "name": "Other", "provider": "claude", "openedBy": "m1" },
-        ]));
-        let auditor = Tasks {
-            dir: dir.join("tasks"),
-            session_id: "a1".into(),
-        };
-        let other = Tasks {
-            dir: dir.join("tasks"),
-            session_id: "x1".into(),
-        };
-        let sha = "183d359889923630976c3198aa5e4d9704ac1911";
-        assert!(
-            note_verdict(&other, "VERDICT: AUTHORIZE at abcdef0 for reframe-1000", 1500)
-                .unwrap()
-                .contains("recorded")
-        );
-        assert!(
-            note_verdict(&auditor, &format!("VERDICT: AUTHORIZE at {sha}\nCriteria"), 1800)
-                .unwrap()
-                .contains("not recorded")
-        );
-        note_verdict(
-            &auditor,
-            &format!("VERDICT: AUTHORIZE at {sha} for reframe-1000\nCriteria: ..."),
-            2000,
-        );
-        assert_eq!(note_verdict(&auditor, "Just a note", 2001), None);
-        // The launched auditor, renamed since, is bound by its first verdict; a sibling cannot replace it.
-        threads(json!([
-            { "id": "a1", "name": "Renamed", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
-            { "id": "x1", "name": "Reframe Auditor", "provider": "openai", "openedBy": "m1" },
-        ]));
-        note_verdict(&other, "VERDICT: BLOCK at abcdef0 for reframe-1000", 2100);
-        let status: Value = serde_json::from_str(
-            &request(
-                &manager,
-                &json!({ "project": "reframe", "status": true }),
-                None,
-                &mut || Err("unused".into()),
-                &mut |_| true,
-                2500,
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        assert_eq!(status["verdict"]["verdict"], "AUTHORIZE");
-        assert_eq!(status["verdict"]["auditor"], "a1");
-        assert_eq!(status["lastAuthorized"], sha);
-
-        threads(json!([
-            { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "medium", "openedBy": "m1", "status": "ended" },
-        ]));
-        // A drifted auditor (ended here) gets only the change, by id; once it is set, the brief, by id, with the base
-        // from the ledger.
-        posts.clear();
-        let mut post = |b: &[u8]| {
-            posts.push(serde_json::from_slice(b).unwrap());
-            true
-        };
-        let next = json!({ "project": "Reframe", "head": "def5678", "brief_file": brief.to_str().unwrap() });
-        let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3000).unwrap();
-        assert!(out.starts_with("model"), "{out}");
-        assert_eq!((posts.len(), &posts[0]["setModel"]), (1, &json!("a1")));
-        threads(json!([
-            { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": "m1", "status": "ended" },
-        ]));
-        posts.clear();
-        let mut post = |b: &[u8]| {
-            posts.push(serde_json::from_slice(b).unwrap());
-            true
-        };
-        let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3100).unwrap();
-        assert!(out.starts_with("wake"), "{out}");
-        assert_eq!((posts.len(), &posts[0]["wake"]), (1, &json!("a1")));
-        let ledger = ledger_entries(&dir);
-        assert_eq!(ledger.last().unwrap()["base"], sha);
-        assert_eq!(ledger.last().unwrap()["auditorId"], "a1");
-
-        // A running auditor on the wrong effort: only the change now, the brief on the next call.
-        threads(json!([
-            { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": null, "openedBy": "m1", "status": "busy" },
-        ]));
-        posts.clear();
-        let mut post = |b: &[u8]| {
-            posts.push(serde_json::from_slice(b).unwrap());
-            true
-        };
-        let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3500).unwrap();
-        assert!(out.starts_with("model"), "{out}");
-        assert_eq!(posts.len(), 1);
-
-        // No eligible seat: scheduled once at the earliest reset, then pending (recorded too).
-        let low = || Ok(quota((50.0, 20.0), (50.0, 10.0)));
-        let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 4000).unwrap();
-        assert!(out.starts_with("defer"), "{out}");
-        let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 5000).unwrap();
-        assert!(out.starts_with("pending"), "{out}");
-        assert_eq!(ledger_entries(&dir).last().unwrap()["decision"], "pending");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-}
+mod tests;
