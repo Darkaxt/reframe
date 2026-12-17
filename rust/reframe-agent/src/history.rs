@@ -22,6 +22,7 @@ pub struct History {
     pub messages: Vec<Value>,
     pub bytes: usize,
     pub input_tokens: Option<u64>,
+    budget: ContextBudget,
     broken: bool,
 }
 
@@ -29,7 +30,50 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+// OpenClaude src/services/compact/autoCompact.ts, adapted to the agent's
+// 8192-token generation cap. Estimates guide compaction, never the UI meter.
+#[derive(Default)]
+struct ContextBudget {
+    text_bytes: usize,
+    estimated_tokens: Option<u64>,
+}
+impl ContextBudget {
+    fn observe(&mut self, message: &Value, size: usize, measured: Option<u64>) {
+        let mut bytes = size;
+        let mut images = 0;
+        for block in message["content"].as_array().into_iter().flatten() {
+            if block["type"] == "image" && block["source"]["type"] == "base64" {
+                bytes = bytes.saturating_sub(block["source"]["data"].as_str().map_or(0, str::len));
+                images += 1;
+            }
+        }
+        self.text_bytes += bytes;
+        let delta = bytes.div_ceil(3) as u64 + images * 2048;
+        if message["role"] == "assistant" {
+            self.estimated_tokens = measured
+                .map(|tokens| tokens.saturating_add(message["usage"]["output_tokens"].as_u64().unwrap_or(delta)));
+        } else if let Some(tokens) = &mut self.estimated_tokens {
+            *tokens = tokens.saturating_add(delta);
+        }
+    }
+
+    fn due(&self, window: Option<u32>, fallback_bytes: usize) -> bool {
+        let Some((window, tokens)) = window.zip(self.estimated_tokens) else {
+            return self.text_bytes > fallback_bytes;
+        };
+        let effective = window.saturating_sub(8192).max(8192 + 13_000);
+        let buffer = effective.saturating_sub(30_000).clamp(13_000, 30_000);
+        tokens >= u64::from(effective - buffer)
+    }
+}
+
 impl History {
+    pub fn should_compact(&self, model: &str, fallback_bytes: usize) -> bool {
+        // Leave room for one full record (including a 2 MiB image) and its request.
+        self.bytes >= MAX_ACTIVE - MAX_RECORD as usize - 256 * 1024
+            || self.messages.len() >= 4092
+            || self.budget.due(crate::models::context(model), fallback_bytes)
+    }
     pub fn open(path: &Path, cwd: &Path, provider: &str, resume: bool) -> Result<Self, String> {
         if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
             return Err("Expected a UUID.jsonl session file".into());
@@ -59,6 +103,7 @@ impl History {
             messages: vec![],
             bytes: 0,
             input_tokens: None,
+            budget: ContextBudget::default(),
             broken: false,
         };
         if resume {
@@ -97,6 +142,7 @@ impl History {
                     history.messages.clear();
                     history.bytes = 0;
                     history.input_tokens = None;
+                    history.budget = ContextBudget::default();
                 }
                 if row["message"].is_object() {
                     history.push(row["message"].take(), line.len())?;
@@ -137,6 +183,7 @@ impl History {
                 .try_fold(0_u64, u64::checked_add)
                 .filter(|n| *n > 0 && *n <= i64::MAX as u64);
         }
+        self.budget.observe(&message, size, self.input_tokens);
         self.messages
             .push(json!({"role":message["role"].take(),"content":message["content"].take()}));
         Ok(())
@@ -175,6 +222,7 @@ impl History {
             self.messages.clear();
             self.bytes = 0;
             self.input_tokens = None;
+            self.budget = ContextBudget::default();
         }
         if row["message"].is_object() {
             self.push(row["message"].take(), data.len())?;
@@ -215,6 +263,7 @@ pub fn import_native(source: &Path, destination: &Path, root: &Path, provider: &
             messages: vec![],
             bytes: 0,
             input_tokens: None,
+            budget: ContextBudget::default(),
             broken: false,
         };
         history.append(provider, Value::Null, "init")?;
@@ -443,6 +492,43 @@ fn parse_native(mut reader: impl BufRead, root: &Path) -> Result<(bool, Vec<Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_bytes_do_not_force_a_summary_before_the_model_sees_the_image() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.jsonl", Uuid::new_v4()));
+        let mut h = History::open(&path, dir.path(), "chatgpt", false).unwrap();
+        h.append(
+            "chatgpt",
+            json!({"role":"assistant","content":[],"usage":{"input_tokens":1200,"output_tokens":80}}),
+            "",
+        )
+        .unwrap();
+        h.append(
+            "chatgpt",
+            json!({"role":"user","content":[{"type":"image","source":{"type":"base64","data":"A".repeat(500_000)}}]}),
+            "",
+        )
+        .unwrap();
+        assert!(!h.should_compact("unknown", 480_000));
+        drop(h);
+        let mut h = History::open(&path, dir.path(), "chatgpt", true).unwrap();
+        assert!(!h.should_compact("gpt-5.6-sol", 480_000));
+        h.append(
+            "chatgpt",
+            json!({"role":"assistant","content":[],"usage":{"input_tokens":230_000,"cache_read_input_tokens":4000}}),
+            "",
+        )
+        .unwrap();
+        assert!(h.should_compact("gpt-5.6-sol", 480_000));
+        h.append(
+            "chatgpt",
+            json!({"role":"user","content":"summary"}),
+            "compact_boundary",
+        )
+        .unwrap();
+        assert!(!h.should_compact("gpt-5.6-sol", 480_000));
+    }
 
     fn native_fixture(root: &Path) -> Vec<Value> {
         let mut rows: Vec<Value> = include_str!("../../../fixtures/formats/claude/transcript.jsonl")

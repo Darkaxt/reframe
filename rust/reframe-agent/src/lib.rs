@@ -444,7 +444,7 @@ impl Session {
             prompt.to_owned()
         };
         self.hook("UserPromptSubmit", json!({"prompt":prompt}))?;
-        if self.history.bytes > 350_000 {
+        if self.history.should_compact(&self.provider.model, 350_000) {
             self.compact(ui, "auto")?;
         }
         self.history
@@ -473,7 +473,7 @@ impl Session {
         }
         let mut failures = HashMap::<String, usize>::new();
         for _ in 0..64 {
-            if self.history.bytes > 480_000 {
+            if self.history.should_compact(&self.provider.model, 480_000) {
                 self.compact(ui, "auto")?;
             }
             let mut answer = self.query(&self.history.messages, &tools, ui)?;
