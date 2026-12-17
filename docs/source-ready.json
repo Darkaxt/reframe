@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "902e6f29c7e976f49aee1d8dca5a15ae34b95faf",
-  "scope": "request_audit: reset credits keep an auditor seat under the quota floors eligible",
+  "sourceBase": "a8e0162c7634d39936b6f012b6d203b722bf43bc",
+  "scope": "History change-model dialog uses the New Session model picker",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.230.md",
-      "sha256": "3bb07b2c2675890421dfff2867b24c6681bdc1987657268efbb5e34dc7ff859f"
+      "file": "docs/releases/v0.11.0-claudegpt.231.md",
+      "sha256": "5e151ed0419cf84e7140236b1311ef0a8d77340cbb37fb6f43b0b234f507e2db"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,11 @@
     },
     {
       "file": "package.json",
-      "sha256": "5efa8ad905953255cad7ac15bfc9125d05a3d484769a4ce2761fe0ec54244d4d"
+      "sha256": "03504ddd3527ea5065c0f19a10cd09499a49e611c3fbe66b1736656faea6ff88"
     },
     {
-      "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "15358e986436f4b7c792dac75fd83a5517c8e564f1931002439eabc7f0eb2275"
+      "file": "wpf/Reframe.Shell/ChatModelDialog.cs",
+      "sha256": "f48e5e158db7d4642d6329134ea8b8ec95be66da46aa85bc663414d7eb0cc40f"
     }
   ],
   "checksNotYetRun": [
