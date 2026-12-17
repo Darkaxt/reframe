@@ -168,7 +168,7 @@ sealed class NewSessionDialog
         Folder.TextChanged += (_, _) =>
         {
             ShowError(null, null);
-            start!.IsEnabled = Folder.Text.Trim() != "" && !busy;
+            start!.IsEnabled = Folder.Text.Trim() != "" && !busy && !MissingKey;
             ShowRecent();
         };
         var browse = new Button { Style = S("ButtonBaseStyle"), Content = Text(T("dialog.browse")), Margin = new Thickness(8, 0, 0, 0) };
@@ -278,11 +278,26 @@ sealed class NewSessionDialog
         ShowError(null, null);
     }
 
-    void ShowNote() => note.Text = UseRustAgent
-        ? provider == "gemini"
-            ? "Windows only. Gemini requires a Google API key and a Gemini API model ID. Antigravity (agy) login and model aliases are not used."
-            : "Windows only. Enter an explicit provider model ID. Native CLI profiles and launch options do not apply."
-        : T(provider switch { "anthropic" => "dialog.providerNote.anthropic", "gemini" => "dialog.providerNote.gemini", _ => "dialog.providerNote.chatgpt" });
+    string? RequiredKey => !UseRustAgent ? null : provider switch
+    {
+        "gemini" => "GEMINI_API_KEY",
+        "anthropic" => "ANTHROPIC_API_KEY",
+        _ => null,
+    };
+
+    bool MissingKey => RequiredKey is { } key && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(key));
+
+    void ShowNote()
+    {
+        note.Text = UseRustAgent ? provider switch
+        {
+            "gemini" => "Direct Gemini API · separate billing via GEMINI_API_KEY. For Antigravity (agy) login use Native CLI.",
+            "anthropic" => "Direct Claude API · separate billing via ANTHROPIC_API_KEY. For subscription use Native CLI.",
+            _ => "Direct Codex · enter a base model ID. Requires CODEX_API_KEY and CODEX_ACCOUNT_ID; no proxy variants.",
+        } : T(provider switch { "anthropic" => "dialog.providerNote.anthropic", "gemini" => "dialog.providerNote.gemini", _ => "dialog.providerNote.chatgpt" });
+        if (MissingKey) note.Text += $" {RequiredKey} is not set.";
+        start.IsEnabled = !busy && !MissingKey && Folder.Text.Trim() != "";
+    }
 
     /// <summary>The provider's defaults (an effort picked here stays).</summary>
     void ApplyDefaults()
@@ -342,6 +357,8 @@ sealed class NewSessionDialog
         if (next == provider || next == "") return;
         var previous = provider;
         provider = next;
+        // Switching providers never opts a new provider into a separately billed API.
+        Pick(runtimeBox, "native");
         agentModelBox.Clear();
         // The provider's own location of this workspace; else the folder moved from one workspace root to the other.
         var location = preset?.Locations?.FirstOrDefault(l => l.Provider == next)?.Cwd;
@@ -408,7 +425,7 @@ sealed class NewSessionDialog
 
     public async Task SubmitAsync()
     {
-        if (busy || Create is null || Folder.Text.Trim() == "") return;
+        if (busy || MissingKey || Create is null || Folder.Text.Trim() == "") return;
         var request = Request();
         if (NewSession.RustAgentRequestError(request, Environment.GetEnvironmentVariable("REFRAME_WSL_SHARE")) is { } validationError)
         {
@@ -425,7 +442,7 @@ sealed class NewSessionDialog
         finally
         {
             busy = false;
-            start.IsEnabled = Folder.Text.Trim() != "";
+            ShowNote();
         }
         if (result.Error is null) CloseRequested?.Invoke();
         else ShowError(result.Error, result.Distro);

@@ -1,4 +1,5 @@
 // Tool contracts adapted from https://github.com/Twigpine/openclaude at 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use globset::{GlobBuilder, GlobMatcher};
 use regex::RegexBuilder;
 use serde_json::{json, Value};
@@ -11,6 +12,7 @@ use std::{
 };
 
 const MAX_FILE: usize = 1024 * 1024;
+const MAX_IMAGE: usize = 2 * MAX_FILE;
 const MAX_SCAN_BYTES: usize = 16 * MAX_FILE;
 const MAX_OUTPUT: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 10_000;
@@ -34,7 +36,7 @@ pub fn schemas() -> Vec<Value> {
     vec![
         tool(
             "Read",
-            "Read numbered UTF-8 lines in the workspace; offset is zero-based (lines to skip).",
+            "Read workspace text, PNG/JPEG/WebP/GIF images, or Jupyter notebook cell sources. Zero-based offset and limit apply to text lines or notebook cells, not images.",
             json!({
                 "file_path":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
             }),
@@ -247,6 +249,103 @@ impl Output {
         }
         self.text
     }
+}
+
+fn notebook_text(data: &[u8], offset: usize, limit: usize) -> Result<String, String> {
+    let notebook: Value = serde_json::from_slice(data).map_err(|e| format!("Invalid notebook JSON: {e}"))?;
+    if notebook["nbformat"].as_u64() != Some(4) {
+        return Err("Expected a Jupyter nbformat 4 notebook".into());
+    }
+    let cells = notebook["cells"].as_array().ok_or("Expected a notebook cells array")?;
+    let mut output = Output::default();
+    for (i, cell) in cells.iter().enumerate().skip(offset) {
+        if i - offset == limit {
+            output.truncated = true;
+            break;
+        }
+        let kind = match cell["cell_type"].as_str() {
+            Some(kind @ ("code" | "markdown" | "raw")) => kind,
+            _ => return Err(format!("Invalid notebook cell type at cell {}", i + 1)),
+        };
+        let source = match &cell["source"] {
+            Value::String(source) => std::borrow::Cow::Borrowed(source.as_str()),
+            Value::Array(parts) => {
+                let mut source = String::new();
+                for part in parts {
+                    source.push_str(part.as_str().ok_or("Expected a notebook source string")?);
+                }
+                std::borrow::Cow::Owned(source)
+            }
+            _ => return Err("Expected notebook source text or an array of strings".into()),
+        };
+        if !output.line(&format!("Cell {} ({kind})", i + 1)) {
+            break;
+        }
+        for (line_no, line) in source.lines().enumerate() {
+            if !output.line(&format!("{}\t{line}", line_no + 1)) {
+                return Ok(output.finish());
+            }
+        }
+    }
+    if output.text.is_empty() {
+        output.line("[No notebook cells in the requested range]");
+    }
+    Ok(output.finish())
+}
+
+/// Returns structured Read content for supported media; callers handle None with the text reader.
+/// Notebook reads do not enter the text reader's mutation-authorization cache.
+pub fn read_media(root: &Path, input: &Value) -> Result<Option<Value>, String> {
+    let raw = Path::new(text(input, "file_path")?);
+    let ext = raw
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let media_type = match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "ipynb" => "",
+        _ => return Ok(None),
+    };
+    let canonical = fs::canonicalize(root).map_err(io_error)?;
+    if !canonical.is_dir() {
+        return Err("Workspace root is not a directory".into());
+    }
+    let path = Workspace {
+        supplied: root,
+        canonical,
+    }
+    .resolve(raw, false)?;
+    if ext == "ipynb" {
+        let offset = number(input, "offset", 0)?;
+        let limit = number(input, "limit", MAX_ROWS)?;
+        if !(1..=MAX_ROWS).contains(&limit) {
+            return Err("Invalid Read limit".into());
+        }
+        let notebook = notebook_text(&bytes(&path, MAX_FILE)?, offset, limit)?;
+        return Ok(Some(json!([{"type": "text", "text": notebook}])));
+    }
+    if input.get("offset").is_some() || input.get("limit").is_some() {
+        return Err("Image Read does not accept offset or limit".into());
+    }
+    let data = bytes(&path, MAX_IMAGE)?;
+    // Recognize the container signature without decoding or decompressing the image.
+    let signature_matches = match media_type {
+        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "image/jpeg" => data.starts_with(b"\xff\xd8\xff"),
+        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()),
+        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
+        _ => false,
+    };
+    if !signature_matches {
+        return Err(format!("File does not have the expected {media_type} signature"));
+    }
+    Ok(Some(json!([{"type": "image", "source": {
+        "type": "base64", "media_type": media_type, "data": STANDARD.encode(data)
+    }}])))
 }
 
 fn glob(pattern: &str) -> Result<GlobMatcher, String> {
@@ -563,6 +662,92 @@ mod tests {
 
     fn run(root: &Path, name: &str, input: &Value) -> Result<String, String> {
         Files::default().run(root, name, input)
+    }
+
+    #[test]
+    fn image_reads_emit_typed_base64_not_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let fixtures: &[(&str, &str, &[u8])] = &[
+            ("sample.PNG", "image/png", b"\x89PNG\r\n\x1a\n"),
+            ("sample.jpeg", "image/jpeg", b"\xff\xd8\xff"),
+            ("sample.webp", "image/webp", b"RIFF\x04\x00\x00\x00WEBP"),
+            ("sample.gif", "image/gif", b"GIF89a"),
+        ];
+        for &(name, mime, signature) in fixtures {
+            fs::write(dir.path().join(name), signature).unwrap();
+            let content = read_media(dir.path(), &json!({"file_path":name})).unwrap().unwrap();
+            assert_eq!(content.as_array().unwrap().len(), 1);
+            let image = &content[0];
+            assert_eq!(image["type"], "image");
+            assert_eq!(image["source"]["type"], "base64");
+            assert_eq!(image["source"]["media_type"].as_str(), Some(mime));
+            assert_eq!(
+                STANDARD.decode(image["source"]["data"].as_str().unwrap()).unwrap(),
+                signature
+            );
+            assert!(image.get("text").is_none());
+        }
+        fs::write(dir.path().join("ordinary.txt"), "ordinary text").unwrap();
+        assert!(read_media(dir.path(), &json!({"file_path":"ordinary.txt"}))
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
+    fn media_read_rejects_mismatches_oversized_files_and_workspace_escape() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::create_dir(root.join("workspace")).unwrap();
+        fs::write(root.join("outside.gif"), b"GIF89a").unwrap();
+        let workspace = root.join("workspace");
+        fs::write(workspace.join("mismatch.png"), b"GIF89a").unwrap();
+        let mut oversized = File::create(workspace.join("oversized.gif")).unwrap();
+        oversized.write_all(b"GIF89a").unwrap();
+        oversized.set_len(2 * 1024 * 1024 + 1).unwrap();
+        drop(oversized);
+        assert!(read_media(&workspace, &json!({"file_path":"../outside.gif"})).is_err());
+        assert!(read_media(&workspace, &json!({"file_path":"mismatch.png"})).is_err());
+        assert!(read_media(&workspace, &json!({"file_path":"oversized.gif"})).is_err());
+    }
+
+    #[test]
+    fn notebook_reads_paginate_sources_without_outputs_or_write_authority() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(
+            root.join("sample.ipynb"),
+            br##"{
+            "nbformat": 4, "nbformat_minor": 5, "metadata": {"hidden": "metadata-token"},
+            "cells": [
+                {"cell_type": "markdown", "source": "# Heading", "attachments": {"x": "attachment-token"}},
+                {"cell_type": "code", "source": ["a = ", "1\n", "print(a)"], "outputs": ["output-token"]}
+            ]
+        }"##,
+        )
+        .unwrap();
+        let first = read_media(root, &json!({"file_path":"sample.ipynb", "limit":1}))
+            .unwrap()
+            .unwrap();
+        let first_text = first[0]["text"].as_str().unwrap();
+        assert!(first_text.starts_with("Cell 1 (markdown)\n1\t# Heading\n"));
+        assert!(first_text.ends_with(TRUNCATED));
+        assert!(!first_text.contains("attachment-token"));
+        let second = read_media(root, &json!({"file_path":"sample.ipynb", "offset":1}))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            second,
+            json!([{"type":"text", "text":"Cell 2 (code)\n1\ta = 1\n2\tprint(a)\n"}])
+        );
+        assert!(run(
+            root,
+            "Write",
+            &json!({"file_path":"sample.ipynb", "content":"replacement"})
+        )
+        .is_err());
+        assert!(read_media(root, &json!({"file_path":"sample.ipynb", "limit":0})).is_err());
+        fs::write(root.join("bad.ipynb"), br#"{"nbformat":4,"cells":{}}"#).unwrap();
+        assert!(read_media(root, &json!({"file_path":"bad.ipynb"})).is_err());
     }
 
     #[test]

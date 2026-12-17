@@ -173,9 +173,325 @@ impl History {
     }
 }
 
+/// Import a stopped native session into a new UUID.jsonl. Historical calls are
+/// context only; an incomplete batch is rejected rather than recovered or run.
+pub fn import_native(source: &Path, destination: &Path, root: &Path, provider: &str) -> Result<(), String> {
+    let id = Uuid::parse_str(destination.file_stem().and_then(|s| s.to_str()).unwrap_or_default())
+        .map_err(|_| "Expected a UUID.jsonl destination")?;
+    if destination.extension().and_then(|s| s.to_str()) != Some("jsonl") {
+        return Err("Expected a UUID.jsonl destination".into());
+    }
+    let parent = destination
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
+    let file = File::open(source).map_err(err)?;
+    if !file.metadata().map_err(err)?.is_file() {
+        return Err("Expected a regular native transcript".into());
+    }
+    let (compacted, messages) = parse_native(BufReader::new(file), root)?;
+    // Publish only after validating and writing the complete history. No replace,
+    // even if another writer creates the destination during import.
+    let temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
+    {
+        let mut history = History {
+            file: temp.as_file().try_clone().map_err(err)?,
+            _lock: temp.as_file().try_clone().map_err(err)?,
+            id,
+            goal: None,
+            parent: None,
+            cwd: root.display().to_string(),
+            messages: vec![],
+            bytes: 0,
+            broken: false,
+        };
+        history.append(provider, Value::Null, "init")?;
+        if compacted {
+            history.append(provider, Value::Null, "compact_boundary")?;
+        }
+        for message in messages {
+            history.append(provider, message, "")?;
+        }
+    }
+    temp.persist_noclobber(destination).map_err(err)?;
+    Ok(())
+}
+
+fn parse_native(mut reader: impl BufRead, root: &Path) -> Result<(bool, Vec<Value>), String> {
+    use std::collections::HashSet;
+    const MAX_SOURCE: usize = 64 * 1024 * 1024;
+    let mut line = Vec::new();
+    let mut total = 0;
+    let mut rows = 0;
+    let mut matched_workspace = false;
+    let mut bytes = 0;
+    let mut session = None;
+    let mut parent = Value::Null;
+    let mut seen = HashSet::new();
+    let mut compacted = false;
+    let mut needs_summary = false;
+    let mut messages: Vec<Value> = Vec::new();
+    loop {
+        line.clear();
+        let n = reader
+            .by_ref()
+            .take(MAX_RECORD + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(err)?;
+        if n == 0 {
+            break;
+        }
+        total += n;
+        rows += 1;
+        if total > MAX_SOURCE || rows > 65_536 || n as u64 > MAX_RECORD || line.last() != Some(&b'\n') {
+            return Err("Partial or oversized native transcript".into());
+        }
+        let mut row: Value = serde_json::from_slice(&line).map_err(err)?;
+        let kind = row["type"].as_str().ok_or("Missing native record type")?;
+        if row.get("agentProvider").is_some() {
+            return Err("Expected a native Claude Code transcript".into());
+        }
+        if row["isSidechain"] == true
+            || matches!(
+                kind,
+                "summary"
+                    | "custom-title"
+                    | "auto-title"
+                    | "progress"
+                    | "file-history-snapshot"
+                    | "queue-operation"
+                    | "last-prompt"
+                    | "tag"
+                    | "permission-mode"
+                    | "agent-name"
+                    | "agent-color"
+                    | "agent-setting"
+                    | "ai-title"
+                    | "pr-link"
+                    | "token-usage"
+            )
+        {
+            continue;
+        }
+        if let Some(cwd) = row.get("cwd") {
+            if !root.is_absolute() || !cwd.as_str().is_some_and(|s| Path::new(s) == root) {
+                return Err("Native workspace does not match requested root".into());
+            }
+            matched_workspace = true;
+        }
+        let sid = row["sessionId"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or("Invalid native session id")?;
+        if *session.get_or_insert(sid) != sid {
+            return Err("Mixed native sessions".into());
+        }
+        let uuid = row["uuid"]
+            .as_str()
+            .and_then(|s| Uuid::parse_str(s).ok())
+            .ok_or("Invalid native record id")?;
+        if seen.len() >= 65_536 || !seen.insert(uuid) {
+            return Err("Too many or duplicate native record IDs".into());
+        }
+        let boundary = kind == "system" && row["subtype"] == "compact_boundary";
+        let link = row.get("parentUuid").ok_or("Missing native parent link")?;
+        if boundary {
+            if !link.is_null()
+                || needs_summary
+                || row["compactMetadata"].get("preservedMessages").is_some()
+                || row["compactMetadata"].get("preservedSegment").is_some()
+                || (!row["logicalParentUuid"].is_null() && row["logicalParentUuid"] != parent)
+            {
+                return Err("Unsupported or ambiguous native compaction lineage".into());
+            }
+            compacted = true;
+            needs_summary = true;
+            bytes = 0;
+            messages.clear();
+            parent = row["uuid"].take();
+            continue;
+        }
+        let kind = match kind {
+            "user" => "user",
+            "assistant" => "assistant",
+            _ => return Err("Unsupported native record".into()),
+        };
+        if *link != parent || row["message"]["role"] != kind {
+            return Err("Unsupported record or ambiguous native parent chain".into());
+        }
+        if needs_summary != (row["isCompactSummary"] == true) || (needs_summary && kind != "user") {
+            return Err("Missing or misplaced native compaction summary".into());
+        }
+        needs_summary = false;
+        let skip = kind == "assistant" && row["isApiErrorMessage"] == true;
+        parent = row["uuid"].take();
+        if skip {
+            continue;
+        }
+        bytes += n;
+        if bytes > MAX_ACTIVE || messages.len() >= 4095 {
+            return Err("Native active context limit exceeded".into());
+        }
+        let content = row["message"]["content"].take();
+        let blocks = match content {
+            Value::String(text) => vec![json!({"type":"text","text":text})],
+            Value::Array(blocks) => blocks,
+            _ => return Err("Unsupported native message content".into()),
+        };
+        let mut normalized = Vec::new();
+        for block in blocks {
+            match (kind, block["type"].as_str()) {
+                (_, Some("text")) if block["text"].is_string() => {
+                    normalized.push(json!({"type":"text","text":block["text"]}));
+                }
+                // Bound to the original conversation; never transplant signatures.
+                ("assistant", Some("thinking" | "redacted_thinking")) => {}
+                ("assistant", Some("tool_use"))
+                    if block["input"].is_object() && block["name"].as_str().is_some_and(|s| !s.is_empty()) =>
+                {
+                    normalized
+                        .push(json!({"type":"tool_use","id":block["id"],"name":block["name"],"input":block["input"]}));
+                }
+                ("user", Some("tool_result"))
+                    if block["content"].is_string()
+                        || block["content"]
+                            .as_array()
+                            .is_some_and(|bs| bs.iter().all(|b| b["type"] == "text" && b["text"].is_string())) =>
+                {
+                    if block.get("is_error").is_some_and(|v| !v.is_boolean()) {
+                        return Err("Invalid native tool result status".into());
+                    }
+                    let content = match block["content"].as_array() {
+                        Some(bs) => Value::Array(bs.iter().map(|b| json!({"type":"text","text":b["text"]})).collect()),
+                        None => block["content"].clone(),
+                    };
+                    normalized.push(json!({"type":"tool_result","tool_use_id":block["tool_use_id"],"content":content,"is_error":block["is_error"].as_bool().unwrap_or(false)}));
+                }
+                _ => return Err("Unsupported native content block".into()),
+            }
+        }
+        if normalized.is_empty() {
+            if kind == "assistant" {
+                continue;
+            }
+            return Err("Empty native user message".into());
+        }
+        // Claude Code may store individual assistant blocks and parallel tool
+        // results on separate lines. Group adjacent same-role fragments.
+        if let Some(last) = messages.last_mut().filter(|last| last["role"] == kind) {
+            last["content"].as_array_mut().unwrap().extend(normalized);
+        } else {
+            messages.push(json!({"role":kind,"content":normalized}));
+        }
+    }
+    if !matched_workspace {
+        return Err("Native transcript has no workspace binding".into());
+    }
+    if needs_summary || messages.first().is_none_or(|m| m["role"] != "user") {
+        return Err("No complete active native conversation".into());
+    }
+    let mut pending = HashSet::new();
+    let mut used = HashSet::new();
+    for message in &messages {
+        let mut saw_text = false;
+        for block in message["content"].as_array().unwrap() {
+            match block["type"].as_str() {
+                Some("tool_use") => {
+                    let id = block["id"]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                        .ok_or("Missing native tool call ID")?;
+                    if !used.insert(id) {
+                        return Err("Duplicate native tool call ID".into());
+                    }
+                    pending.insert(id);
+                }
+                Some("tool_result") => {
+                    if saw_text || !block["tool_use_id"].as_str().is_some_and(|id| pending.remove(id)) {
+                        return Err("Unpaired native tool result".into());
+                    }
+                }
+                _ if message["role"] == "user" && !pending.is_empty() => {
+                    return Err("Incomplete native tool batch".into());
+                }
+                Some("text") => saw_text = true,
+                _ => {}
+            }
+        }
+        if message["role"] == "user" && !pending.is_empty() {
+            return Err("Incomplete native tool batch".into());
+        }
+    }
+    if !pending.is_empty() {
+        return Err("Interrupted native tool batch; nothing was replayed".into());
+    }
+    Ok((compacted, messages))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn native_fixture(root: &Path) -> Vec<Value> {
+        let mut rows: Vec<Value> = include_str!("../../../fixtures/formats/claude/transcript.jsonl")
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        rows[0]["cwd"] = json!(root.display().to_string());
+        rows
+    }
+
+    fn native_jsonl(rows: &[Value]) -> String {
+        rows.iter().map(|row| format!("{row}\n")).collect()
+    }
+
+    #[test]
+    fn imports_native_compaction_without_overwriting_source_or_destination() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("native.jsonl");
+        let destination = root.join(format!("{}.jsonl", Uuid::new_v4()));
+        let data = native_jsonl(&native_fixture(root));
+        std::fs::write(&source, &data).unwrap();
+        import_native(&source, &destination, root, "chatgpt").unwrap();
+        let saved = std::fs::read_to_string(&destination).unwrap();
+        assert!(saved.contains("compact_boundary"));
+        assert!(!saved.contains("Read the sample inventory"));
+        assert!(import_native(&source, &destination, root, "chatgpt").is_err());
+        assert_eq!(std::fs::read_to_string(&destination).unwrap(), saved);
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), data);
+        let h = History::open(&destination, root, "chatgpt", true).unwrap();
+        assert_eq!(h.messages.len(), 1);
+        assert_eq!(
+            h.messages[0]["content"][0]["text"],
+            "The sample inventory contains three blue tiles."
+        );
+    }
+
+    #[test]
+    fn pairs_native_chunks_and_rejects_incomplete_ambiguous_or_mismatched_imports() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let rows = native_fixture(root);
+        let data = native_jsonl(&rows[..4]);
+        let (_, messages) = parse_native(data.as_bytes(), root).unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages[1]["content"][1]["id"],
+            messages[2]["content"][0]["tool_use_id"]
+        );
+        assert!(parse_native(data.as_bytes(), &root.join("other")).is_err());
+        assert!(parse_native(data.trim_end().as_bytes(), root).is_err());
+        let source = root.join("native.jsonl");
+        let destination = root.join(format!("{}.jsonl", Uuid::new_v4()));
+        std::fs::write(&source, native_jsonl(&rows[..3])).unwrap();
+        assert!(import_native(&source, &destination, root, "chatgpt").is_err());
+        assert!(!destination.exists());
+        let mut fork = rows[..4].to_vec();
+        fork[3]["parentUuid"] = rows[1]["uuid"].clone();
+        assert!(parse_native(native_jsonl(&fork).as_bytes(), root).is_err());
+    }
+
     #[test]
     fn compact_resume_keeps_one_lineage_and_locks_out_second_writer() {
         let dir = tempfile::tempdir().unwrap();

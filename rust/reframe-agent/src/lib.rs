@@ -1,8 +1,12 @@
 //! Shared recovery CLI / host agent. Adapted from OpenClaude query.ts and query/toolFailureLoopGuard.ts
 //! https://github.com/Twigpine/openclaude @ 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
 #![forbid(unsafe_code)]
+mod codex;
+mod codex_schema;
+mod codex_stream;
 mod files;
 mod history;
+pub use history::import_native;
 mod process;
 mod provider;
 mod stream;
@@ -19,6 +23,9 @@ use std::{
         Arc,
     },
 };
+
+/// Claude CLI revision targeted by the ported prompt patches, not the Rust package version.
+pub const CLAUDE_COMPAT_VERSION: &str = "2.1.336";
 
 pub trait Ui {
     fn delta(&mut self, text: &str) -> Result<(), String>;
@@ -38,7 +45,6 @@ pub struct Session {
     files: files::Files,
     extensions: process::Extensions,
     cancel: Arc<AtomicBool>,
-    agent_id: Option<uuid::Uuid>,
     system: String,
     needs_recovery: bool,
 }
@@ -130,7 +136,6 @@ impl Session {
             extensions,
             cancel,
             system,
-            agent_id: None,
             needs_recovery: false,
         })
     }
@@ -168,7 +173,7 @@ impl Session {
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
-        self.provider.query(body, ui, self.history.id, self.agent_id)
+        self.provider.query(body, ui)
     }
     fn compact(&mut self, ui: &mut dyn Ui) -> Result<(), String> {
         if self.history.messages.is_empty() {
@@ -191,27 +196,37 @@ impl Session {
             "compact_boundary",
         )
     }
-    fn call(&mut self, name: &str, input: &Value, ui: &mut dyn Ui, child: bool) -> Result<String, String> {
+    fn call(&mut self, name: &str, input: &Value, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
         self.active()?;
         if !ui.approve(name, input) {
             return Err("User rejected tool use".into());
         }
         self.active()?;
         self.hook("PreToolUse", json!({"tool_name":name,"tool_input":input}))?;
-        let result = match name {
-            "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
-            "Read" | "Write" | "Edit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
-            "Agent" if !child => {
-                let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
-                self.agent_id = Some(uuid::Uuid::new_v4());
-                let parent_reads = std::mem::take(&mut self.files);
-                let result = self.child(prompt, ui);
-                self.files = parent_reads;
-                self.agent_id = None;
-                result
+        let result = if name == "Read" {
+            files::read_media(&self.root, input).and_then(|media| match media {
+                Some(blocks) => Ok(blocks),
+                None => self.files.run(&self.root, name, input).map(Value::String),
+            })
+        } else {
+            match name {
+                "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
+                "Write" | "Edit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
+                "Agent" if !child => {
+                    let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
+                    let parent_reads = std::mem::take(&mut self.files);
+                    let result = self.child(prompt, ui);
+                    self.files = parent_reads;
+                    result
+                }
+                _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
+                _ => ui.call(name, input),
             }
-            _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
-            _ => ui.call(name, input),
+            .map(Value::String)
+        };
+        let response = match &result {
+            Ok(Value::String(s)) | Err(s) => s.as_str(),
+            Ok(_) => "Structured Read result",
         };
         self.hook(
             if result.is_ok() {
@@ -219,7 +234,7 @@ impl Session {
             } else {
                 "PostToolUseFailure"
             },
-            json!({"tool_name":name,"tool_input":input,"tool_response":result.as_ref().unwrap_or_else(|e|e)}),
+            json!({"tool_name":name,"tool_input":input,"tool_response":response}),
         )
         .map_err(|e| format!("Post hook failed; operation already attempted, do not repeat: {e}"))?;
         result
@@ -255,6 +270,7 @@ impl Session {
             return Err("Invalid tool batch size".into());
         }
         let mut results = vec![];
+        let mut images = Vec::new();
         for call in calls {
             let name = call["name"].as_str().ok_or("Missing tool name")?;
             let result = if tools.iter().any(|s| s["name"] == name) {
@@ -262,18 +278,32 @@ impl Session {
             } else {
                 Err("Unknown tool".into())
             };
-            let error = result.is_err();
-            let mut content = result.unwrap_or_else(|e| e);
-            if content.len() > 65536 {
-                let mut n = 65536;
-                while !content.is_char_boundary(n) {
-                    n -= 1
+            let mut error = result.is_err();
+            let mut content = result.unwrap_or_else(Value::String);
+            if content.is_array() && content[0]["type"] == "image" {
+                // Keep binary data out of function_call_output text. Both Responses and Gemini
+                // accept image parts after the contiguous batch of tool results.
+                if images.is_empty() {
+                    images.push(content[0].take());
+                    content = json!("Image attached after tool results");
+                } else {
+                    error = true;
+                    content = json!("Read one image per tool batch");
                 }
-                content.truncate(n);
-                content.push_str("\n[truncated]");
+            }
+            if let Value::String(s) = &mut content {
+                if s.len() > 65536 {
+                    let mut n = 65536;
+                    while !s.is_char_boundary(n) {
+                        n -= 1
+                    }
+                    s.truncate(n);
+                    s.push_str("\n[truncated]");
+                }
             }
             results.push(json!({"type":"tool_result","tool_use_id":call["id"],"content":content,"is_error":error}));
         }
+        results.extend(images);
         Ok(json!({"role":"user","content":results}))
     }
     pub fn turn(&mut self, prompt: &str, ui: &mut dyn Ui) -> Result<(), String> {

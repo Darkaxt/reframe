@@ -9,9 +9,10 @@ use std::{
 };
 
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
-  [--session-dir DIR | --resume UUID.jsonl] [--config TRUSTED.json] [-p PROMPT]
+  [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl] [--config TRUSTED.json] [-p PROMPT]
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
-ChatGPT: local Messages proxy on 8317. Anthropic: ANTHROPIC_API_KEY or current Claude login.
+ChatGPT: direct Codex (CODEX_API_KEY and CODEX_ACCOUNT_ID). Anthropic: ANTHROPIC_API_KEY.
+-V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 Interactive: /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
@@ -43,10 +44,19 @@ fn run() -> Result<(), String> {
     let mut model = None;
     let mut effort = None;
     let mut resume = None;
+    let mut import = None;
     let mut dir = None;
     let mut prompt = None;
     let mut config = None;
     while let Some(flag) = args.next() {
+        if matches!(flag.as_str(), "-V" | "--version") {
+            println!(
+                "reframe-agent {} (Claude compatibility {})",
+                env!("CARGO_PKG_VERSION"),
+                reframe_agent::CLAUDE_COMPAT_VERSION
+            );
+            return Ok(());
+        }
         if matches!(flag.as_str(), "-h" | "--help") {
             println!("{HELP}");
             return Ok(());
@@ -57,6 +67,7 @@ fn run() -> Result<(), String> {
             "--model" => model = Some(arg),
             "--effort" => effort = Some(arg),
             "--resume" => resume = Some(PathBuf::from(arg)),
+            "--import-claude" => import = Some(PathBuf::from(arg)),
             "--session-dir" => dir = Some(PathBuf::from(arg)),
             "--config" => config = Some(PathBuf::from(arg)),
             "-p" | "--print" => prompt = Some(arg),
@@ -73,9 +84,9 @@ fn run() -> Result<(), String> {
         }
         config = Some(path);
     }
-    let continuing = resume.is_some();
+    let continuing = resume.is_some() || import.is_some();
     let path = if let Some(path) = resume {
-        if dir.is_some() {
+        if dir.is_some() || import.is_some() {
             return Err(HELP.into());
         }
         path
@@ -90,6 +101,10 @@ fn run() -> Result<(), String> {
         folder.join(format!("{}.jsonl", uuid::Uuid::new_v4()))
     };
     let root = env::current_dir().map_err(|e| e.to_string())?;
+    if let Some(source) = import {
+        reframe_agent::import_native(&source, &path, &root, &provider.name)?;
+        eprintln!("Imported into {} (source unchanged)", path.display());
+    }
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default(), config.as_deref())?;
     eprintln!("Session: {}", path.display());
     if let Some(text) = prompt {
