@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "0f0cac68895803d04ecc087b5e2bc73d674a6411",
+  "sourceBase": "b72dc9145ca5298f3c9f8254422400a379d497e0",
   "scope": "History change-model dialog uses the New Session model picker",
   "inputHashes": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ModelToggles.cs",
-      "sha256": "3c414e49a9cf0a3112487ea9a92396d217c1b2543a7e9abaed69467754e8477d"
+      "sha256": "db077007035ad17d647a76fb15300cc55445b64b92feafccf2ee7f9ec12d8b08"
     },
     {
       "file": "wpf/Reframe.Shell/NewSessionDialog.cs",
