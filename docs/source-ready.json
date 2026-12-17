@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "7ef0238bbe7a9534af5e34fee765c0229a28f166",
+  "sourceBase": "902e6f29c7e976f49aee1d8dca5a15ae34b95faf",
   "scope": "request_audit: reset credits keep an auditor seat under the quota floors eligible",
   "inputHashes": [
     {
