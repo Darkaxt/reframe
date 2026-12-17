@@ -210,7 +210,6 @@ fn launches_wakes_defers_and_records_verdicts() {
     let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3000).unwrap();
     assert!(out.starts_with("model"), "{out}");
     assert_eq!((posts.len(), &posts[0]["setModel"]), (1, &json!("a1")));
-    assert_eq!(posts[0]["audit"], true);
     threads(json!([
         { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": "m1", "status": "ended" },
     ]));
@@ -237,12 +236,38 @@ fn launches_wakes_defers_and_records_verdicts() {
     };
     let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3500).unwrap();
     assert!(out.starts_with("wake") && out.contains("effort default"), "{out}");
+    assert!(out.contains("may start this audit at its previous effort"), "{out}");
     assert_eq!(posts.len(), 2);
-    assert_eq!(
-        (&posts[0]["setModel"], &posts[0]["audit"]),
-        (&json!("a1"), &json!(true))
-    );
+    assert_eq!(posts[0]["setModel"], "a1");
     assert_eq!(posts[1]["wake"], "a1");
+
+    // An auditor the owner opened (no opener) on another model and effort: not changed, the brief at once.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.2-sol", "effort": "medium", "openedBy": null, "status": "idle" },
+    ]));
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3600).unwrap();
+    assert!(out.starts_with("wake") && out.contains("The owner opened it"), "{out}");
+    assert_eq!((posts.len(), &posts[0]["wake"]), (1, &json!("a1")));
+
+    // A chat named after its folder ("Reframe Auditor" is its folder's leaf) is no auditor: one is opened instead.
+    threads(json!([
+        { "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high", "openedBy": null, "named": false, "status": "ended" },
+    ]));
+    let out = request(
+        &manager,
+        &next,
+        Some(&models),
+        &mut healthy.clone(),
+        &mut |_| true,
+        3700,
+    )
+    .unwrap();
+    assert!(out.starts_with("launch"), "{out}");
 
     // No eligible seat: scheduled once at the earliest reset, then pending (recorded too).
     let low = || Ok(quota((50.0, 20.0), (50.0, 10.0)));

@@ -38,6 +38,8 @@ sealed partial class ShellController
                 ["folder"] = r.Cwd,
                 ["hookFolder"] = Directory.Exists(agy) ? agy : null,
                 ["openedBy"] = r.OpenedBy,
+                // false: "name" is the folder's leaf, the thread has no name of its own.
+                ["named"] = !string.IsNullOrWhiteSpace(r.Name) || !string.IsNullOrWhiteSpace(r.ClaudeName),
             });
         }
         var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["threads"] = list };

@@ -23,22 +23,19 @@ sealed partial class ShellController
         var askerId = (string?)hook["sessionId"];
         string? Text(string key) => hook["payload"] is JsonObject o && o[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
         if (askerId is null || !State.Sessions.ContainsKey(askerId) || Text("setModel")?.Trim() is not { Length: > 0 } name) return;
-        // "audit": the change comes from request_audit (reframe-host sets it; set_thread_model's own payload has no such field).
-        var audit = hook["payload"] is JsonObject p && p["audit"] is JsonValue a && a.TryGetValue<bool>(out var b) && b;
-        var outcome = SetThreadModel(askerId, name, Text("model"), Text("effort"), audit);
+        var outcome = SetThreadModel(askerId, name, Text("model"), Text("effort"));
         TaskLog($"model: {askerId}: \"{name}\": {outcome}");
         if (Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: set_thread_model \"{name}\": {outcome}]");
     }
 
-    string SetThreadModel(string askerId, string name, string? model, string? effort, bool audit = false)
+    string SetThreadModel(string askerId, string name, string? model, string? effort)
     {
         if (!Writable) return "not changed: Reframe is watching read-only";
         var matches = ThreadsNamed(askerId, name);
         if (matches.Count == 0) return "not changed: no other thread has that name (a thread does not change its own model)";
         if (matches.Count > 1) return "not changed: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
         var target = matches[0];
-        if (!(audit ? ThreadGoals.MaySetAuditor(askerId, target, State.Preferences.ManagerThread) : ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread)))
-            return "not changed: only the thread that opened it (or the manager thread) changes its model";
+        if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread)) return "not changed: only the thread that opened it (or the manager thread) changes its model";
         var gemini = target.Launch.Provider == "gemini";
         var (newModel, newEffort, refusal) = ThreadModelChange.Check(target.Launch.Provider ?? "chatgpt", model, effort, ModelCatalog.Current);
         if (refusal is not null) return "not changed: " + refusal;

@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "74ddd3ba7323480ad15ec8c716ad78e0748477a5",
+  "sourceBase": "22df77230535c0bdb94536ef8cdcf025a18fa2bc",
   "scope": "request_audit no longer loops on an auditor the owner opened",
   "inputHashes": [
     {

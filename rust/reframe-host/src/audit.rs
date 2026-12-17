@@ -70,8 +70,9 @@ pub fn tool() -> Value {
             Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
             unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
-            exists (when it runs on another model or effort, Reframe changes that first and you call again once \
-            told), or, when no seat is eligible, schedules the audit once at the quota's reset (the deployment then \
+            exists (an auditor you opened that runs on another model is changed first and you call again once told; \
+            on another effort it gets the change and the brief together; one the owner opened keeps his settings \
+            and gets the brief), or, when no seat is eligible, schedules the audit once at the quota's reset (the deployment then \
             goes ahead; record it as deferred). The brief carries a request id; the auditor answers you with \
             message_thread, its first line `VERDICT: AUTHORIZE at <commit> for <id>` or `VERDICT: BLOCK at <commit> \
             for <id>`, and Reframe records it. Follow-up rounds go to the same thread with message_thread. With status: true, nothing is \
@@ -226,12 +227,16 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
 
 /// The manager's persistent auditor on this provider: "<manager> Auditor" or "<project> Auditor", matched ignoring case
 /// and spacing; only one the owner made or this manager opened.
+/// The persistent auditor: "<manager or project> Auditor" by its own name (not a folder's leaf, `named` false), compared
+/// ignoring case and spaces only, opened by the owner or by this manager.
 fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
+    let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
-        let key = squash(name) + "auditor";
+        let wanted = key(name) + "auditor";
         threads.iter().find(|t| {
             field(t, "provider") == provider
-                && squash(field(t, "name")) == key
+                && t["named"].as_bool() != Some(false)
+                && key(field(t, "name")) == wanted
                 && (field(t, "openedBy").is_empty() || field(t, "openedBy") == manager_id)
         })
     })
@@ -633,31 +638,42 @@ pub fn request(
         );
     }
     let auditor = find_auditor(&threads, seat.provider, &[my_name, project], &tasks.session_id);
-    // An auditor on another model is changed first: the brief waits until Reframe confirms the change. One on another
-    // effort only gets the change and the brief together (an /effort typed in it shows only after its next turn, so
-    // waiting for the record could loop). `audit` lets the manager change an auditor the owner opened (find_auditor
-    // only finds the owner's or this manager's).
+    // An auditor this manager opened, on another model, is changed first: the brief waits until Reframe confirms the
+    // change. On another effort only, it gets the change and the brief together (an /effort typed in it reaches the
+    // record only after its next turn, so waiting for the record could loop). One the owner opened is not changed
+    // (set_thread_model refuses it): it keeps his settings and gets the brief, and the answer says what it runs on.
     let mut effort_note = String::new();
     if let Some(thread) = auditor {
-        let model_differs = field(thread, "model") != seat.model;
-        if model_differs || thread["effort"].as_str() != Some(EFFORT) {
-            send(
-                post,
-                json!({ "setModel": field(thread, "id"), "model": seat.model, "effort": EFFORT, "audit": true }),
-            )?;
-            if model_differs {
-                return Ok(format!(
-                    "model: \"{}\" is on another model; Reframe was asked to set it to {} at effort {EFFORT} and tells \
-                     you the outcome in a message. Once it is set, call request_audit again: the brief is not sent \
-                     before. If the change is refused, ask the user to change it.",
-                    field(thread, "name"),
-                    seat.model
-                ));
+        let (model, effort) = (field(thread, "model"), thread["effort"].as_str().unwrap_or("default"));
+        let model_differs = model != seat.model;
+        if model_differs || effort != EFFORT {
+            if field(thread, "openedBy").is_empty() {
+                effort_note = format!(
+                    " The owner opened it and its record shows {model} at effort {effort}, not {} at {EFFORT}: Reframe \
+                     does not change it (a /model or /effort typed in it shows in the record after its next turn). Ask \
+                     the owner if it should run on {} at {EFFORT}.",
+                    seat.model, seat.model
+                );
+            } else {
+                send(
+                    post,
+                    json!({ "setModel": field(thread, "id"), "model": seat.model, "effort": EFFORT }),
+                )?;
+                if model_differs {
+                    return Ok(format!(
+                        "model: \"{}\" is on another model; Reframe was asked to set it to {} at effort {EFFORT} and \
+                         tells you the outcome in a message. Once it is set, call request_audit again: the brief is not \
+                         sent before.",
+                        field(thread, "name"),
+                        seat.model
+                    ));
+                }
+                effort_note = format!(
+                    " Its record showed effort {effort}: Reframe was asked to set {EFFORT} (a message tells you the \
+                     outcome). The brief was sent without waiting: a running auditor may start this audit at its \
+                     previous effort. Do not call request_audit again for it."
+                );
             }
-            effort_note = format!(
-                " Its record showed effort {}: Reframe was asked to set {EFFORT} (a message tells you the outcome).",
-                thread["effort"].as_str().unwrap_or("default")
-            );
         }
     }
     let issues = match text("repo_dir") {
