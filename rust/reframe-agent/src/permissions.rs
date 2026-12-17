@@ -37,6 +37,13 @@ pub struct Policy {
 }
 
 impl Policy {
+    pub fn mode_name(&self) -> &'static str {
+        match self.mode {
+            Mode::Default => "default",
+            Mode::Plan => "plan",
+            Mode::DontAsk => "dontAsk",
+        }
+    }
     /// Reject the whole configuration on unsupported rules. The caller must
     /// surface this error and stop dispatch, not fall back to an empty policy.
     pub fn parse(settings: &Value) -> Result<Self, String> {

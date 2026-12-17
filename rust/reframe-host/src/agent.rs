@@ -76,6 +76,14 @@ impl Agents {
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| format!("Missing {key}"))
         };
+        if method == "resolve" {
+            let provider = Provider::new(
+                string("provider")?,
+                string("model")?,
+                p["effort"].as_str().map(str::to_owned),
+            )?;
+            return Ok(json!({"model":provider.model,"effort":provider.effort}));
+        }
         let id = string("sessionId")?.to_owned();
         let instance = p["instance"].as_u64().ok_or("Missing instance")?;
         if let Some(t) = self.0.get(&id) {

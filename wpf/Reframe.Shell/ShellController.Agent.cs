@@ -77,10 +77,49 @@ sealed partial class ShellController
 
     public async Task<bool> SendAgentAsync(string sessionId, string text) => await SendChatMessageAsync(sessionId, text, null);
 
+    async Task<string> ChangeAgentModelAsync(SessionRecord record, string? model, string? effort, string? asker = null)
+    {
+        if (!Writable || Connection is not { IsOpen: true, IsObserver: false } connection) return "not changed: no writable host";
+        if (string.IsNullOrWhiteSpace(model) && string.IsNullOrWhiteSpace(effort)) return "not changed: specify model or effort";
+        var launch = record.Launch;
+        var before = (launch.Provider, launch.Model, launch.Effort);
+        var next = model?.Trim() ?? launch.Model;
+        var level = effort?.Trim() switch { "default" => null, null => model is null ? launch.Effort : null, var value => value };
+        if (level is not null && !NewSession.EffortLevels.Contains(level)) return "not changed: unsupported effort";
+        var provider = launch.Provider ?? "chatgpt";
+        if (NewSession.RustAgentRequestError(new NewSessionRequest(record.Cwd, provider, Model: next, UseRustAgent: true)) is not null)
+            return "not changed: use an exact direct provider model or Codex alias";
+        try
+        {
+            var result = await connection.CallAsync("agent", "resolve", new JsonObject { ["provider"] = provider, ["model"] = next, ["effort"] = level });
+            if (result is not JsonObject resolved || (string?)resolved["model"] is not { Length: > 0 } wire)
+                return "not changed: invalid host response";
+            if (!ReferenceEquals(connection, Connection) || !connection.IsOpen || !Writable || Quitting
+                || !ReferenceEquals(State.Sessions.GetValueOrDefault(record.Id), record) || !ReferenceEquals(record.Launch, launch)
+                || !launch.UseRustAgent || before != (launch.Provider, launch.Model, launch.Effort)
+                || asker is not null && !ThreadGoals.MaySet(asker, record, State.Preferences.ManagerThread))
+                return "not changed: session changed during validation";
+            launch.Model = next;
+            launch.Effort = level;
+            Save();
+            if (StatusOf(record.Id) == "idle") modelsInUse[record.Id] = new ModelInUse(wire, (string?)resolved["effort"]);
+            HeaderChanged(record.Id);
+            return $"next turn: {wire}, {(string?)resolved["effort"] ?? "provider default"} effort";
+        }
+        catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
+    }
+
     async Task<bool> SubmitAgentAsync(SessionRecord record, string text)
     {
         var id = record.Id;
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
+        if (text.Trim().Split(' ', 2) is ["/model" or "/effort", var value] control)
+        {
+            var changeModel = control[0] == "/model";
+            var result = await ChangeAgentModelAsync(record, changeModel ? value : null, changeModel ? null : value);
+            if (HostSessions.GetValueOrDefault(id)?.Instance == host.Instance) agentPreviews[id] = result;
+            return true; // Consumed locally, including an explicit refusal. Never queue a retry.
+        }
         var request = AgentRequest(record, host.Instance);
         request["text"] = text;
         agentPreviews.Remove(id);

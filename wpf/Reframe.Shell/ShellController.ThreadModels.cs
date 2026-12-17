@@ -23,12 +23,12 @@ sealed partial class ShellController
         var askerId = (string?)hook["sessionId"];
         string? Text(string key) => hook["payload"] is JsonObject o && o[key] is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
         if (askerId is null || !State.Sessions.ContainsKey(askerId) || Text("setModel")?.Trim() is not { Length: > 0 } name) return;
-        var outcome = SetThreadModel(askerId, name, Text("model"), Text("effort"));
+        var outcome = await SetThreadModelAsync(askerId, name, Text("model"), Text("effort"));
         TaskLog($"model: {askerId}: \"{name}\": {outcome}");
         if (Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: set_thread_model \"{name}\": {outcome}]");
     }
 
-    string SetThreadModel(string askerId, string name, string? model, string? effort)
+    async Task<string> SetThreadModelAsync(string askerId, string name, string? model, string? effort)
     {
         if (!Writable) return "not changed: Reframe is watching read-only";
         var matches = ThreadsNamed(askerId, name);
@@ -36,6 +36,8 @@ sealed partial class ShellController
         if (matches.Count > 1) return "not changed: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
         var target = matches[0];
         if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread)) return "not changed: only the thread that opened it (or the manager thread) changes its model";
+        if (target.Launch.UseRustAgent)
+            return await ChangeAgentModelAsync(target, model, effort, askerId);
         var gemini = target.Launch.Provider == "gemini";
         var (newModel, newEffort, refusal) = ThreadModelChange.Check(target.Launch.Provider ?? "chatgpt", model, effort, ModelCatalog.Current);
         if (refusal is not null) return "not changed: " + refusal;

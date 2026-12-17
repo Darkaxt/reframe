@@ -36,7 +36,8 @@ sealed partial class ShellController
 
     async Task SyncModelAsync(string sessionId)
     {
-        if (Quitting || Fixture is not null || !State.Sessions.TryGetValue(sessionId, out var record) || !syncingModels.Add(sessionId)) return;
+        if (Quitting || Fixture is not null || !State.Sessions.TryGetValue(sessionId, out var record)
+            || record.Launch.UseRustAgent || !syncingModels.Add(sessionId)) return;
         try
         {
             var claudeId = record.ClaudeSessionId;

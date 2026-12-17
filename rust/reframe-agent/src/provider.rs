@@ -29,6 +29,9 @@ impl Provider {
         {
             return Err("Supply an exact provider model ID".into());
         }
+        if name != "chatgpt" && effort.is_some() {
+            return Err("Effort controls currently require direct Codex".into());
+        }
         let (model, effort) = match name {
             "chatgpt" => crate::models::resolve(model, effort.as_deref())?,
             "anthropic" if model.starts_with("claude-") => (model.to_owned(), effort),

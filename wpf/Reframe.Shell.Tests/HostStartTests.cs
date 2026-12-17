@@ -267,6 +267,10 @@ public class HostStartTests
             var client = result.Connection;
             var catalog = (await client.CallAsync("agent", "models").WaitAsync(Wait))!.AsArray();
             Assert.Contains(NewSession.ReadCodexModels(catalog), m => m.Id == "codexplan" && m.Efforts.Contains("high"));
+            var resolved = await client.CallAsync("agent", "resolve", new System.Text.Json.Nodes.JsonObject
+                { ["provider"] = "chatgpt", ["model"] = "codexplan", ["effort"] = "low" }).WaitAsync(Wait);
+            Assert.Equal("gpt-5.6-sol", (string?)resolved?["model"]);
+            Assert.Equal("low", (string?)resolved?["effort"]);
             var openedAgent = await client.CallAsync("agent", "open", request.DeepClone().AsObject()).WaitAsync(Wait);
             Assert.Equal("gpt-6.2-sol", (string?)openedAgent?["model"]);
             Assert.Null(openedAgent?["inputTokens"]);

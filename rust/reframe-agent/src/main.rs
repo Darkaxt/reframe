@@ -15,7 +15,7 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /status, /models, /effort, /context, /usage, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
     interactive: bool,
 }
@@ -116,7 +116,7 @@ fn run() -> Result<(), String> {
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default(), config.as_deref())?;
     eprintln!("Session: {}", path.display());
     if let Some(text) = prompt {
-        session.turn(&text, &mut ui)?;
+        session.console_turn(&text, &mut ui)?;
         println!();
         return Ok(());
     }
@@ -131,7 +131,7 @@ fn run() -> Result<(), String> {
         if line.trim().is_empty() {
             continue;
         }
-        if let Err(e) = session.turn(line.trim_end(), &mut ui) {
+        if let Err(e) = session.console_turn(line.trim_end(), &mut ui) {
             if !interactive {
                 return Err(e);
             }
