@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2ccedf79181ea32276f7547db502ec6af3c8b697",
+  "sourceBase": "7ef0238bbe7a9534af5e34fee765c0229a28f166",
   "scope": "request_audit: reset credits keep an auditor seat under the quota floors eligible",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.230.md",
-      "sha256": "a46e60315d896883a4fec1578d3a6dbf179809248f1c9171e61712d1bbfa0bf8"
+      "sha256": "3bb07b2c2675890421dfff2867b24c6681bdc1987657268efbb5e34dc7ff859f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "5b1825bbb8dd882d65a525338d46b01efcc7f4509353a4b6cf37e4e9965a8b74"
+      "sha256": "15358e986436f4b7c792dac75fd83a5517c8e564f1931002439eabc7f0eb2275"
     }
   ],
   "checksNotYetRun": [
