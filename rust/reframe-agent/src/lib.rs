@@ -10,6 +10,7 @@ pub use oauth::login_openai;
 mod codex;
 mod codex_schema;
 mod codex_stream;
+mod export;
 mod files;
 mod fork;
 pub use fork::fork_session;
@@ -449,6 +450,20 @@ impl Session {
                 return ui.local(&serde_json::to_string_pretty(&usage).map_err(|e| e.to_string())?);
             }
             "/compact" => return self.compact(ui, "manual"),
+            command if command == "/export" || command.starts_with("/export ") => {
+                let (path, content) = export::render(command[7..].trim(), &self.history.messages)?;
+                if content.len() > 1024 * 1024 {
+                    return Err("Export exceeds the 1 MiB workspace Write limit".into());
+                }
+                let input = json!({"file_path":path,"content":content});
+                // Exports are new files only. Reuse normal Write policy, hooks and
+                // one-shot approval without borrowing earlier Read authority.
+                let reads = std::mem::take(&mut self.files);
+                let result = self.call("Write", &input, &uuid::Uuid::new_v4().to_string(), ui, false);
+                self.files = reads;
+                result?;
+                return ui.local(&format!("Conversation exported to: {}", self.root.join(path).display()));
+            }
             _ => {}
         }
         let prompt = if prompt == "/goal clear" {
@@ -577,6 +592,44 @@ mod enforcement_tests {
         fn delta(&mut self, _: &str) -> Result<(), String> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn local_export_never_replaces_a_read_file_or_appends_a_turn() {
+        struct Console;
+        impl Ui for Console {
+            fn approve(&mut self, name: &str, _: &Value) -> bool {
+                name == "Write"
+            }
+            fn delta(&mut self, message: &str) -> Result<(), String> {
+                assert!(message.starts_with("Conversation exported to:"));
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+        session
+            .apply_snapshot(settings::Snapshot::load(root, root, None).unwrap(), &mut Console)
+            .unwrap();
+        session
+            .history
+            .append("chatgpt", json!({"role":"user","content":"fixture"}), "")
+            .unwrap();
+        let before = fs::read(&path).unwrap();
+        session.turn("/export report.md", &mut Console).unwrap();
+        let report = root.join("report.md");
+        assert!(fs::read_to_string(&report).unwrap().contains("fixture"));
+        fs::write(&report, "keep me").unwrap();
+        session
+            .files
+            .run(root, "Read", &json!({"file_path":"report.md"}))
+            .unwrap();
+        assert!(session.turn("/export report.md", &mut Console).is_err());
+        assert_eq!(fs::read_to_string(&report).unwrap(), "keep me");
+        assert_eq!(fs::read(&path).unwrap(), before);
     }
 
     #[test]

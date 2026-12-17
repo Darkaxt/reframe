@@ -19,6 +19,7 @@ struct Turn {
     instance: u64,
     conn: u64,
     cancel: Arc<AtomicBool>,
+    pending: Option<u64>,
     answers: mpsc::SyncSender<(u64, bool)>,
     interrupt: Box<dyn Fn() + Send + Sync>,
 }
@@ -36,6 +37,7 @@ impl Drop for Turn {
     }
 }
 pub struct Event {
+    turn: Arc<AtomicBool>,
     conn: u64,
     id: String,
     instance: u64,
@@ -81,9 +83,15 @@ impl Agents {
         self.0.clear()
     }
     pub fn event(&mut self, event: Event) -> Option<Value> {
-        let t = self.0.get(&event.id)?;
-        if t.instance != event.instance || t.conn != event.conn {
+        let t = self.0.get_mut(&event.id)?;
+        if t.instance != event.instance || t.conn != event.conn || !Arc::ptr_eq(&event.turn, &t.cancel) {
             return None;
+        }
+        if event.data["kind"] == "approve" {
+            if t.cancel.load(Ordering::Acquire) || t.pending.is_some() {
+                return None;
+            }
+            t.pending = Some(event.data["token"].as_u64()?);
         }
         if event.data["kind"] == "done" {
             self.0.remove(&event.id);
@@ -116,19 +124,22 @@ impl Agents {
         }
         let id = string("sessionId")?.to_owned();
         let instance = p["instance"].as_u64().ok_or("Missing instance")?;
-        if let Some(t) = self.0.get(&id) {
+        if let Some(t) = self.0.get_mut(&id) {
             if t.conn != conn || t.instance != instance {
                 return Err("Stale session instance".into());
             }
             match method {
                 "cancel" => t.stop(),
-                "answer" => t
-                    .answers
-                    .try_send((
-                        p["token"].as_u64().ok_or("Missing approval token")?,
-                        p["approved"] == true,
-                    ))
-                    .map_err(|_| "Stale approval")?,
+                "answer" => {
+                    let token = p["token"].as_u64().ok_or("Missing approval token")?;
+                    if t.pending != Some(token) || t.cancel.load(Ordering::Acquire) {
+                        return Err("Stale approval".into());
+                    }
+                    t.answers
+                        .try_send((token, p["approved"] == true))
+                        .map_err(|_| "Stale approval")?;
+                    t.pending = None;
+                }
                 _ => return Err("A turn is already running".into()),
             }
             return Ok(json!(true));
@@ -179,6 +190,7 @@ impl Agents {
             instance,
             conn,
             cancel: cancel.clone(),
+            pending: None,
             answers,
             interrupt: Box::new(provider.interrupt()),
         };
@@ -220,6 +232,7 @@ impl Bridge {
     fn event(&self, data: Value) -> Result<(), String> {
         self.inputs
             .send(Input::Agent(Event {
+                turn: self.cancel.clone(),
                 conn: self.conn,
                 id: self.tasks.session_id.clone(),
                 instance: self.instance,
@@ -294,5 +307,54 @@ impl Ui for Bridge {
         } else {
             Ok(text)
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_dispatched_current_turn_approval_can_be_answered_once() {
+        let mut agents = Agents::default();
+        let (answers, rx) = mpsc::sync_channel(1);
+        let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
+        let cancel = Arc::<AtomicBool>::default();
+        agents.0.insert(
+            "tile".into(),
+            Turn {
+                instance: 1,
+                conn: 2,
+                cancel: cancel.clone(),
+                pending: None,
+                answers,
+                interrupt: Box::new(|| {}),
+            },
+        );
+        let answer = |agents: &mut Agents, token: u64| {
+            agents.request(
+                2,
+                "answer",
+                &json!({"sessionId":"tile","instance":1,"token":token,"approved":true}),
+                tx.clone(),
+            )
+        };
+        let event = |turn, data| Event {
+            conn: 2,
+            id: "tile".into(),
+            instance: 1,
+            turn,
+            data,
+        };
+        assert!(answer(&mut agents, 17).is_err());
+        assert!(agents.event(event(Arc::default(), json!({"kind":"done"}))).is_none());
+        assert!(agents
+            .event(event(cancel, json!({"kind":"approve","token":17})))
+            .is_some());
+        assert!(answer(&mut agents, 16).is_err());
+        assert!(answer(&mut agents, 17).is_ok());
+        assert_eq!(rx.try_recv().unwrap(), (17, true));
+        assert!(answer(&mut agents, 17).is_err());
+        assert!(rx.try_recv().is_err());
     }
 }
