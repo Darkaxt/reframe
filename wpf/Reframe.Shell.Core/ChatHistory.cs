@@ -56,6 +56,11 @@ public static class ChatHistory
         return (same ? provider : "chatgpt", model);
     }
 
+    /// <summary>A used chat's conversation is kept by its client (Claude Code for Claude and ChatGPT, Antigravity for
+    /// Gemini): switching it to the other client would leave nothing to resume.</summary>
+    public const string ClientSwitch =
+        "A used chat cannot move between Claude Code (Claude, ChatGPT) and Antigravity (Gemini): its conversation stays with its client. Start a new thread instead; unchanged.";
+
     /// <summary>The model field's check (changeChatModels): at most 300 characters, no control characters.</summary>
     public static bool ValidModel(string model) => model.Length <= 300 && model.All(c => c >= 32);
 

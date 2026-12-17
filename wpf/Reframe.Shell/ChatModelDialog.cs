@@ -115,7 +115,7 @@ sealed class ChatModelDialog
         var (frame, _) = ModalHost.Frame(520, content);
         frame.PreviewKeyDown += async (_, e) =>
         {
-            if (e.Key == Key.Enter && !busy && Keyboard.FocusedElement is not (ComboBox or ComboBoxItem))
+            if (e.Key == Key.Enter && !busy && Keyboard.FocusedElement is not (ComboBox or ComboBoxItem or System.Windows.Controls.Primitives.ButtonBase))
             {
                 e.Handled = true;
                 await SubmitAsync();
@@ -127,18 +127,9 @@ sealed class ChatModelDialog
 
     string Provider => (provider.SelectedItem as ComboBoxItem)?.Tag as string ?? "chatgpt";
 
-    /// <summary>The provider's models in the select, <paramref name="model"/> picked (listed by its name when it is not one
-    /// of them), as NewSessionDialog.ShowModels.</summary>
-    void ShowModels(string? model)
-    {
-        modelBox.Items.Clear();
-        var (options, selected) = ModelNames.Options(Provider, model);
-        foreach (var (id, label, _) in options)
-            modelBox.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
-        var index = modelBox.Items.Cast<ComboBoxItem>().ToList().FindIndex(i => (string)i.Tag == selected);
-        modelBox.SelectedIndex = Math.Max(0, index);
-        modelToggles.Show(Provider, model);
-    }
+    /// <summary>The provider's models in the select as the New Session dialog lists them, <paramref name="model"/> picked.
+    /// This dialog has no effort select, so a Gemini model with its effort is kept as it is (#333).</summary>
+    void ShowModels(string? model) => modelToggles.Fill(Provider, model, exact: true);
 
     void ShowNote() => note.Text =
         $"Applies {ProviderName(Provider)} and this model to the selected eligible chats, including chats currently using another provider. Provider default uses that provider’s default. Existing conversations are preserved.";

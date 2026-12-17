@@ -275,11 +275,7 @@ sealed class NewSessionDialog
     /// one of them; a Gemini model by its family, the effort picking agy's variant).</summary>
     void ShowModels(string? model)
     {
-        modelBox.Items.Clear();
-        var (options, selected) = ModelNames.Options(provider, model);
-        foreach (var (id, label, _) in options) modelBox.Items.Add(new ComboBoxItem { Content = id == "" ? T("dialog.modelPlaceholder") : label, Tag = id });
-        Pick(modelBox, selected);
-        modelToggles.Show(provider, model);
+        modelToggles.Fill(provider, model);
     }
 
     /// <summary>The provider's profiles in the select (hidden when it has none); "Default settings" is what ApplyDefaults gives.</summary>
