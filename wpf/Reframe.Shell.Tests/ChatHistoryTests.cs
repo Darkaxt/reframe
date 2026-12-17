@@ -95,6 +95,22 @@ public class ChatHistoryTests
     }
 
     [Fact]
+    public void AgentArchiveRoundTripKeepsTheThreadDistinctFromItsConversationAndNativeClient()
+    {
+        var state = new AppState();
+        var record = Ended(Guid.NewGuid().ToString(), "chatgpt", "gpt-6.2-sol");
+        record.Launch.UseRustAgent = true;
+        record.Launch.Effort = "high";
+        ChatHistory.AddArchive(state, record, "Recovered", @"D:\a\agent.zip", "ab", "agent");
+        var saved = StateParser.Parse(StateJson.ToText(state, keepUnknown: false)).State!;
+        var entry = Assert.Single(saved.Archives!);
+        var restored = ChatHistory.Restored(saved, entry, "unused", 42);
+        Assert.True(restored.Launch.UseRustAgent);
+        Assert.Equal((record.Id, Id, "chatgpt", "gpt-6.2-sol", "high"),
+            (restored.Id, restored.ClaudeSessionId, restored.Launch.Provider, restored.Launch.Model, restored.Launch.Effort));
+    }
+
+    [Fact]
     public void ThePreparedPlanBecomesTheRetireJob()
     {
         var outcome = JsonNode.Parse("""{"ok":true,"id":"6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a","plan":"p","sha256":"s","operation":"D:\\op","files":3,"bytes":1234}""")!.AsObject();

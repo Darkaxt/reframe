@@ -102,10 +102,11 @@ public static class ChatHistory
     {
         var record = new SessionRecord
         {
-            Id = newId, ClaudeSessionId = entry.Id, Cwd = entry.Cwd, Name = entry.Label,
-            Launch = new LaunchOptions { Provider = entry.Provider }, Lifecycle = "ended", Used = true, CreatedAt = now, LastActiveAt = now,
+            Id = entry.AgentThreadId ?? newId, ClaudeSessionId = entry.Id, Cwd = entry.Cwd, Name = entry.Label,
+            Launch = new LaunchOptions { Provider = entry.Provider, UseRustAgent = entry.AgentThreadId is not null,
+                Model = entry.AgentModel, Effort = entry.AgentEffort }, Lifecycle = "ended", Used = true, CreatedAt = now, LastActiveAt = now,
         };
-        state.Sessions[record.Id] = record;
+        state.Sessions.Add(record.Id, record);
         state.Archives = (state.Archives ?? []).Where(a => a.Id != entry.Id).ToList();
         return record;
     }
@@ -116,6 +117,9 @@ public static class ChatHistory
         state.Archives = [.. state.Archives ?? [], new ArchiveEntry
         {
             Id = record.ClaudeSessionId, Label = label, Cwd = record.Cwd, Provider = record.Launch.Provider ?? "chatgpt",
+            AgentThreadId = record.Launch.UseRustAgent ? record.Id : null,
+            AgentModel = record.Launch.UseRustAgent ? record.Launch.Model : null,
+            AgentEffort = record.Launch.UseRustAgent ? record.Launch.Effort : null,
             Archive = archive, Sha256 = sha256, Operation = operation,
         }];
     }

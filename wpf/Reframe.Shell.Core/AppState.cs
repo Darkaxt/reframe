@@ -354,6 +354,9 @@ public sealed class FolderWorkspace : StateObject
 
 public sealed class ArchiveEntry : StateObject
 {
+    public string? AgentThreadId { get; set; }
+    public string? AgentModel { get; set; }
+    public string? AgentEffort { get; set; }
     public string Id { get; set; } = "";
     public string Label { get; set; } = "";
     public string Cwd { get; set; } = "";

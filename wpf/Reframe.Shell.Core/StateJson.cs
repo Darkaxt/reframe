@@ -241,6 +241,9 @@ public static class StateJson
         {
             var o = new JsonObject { ["id"] = a.Id, ["label"] = a.Label, ["cwd"] = a.Cwd };
             Opt(o, "provider", a.Provider);
+            Opt(o, "agentThreadId", a.AgentThreadId);
+            Opt(o, "agentModel", a.AgentModel);
+            Opt(o, "agentEffort", a.AgentEffort);
             o["archive"] = a.Archive;
             o["sha256"] = a.Sha256;
             o["operation"] = a.Operation;

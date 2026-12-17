@@ -92,6 +92,8 @@ public partial class MainWindow
         try
         {
             AssertStillInactive(record);
+            if (record.Launch.UseRustAgent)
+                throw new HistoryError("Agent history is bound to its provider. Resume it and use /model or /effort to change direct settings.");
             if (record.Used == true && (record.Launch.Provider == "gemini") != (provider == "gemini"))
                 throw new HistoryError(ChatHistory.ClientSwitch);
             ChatHistory.SelectProvider(state, record, provider, model, modelGiven, effort);
@@ -198,13 +200,38 @@ public partial class MainWindow
             if (locked.Count == 0) return results;
             var recordOnly = new List<ChatTarget>();
             var withHistory = new List<ChatTarget>();
+            var agents = new List<ChatTarget>();
+            var prepared = new Dictionary<string, PreparedHistory>();
+            void CheckAgent(SessionRecord record)
+            {
+                AssertStillInactive(record);
+                if (!Writable || shell.Quitting || !record.Launch.UseRustAgent || state.Sessions.GetValueOrDefault(record.Id) != record
+                    || state.Sessions.Values.Any(r => r.Id != record.Id && r.ClaudeSessionId == record.ClaudeSessionId))
+                    throw new HistoryError("Agent ownership changed or is ambiguous; unchanged.");
+                if (shell.TaskRunningOn(record.Id) || shell.ScheduledTasksList.Any(t => t.TargetThreadId == record.Id))
+                    throw new HistoryError("Move this thread's scheduled tasks before retiring it.");
+            }
             foreach (var target in locked)
             {
+                if (target.Record.Launch.UseRustAgent)
+                {
+                    try
+                    {
+                        CheckAgent(target.Record);
+                        var id = target.Record.ClaudeSessionId;
+                        prepared[id] = await Task.Run(() => AgentArchive.Prepare(App.ProfileDir, id));
+                        agents.Add(target);
+                    }
+                    catch (Exception e) when (e is HistoryError or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+                    {
+                        Skip(target, e.Message, "failed");
+                    }
+                    continue;
+                }
                 if (ChatHistory.HasClaudeHistory(home, target.Record.ClaudeSessionId)) withHistory.Add(target);
                 else if (operation == "delete") recordOnly.Add(target);
                 else Skip(target, "This chat has no Claude history to archive; Delete removes its entry.", "failed");
             }
-            var prepared = new Dictionary<string, PreparedHistory>();
             (HostServices Services, HistoryHelper Helper, string Root)? run = null;
             if (withHistory.Count > 0)
             {
@@ -225,7 +252,7 @@ public partial class MainWindow
                 }
             }
             var ready = withHistory.Where(t => prepared.ContainsKey(t.Record.ClaudeSessionId)).ToList();
-            var confirmed = ready.Concat(recordOnly).ToList();
+            var confirmed = ready.Concat(recordOnly).Concat(agents).ToList();
             if (confirmed.Count == 0) return results;
             var (message, detail, button) = ChatHistory.Confirmation(operation,
                 [.. confirmed.Select(t => (LabelOfRecord(t.Record), t.Record, prepared.GetValueOrDefault(t.Record.ClaudeSessionId)))]);
@@ -240,6 +267,29 @@ public partial class MainWindow
             ui?.Phase($"{(operation == "archive" ? "Archiving" : "Deleting")} {(confirmed.Count == 1 ? $"“{LabelOfRecord(confirmed[0].Record)}”" : $"{confirmed.Count} chats")}…"
                 + (operation == "archive" ? " Each chat gets a verified ZIP first." : ""));
             var changed = false;
+            foreach (var target in agents)
+            {
+                try
+                {
+                    var record = target.Record;
+                    CheckAgent(record);
+                    if (operation is not ("archive" or "delete")) throw new HistoryError("Unknown retirement operation.");
+                    var root = operation == "archive" ? ChatHistory.ArchiveRoot(state.Preferences.ArchiveRoot,
+                        Environment.GetEnvironmentVariable("REFRAME_ARCHIVE_ROOT"), App.ProfileDir) : null;
+                    var plan = prepared[record.ClaudeSessionId];
+                    var result = await Task.Run(() => AgentArchive.Retire(App.ProfileDir, plan, root));
+                    var label = LabelOfRecord(record);
+                    ChatHistory.WithoutHistory(state, record.ClaudeSessionId);
+                    if (result is { } stored)
+                        ChatHistory.AddArchive(state, record, label, stored.Archive, stored.Sha256, plan.Operation);
+                    Saved();
+                    results.Add(new(target.Key, label, "completed"));
+                }
+                catch (Exception e) when (e is HistoryError or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
+                {
+                    Skip(target, e.Message, "failed");
+                }
+            }
             foreach (var target in recordOnly)
             {
                 try
@@ -567,13 +617,22 @@ public partial class MainWindow
         if (!shell.HistoryBusy.Add(entry.Id)) return ChatHistory.Busy;
         try
         {
-            var (s, helper, _) = HistoryRun();
-            await s.HistoryRestoreAsync(helper, home, entry);
+            if (entry.AgentThreadId is { } thread)
+            {
+                if (state.Sessions.ContainsKey(thread) || state.Sessions.Values.Any(r => r.ClaudeSessionId == entry.Id))
+                    return "This Agent thread or conversation already exists; unchanged.";
+                await Task.Run(() => AgentArchive.Restore(App.ProfileDir, entry));
+            }
+            else
+            {
+                var (s, helper, _) = HistoryRun();
+                await s.HistoryRestoreAsync(helper, home, entry);
+            }
             ChatHistory.Restored(state, entry, Guid.NewGuid().ToString(), DateTimeOffset.Now.ToUnixTimeMilliseconds());
             Saved();
             return null;
         }
-        catch (Exception e) when (e is HistoryError or HostServiceException)
+        catch (Exception e) when (e is HistoryError or HostServiceException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
         {
             return e.Message;
         }

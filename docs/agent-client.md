@@ -72,7 +72,7 @@ Ported means code exists, not that it has passed live qualification. Verified en
 | Gemini and Claude | Ported, partial | Explicit API keys only; native by default. Separate billing and absent-key state in picker. No live direct-key qualification. |
 | File tools, foreground shells, thread tools | Ported, partial | [Registration baseline](agent-tools.md) at `cebe563`. Image Read (2 MiB signature check, one per batch). NotebookEdit uses a distinct prior-read digest for nbformat 4 (1 MiB); replace/insert/delete, two-space serialization and cell-type cleanup, no attribution payload. PDF and background shell pending. |
 | Native Claude JSONL | Ported, partial | `--import-claude STOPPED.jsonl` in matching directory creates a new UUID, never modifies source. Linear active lineage only, 64 MiB input, no preserved segments or archive discovery. |
-| Move, fork, archive, recovery across profiles | Partial | Agent JSONL fork at a message boundary; move and archive not yet qualified. |
+| Move, fork, archive, recovery across profiles | Partial | Host and CLI fork verified at `cebe563`. Agent archive/restore uses the profile-local JSONL including inline images and compact segments, not the native history helper. Archive metadata keeps thread ID separate from conversation ID, model and effort. Move scheduled tasks before retirement; no automatic transfer or cross-profile migration. WPF interaction pending. |
 | Hooks, permissions, plugins, MCP | Ported, partial | Matching denial verified at `4231773`. Layered local settings, approved stdio servers and capability-gated resource lists, templates and text reads. Resource results capped at 64 KiB, 16 pages per server; no binary persistence, implicit reconnect or silent partial lists. Full event set, managed settings, plugins, dynamic discovery and remote transports pending. |
 | Skills, commands, goals, subagents | Ported, partial | Manual skills, goal loop, read-only child; command and agent catalog not yet complete. |
 | Compaction, context, memory | Ported, partial | Synthetic 130,656,073-byte compacted history resumed at 8412c3f. Model-specific budgets and matched long-running comparison not yet. |
@@ -92,6 +92,8 @@ These replace Reframe-owned relays only. User-configured OpenClaude hooks, espec
 | PTY typing for messages, goal, model and effort | Direct submit and launch parameters; goal handled by Session | Complete typed control changes and queued delivery |
 
 ## Port decisions and evidence
+
+[Windows CI at 18bdbf8](https://github.com/Darkaxt/reframe/actions/runs/50177794539) passed 217 Rust and 699 WPF tests including settings precedence and separate manual/model Skill access. [Windows CI at 234e3ad](https://github.com/Darkaxt/reframe/actions/runs/50178440954) passed 218 Rust and 699 WPF tests including a real resource-only stdio fixture, pagination, template discovery, metadata filtering and text read. One Rust test ignored in each run.
 
 [Windows CI at 4231773](https://github.com/Darkaxt/reframe/actions/runs/50176281423) **failed packaged smoke on attempt 1**: managed stop rejected a running `schtasks.exe` child; visual job skipped. Attempt 2 passed packaged smoke and visual without changing the commit; that does not resolve the startup race. Before that, 215 Rust tests passed (one ignored), including parent-exit descendant cleanup, a real matching Bash hook preventing an approved Write, and notebook edits with stale snapshot rejection. All 699 WPF tests passed. This does not establish clean packaged shutdown.
 
