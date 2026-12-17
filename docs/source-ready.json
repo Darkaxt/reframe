@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d181c359e42f2b83aa393edb3563ed7ec5aae394",
+  "sourceBase": "39a8af5ed9e0ed3efe3f57fffefabc473e8d255b",
   "scope": "Maintenance stop waits for the app's wake-up task check",
   "inputHashes": [
     {
@@ -9,12 +9,20 @@
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.233.md",
+      "sha256": "854a3d09813fcb57d66a68c11ff6374697efe76255626330af02c62d34a908ac"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
+      "file": "maintenance/windows/stop-managed.ps1",
+      "sha256": "0a654f8e1f6b1a6b01826c93df3413089778e572ec78719073a0e1325402099b"
+    },
+    {
       "file": "package.json",
-      "sha256": "ead47aad455134d32323000ca5dbb090c0f4e2bb706ef5e621efac22eee8fd2f"
+      "sha256": "ac43cfa0dc6f13929fb2053bdc57b648b0aec387af758afbe42c7c4316bfa5c9"
     }
   ],
   "checksNotYetRun": [
