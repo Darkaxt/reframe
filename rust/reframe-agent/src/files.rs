@@ -55,6 +55,16 @@ pub fn schemas() -> Vec<Value> {
             json!(["file_path", "old_string", "new_string"]),
         ),
         tool(
+            "NotebookEdit",
+            "Replace, insert, or delete a cell in a previously read Jupyter notebook. Use its absolute workspace path and an actual cell ID or zero-based cell-N. Insert after the specified cell, or at the beginning with no ID; insertion requires a cell type.",
+            json!({
+                "notebook_path":string,"cell_id":string,"new_source":string,
+                "cell_type":{"enum":["code","markdown"]},
+                "edit_mode":{"enum":["replace","insert","delete"],"default":"replace"}
+            }),
+            json!(["notebook_path", "new_source"]),
+        ),
+        tool(
             "Grep",
             "Search bounded workspace UTF-8 files using line-based Rust regex; skips hidden paths during traversal.",
             json!({
@@ -347,7 +357,11 @@ fn notebook_text(data: &[u8], offset: usize, limit: usize) -> Result<String, Str
             }
             _ => return Err("Expected notebook source text or an array of strings".into()),
         };
-        if !output.line(&format!("Cell {} ({kind})", i + 1)) {
+        let mut header = format!("Cell {} ({kind})", i + 1);
+        if let Some(id) = cell["id"].as_str() {
+            header.push_str(&format!(" — ID: {}", json!(id)));
+        }
+        if !output.line(&header) {
             break;
         }
         for (line_no, line) in source.lines().enumerate() {
@@ -362,9 +376,8 @@ fn notebook_text(data: &[u8], offset: usize, limit: usize) -> Result<String, Str
     Ok(output.finish())
 }
 
-/// Returns structured Read content for supported media; callers handle None with the text reader.
-/// Notebook reads do not enter the text reader's mutation-authorization cache.
-pub fn read_media(root: &Path, input: &Value) -> Result<Option<Value>, String> {
+// Notebook reads record the exact bytes rendered, not a second read of the path.
+fn read_media(root: &Path, input: &Value, notebook_reads: &mut ReadSnapshots) -> Result<Option<Value>, String> {
     let raw = Path::new(text(input, "file_path")?);
     let ext = raw
         .extension()
@@ -394,7 +407,9 @@ pub fn read_media(root: &Path, input: &Value) -> Result<Option<Value>, String> {
         if !(1..=MAX_ROWS).contains(&limit) {
             return Err("Invalid Read limit".into());
         }
-        let notebook = notebook_text(&bytes(&path, MAX_FILE)?, offset, limit)?;
+        let data = bytes(&path, MAX_FILE)?;
+        let notebook = notebook_text(&data, offset, limit)?;
+        remember_read(notebook_reads, path, &data);
         return Ok(Some(json!([{"type": "text", "text": notebook}])));
     }
     if input.get("offset").is_some() || input.get("limit").is_some() {
@@ -627,25 +642,199 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String
 }
 
 const MAX_READS: usize = 256;
+type ReadSnapshots = VecDeque<(PathBuf, [u8; 32])>;
+
+fn remember_read(reads: &mut ReadSnapshots, path: PathBuf, data: &[u8]) {
+    reads.retain(|(key, _)| key != &path);
+    if reads.len() == MAX_READS {
+        reads.pop_front();
+    }
+    reads.push_back((path, Sha256::digest(data).into()));
+}
+
+fn require_read(reads: &ReadSnapshots, path: &Path) -> Result<Vec<u8>, String> {
+    let (_, expected) = reads
+        .iter()
+        .find(|(key, _)| key == path)
+        .ok_or("Read the existing file before modifying it")?;
+    let data = bytes(path, MAX_FILE)?;
+    let actual: [u8; 32] = Sha256::digest(&data).into();
+    if actual != *expected {
+        return Err("File changed since the last Read; Read it again".into());
+    }
+    Ok(data)
+}
+
+fn notebook_edit(workspace: &Workspace<'_>, reads: &mut ReadSnapshots, input: &Value) -> Result<String, String> {
+    let fields = input.as_object().ok_or("Expected a NotebookEdit object")?;
+    if fields.keys().any(|key| {
+        !matches!(
+            key.as_str(),
+            "notebook_path" | "cell_id" | "new_source" | "cell_type" | "edit_mode"
+        )
+    }) {
+        return Err("Unexpected NotebookEdit field".into());
+    }
+    let optional = |key| input.get(key).map(|_| text(input, key)).transpose();
+    let source = text(input, "new_source")?;
+    let mode = optional("edit_mode")?.unwrap_or("replace");
+    let kind = optional("cell_type")?;
+    let id = optional("cell_id")?.filter(|id| !id.is_empty());
+    if !matches!(mode, "replace" | "insert" | "delete") {
+        return Err("Invalid NotebookEdit mode".into());
+    }
+    if kind.is_some_and(|kind| !matches!(kind, "code" | "markdown")) {
+        return Err("Invalid NotebookEdit cell type".into());
+    }
+    if source.len() > MAX_FILE {
+        return Err("Notebook source exceeds the byte limit".into());
+    }
+    if mode == "insert" && kind.is_none() {
+        return Err("Cell type is required for insertion".into());
+    }
+    if mode != "insert" && id.is_none() {
+        return Err("Cell ID is required for replacement or deletion".into());
+    }
+    let raw = Path::new(text(input, "notebook_path")?);
+    // Upstream documents absolute paths but also resolves relative paths against cwd.
+    if !raw
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("ipynb"))
+    {
+        return Err("Expected a Jupyter notebook (.ipynb) path".into());
+    }
+    let path = workspace.resolve(raw, false)?;
+    let original = require_read(reads, &path)?;
+    let content = utf8(&original)?;
+    let mut notebook: Value = serde_json::from_str(content).map_err(|e| format!("Invalid notebook JSON: {e}"))?;
+    if notebook["nbformat"].as_u64() != Some(4) {
+        return Err("Expected a Jupyter nbformat 4 notebook".into());
+    }
+    let uses_ids = notebook["nbformat_minor"].as_u64().unwrap_or_default() >= 5;
+    let cells = notebook["cells"]
+        .as_array_mut()
+        .ok_or("Expected a notebook cells array")?;
+    let index = if let Some(id) = id {
+        cells
+            .iter()
+            .position(|cell| cell["id"].as_str() == Some(id))
+            .or_else(|| {
+                let digits = id.strip_prefix("cell-")?;
+                if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+                    return None;
+                }
+                digits.parse::<usize>().ok().filter(|&i| i < cells.len())
+            })
+            .ok_or("Notebook cell ID or index not found")?
+    } else {
+        0
+    };
+    let label = match mode {
+        "insert" => {
+            let index = if id.is_some() { index + 1 } else { index };
+            let mut cell = json!({"cell_type": kind, "source": source, "metadata": {}});
+            let label = if uses_ids {
+                let id = uuid::Uuid::new_v4().simple().to_string();
+                cell["id"] = json!(id);
+                id
+            } else {
+                format!("cell-{index}")
+            };
+            if kind == Some("code") {
+                cell["execution_count"] = Value::Null;
+                cell["outputs"] = json!([]);
+            }
+            cells.insert(index, cell);
+            label
+        }
+        _ => {
+            let label = cells[index]["id"]
+                .as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| format!("cell-{index}"));
+            if mode == "delete" {
+                cells.remove(index);
+            } else {
+                let cell = cells[index].as_object_mut().ok_or("Expected a notebook cell object")?;
+                let target_kind = kind
+                    .or_else(|| cell.get("cell_type").and_then(Value::as_str))
+                    .ok_or("Missing notebook cell type")?;
+                if !matches!(target_kind, "code" | "markdown" | "raw") {
+                    return Err("Invalid notebook cell type".into());
+                }
+                let is_code = target_kind == "code";
+                cell.insert("cell_type".into(), json!(target_kind));
+                cell.insert("source".into(), json!(source));
+                if is_code {
+                    cell.remove("attachments");
+                    cell.insert("execution_count".into(), Value::Null);
+                    cell.insert("outputs".into(), json!([]));
+                } else {
+                    cell.remove("execution_count");
+                    cell.remove("outputs");
+                }
+            }
+            label
+        }
+    };
+
+    struct BoundedJson(Vec<u8>);
+    impl Write for BoundedJson {
+        fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+            if data.len() > MAX_FILE - self.0.len() {
+                return Err(io::Error::other("Edited notebook exceeds the byte limit"));
+            }
+            self.0.extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut output = BoundedJson(Vec::new());
+    serde_json::to_writer_pretty(&mut output, &notebook).map_err(|e| e.to_string())?;
+    let formatted = utf8(&output.0)?;
+    let updated = if content.contains("\r\n") {
+        std::borrow::Cow::Owned(formatted.replace('\n', "\r\n"))
+    } else {
+        std::borrow::Cow::Borrowed(formatted)
+    };
+    replace(workspace, &path, &updated, Some(&original))?;
+    remember_read(reads, path, updated.as_bytes());
+
+    let verb = match mode {
+        "insert" => "Inserted",
+        "delete" => "Deleted",
+        _ => "Updated",
+    };
+    let mut result = format!("{verb} cell {label}");
+    if mode != "delete" {
+        result.push_str(" with ");
+        result.push_str(source);
+    }
+    if result.len() > MAX_OUTPUT {
+        let mut end = MAX_OUTPUT - TRUNCATED.len() - 1;
+        while !result.is_char_boundary(end) {
+            end -= 1;
+        }
+        result.truncate(end);
+        result.push('\n');
+        result.push_str(TRUNCATED);
+    }
+    Ok(result)
+}
 
 #[derive(Default)]
 pub struct Files {
-    reads: VecDeque<(PathBuf, [u8; 32])>,
+    reads: ReadSnapshots,
+    notebook_reads: ReadSnapshots,
 }
 
 impl Files {
-    fn require_read(&self, path: &Path) -> Result<Vec<u8>, String> {
-        let (_, expected) = self
-            .reads
-            .iter()
-            .find(|(key, _)| key == path)
-            .ok_or("Read the existing file before modifying it")?;
-        let data = bytes(path, MAX_FILE)?;
-        let actual: [u8; 32] = Sha256::digest(&data).into();
-        if actual != *expected {
-            return Err("File changed since the last Read; Read it again".into());
-        }
-        Ok(data)
+    /// Returns structured image or notebook content, or None for the text reader.
+    pub fn read_media(&mut self, root: &Path, input: &Value) -> Result<Option<Value>, String> {
+        read_media(root, input, &mut self.notebook_reads)
     }
 
     pub fn run(&mut self, root: &Path, name: &str, input: &Value) -> Result<String, String> {
@@ -660,17 +849,13 @@ impl Files {
                 let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
                 let data = bytes(&path, MAX_FILE)?;
                 let output = numbered_text(utf8(&data)?, offset, limit)?;
-                self.reads.retain(|(key, _)| key != &path);
-                if self.reads.len() == MAX_READS {
-                    self.reads.pop_front();
-                }
-                self.reads.push_back((path, Sha256::digest(&data).into()));
+                remember_read(&mut self.reads, path, &data);
                 Ok(output)
             }
             "Write" => {
                 let path = workspace.resolve(Path::new(text(input, "file_path")?), true)?;
                 let original = match fs::symlink_metadata(&path) {
-                    Ok(_) => Some(self.require_read(&path)?),
+                    Ok(_) => Some(require_read(&self.reads, &path)?),
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                     Err(e) => return Err(io_error(e)),
                 };
@@ -680,7 +865,7 @@ impl Files {
             }
             "Edit" => {
                 let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
-                let original = self.require_read(&path)?;
+                let original = require_read(&self.reads, &path)?;
                 let content = utf8(&original)?;
                 let old = text(input, "old_string")?;
                 let new = text(input, "new_string")?;
@@ -703,6 +888,7 @@ impl Files {
                 self.reads.retain(|(key, _)| key != &path);
                 Ok(result)
             }
+            "NotebookEdit" => notebook_edit(&workspace, &mut self.notebook_reads, input),
             "Grep" | "Glob" => search(&workspace, name, input),
             _ => Err(format!("Unknown file tool: {name}")),
         }
@@ -715,6 +901,94 @@ mod tests {
 
     fn run(root: &Path, name: &str, input: &Value) -> Result<String, String> {
         Files::default().run(root, name, input)
+    }
+
+    fn read_media(root: &Path, input: &Value) -> Result<Option<Value>, String> {
+        Files::default().read_media(root, input)
+    }
+
+    #[test]
+    fn notebook_edits_reject_unread_stale_outside_and_oversized_changes() {
+        let dir = tempfile::tempdir().unwrap();
+        let workspace = dir.path().join("work");
+        fs::create_dir(&workspace).unwrap();
+        let path = workspace.join("a.ipynb");
+        let outside = dir.path().join("a.ipynb");
+        let fixture = r#"{"nbformat":4,"nbformat_minor":4,"metadata":{},"cells":[{"cell_type":"markdown","metadata":{},"source":"before"}]}"#;
+        fs::write(&path, fixture).unwrap();
+        fs::write(&outside, fixture).unwrap();
+        let mut files = Files::default();
+        let read = json!({"file_path":path});
+        let edit = json!({"notebook_path":path,"cell_id":"cell-0","new_source":"after"});
+        assert!(files.run(&workspace, "NotebookEdit", &edit).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), fixture);
+        files.read_media(&workspace, &read).unwrap();
+        let changed = fixture.replace("before", "manual");
+        fs::write(&path, &changed).unwrap();
+        assert!(files.run(&workspace, "NotebookEdit", &edit).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+        files.read_media(&workspace, &read).unwrap();
+        let mut oversized = edit.clone();
+        oversized["new_source"] = json!("\\".repeat(MAX_FILE / 2));
+        assert!(files.run(&workspace, "NotebookEdit", &oversized).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+        let mut escape = edit.clone();
+        escape["notebook_path"] = json!(outside);
+        assert!(files.run(&workspace, "NotebookEdit", &escape).is_err());
+        assert_eq!(fs::read_to_string(&outside).unwrap(), fixture);
+        assert!(files
+            .run(&workspace, "Write", &json!({"file_path":path,"content":"raw clobber"}))
+            .is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    }
+
+    #[test]
+    fn notebook_edit_prefers_actual_ids_and_preserves_untouched_cells() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("a.ipynb");
+        let untouched = json!({"id":"first","cell_type":"markdown","source":["line one\n","line two"],"metadata":{}});
+        let fixture = json!({"nbformat":4,"nbformat_minor":5,"metadata":{"custom":"preserve"},"cells":[
+            untouched,
+            {"id":"cell-0","cell_type":"code","metadata":{"tag":1},"source":"old","execution_count":7,"outputs":[{"output_type":"stream","name":"stdout","text":"old output"}]}
+        ]});
+        fs::write(&path, fixture.to_string()).unwrap();
+        let mut files = Files::default();
+        let page = files.read_media(root, &json!({"file_path":path})).unwrap().unwrap();
+        assert!(page[0]["text"].as_str().unwrap().contains("ID: \"cell-0\""));
+        assert_eq!(
+            files
+                .run(
+                    root,
+                    "NotebookEdit",
+                    &json!({"notebook_path":path,"cell_id":"cell-0","new_source":"print(1)"})
+                )
+                .unwrap(),
+            "Updated cell cell-0 with print(1)"
+        );
+        files.run(root, "NotebookEdit", &json!({"notebook_path":path,"cell_id":"cell-0","new_source":"# note","edit_mode":"insert","cell_type":"markdown"})).unwrap();
+        let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated["metadata"], json!({"custom":"preserve"}));
+        assert_eq!(updated["cells"][0], untouched);
+        assert_eq!(
+            updated["cells"][1],
+            json!({"id":"cell-0","cell_type":"code","source":"print(1)","metadata":{"tag":1},"execution_count":null,"outputs":[]})
+        );
+        let inserted = &updated["cells"][2];
+        assert_eq!(inserted["source"], "# note");
+        assert_eq!(inserted["cell_type"], "markdown");
+        let id = inserted["id"].as_str().unwrap();
+        assert_ne!(id, "cell-0");
+        assert_ne!(id, "first");
+        files
+            .run(
+                root,
+                "NotebookEdit",
+                &json!({"notebook_path":path,"cell_id":id,"new_source":"","edit_mode":"delete"}),
+            )
+            .unwrap();
+        let updated: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_eq!(updated["cells"].as_array().unwrap().len(), 2);
     }
 
     #[test]

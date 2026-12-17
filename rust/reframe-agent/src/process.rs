@@ -1,8 +1,9 @@
 // Hook conventions adapted from https://github.com/Twigpine/openclaude/blob/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78/src/types/hooks.ts
+use crate::job::OwnedChild;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::thread;
@@ -79,7 +80,7 @@ fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
         .ok_or_else(|| format!("executable not found on absolute PATH: {name}"))
 }
 
-fn system_exe(relative: &str) -> Option<PathBuf> {
+pub(crate) fn system_exe(relative: &str) -> Option<PathBuf> {
     let windows = PathBuf::from(std::env::var_os("SystemRoot")?);
     windows
         .is_absolute()
@@ -113,42 +114,7 @@ fn command(root: &Path, exe: &Path) -> Command {
     if let Ok(path) = std::env::join_paths(search_path(root)) {
         cmd.env("PATH", path);
     }
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
     cmd
-}
-
-struct OwnedChild(Child);
-
-impl Drop for OwnedChild {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(Some(_))) {
-            return;
-        }
-        // Best effort: taskkill snapshots the live tree. Never target a PID we
-        // already observed exiting. No job-object containment is available here.
-        if let Some(exe) = system_exe("System32/taskkill.exe") {
-            if let Ok(mut kill) = command(Path::new(&exe).parent().unwrap_or(Path::new(".")), &exe)
-                .args(["/PID", &self.0.id().to_string(), "/T", "/F"])
-                .stdin(Stdio::null())
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .spawn()
-            {
-                let until = Instant::now() + Duration::from_secs(1);
-                while matches!(kill.try_wait(), Ok(None)) && Instant::now() < until {
-                    thread::sleep(TICK);
-                }
-                let _ = kill.kill();
-                let _ = kill.wait();
-            }
-        }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
 }
 
 fn capture(reader: impl Read + Send + 'static) -> Receiver<Result<Vec<u8>>> {
@@ -230,11 +196,8 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
 
 fn one_shot(mut cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
     checkpoint(cancel, until)?;
-    let mut child = OwnedChild(
-        cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
-            .spawn()
-            .map_err(io_error)?,
-    );
+    cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
+    let mut child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
     let write_error = input.map(|bytes| {
         let (tx, rx) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let _ = tx.try_send(bytes);
@@ -250,8 +213,10 @@ fn one_shot(mut cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &A
         }
         collect(&mut stdout, &out)?;
         collect(&mut stderr, &err)?;
-        if let (Some(a), Some(b)) = (&stdout, &stderr) {
-            if let Some(status) = child.0.try_wait().map_err(io_error)? {
+        if let Some(status) = child.0.try_wait().map_err(io_error)? {
+            // A surviving grandchild may hold either output pipe open.
+            child.settle().map_err(io_error)?;
+            if let (Some(a), Some(b)) = (&stdout, &stderr) {
                 let a = String::from_utf8_lossy(a).into_owned();
                 let b = String::from_utf8_lossy(b).into_owned();
                 return if status.success() {
@@ -407,13 +372,8 @@ impl Server {
             }
         }
         checkpoint(cancel, until)?;
-        let mut child = OwnedChild(
-            cmd.stdin(Stdio::piped())
-                .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .spawn()
-                .map_err(io_error)?,
-        );
+        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+        let mut child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
         let (writer, write_errors) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let frames = read_frames(child.0.stdout.take().expect("piped stdout"));
         let mut server = Self {
@@ -464,7 +424,7 @@ struct Tool {
 
 struct Hook {
     event: String,
-    matcher: String,
+    matcher: Option<regex::Regex>,
     command: String,
     timeout: Duration,
 }
@@ -488,14 +448,28 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
                 None => "",
                 Some(m) => m.as_str().ok_or("expected matcher string")?,
             };
-            if matcher != ".*"
-                && matcher != "*"
-                && !matcher
+            // OpenClaude utils/hooks.ts matchesPattern: plain alternatives are
+            // exact, other patterns search. Reject unsupported JS regexes rather
+            // than silently dropping a configured enforcement hook.
+            let matcher = if matches!(matcher, "" | "*" | ".*") {
+                None
+            } else {
+                let pattern = if matcher
                     .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-' | b'|'))
-            {
-                return Err("hook matcher supports exact names, | alternatives or * / .* only".into());
-            }
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'|'))
+                {
+                    format!(r"\A(?:{matcher})\z")
+                } else {
+                    matcher.to_owned()
+                };
+                Some(
+                    regex::RegexBuilder::new(&pattern)
+                        .size_limit(256 * 1024)
+                        .dfa_size_limit(256 * 1024)
+                        .build()
+                        .map_err(|_| "Invalid or unsupported hook matcher")?,
+                )
+            };
             for hook in group
                 .get("hooks")
                 .and_then(Value::as_array)
@@ -695,15 +669,11 @@ impl Extensions {
         bytes.push(b'\n');
         let overall = Instant::now() + Duration::from_secs(60);
         for hook in hooks {
-            let matches = match hook.matcher.as_str() {
-                "" | "*" | ".*" => true,
-                pattern => {
-                    let name = discriminator.ok_or("missing event discriminator for scoped hook")?;
-                    pattern.split('|').any(|p| p == name)
+            if let Some(pattern) = &hook.matcher {
+                let name = discriminator.ok_or("missing event discriminator for scoped hook")?;
+                if !(pattern.is_match(name) || name == "Agent" && pattern.is_match("Task")) {
+                    continue;
                 }
-            };
-            if !matches {
-                continue;
             }
             let until = overall.min(Instant::now() + hook.timeout);
             let cmd = shell_command(&self.root, "Bash", &hook.command)?;
@@ -748,11 +718,12 @@ mod tests {
             ("Bash|PowerShell", "command"),
             (".*", "command"),
             ("B.*", "command"),
+            ("[", "command"),
             ("Bash", "http"),
         ] {
             let config =
                 json!({"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":[{"type":action,"command":"true"}]}]}});
-            assert_eq!(hook_list(&config).is_ok(), (matcher != "B.*") && action == "command");
+            assert_eq!(hook_list(&config).is_ok(), (matcher != "[") && action == "command");
         }
     }
 

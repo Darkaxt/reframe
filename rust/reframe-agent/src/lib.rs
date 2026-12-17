@@ -15,6 +15,8 @@ mod fork;
 pub use fork::fork_session;
 mod history;
 mod interrupt;
+#[allow(unsafe_code)]
+mod job;
 mod permissions;
 mod skills;
 pub use history::import_native;
@@ -240,14 +242,14 @@ impl Session {
         self.hook("PreToolUse", payload.clone())?;
         self.active()?;
         let result = if name == "Read" {
-            files::read_media(&self.root, input).and_then(|media| match media {
+            self.files.read_media(&self.root, input).and_then(|media| match media {
                 Some(blocks) => Ok(blocks),
                 None => self.files.run(&self.root, name, input).map(Value::String),
             })
         } else {
             match name {
                 "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
-                "Write" | "Edit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
+                "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
                 "Agent" if !child => {
                     let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
                     let parent_reads = std::mem::take(&mut self.files);
@@ -512,5 +514,41 @@ impl Session {
             }
         }
         Err("Turn stopped at the 64-step limit".into())
+    }
+}
+
+#[cfg(test)]
+mod enforcement_tests {
+    use super::*;
+
+    struct Approved;
+    impl Ui for Approved {
+        fn approve(&mut self, _: &str, _: &Value) -> bool {
+            true
+        }
+        fn delta(&mut self, _: &str) -> Result<(), String> {
+            unreachable!()
+        }
+    }
+
+    #[test]
+    fn matching_pretool_hook_blocks_an_approved_write() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let config = root.join("hooks.json");
+        fs::write(&config, json!({"hooks":{"PreToolUse":[
+            {"matcher":"Wri|Edit", "hooks":[{"type":"command","command":"touch wrong"}]},
+            {"matcher":"^Wr.*$", "hooks":[{"type":"command","command":r#"cat > observed.json && printf '%s' '{"hookSpecificOutput":{"permissionDecision":"deny"}}'"#}]}
+        ]}}).to_string()).unwrap();
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default(), Some(&config)).unwrap();
+        let input = json!({"file_path":"forbidden.txt","content":"not authorized"});
+        assert!(session.call("Write", &input, "fixture", &mut Approved, false).is_err());
+        let observed: Value = serde_json::from_slice(&fs::read(root.join("observed.json")).unwrap()).unwrap();
+        assert_eq!(observed["tool_use_id"], "fixture");
+        assert_eq!(observed["tool_input"], input);
+        assert!(!root.join("wrong").exists());
+        assert!(!root.join("forbidden.txt").exists());
     }
 }

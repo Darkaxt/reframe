@@ -34,7 +34,7 @@ For explicit, trusted stdio MCP servers and synchronous Bash command hooks, pass
 
 The explicit config accepts `permissions` with `deny`, `ask`, `allow` lists of whole tools or MCP server names, and `defaultMode` of `default`, `plan` (Read/Glob/Grep only) or `dontAsk` (unmatched tools denied). Unsupported selectors and modes stop configuration before commands start. Local allow rules do not replace action approval.
 
-This is not a drop-in replacement for a separately managed CLI's enforcement hooks, plugins or permission settings. Keep native sessions for workflows requiring those integrations. In particular, foreground process cancellation is best effort, not Windows Job Object containment. Host cancellation shuts down the turn’s HTTP pool. DNS, TCP connect and independent OAuth exchange can still wait for their own timeouts. No background shell, dynamic MCP refresh, or native archive/move/fork migration is claimed.
+This is not a drop-in replacement for a separately managed CLI's enforcement hooks, plugins or permission settings. Keep native sessions for workflows requiring those integrations. Command hooks support exact alternatives and bounded Rust regexes (unsupported expressions reject the configuration). Shells, command hooks and stdio servers start suspended in private Windows jobs before any user code runs; descendants are terminated on root completion for foreground commands, server teardown, or owner exit. This is lifetime control, not a security sandbox. Building the Agent requires Rust 1.100 or later for stable access to the primary thread handle. Host cancellation shuts down the turn’s HTTP pool. DNS, TCP connect and independent OAuth exchange can still wait for their own timeouts. No background shell, dynamic MCP refresh, or native archive/move/fork migration is claimed.
 
 ## Delivery plan
 
@@ -70,7 +70,7 @@ Ported means code exists, not that it has passed live qualification. Verified en
 | Shared Rust library, WPF host, portable CLI | Verified (8412c3f) | Synthetic named-pipe host, approval, CLI resume; prior provider transport only. |
 | Direct Codex request, strict tool schemas, stable history, SSE | Ported, partial | Source-derived fixtures; browser OAuth with isolated Windows storage or explicit environment credentials. Require terminal event before tools. Browser OAuth verified at `3bf41f9`; direct usage, tool continuation and cross-resume verified at `2bf5bb2`. Live refresh, discovery and variants not yet verified. |
 | Gemini and Claude | Ported, partial | Explicit API keys only; native by default. Separate billing and absent-key state in picker. No live direct-key qualification. |
-| File tools, foreground shells, thread tools | Ported, partial | Previous Read smoke. Image Read (2 MiB signature check, one per batch), notebook v4 sources only. No notebook edits, PDF or background shell yet. |
+| File tools, foreground shells, thread tools | Ported, partial | [Registration baseline](agent-tools.md) at `cebe563`. Image Read (2 MiB signature check, one per batch). NotebookEdit uses a distinct prior-read digest for nbformat 4 (1 MiB); replace/insert/delete, two-space serialization and cell-type cleanup, no attribution payload. PDF and background shell pending. |
 | Native Claude JSONL | Ported, partial | `--import-claude STOPPED.jsonl` in matching directory creates a new UUID, never modifies source. Linear active lineage only, 64 MiB input, no preserved segments or archive discovery. |
 | Move, fork, archive, recovery across profiles | Partial | Agent JSONL fork at a message boundary; move and archive not yet qualified. |
 | Hooks, permissions, plugins, MCP | Ported, partial | Explicit synchronous hooks and stdio fixture verified at 8412c3f. Full event set, policy settings, plugins, dynamic discovery and remote transports not yet. |
@@ -92,6 +92,8 @@ These replace Reframe-owned relays only. User-configured OpenClaude hooks, espec
 | PTY typing for messages, goal, model and effort | Direct submit and launch parameters; goal handled by Session | Complete typed control changes and queued delivery |
 
 ## Port decisions and evidence
+
+[Windows CI at cebe563](https://github.com/Darkaxt/reframe/actions/runs/50173657229): 211 Rust and 699 WPF tests passed, one Rust test ignored. The packaged host forked an idle synthetic conversation after a direct Read turn; the original stayed byte-identical. The packaged CLI changed model and effort locally, forked the host transcript, and resumed the original after host shutdown without a second Read. This does not qualify WPF interaction, file rollback or task migration.
 
 [Windows CI at 0be57eb](https://github.com/Darkaxt/reframe/actions/runs/50169271609): 210 Rust and 699 WPF tests passed, one Rust test ignored. The loopback stalled-body test failed at `fd4c81b` and `ff6cb26`: neither socket shutdown alone nor Windows thread cancellation reliably interrupted the read. The passing implementation checks cancellation between bounded TCP reads below native TLS, preserving the original deadline. Synthetic DPAPI refresh contention and failed-exchange cooldown passed. A fresh isolated live run repeated the direct checks below and observed two main-request token counts from host events. Not evidence of live token rotation or WPF rendering.
 
