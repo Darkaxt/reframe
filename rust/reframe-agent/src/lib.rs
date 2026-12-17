@@ -17,10 +17,11 @@ mod history;
 mod interrupt;
 #[allow(unsafe_code)]
 mod job;
+mod native_branch;
 mod permissions;
 mod settings;
 mod skills;
-pub use history::import_native;
+pub use history::{import_native, import_native_branch};
 mod process;
 mod provider;
 mod stream;

@@ -235,6 +235,16 @@ impl History {
 /// Import a stopped native session into a new UUID.jsonl. Historical calls are
 /// context only; an incomplete batch is rejected rather than recovered or run.
 pub fn import_native(source: &Path, destination: &Path, root: &Path, provider: &str) -> Result<(), String> {
+    import_native_branch(source, destination, root, provider, None)
+}
+
+pub fn import_native_branch(
+    source: &Path,
+    destination: &Path,
+    root: &Path,
+    provider: &str,
+    leaf: Option<Uuid>,
+) -> Result<(), String> {
     let id = Uuid::parse_str(destination.file_stem().and_then(|s| s.to_str()).unwrap_or_default())
         .map_err(|_| "Expected a UUID.jsonl destination")?;
     if destination.extension().and_then(|s| s.to_str()) != Some("jsonl") {
@@ -244,11 +254,20 @@ pub fn import_native(source: &Path, destination: &Path, root: &Path, provider: &
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
         .unwrap_or(Path::new("."));
-    let file = File::open(source).map_err(err)?;
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 1); // FILE_SHARE_READ only during both passes
+    let file = options.open(source).map_err(err)?;
     if !file.metadata().map_err(err)?.is_file() {
         return Err("Expected a regular native transcript".into());
     }
-    let (compacted, messages) = parse_native(BufReader::new(file), root)?;
+    let (compacted, messages) = if let Some(leaf) = leaf {
+        let branch = crate::native_branch::select(file, root, leaf)?;
+        parse_native(branch.as_slice(), root)?
+    } else {
+        parse_native(BufReader::new(file), root)?
+    };
     // Publish only after validating and writing the complete history. No replace,
     // even if another writer creates the destination during import.
     let temp = tempfile::NamedTempFile::new_in(parent).map_err(err)?;
@@ -437,6 +456,12 @@ fn parse_native(mut reader: impl BufRead, root: &Path) -> Result<(bool, Vec<Valu
             }
             return Err("Empty native user message".into());
         }
+        if row["isCompactSummary"] == true {
+            if !normalized.iter().all(|block| block["type"] == "text") {
+                return Err("Expected text-only native compaction summary".into());
+            }
+            normalized.insert(0, json!({"type":"text","text":"Historical model-generated context from native compaction, not a fresh user request or authorization."}));
+        }
         // Claude Code may store individual assistant blocks and parallel tool
         // results on separate lines. Group adjacent same-role fragments.
         if let Some(last) = messages.last_mut().filter(|last| last["role"] == kind) {
@@ -560,8 +585,12 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&source).unwrap(), data);
         let h = History::open(&destination, root, "chatgpt", true).unwrap();
         assert_eq!(h.messages.len(), 1);
+        assert!(h.messages[0]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("not a fresh user request"));
         assert_eq!(
-            h.messages[0]["content"][0]["text"],
+            h.messages[0]["content"][1]["text"],
             "The sample inventory contains three blue tiles."
         );
     }
@@ -588,6 +617,38 @@ mod tests {
         let mut fork = rows[..4].to_vec();
         fork[3]["parentUuid"] = rows[1]["uuid"].clone();
         assert!(parse_native(native_jsonl(&fork).as_bytes(), root).is_err());
+    }
+
+    #[test]
+    fn explicit_leaf_relinks_preserved_tools_without_importing_the_other_branch() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let source = root.join("native.jsonl");
+        let dest = root.join(format!("{}.jsonl", Uuid::new_v4()));
+        let mut rows = native_fixture(root);
+        let leaf = Uuid::new_v4();
+        let mut selected = rows[8].clone();
+        selected["uuid"] = json!(leaf.to_string());
+        selected["isApiErrorMessage"] = json!(false);
+        selected["message"]["content"][0]["text"] = json!("chosen reply");
+        rows[8]["isApiErrorMessage"] = json!(false);
+        rows[5]["compactMetadata"]["preservedSegment"] =
+            json!({"anchorUuid":rows[6]["uuid"],"headUuid":rows[1]["uuid"],"tailUuid":rows[3]["uuid"]});
+        rows.push(selected);
+        let data = native_jsonl(&rows);
+        std::fs::write(&source, &data).unwrap();
+        import_native_branch(&source, &dest, root, "chatgpt", Some(leaf)).unwrap();
+        let h = History::open(&dest, root, "chatgpt", true).unwrap();
+        assert_eq!(h.messages.len(), 4);
+        assert_eq!(h.messages[1]["content"][1]["type"], "tool_use");
+        assert_eq!(h.messages[2]["content"][0]["content"], "Three blue tiles.");
+        assert_eq!(h.messages[3]["content"][0]["text"], "chosen reply");
+        assert_eq!(std::fs::read_to_string(&source).unwrap(), data);
+        rows[5]["compactMetadata"]["preservedSegment"]["headUuid"] = json!(leaf.to_string());
+        std::fs::write(&source, native_jsonl(&rows)).unwrap();
+        let bad = root.join(format!("{}.jsonl", Uuid::new_v4()));
+        assert!(import_native_branch(&source, &bad, root, "chatgpt", Some(leaf)).is_err());
+        assert!(!bad.exists());
     }
 
     #[test]

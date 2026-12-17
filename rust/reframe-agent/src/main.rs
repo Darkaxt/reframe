@@ -9,7 +9,7 @@ use std::{
 };
 
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
-  [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl | --fork UUID.jsonl --before|--after MESSAGE_UUID] [--config TRUSTED.json] [-p PROMPT]
+  [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl [--leaf MESSAGE_UUID] | --fork UUID.jsonl --before|--after MESSAGE_UUID] [--config TRUSTED.json] [-p PROMPT]
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
 ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
@@ -53,6 +53,7 @@ fn run() -> Result<(), String> {
     let mut effort = None;
     let mut resume = None;
     let mut import = None;
+    let mut leaf = None;
     let mut fork = None;
     let mut point = None;
     let mut dir = None;
@@ -79,7 +80,8 @@ fn run() -> Result<(), String> {
             "--resume" => resume = Some(PathBuf::from(arg)),
             "--fork" if fork.is_none() => fork = Some(PathBuf::from(arg)),
             "--before" | "--after" if point.is_none() => point = Some((arg, flag == "--before")),
-            "--import-claude" => import = Some(PathBuf::from(arg)),
+            "--import-claude" if import.is_none() => import = Some(PathBuf::from(arg)),
+            "--leaf" if leaf.is_none() => leaf = Some(uuid::Uuid::parse_str(&arg).map_err(|_| HELP)?),
             "--session-dir" => dir = Some(PathBuf::from(arg)),
             "--config" => config = Some(PathBuf::from(arg)),
             "-p" | "--print" => prompt = Some(arg),
@@ -92,7 +94,10 @@ fn run() -> Result<(), String> {
     if let Some(path) = &config {
         config = Some(path.canonicalize().map_err(|e| e.to_string())?);
     }
-    if point.is_some() != fork.is_some() || fork.is_some() && (resume.is_some() || import.is_some()) {
+    if leaf.is_some() && import.is_none()
+        || point.is_some() != fork.is_some()
+        || fork.is_some() && (resume.is_some() || import.is_some())
+    {
         return Err(HELP.into());
     }
     let continuing = resume.is_some() || import.is_some() || fork.is_some();
@@ -117,7 +122,7 @@ fn run() -> Result<(), String> {
         eprintln!("Forked into {} (source unchanged; goals not inherited)", path.display());
     }
     if let Some(source) = import {
-        reframe_agent::import_native(&source, &path, &root, &provider.name)?;
+        reframe_agent::import_native_branch(&source, &path, &root, &provider.name, leaf)?;
         eprintln!("Imported into {} (source unchanged)", path.display());
     }
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
