@@ -57,15 +57,37 @@ impl Extractor {
         Ok(Self { parser, query })
     }
     pub fn tags(&mut self, source: &str, remaining: &mut usize, cancel: &AtomicBool) -> Result<Vec<Tag>, String> {
-        let tree = self.parser.parse(source, None).ok_or("Source parser interrupted")?;
+        use std::ops::ControlFlow;
+        let progress = || {
+            if cancel.load(std::sync::atomic::Ordering::Acquire) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let bytes = source.as_bytes();
+        let tree = self
+            .parser
+            .parse_with_options(
+                &mut |offset, _| bytes.get(offset..).unwrap_or_default(),
+                None,
+                Some(tree_sitter::ParseOptions::new().progress_callback(&mut |_| progress())),
+            )
+            .ok_or("Source parser interrupted")?;
         let lines: Vec<_> = source.split('\n').collect();
         let mut seen = HashSet::new();
         let mut tags = Vec::new();
         let mut cursor = QueryCursor::new();
-        let mut matches = cursor.matches(&self.query, tree.root_node(), source.as_bytes());
+        let mut query_progress = |_: &tree_sitter::QueryCursorState| progress();
+        let mut matches = cursor.matches_with_options(
+            &self.query,
+            tree.root_node(),
+            bytes,
+            tree_sitter::QueryCursorOptions::new().progress_callback(&mut query_progress),
+        );
         while let Some(m) = matches.next() {
             active(cancel)?;
-            let Some((kind, node)) = m.captures.iter().rev().find_map(|c| {
+            let Some((kind, node)) = m.captures().iter().rev().find_map(|c| {
                 let kind = self.query.capture_names()[c.index as usize];
                 (kind.starts_with("name.definition.") || kind.starts_with("name.reference.")).then_some((kind, c.node))
             }) else {
@@ -93,6 +115,7 @@ impl Extractor {
             });
         }
         drop(matches);
+        active(cancel)?;
         if cursor.did_exceed_match_limit() {
             return Err("RepoMap query match limit exceeded".into());
         }
