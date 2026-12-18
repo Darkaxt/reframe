@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c46b8b96efe01e2ac17a7b703c266ee6c440a6e1",
+  "sourceBase": "a8ae2737dab29766ddf212ff066deb4003f42316",
   "scope": "request_audit reports a failed quota read instead of deferring",
   "inputHashes": [
     {
@@ -9,12 +9,24 @@
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.235.md",
+      "sha256": "f6cd403a3343623b31fe5c40e09e1803e37ee8930ae221532127dc21e5bf7114"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
       "file": "package.json",
-      "sha256": "e1f68b780617e46f3fc543f57be07b90268d7c9222890bfb4bd42b249dfccc42"
+      "sha256": "45046ad6305db7d6ddd73f5d767deb5a970c0815380b50e8ae51cb867c69ca93"
+    },
+    {
+      "file": "rust/reframe-host/src/audit.rs",
+      "sha256": "8e313be7904bd8db8a2443a0c3a15c78287c88c1c38d225c3bf7481e6bef14f1"
+    },
+    {
+      "file": "rust/reframe-host/src/audit/tests.rs",
+      "sha256": "bac23095df1fff51a0520fc0da6b08ee10b0cb56c57ae65595aeebb314c49032"
     }
   ],
   "checksNotYetRun": [

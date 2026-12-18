@@ -552,7 +552,7 @@ pub fn request(
     // both seats "no current quota reading" while their readings were a minute old). Nothing is scheduled or sent.
     let reading = quota().map_err(|why| {
         format!(
-            "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit              again; if it keeps failing, check LLM Coordinator's usage monitor (coordinator-client usage quota)."
+            "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit again; if it keeps failing, check LLM Coordinator's usage monitor (coordinator-client usage quota)."
         )
     })?;
     let root = if reading.get("quota").is_some() {
