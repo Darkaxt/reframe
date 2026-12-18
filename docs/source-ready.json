@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b1c4bbdc62bc2792ce95ed9dee919c4446cedada",
+  "sourceBase": "f63331a3c78f45bfb1f7b63d45b394193641e686",
   "scope": "Reframe reads the subscription quota itself",
   "inputHashes": [
     {
@@ -74,7 +74,7 @@
     },
     {
       "file": "rust/reframe-services/src/usage.rs",
-      "sha256": "4c4c425583f0b7b6679b1a4fc7a74f8cd466e87ecf411d429cdccf519e77ef78"
+      "sha256": "a99ab4b43d157116f7d294bcf5dc3b8f54e7606a4a328653fc23eba7f846ca8b"
     },
     {
       "file": "rust/reframe-services/src/usage/tests.rs",

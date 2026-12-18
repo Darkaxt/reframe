@@ -281,9 +281,11 @@ fn a_store_that_cannot_be_read_is_not_replaced() {
     assert!(saved.is_err());
     assert!(file.is_dir());
     assert_eq!(find(&summary(&store, NOW), "claude")["state"], "available");
-    // request_audit: with no available Codex reading, the store error is an error.
-    let answer = quota(&file, None, &|| NOW, || Ok(codex_answer(5.0, NOW + 9000.0)));
+    // The CLI is not asked while the store cannot be read (it says nothing of the last read or failure); for
+    // request_audit, with no available Codex reading, the store error is an error.
+    let answer = quota(&file, None, &|| NOW, || panic!("read without a store"));
     assert!(answer["storeError"].is_string());
+    assert!(require_codex(answer).is_err());
     assert!(
         require_codex(json!({ "providers": [{ "id": "codex", "state": "unavailable" }], "storeError": "x" })).is_err()
     );

@@ -78,7 +78,8 @@ pub fn read_store(file: &Path) -> Result<Value, String> {
     }
 }
 
-/// The store, or an empty one when it cannot be read.
+/// The store, or an empty one when it cannot be read (tests only: callers use read_store).
+#[cfg(test)]
 pub fn load(file: &Path) -> Value {
     read_store(file).unwrap_or_else(|_| json!({ "schema": 1, "providers": {} }))
 }
@@ -479,9 +480,12 @@ pub fn quota(
     let mut refresh = None;
     if codex_due(&store, clock()) {
         match lock(file.with_extension("json.refresh"), REFRESH_WAIT) {
-            Ok(_refresh) => {
-                // Another caller may have read it meanwhile.
-                if codex_due(&load(file), clock()) {
+            // Another caller may have read it meanwhile; a store that cannot be read says nothing of when Codex was last
+            // read (or failed), so the CLI is not asked then.
+            Ok(_refresh) => match read_store(file) {
+                Err(why) => saved = saved.and(Err(why)),
+                Ok(now) if !codex_due(&now, clock()) => store = now,
+                Ok(_) => {
                     let read = read_codex();
                     let at = clock();
                     (store, saved) = update(file, |store| {
@@ -490,13 +494,8 @@ pub fn quota(
                         }
                         true
                     });
-                } else {
-                    match read_store(file) {
-                        Ok(now) => store = now,
-                        Err(why) => saved = saved.and(Err(why)),
-                    }
                 }
-            }
+            },
             // No read could be made: for request_audit, as a failed read (without saying so in the store).
             Err(why) => refresh = Some(format!("the Codex read could not start: {why}")),
         }
