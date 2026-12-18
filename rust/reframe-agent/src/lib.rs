@@ -20,6 +20,7 @@ mod interrupt;
 mod job;
 mod native_branch;
 mod permissions;
+mod plan;
 mod settings;
 mod skills;
 pub use history::{import_native, import_native_branch};
@@ -206,12 +207,19 @@ impl Session {
         payload["session_id"] = json!(self.history.id.to_string());
         payload["transcript_path"] = json!(self.transcript);
         payload["cwd"] = json!(self.root);
-        payload["permission_mode"] = json!(self.policy.mode_name());
+        payload["permission_mode"] = json!(if self.history.plan.active {
+            "plan"
+        } else {
+            self.policy.mode_name()
+        });
         self.extensions.hook(event, &payload, &self.cancel)
     }
     fn query(&self, messages: &[Value], tools: &[Value], ui: &mut dyn Ui) -> Result<Value, String> {
         self.active()?;
         let mut body = json!({"model":self.provider.model,"messages":messages,"stream":true,"max_tokens":8192,"system":self.system});
+        if self.history.plan.active && !tools.is_empty() {
+            body["system"] = json!(format!("{}{}", self.system, plan::INSTRUCTIONS));
+        }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
@@ -274,9 +282,26 @@ impl Session {
 
     fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
         self.active()?;
+        let transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
+        let normalized;
+        let input = if transition {
+            if child || !ui.interactive() {
+                return Err("Plan transitions require an interactive main session".into());
+            }
+            normalized = self.history.plan.transition_input(name, input)?;
+            &normalized
+        } else {
+            input
+        };
         let mut payload = json!({"tool_name":name,"tool_input":input,"tool_use_id":id});
         let checklist = matches!(name, "TaskCreate" | "TaskList" | "TaskGet" | "TaskUpdate" | "TodoWrite");
+        let document = plan::document(name, input);
         let denied = match self.policy.decide(name, input) {
+            _ if self.history.plan.active
+                && !(document || matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode")) =>
+            {
+                Some("Plan mode forbids this operation")
+            }
             permissions::Decision::Deny => Some("Tool denied by permission policy"),
             // Conversation metadata only: no workspace writes, jobs or notifications.
             permissions::Decision::Allow if checklist => None,
@@ -292,7 +317,11 @@ impl Session {
         self.active()?;
         self.hook("PreToolUse", payload.clone())?;
         self.active()?;
-        let result = if name == "Read" {
+        let result = if transition {
+            Ok(Value::String(self.history.plan.notice(name == "EnterPlanMode")))
+        } else if document {
+            self.history.plan.access(name, input).map(Value::String)
+        } else if name == "Read" {
             self.files.read_media(&self.root, input).and_then(|media| match media {
                 Some(blocks) => Ok(blocks),
                 None => self.files.run(&self.root, name, input).map(Value::String),
@@ -366,13 +395,31 @@ impl Session {
                 "Post hook failed; operation already attempted, do not repeat: {e}"
             ));
         }
+        if transition {
+            self.active()?;
+            self.history.plan.transition(name == "EnterPlanMode");
+        }
         result
     }
     fn visible(&self, schema: &Value) -> bool {
-        // Current rules are whole-tool only. Dispatch still checks the actual input.
-        schema["name"]
-            .as_str()
-            .is_some_and(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
+        let Some(name) = schema["name"].as_str() else {
+            return false;
+        };
+        if self.history.plan.active {
+            if !matches!(
+                name,
+                "Read" | "Write" | "Edit" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"
+            ) {
+                return false;
+            }
+        } else if name == "ExitPlanMode"
+            || name == "EnterPlanMode"
+                && (self.policy.decide("ExitPlanMode", &json!({})) == permissions::Decision::Deny
+                    || self.policy.decide("Write", &json!({})) == permissions::Decision::Deny)
+        {
+            return false;
+        }
+        self.policy.decide(name, &json!({})) != permissions::Decision::Deny
     }
     fn prompt_message(prompt: &str, context: &str) -> Value {
         if context.is_empty() {
@@ -429,9 +476,12 @@ impl Session {
         }
         let mut results = vec![];
         let mut images = Vec::new();
+        let initial_mode = self.history.plan.active;
         for call in calls {
             let name = call["name"].as_str().ok_or("Missing tool name")?;
-            let result = if tools.iter().any(|s| s["name"] == name) {
+            let result = if self.history.plan.active != initial_mode {
+                Err("Plan mode changed; submit remaining actions separately under the new mode".into())
+            } else if tools.iter().any(|s| s["name"] == name) {
                 self.call(
                     name,
                     &call["input"],
@@ -541,7 +591,38 @@ impl Session {
             }
             _ => {}
         }
-        let prompt = if prompt == "/goal clear" {
+        let prompt = if let Some(args) = prompt
+            .trim()
+            .strip_prefix("/plan")
+            .filter(|s| s.is_empty() || s.starts_with(' '))
+        {
+            let description = args.trim();
+            if description == "open" {
+                return Err("External plan editors are unavailable; use /plan to inspect the session document".into());
+            }
+            if self.history.plan.active {
+                return ui.local(if self.history.plan.text.is_empty() {
+                    "Already in plan mode. No plan written yet."
+                } else {
+                    &self.history.plan.text
+                });
+            }
+            if !ui.interactive() || !self.visible(&plan::schemas()[0]) {
+                return Err("Interactive plan mode unavailable under the current policy".into());
+            }
+            self.call(
+                "EnterPlanMode",
+                &json!({}),
+                &uuid::Uuid::new_v4().to_string(),
+                ui,
+                false,
+            )?;
+            self.history.append(&self.provider.name, Value::Null, "agent_plan")?;
+            if description.is_empty() {
+                return ui.local("Enabled plan mode");
+            }
+            description.to_owned()
+        } else if prompt == "/goal clear" {
             self.history.goal = None;
             self.history.append(&self.provider.name, Value::Null, "agent_goal")?;
             return ui.local("Goal cleared");
@@ -593,20 +674,28 @@ impl Session {
         }
         if ui.interactive() {
             tools.push(question::schema());
+            tools.extend(plan::schemas());
         }
         tools.extend(self.extensions.schemas());
         tools.extend(ui.schemas());
-        tools.retain(|schema| self.visible(schema));
         let mut names = HashSet::new();
         if !tools.iter().all(|t| names.insert(&t["name"])) {
             return Err("Conflicting tool names".into());
         }
         let mut failures = HashMap::<String, usize>::new();
+        let mut registered_mode = None;
+        let mut available = Vec::new();
         for _ in 0..64 {
             if self.history.should_compact(&self.provider.model, 480_000) {
                 self.compact(ui, "auto")?;
             }
-            let mut answer = self.query(&self.history.messages, &tools, ui)?;
+            // Recompute after transitions, including a rejected exit. Never let
+            // a new mode expand the tools authorized for an earlier batch.
+            if registered_mode != Some(self.history.plan.active) {
+                available = tools.iter().filter(|t| self.visible(t)).cloned().collect();
+                registered_mode = Some(self.history.plan.active);
+            }
+            let mut answer = self.query(&self.history.messages, &available, ui)?;
             answer["model"] = json!(self.provider.model);
             let calling = answer["stop_reason"] == "tool_use";
             if !calling
@@ -641,7 +730,7 @@ impl Session {
                 return Ok(());
             }
             self.needs_recovery = true;
-            let result = self.results(&answer, &tools, ui, false)?;
+            let result = self.results(&answer, &available, ui, false)?;
             let mut seen = HashSet::new();
             for (call, r) in answer["content"]
                 .as_array()
@@ -840,6 +929,83 @@ mod enforcement_tests {
         assert_eq!(message["content"][0]["text"], "find crate");
         assert!(message["content"][1]["text"].as_str().unwrap().contains("look in src"));
         assert_eq!(Session::prompt_message("find crate", "")["content"], "find crate");
+    }
+
+    #[test]
+    fn planning_survives_resume_and_requires_approval_of_exact_document_before_workspace_changes() {
+        struct Review(bool);
+        impl Ui for Review {
+            fn approve(&mut self, name: &str, input: &Value) -> bool {
+                assert_eq!(name, "ExitPlanMode");
+                assert_eq!(input["plan"], "Check the fixture");
+                self.0
+            }
+            fn delta(&mut self, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let open = |resume| {
+            Session::open(
+                root,
+                &path,
+                resume,
+                Provider::new("chatgpt", "codexplan", None).unwrap(),
+                Arc::default(),
+            )
+            .unwrap()
+        };
+        let mut session = open(false);
+        session
+            .call("EnterPlanMode", &json!({}), "enter", &mut Approved, false)
+            .unwrap();
+        assert!(session
+            .call("ExitPlanMode", &json!({}), "empty", &mut Approved, false)
+            .is_err());
+        session
+            .call(
+                "Write",
+                &json!({"file_path":"session://plan.md","content":"Check the fixture"}),
+                "plan",
+                &mut Approved,
+                false,
+            )
+            .unwrap();
+        session.history.append("chatgpt", Value::Null, "agent_plan").unwrap();
+        drop(session);
+        let mut session = open(true);
+        assert!(session.history.plan.active);
+        let write = json!({"file_path":"fixture","content":"yes"});
+        assert!(session.call("Write", &write, "write", &mut Approved, false).is_err());
+        assert!(session
+            .call(
+                "ExitPlanMode",
+                &json!({"plan":"replacement"}),
+                "spoof",
+                &mut Approved,
+                false
+            )
+            .is_err());
+        assert!(session
+            .call("ExitPlanMode", &json!({}), "decline", &mut Review(false), false)
+            .is_err());
+        assert!(session.history.plan.active);
+        let answer = json!({"content":[{"type":"tool_use","id":"approve","name":"ExitPlanMode","input":{}},{"type":"tool_use","id":"stale","name":"Write","input":write}]});
+        let results = session
+            .results(
+                &answer,
+                &[json!({"name":"ExitPlanMode"}), json!({"name":"Write"})],
+                &mut Review(true),
+                false,
+            )
+            .unwrap();
+        assert_eq!(results["content"][1]["is_error"], true);
+        assert!(!session.history.plan.active);
+        assert!(!root.join("fixture").exists());
+        session.call("Write", &write, "new", &mut Approved, false).unwrap();
+        assert_eq!(fs::read_to_string(root.join("fixture")).unwrap(), "yes");
     }
 
     #[test]

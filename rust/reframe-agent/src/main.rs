@@ -15,7 +15,7 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /tasks, /todos, /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /tasks, /todos, /plan [DESCRIPTION], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
     interactive: bool,
 }
@@ -82,7 +82,18 @@ impl Ui for Console {
         if !self.interactive {
             return false;
         }
-        eprintln!("\nTool: {name:?}\nArguments: {input}\nAllow once? Type yes to proceed:");
+        if name == "ExitPlanMode" {
+            let Some(plan) = input["plan"].as_str() else {
+                return false;
+            };
+            let safe: String = plan
+                .chars()
+                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
+                .collect();
+            eprintln!("\nProposed plan:\n{safe}\n\nApprove this plan and leave plan mode? Tool permissions remain unchanged. Type yes:");
+        } else {
+            eprintln!("\nTool: {name:?}\nArguments: {input}\nAllow once? Type yes to proceed:");
+        }
         let mut reply = String::new();
         io::stdin().read_line(&mut reply).is_ok() && reply.trim() == "yes"
     }

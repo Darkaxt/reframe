@@ -22,6 +22,7 @@ pub struct History {
     pub tasks: Value,
     pub todos: Value,
     lists_changed: bool,
+    pub plan: crate::plan::Plan,
     parent: Option<String>,
     cwd: String,
     pub messages: Vec<Value>,
@@ -107,6 +108,7 @@ impl History {
             tasks: Value::Null,
             todos: Value::Null,
             lists_changed: false,
+            plan: Default::default(),
             cwd: cwd.display().to_string(),
             messages: vec![],
             bytes: 0,
@@ -143,6 +145,9 @@ impl History {
                     );
                 }
                 history.parent = Some(row["uuid"].as_str().ok_or("Missing record id")?.to_owned());
+                if let Some(plan) = row.get("agentPlan") {
+                    history.plan = crate::plan::Plan::restore(plan)?;
+                }
                 if let Some(mut lists) = row.get_mut("agentLists").map(Value::take) {
                     if !lists.is_object() || serde_json::to_vec(&lists).map_err(err)?.len() > 132 * 1024 {
                         return Err("Invalid checklist snapshot".into());
@@ -236,6 +241,9 @@ impl History {
         if !message.is_null() {
             row["message"] = message;
         }
+        if self.plan.changed {
+            row["agentPlan"] = self.plan.snapshot();
+        }
         if self.lists_changed {
             row["agentLists"] = json!({"tasks":self.tasks,"todos":self.todos});
         }
@@ -251,6 +259,7 @@ impl History {
             .write_all(&data)
             .and_then(|_| self.file.sync_data())
             .map_err(err)?;
+        self.plan.changed = false;
         self.lists_changed = false;
         self.parent = Some(id);
         if compact {
@@ -315,6 +324,7 @@ pub fn import_native_branch(
             tasks: Value::Null,
             todos: Value::Null,
             lists_changed: false,
+            plan: Default::default(),
             parent: None,
             cwd: root.display().to_string(),
             messages: vec![],

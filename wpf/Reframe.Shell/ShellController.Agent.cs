@@ -197,15 +197,18 @@ sealed partial class ShellController
     bool ConfirmAgentTool(SessionRecord record, JsonObject data)
     {
         if (windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner) return false;
-        var dialog = new Window { Owner = owner, Title = "Allow agent action once?", Width = 680, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner };
+        var plan = (string?)data["name"] == "ExitPlanMode" ? (string?)data["input"]?["plan"] : null;
+        var title = plan is null ? "Allow agent action once?" : "Approve plan and leave plan mode?";
+        var dialog = new Window { Owner = owner, Title = title, Width = 680, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var panel = new DockPanel { Margin = new Thickness(16) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var deny = new Button { Content = "Deny", IsCancel = true, IsDefault = true, Padding = new Thickness(12, 6, 12, 6) };
-        var allow = new Button { Content = "Allow once", Padding = deny.Padding, Margin = new Thickness(12, 0, 0, 0) };
+        var deny = new Button { Content = plan is null ? "Deny" : "Keep planning", IsCancel = true, IsDefault = true, Padding = new Thickness(12, 6, 12, 6) };
+        var allow = new Button { Content = plan is null ? "Allow once" : "Approve plan", Padding = deny.Padding, Margin = new Thickness(12, 0, 0, 0) };
         allow.Click += (_, _) => dialog.DialogResult = true;
         buttons.Children.Add(deny); buttons.Children.Add(allow); DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons);
+        var detail = plan is null ? data["input"]?.ToJsonString() : "Approval leaves plan mode. Tool permissions remain unchanged.\n\n" + plan;
         panel.Children.Add(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Text = $"{Label(record)}\n{record.Cwd}\nTool: {data["name"]}\n\n{data["input"]?.ToJsonString()}" });
+            Text = $"{Label(record)}\n{record.Cwd}\nTool: {data["name"]}\n\n{detail}" });
         dialog.Content = panel;
         return dialog.ShowDialog() == true;
     }
