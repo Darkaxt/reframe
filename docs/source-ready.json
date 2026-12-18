@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "675a816a7765eced95d7e689704cef2a142ed3a7",
-  "scope": "Maintenance stop waits for the app's wake-up task check",
+  "sourceBase": "56cf5d7bdba5c0d766729ced25def25981c058f1",
+  "scope": "Maintenance stop waits for the wake-up check's console host",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.233.md",
-      "sha256": "5e7ba3da7c12087e64bad33bcb3b274eac37367684fd3e0847414306e4dcdaa3"
+      "file": "docs/releases/v0.11.0-claudegpt.234.md",
+      "sha256": "0c079f095455c7d9d144eaf5dfb5c828aef7e2422626523fb3ecb0da5916543b"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,11 +18,11 @@
     },
     {
       "file": "maintenance/windows/stop-managed.ps1",
-      "sha256": "d1917f9ab0ec9ff4df90f1c01376cec3ba8cf4df7e7e533cb5f111948df11287"
+      "sha256": "88cc24f7d6c1bb38c8472884a0e5eb7108c389740bfe8362d83f4249a7554192"
     },
     {
       "file": "package.json",
-      "sha256": "ac43cfa0dc6f13929fb2053bdc57b648b0aec387af758afbe42c7c4316bfa5c9"
+      "sha256": "e1f68b780617e46f3fc543f57be07b90268d7c9222890bfb4bd42b249dfccc42"
     }
   ],
   "checksNotYetRun": [
