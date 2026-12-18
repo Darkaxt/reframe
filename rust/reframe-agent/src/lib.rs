@@ -238,6 +238,9 @@ impl Session {
         if self.history.plan.active && !tools.is_empty() {
             body["system"] = json!(format!("{}{}", self.system, plan::INSTRUCTIONS));
         }
+        if tools.iter().any(|tool| tool["name"] == "snip") {
+            self.history.tag_results(&mut body);
+        }
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
@@ -397,6 +400,7 @@ impl Session {
                 "ListMcpResourcesTool" | "ListMcpResourceTemplatesTool" | "ReadMcpResourceTool" => {
                     self.extensions.resource(name, input, &self.cancel)
                 }
+                "snip" if !child => self.history.queue_snip(input),
                 "ToolSearch" if !child => self.extensions.search(&self.policy, input, &self.cancel),
                 _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
                 _ => ui.call(name, input),
@@ -678,6 +682,7 @@ impl Session {
         self.history
             .append(&self.provider.name, Self::prompt_message(&prompt, &context), "")?;
         let mut tools = files::schemas();
+        tools.push(history::snip::schema());
         for name in ["Bash", "PowerShell"] {
             tools.push(schema(
                 name,
@@ -788,6 +793,10 @@ impl Session {
                 }
             }
             self.history.append(&self.provider.name, result, "")?;
+            if self.history.apply_snips(&self.provider.name)? {
+                self.files = files::Files::default();
+                ui.status(self.status())?;
+            }
             self.needs_recovery = false;
             self.active()?;
             if failures.values().any(|n| *n >= 3) {

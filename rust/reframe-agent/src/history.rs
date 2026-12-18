@@ -12,7 +12,10 @@ use uuid::Uuid;
 pub(crate) const MAX_RECORD: u64 = 4 * 1024 * 1024;
 const MAX_ACTIVE: usize = 8 * 1024 * 1024;
 
+pub(crate) mod snip;
+
 pub struct History {
+    snips: snip::Snips,
     file: File,
     _lock: File,
     pub id: Uuid,
@@ -110,6 +113,7 @@ impl History {
             lists_changed: false,
             plan: Default::default(),
             cwd: cwd.display().to_string(),
+            snips: Default::default(),
             messages: vec![],
             bytes: 0,
             input_tokens: None,
@@ -158,7 +162,12 @@ impl History {
                 if row["subtype"] == "agent_goal" {
                     history.goal = row["goal"].as_str().map(str::to_owned);
                 }
+                if row["subtype"] == "snip_boundary" {
+                    history.project_snips(&row["snipMetadata"])?;
+                    continue;
+                }
                 if row["subtype"] == "compact_boundary" {
+                    history.snips = Default::default();
                     history.messages.clear();
                     history.bytes = 0;
                     history.input_tokens = None;
@@ -203,6 +212,8 @@ impl History {
                 .try_fold(0_u64, u64::checked_add)
                 .filter(|n| *n > 0 && *n <= i64::MAX as u64);
         }
+        self.snips
+            .record(self.parent.as_deref().ok_or("Missing message UUID")?, &message, size)?;
         self.budget.observe(&message, size, self.input_tokens);
         self.messages
             .push(json!({"role":message["role"].take(),"content":message["content"].take()}));
@@ -238,7 +249,9 @@ impl History {
         if subtype == "agent_goal" {
             row["goal"] = json!(self.goal);
         }
-        if !message.is_null() {
+        if subtype == "snip_boundary" {
+            row["snipMetadata"] = message;
+        } else if !message.is_null() {
             row["message"] = message;
         }
         if self.plan.changed {
@@ -262,7 +275,11 @@ impl History {
         self.plan.changed = false;
         self.lists_changed = false;
         self.parent = Some(id);
+        if subtype == "snip_boundary" {
+            self.project_snips(&row["snipMetadata"])?;
+        }
         if compact {
+            self.snips = Default::default();
             self.messages.clear();
             self.bytes = 0;
             self.input_tokens = None;
@@ -327,6 +344,7 @@ pub fn import_native_branch(
             plan: Default::default(),
             parent: None,
             cwd: root.display().to_string(),
+            snips: Default::default(),
             messages: vec![],
             bytes: 0,
             input_tokens: None,

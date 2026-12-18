@@ -2,6 +2,14 @@
 
 Static comparison: [OpenClaude `2fb88b8`](https://github.com/Twigpine/openclaude/tree/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78) versus Reframe Agent Client `cebe563`. Paths below are relative to the indicated repository. **Default** means eligible in the normal public open-build direct inventory, before user tool selection, permissions and request/provider filters. It does not mean executable without approval. This is a registration comparison, not schema, output, or behavioral parity certification.
 
+## Changes since the registration baseline
+
+The table below is historical. For current behavior and test boundaries see [the implementation ledger](agent-client.md#parity-ledger). Since `cebe563`:
+
+- `NotebookEdit` and model-callable `Skill` joined the main inventory. Interactive threads also have questions, plan transitions and four checklist tools; noninteractive uses `TodoWrite` unless V2 is forced.
+- The three resource helpers depend on server capabilities. Approved stdio MCP servers participate in `ToolSearch` with live list invalidation. Static blanket denials and active plan mode now filter registrations.
+- `snip` projects out complete stale tool interactions only. It never deletes transcript rows. `Monitor` remains missing.
+
 ## OpenClaude: how registration works
 
 - `package.json:29` runs `scripts/build.ts`. The feature table at `scripts/build.ts:85–149` and source preprocessing at `:164–190` replace `feature('…')` with a literal; unlisted flags are false. The CLI bundle installs the plugin at `:232`. Test scripts' feature flags (`package.json:57–62`) are not this bundle's defaults.
