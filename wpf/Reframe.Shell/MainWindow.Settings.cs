@@ -10,13 +10,12 @@ namespace Reframe.Shell;
 /// Settings (gear, Ctrl+,), About (info) and the subscription quota at the foot of the session list. Preferences are
 /// applied as app.ts's set-preferences (Settings.Apply) and saved through the state store; <see cref="PreferencesApplied"/>
 /// tells the rest of the window (the terminals' text size) about a change. The Claude quota comes from the status line
-/// input of reframe's Anthropic sessions (the host forwards it; <see cref="ShellController.Quotas"/>), the Codex one
-/// from the host's <c>quota.codex</c> where LLM Coordinator is installed: the shell reads no credentials and asks no
-/// usage API.
+/// input of reframe's Anthropic sessions (the host forwards it; <see cref="ShellController.Quotas"/>), the others
+/// from the host's <c>quota.codex</c> (its own quota monitor): the shell reads no credentials and asks no usage API.
 /// </summary>
 public partial class MainWindow
 {
-    /// <summary>LLM Coordinator's usage is read every five minutes (app.ts watchCoordinatorQuota).</summary>
+    /// <summary>The quota is asked for every five minutes (the host reads Codex again when its reading is due).</summary>
     static readonly TimeSpan QuotaPoll = TimeSpan.FromMinutes(5);
 
     QuotaBoard quota => shell.Quotas;
@@ -26,7 +25,6 @@ public partial class MainWindow
     bool? gpuAtStart;
     DispatcherTimer? quotaTimer;
     DateTime quotaReadAt = DateTime.MinValue;
-    bool noCoordinator;
 
     /// <summary>Raised after preferences changed and were saved (S6 applies the text size to the terminals).</summary>
     public event Action<Preferences>? PreferencesApplied;
@@ -130,8 +128,8 @@ public partial class MainWindow
 
     // ---------- quota ----------
 
-    /// <summary>Reads the Coordinator's quota now and every five minutes (while it is installed; after a failed read,
-    /// at the next minute), one read at a time, and shows the "resets in" times anew every minute.</summary>
+    /// <summary>Asks the host for the quota now and every five minutes (after a failed Codex read, at the next minute),
+    /// one ask at a time, and shows the "resets in" times anew every minute.</summary>
     void StartQuota()
     {
         if (services?.Offers("quota") != true) return;
@@ -139,14 +137,14 @@ public partial class MainWindow
         quotaTimer.Tick += async (_, _) =>
         {
             var due = quotaOutcome is null ? QuotaPoll : TimeSpan.FromMinutes(1);
-            if (!noCoordinator && !quotaReading && DateTime.UtcNow - quotaReadAt >= due) await ReadQuotaAsync();
+            if (!quotaReading && DateTime.UtcNow - quotaReadAt >= due) await ReadQuotaAsync();
             else ShowQuota();
         };
         quotaTimer.Start();
         _ = ReadQuotaAsync();
     }
 
-    /// <summary>How the last Coordinator read went (null: it worked).</summary>
+    /// <summary>How the last read went (null: it worked).</summary>
     string? quotaOutcome;
     bool quotaReading;
 
@@ -156,21 +154,13 @@ public partial class MainWindow
         quotaReading = true;
         try
         {
-            var (coordinator, usage, error) = await services.QuotaCodexAsync(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+            var (usage, error) = await services.QuotaAsync(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
             // Logged when it starts failing or fails differently, and when it works again (not every five minutes).
-            var outcome = usage is null ? $"no usage read (Coordinator installed: {coordinator}){(error is null ? "" : $": {error}")}" : null;
+            var outcome = usage is null || error is not null ? $"quota read: {error ?? "no answer"}" : null;
             if (outcome != quotaOutcome)
             {
-                System.Diagnostics.Trace.WriteLine($"quota: {outcome ?? "usage read again"}");
+                System.Diagnostics.Trace.WriteLine($"quota: {outcome ?? "read again"}");
                 quotaOutcome = outcome;
-            }
-            if (!coordinator)
-            {
-                // No Coordinator: nothing to read (as app.ts, which watches only an installed one); the timer goes on
-                // for the status lines' quota.
-                noCoordinator = true;
-                ShowQuota();
-                return;
             }
             quota.ApplyCoordinator(usage, DateTimeOffset.Now.ToUnixTimeMilliseconds());
         }
@@ -181,14 +171,18 @@ public partial class MainWindow
         }
         finally
         {
-            // Counted from the read's end: a slow Coordinator answer does not bring the next read closer.
+            // Counted from the read's end: a slow answer does not bring the next read closer.
             quotaReadAt = DateTime.UtcNow;
             quotaReading = false;
         }
         ShowQuota();
     }
 
-    void ShowQuota() => sidebar.Quota.Show(quota.Shown, Now);
+    void ShowQuota()
+    {
+        quota.Expire(Now);
+        sidebar.Quota.Show(quota.Shown, Now);
+    }
 
     void ShowProxy() => sidebar.Proxy.Show(shell.ProxyState, shell.ProxyAddress, shell.ProxyCheckedAt, shell.ProxyControllable, shell.ProxyBusy, shell.ProxySignedIn);
 

@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::claude_quota::ClaudeQuota;
 use crate::files::Files;
 use crate::hooks::{HookMessage, OPEN_THREAD_EVENT, STATUS_LINE_EVENT};
 use crate::mirror::Mirror;
@@ -261,6 +262,8 @@ pub struct Host {
     warnings_checked: Instant,
     checking: bool,
     registry_readers: RegistryReaders,
+    /// Status lines' Claude quota, written into the profile's quota.json (claude_quota.rs).
+    claude_quota: ClaudeQuota,
 }
 
 /// The threads that read sessions' registry entries: one for entries on this machine and one for those over a WSL
@@ -317,6 +320,7 @@ impl Host {
     }
 
     pub fn new(config: Config, files: Files, inputs: UnboundedSender<Input>) -> Self {
+        let quota_file = files.quota_file();
         Self {
             config,
             files,
@@ -330,7 +334,7 @@ impl Host {
             idle_since: Instant::now(),
             next_serial: 0,
             transcripts: Transcripts::new(),
-            services: Services::new(),
+            services: Services::new(quota_file),
             monitor: Arc::default(),
             changes: Vec::new(),
             flush_scheduled: false,
@@ -340,6 +344,7 @@ impl Host {
             warnings_checked: Instant::now(),
             checking: false,
             registry_readers: RegistryReaders::default(),
+            claude_quota: ClaudeQuota::default(),
         }
     }
 
@@ -1039,6 +1044,9 @@ impl Host {
     // Hooks and time.
 
     fn hook(&mut self, message: HookMessage) {
+        if message.event == STATUS_LINE_EVENT {
+            self.claude_quota.record(&message.payload, &self.files);
+        }
         let claude_id = message
             .payload
             .get("session_id")

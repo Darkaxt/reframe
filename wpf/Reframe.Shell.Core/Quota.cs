@@ -4,9 +4,10 @@ using System.Text.Json.Nodes;
 
 namespace Reframe.Shell.Core;
 
-// Subscription quota windows as their sources report them (a port of src/shared/quota.ts): LLM Coordinator's usage
-// snapshot for Codex and, from Coordinators that observe it too (`providers`), for Claude. The shell reads them through
-// the host's `quota.codex` (docs/ptyhost-protocol.md); it never reads Claude Code's credentials or asks a usage API.
+// Subscription quota windows as their sources report them (a port of src/shared/quota.ts): the host's quota readings
+// (rust/reframe-services/src/usage.rs, in the shape of LLM Coordinator's `usage quota`; an older host's Coordinator
+// snapshot too) for Codex, Claude and Antigravity. The shell reads them through the host's `quota.codex`
+// (docs/ptyhost-protocol.md); it never reads Claude Code's credentials or asks a usage API.
 
 /// <summary>A window: <c>Id</c> stable per source ("five_hour", "codex:10080"); <c>Minutes</c> its length when known;
 /// <c>UsedPercent</c> 0..100; <c>ResetsAt</c> ms since the epoch, when known.</summary>
@@ -79,6 +80,8 @@ public static class Quota
                 var key = source != "antigravity" ? source
                     : window["bucket"] is JsonValue bucket && bucket.GetValueKind() == JsonValueKind.String && bucket.GetValue<string>() == "gemini" ? "gemini" : "antigravity";
                 if (!found.TryGetValue(key, out var entry)) entry = (observedAt, []);
+                // Codex's further limits (other buckets) are not its meters.
+                if (source == "codex" && window["bucket"] is JsonValue other && other.GetValueKind() == JsonValueKind.String && other.GetValue<string>() != "codex") continue;
                 // A window not reported since it reset is unknown, not full: left out.
                 if (window["status"] is JsonValue s && s.GetValueKind() == JsonValueKind.String && s.GetValue<string>() != "current") continue;
                 // Nor one the source's latest reading no longer has (a window of an earlier plan, say): all of a
@@ -165,6 +168,19 @@ public sealed class QuotaBoard
 
     public IReadOnlyList<ProviderQuota> Shown => [.. quotas.Values.OrderBy(q => q.Source, StringComparer.Ordinal).Where(q => q.Windows.Count > 0)];
 
+    /// <summary>Drops the windows whose reset passed by <paramref name="now"/> (ms): not reported since, they are
+    /// unknown, not full. Whether the shown windows changed.</summary>
+    public bool Expire(double now)
+    {
+        var changed = false;
+        foreach (var quota in quotas.Values.ToList())
+        {
+            var left = quota.Windows.Where(w => w.ResetsAt is not { } at || at > now).ToList();
+            if (left.Count != quota.Windows.Count) changed |= Set(quota with { Windows = left });
+        }
+        return changed;
+    }
+
     public bool Set(ProviderQuota next)
     {
         var before = quotas.GetValueOrDefault(next.Source);
@@ -181,7 +197,8 @@ public sealed class QuotaBoard
     }
 
     /// <summary>A <c>quota.codex</c> answer's usage, read at <paramref name="now"/>: whether the shown windows changed.
-    /// No usage (the read failed) changes nothing: what was shown stays until a read works again.</summary>
+    /// No usage (the read failed) changes nothing: what was shown stays until a read works again. Codex is shown as of
+    /// its reading (an older Coordinator's buckets: as of the read); a reading without a current Codex window clears it.</summary>
     public bool ApplyCoordinator(JsonNode? usage, double now)
     {
         if (usage is null) return false;
@@ -195,7 +212,9 @@ public sealed class QuotaBoard
         {
             codex = [];
         }
-        if (codex.Count > 0) changed |= Set(new ProviderQuota("codex", codex, now));
+        var at = Quota.ParseCoordinatorProviders(usage).TryGetValue("codex", out var read) ? read.At : now;
+        if (codex.Count > 0) changed |= Set(new ProviderQuota("codex", codex, at));
+        else if (quotas.ContainsKey("codex")) changed |= Set(new ProviderQuota("codex", [], now));
         if (Quota.ParseCoordinatorProviders(usage).TryGetValue("claude", out var claude)
             && Quota.CoordinatorQuotaIsNewer(quotas.GetValueOrDefault("claude"), claude))
             changed |= Set(new ProviderQuota("claude", claude.Windows, claude.At));

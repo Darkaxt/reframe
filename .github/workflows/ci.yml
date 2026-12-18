@@ -19,8 +19,6 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p reframe-host
-      # The conformance tests' stand-in for LLM Coordinator (never the real one).
-      - run: cargo build --release --locked -p reframe-services --example fake-coordinator
       # The host as the package ships it (maintenance/package-shell.ps1): reframe-host.exe (static CRT,
       # rust/.cargo/config.toml) with node-pty's bundled ConPTY (conpty.dll, OpenConsole.exe) beside it.
       - name: Stage the host with its ConPTY
@@ -35,11 +33,6 @@ jobs:
         with:
           name: reframe-host
           path: rust/dist-host/
-          if-no-files-found: error
-      - uses: actions/upload-artifact@v7.0.2
-        with:
-          name: fake-coordinator
-          path: rust/target/release/examples/fake-coordinator.exe
           if-no-files-found: error
 
   # The native WPF shell (wpf/): a client of the same PTY host, and since the cutover (S14) the release's app.

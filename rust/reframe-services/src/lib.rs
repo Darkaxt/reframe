@@ -1,6 +1,6 @@
 //! What the PTY host's `quota`, `clients` and `launch` services read (docs/ptyhost-protocol.md, "Services"), as
-//! reframe's TypeScript reads it: the Codex quota from LLM Coordinator's native client and whether the user's Claude
-//! Code settings have a status line (src/main/quota.ts), the adopted clients verified by hash
+//! reframe's TypeScript reads it: the subscription quota (usage.rs, reframe's own monitor, which keeps its readings in
+//! the profile's quota.json) and whether the user's Claude Code settings have a status line (src/main/quota.ts), the adopted clients verified by hash
 //! (src/main/client-adoption.ts) and the direct start's reframe-config.json (src/main/launch-config.ts). Besides reframe's state.json
 //! (state.rs, written as src/main/state/store.ts writes it), nothing here writes or changes the environment; reframe
 //! applies what it is told. Except, for the `cleanup`, `wsl` and `history` services: removing reframe's old drops and
@@ -15,6 +15,7 @@ pub mod launch;
 pub mod quota;
 pub mod spawn_plan;
 pub mod state;
+pub mod usage;
 pub mod wsl;
 
 use std::fs;

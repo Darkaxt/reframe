@@ -134,6 +134,30 @@ public class QuotaTests
         Assert.Equal([new QuotaWindow("codex:10080", 10080, 1, 1796889606000)], Quota.ParseCoordinatorProviders(answer)["codex"].Windows);
     }
 
+    [Fact]
+    public void Codex_is_shown_as_of_its_reading_and_lapsed_windows_go()
+    {
+        var answer = J("""
+            {"schema":1,"providers":[
+              {"id":"codex","state":"available","observedAt":1796290314.0,"windows":[
+                {"id":"weekly","bucket":"codex","status":"current","remainingPercent":60.0,"resetsAt":1796889606.0,"windowMinutes":10080},
+                {"id":"other-weekly","bucket":"other","status":"current","remainingPercent":1.0,"resetsAt":1796889606.0,"windowMinutes":10080}]}]}
+            """);
+        var board = new QuotaBoard();
+        Assert.True(board.ApplyCoordinator(answer, 1796290999000));
+        var codex = Assert.Single(board.Shown);
+        Assert.Equal(1796290314000, codex.At);
+        Assert.Equal([new QuotaWindow("codex:10080", 10080, 40, 1796889606000)], codex.Windows);
+        // Its reset passed without a newer reading: not shown as it was.
+        Assert.False(board.Expire(1796889606000 - 1));
+        Assert.True(board.Expire(1796889606000));
+        Assert.Empty(board.Shown);
+        // A reading without a current Codex window clears what was shown.
+        board.ApplyCoordinator(answer, 1796290999000);
+        Assert.True(board.ApplyCoordinator(J(answer.ToJsonString().Replace("\"current\"", "\"not_reported\"")), 1796291000000));
+        Assert.Empty(board.Shown);
+    }
+
     const string Antigravity = """
         {"ok":true,"quota":{"providers":[
           {"id":"antigravity","state":"available","observedAt":1795547818.5,"windows":[

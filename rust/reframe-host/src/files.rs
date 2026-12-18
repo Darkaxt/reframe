@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{HOST_KIND, PROTOCOL_VERSION};
 
+#[derive(Clone)]
 pub struct Files {
     dir: PathBuf,
     descriptor: PathBuf,
@@ -23,6 +24,11 @@ impl Files {
             descriptor: dir.join("hosts").join(format!("{pid}.json")),
             pid,
         }
+    }
+
+    /// The profile's quota readings (`<profile>/quota.json`; this folder is the profile's `ptyhost`).
+    pub fn quota_file(&self) -> PathBuf {
+        reframe_services::usage::file_in(self.dir.parent().unwrap_or(&self.dir))
     }
 
     /// The profile's token (made by reframe before it starts a host).
