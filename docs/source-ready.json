@@ -1,24 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "675a816a7765eced95d7e689704cef2a142ed3a7",
-  "scope": "Maintenance stop waits for the app's wake-up task check",
+  "sourceBase": "08d5353ca743ace14e6e1192d131e2a9a85d2b8f",
+  "scope": "Maintenance stop waits for the wake-up check's console host",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.233.md",
-      "sha256": "5e7ba3da7c12087e64bad33bcb3b274eac37367684fd3e0847414306e4dcdaa3"
-    },
-    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
-    },
-    {
-      "file": "maintenance/windows/stop-managed.ps1",
-      "sha256": "d1917f9ab0ec9ff4df90f1c01376cec3ba8cf4df7e7e533cb5f111948df11287"
     },
     {
       "file": "package.json",

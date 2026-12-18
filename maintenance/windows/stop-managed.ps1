@@ -22,7 +22,7 @@ $processes=@(Get-CimInstance Win32_Process)
 # processes are handled below, and a Claude CLI installed and launched elsewhere may keep running.
 $coupled=@(Get-ReframeClients (Split-Path -Parent ([IO.Path]::GetFullPath($ActivePath)))|Where-Object {$_.ExecutablePath -cne $active.executable})
 if(-not $KeepSessions -and $coupled.Count){throw "Claude work remains; preserve it: $($coupled|ConvertTo-Json -Compress)"}
-$owned=@($primary);$ids=@($primary.Id);$hosts=@();$helpers=@();$helperIds=@()
+$owned=@($primary);$ids=@($primary.Id);$hosts=@();$helpers=@();$helperIds=@();$wakeIds=@()
 do {
  $children=@($processes|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids -and $_.ProcessId -notin $hosts})
  foreach($child in $children){
@@ -32,10 +32,12 @@ do {
   # auth status, at most 20 s) and their children: they end by themselves, and are waited for below.
   # Its wake-up task check (ShellController.Tasks Schtasks: the system schtasks.exe, started by the app itself, on its
   # own "Reframe wake-up <12 hex>" task only (ScheduledTasks.WakeTaskName), at most 10 s) is waited for too. It is no
-  # parent to trust: a child it started is checked like any other.
-  if($child.Name -ieq 'schtasks.exe' -and $child.ParentProcessId -eq $primary.Id -and $child.ExecutablePath -ieq (Join-Path ([Environment]::SystemDirectory) 'schtasks.exe') -and $child.CommandLine -cmatch '^\S*(?i:schtasks(\.exe)?)"?\s+/(Query|Delete|Create)\s+/TN\s+"Reframe wake-up [0-9a-f]{12}"(\s|$)'){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$ids+=$child.ProcessId;continue}
+  # parent to trust: of its children only its console host (the system conhost.exe Windows starts for a console
+  # program, even a windowless one) is waited for with it; any other is checked like any other child.
+  if($child.Name -ieq 'schtasks.exe' -and $child.ParentProcessId -eq $primary.Id -and $child.ExecutablePath -ieq (Join-Path ([Environment]::SystemDirectory) 'schtasks.exe') -and $child.CommandLine -cmatch '^\S*(?i:schtasks(\.exe)?)"?\s+/(Query|Delete|Create)\s+/TN\s+"Reframe wake-up [0-9a-f]{12}"(\s|$)'){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$wakeIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
+  if($child.Name -ieq 'conhost.exe' -and $child.ParentProcessId -in $wakeIds -and $child.ExecutablePath -ieq (Join-Path ([Environment]::SystemDirectory) 'conhost.exe')){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$ids+=$child.ProcessId;continue}
   if($child.Name -ieq 'agy.exe' -or $child.Name -ieq 'claude-code-proxy.exe' -or $child.ParentProcessId -in $helperIds){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$helperIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
-  if($child.ExecutablePath -cne $active.executable){throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath); inspect its lifecycle first."}
+  if($child.ExecutablePath -cne $active.executable){$parent=$processes|Where-Object {$_.ProcessId -eq $child.ParentProcessId}|Select-Object -First 1;throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath), started by $(if($parent){$parent.Name}else{'?'}) $($child.ParentProcessId); inspect its lifecycle first."}
   $handle=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue
   if($handle){if($handle.Path -cne $active.executable -or $handle.StartTime.ToUniversalTime().Ticks -lt $primary.StartTime.ToUniversalTime().Ticks){throw 'Child identity differs'};$owned+=$handle}
   $ids+=$child.ProcessId
