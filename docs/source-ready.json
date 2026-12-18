@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "675b397f73efbf700c734920fba8939d417dc9f5",
+  "sourceBase": "b1c4bbdc62bc2792ce95ed9dee919c4446cedada",
   "scope": "Reframe reads the subscription quota itself",
   "inputHashes": [
     {
@@ -37,12 +37,20 @@
       "sha256": "c8092f763db03d41b5ce5ea90ac911d4cdfd583daeaad37a500e67ace2016444"
     },
     {
+      "file": "rust/reframe-host/src/claude_quota.rs",
+      "sha256": "92427037a2f2a57c8a9fbe287a0df132295491d8493906900da2797ed1b8d989"
+    },
+    {
       "file": "rust/reframe-host/src/files.rs",
       "sha256": "5b53db3b8ee74b58bd04a3b2f3a72bdc86788d375ed94f6f566f98c8697d5285"
     },
     {
       "file": "rust/reframe-host/src/host.rs",
-      "sha256": "b0999f83bb7ca3fa8197dba56e8dea977eed936e5d32197a0cf668097d99e949"
+      "sha256": "dd25b459ada4f7a0d94e7c50d6a214170105e6c1029cf1bf624a883f83ef3c19"
+    },
+    {
+      "file": "rust/reframe-host/src/main.rs",
+      "sha256": "e8e1fa122a0e34cffab176273e6af89707359e08a070ddaa7a3454f571f5b78f"
     },
     {
       "file": "rust/reframe-host/src/services.rs",
@@ -66,11 +74,11 @@
     },
     {
       "file": "rust/reframe-services/src/usage.rs",
-      "sha256": "30677d69d348b6f22140f15874ab62c2bc0f21170798b3bde47a5de677a4cc8c"
+      "sha256": "4c4c425583f0b7b6679b1a4fc7a74f8cd466e87ecf411d429cdccf519e77ef78"
     },
     {
       "file": "rust/reframe-services/src/usage/tests.rs",
-      "sha256": "82863b4f1914ecfe39e708b06bf0b4f87eb9d623cb50c223e609593cd2a3e83e"
+      "sha256": "420500989ca6f7f600eeb150275599c2c6dab529f71619f0b5613ed42753111f"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",

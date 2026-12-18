@@ -103,6 +103,7 @@ fn save(file: &Path, store: &Value) -> std::io::Result<()> {
 
 /// A lock: the sidecar file `path` held open without sharing, so that no other process or thread opens it until this
 /// is dropped (a holder that dies releases it with its handles). The file itself stays.
+#[derive(Debug)]
 struct Lock(#[allow(dead_code)] fs::File);
 
 /// Takes the lock `path`, waiting up to `wait` while another holds it.
