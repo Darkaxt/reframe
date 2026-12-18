@@ -27,7 +27,13 @@ $system=[Environment]::SystemDirectory
 $primaryRow=$processes|Where-Object {$_.ProcessId -eq $primary.Id}|Select-Object -First 1
 # A sampled row's process, if it still runs: a live process with that id but another start time reused the id after the
 # sampled one exited, so it is not adopted (an exited helper needs no wait).
-function Get-SampledHandle($row){$h=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue;if($h -and $row.CreationDate -and [long][math]::Floor($h.StartTime.ToUniversalTime().Ticks/10) -eq [long][math]::Floor($row.CreationDate.ToUniversalTime().Ticks/10)){$h}}
+function Get-Microseconds([datetime]$at){$t=$at.ToUniversalTime().Ticks;$t-($t%10L)}
+function Get-SampledHandle($row){
+ $h=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+ if(-not $h -or -not $row.CreationDate){return}
+ try{$started=$h.StartTime}catch{return}
+ if($started -and (Get-Microseconds $started) -eq (Get-Microseconds $row.CreationDate)){$h}
+}
 function Stop-Unknown($child){$parent=$processes|Where-Object {$_.ProcessId -eq $child.ParentProcessId}|Select-Object -First 1;throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath), started by $(if($parent){$parent.Name}else{'?'}) $($child.ParentProcessId); inspect its lifecycle first."}
 do {
  $children=@($processes|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids -and $_.ProcessId -notin $hosts})
@@ -47,7 +53,7 @@ do {
   # Its wake-up task check (ShellController.Tasks Schtasks: the system schtasks.exe, started by the app itself, on its
   # own "Reframe wake-up <12 hex>" task only (ScheduledTasks.WakeTaskName), at most 10 s, started after the app) is
   # waited for too. It is no parent to trust: see its children above.
-  if($child.Name -ieq 'schtasks.exe' -and $child.ParentProcessId -eq $primary.Id -and $primaryRow -and $child.CreationDate -and $child.CreationDate -ge $primaryRow.CreationDate -and $child.ExecutablePath -ieq (Join-Path $system 'schtasks.exe') -and $child.CommandLine -cmatch '^\S*(?i:schtasks(\.exe)?)"?\s+/(Query|Delete|Create)\s+/TN\s+"Reframe wake-up [0-9a-f]{12}"(\s|$)'){$h=Get-SampledHandle $child;if($h){$helpers+=$h};$wakeIds+=$child.ProcessId;$wakeRows[[int]$child.ProcessId]=$child;$ids+=$child.ProcessId;continue}
+  if($child.Name -ieq 'schtasks.exe' -and $child.ParentProcessId -eq $primary.Id -and $primaryRow -and $primaryRow.CreationDate -and $child.CreationDate -and $child.CreationDate -ge $primaryRow.CreationDate -and $child.ExecutablePath -ieq (Join-Path $system 'schtasks.exe') -and $child.CommandLine -cmatch '^\S*(?i:schtasks(\.exe)?)"?\s+/(Query|Delete|Create)\s+/TN\s+"Reframe wake-up [0-9a-f]{12}"(\s|$)'){$h=Get-SampledHandle $child;if($h){$helpers+=$h};$wakeIds+=$child.ProcessId;$wakeRows[[int]$child.ProcessId]=$child;$ids+=$child.ProcessId;continue}
   if($child.Name -ieq 'agy.exe' -or $child.Name -ieq 'claude-code-proxy.exe' -or $child.ParentProcessId -in $helperIds){$h=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue;if($h){$helpers+=$h};$helperIds+=$child.ProcessId;$ids+=$child.ProcessId;continue}
   if($child.ExecutablePath -cne $active.executable){Stop-Unknown $child}
   $handle=Get-Process -Id $child.ProcessId -ErrorAction SilentlyContinue

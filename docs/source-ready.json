@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "36ded253b6b5c6a5ebdd683e77c23a12d3468956",
+  "sourceBase": "0369d3d1fb49084f9dc54c242af7303f5788bc2a",
   "scope": "Maintenance stop waits for the wake-up check's console host",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.234.md",
-      "sha256": "128862fb7fca3837b81df95a48952c8f1230f18efdce5edd5059751beed6ecb2"
+      "sha256": "0c079f095455c7d9d144eaf5dfb5c828aef7e2422626523fb3ecb0da5916543b"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,7 +18,7 @@
     },
     {
       "file": "maintenance/windows/stop-managed.ps1",
-      "sha256": "557e38bdceebb42e56c825e12ba5970823b6f0dca2638f9c31b203bbf98f2eed"
+      "sha256": "b9b44d726b3a51492ebe3dcdb6197b1e20f3e1d06285b0ac2de21798b1105612"
     },
     {
       "file": "package.json",
