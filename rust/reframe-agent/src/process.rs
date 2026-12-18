@@ -283,9 +283,14 @@ fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {
     rx
 }
 
+mod discovery;
 mod resources;
+mod search;
 
 struct Server {
+    name: String,
+    watch_tools: bool,
+    dirty: bool,
     resources: bool,
     tools: bool,
     _child: OwnedChild,
@@ -331,16 +336,8 @@ impl Server {
             if frame["jsonrpc"] != "2.0" {
                 return Err("invalid MCP JSON-RPC version".into());
             }
-            if let Some(method) = frame.get("method").and_then(Value::as_str) {
-                if let Some(server_id) = frame.get("id") {
-                    let mut reply = json!({"jsonrpc":"2.0","id":server_id});
-                    if method == "ping" {
-                        reply["result"] = json!({});
-                    } else {
-                        reply["error"] = json!({"code":-32601,"message":"Method not supported"});
-                    }
-                    self.send(&reply, until, cancel)?;
-                }
+            if frame.get("method").is_some() {
+                self.notification(&frame, until, cancel)?;
                 continue;
             }
             if frame["id"].as_u64() != Some(id) {
@@ -353,7 +350,7 @@ impl Server {
         }
     }
 
-    fn open(root: &Path, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
+    fn open(root: &Path, name: &str, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
         let config = config.as_object().ok_or("expected MCP server configuration object")?;
         if config
             .keys()
@@ -381,6 +378,9 @@ impl Server {
         let (writer, write_errors) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let frames = read_frames(child.0.stdout.take().expect("piped stdout"));
         let mut server = Self {
+            name: name.into(),
+            dirty: false,
+            watch_tools: false,
             resources: false,
             tools: false,
             _child: child,
@@ -396,6 +396,7 @@ impl Server {
         }
         server.resources = result["capabilities"]["resources"].is_object();
         server.tools = result["capabilities"]["tools"].is_object();
+        server.watch_tools = result["capabilities"]["tools"]["listChanged"] == true;
         server.send(
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             until,
@@ -425,6 +426,7 @@ fn message_bytes(value: &Value) -> Result<Vec<u8>> {
 }
 
 struct Tool {
+    always: bool,
     server: usize,
     remote: String,
     schema: Value,
@@ -439,6 +441,9 @@ struct Hook {
 
 #[derive(Default)]
 pub struct Extensions {
+    pending: Option<discovery::Pending>,
+    selected: std::collections::HashSet<String>,
+    updated: bool,
     root: PathBuf,
     servers: Vec<Option<Server>>,
     resource_servers: std::collections::BTreeMap<String, usize>,
@@ -618,53 +623,14 @@ impl Extensions {
             if !tool_component(name) || name.len() > 64 || name.contains("__") {
                 return Err("invalid MCP server name".into());
             }
-            let mut server = Server::open(&ext.root, config, until, cancel).map_err(|e| format!("MCP {name}: {e}"))?;
+            let mut server =
+                Server::open(&ext.root, name, config, until, cancel).map_err(|e| format!("MCP {name}: {e}"))?;
+            let index = ext.servers.len();
             if server.resources {
-                ext.resource_servers.insert(name.clone(), ext.servers.len());
+                ext.resource_servers.insert(name.clone(), index);
             }
-            if !server.tools {
-                ext.servers.push(Some(server));
-                continue;
-            }
-            let mut params = json!({});
-            let mut done = false;
-            for _ in 0..16 {
-                let result = server.request("tools/list", params, until, cancel)?;
-                for tool in result["tools"].as_array().ok_or("missing MCP tool list")? {
-                    let remote = tool["name"]
-                        .as_str()
-                        .filter(|name| tool_component(name))
-                        .ok_or("invalid MCP tool name")?;
-                    let local = format!("mcp__{name}__{remote}");
-                    if ext.tools.len() >= MAX_TOOLS
-                        || local.len() > 64
-                        || ext.tools.iter().any(|tool| tool.schema["name"] == local)
-                    {
-                        return Err("too many, duplicate or oversized MCP tool names".into());
-                    }
-                    if !tool["inputSchema"].is_object() || tool["inputSchema"]["type"] != "object" {
-                        return Err("MCP tool requires an object inputSchema".into());
-                    }
-                    let schema = json!({"name":local,"description":tool["description"].as_str().unwrap_or(""),"input_schema":tool["inputSchema"]});
-                    message_bytes(&schema)?;
-                    ext.tools.push(Tool {
-                        server: ext.servers.len(),
-                        remote: remote.to_owned(),
-                        schema,
-                    });
-                }
-                match result.get("nextCursor") {
-                    None => {
-                        done = true;
-                        break;
-                    }
-                    Some(cursor) if cursor.is_string() => params = json!({"cursor":cursor}),
-                    _ => return Err("invalid MCP pagination cursor".into()),
-                }
-            }
-            if !done {
-                return Err("MCP tool list exceeded pagination limit".into());
-            }
+            ext.tools
+                .extend(server.discover(index, MAX_TOOLS - ext.tools.len(), until, cancel)?);
             ext.servers.push(Some(server));
         }
         Ok(ext)
@@ -688,13 +654,17 @@ impl Extensions {
             .find(|t| t.schema["name"] == name)
             .ok_or("unknown MCP tool")?;
         let server = &mut self.servers[tool.server];
+        let until = Instant::now() + RPC_TIMEOUT;
+        let live = server.as_mut().ok_or("MCP server is disconnected")?;
+        if let Err(error) = live.drain(until, cancel) {
+            *server = None;
+            return Err(error);
+        }
+        if live.dirty {
+            return Err("MCP tool list changed; call not dispatched, review the refreshed tools".into());
+        }
         let params = json!({"name":tool.remote,"arguments":input});
-        let result = server.as_mut().ok_or("MCP server is disconnected")?.request(
-            "tools/call",
-            params,
-            Instant::now() + RPC_TIMEOUT,
-            cancel,
-        );
+        let result = live.request("tools/call", params, until, cancel);
         let result = match result {
             Ok(result) => result,
             Err(error) => {

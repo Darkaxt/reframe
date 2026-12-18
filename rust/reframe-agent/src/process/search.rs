@@ -1,0 +1,184 @@
+//! OpenClaude ToolSearchTool.ts and prompt.ts @ 2fb88b8, scoped to approved stdio MCP tools.
+use super::*;
+use crate::permissions::{Decision, Policy};
+use std::collections::HashSet;
+
+fn matches<'a>(input: &Value, tools: &[&'a Tool]) -> Result<Vec<&'a Tool>> {
+    let query = input["query"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 1024)
+        .ok_or("Expected a nonempty search query up to 1024 bytes")?
+        .to_lowercase();
+    let limit = input
+        .get("max_results")
+        .map_or(Some(5), Value::as_u64)
+        .filter(|n| (1..=128).contains(n))
+        .ok_or("Expected max_results from 1 to 128")? as usize;
+    let name = |tool: &'a Tool| tool.schema["name"].as_str().unwrap_or_default();
+    if let Some(requested) = query.strip_prefix("select:") {
+        let mut seen = HashSet::new();
+        return Ok(requested
+            .split(',')
+            .map(str::trim)
+            .filter(|s| seen.insert(*s))
+            .filter_map(|s| tools.iter().copied().find(|t| name(t).eq_ignore_ascii_case(s)))
+            .collect());
+    }
+    if let Some(tool) = tools.iter().copied().find(|t| name(t).eq_ignore_ascii_case(&query)) {
+        return Ok(vec![tool]);
+    }
+    if query.starts_with("mcp__") && query.len() > 5 {
+        let prefix: Vec<_> = tools
+            .iter()
+            .copied()
+            .filter(|t| name(t).to_ascii_lowercase().starts_with(&query))
+            .take(limit)
+            .collect();
+        if !prefix.is_empty() {
+            return Ok(prefix);
+        }
+    }
+    let terms: Vec<_> = query
+        .split_whitespace()
+        .map(|s| match s.strip_prefix('+') {
+            Some(term) if !term.is_empty() => (true, term),
+            _ => (false, s),
+        })
+        .collect();
+    if terms.len() > 32 {
+        return Err("Too many search terms".into());
+    }
+    let patterns = terms
+        .iter()
+        .map(|(_, term)| regex::Regex::new(&format!(r"\b{}\b", regex::escape(term))).map_err(|e| e.to_string()))
+        .collect::<Result<Vec<_>>>()?;
+    let mut ranked = Vec::new();
+    'candidate: for &tool in tools {
+        let lower = name(tool).trim_start_matches("mcp__").to_ascii_lowercase();
+        let parts: Vec<_> = lower.split('_').filter(|s| !s.is_empty()).collect();
+        let description = tool.schema["description"].as_str().unwrap_or_default().to_lowercase();
+        let mut score = 0;
+        for (&(required, term), pattern) in terms.iter().zip(&patterns) {
+            let points = if parts.contains(&term) {
+                12
+            } else if parts.iter().any(|p| p.contains(term)) {
+                6
+            } else {
+                0
+            };
+            let desc = pattern.is_match(&description);
+            if required && points == 0 && !desc {
+                continue 'candidate;
+            }
+            score += points + if desc { 2 } else { 0 };
+        }
+        if score > 0 {
+            ranked.push((score, tool));
+        }
+    }
+    ranked.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+    Ok(ranked.into_iter().take(limit).map(|(_, t)| t).collect())
+}
+
+impl Extensions {
+    fn searchable(&self, policy: &Policy) -> Vec<&Tool> {
+        self.tools
+            .iter()
+            .filter(|t| self.servers[t.server].as_ref().is_some_and(|s| !s.dirty))
+            .filter(|t| policy.decide(t.schema["name"].as_str().unwrap_or_default(), &json!({})) != Decision::Deny)
+            .collect()
+    }
+    pub fn available(&self, policy: &Policy) -> Vec<Value> {
+        if policy.decide("ToolSearch", &json!({})) == Decision::Deny {
+            return self.schemas();
+        }
+        let candidates = self.searchable(policy);
+        let mut tools = Vec::new();
+        let mut deferred = Vec::new();
+        for tool in candidates {
+            let name = tool.schema["name"].as_str().unwrap_or_default();
+            if tool.always || self.selected.contains(name) {
+                tools.push(tool.schema.clone());
+            } else {
+                deferred.push(name);
+            }
+        }
+        if !self.resource_servers.is_empty() {
+            tools.extend(resources::schemas());
+        }
+        if self.pending.is_some() || !self.tools.is_empty() {
+            let names = if self.pending.is_some() {
+                "Approved MCP servers are connecting. Search to await discovery.".to_owned()
+            } else {
+                deferred.join(", ")
+            };
+            tools.push(json!({"name":"ToolSearch","description":format!("Load MCP schemas for the next request. Use select:name1,name2, keywords, or +required terms. Deferred tools: {names}"),"input_schema":{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","minimum":1,"maximum":128,"description":"Default 5"}},"required":["query"],"additionalProperties":false}}));
+        }
+        tools
+    }
+    pub fn search(&mut self, policy: &Policy, input: &Value, cancel: &AtomicBool) -> Result<String> {
+        self.finish_discovery(true, cancel)?;
+        let tools = self.searchable(policy);
+        let found = matches(input, &tools)?;
+        if found.is_empty() {
+            return Ok("No matching deferred tools found".into());
+        }
+        let mut out = String::from("<functions>\n");
+        let mut names = Vec::new();
+        for t in found {
+            let schema = &t.schema;
+            let line =
+                json!({"name":schema["name"],"description":schema["description"],"parameters":schema["input_schema"]})
+                    .to_string()
+                    .replace('<', "\\u003c");
+            if out.len() + line.len() + 50 > INPUT {
+                return Err("Matched schemas exceed 64 KiB; narrow the search".into());
+            }
+            out.push_str(&format!("<function>{line}</function>\n"));
+            names.push(schema["name"].as_str().unwrap().to_owned());
+        }
+        out.push_str("</functions>");
+        self.selected.extend(names);
+        self.updated = true;
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn approved_discovery_search_and_policy_are_bound_to_the_current_generation() {
+        let dir = tempfile::tempdir().unwrap();
+        let cancel = AtomicBool::new(false);
+        let config = json!({"mcpServers":{"fixture":{"command":"pwsh","args":["-NoProfile","-NonInteractive","-Command",include_str!("../../tests/discovery.ps1")]}}});
+        let mut ext = Extensions::begin(dir.path(), &config, &cancel).unwrap();
+        let policy = Policy::parse(&json!({"permissions":{"deny":["mcp__fixture__second"]}})).unwrap();
+        assert_eq!(ext.available(&policy)[0]["name"], "ToolSearch");
+        let found = ext
+            .search(&policy, &json!({"query":"+fixture before"}), &cancel)
+            .unwrap();
+        assert!(found.contains("mcp__fixture__before"));
+        assert!(ext.refresh(&cancel).unwrap());
+        assert_eq!(ext.available(&policy)[0]["name"], "mcp__fixture__before");
+        ext.run("mcp__fixture__before", &json!({}), &cancel).unwrap();
+        assert_eq!(
+            ext.search(&policy, &json!({"query":"before"}), &cancel).unwrap(),
+            "No matching deferred tools found"
+        );
+        assert!(ext.refresh(&cancel).unwrap());
+        let tools = ext.available(&policy);
+        assert_eq!(tools.len(), 1);
+        assert!(!tools[0].to_string().contains("second"));
+        let selection = ext
+            .search(
+                &policy,
+                &json!({"query":"select:mcp__fixture__second,mcp__fixture__after"}),
+                &cancel,
+            )
+            .unwrap();
+        assert!(!selection.contains("second"));
+        assert!(selection.contains("mcp__fixture__after"));
+    }
+}

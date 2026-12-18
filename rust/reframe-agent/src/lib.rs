@@ -184,7 +184,11 @@ impl Session {
                 return Err("Extension configuration not approved".into());
             }
             self.active()?;
-            self.extensions = process::Extensions::open(&self.root, &config, &self.cancel)?;
+            self.extensions = if self.policy.decide("ToolSearch", &json!({})) == permissions::Decision::Deny {
+                process::Extensions::open(&self.root, &config, &self.cancel)?
+            } else {
+                process::Extensions::begin(&self.root, &config, &self.cancel)?
+            };
         }
         self.configured = true;
         Ok(())
@@ -366,6 +370,7 @@ impl Session {
                 "ListMcpResourcesTool" | "ListMcpResourceTemplatesTool" | "ReadMcpResourceTool" => {
                     self.extensions.resource(name, input, &self.cancel)
                 }
+                "ToolSearch" if !child => self.extensions.search(&self.policy, input, &self.cancel),
                 _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
                 _ => ui.call(name, input),
             }
@@ -676,12 +681,7 @@ impl Session {
             tools.push(question::schema());
             tools.extend(plan::schemas());
         }
-        tools.extend(self.extensions.schemas());
         tools.extend(ui.schemas());
-        let mut names = HashSet::new();
-        if !tools.iter().all(|t| names.insert(&t["name"])) {
-            return Err("Conflicting tool names".into());
-        }
         let mut failures = HashMap::<String, usize>::new();
         let mut registered_mode = None;
         let mut available = Vec::new();
@@ -689,10 +689,19 @@ impl Session {
             if self.history.should_compact(&self.provider.model, 480_000) {
                 self.compact(ui, "auto")?;
             }
-            // Recompute after transitions, including a rejected exit. Never let
-            // a new mode expand the tools authorized for an earlier batch.
-            if registered_mode != Some(self.history.plan.active) {
-                available = tools.iter().filter(|t| self.visible(t)).cloned().collect();
+            // Install only complete generations at a model boundary. Calls in
+            // an earlier batch can never acquire a newly advertised tool.
+            if self.extensions.refresh(&self.cancel)? || registered_mode != Some(self.history.plan.active) {
+                available = tools
+                    .iter()
+                    .cloned()
+                    .chain(self.extensions.available(&self.policy))
+                    .filter(|t| self.visible(t))
+                    .collect();
+                let mut names = HashSet::new();
+                if !available.iter().all(|t| names.insert(&t["name"])) {
+                    return Err("Conflicting tool names".into());
+                }
                 registered_mode = Some(self.history.plan.active);
             }
             let mut answer = self.query(&self.history.messages, &available, ui)?;
