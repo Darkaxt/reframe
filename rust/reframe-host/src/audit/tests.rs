@@ -52,6 +52,16 @@ fn seats_follow_the_floors() {
         100.0,
     );
     assert_eq!((monthly.eligible, monthly.weekly), (true, Some(99.0)));
+    // Only the main limit counts: a further Codex limit (another bucket) neither replaces nor blocks it.
+    let mut other = window(10080.0, 1.0, 9500.0);
+    other["bucket"] = json!("codex_other");
+    let mut main = window(10080.0, 70.0, 9000.0);
+    main["bucket"] = json!("codex");
+    let buckets = seat_status(
+        Some(&json!({ "id": "codex", "state": "available", "windows": [main, other] })),
+        100.0,
+    );
+    assert_eq!((buckets.eligible, buckets.weekly), (true, Some(70.0)));
     // A seat above its floors wins over a credited one with more weekly left (its short window is spent).
     let healthy = SeatStatus {
         weekly: Some(40.0),

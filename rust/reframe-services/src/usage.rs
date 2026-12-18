@@ -7,17 +7,19 @@
 //!   status line inbox for Claude Code run outside reframe);
 //! - Antigravity: LLM Coordinator's agy status line inbox (agy's own status line command writes it).
 //!
-//! The latest observation of each window is kept in `<profile>/quota.json`, which the host (the shell's meters) and the
-//! thread tools (request_audit) share. [`summary`] answers with the shape of `coordinator-client usage quota`
-//! (`providers[]` with `windows`, `state`, `resetCredits`). A window whose reset passed without a newer observation is
-//! `not_reported`, never current or unused.
+//! The latest observation of each window is kept in `<profile>/quota.json`, which the host (the shell's meters and the
+//! status lines) and the thread tools (request_audit) share: each writer changes it under a short lock file, re-reading
+//! it first, so no writer's observation is lost; one Codex read runs at a time per profile. [`summary`] answers with the
+//! shape of `coordinator-client usage quota` (`providers[]` with `windows`, `state`, `resetCredits`). A window whose
+//! reset passed without a newer observation is `not_reported`, never current or unused.
 
 use std::fs;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde_json::{json, Map, Value};
 
@@ -25,7 +27,7 @@ use serde_json::{json, Map, Value};
 pub const FILE: &str = "quota.json";
 /// A Codex reading older than this is read again when the quota is asked for.
 pub const CODEX_REREAD: f64 = 240.0;
-/// A failed Codex read is not tried again before this.
+/// A failed Codex read is not tried again before this (counted from its end).
 const RETRY_AFTER: f64 = 60.0;
 /// A Codex reading counts as available this long (the Coordinator's five minutes).
 const CODEX_FRESH: f64 = 300.0;
@@ -37,8 +39,13 @@ pub const CODEX_TIMEOUT: Duration = Duration::from_secs(30);
 pub const COORDINATOR_INBOX: &str = "D:/Tools/llm-coordinator/runtime/usage/inbox";
 const CLAUDE_INBOX: &str = "claude-statusline.json";
 const ANTIGRAVITY_INBOX: &str = "antigravity-statusline.json";
-/// Larger inbox or answer lines are refused.
+/// Larger inbox files or answer lines are refused.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
+/// How long a writer waits for the store's lock, and when a lock left behind (a writer that died) is taken over.
+const LOCK_WAIT: Duration = Duration::from_secs(2);
+const LOCK_STALE: Duration = Duration::from_secs(10);
+/// A Codex read's lock is taken over after this (a reader that died): its whole deadline and more.
+const REFRESH_STALE: Duration = Duration::from_secs(CODEX_TIMEOUT.as_secs() + 30);
 
 fn number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite())
@@ -50,14 +57,15 @@ fn seconds(value: &Value) -> Option<f64> {
 }
 
 pub fn now() -> f64 {
-    std::time::SystemTime::now()
+    SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs_f64()
 }
 
 /// The store: `{ schema: 1, providers: { <id>: { windows: { "<bucket>:<minutes>": { bucket, window, reset, at,
-/// used } }, readAt?, failedAt?, plan?, credits?, resetCredits? } } }`. A missing or unreadable file is an empty store.
+/// used } }, readAt?, failedAt?, error?, plan?, credits?, resetCredits? } } }`. A missing or unreadable file is an empty
+/// store.
 pub fn load(file: &Path) -> Value {
     fs::read(file)
         .ok()
@@ -66,16 +74,73 @@ pub fn load(file: &Path) -> Value {
         .unwrap_or_else(|| json!({ "schema": 1, "providers": {} }))
 }
 
-/// Written whole, through a file beside it (another process may read it meanwhile).
-pub fn save(file: &Path, store: &Value) -> std::io::Result<()> {
+/// Written whole, through a file of its own beside it (another process may read it meanwhile), removed on failure.
+fn save(file: &Path, store: &Value) -> std::io::Result<()> {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;
     }
-    let temp = file.with_extension(format!("json.{}.tmp", std::process::id()));
-    fs::write(&temp, serde_json::to_vec(store).unwrap_or_default())?;
-    fs::rename(&temp, file).inspect_err(|_| {
+    let temp = file.with_extension(format!(
+        "json.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let written = fs::write(&temp, serde_json::to_vec(store).unwrap_or_default()).and_then(|_| fs::rename(&temp, file));
+    if written.is_err() {
         let _ = fs::remove_file(&temp);
-    })
+    }
+    written
+}
+
+/// A lock file, removed when dropped.
+struct Lock(PathBuf);
+
+impl Drop for Lock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Takes the lock file `path` (made new; one older than `stale` was left by a holder that died and is taken over),
+/// waiting up to `wait`.
+fn lock(path: PathBuf, wait: Duration, stale: Duration) -> Result<Lock, String> {
+    let until = Instant::now() + wait;
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    loop {
+        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(_) => return Ok(Lock(path)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let age = fs::metadata(&path)
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|at| SystemTime::now().duration_since(at).ok());
+                if age.is_some_and(|age| age > stale) {
+                    let _ = fs::remove_file(&path);
+                    continue;
+                }
+            }
+            Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
+        }
+        if Instant::now() >= until {
+            return Err(format!("{} stayed locked", path.display()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Changes the store in `file` by `change` (whether it changed something) under its lock, on what the file holds now,
+/// and saves it when changed. The store after the change, and whether it could be locked and saved; when not, the
+/// change is still in the store given back.
+pub fn update(file: &Path, change: impl FnOnce(&mut Value) -> bool) -> (Value, Result<(), String>) {
+    let held = lock(file.with_extension("json.lock"), LOCK_WAIT, LOCK_STALE);
+    let mut store = load(file);
+    if !change(&mut store) {
+        return (store, held.map(|_| ()));
+    }
+    let saved = held.and_then(|_lock| save(file, &store).map_err(|e| format!("cannot save {}: {e}", file.display())));
+    (store, saved)
 }
 
 fn provider<'a>(store: &'a mut Value, id: &str) -> &'a mut Map<String, Value> {
@@ -106,7 +171,7 @@ fn observe(store: &mut Value, id: &str, bucket: &str, window: i64, reset: f64, u
     }
 }
 
-/// Codex's `account/rateLimits/read` answer, read at `at`: each limit's primary and secondary window, its plan and
+/// Codex's `account/rateLimits/read` answer, received at `at`: each limit's primary and secondary window, its plan and
 /// credit balance, and the account's rate-limit reset credits. An answer without a usable Codex window is an error.
 pub fn ingest_codex(store: &mut Value, response: &Value, at: f64) -> Result<(), String> {
     let mut fallback = Map::new();
@@ -154,6 +219,7 @@ pub fn ingest_codex(store: &mut Value, response: &Value, at: f64) -> Result<(), 
     let codex = provider(store, "codex");
     codex.insert("readAt".into(), json!(at));
     codex.remove("failedAt");
+    codex.remove("error");
     codex.insert("plan".into(), json!(plan));
     codex.insert("credits".into(), json!(credits));
     // Absent: this read did not report it (unknown), not none.
@@ -166,9 +232,11 @@ pub fn ingest_codex(store: &mut Value, response: &Value, at: f64) -> Result<(), 
     Ok(())
 }
 
-/// A failed Codex read: the readings stay, shown as stale once they are old.
-pub fn codex_failed(store: &mut Value, at: f64) {
-    provider(store, "codex").insert("failedAt".into(), json!(at));
+/// A failed Codex read, ended at `at`: the readings stay (stale once old) and the reason is kept until a read works.
+pub fn codex_failed(store: &mut Value, at: f64, why: &str) {
+    let codex = provider(store, "codex");
+    codex.insert("failedAt".into(), json!(at));
+    codex.insert("error".into(), json!(why));
 }
 
 /// Claude Code's status line `rate_limits` (`five_hour`, `seven_day`: `used_percentage`, `resets_at`), observed at
@@ -215,11 +283,16 @@ fn ingest_antigravity(store: &mut Value, buckets: &Map<String, Value>, at: f64) 
 /// Whether they changed the store.
 pub fn ingest_inboxes(store: &mut Value, dir: &Path) -> bool {
     let read = |name: &str| -> Option<(Value, f64)> {
-        let path = dir.join(name);
-        if fs::metadata(&path).ok()?.len() > MAX_INPUT {
+        let mut bytes = Vec::new();
+        fs::File::open(dir.join(name))
+            .ok()?
+            .take(MAX_INPUT + 1)
+            .read_to_end(&mut bytes)
+            .ok()?;
+        if bytes.len() as u64 > MAX_INPUT {
             return None;
         }
-        let record: Value = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        let record: Value = serde_json::from_slice(&bytes).ok()?;
         let at = number(&record["observed_at"]).filter(|at| *at > 0.0)?;
         (record["schema"] == 1).then_some((record, at))
     };
@@ -243,13 +316,23 @@ pub fn codex_due(store: &Value, now: f64) -> bool {
     !read && !failed
 }
 
+/// The reason the last Codex read failed, while no read has worked since.
+fn codex_error(store: &Value) -> Option<&str> {
+    let codex = &store["providers"]["codex"];
+    let failed = number(&codex["failedAt"])?;
+    number(&codex["readAt"])
+        .is_none_or(|read| failed > read)
+        .then(|| codex["error"].as_str().unwrap_or("the Codex read failed"))
+}
+
 fn window_ident(provider: &str, bucket: &str, minutes: i64) -> (String, String) {
     let (id, label) = match minutes {
         300 => ("five-hour".to_string(), "5-hour".to_string()),
         10080 => ("weekly".to_string(), "Weekly".to_string()),
         n => (format!("{n}m"), format!("{n}-minute")),
     };
-    if provider != "antigravity" {
+    // The main bucket keeps the plain ids; Codex's further limits and Antigravity's groups carry their bucket.
+    if bucket == provider {
         return (id, label);
     }
     let group = match bucket {
@@ -266,9 +349,9 @@ pub fn summary(store: &Value, now: f64) -> Value {
     let mut providers = Vec::new();
     for (id, label) in [("codex", "Codex"), ("claude", "Claude"), ("antigravity", "Antigravity")] {
         let data = &store["providers"][id];
-        let codex_fresh = (id == "codex")
-            .then(|| number(&data["readAt"]))
-            .flatten()
+        // Codex is read whole: a window its last successful read did not have is no longer current.
+        let codex_read = (id == "codex").then(|| number(&data["readAt"])).flatten();
+        let codex_fresh = codex_read
             .filter(|at| now >= *at && now - at <= CODEX_FRESH)
             .filter(|at| number(&data["failedAt"]).is_none_or(|failed| failed < *at));
         let mut kept: Vec<&Value> = data["windows"]
@@ -301,9 +384,10 @@ pub fn summary(store: &Value, now: f64) -> Value {
             let age = ((now - at).max(0.0) / 60.0).round();
             let mut item = json!({ "id": window_id, "label": window_label, "bucket": bucket, "windowMinutes": minutes,
                 "observedAt": at, "ageMinutes": age });
-            let current = match codex_fresh {
-                Some(fresh) => at >= fresh,
-                None => newest - at <= SUPERSEDED,
+            let current = match (id, codex_read) {
+                ("codex", Some(read)) => at >= read,
+                ("codex", None) => false,
+                _ => newest - at <= SUPERSEDED,
             };
             if reset > now && current {
                 item["status"] = json!("current");
@@ -360,32 +444,63 @@ pub fn summary(store: &Value, now: f64) -> Value {
             "windows": windows }),
         );
     }
-    json!({ "schema": 1, "capturedAt": now, "times": "unix seconds", "providers": providers,
-        "note": "Read by Reframe: Codex from the Codex CLI's rate-limit read, Claude from the Claude Code status line, Antigravity from the agy status line (LLM Coordinator's inbox) while an agy session runs." })
-}
-
-/// The quota now: the store in `file` with the status line inboxes in `inbox` taken in and, when due, a new Codex
-/// reading from `read_codex`; saved when it changed. Never fails: a failed read leaves the readings it has (stale once
-/// old), and its reason is the answer's `codexError`.
-pub fn quota(file: &Path, inbox: Option<&Path>, now: f64, read_codex: impl FnOnce() -> Result<Value, String>) -> Value {
-    let mut store = load(file);
-    let mut changed = inbox.is_some_and(|dir| ingest_inboxes(&mut store, dir));
-    let mut error = None;
-    if codex_due(&store, now) {
-        changed = true;
-        if let Err(why) = read_codex().and_then(|answer| ingest_codex(&mut store, &answer, now)) {
-            codex_failed(&mut store, now);
-            error = Some(why);
-        }
-    }
-    if changed {
-        let _ = save(file, &store);
-    }
-    let mut answer = summary(&store, now);
-    if let Some(why) = error {
+    let mut answer = json!({ "schema": 1, "capturedAt": now, "times": "unix seconds", "providers": providers,
+        "note": "Read by Reframe: Codex from the Codex CLI's rate-limit read, Claude from the Claude Code status line, Antigravity from the agy status line (LLM Coordinator's inbox) while an agy session runs." });
+    if let Some(why) = codex_error(store) {
         answer["codexError"] = json!(why);
     }
     answer
+}
+
+/// The quota now (`clock`: unix seconds): the store in `file` with the status line inboxes in `inbox` taken in and,
+/// when due, a new Codex reading from `read_codex` (one at a time per profile: a caller that finds a read running waits
+/// for it and takes its result). Never fails: a failed read leaves the readings it has (stale once old), and its
+/// reason is the answer's `codexError` until a read works; a store that could not be saved is the answer's
+/// `storeError`.
+pub fn quota(
+    file: &Path,
+    inbox: Option<&Path>,
+    clock: &dyn Fn() -> f64,
+    read_codex: impl FnOnce() -> Result<Value, String>,
+) -> Value {
+    let (mut store, mut saved) = update(file, |store| inbox.is_some_and(|dir| ingest_inboxes(store, dir)));
+    if codex_due(&store, clock()) {
+        match lock(file.with_extension("json.refresh"), REFRESH_STALE, REFRESH_STALE) {
+            Ok(_refresh) => {
+                // Another caller may have read it meanwhile.
+                if codex_due(&load(file), clock()) {
+                    let read = read_codex();
+                    let at = clock();
+                    (store, saved) = update(file, |store| {
+                        if let Err(why) = read.and_then(|answer| ingest_codex(store, &answer, at)) {
+                            codex_failed(store, at, &why);
+                        }
+                        true
+                    });
+                } else {
+                    store = load(file);
+                }
+            }
+            Err(why) => saved = saved.and(Err(why)),
+        }
+    }
+    let mut answer = summary(&store, clock());
+    if let Err(why) = saved {
+        answer["storeError"] = json!(why);
+    }
+    answer
+}
+
+/// request_audit's reading: an error while the last Codex read failed and no available Codex reading is left (a failed
+/// read is not low quota).
+pub fn require_codex(answer: Value) -> Result<Value, String> {
+    let codex = answer["providers"]
+        .as_array()
+        .and_then(|p| p.iter().find(|p| p["id"] == "codex"));
+    match answer["codexError"].as_str() {
+        Some(why) if codex.is_none_or(|codex| codex["state"] != "available") => Err(why.to_string()),
+        _ => Ok(answer),
+    }
 }
 
 /// The quota file of the profile `profile`.
@@ -393,23 +508,20 @@ pub fn file_in(profile: &Path) -> PathBuf {
     profile.join(FILE)
 }
 
-/// The installed official Codex CLI (npm's `@openai/codex`, its Windows binary), when there is exactly one.
+/// The installed official Codex CLI's Windows binary, in npm's global `@openai/codex` package (its platform package,
+/// nested or hoisted, or an older release's own vendor folder), when there is exactly one.
 pub fn codex_executable() -> Option<PathBuf> {
-    let appdata = PathBuf::from(std::env::var_os("APPDATA")?);
-    let mut found = Vec::new();
-    for parent in [
-        appdata.join("npm/node_modules/@openai"),
-        appdata.join("npm/node_modules/@openai/codex/node_modules/@openai"),
-    ] {
-        for entry in fs::read_dir(parent).into_iter().flatten().flatten() {
-            if entry.file_name().to_string_lossy().starts_with("codex") {
-                let candidate = entry.path().join("vendor/x86_64-pc-windows-msvc/bin/codex.exe");
-                if candidate.is_file() {
-                    found.push(candidate);
-                }
-            }
-        }
-    }
+    let global = PathBuf::from(std::env::var_os("APPDATA")?).join("npm/node_modules/@openai");
+    let binary = "vendor/x86_64-pc-windows-msvc/bin/codex.exe";
+    let mut found: Vec<PathBuf> = [
+        global.join("codex/node_modules/@openai/codex-win32-x64").join(binary),
+        global.join("codex-win32-x64").join(binary),
+        global.join("codex").join(binary),
+    ]
+    .iter()
+    .filter(|p| p.is_file())
+    .filter_map(|p| fs::canonicalize(p).ok())
+    .collect();
     found.sort();
     found.dedup();
     (found.len() == 1).then(|| found.remove(0))
@@ -434,14 +546,16 @@ pub fn read_codex(timeout: Duration) -> Result<Value, String> {
         .spawn()
         .map_err(|e| format!("cannot start the Codex CLI: {e}"))?;
     let deadline = Instant::now() + timeout;
-    let (tx, lines) = mpsc::channel::<Vec<u8>>();
+    // Its lines, a few at a time; the reader ends at the output's end, at a line over MAX_INPUT or when no longer read.
+    let (tx, lines) = mpsc::sync_channel::<Vec<u8>>(16);
     if let Some(stdout) = child.stdout.take() {
         std::thread::spawn(move || {
             let mut reader = BufReader::new(stdout);
             loop {
                 let mut line = Vec::new();
-                match std::io::Read::take(&mut reader, MAX_INPUT).read_until(b'\n', &mut line) {
+                match (&mut reader).take(MAX_INPUT + 1).read_until(b'\n', &mut line) {
                     Ok(0) | Err(_) => return,
+                    Ok(_) if line.len() as u64 > MAX_INPUT => return,
                     Ok(_) if tx.send(line).is_err() => return,
                     Ok(_) => {}
                 }
@@ -463,9 +577,11 @@ pub fn read_codex(timeout: Duration) -> Result<Value, String> {
             json!({ "excludeResetCreditDetails": true }),
         )
     })();
+    // Ended in any case (killing one that already exited is refused, which is fine); its exit is waited for.
     let _ = child.kill();
-    let _ = child.wait();
-    result
+    let ended = child.wait().map_err(|e| format!("the Codex CLI did not end: {e}"));
+    drop(lines);
+    result.and_then(|answer| ended.map(|_| answer))
 }
 
 fn send(input: &mut impl Write, value: &Value) -> Result<(), String> {
@@ -474,7 +590,7 @@ fn send(input: &mut impl Write, value: &Value) -> Result<(), String> {
         .map_err(|e| format!("the Codex CLI closed: {e}"))
 }
 
-/// One request and its answer's `result` (other lines, such as notifications, are passed over).
+/// One request and its answer's `result` (other lines, such as notifications, are passed over), by `deadline`.
 fn rpc(
     input: &mut impl Write,
     lines: &mpsc::Receiver<Vec<u8>>,
@@ -485,9 +601,14 @@ fn rpc(
 ) -> Result<Value, String> {
     send(input, &json!({ "id": id, "method": method, "params": params }))?;
     loop {
-        let line = lines
-            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-            .map_err(|_| format!("no answer from the Codex CLI to {method}"))?;
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(format!("no answer from the Codex CLI to {method} in time"));
+        }
+        let line = lines.recv_timeout(left).map_err(|e| match e {
+            mpsc::RecvTimeoutError::Timeout => format!("no answer from the Codex CLI to {method} in time"),
+            mpsc::RecvTimeoutError::Disconnected => format!("the Codex CLI closed before answering {method}"),
+        })?;
         let Ok(answer) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };

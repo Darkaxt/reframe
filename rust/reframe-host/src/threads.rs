@@ -145,23 +145,16 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "request_audit" => match tasks {
             Some(tasks) => {
                 let models = catalog(Some(tasks)).map(|c| c.openai);
-                // Reframe's own quota monitor (the profile's quota.json, shared with the host), read again when due.
+                // Reframe's own quota monitor (the profile's quota.json, shared with the host), read again when due; a
+                // failed Codex read is an error, not low quota (see audit::request).
                 let mut quota = || {
                     let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
-                    let answer = usage::quota(
+                    usage::require_codex(usage::quota(
                         &usage::file_in(profile),
                         Some(std::path::Path::new(usage::COORDINATOR_INBOX)),
-                        usage::now(),
+                        &usage::now,
                         || usage::read_codex(usage::CODEX_TIMEOUT),
-                    );
-                    // A failed Codex read is an error, not low quota (see audit::request).
-                    let codex = answer["providers"]
-                        .as_array()
-                        .and_then(|p| p.iter().find(|p| p["id"] == "codex"));
-                    match answer["codexError"].as_str() {
-                        Some(why) if codex.is_none_or(|codex| codex["state"] != "available") => Err(why.to_string()),
-                        _ => Ok(answer),
-                    }
+                    ))
                 };
                 match crate::audit::request(
                     tasks,

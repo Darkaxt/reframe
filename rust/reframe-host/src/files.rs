@@ -10,6 +10,7 @@ use serde_json::{json, Map, Value};
 
 use crate::protocol::{HOST_KIND, PROTOCOL_VERSION};
 
+#[derive(Clone)]
 pub struct Files {
     dir: PathBuf,
     descriptor: PathBuf,

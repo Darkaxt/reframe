@@ -100,10 +100,14 @@ impl Services {
             ("quota", "codex") => {
                 let file = self.quota_file.clone();
                 Box::new(move || {
-                    let usage = usage::quota(&file, Some(Path::new(usage::COORDINATOR_INBOX)), usage::now(), || {
+                    let usage = usage::quota(&file, Some(Path::new(usage::COORDINATOR_INBOX)), &usage::now, || {
                         usage::read_codex(usage::CODEX_TIMEOUT)
                     });
-                    let error = usage["codexError"].clone();
+                    let error = [&usage["codexError"], &usage["storeError"]]
+                        .into_iter()
+                        .find(|e| e.is_string())
+                        .cloned()
+                        .unwrap_or(Value::Null);
                     Ok(json!({ "usage": usage, "error": error }))
                 })
             }

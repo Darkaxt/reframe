@@ -262,8 +262,45 @@ pub struct Host {
     warnings_checked: Instant,
     checking: bool,
     registry_readers: RegistryReaders,
-    /// The Claude quota last written to the profile's quota.json from a status line, and when.
-    claude_quota: Option<(Value, Instant)>,
+    /// The thread that writes status lines' Claude quota into the profile's quota.json (started at the first).
+    claude_quota: Option<std::sync::mpsc::Sender<Value>>,
+}
+
+/// The thread that writes status lines' Claude quota (`rate_limits`) into the profile's quota.json: the latest of those
+/// waiting, when it changed or a minute after it was last written (so that the reading stays current while sessions
+/// run). A write that fails is tried again with the next status line, and logged when its reason changes. It ends with
+/// the host (its sender dropped).
+fn claude_quota_writer(file: std::path::PathBuf, files: Files) -> std::sync::mpsc::Sender<Value> {
+    let (tx, rx) = std::sync::mpsc::channel::<Value>();
+    std::thread::spawn(move || {
+        let mut written: Option<(Value, Instant)> = None;
+        let mut failed: Option<String> = None;
+        while let Ok(mut limits) = rx.recv() {
+            while let Ok(newer) = rx.try_recv() {
+                limits = newer;
+            }
+            if written
+                .as_ref()
+                .is_some_and(|(last, at)| *last == limits && at.elapsed() < Duration::from_secs(60))
+            {
+                continue;
+            }
+            let (_, saved) = usage::update(&file, |store| usage::ingest_claude(store, &limits, usage::now()));
+            match saved {
+                Ok(()) => {
+                    written = Some((limits, Instant::now()));
+                    failed = None;
+                }
+                Err(why) => {
+                    if failed.as_deref() != Some(why.as_str()) {
+                        files.log("quota not saved", json!({ "error": why }));
+                    }
+                    failed = Some(why);
+                }
+            }
+        }
+    });
+    tx
 }
 
 /// The threads that read sessions' registry entries: one for entries on this machine and one for those over a WSL
@@ -1080,26 +1117,16 @@ impl Host {
         }
     }
 
-    /// A status line's `rate_limits` (only Anthropic sessions post status lines) into the quota readings the thread
-    /// tools and the shell share (reframe_services::usage): when they changed, else at most once a minute, so that the
-    /// reading stays current while sessions run.
+    /// A status line's `rate_limits` (only Anthropic sessions post status lines), handed to the thread that writes them
+    /// into the quota readings the thread tools and the shell share (reframe_services::usage), off the host's task.
     fn record_claude_quota(&mut self, payload: &Value) {
         let Some(limits) = payload.get("rate_limits").filter(|l| l.is_object()) else {
             return;
         };
-        if self
+        let writer = self
             .claude_quota
-            .as_ref()
-            .is_some_and(|(last, at)| last == limits && at.elapsed() < Duration::from_secs(60))
-        {
-            return;
-        }
-        self.claude_quota = Some((limits.clone(), Instant::now()));
-        let file = self.files.quota_file();
-        let mut store = usage::load(&file);
-        if usage::ingest_claude(&mut store, limits, usage::now()) {
-            let _ = usage::save(&file, &store);
-        }
+            .get_or_insert_with(|| claude_quota_writer(self.files.quota_file(), self.files.clone()));
+        let _ = writer.send(limits.clone());
     }
 
     // The `sessions` service: each session's status, from its hooks and its registry entry.

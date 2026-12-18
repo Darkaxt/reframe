@@ -1,5 +1,6 @@
 use super::*;
 use crate::testdir::TestDir;
+use std::cell::Cell;
 
 const NOW: f64 = 1_800_000_000.0;
 
@@ -23,6 +24,10 @@ fn find<'a>(summary: &'a Value, id: &str) -> &'a Value {
         .unwrap()
 }
 
+fn file(dir: &TestDir) -> PathBuf {
+    dir.path().join("profile").join(FILE)
+}
+
 #[test]
 fn a_codex_read_gives_the_coordinator_shape() {
     let mut store = load(Path::new("missing"));
@@ -39,7 +44,7 @@ fn a_codex_read_gives_the_coordinator_shape() {
     assert_eq!(window["resetsAt"], NOW + 3600.0);
     assert_eq!(window["windowMinutes"], 10080);
     assert_eq!(codex["limiting"], "weekly");
-    // Old: stale, its windows no longer current, and no credit count beside it.
+    // Old: stale, and no credit count beside it.
     let later = summary(&store, NOW + 600.0);
     let codex = find(&later, "codex");
     assert_eq!(codex["state"], "stale");
@@ -48,18 +53,94 @@ fn a_codex_read_gives_the_coordinator_shape() {
 }
 
 #[test]
-fn an_invalid_codex_answer_is_an_error_and_a_failed_read_makes_it_stale() {
+fn codex_is_due_after_four_minutes_and_a_minute_after_a_failure_ends() {
     let mut store = load(Path::new("missing"));
     assert!(ingest_codex(&mut store, &json!({ "rateLimits": null }), NOW).is_err());
     assert!(ingest_codex(&mut store, &codex_answer(150.0, NOW + 60.0), NOW).is_err());
     ingest_codex(&mut store, &codex_answer(10.0, NOW + 3600.0), NOW).unwrap();
     assert!(!codex_due(&store, NOW + 60.0));
-    // Due again after four minutes; a failed read leaves it stale, tried again a minute later.
     assert!(codex_due(&store, NOW + CODEX_REREAD));
-    codex_failed(&mut store, NOW + 300.0);
-    assert_eq!(find(&summary(&store, NOW + 290.0), "codex")["state"], "stale");
+    codex_failed(&mut store, NOW + 300.0, "timed out");
+    assert_eq!(find(&summary(&store, NOW + 301.0), "codex")["state"], "stale");
     assert!(!codex_due(&store, NOW + 310.0));
     assert!(codex_due(&store, NOW + 300.0 + RETRY_AFTER));
+}
+
+#[test]
+fn a_failure_is_reported_until_a_read_works() {
+    let dir = TestDir::new();
+    let file = file(&dir);
+    let answer = quota(&file, None, &|| NOW, || Err("not signed in".into()));
+    assert_eq!(answer["codexError"], "not signed in");
+    assert_eq!(find(&answer, "codex")["state"], "unavailable");
+    assert!(require_codex(answer).is_err());
+    // Within the minute it is not tried again, and still reported (request_audit sends and schedules nothing).
+    let again = quota(&file, None, &|| NOW + 10.0, || panic!("read again"));
+    assert_eq!(again["codexError"], "not signed in");
+    assert_eq!(require_codex(again).unwrap_err(), "not signed in");
+    let works = quota(&file, None, &|| NOW + 70.0, || Ok(codex_answer(5.0, NOW + 9000.0)));
+    assert!(works.get("codexError").is_none());
+    assert!(require_codex(works).is_ok());
+}
+
+#[test]
+fn a_read_is_dated_when_it_ends() {
+    let dir = TestDir::new();
+    let file = file(&dir);
+    // The read starts at NOW and ends at NOW + 2; the window it reports reset at NOW + 1, during the read.
+    let clock = Cell::new(NOW);
+    let answer = quota(&file, None, &|| clock.get(), || {
+        clock.set(NOW + 2.0);
+        Ok(codex_answer(10.0, NOW + 1.0))
+    });
+    assert!(answer["codexError"].is_string());
+    assert!(find(&answer, "codex")["windows"].as_array().unwrap().is_empty());
+    // A slow failure (30 s) is retried a minute after it ended, not after it began.
+    let clock = Cell::new(NOW + 100.0);
+    quota(&file, None, &|| clock.get(), || {
+        clock.set(NOW + 130.0);
+        Err("slow".into())
+    });
+    assert!(!codex_due(&load(&file), NOW + 100.0 + RETRY_AFTER));
+    assert!(codex_due(&load(&file), NOW + 130.0 + RETRY_AFTER));
+}
+
+#[test]
+fn a_window_the_last_codex_read_omitted_stays_not_reported() {
+    let mut store = load(Path::new("missing"));
+    let mut both = codex_answer(10.0, NOW + 9000.0);
+    both["rateLimitsByLimitId"]["codex"]["secondary"] =
+        json!({ "usedPercent": 90, "windowDurationMins": 300, "resetsAt": NOW + 3000.0 });
+    ingest_codex(&mut store, &both, NOW).unwrap();
+    ingest_codex(&mut store, &codex_answer(11.0, NOW + 9000.0), NOW + 241.0).unwrap();
+    for at in [NOW + 300.0, NOW + 542.0] {
+        let codex = find(&summary(&store, at), "codex").clone();
+        let five = codex["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["windowMinutes"] == 300)
+            .unwrap()
+            .clone();
+        assert_eq!(five["status"], "not_reported", "{at}");
+        assert_eq!(codex["limiting"], "weekly");
+    }
+}
+
+#[test]
+fn further_codex_limits_have_ids_of_their_own() {
+    let mut store = load(Path::new("missing"));
+    let mut answer = codex_answer(10.0, NOW + 9000.0);
+    answer["rateLimitsByLimitId"]["codex_other"] =
+        json!({ "primary": { "usedPercent": 99, "windowDurationMins": 10080, "resetsAt": NOW + 9000.0 } });
+    ingest_codex(&mut store, &answer, NOW).unwrap();
+    let ids: Vec<Value> = find(&summary(&store, NOW), "codex")["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["id"].clone())
+        .collect();
+    assert_eq!(ids, [json!("weekly"), json!("codex_other-weekly")]);
 }
 
 #[test]
@@ -101,28 +182,70 @@ fn the_coordinator_inboxes_are_read() {
             "buckets": { "gemini-weekly": { "remaining_fraction": 0.25, "resets_at": NOW + 5000.0 }, "odd": {} } })
         .to_string(),
     );
-    let inbox = PathBuf::from(dir.text("inbox"));
-    let file = PathBuf::from(dir.text("profile")).join(FILE);
-    let answer = quota(&file, Some(&inbox), NOW + 60.0, || Ok(codex_answer(5.0, NOW + 9000.0)));
+    let inbox = dir.path().join("inbox");
+    let file = file(&dir);
+    let answer = quota(&file, Some(&inbox), &|| NOW + 60.0, || {
+        Ok(codex_answer(5.0, NOW + 9000.0))
+    });
     assert_eq!(find(&answer, "claude")["windows"][0]["remainingPercent"], 50.0);
     let agy = find(&answer, "antigravity");
     assert_eq!(agy["windows"][0]["id"], "gemini-weekly");
     assert_eq!(agy["windows"][0]["label"], "Gemini weekly");
     assert_eq!(agy["windows"][0]["usedPercent"], 75.0);
     assert_eq!(find(&answer, "codex")["state"], "available");
+    assert!(answer.get("storeError").is_none());
     // Saved: the next ask within the re-read time does not read Codex again.
-    let again = quota(&file, None, NOW + 120.0, || panic!("read again"));
+    let again = quota(&file, None, &|| NOW + 120.0, || panic!("read again"));
     assert_eq!(find(&again, "codex")["windows"][0]["remainingPercent"], 95.0);
+    // No temporary or lock files are left beside it.
+    let names: Vec<String> = fs::read_dir(file.parent().unwrap())
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(names, [FILE]);
 }
 
 #[test]
-fn a_failed_read_is_reported_and_kept() {
+fn a_status_line_written_during_a_codex_read_is_kept() {
     let dir = TestDir::new();
-    let file = PathBuf::from(dir.text("profile")).join(FILE);
-    let answer = quota(&file, None, NOW, || Err("not signed in".into()));
-    assert_eq!(answer["codexError"], "not signed in");
-    assert_eq!(find(&answer, "codex")["state"], "unavailable");
-    // Not tried again within the minute.
-    let again = quota(&file, None, NOW + 10.0, || panic!("read again"));
-    assert!(again.get("codexError").is_none());
+    let file = file(&dir);
+    let answer = quota(&file, None, &|| NOW, || {
+        // The host writes a status line's quota while the Codex CLI is asked.
+        let (_, saved) = update(&file, |store| {
+            ingest_claude(
+                store,
+                &json!({ "seven_day": { "used_percentage": 20, "resets_at": NOW + 500.0 } }),
+                NOW,
+            )
+        });
+        saved.unwrap();
+        Ok(codex_answer(5.0, NOW + 9000.0))
+    });
+    assert_eq!(find(&answer, "claude")["state"], "available");
+    let saved = summary(&load(&file), NOW);
+    assert_eq!(find(&saved, "claude")["state"], "available");
+    assert_eq!(find(&saved, "codex")["state"], "available");
+}
+
+#[test]
+fn a_caller_finding_a_read_running_takes_its_result() {
+    let dir = TestDir::new();
+    let file = file(&dir);
+    let refresh = file.with_extension("json.refresh");
+    dir.write("profile/quota.json.refresh", "");
+    let other = {
+        let file = file.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            let (_, saved) = update(&file, |store| {
+                ingest_codex(store, &codex_answer(7.0, NOW + 9000.0), NOW).unwrap();
+                true
+            });
+            saved.unwrap();
+            fs::remove_file(refresh).unwrap();
+        })
+    };
+    let answer = quota(&file, None, &|| NOW + 1.0, || panic!("read twice"));
+    other.join().unwrap();
+    assert_eq!(find(&answer, "codex")["windows"][0]["remainingPercent"], 93.0);
 }

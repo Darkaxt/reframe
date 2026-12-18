@@ -112,8 +112,10 @@ fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
     };
     let mut weekly = None;
     let mut blocked: Vec<Option<f64>> = Vec::new();
+    // Only the provider's main limit: Codex reports further limits (other buckets) with their own windows.
+    let main = provider["id"].as_str().unwrap_or_default();
     for window in provider["windows"].as_array().into_iter().flatten() {
-        if window["status"] != "current" {
+        if window["status"] != "current" || window["bucket"].as_str().is_some_and(|bucket| bucket != main) {
             continue;
         }
         let remaining = window["remainingPercent"].as_f64().unwrap_or(0.0);
