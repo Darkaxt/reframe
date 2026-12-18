@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b694d199fc54314a3203a8c96faf7f765ff48e14",
+  "sourceBase": "a25a833168aa9220b419d5fe65c896809990b42a",
   "scope": "Reframe reads the subscription quota itself",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.236.md",
-      "sha256": "cf7bff2095b93ba0bf354dd7b27a884675fe7cb41c82ff8da705ca358fc8e8fb"
+      "sha256": "f34340fd288f56b5874cddb217748e243a571bad9af41bdf4b50e7a81785434c"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -30,23 +30,27 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "c0e5fc71fb8f7f99637163b6c5d3d6d9f3316c4bbcf76abb1e9ea0d51130da9c"
+      "sha256": "3548688da32af9e3a075c20839160227ed788cd521a94c3f41cd1b1fe969186f"
+    },
+    {
+      "file": "rust/reframe-host/src/audit/tests.rs",
+      "sha256": "c8092f763db03d41b5ce5ea90ac911d4cdfd583daeaad37a500e67ace2016444"
     },
     {
       "file": "rust/reframe-host/src/files.rs",
-      "sha256": "7d0d5c98f5201abdfa3ed75fcac51b64fe77a98d80f85d9971d9550a8ffe4162"
+      "sha256": "5b53db3b8ee74b58bd04a3b2f3a72bdc86788d375ed94f6f566f98c8697d5285"
     },
     {
       "file": "rust/reframe-host/src/host.rs",
-      "sha256": "1ec05c23891e114b1a6b3d573858d6907184c9b911938ed2c4846924402ce3e2"
+      "sha256": "b0999f83bb7ca3fa8197dba56e8dea977eed936e5d32197a0cf668097d99e949"
     },
     {
       "file": "rust/reframe-host/src/services.rs",
-      "sha256": "c4c3762b572a2a07a740bb4ea6bdd6b3706f4ef13feffa32d3faa09c2444ad31"
+      "sha256": "01820cfdac487f8cd90a206be755d76020a24a66872056f57f33d5ccc6bd87f2"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "9f88a909dd32308532bae1bc0144aa15ca3aca7c545f2f0be391cb4ddb9afcbe"
+      "sha256": "78e45757c78e92643458af25a99021126d52d9765f7a9e771793234a1efec980"
     },
     {
       "file": "rust/reframe-services/Cargo.toml",
@@ -62,23 +66,27 @@
     },
     {
       "file": "rust/reframe-services/src/usage.rs",
-      "sha256": "ac00f26c56dc80ec8649b8485b6cf040acc79174f1fe57f3664da58ad45c2921"
+      "sha256": "30677d69d348b6f22140f15874ab62c2bc0f21170798b3bde47a5de677a4cc8c"
     },
     {
       "file": "rust/reframe-services/src/usage/tests.rs",
-      "sha256": "11e04731ad360b62ceea5162e90c33335f6c078d9f9afc006d981d5e6c676136"
+      "sha256": "82863b4f1914ecfe39e708b06bf0b4f87eb9d623cb50c223e609593cd2a3e83e"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "5c969e533b19b8cf856b4ef9c69297c50e2fcbe2991775d404c460d7e43348be"
+      "sha256": "d2b17fc977c5af7f80351738dd882e7b7b803cacef304a319ef23892ed5acc92"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Services.cs",
       "sha256": "f57a230a77e8e0d389fea00c92d56463270af56935e87903f37bb8aab6179652"
     },
     {
+      "file": "wpf/Reframe.Shell.Tests/SettingsTests.cs",
+      "sha256": "8cebf764f4be06060387be8c6f68e5fe722f7af3108edda685e0cffdecf67244"
+    },
+    {
       "file": "wpf/Reframe.Shell/MainWindow.Settings.cs",
-      "sha256": "82568e02446f62643f8ad98f50a4142ef34fa813444bdb9f936ec91b58fabc47"
+      "sha256": "9ccf1f3272b255164862efd8f16d661c12b1ea5a081feaca84778f21a584880e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",

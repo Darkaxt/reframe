@@ -212,7 +212,7 @@ public sealed class QuotaBoard
         {
             codex = [];
         }
-        var at = Quota.ParseCoordinatorProviders(usage).TryGetValue("codex", out var observed) ? observed.At : now;
+        var at = Quota.ParseCoordinatorProviders(usage).TryGetValue("codex", out var read) ? read.At : now;
         if (codex.Count > 0) changed |= Set(new ProviderQuota("codex", codex, at));
         else if (quotas.ContainsKey("codex")) changed |= Set(new ProviderQuota("codex", [], now));
         if (Quota.ParseCoordinatorProviders(usage).TryGetValue("claude", out var claude)
