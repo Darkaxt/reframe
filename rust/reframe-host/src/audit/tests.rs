@@ -282,6 +282,28 @@ fn launches_wakes_defers_and_records_verdicts() {
     .unwrap();
     assert!(out.starts_with("launch"), "{out}");
 
+    // A quota read that fails: an error, nothing sent, scheduled or recorded (not a deferral).
+    let entries = ledger_entries(&dir).len();
+    let mut sent = 0;
+    let failed = request(
+        &manager,
+        &next,
+        Some(&models),
+        &mut || Err("timed out".into()),
+        &mut |_| {
+            sent += 1;
+            true
+        },
+        3800,
+    );
+    assert!(
+        failed
+            .as_ref()
+            .is_err_and(|e| e.contains("could not be read (timed out)")),
+        "{failed:?}"
+    );
+    assert_eq!((sent, ledger_entries(&dir).len()), (0, entries));
+
     // No eligible seat: scheduled once at the earliest reset, then pending (recorded too).
     let low = || Ok(quota((50.0, 20.0), (50.0, 10.0)));
     let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 4000).unwrap();
