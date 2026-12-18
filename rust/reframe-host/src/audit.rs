@@ -548,14 +548,19 @@ pub fn request(
     };
     let id = format!("{}-{now_ms}", squash(project));
     let now = now_ms as f64 / 1000.0;
-    let reading = quota();
-    let providers: Vec<Value> = match &reading {
-        Ok(q) => {
-            let root = if q.get("quota").is_some() { &q["quota"] } else { q };
-            root["providers"].as_array().cloned().unwrap_or_default()
-        }
-        Err(_) => Vec::new(),
+    // A failed read is not low quota: deferring on it would push the audit to an arbitrary later time (it did, with
+    // both seats "no current quota reading" while their readings were a minute old). Nothing is scheduled or sent.
+    let reading = quota().map_err(|why| {
+        format!(
+            "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit              again; if it keeps failing, check LLM Coordinator's usage monitor (coordinator-client usage quota)."
+        )
+    })?;
+    let root = if reading.get("quota").is_some() {
+        &reading["quota"]
+    } else {
+        &reading
     };
+    let providers: Vec<Value> = root["providers"].as_array().cloned().unwrap_or_default();
     let statuses: Vec<SeatStatus> = SEATS
         .iter()
         .map(|seat| {

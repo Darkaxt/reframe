@@ -1,24 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "56cf5d7bdba5c0d766729ced25def25981c058f1",
-  "scope": "Maintenance stop waits for the wake-up check's console host",
+  "sourceBase": "c46b8b96efe01e2ac17a7b703c266ee6c440a6e1",
+  "scope": "request_audit reports a failed quota read instead of deferring",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.234.md",
-      "sha256": "0c079f095455c7d9d144eaf5dfb5c828aef7e2422626523fb3ecb0da5916543b"
-    },
-    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
-    },
-    {
-      "file": "maintenance/windows/stop-managed.ps1",
-      "sha256": "88cc24f7d6c1bb38c8472884a0e5eb7108c389740bfe8362d83f4249a7554192"
     },
     {
       "file": "package.json",
