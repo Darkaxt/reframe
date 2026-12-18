@@ -71,6 +71,20 @@ Approved stdio MCP servers start alongside inference when `ToolSearch` is permit
 
 ## Parity ledger
 
+[All parity issues, including closed work](https://github.com/Darkaxt/reframe/issues?q=is%3Aissue%20label%3Aagent-parity) · [Open work](https://github.com/Darkaxt/reframe/issues?q=is%3Aissue%20is%3Aopen%20label%3Aagent-parity) · [Upstream umbrella](https://github.com/Darkaxt/openclaude/issues/1)
+
+| Stage milestone | Initial issues |
+|---|---|
+| [1. Providers and model selection](https://github.com/Darkaxt/reframe/milestone/1) | #366–#372 |
+| [2. Prompts and settings](https://github.com/Darkaxt/reframe/milestone/2) | #373–#379 |
+| [3. Permissions, hooks, MCP and plugins](https://github.com/Darkaxt/reframe/milestone/3) | #380–#389 |
+| [4. Tools and orchestration](https://github.com/Darkaxt/reframe/milestone/4) | #390–#409 |
+| [5. Session continuity](https://github.com/Darkaxt/reframe/milestone/5) | #410–#419 |
+| [6. Windows UI and memory](https://github.com/Darkaxt/reframe/milestone/6) | #420–#425 |
+| [7. Handoff and maintenance](https://github.com/Darkaxt/reframe/milestone/7) | #426–#428 |
+
+Use the milestone for live scope, not the initial ranges. Reference the feature issue in each change. Record the commit, CI link, checks, failures, unverified boundaries and next action on that issue and keep the evidence below current. Close only against the feature’s acceptance criteria. Register newly discovered gaps under the same label and appropriate milestone. Issue counts are not effort estimates.
+
 Target: OpenClaude 0.39.0 at `2fb88b8` plus the applicable tweakcc-fixed and lobotomized-claude-code changes, without claude-code-proxy. `--version` separates the Rust package version from the **2.1.336** Claude compatibility baseline for the patches. This is version tracking, not a claim to be the native binary. No custom User-Agent override. Native Reframe consumers remain independent of this port.
 
 Ported means code exists, not that it has passed live qualification. Verified entries name the limited evidence; partial rows are not parity sign-off.
@@ -116,6 +130,8 @@ Interactive `/plan [description]` or `EnterPlanMode` requests session planning m
 Unlike the upstream disk tag cache, only the last 20 rendered results per open instance remain in memory. Lookups re-read and hash source bytes to avoid same-size stale results. The embedded tokenizer initializes on demand and is shared process-wide. Git enumeration is bounded to 10 MiB/100,000 paths and fails closed rather than exposing ignored files. Non-Git workspaces use the bounded file walker excluding hidden entries, generated directories and nested repositories. Up to 10,000 readable UTF-8 files, 1 MiB each, 32 MiB total, 24 MiB estimated symbol storage, one million edges and 50,000 rendered bytes. Unreadable files are counted, not mapped. Native grammar versions can differ from upstream WASM.
 
 ## Port decisions and evidence
+
+[RepoMap #390](https://github.com/Darkaxt/reframe/issues/390): [3e44d76](https://github.com/Darkaxt/reframe/actions/runs/50207698877) failed on private tree-sitter capture access. [ca3844a](https://github.com/Darkaxt/reframe/actions/runs/50208144238) passed 246 Rust tests (one ignored), 706 WPF, packaged smoke and visual after switching to the accessor. All four RepoMap tests passed, including nine native grammars. This does not verify the long-result UI, isolated Git and policy checks or live direct tool use.
 
 [4d2980e](https://github.com/Darkaxt/reframe/actions/runs/50204299548) passed 242 Rust and 706 WPF tests (one ignored Rust), packaged smoke and visual, including whole-pair snip replay and preservation of mixed and partial turns.
 
