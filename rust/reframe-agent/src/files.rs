@@ -18,13 +18,26 @@ const MAX_OUTPUT: usize = 64 * 1024;
 const MAX_ENTRIES: usize = 10_000;
 const MAX_DEPTH: usize = 32;
 const MAX_ROWS: usize = 2_000;
+const UNCHANGED: &str = "File unchanged since last read. The content from the earlier Read tool_result in this conversation is still current — refer to that instead of re-reading.";
+
+// tweakcc-fixed read-default-lines; only the implicit text range changes.
+fn read_default(setting: Option<&str>) -> usize {
+    setting
+        .and_then(|s| s.trim().parse::<usize>().ok())
+        .filter(|n| *n > 0)
+        .unwrap_or(MAX_ROWS)
+        .min(MAX_ROWS)
+}
+fn default_lines() -> usize {
+    read_default(std::env::var("CLAUDE_CODE_READ_DEFAULT_LINES").ok().as_deref())
+}
 const TRUNCATED: &str = "[Results truncated or scan limit reached]";
 
 pub fn schemas() -> Vec<Value> {
     let string = json!({"type":"string"});
     let uint = json!({"type":"integer","minimum":0});
     let boolean = json!({"type":"boolean"});
-    let tool = |name, description, properties, required| {
+    let tool = |name: &str, description: &str, properties, required| {
         json!({
             "name": name, "description": description,
             "input_schema": {
@@ -36,7 +49,7 @@ pub fn schemas() -> Vec<Value> {
     vec![
         tool(
             "Read",
-            "Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cell sources. For text, offset is the starting line (1-based; 0 means 1) and limit is a line count. Notebook offset is a zero-based cell index and limit is a cell count. Images do not accept ranges.",
+            &format!("Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cell sources. For text, offset is the starting line (1-based; 0 means 1) and limit is a line count (default {}). Notebook offset is a zero-based cell index and limit is a cell count. Images do not accept ranges.", default_lines()),
             json!({
                 "file_path":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
             }),
@@ -223,17 +236,20 @@ pub fn read_raw_text(root: &Path, path: &Path) -> Result<String, String> {
     Ok(utf8(&data)?.to_owned())
 }
 
-fn numbered_text(content: &str, start: usize, limit: usize) -> Result<String, String> {
+fn numbered_text(content: &str, start: usize, limit: usize) -> Result<(String, bool), String> {
     use std::fmt::Write as _;
 
     // Reserve room for the range and continuation metadata, even on a full page.
     const FOOTER_BUDGET: usize = 256;
     if content.is_empty() {
-        return Ok("<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>".into());
+        return Ok((
+            "<system-reminder>Warning: the file exists but the contents are empty.</system-reminder>".into(),
+            false,
+        ));
     }
     let total = content.lines().count();
     if start > total {
-        return Ok(format!("<system-reminder>Warning: the file exists but is shorter than the provided offset ({start}). The file has {total} lines.</system-reminder>"));
+        return Ok((format!("<system-reminder>Warning: the file exists but is shorter than the provided offset ({start}). The file has {total} lines.</system-reminder>"), false));
     }
 
     let mut rendered = String::new();
@@ -270,7 +286,7 @@ fn numbered_text(content: &str, start: usize, limit: usize) -> Result<String, St
             next - 1
         );
     }
-    Ok(rendered)
+    Ok((rendered, !capped))
 }
 
 fn replace(workspace: &Workspace<'_>, path: &Path, content: &str, original: Option<&[u8]>) -> Result<String, String> {
@@ -645,11 +661,15 @@ const MAX_READS: usize = 256;
 type ReadSnapshots = VecDeque<(PathBuf, [u8; 32])>;
 
 fn remember_read(reads: &mut ReadSnapshots, path: PathBuf, data: &[u8]) {
+    remember_digest(reads, path, Sha256::digest(data).into());
+}
+
+fn remember_digest(reads: &mut ReadSnapshots, path: PathBuf, digest: [u8; 32]) {
     reads.retain(|(key, _)| key != &path);
     if reads.len() == MAX_READS {
         reads.pop_front();
     }
-    reads.push_back((path, Sha256::digest(data).into()));
+    reads.push_back((path, digest));
 }
 
 fn require_read(reads: &ReadSnapshots, path: &Path) -> Result<Vec<u8>, String> {
@@ -829,6 +849,16 @@ fn notebook_edit(workspace: &Workspace<'_>, reads: &mut ReadSnapshots, input: &V
 pub struct Files {
     reads: ReadSnapshots,
     notebook_reads: ReadSnapshots,
+    // OpenClaude FileReadTool/readDedup.ts. Keep only the last complete
+    // requested range and digest per path, not another copy of file text.
+    visible: VecDeque<ReadRange>,
+}
+struct ReadRange {
+    path: PathBuf,
+    digest: [u8; 32],
+    start: usize,
+    limit: usize,
+    full_lines: usize,
 }
 
 impl Files {
@@ -842,14 +872,42 @@ impl Files {
         match name {
             "Read" => {
                 let offset = number(input, "offset", 1)?.max(1);
-                let limit = number(input, "limit", MAX_ROWS)?;
+                let limit = number(input, "limit", default_lines())?;
                 if !(1..=MAX_ROWS).contains(&limit) {
                     return Err("Invalid Read limit".into());
                 }
                 let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
                 let data = bytes(&path, MAX_FILE)?;
-                let output = numbered_text(utf8(&data)?, offset, limit)?;
-                remember_read(&mut self.reads, path, &data);
+                let content = utf8(&data)?;
+                let digest: [u8; 32] = Sha256::digest(&data).into();
+                if self.visible.iter().any(|r| {
+                    r.path == path
+                        && r.digest == digest
+                        && ((r.start == offset && r.limit == limit) || offset <= r.full_lines)
+                }) {
+                    remember_digest(&mut self.reads, path, digest);
+                    return Ok(UNCHANGED.into());
+                }
+                let (output, complete) = numbered_text(content, offset, limit)?;
+                remember_digest(&mut self.reads, path.clone(), digest);
+                self.visible.retain(|r| r.path != path);
+                if complete {
+                    if self.visible.len() == MAX_READS {
+                        self.visible.pop_front();
+                    }
+                    let full_lines = if offset == 1 && input.get("limit").is_none() {
+                        content.lines().count().min(limit + 1)
+                    } else {
+                        0
+                    };
+                    self.visible.push_back(ReadRange {
+                        path,
+                        digest,
+                        start: offset,
+                        limit,
+                        full_lines: if full_lines <= limit { full_lines } else { 0 },
+                    });
+                }
                 Ok(output)
             }
             "Write" => {
@@ -861,6 +919,7 @@ impl Files {
                 };
                 let result = replace(&workspace, &path, text(input, "content")?, original.as_deref())?;
                 self.reads.retain(|(key, _)| key != &path);
+                self.visible.retain(|r| r.path != path);
                 Ok(result)
             }
             "Edit" => {
@@ -886,6 +945,7 @@ impl Files {
                 }
                 let result = replace(&workspace, &path, &content.replace(old, new), Some(&original))?;
                 self.reads.retain(|(key, _)| key != &path);
+                self.visible.retain(|r| r.path != path);
                 Ok(result)
             }
             "NotebookEdit" => notebook_edit(&workspace, &mut self.notebook_reads, input),
@@ -1110,6 +1170,33 @@ mod tests {
             .run(root, "Read", &json!({"file_path":"a","offset":2,"limit":1}))
             .unwrap()
             .starts_with("     2→bye\n"));
+    }
+
+    #[test]
+    fn read_dedup_requires_covered_content_and_current_bytes() {
+        assert_eq!(read_default(Some("42")), 42);
+        assert_eq!(read_default(Some("0")), MAX_ROWS);
+        assert_eq!(read_default(Some("99999")), MAX_ROWS);
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let mut files = Files::default();
+        let path = root.join("a");
+        fs::write(&path, "abc\ndef").unwrap();
+        let first = json!({"file_path":"a","limit":1});
+        let second = json!({"file_path":"a","offset":2});
+        assert!(files.run(root, "Read", &first).unwrap().contains("abc"));
+        assert_eq!(files.run(root, "Read", &first).unwrap(), UNCHANGED);
+        assert!(files.run(root, "Read", &second).unwrap().contains("def"));
+        let full = json!({"file_path":"a"});
+        assert!(files.run(root, "Read", &full).unwrap().contains("abc"));
+        assert_eq!(files.run(root, "Read", &second).unwrap(), UNCHANGED);
+        fs::write(&path, "abc\nxyz").unwrap();
+        assert!(files.run(root, "Read", &second).unwrap().contains("xyz"));
+        fs::write(&path, "z".repeat(MAX_OUTPUT)).unwrap();
+        assert!(files.run(root, "Read", &full).is_err());
+        assert!(files
+            .run(root, "Write", &json!({"file_path":"a","content":"wrong"}))
+            .is_err());
     }
 
     #[test]

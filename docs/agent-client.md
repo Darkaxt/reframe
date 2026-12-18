@@ -95,7 +95,11 @@ These replace Reframe-owned relays only. User-configured OpenClaude hooks, espec
 | Transcript-tail model and effort sync | Host status carries resolved model and effort to the agent badge | Verify resume and changes, exclude native background reconciliation |
 | PTY typing for messages, goal, model and effort | Direct submit and launch parameters; goal handled by Session | Complete typed control changes and queued delivery |
 
+Text Read honors `CLAUDE_CODE_READ_DEFAULT_LINES` for implicit ranges (positive integer, default and ceiling 2,000). Following OpenClaude `src/tools/FileReadTool/readDedup.ts`, a repeated range or an in-bounds portion of an implicit full read can return an unchanged notice. Rust compares a whole-file SHA-256 rather than trusting timestamps or storing text twice. Byte-capped output is not reusable. Compaction, separate child contexts and host turn teardown prevent reuse across those boundaries.
+
 ## Port decisions and evidence
+
+[Windows CI at 46d8f77](https://github.com/Darkaxt/reframe/actions/runs/50186187447) passed 221 Rust and 706 WPF tests, including preserved-segment recovery. [7d27095](https://github.com/Darkaxt/reframe/actions/runs/50186939780) stopped at Clippy `manual_unwrap_or` in export role selection. [4f9d7c2](https://github.com/Darkaxt/reframe/actions/runs/50187224237) passed 225 Rust and 706 WPF tests after retaining the explicit role filter; one Rust test ignored in each successful run. Nine isolated packaged checks covered catalog/key guards, live direct usage, approved Read continuation with two measured context events, host fork, stale reply rejection followed by one approved JSON export without history mutation, CLI controls and fork, cross-resume, selected native leaf excluding an unrelated branch, and noninteractive project hook refusal.
 
 [Windows CI at b4d7c08](https://github.com/Darkaxt/reframe/actions/runs/50182974130) passed 220 Rust and 706 WPF tests (one ignored Rust), including Explore matcher/context separation. Stop-hook integration with a real child remains unqualified.
 
