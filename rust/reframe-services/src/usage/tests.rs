@@ -91,13 +91,13 @@ fn the_coordinator_inboxes_are_read() {
     let dir = TestDir::new();
     dir.write(
         "inbox/claude-statusline.json",
-        &json!({ "schema": 1, "observed_at": NOW, "five_hour": null,
+        json!({ "schema": 1, "observed_at": NOW, "five_hour": null,
             "seven_day": { "used_percentage": 50.0, "resets_at": NOW + 1000.0 } })
         .to_string(),
     );
     dir.write(
         "inbox/antigravity-statusline.json",
-        &json!({ "schema": 1, "observed_at": NOW,
+        json!({ "schema": 1, "observed_at": NOW,
             "buckets": { "gemini-weekly": { "remaining_fraction": 0.25, "resets_at": NOW + 5000.0 }, "odd": {} } })
         .to_string(),
     );
