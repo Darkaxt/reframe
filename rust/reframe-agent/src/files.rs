@@ -465,6 +465,7 @@ fn matches_glob(matcher: Option<&GlobMatcher>, relative: &Path) -> bool {
 
 #[derive(Default)]
 struct Scan {
+    repo: bool,
     entries: usize,
     partial: bool,
     files: Vec<(PathBuf, Metadata)>,
@@ -502,12 +503,38 @@ impl Scan {
                 continue;
             }
             if meta.is_dir() {
+                if self.repo
+                    && (matches!(
+                        name.to_str(),
+                        Some("node_modules" | "dist" | "build" | "out" | "coverage" | "__pycache__" | "vendor")
+                    ) || path.join(".git").exists())
+                {
+                    continue;
+                }
                 self.walk(&path, depth + 1, base, matcher);
             } else if meta.is_file() && matches_glob(matcher, path.strip_prefix(base).unwrap_or(&path)) {
                 self.files.push((path, meta));
             }
         }
     }
+}
+
+pub(crate) fn repo_walk(root: &Path) -> Result<Vec<String>, String> {
+    let mut scan = Scan {
+        repo: true,
+        ..Default::default()
+    };
+    scan.walk(root, 0, root, None);
+    if scan.partial {
+        return Err("Incomplete RepoMap walk: access, depth or entry limit".into());
+    }
+    let mut paths = Vec::new();
+    for (p, _) in scan.files {
+        let relative = p.strip_prefix(root).map_err(|_| "Invalid source path")?;
+        paths.push(relative.to_str().ok_or("Non-Unicode source path")?.replace('\\', "/"));
+    }
+    paths.sort_unstable();
+    Ok(paths)
 }
 
 fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String, String> {

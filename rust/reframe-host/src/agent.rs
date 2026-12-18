@@ -345,7 +345,7 @@ impl Ui for Bridge {
         self.event(status)
     }
     fn local(&mut self, text: &str) -> Result<(), String> {
-        if text.len() > 6000 {
+        if text.len() > 64 * 1024 {
             return Err("Local result too large for chat; use the recovery CLI".into());
         }
         self.local = Some(text.into());

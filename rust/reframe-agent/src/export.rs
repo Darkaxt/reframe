@@ -21,7 +21,7 @@ impl Format {
     }
 }
 
-fn tokenize(args: &str) -> Result<Vec<(String, bool)>, String> {
+pub(crate) fn tokenize(args: &str) -> Result<Vec<(String, bool)>, String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote = None;

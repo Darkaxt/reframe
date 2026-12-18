@@ -29,6 +29,7 @@ pub use history::{import_native, import_native_branch};
 mod process;
 mod provider;
 mod question;
+mod repomap;
 mod stream;
 mod task_list;
 mod todo;
@@ -78,6 +79,7 @@ pub struct Session {
     transcript: PathBuf,
     history: History,
     files: files::Files,
+    maps: repomap::Cache,
     extensions: process::Extensions,
     policy: permissions::Policy,
     cancel: Arc<AtomicBool>,
@@ -153,6 +155,7 @@ impl Session {
             transcript: std::path::absolute(path).map_err(|e| e.to_string())?,
             history,
             files: Default::default(),
+            maps: Default::default(),
             extensions: Default::default(),
             policy: Default::default(),
             configured: false,
@@ -307,6 +310,17 @@ impl Session {
     }
 
     fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
+        self.invoke(name, input, id, ui, child, false)
+    }
+    fn invoke(
+        &mut self,
+        name: &str,
+        input: &Value,
+        id: &str,
+        ui: &mut dyn Ui,
+        child: bool,
+        local: bool,
+    ) -> Result<Value, String> {
         self.active()?;
         let transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
         let normalized;
@@ -327,7 +341,7 @@ impl Session {
             && !(document || matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"))
         {
             Some("Plan mode forbids this operation")
-        } else if policy == permissions::Decision::Deny {
+        } else if policy == permissions::Decision::Deny || name == "RepoMap" && !self.can_map() {
             Some("Tool denied by permission policy")
         } else {
             // OpenClaude hooks.ts: PreToolUse can require a prompt even for
@@ -400,6 +414,7 @@ impl Session {
                 "ListMcpResourcesTool" | "ListMcpResourceTemplatesTool" | "ReadMcpResourceTool" => {
                     self.extensions.resource(name, input, &self.cancel)
                 }
+                "RepoMap" if !child => self.maps.run(&self.root, input, &self.cancel, local),
                 "snip" if !child => self.history.queue_snip(input),
                 "ToolSearch" if !child => self.extensions.search(&self.policy, input, &self.cancel),
                 _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
@@ -437,7 +452,15 @@ impl Session {
         }
         result
     }
+    fn can_map(&self) -> bool {
+        ["Read", "Grep", "Glob"]
+            .iter()
+            .all(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
+    }
     fn visible(&self, schema: &Value) -> bool {
+        if schema["name"] == "RepoMap" && !self.can_map() {
+            return false;
+        }
         let Some(name) = schema["name"].as_str() else {
             return false;
         };
@@ -612,6 +635,11 @@ impl Session {
                 return ui.local(&serde_json::to_string_pretty(&usage).map_err(|e| e.to_string())?);
             }
             "/compact" => return self.compact(ui, "manual"),
+            command if command == "/repomap" || command.starts_with("/repomap ") => {
+                let input = repomap::command(command[8..].trim())?;
+                let result = self.invoke("RepoMap", &input, &uuid::Uuid::new_v4().to_string(), ui, false, true)?;
+                return ui.local(result.as_str().ok_or("Expected repository map text")?);
+            }
             command if command == "/export" || command.starts_with("/export ") => {
                 let (path, content) = export::render(command[7..].trim(), &self.history.messages)?;
                 if content.len() > 1024 * 1024 {
@@ -682,6 +710,7 @@ impl Session {
         self.history
             .append(&self.provider.name, Self::prompt_message(&prompt, &context), "")?;
         let mut tools = files::schemas();
+        tools.push(repomap::schema());
         tools.push(history::snip::schema());
         for name in ["Bash", "PowerShell"] {
             tools.push(schema(

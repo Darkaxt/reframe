@@ -1,8 +1,9 @@
 //! Logical-session hooks, adapted from OpenClaude src/utils/hooks.ts @ 2fb88b8.
-//! Keep only approved end hooks and startup status between short-lived host turns.
+//! Keep approved end hooks, startup status and bounded rendered maps between host turns.
 use super::*;
 
 pub struct Lifecycle {
+    maps: repomap::Cache,
     source: &'static str,
     started: Option<Result<(), String>>,
     end: Option<(process::Extensions, Value)>,
@@ -11,6 +12,7 @@ pub struct Lifecycle {
 impl Lifecycle {
     pub fn new(resume: bool) -> Self {
         Self {
+            maps: Default::default(),
             source: if resume { "resume" } else { "startup" },
             started: None,
             end: None,
@@ -31,6 +33,7 @@ impl Lifecycle {
             }
             Ok(())
         }).clone()?;
+        session.maps = self.maps.clone();
         self.end = session
             .extensions
             .end_hooks()

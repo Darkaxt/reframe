@@ -117,16 +117,16 @@ fn command(root: &Path, exe: &Path) -> Command {
     cmd
 }
 
-fn capture(reader: impl Read + Send + 'static) -> Receiver<Result<Vec<u8>>> {
+fn capture(reader: impl Read + Send + 'static, limit: usize) -> Receiver<Result<Vec<u8>>> {
     let (tx, rx) = mpsc::sync_channel(1);
     thread::spawn(move || {
         let mut bytes = Vec::new();
         let result = reader
-            .take((OUTPUT + 1) as u64)
+            .take((limit + 1) as u64)
             .read_to_end(&mut bytes)
             .map_err(io_error)
             .and_then(|_| {
-                if bytes.len() > OUTPUT {
+                if bytes.len() > limit {
                     Err("process output exceeded limit".into())
                 } else {
                     Ok(bytes)
@@ -194,7 +194,45 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
     Ok(())
 }
 
-fn one_shot(mut cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
+pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let root = root_path(root)?;
+    for dir in root.ancestors() {
+        if !dir.join(".git").try_exists().map_err(io_error)? {
+            continue;
+        }
+        // Never replace a failed Git enumeration with a traversal of ignored files.
+        let mut cmd = command(&root, &resolve(&root, "git")?);
+        cmd.args([
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "-z",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+        let (paths, _) = run_bounded(cmd, None, Instant::now() + RPC_TIMEOUT, cancel, 10 * 1024 * 1024)
+            .map_err(|_| "Git source enumeration failed, cancelled or exceeded 10 MiB")?;
+        if paths.contains('\u{fffd}') || paths.bytes().filter(|b| *b == 0).count() > 100_000 {
+            return Err("Invalid or oversized Git file list".into());
+        }
+        return Ok(paths.split_terminator('\0').map(str::to_owned).collect());
+    }
+    crate::files::repo_walk(&root)
+}
+
+fn one_shot(cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
+    run_bounded(cmd, input, until, cancel, OUTPUT)
+}
+fn run_bounded(
+    mut cmd: Command,
+    input: Option<Vec<u8>>,
+    until: Instant,
+    cancel: &AtomicBool,
+    limit: usize,
+) -> Result<(String, String)> {
     checkpoint(cancel, until)?;
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
     let mut child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
@@ -203,8 +241,8 @@ fn one_shot(mut cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &A
         let _ = tx.try_send(bytes);
         rx
     });
-    let out = capture(child.0.stdout.take().expect("piped stdout"));
-    let err = capture(child.0.stderr.take().expect("piped stderr"));
+    let out = capture(child.0.stdout.take().expect("piped stdout"), limit);
+    let err = capture(child.0.stderr.take().expect("piped stderr"), OUTPUT);
     let (mut stdout, mut stderr) = (None, None);
     loop {
         checkpoint(cancel, until)?;
