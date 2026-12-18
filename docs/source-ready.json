@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "0369d3d1fb49084f9dc54c242af7303f5788bc2a",
+  "sourceBase": "56cf5d7bdba5c0d766729ced25def25981c058f1",
   "scope": "Maintenance stop waits for the wake-up check's console host",
   "inputHashes": [
     {
@@ -18,7 +18,7 @@
     },
     {
       "file": "maintenance/windows/stop-managed.ps1",
-      "sha256": "b9b44d726b3a51492ebe3dcdb6197b1e20f3e1d06285b0ac2de21798b1105612"
+      "sha256": "88cc24f7d6c1bb38c8472884a0e5eb7108c389740bfe8362d83f4249a7554192"
     },
     {
       "file": "package.json",
