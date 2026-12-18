@@ -25,6 +25,11 @@ impl Files {
         }
     }
 
+    /// The profile's quota readings (`<profile>/quota.json`; this folder is the profile's `ptyhost`).
+    pub fn quota_file(&self) -> PathBuf {
+        reframe_services::usage::file_in(self.dir.parent().unwrap_or(&self.dir))
+    }
+
     /// The profile's token (made by reframe before it starts a host).
     pub fn token(&self) -> std::io::Result<String> {
         Ok(fs::read_to_string(self.dir.join("token"))?.trim().to_string())

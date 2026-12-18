@@ -25,10 +25,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HMODULE, INVALID_HANDLE_VALUE, SYSTEMTIME,
     UNICODE_STRING, WAIT_OBJECT_0,
 };
-use windows_sys::Win32::System::Console::{
-    ClosePseudoConsole, CreatePseudoConsole, GetStdHandle, ResizePseudoConsole, SetStdHandle, COORD, HPCON,
-    STD_OUTPUT_HANDLE,
-};
+use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
 };
@@ -540,19 +537,6 @@ pub fn child_processes(pid: u32) -> Vec<ChildProcess> {
         child.start = process_start(child.pid).and_then(|s| s.parse().ok());
     }
     children
-}
-
-/// Closes this process's standard output (its reader sees the end while the process goes on). For test stand-ins.
-pub fn close_stdout() {
-    // SAFETY: GetStdHandle has no preconditions; the handle it gives is closed once and then unset, so nothing in
-    // this process uses it again (Rust's stdout asks for it each time and finds none).
-    unsafe {
-        let handle = GetStdHandle(STD_OUTPUT_HANDLE);
-        if !handle.is_null() && handle != INVALID_HANDLE_VALUE {
-            SetStdHandle(STD_OUTPUT_HANDLE, ptr::null_mut());
-            CloseHandle(handle);
-        }
-    }
 }
 
 /// Puts the calling thread in background mode (THREAD_MODE_BACKGROUND_BEGIN): the lowest CPU priority and very low

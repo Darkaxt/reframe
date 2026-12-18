@@ -22,6 +22,7 @@ use crate::services::{self, Services};
 use crate::transcripts::{self, SvcError, Transcripts, WatchEvent};
 use crate::warnings::{self, Found};
 use reframe_conpty::Pty;
+use reframe_services::usage;
 use reframe_sessions::registry::Entry;
 use reframe_sessions::{
     client_server, filetime_ms, has_tool_shells, update_json, Lookup, Read, Status, Tracker, Update,
@@ -261,6 +262,8 @@ pub struct Host {
     warnings_checked: Instant,
     checking: bool,
     registry_readers: RegistryReaders,
+    /// The Claude quota last written to the profile's quota.json from a status line, and when.
+    claude_quota: Option<(Value, Instant)>,
 }
 
 /// The threads that read sessions' registry entries: one for entries on this machine and one for those over a WSL
@@ -317,6 +320,7 @@ impl Host {
     }
 
     pub fn new(config: Config, files: Files, inputs: UnboundedSender<Input>) -> Self {
+        let quota_file = files.quota_file();
         Self {
             config,
             files,
@@ -330,7 +334,7 @@ impl Host {
             idle_since: Instant::now(),
             next_serial: 0,
             transcripts: Transcripts::new(),
-            services: Services::new(),
+            services: Services::new(quota_file),
             monitor: Arc::default(),
             changes: Vec::new(),
             flush_scheduled: false,
@@ -340,6 +344,7 @@ impl Host {
             warnings_checked: Instant::now(),
             checking: false,
             registry_readers: RegistryReaders::default(),
+            claude_quota: None,
         }
     }
 
@@ -1039,6 +1044,9 @@ impl Host {
     // Hooks and time.
 
     fn hook(&mut self, message: HookMessage) {
+        if message.event == STATUS_LINE_EVENT {
+            self.record_claude_quota(&message.payload);
+        }
         let claude_id = message
             .payload
             .get("session_id")
@@ -1069,6 +1077,28 @@ impl Host {
             if self.held.len() > MAX_HELD_HOOKS {
                 self.held.pop_front();
             }
+        }
+    }
+
+    /// A status line's `rate_limits` (only Anthropic sessions post status lines) into the quota readings the thread
+    /// tools and the shell share (reframe_services::usage): when they changed, else at most once a minute, so that the
+    /// reading stays current while sessions run.
+    fn record_claude_quota(&mut self, payload: &Value) {
+        let Some(limits) = payload.get("rate_limits").filter(|l| l.is_object()) else {
+            return;
+        };
+        if self
+            .claude_quota
+            .as_ref()
+            .is_some_and(|(last, at)| last == limits && at.elapsed() < Duration::from_secs(60))
+        {
+            return;
+        }
+        self.claude_quota = Some((limits.clone(), Instant::now()));
+        let file = self.files.quota_file();
+        let mut store = usage::load(&file);
+        if usage::ingest_claude(&mut store, limits, usage::now()) {
+            let _ = usage::save(&file, &store);
         }
     }
 

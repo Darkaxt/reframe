@@ -1,8 +1,8 @@
 //! `request_audit`: the auditor skill's decision (formerly its scripts/auditor_plan.py), made and carried out by Reframe
-//! for the manager thread that asks. It reads the subscription quota (LLM Coordinator's `usage quota`), Reframe's
-//! threads.json and the model catalog, then opens or messages the manager's persistent auditor thread, or schedules the
-//! audit once at the quota's reset. Requests and verdicts (an auditor's message_thread starting with `VERDICT:`) are kept
-//! in `audits.jsonl` in the profile. Each request has an id the auditor names in its verdict line (`VERDICT: AUTHORIZE at
+//! for the manager thread that asks. It reads the subscription quota (Reframe's own monitor, reframe_services::usage),
+//! Reframe's threads.json and the model catalog, then opens or messages the manager's persistent auditor thread, or
+//! schedules the audit once at the quota's reset. Requests and verdicts (an auditor's message_thread starting with
+//! `VERDICT:`) are kept in `audits.jsonl` in the profile. Each request has an id the auditor names in its verdict line (`VERDICT: AUTHORIZE at
 //! <commit> for <id>`), and a verdict counts only from the auditor thread the request went to; the last authorized
 //! commit is the next audit's base, and `status` reports them.
 
@@ -552,7 +552,7 @@ pub fn request(
     // both seats "no current quota reading" while their readings were a minute old). Nothing is scheduled or sent.
     let reading = quota().map_err(|why| {
         format!(
-            "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit again; if it keeps failing, check LLM Coordinator's usage monitor (coordinator-client usage quota)."
+            "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit again; if it keeps failing, check that the Codex CLI is installed and signed in."
         )
     })?;
     let root = if reading.get("quota").is_some() {

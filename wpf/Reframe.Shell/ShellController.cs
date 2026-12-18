@@ -31,7 +31,7 @@ sealed partial class ShellController
     public event Action? StatusChanged;
 
     /// <summary>The quota the windows' session lists show: the Claude one from the sessions' status lines (here), the
-    /// Coordinator's from each window's read.</summary>
+    /// host's quota readings from each window's read.</summary>
     public QuotaBoard Quotas { get; } = new();
 
     /// <summary>The status lines changed what <see cref="Quotas"/> shows.</summary>

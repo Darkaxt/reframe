@@ -144,13 +144,15 @@ public sealed class HostServices
         return CustomTitles(await connection.CallAsync("transcripts", "title", new JsonObject { ["home"] = home, ["sessionId"] = claudeSessionId, ["custom"] = true }));
     }
 
-    /// <summary><c>quota.codex { localAppData }</c>: whether LLM Coordinator is installed, and its <c>usage.snapshot</c>
-    /// answer (null when it gave none). Nothing without the service.</summary>
-    public async Task<(bool Coordinator, JsonNode? Usage, string? Error)> QuotaCodexAsync(string? localAppData)
+    /// <summary><c>quota.codex</c>: the host's quota readings (its own monitor, reframe_services::usage, in the shape of
+    /// <c>coordinator-client usage quota</c>) and why the last Codex read failed, if it did. <paramref name="localAppData"/>
+    /// is for a host from before 0.11.0-claudegpt.236 (kept running across an update), which asked LLM Coordinator.
+    /// Nothing without the service.</summary>
+    public async Task<(JsonNode? Usage, string? Error)> QuotaAsync(string? localAppData)
     {
-        if (!Offers("quota")) return (false, null, null);
+        if (!Offers("quota")) return (null, null);
         var result = await connection.CallAsync("quota", "codex", new JsonObject { ["localAppData"] = localAppData });
-        return ((bool?)result?["coordinator"] ?? false, result?["usage"]?.DeepClone(), (string?)result?["error"]);
+        return (result?["usage"]?.DeepClone(), result?["error"] is JsonValue error ? (string?)error : null);
     }
 
     /// <summary><c>monitor.sample {}</c> (Rust host only): what each running session uses now; empty without the service.</summary>

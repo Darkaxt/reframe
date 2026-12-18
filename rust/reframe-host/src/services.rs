@@ -2,17 +2,16 @@
 //! jobs.rs) (docs/ptyhost-protocol.md, "Services"): what
 //! reframe-services reads (and, for `state`, writes), asked by reframe when it needs it (the host keeps no timers for
 //! them). Each request runs on a thread of its own, at most MAX_IN_FLIGHT at a time and MAX_WAITING more queued
-//! (beyond, `busy`): the Coordinator can take seconds, a client's hash too. `state` has a queue of its own, so that
+//! (beyond, `busy`): a Codex quota read can take seconds, a client's hash too. `state` has a queue of its own, so that
 //! saving never waits for those.
 
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
 
 use reframe_services::adoption::{adopted_client, Hashes};
 use reframe_services::state::{StateError, StateFiles};
-use reframe_services::{launch, quota, spawn_plan};
+use reframe_services::{launch, quota, spawn_plan, usage};
 use reframe_transcripts::overview::{self, Config as OverviewConfig, Home, OffsetFn, Overview};
 use serde_json::{json, Value};
 
@@ -47,6 +46,8 @@ pub struct Services {
     overview: Overview,
     /// `cleanup`, `wsl` and `history` (jobs.rs).
     jobs: Jobs,
+    /// The profile's quota.json (reframe_services::usage).
+    quota_file: PathBuf,
 }
 
 fn bad(message: impl Into<String>) -> SvcError {
@@ -64,7 +65,7 @@ fn text(params: &Value, key: &str) -> Result<String, SvcError> {
 }
 
 impl Services {
-    pub fn new() -> Self {
+    pub fn new(quota_file: PathBuf) -> Self {
         Self {
             hashes: Arc::new(Hashes::default()),
             state: Arc::new(StateFiles::default()),
@@ -75,6 +76,7 @@ impl Services {
                 reframe_conpty::background_thread();
             }),
             jobs: Jobs::default(),
+            quota_file,
         }
     }
 
@@ -93,24 +95,16 @@ impl Services {
     ) -> Result<(), SvcError> {
         let hashes = self.hashes.clone();
         let work: Work = match (service, method) {
+            // Reframe's own quota monitor (usage.rs): its readings, with Codex read again when due. Older shells' params
+            // (localAppData, timeoutMs) are passed over.
             ("quota", "codex") => {
-                let local_app_data = match params.get("localAppData") {
-                    Some(Value::String(s)) => s.clone(),
-                    Some(Value::Null) | None => String::new(),
-                    _ => return Err(bad("localAppData must be a string")),
-                };
-                let timeout = match params.get("timeoutMs") {
-                    None | Some(Value::Null) => quota::TIMEOUT,
-                    Some(v) => Duration::from_millis(v.as_u64().ok_or_else(|| bad("timeoutMs must be a number"))?),
-                };
+                let file = self.quota_file.clone();
                 Box::new(move || {
-                    Ok(match quota::coordinator_executable(&local_app_data) {
-                        None => json!({ "coordinator": false, "usage": null }),
-                        Some(exe) => match quota::read_codex_usage(&exe, timeout) {
-                            Ok(usage) => json!({ "coordinator": true, "usage": usage }),
-                            Err(why) => json!({ "coordinator": true, "usage": null, "error": why }),
-                        },
-                    })
+                    let usage = usage::quota(&file, Some(Path::new(usage::COORDINATOR_INBOX)), usage::now(), || {
+                        usage::read_codex(usage::CODEX_TIMEOUT)
+                    });
+                    let error = usage["codexError"].clone();
+                    Ok(json!({ "usage": usage, "error": error }))
                 })
             }
             ("quota", "statusLine") => {

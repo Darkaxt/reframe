@@ -1,16 +1,12 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a8ae2737dab29766ddf212ff066deb4003f42316",
-  "scope": "request_audit reports a failed quota read instead of deferring",
+  "sourceBase": "aaa69a0788502edcfabf79c5ddf065f3a90aec76",
+  "scope": "Reframe reads the subscription quota itself",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "1ee73d12368c6cf2ac13fb469b4210577ed7f13afa46087e9d3df9bf2c7c9f64"
-    },
-    {
-      "file": "docs/releases/v0.11.0-claudegpt.235.md",
-      "sha256": "f6cd403a3343623b31fe5c40e09e1803e37ee8930ae221532127dc21e5bf7114"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,14 +15,6 @@
     {
       "file": "package.json",
       "sha256": "45046ad6305db7d6ddd73f5d767deb5a970c0815380b50e8ae51cb867c69ca93"
-    },
-    {
-      "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "8e313be7904bd8db8a2443a0c3a15c78287c88c1c38d225c3bf7481e6bef14f1"
-    },
-    {
-      "file": "rust/reframe-host/src/audit/tests.rs",
-      "sha256": "bac23095df1fff51a0520fc0da6b08ee10b0cb56c57ae65595aeebb314c49032"
     }
   ],
   "checksNotYetRun": [

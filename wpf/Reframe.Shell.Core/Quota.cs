@@ -4,9 +4,10 @@ using System.Text.Json.Nodes;
 
 namespace Reframe.Shell.Core;
 
-// Subscription quota windows as their sources report them (a port of src/shared/quota.ts): LLM Coordinator's usage
-// snapshot for Codex and, from Coordinators that observe it too (`providers`), for Claude. The shell reads them through
-// the host's `quota.codex` (docs/ptyhost-protocol.md); it never reads Claude Code's credentials or asks a usage API.
+// Subscription quota windows as their sources report them (a port of src/shared/quota.ts): the host's quota readings
+// (rust/reframe-services/src/usage.rs, in the shape of LLM Coordinator's `usage quota`; an older host's Coordinator
+// snapshot too) for Codex, Claude and Antigravity. The shell reads them through the host's `quota.codex`
+// (docs/ptyhost-protocol.md); it never reads Claude Code's credentials or asks a usage API.
 
 /// <summary>A window: <c>Id</c> stable per source ("five_hour", "codex:10080"); <c>Minutes</c> its length when known;
 /// <c>UsedPercent</c> 0..100; <c>ResetsAt</c> ms since the epoch, when known.</summary>

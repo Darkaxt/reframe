@@ -8,6 +8,7 @@
 
 use std::io::{BufRead, Write};
 
+use reframe_services::usage;
 use serde_json::{json, Value};
 
 use crate::statusline;
@@ -144,11 +145,23 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "request_audit" => match tasks {
             Some(tasks) => {
                 let models = catalog(Some(tasks)).map(|c| c.openai);
+                // Reframe's own quota monitor (the profile's quota.json, shared with the host), read again when due.
                 let mut quota = || {
-                    let local = std::env::var("LOCALAPPDATA").unwrap_or_default();
-                    let exe = reframe_services::quota::coordinator_executable(&local)
-                        .ok_or("LLM Coordinator is not installed")?;
-                    reframe_services::quota::read_codex_usage(&exe, reframe_services::quota::TIMEOUT)
+                    let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
+                    let answer = usage::quota(
+                        &usage::file_in(profile),
+                        Some(std::path::Path::new(usage::COORDINATOR_INBOX)),
+                        usage::now(),
+                        || usage::read_codex(usage::CODEX_TIMEOUT),
+                    );
+                    // A failed Codex read is an error, not low quota (see audit::request).
+                    let codex = answer["providers"]
+                        .as_array()
+                        .and_then(|p| p.iter().find(|p| p["id"] == "codex"));
+                    match answer["codexError"].as_str() {
+                        Some(why) if codex.is_none_or(|codex| codex["state"] != "available") => Err(why.to_string()),
+                        _ => Ok(answer),
+                    }
                 };
                 match crate::audit::request(
                     tasks,
