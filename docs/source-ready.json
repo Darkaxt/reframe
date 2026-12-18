@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "f63331a3c78f45bfb1f7b63d45b394193641e686",
+  "sourceBase": "ccf49b430aa82e4fbdb55931bc1b08122014ac08",
   "scope": "Reframe reads the subscription quota itself",
   "inputHashes": [
     {
@@ -74,11 +74,11 @@
     },
     {
       "file": "rust/reframe-services/src/usage.rs",
-      "sha256": "a99ab4b43d157116f7d294bcf5dc3b8f54e7606a4a328653fc23eba7f846ca8b"
+      "sha256": "dd10b5c39ac5149227bd3c3116232a47e2b599de0d883bd2c42ff927c4a2b5ee"
     },
     {
       "file": "rust/reframe-services/src/usage/tests.rs",
-      "sha256": "420500989ca6f7f600eeb150275599c2c6dab529f71619f0b5613ed42753111f"
+      "sha256": "167edac569b1475262ee9a7e889b3b1c55e008185c21c467c48175e95cdc4688"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
