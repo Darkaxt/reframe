@@ -41,11 +41,10 @@ const CLAUDE_INBOX: &str = "claude-statusline.json";
 const ANTIGRAVITY_INBOX: &str = "antigravity-statusline.json";
 /// Larger inbox files or answer lines are refused.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
-/// How long a writer waits for the store's lock, and when a lock left behind (a writer that died) is taken over.
+/// How long a writer waits for the store's lock.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-const LOCK_STALE: Duration = Duration::from_secs(10);
-/// A Codex read's lock is taken over after this (a reader that died): its whole deadline and more.
-const REFRESH_STALE: Duration = Duration::from_secs(CODEX_TIMEOUT.as_secs() + 30);
+/// How long a caller waits for another's Codex read: its whole deadline and more.
+const REFRESH_WAIT: Duration = Duration::from_secs(CODEX_TIMEOUT.as_secs() + 30);
 
 fn number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite())
@@ -64,14 +63,24 @@ pub fn now() -> f64 {
 }
 
 /// The store: `{ schema: 1, providers: { <id>: { windows: { "<bucket>:<minutes>": { bucket, window, reset, at,
-/// used } }, readAt?, failedAt?, error?, plan?, credits?, resetCredits? } } }`. A missing or unreadable file is an empty
-/// store.
+/// used } }, readAt?, failedAt?, error?, plan?, credits?, resetCredits? } } }`. No file is an empty store; a file that
+/// cannot be read is an error (so that it is never replaced by what little the caller knows); one that is not a store
+/// (never written by this) is an empty one.
+pub fn read_store(file: &Path) -> Result<Value, String> {
+    let empty = || json!({ "schema": 1, "providers": {} });
+    match fs::read(file) {
+        Ok(bytes) => Ok(serde_json::from_slice::<Value>(&bytes)
+            .ok()
+            .filter(|v| v["schema"] == 1 && v["providers"].is_object())
+            .unwrap_or_else(empty)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(empty()),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+    }
+}
+
+/// The store, or an empty one when it cannot be read.
 pub fn load(file: &Path) -> Value {
-    fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .filter(|v| v["schema"] == 1 && v["providers"].is_object())
-        .unwrap_or_else(|| json!({ "schema": 1, "providers": {} }))
+    read_store(file).unwrap_or_else(|_| json!({ "schema": 1, "providers": {} }))
 }
 
 /// Written whole, through a file of its own beside it (another process may read it meanwhile), removed on failure.
@@ -92,54 +101,56 @@ fn save(file: &Path, store: &Value) -> std::io::Result<()> {
     written
 }
 
-/// A lock file, removed when dropped.
-struct Lock(PathBuf);
+/// A lock: the sidecar file `path` held open without sharing, so that no other process or thread opens it until this
+/// is dropped (a holder that dies releases it with its handles). The file itself stays.
+struct Lock(#[allow(dead_code)] fs::File);
 
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
-    }
-}
-
-/// Takes the lock file `path` (made new; one older than `stale` was left by a holder that died and is taken over),
-/// waiting up to `wait`.
-fn lock(path: PathBuf, wait: Duration, stale: Duration) -> Result<Lock, String> {
+/// Takes the lock `path`, waiting up to `wait` while another holds it.
+fn lock(path: PathBuf, wait: Duration) -> Result<Lock, String> {
     let until = Instant::now() + wait;
     if let Some(dir) = path.parent() {
         let _ = fs::create_dir_all(dir);
     }
     loop {
-        match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(_) => return Ok(Lock(path)),
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let age = fs::metadata(&path)
-                    .and_then(|m| m.modified())
-                    .ok()
-                    .and_then(|at| SystemTime::now().duration_since(at).ok());
-                if age.is_some_and(|age| age > stale) {
-                    let _ = fs::remove_file(&path);
-                    continue;
-                }
+        let mut options = fs::OpenOptions::new();
+        options.read(true).write(true).create(true).truncate(false);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(0);
+        }
+        match options.open(&path) {
+            Ok(file) => return Ok(Lock(file)),
+            // ERROR_SHARING_VIOLATION: held by another; ERROR_ACCESS_DENIED: being created or closed meanwhile.
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 5)) && Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(20))
+            }
+            Err(e) if matches!(e.raw_os_error(), Some(32 | 5)) => {
+                return Err(format!("{} stayed locked", path.display()))
             }
             Err(e) => return Err(format!("cannot lock {}: {e}", path.display())),
         }
-        if Instant::now() >= until {
-            return Err(format!("{} stayed locked", path.display()));
-        }
-        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 /// Changes the store in `file` by `change` (whether it changed something) under its lock, on what the file holds now,
-/// and saves it when changed. The store after the change, and whether it could be locked and saved; when not, the
-/// change is still in the store given back.
+/// and saves it when changed. The store after the change, and whether it could be locked, read and saved; when not,
+/// the file is left as it was and the change is only in the store given back.
 pub fn update(file: &Path, change: impl FnOnce(&mut Value) -> bool) -> (Value, Result<(), String>) {
-    let held = lock(file.with_extension("json.lock"), LOCK_WAIT, LOCK_STALE);
-    let mut store = load(file);
-    if !change(&mut store) {
-        return (store, held.map(|_| ()));
-    }
-    let saved = held.and_then(|_lock| save(file, &store).map_err(|e| format!("cannot save {}: {e}", file.display())));
+    let held = lock(file.with_extension("json.lock"), LOCK_WAIT);
+    let (mut store, read) = match read_store(file) {
+        Ok(store) => (store, Ok(())),
+        Err(why) => (json!({ "schema": 1, "providers": {} }), Err(why)),
+    };
+    let changed = change(&mut store);
+    let saved = (|| {
+        let _lock = held?;
+        read?;
+        if changed {
+            save(file, &store).map_err(|e| format!("cannot save {}: {e}", file.display()))?;
+        }
+        Ok(())
+    })();
     (store, saved)
 }
 
@@ -464,8 +475,9 @@ pub fn quota(
     read_codex: impl FnOnce() -> Result<Value, String>,
 ) -> Value {
     let (mut store, mut saved) = update(file, |store| inbox.is_some_and(|dir| ingest_inboxes(store, dir)));
+    let mut refresh = None;
     if codex_due(&store, clock()) {
-        match lock(file.with_extension("json.refresh"), REFRESH_STALE, REFRESH_STALE) {
+        match lock(file.with_extension("json.refresh"), REFRESH_WAIT) {
             Ok(_refresh) => {
                 // Another caller may have read it meanwhile.
                 if codex_due(&load(file), clock()) {
@@ -478,28 +490,39 @@ pub fn quota(
                         true
                     });
                 } else {
-                    store = load(file);
+                    match read_store(file) {
+                        Ok(now) => store = now,
+                        Err(why) => saved = saved.and(Err(why)),
+                    }
                 }
             }
-            Err(why) => saved = saved.and(Err(why)),
+            // No read could be made: for request_audit, as a failed read (without saying so in the store).
+            Err(why) => refresh = Some(format!("the Codex read could not start: {why}")),
         }
     }
     let mut answer = summary(&store, clock());
+    if let Some(why) = refresh {
+        answer["codexError"] = json!(why);
+    }
     if let Err(why) = saved {
         answer["storeError"] = json!(why);
     }
     answer
 }
 
-/// request_audit's reading: an error while the last Codex read failed and no available Codex reading is left (a failed
-/// read is not low quota).
+/// request_audit's reading: an error while no available Codex reading is left and the last Codex read failed, could
+/// not start, or the store could not be read or saved (none of those is low quota). With an available Codex reading, a
+/// store error is only a warning.
 pub fn require_codex(answer: Value) -> Result<Value, String> {
     let codex = answer["providers"]
         .as_array()
         .and_then(|p| p.iter().find(|p| p["id"] == "codex"));
-    match answer["codexError"].as_str() {
-        Some(why) if codex.is_none_or(|codex| codex["state"] != "available") => Err(why.to_string()),
-        _ => Ok(answer),
+    if codex.is_some_and(|codex| codex["state"] == "available") {
+        return Ok(answer);
+    }
+    match answer["codexError"].as_str().or(answer["storeError"].as_str()) {
+        Some(why) => Err(why.to_string()),
+        None => Ok(answer),
     }
 }
 

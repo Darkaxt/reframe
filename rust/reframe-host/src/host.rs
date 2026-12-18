@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::claude_quota::ClaudeQuota;
 use crate::files::Files;
 use crate::hooks::{HookMessage, OPEN_THREAD_EVENT, STATUS_LINE_EVENT};
 use crate::mirror::Mirror;
@@ -22,7 +23,6 @@ use crate::services::{self, Services};
 use crate::transcripts::{self, SvcError, Transcripts, WatchEvent};
 use crate::warnings::{self, Found};
 use reframe_conpty::Pty;
-use reframe_services::usage;
 use reframe_sessions::registry::Entry;
 use reframe_sessions::{
     client_server, filetime_ms, has_tool_shells, update_json, Lookup, Read, Status, Tracker, Update,
@@ -262,45 +262,8 @@ pub struct Host {
     warnings_checked: Instant,
     checking: bool,
     registry_readers: RegistryReaders,
-    /// The thread that writes status lines' Claude quota into the profile's quota.json (started at the first).
-    claude_quota: Option<std::sync::mpsc::Sender<Value>>,
-}
-
-/// The thread that writes status lines' Claude quota (`rate_limits`) into the profile's quota.json: the latest of those
-/// waiting, when it changed or a minute after it was last written (so that the reading stays current while sessions
-/// run). A write that fails is tried again with the next status line, and logged when its reason changes. It ends with
-/// the host (its sender dropped).
-fn claude_quota_writer(file: std::path::PathBuf, files: Files) -> std::sync::mpsc::Sender<Value> {
-    let (tx, rx) = std::sync::mpsc::channel::<Value>();
-    std::thread::spawn(move || {
-        let mut written: Option<(Value, Instant)> = None;
-        let mut failed: Option<String> = None;
-        while let Ok(mut limits) = rx.recv() {
-            while let Ok(newer) = rx.try_recv() {
-                limits = newer;
-            }
-            if written
-                .as_ref()
-                .is_some_and(|(last, at)| *last == limits && at.elapsed() < Duration::from_secs(60))
-            {
-                continue;
-            }
-            let (_, saved) = usage::update(&file, |store| usage::ingest_claude(store, &limits, usage::now()));
-            match saved {
-                Ok(()) => {
-                    written = Some((limits, Instant::now()));
-                    failed = None;
-                }
-                Err(why) => {
-                    if failed.as_deref() != Some(why.as_str()) {
-                        files.log("quota not saved", json!({ "error": why }));
-                    }
-                    failed = Some(why);
-                }
-            }
-        }
-    });
-    tx
+    /// Status lines' Claude quota, written into the profile's quota.json (claude_quota.rs).
+    claude_quota: ClaudeQuota,
 }
 
 /// The threads that read sessions' registry entries: one for entries on this machine and one for those over a WSL
@@ -381,7 +344,7 @@ impl Host {
             warnings_checked: Instant::now(),
             checking: false,
             registry_readers: RegistryReaders::default(),
-            claude_quota: None,
+            claude_quota: ClaudeQuota::default(),
         }
     }
 
@@ -1082,7 +1045,7 @@ impl Host {
 
     fn hook(&mut self, message: HookMessage) {
         if message.event == STATUS_LINE_EVENT {
-            self.record_claude_quota(&message.payload);
+            self.claude_quota.record(&message.payload, &self.files);
         }
         let claude_id = message
             .payload
@@ -1115,18 +1078,6 @@ impl Host {
                 self.held.pop_front();
             }
         }
-    }
-
-    /// A status line's `rate_limits` (only Anthropic sessions post status lines), handed to the thread that writes them
-    /// into the quota readings the thread tools and the shell share (reframe_services::usage), off the host's task.
-    fn record_claude_quota(&mut self, payload: &Value) {
-        let Some(limits) = payload.get("rate_limits").filter(|l| l.is_object()) else {
-            return;
-        };
-        let writer = self
-            .claude_quota
-            .get_or_insert_with(|| claude_quota_writer(self.files.quota_file(), self.files.clone()));
-        let _ = writer.send(limits.clone());
     }
 
     // The `sessions` service: each session's status, from its hooks and its registry entry.

@@ -14,6 +14,7 @@ compile_error!("reframe-host runs on Windows (ConPTY); elsewhere reframe uses it
 
 mod agyhook;
 mod audit;
+mod claude_quota;
 mod cron;
 mod deleteguard;
 mod files;

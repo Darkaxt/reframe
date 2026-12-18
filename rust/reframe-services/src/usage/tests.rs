@@ -197,12 +197,13 @@ fn the_coordinator_inboxes_are_read() {
     // Saved: the next ask within the re-read time does not read Codex again.
     let again = quota(&file, None, &|| NOW + 120.0, || panic!("read again"));
     assert_eq!(find(&again, "codex")["windows"][0]["remainingPercent"], 95.0);
-    // No temporary or lock files are left beside it.
-    let names: Vec<String> = fs::read_dir(file.parent().unwrap())
+    // No temporary files are left beside it (the lock sidecars stay).
+    let mut names: Vec<String> = fs::read_dir(file.parent().unwrap())
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
-    assert_eq!(names, [FILE]);
+    names.sort();
+    assert_eq!(names, [FILE, "quota.json.lock", "quota.json.refresh"]);
 }
 
 #[test]
@@ -231,21 +232,62 @@ fn a_status_line_written_during_a_codex_read_is_kept() {
 fn a_caller_finding_a_read_running_takes_its_result() {
     let dir = TestDir::new();
     let file = file(&dir);
-    let refresh = file.with_extension("json.refresh");
-    dir.write("profile/quota.json.refresh", "");
+    let (held, started) = mpsc::channel();
     let other = {
         let file = file.clone();
         std::thread::spawn(move || {
+            let reading = lock(file.with_extension("json.refresh"), LOCK_WAIT).unwrap();
+            held.send(()).unwrap();
             std::thread::sleep(Duration::from_millis(200));
             let (_, saved) = update(&file, |store| {
                 ingest_codex(store, &codex_answer(7.0, NOW + 9000.0), NOW).unwrap();
                 true
             });
             saved.unwrap();
-            fs::remove_file(refresh).unwrap();
+            drop(reading);
         })
     };
+    started.recv().unwrap();
     let answer = quota(&file, None, &|| NOW + 1.0, || panic!("read twice"));
     other.join().unwrap();
     assert_eq!(find(&answer, "codex")["windows"][0]["remainingPercent"], 93.0);
+}
+
+#[test]
+fn a_lock_is_held_until_dropped_and_excludes_others() {
+    let dir = TestDir::new();
+    let path = dir.path().join("x.lock");
+    let first = lock(path.clone(), LOCK_WAIT).unwrap();
+    assert!(lock(path.clone(), Duration::from_millis(100))
+        .unwrap_err()
+        .contains("stayed locked"));
+    drop(first);
+    assert!(lock(path, Duration::from_millis(100)).is_ok());
+}
+
+#[test]
+fn a_store_that_cannot_be_read_is_not_replaced() {
+    let dir = TestDir::new();
+    // A folder where the file should be: reading it fails other than NotFound.
+    let file = dir.path().join("profile").join(FILE);
+    fs::create_dir_all(&file).unwrap();
+    let (store, saved) = update(&file, |store| {
+        ingest_claude(
+            store,
+            &json!({ "seven_day": { "used_percentage": 20, "resets_at": NOW + 500.0 } }),
+            NOW,
+        )
+    });
+    assert!(saved.is_err());
+    assert!(file.is_dir());
+    assert_eq!(find(&summary(&store, NOW), "claude")["state"], "available");
+    // request_audit: with no available Codex reading, the store error is an error.
+    let answer = quota(&file, None, &|| NOW, || Ok(codex_answer(5.0, NOW + 9000.0)));
+    assert!(answer["storeError"].is_string());
+    assert!(
+        require_codex(json!({ "providers": [{ "id": "codex", "state": "unavailable" }], "storeError": "x" })).is_err()
+    );
+    assert!(
+        require_codex(json!({ "providers": [{ "id": "codex", "state": "available" }], "storeError": "x" })).is_ok()
+    );
 }

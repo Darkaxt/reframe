@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a25a833168aa9220b419d5fe65c896809990b42a",
+  "sourceBase": "675b397f73efbf700c734920fba8939d417dc9f5",
   "scope": "Reframe reads the subscription quota itself",
   "inputHashes": [
     {
@@ -74,7 +74,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "d2b17fc977c5af7f80351738dd882e7b7b803cacef304a319ef23892ed5acc92"
+      "sha256": "92a3652ebc9c557b2442c56d43d124d5ad35565a7c851afb35b66f5107058f07"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Services.cs",
