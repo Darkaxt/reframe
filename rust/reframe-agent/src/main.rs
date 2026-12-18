@@ -33,6 +33,51 @@ impl Ui for Console {
             .and_then(|_| out.flush())
             .map_err(|e| e.to_string())
     }
+    fn ask(&mut self, questions: &[Value]) -> Result<Value, String> {
+        if !self.interactive {
+            return Err("Questions require a terminal".into());
+        }
+        let mut rows = Vec::new();
+        for q in questions {
+            eprintln!("\n{}: {}", q["header"], q["question"]);
+            for (index, option) in q["options"].as_array().ok_or("Missing choices")?.iter().enumerate() {
+                eprintln!("{}. {} — {}", index + 1, option["label"], option["description"]);
+                if q["multiSelect"] != true && option["preview"].is_string() {
+                    eprintln!("{}", option["preview"]);
+                }
+            }
+            eprintln!(
+                "Enter {} or type other: TEXT. Empty cancels.",
+                if q["multiSelect"] == true {
+                    "comma-separated numbers"
+                } else {
+                    "one number"
+                }
+            );
+            let mut line = String::new();
+            io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+            let answer = line.trim();
+            if answer.is_empty() {
+                return Ok(Value::Null);
+            }
+            if let Some(other) = answer.strip_prefix("other:") {
+                rows.push(serde_json::json!({"selected":[],"other":other.trim()}));
+            } else {
+                let selected = answer
+                    .split(',')
+                    .map(|s| {
+                        s.trim()
+                            .parse::<usize>()
+                            .ok()
+                            .and_then(|n| n.checked_sub(1))
+                            .ok_or("Expected a choice number")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows.push(serde_json::json!({"selected":selected}));
+            }
+        }
+        Ok(Value::Array(rows))
+    }
     fn approve(&mut self, name: &str, input: &Value) -> bool {
         if !self.interactive {
             return false;

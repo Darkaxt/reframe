@@ -25,6 +25,7 @@ mod skills;
 pub use history::{import_native, import_native_branch};
 mod process;
 mod provider;
+mod question;
 mod stream;
 mod task_list;
 mod todo;
@@ -55,6 +56,9 @@ pub trait Ui {
     }
     fn local(&mut self, text: &str) -> Result<(), String> {
         self.delta(text)
+    }
+    fn ask(&mut self, _questions: &[Value]) -> Result<Value, String> {
+        Err("Questions unavailable".into())
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool;
     fn schemas(&self) -> Vec<Value> {
@@ -276,6 +280,7 @@ impl Session {
             permissions::Decision::Deny => Some("Tool denied by permission policy"),
             // Conversation metadata only: no workspace writes, jobs or notifications.
             permissions::Decision::Allow if checklist => None,
+            _ if name == "AskUserQuestion" => None, // The answer dialog is the interaction.
             _ if !ui.approve(name, input) => Some("User rejected tool use"),
             _ => None,
         };
@@ -294,6 +299,11 @@ impl Session {
             })
         } else {
             match name {
+                "AskUserQuestion" if !child && ui.interactive() => question::validate(input).and_then(|qs| {
+                    let reply = ui.ask(qs)?;
+                    self.active()?;
+                    question::result(qs, reply)
+                }),
                 "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
                 "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
                 "TaskUpdate" if !child && self.provider.name == "chatgpt" => {
@@ -580,6 +590,9 @@ impl Session {
             });
         } else {
             tools.push(json!({"name":"TodoWrite","description":"Replace the conversation todo list. Include all tasks, their status, and a present continuous activeForm. Keep the list current as work proceeds.","input_schema":todo::schema()}));
+        }
+        if ui.interactive() {
+            tools.push(question::schema());
         }
         tools.extend(self.extensions.schemas());
         tools.extend(ui.schemas());

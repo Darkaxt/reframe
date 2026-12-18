@@ -103,7 +103,9 @@ impl Policy {
         let matches = |rules: &[Rule]| rules.iter().any(|rule| rule.matches(name));
         // Unlike upstream, this pure policy cannot prove shell, wrapper or
         // external-tool calls read-only, or resolve an active plan file.
-        if matches(&self.deny) || (matches!(self.mode, Mode::Plan) && !matches!(name, "Read" | "Glob" | "Grep")) {
+        if matches(&self.deny)
+            || (matches!(self.mode, Mode::Plan) && !matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion"))
+        {
             Decision::Deny
         } else if matches(&self.ask) {
             Decision::Ask

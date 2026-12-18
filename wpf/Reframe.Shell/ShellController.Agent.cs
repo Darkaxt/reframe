@@ -169,13 +169,20 @@ sealed partial class ShellController
                 var text = AgentPreview(id) + (string?)data["text"];
                 agentPreviews[id] = text.Length <= 8192 ? text : text[^8192..];
                 break;
+            case "question":
             case "approve":
                 AgentStatus(record, instance, "waiting");
-                var token = (long?)data["token"];
-                var approved = !Quitting && ConfirmAgentTool(record, data);
-                if (HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
+                var question = (string?)data["kind"] == "question";
+                var reply = new JsonObject { ["token"] = (long?)data["token"] };
+                if (question)
+                {
+                    reply["responses"] = !Quitting && data["questions"] is JsonArray questions && windows.Values.FirstOrDefault(w => w.IsVisible) is { } owner
+                        ? AgentQuestions.Show(owner, Label(record), questions) : null;
+                }
+                else reply["approved"] = !Quitting && ConfirmAgentTool(record, data);
+                if (Quitting || HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
                 AgentStatus(record, instance, "busy");
-                _ = ControlAgentAsync(id, "answer", new JsonObject { ["token"] = token, ["approved"] = approved });
+                _ = ControlAgentAsync(id, question ? "respond" : "answer", reply);
                 break;
             case "done":
                 if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
