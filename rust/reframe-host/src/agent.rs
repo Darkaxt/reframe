@@ -14,7 +14,28 @@ use std::{
 use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Default)]
-pub struct Agents(HashMap<String, Turn>);
+pub struct Agents {
+    turns: HashMap<String, Turn>,
+    sessions: HashMap<String, OpenSession>,
+    closing: Vec<std::thread::JoinHandle<()>>,
+}
+struct OpenSession {
+    instance: u64,
+    conn: u64,
+    path: PathBuf,
+    root: PathBuf,
+    lifecycle: Arc<std::sync::Mutex<reframe_agent::Lifecycle>>,
+}
+impl Drop for Agents {
+    fn drop(&mut self) {
+        self.clear();
+        for worker in self.closing.drain(..) {
+            if worker.join().is_err() {
+                eprintln!("Agent session shutdown panicked");
+            }
+        }
+    }
+}
 struct Turn {
     instance: u64,
     conn: u64,
@@ -75,15 +96,48 @@ pub fn fork(p: &Value) -> Result<Value, String> {
 
 impl Agents {
     pub fn dispose(&mut self, id: &str, instance: Option<u64>) {
-        if self.0.get(id).is_some_and(|t| instance.is_none_or(|i| i == t.instance)) {
-            self.0.remove(id);
+        if self
+            .turns
+            .get(id)
+            .is_some_and(|t| instance.is_none_or(|i| i == t.instance))
+        {
+            self.turns.remove(id);
+        }
+        if self
+            .sessions
+            .get(id)
+            .is_some_and(|s| instance.is_none_or(|i| i == s.instance))
+        {
+            let session = self.sessions.remove(id).unwrap();
+            self.retire(session);
+        }
+    }
+    fn retire(&mut self, session: OpenSession) {
+        // Never run an extension or wait for a cancelled turn on the pipe router.
+        if session.lifecycle.try_lock().is_ok_and(|life| !life.has_end_hooks()) {
+            return;
+        }
+        self.closing.retain(|worker| !worker.is_finished());
+        match std::thread::Builder::new()
+            .name("agent-session-end".into())
+            .spawn(move || {
+                let mut life = session.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+                if let Err(e) = life.finish("other") {
+                    eprintln!("Agent session end failed: {e}");
+                }
+            }) {
+            Ok(worker) => self.closing.push(worker),
+            Err(e) => eprintln!("Agent session end did not start: {e}"),
         }
     }
     pub fn clear(&mut self) {
-        self.0.clear()
+        self.turns.clear();
+        for session in std::mem::take(&mut self.sessions).into_values() {
+            self.retire(session);
+        }
     }
     pub fn event(&mut self, event: Event) -> Option<Value> {
-        let t = self.0.get_mut(&event.id)?;
+        let t = self.turns.get_mut(&event.id)?;
         if t.instance != event.instance || t.conn != event.conn || !Arc::ptr_eq(&event.turn, &t.cancel) {
             return None;
         }
@@ -95,7 +149,7 @@ impl Agents {
             t.pending = Some((event.data["token"].as_u64()?, question));
         }
         if event.data["kind"] == "done" {
-            self.0.remove(&event.id);
+            self.turns.remove(&event.id);
         }
         Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":event.data}))
     }
@@ -125,7 +179,7 @@ impl Agents {
         }
         let id = string("sessionId")?.to_owned();
         let instance = p["instance"].as_u64().ok_or("Missing instance")?;
-        if let Some(t) = self.0.get_mut(&id) {
+        if let Some(t) = self.turns.get_mut(&id) {
             if t.conn != conn || t.instance != instance {
                 return Err("Stale session instance".into());
             }
@@ -173,9 +227,29 @@ impl Agents {
         let cancel = Arc::<AtomicBool>::default();
         if method == "open" {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-            let session = Session::open(&root, &path, p["resume"] == true, provider, cancel)?;
-            return Ok(session.status());
+            let resume = p["resume"] == true;
+            let session = Session::open(&root, &path, resume, provider, cancel)?;
+            let status = session.status();
+            drop(session);
+            self.dispose(&id, None);
+            self.sessions.insert(
+                id,
+                OpenSession {
+                    instance,
+                    conn,
+                    path,
+                    root,
+                    lifecycle: Arc::new(std::sync::Mutex::new(reframe_agent::Lifecycle::new(resume))),
+                },
+            );
+            return Ok(status);
         }
+        let opened = self
+            .sessions
+            .get(&id)
+            .filter(|s| s.instance == instance && s.conn == conn && s.path == path && s.root == root)
+            .ok_or("Open the matching agent session before submitting")?;
+        let lifecycle = opened.lifecycle.clone();
         let prompt = string("text")?.to_owned();
         let (answers, rx) = mpsc::sync_channel(1);
         let mut ui = Bridge {
@@ -204,10 +278,17 @@ impl Agents {
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
                 let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut lifecycle = lifecycle
+                        .lock()
+                        .map_err(|_| "Previous agent worker panicked; reopen the session")?;
+                    if cancel.load(Ordering::Acquire) {
+                        return Err("Cancelled".into());
+                    }
                     let mut session = Session::open(&root, &path, true, provider, cancel)?;
                     ui.status(session.status())?;
                     let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
                     session.configure(config.as_deref(), &mut ui)?;
+                    lifecycle.start(&mut session)?;
                     session.turn(&prompt, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
@@ -219,7 +300,7 @@ impl Agents {
                 let _ = ui.event(json!({"kind":"done","error":error,"local":ui.local}));
             })
             .map_err(|e| e.to_string())?;
-        self.0.insert(id, turn);
+        self.turns.insert(id, turn);
         Ok(json!(true))
     }
 }
@@ -327,7 +408,7 @@ mod tests {
         let (answers, rx) = mpsc::sync_channel(1);
         let (tx, _events) = tokio::sync::mpsc::unbounded_channel();
         let cancel = Arc::<AtomicBool>::default();
-        agents.0.insert(
+        agents.turns.insert(
             "tile".into(),
             Turn {
                 instance: 1,
@@ -362,7 +443,7 @@ mod tests {
         assert!(answer(&mut agents, 17).is_ok());
         assert_eq!(rx.try_recv().unwrap(), (17, json!(true)));
         assert!(answer(&mut agents, 17).is_err());
-        let current = agents.0["tile"].cancel.clone();
+        let current = agents.turns["tile"].cancel.clone();
         assert!(agents
             .event(event(current, json!({"kind":"question","token":18})))
             .is_some());

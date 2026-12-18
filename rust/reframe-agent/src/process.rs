@@ -432,6 +432,7 @@ struct Tool {
     schema: Value,
 }
 
+#[derive(Clone)]
 struct Hook {
     event: String,
     matcher: Option<regex::Regex>,
@@ -462,7 +463,10 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
             "PreToolUse"
                 | "PostToolUse"
                 | "PostToolUseFailure"
+                | "PermissionRequest"
                 | "PermissionDenied"
+                | "SessionStart"
+                | "SessionEnd"
                 | "UserPromptSubmit"
                 | "TaskCreated"
                 | "TaskCompleted"
@@ -548,7 +552,15 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
     Ok(out)
 }
 
-fn hook_decision(event: &str, stdout: &str, context: &mut String) -> Result<()> {
+#[derive(Default)]
+pub struct HookOutput {
+    pub context: String,
+    pub ask: bool,
+    pub denied: bool,
+    pub interrupt: bool,
+}
+
+fn hook_decision(event: &str, stdout: &str, output: &mut HookOutput) -> Result<()> {
     let stdout = stdout.trim();
     if stdout.is_empty() {
         return Ok(());
@@ -566,9 +578,24 @@ fn hook_decision(event: &str, stdout: &str, context: &mut String) -> Result<()> 
                     "hookEventName" => value == event,
                     "permissionDecisionReason" if event == "PreToolUse" => value.is_string(),
                     "permissionDecision" if event == "PreToolUse" => {
-                        matches!(value.as_str(), Some("allow" | "passthrough"))
+                        matches!(value.as_str(), Some("allow" | "passthrough" | "ask" | "deny"))
                     }
-                    "additionalContext" if matches!(event, "UserPromptSubmit" | "SubagentStart") => value.is_string(),
+                    "decision" if event == "PermissionRequest" => {
+                        fields.get("hookEventName").is_some_and(|v| v == event)
+                            && value.as_object().is_some_and(|d| match value["behavior"].as_str() {
+                                Some("allow") => d.len() == 1,
+                                Some("deny") => d.iter().all(|(k, v)| match k.as_str() {
+                                    "behavior" => true,
+                                    "message" => v.is_string(),
+                                    "interrupt" => v.is_boolean(),
+                                    _ => false,
+                                }),
+                                _ => false,
+                            })
+                    }
+                    "additionalContext" if matches!(event, "SessionStart" | "UserPromptSubmit" | "SubagentStart") => {
+                        value.is_string()
+                    }
                     _ => false,
                 })
             }),
@@ -578,7 +605,13 @@ fn hook_decision(event: &str, stdout: &str, context: &mut String) -> Result<()> 
             return Err(format!("hook blocked execution or returned unsupported field: {key}"));
         }
     }
-    if let Some(extra) = response["hookSpecificOutput"]["additionalContext"]
+    // A later hook can add a restriction, never erase an earlier one.
+    let specific = &response["hookSpecificOutput"];
+    output.ask |= specific["permissionDecision"] == "ask";
+    output.denied |= specific["permissionDecision"] == "deny" || specific["decision"]["behavior"] == "deny";
+    output.interrupt |= specific["decision"]["interrupt"] == true;
+    let context = &mut output.context;
+    if let Some(extra) = specific["additionalContext"]
         .as_str()
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -687,15 +720,31 @@ impl Extensions {
         Ok(serialized)
     }
 
-    pub fn hook(&mut self, event: &str, payload: &Value, cancel: &AtomicBool) -> Result<String> {
-        let mut context = String::new();
+    pub fn end_hooks(&self) -> Option<Self> {
+        let hooks: Vec<_> = self.hooks.iter().filter(|h| h.event == "SessionEnd").cloned().collect();
+        (!hooks.is_empty()).then(|| Self {
+            root: self.root.clone(),
+            hooks,
+            ..Self::default()
+        })
+    }
+
+    pub fn hook(&mut self, event: &str, payload: &Value, cancel: &AtomicBool) -> Result<HookOutput> {
+        let mut output = HookOutput::default();
         let mut hooks = self.hooks.iter().filter(|h| h.event == event).peekable();
         if hooks.peek().is_none() {
-            return Ok(context);
+            return Ok(output);
         }
-        let discriminator = ["tool_name", "source", "trigger", "notification_type", "agent_type"]
-            .iter()
-            .find_map(|key| payload.get(key).and_then(Value::as_str));
+        let discriminator = [
+            "tool_name",
+            "source",
+            "trigger",
+            "notification_type",
+            "agent_type",
+            "reason",
+        ]
+        .iter()
+        .find_map(|key| payload.get(key).and_then(Value::as_str));
         let mut input = payload.as_object().cloned().ok_or("expected hook payload object")?;
         input.insert("hook_event_name".into(), json!(event));
         let mut bytes = message_bytes(&Value::Object(input))?;
@@ -712,9 +761,12 @@ impl Extensions {
             let cmd = shell_command(&self.root, "Bash", &hook.command)?;
             let (stdout, _) =
                 one_shot(cmd, Some(bytes.clone()), until, cancel).map_err(|e| format!("{event} hook failed: {e}"))?;
-            hook_decision(event, &stdout, &mut context)?;
+            hook_decision(event, &stdout, &mut output)?;
+            if output.interrupt {
+                break;
+            }
         }
-        Ok(context)
+        Ok(output)
     }
 }
 
@@ -731,7 +783,7 @@ mod tests {
             r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
         ] {
             assert!(
-                hook_decision("PreToolUse", output, &mut String::new()).is_ok(),
+                hook_decision("PreToolUse", output, &mut HookOutput::default()).is_ok(),
                 "{output}"
             );
         }
@@ -741,11 +793,11 @@ mod tests {
             r#"{"continue":false}"#,
             r#"{"decision":"block"}"#,
             r#"{"async":true}"#,
-            r#"{"hookSpecificOutput":{"permissionDecision":"ask"}}"#,
-            r#"{"hookSpecificOutput":{"permissionDecision":"deny"}}"#,
+            r#"{"hookSpecificOutput":{"permissionDecision":"unknown"}}"#,
+            r#"{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{}}}"#,
         ] {
             assert!(
-                hook_decision("PreToolUse", output, &mut String::new()).is_err(),
+                hook_decision("PreToolUse", output, &mut HookOutput::default()).is_err(),
                 "{output}"
             );
         }

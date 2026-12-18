@@ -186,7 +186,15 @@ fn run() -> Result<(), String> {
     }
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
     session.configure(config.as_deref(), &mut ui)?;
+    let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
+    lifecycle.start(&mut session)?;
     eprintln!("Session: {}", path.display());
+    let result = run_console(session, ui, prompt);
+    let end = lifecycle.finish(if interactive { "prompt_input_exit" } else { "other" });
+    result.and(end)
+}
+fn run_console(mut session: Session, mut ui: Console, prompt: Option<String>) -> Result<(), String> {
+    let interactive = ui.interactive;
     if let Some(text) = prompt {
         session.console_turn(&text, &mut ui)?;
         println!();
