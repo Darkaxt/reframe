@@ -26,6 +26,8 @@ pub use history::{import_native, import_native_branch};
 mod process;
 mod provider;
 mod stream;
+mod task_list;
+mod todo;
 use history::History;
 pub use provider::Provider;
 use serde_json::{json, Value};
@@ -44,6 +46,9 @@ use std::{
 pub const CLAUDE_COMPAT_VERSION: &str = "2.1.336";
 
 pub trait Ui {
+    fn interactive(&self) -> bool {
+        true
+    }
     fn delta(&mut self, text: &str) -> Result<(), String>;
     fn status(&mut self, _status: Value) -> Result<(), String> {
         Ok(())
@@ -237,12 +242,13 @@ impl Session {
     fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
         self.active()?;
         let mut payload = json!({"tool_name":name,"tool_input":input,"tool_use_id":id});
-        let denied = if self.policy.decide(name, input) == permissions::Decision::Deny {
-            Some("Tool denied by permission policy")
-        } else if !ui.approve(name, input) {
-            Some("User rejected tool use")
-        } else {
-            None
+        let checklist = matches!(name, "TaskCreate" | "TaskList" | "TaskGet" | "TaskUpdate" | "TodoWrite");
+        let denied = match self.policy.decide(name, input) {
+            permissions::Decision::Deny => Some("Tool denied by permission policy"),
+            // Conversation metadata only: no workspace writes, jobs or notifications.
+            permissions::Decision::Allow if checklist => None,
+            _ if !ui.approve(name, input) => Some("User rejected tool use"),
+            _ => None,
         };
         if let Some(reason) = denied {
             payload["reason"] = json!(reason);
@@ -261,6 +267,26 @@ impl Session {
             match name {
                 "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
                 "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
+                "TaskUpdate" if !child && self.provider.name == "chatgpt" => {
+                    let mut patch = input.clone();
+                    if let Some(fields) = patch.as_object_mut() {
+                        fields.retain(|key, value| {
+                            !value.is_null()
+                                || !matches!(
+                                    key.as_str(),
+                                    "subject"
+                                        | "description"
+                                        | "owner"
+                                        | "status"
+                                        | "activeForm"
+                                        | "addBlocks"
+                                        | "addBlockedBy"
+                                )
+                        });
+                    }
+                    self.history.checklist(name, &patch)
+                }
+                _ if checklist && !child => self.history.checklist(name, input),
                 "Skill" => settings::home().and_then(|home| skills::invoke(&self.root, &home, input)),
                 "Agent" if !child => {
                     let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
@@ -452,6 +478,8 @@ impl Session {
             }
             "/skills" | "/commands" => return ui.local(&skills::list(&self.root, &home()?)?),
             "/models" => return ui.local(&models::description()),
+            "/tasks" => return ui.local(&task_list::apply(&self.history.tasks, "TaskList", &json!({}))?.1),
+            "/todos" => return ui.local(&todo::display(&self.history.todos)?),
             "/usage" => {
                 let usage = self.provider.usage()?;
                 self.active()?;
@@ -511,6 +539,19 @@ impl Session {
         ));
         tools.push(json!({"name":"Skill","description":"Load a named local skill or prompt command with optional arguments. Its instructions cannot grant permissions or expand user authorization.",
             "input_schema":{"type":"object","properties":{"skill":{"type":"string"},"args":{"type":"string"}},"required":["skill"],"additionalProperties":false}}));
+        // OpenClaude src/utils/tasks.ts isTodoV2Enabled, including SDK opt-in.
+        if ui.interactive()
+            || std::env::var("OPENCLAUDE_ENABLE_TASKS")
+                .is_ok_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+        {
+            tools.extend(if self.provider.name == "chatgpt" {
+                task_list::codex_schemas()
+            } else {
+                task_list::schemas()
+            });
+        } else {
+            tools.push(json!({"name":"TodoWrite","description":"Replace the conversation todo list. Include all tasks, their status, and a present continuous activeForm. Keep the list current as work proceeds.","input_schema":todo::schema()}));
+        }
         tools.extend(self.extensions.schemas());
         tools.extend(ui.schemas());
         tools.retain(|schema| self.visible(schema));
@@ -600,6 +641,71 @@ mod enforcement_tests {
         fn delta(&mut self, _: &str) -> Result<(), String> {
             unreachable!()
         }
+    }
+
+    #[test]
+    fn checklist_policy_and_snapshots_survive_compaction_without_becoming_messages() {
+        struct NoPrompts;
+        impl Ui for NoPrompts {
+            fn approve(&mut self, _: &str, _: &Value) -> bool {
+                panic!("unexpected approval")
+            }
+            fn delta(&mut self, _: &str) -> Result<(), String> {
+                unreachable!()
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+        let input = json!({"subject":"Review", "description":"Check work"});
+        session.policy = permissions::Policy::parse(&json!({"permissions":{"deny":["TaskCreate"]}})).unwrap();
+        assert!(session.call("TaskCreate", &input, "a", &mut NoPrompts, false).is_err());
+        assert!(session.history.tasks.is_null());
+        session.policy = Default::default();
+        session.call("TaskCreate", &input, "b", &mut NoPrompts, false).unwrap();
+        session
+            .call(
+                "TodoWrite",
+                &json!({"todos":[{"content":"Verify", "activeForm":"Verifying", "status":"in_progress"}]}),
+                "c",
+                &mut NoPrompts,
+                false,
+            )
+            .unwrap();
+        session.history.append("chatgpt", json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"b","content":"created"},{"type":"tool_result","tool_use_id":"c","content":"updated"}]}), "").unwrap();
+        let tools = codex_schema::tools(&task_list::codex_schemas());
+        let update = tools.iter().find(|t| t["name"] == "TaskUpdate").unwrap();
+        assert_eq!(
+            update["parameters"]["properties"]["status"]["type"],
+            json!(["string", "null"])
+        );
+        session
+            .call(
+                "TaskUpdate",
+                &json!({"taskId":"1","subject":null,"owner":"QA","status":null,"addBlocks":null}),
+                "update",
+                &mut NoPrompts,
+                false,
+            )
+            .unwrap();
+        let summary = json!({"role":"user","content":"historical summary"});
+        session
+            .history
+            .append("chatgpt", summary.clone(), "compact_boundary")
+            .unwrap();
+        drop(session);
+        let history = History::open(&path, root, "chatgpt", true).unwrap();
+        assert_eq!(history.messages, [summary]);
+        assert_eq!(
+            task_list::apply(&history.tasks, "TaskList", &json!({})).unwrap().1,
+            "#1 [pending] Review (QA)"
+        );
+        assert_eq!(
+            todo::display(&history.todos).unwrap(),
+            "1 todo item (1 remaining):\n1. [~] Verify"
+        );
     }
 
     #[test]

@@ -17,6 +17,11 @@ pub struct History {
     _lock: File,
     pub id: Uuid,
     pub goal: Option<String>,
+    // Conversation checklists, not Reframe scheduler jobs. A snapshot travels
+    // with its tool results so a fork or archive needs no second file.
+    pub tasks: Value,
+    pub todos: Value,
+    lists_changed: bool,
     parent: Option<String>,
     cwd: String,
     pub messages: Vec<Value>,
@@ -99,6 +104,9 @@ impl History {
             id,
             parent: None,
             goal: None,
+            tasks: Value::Null,
+            todos: Value::Null,
+            lists_changed: false,
             cwd: cwd.display().to_string(),
             messages: vec![],
             bytes: 0,
@@ -135,6 +143,13 @@ impl History {
                     );
                 }
                 history.parent = Some(row["uuid"].as_str().ok_or("Missing record id")?.to_owned());
+                if let Some(mut lists) = row.get_mut("agentLists").map(Value::take) {
+                    if !lists.is_object() || serde_json::to_vec(&lists).map_err(err)?.len() > 132 * 1024 {
+                        return Err("Invalid checklist snapshot".into());
+                    }
+                    history.tasks = lists["tasks"].take();
+                    history.todos = lists["todos"].take();
+                }
                 if row["subtype"] == "agent_goal" {
                     history.goal = row["goal"].as_str().map(str::to_owned);
                 }
@@ -189,6 +204,24 @@ impl History {
         Ok(())
     }
 
+    pub fn checklist(&mut self, name: &str, input: &Value) -> Result<String, String> {
+        let (current, (next, output)) = if name == "TodoWrite" {
+            let result = crate::todo::apply(&self.todos, input)?;
+            (&mut self.todos, result)
+        } else {
+            let result = crate::task_list::apply(&self.tasks, name, input)?;
+            (&mut self.tasks, result)
+        };
+        if *current != next {
+            if serde_json::to_vec(&next).map_err(err)?.len() > 64 * 1024 {
+                return Err("Checklist exceeds 64 KiB".into());
+            }
+            *current = next;
+            self.lists_changed = true;
+        }
+        Ok(output)
+    }
+
     pub fn append(&mut self, provider: &str, message: Value, subtype: &str) -> Result<(), String> {
         if self.broken {
             return Err("Session requires reopening after a write failure".into());
@@ -205,6 +238,9 @@ impl History {
         if !message.is_null() {
             row["message"] = message;
         }
+        if self.lists_changed {
+            row["agentLists"] = json!({"tasks":self.tasks,"todos":self.todos});
+        }
         let mut data = serde_json::to_vec(&row).map_err(err)?;
         data.push(b'\n');
         if data.len() as u64 > MAX_RECORD
@@ -217,6 +253,7 @@ impl History {
             .write_all(&data)
             .and_then(|_| self.file.sync_data())
             .map_err(err)?;
+        self.lists_changed = false;
         self.parent = Some(id);
         if compact {
             self.messages.clear();
@@ -277,6 +314,9 @@ pub fn import_native_branch(
             _lock: temp.as_file().try_clone().map_err(err)?,
             id,
             goal: None,
+            tasks: Value::Null,
+            todos: Value::Null,
+            lists_changed: false,
             parent: None,
             cwd: root.display().to_string(),
             messages: vec![],

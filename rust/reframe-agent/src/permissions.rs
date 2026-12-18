@@ -111,6 +111,8 @@ impl Policy {
             Decision::Allow
         } else if matches!(self.mode, Mode::DontAsk) {
             Decision::Deny
+        } else if matches!(name, "TodoWrite" | "TaskList" | "TaskGet" | "TaskCreate" | "TaskUpdate") {
+            Decision::Allow
         } else {
             Decision::Ask
         }
