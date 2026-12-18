@@ -459,6 +459,8 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
                 | "PostToolUseFailure"
                 | "PermissionDenied"
                 | "UserPromptSubmit"
+                | "TaskCreated"
+                | "TaskCompleted"
                 | "SubagentStart"
                 | "SubagentStop"
                 | "PreCompact"

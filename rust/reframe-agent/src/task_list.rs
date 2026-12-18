@@ -142,7 +142,7 @@ fn list(tasks: &Map<String, Value>) -> String {
         .iter()
         .filter(|(_, task)| !truthy(&task["metadata"]["_internal"]))
         .collect();
-    visible.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+    visible.sort_unstable_by_key(|(id, _)| *id);
     let lines: Vec<_> = visible
         .into_iter()
         .map(|(id, task)| {

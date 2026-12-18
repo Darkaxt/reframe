@@ -204,13 +204,11 @@ impl History {
         Ok(())
     }
 
-    pub fn checklist(&mut self, name: &str, input: &Value) -> Result<String, String> {
-        let (current, (next, output)) = if name == "TodoWrite" {
-            let result = crate::todo::apply(&self.todos, input)?;
-            (&mut self.todos, result)
+    pub fn save_checklist(&mut self, name: &str, next: Value) -> Result<(), String> {
+        let current = if name == "TodoWrite" {
+            &mut self.todos
         } else {
-            let result = crate::task_list::apply(&self.tasks, name, input)?;
-            (&mut self.tasks, result)
+            &mut self.tasks
         };
         if *current != next {
             if serde_json::to_vec(&next).map_err(err)?.len() > 64 * 1024 {
@@ -219,7 +217,7 @@ impl History {
             *current = next;
             self.lists_changed = true;
         }
-        Ok(output)
+        Ok(())
     }
 
     pub fn append(&mut self, provider: &str, message: Value, subtype: &str) -> Result<(), String> {

@@ -239,6 +239,35 @@ impl Session {
             .map(|_| ())
             .map_err(|e| format!("Compaction already saved; PostCompact failed: {e}"))
     }
+    fn checklist(&mut self, name: &str, input: &Value) -> Result<String, String> {
+        let (mut next, output) = if name == "TodoWrite" {
+            todo::apply(&self.history.todos, input)?
+        } else {
+            task_list::apply(&self.history.tasks, name, input)?
+        };
+        // OpenClaude TaskCreateTool rolls back a blocked creation but keeps
+        // the high-water mark. Never expose a pending task before acceptance.
+        if name == "TaskCreate" {
+            let id = next["lastId"].to_string();
+            let payload = json!({"task_id":id,"task_subject":input["subject"],"task_description":input["description"]});
+            if let Err(error) = self.hook("TaskCreated", payload) {
+                next["tasks"].as_object_mut().ok_or("Invalid task state")?.remove(&id);
+                self.history.save_checklist(name, next)?;
+                return Err(error);
+            }
+        } else if name == "TaskUpdate" && input["status"] == "completed" {
+            let id = input["taskId"].as_str().ok_or("Missing task ID")?;
+            let previous = &self.history.tasks["tasks"][id];
+            if previous.is_object() && previous["status"] != "completed" {
+                let payload =
+                    json!({"task_id":id,"task_subject":previous["subject"],"task_description":previous["description"]});
+                self.hook("TaskCompleted", payload)?;
+            }
+        }
+        self.history.save_checklist(name, next)?;
+        Ok(output)
+    }
+
     fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
         self.active()?;
         let mut payload = json!({"tool_name":name,"tool_input":input,"tool_use_id":id});
@@ -284,9 +313,9 @@ impl Session {
                                 )
                         });
                     }
-                    self.history.checklist(name, &patch)
+                    self.checklist(name, &patch)
                 }
-                _ if checklist && !child => self.history.checklist(name, input),
+                _ if checklist && !child => self.checklist(name, input),
                 "Skill" => settings::home().and_then(|home| skills::invoke(&self.root, &home, input)),
                 "Agent" if !child => {
                     let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
@@ -706,6 +735,36 @@ mod enforcement_tests {
             todo::display(&history.todos).unwrap(),
             "1 todo item (1 remaining):\n1. [~] Verify"
         );
+    }
+
+    #[test]
+    fn blocked_task_hooks_preserve_ids_and_the_previous_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+        let config = json!({"hooks":{
+            "TaskCreated":[{"hooks":[{"type":"command","command":"cat > created.json; exit 2"}]}],
+            "TaskCompleted":[{"hooks":[{"type":"command","command":"cat > completed.json; exit 2"}]}]
+        }});
+        let create = json!({"subject":"Review", "description":"Check work"});
+        session.extensions = process::Extensions::open(root, &config, &session.cancel).unwrap();
+        assert!(session.checklist("TaskCreate", &create).is_err());
+        assert!(session.history.tasks["tasks"]["1"].is_null());
+        session.extensions = Default::default();
+        session.checklist("TaskCreate", &create).unwrap();
+        session.extensions = process::Extensions::open(root, &config, &session.cancel).unwrap();
+        assert!(session
+            .checklist(
+                "TaskUpdate",
+                &json!({"taskId":"2","status":"completed","subject":"Changed"})
+            )
+            .is_err());
+        let payload: Value = serde_json::from_slice(&fs::read(root.join("completed.json")).unwrap()).unwrap();
+        assert_eq!(payload["task_id"], "2");
+        assert_eq!(payload["task_subject"], "Review");
+        assert_eq!(session.history.tasks["tasks"]["2"]["status"], "pending");
     }
 
     #[test]
