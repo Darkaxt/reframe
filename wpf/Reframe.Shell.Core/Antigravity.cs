@@ -16,6 +16,56 @@ public static class Antigravity
         return File.Exists(file) ? file : null;
     }
 
+    /// <summary>The title agy's /rename gave a conversation: the <c>title:"..."</c> field of its annotations file (protobuf
+    /// text format, its escapes decoded), or null when it has none.</summary>
+    public static string? Title(string conversationId, string? home = null)
+    {
+        if (!Guid.TryParse(conversationId, out _)) return null;
+        var file = Path.Combine(home ?? Home(), "annotations", conversationId + ".pbtxt");
+        string text;
+        try
+        {
+            if (!File.Exists(file)) return null;
+            text = File.ReadAllText(file);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+        return TitleOf(text);
+    }
+
+    /// <summary>The <c>title</c> field of an annotations file's text.</summary>
+    public static string? TitleOf(string pbtxt)
+    {
+        var at = pbtxt.IndexOf("title:\"", StringComparison.Ordinal);
+        if (at < 0 || (at > 0 && !char.IsWhiteSpace(pbtxt[at - 1]) && pbtxt[at - 1] != '{')) return null;
+        var bytes = new List<byte>();
+        for (var i = at + "title:\"".Length; i < pbtxt.Length; i++)
+        {
+            var c = pbtxt[i];
+            if (c == '"') return System.Text.Encoding.UTF8.GetString([.. bytes]);
+            if (c != '\\')
+            {
+                bytes.AddRange(System.Text.Encoding.UTF8.GetBytes(c.ToString()));
+                continue;
+            }
+            if (++i >= pbtxt.Length) return null;
+            var e = pbtxt[i];
+            if (e is >= '0' and <= '7')
+            {
+                var value = 0;
+                var digits = 0;
+                for (; digits < 3 && i < pbtxt.Length && pbtxt[i] is >= '0' and <= '7'; digits++, i++) value = value * 8 + (pbtxt[i] - '0');
+                i--;
+                bytes.Add((byte)value);
+                continue;
+            }
+            bytes.Add((byte)(e switch { 'n' => '\n', 't' => '\t', 'r' => '\r', _ => e }));
+        }
+        return null;
+    }
+
     /// <summary>The files agy keeps for one conversation, those that exist: its brain folder (transcript, artifacts,
     /// scratch), its database with journal, its annotations and its presence lock. Nothing shared (history.jsonl,
     /// conversation_summaries.db, logs) is in it.</summary>

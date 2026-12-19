@@ -415,15 +415,20 @@ sealed partial class ShellController
 
     static readonly TimeSpan RenameSettle = TimeSpan.FromSeconds(30);
 
-    /// <summary>A /rename the user typed in a Claude or ChatGPT thread's CLI renames the thread here too: the threads the
-    /// user sent something in within <see cref="RenameWatch"/> are checked for a new custom title in their transcript.
-    /// Not while a rename made here is still to be told to the CLI or being typed: that one wins.</summary>
+    /// <summary>A /rename the user typed in a thread's CLI renames the thread here too: the threads the user sent something
+    /// in within <see cref="RenameWatch"/> are checked for a new custom title in their transcript (Claude and ChatGPT) or
+    /// in agy's annotations of the conversation (Gemini). Not while a rename made here is still to be told to the CLI or
+    /// being typed: that one wins.</summary>
     void AdoptRenames(DateTimeOffset now)
     {
         var sent = InputGuard.SentSince(now - RenameWatch);
         if (sent.Count == 0 || Fixture is not null || !Writable || Services is not { } services) return;
         foreach (var id in sent)
-            if (State.Sessions.TryGetValue(id, out var record) && record.Launch.Provider != "gemini"
+            if (State.Sessions.TryGetValue(id, out var gemini) && gemini.Launch.Provider == "gemini")
+            {
+                if (gemini.ClaudeSessionId is { Length: > 0 } && !readingTitles.Contains(id)) _ = AdoptGeminiTitleAsync(gemini);
+            }
+            else if (State.Sessions.TryGetValue(id, out var record)
                 && record.ClaudeSessionId is { Length: > 0 } && WslPaths.Parse(record.Cwd, WslShare) is null
                 && !readingTitles.Contains(id) && !renaming.Contains(id) && ShellActions.NameToSync(record) is null)
                 _ = AdoptRenameAsync(services, record);
@@ -463,6 +468,34 @@ sealed partial class ShellController
         catch (HostServiceException e)
         {
             Trace.WriteLine($"rename: {record.Id} title not read: {e.Message}");
+        }
+        finally
+        {
+            readingTitles.Remove(record.Id);
+        }
+    }
+
+    /// <summary>A Gemini thread renamed with agy's /rename: its title becomes the thread's name. agy is never told a name
+    /// (Reframe's own renames stay Reframe's, and win over an older agy title).</summary>
+    async Task AdoptGeminiTitleAsync(SessionRecord record)
+    {
+        readingTitles.Add(record.Id);
+        try
+        {
+            var asked = ShellActions.NamesOf(record);
+            var conversation = record.ClaudeSessionId!;
+            var title = ShellActions.TitleName(await Task.Run(() => Antigravity.Title(conversation)));
+            if (title is null || record.ClaudeSessionId != conversation || !State.Sessions.ContainsKey(record.Id)) return;
+            var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+            if (ThreadsNamed(record.Id, title).Any(r => Runs(r.Id)))
+            {
+                Trace.WriteLine($"rename: {record.Id} renamed \"{title}\" in agy, not adopted: a running thread has that name");
+                return;
+            }
+            if (!ShellActions.AdoptClaudeTitle(record, title, asked)) return;
+            SaveSoon();
+            NameChanged(record.Id);
+            Trace.WriteLine($"rename: {record.Id} renamed in agy, from \"{label}\" to \"{record.Name}\"");
         }
         finally
         {
