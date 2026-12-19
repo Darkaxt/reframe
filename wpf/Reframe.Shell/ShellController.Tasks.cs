@@ -655,6 +655,12 @@ sealed partial class ShellController
         foreach (var (id, waiting) in firstPrompts.Where(f => !f.Value.Giving).ToList())
         {
             if (!State.Sessions.TryGetValue(id, out var record)) continue;
+            // Opened without a prompt: nothing to keep (the next start resumes it, with its tools at its first turn).
+            if (waiting.Text is null)
+            {
+                firstPrompts.Remove(id);
+                continue;
+            }
             var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             Held.Add(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", waiting.Text, now, KeptSince: now));
             firstPrompts.Remove(id);
