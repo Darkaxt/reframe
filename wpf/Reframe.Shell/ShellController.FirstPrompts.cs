@@ -6,7 +6,9 @@ namespace Reframe.Shell;
 /// its first turn starts, and that turn runs with the tools it had before: none of Reframe's (a subthread then cannot
 /// report with message_thread). No slash command starts them. So the prompt is kept out of the spawn
 /// (SpawnPlans.Input); Reframe first types in a short starting message (<see cref="Starting"/>), which brings the tools
-/// up, and types the prompt in once that turn has ended: it runs as the thread's second turn, with the tools.</summary>
+/// up, and types the prompt in once that turn has ended: it runs as the thread's second turn, with the tools. A new
+/// Gemini thread opened without a prompt (the user writes the first one in its tile) gets the starting message too, so
+/// the user's first message already has the tools; not when the user has started writing or sent one first.</summary>
 sealed partial class ShellController
 {
     /// <summary>How long agy is given to draw its prompt before the starting message is typed in (typing re-presses
@@ -15,9 +17,10 @@ sealed partial class ShellController
 
     const string Starting = "[Reframe: this thread is starting. Reply with the single word ready and do nothing else; your task comes in the next message.]";
 
-    sealed class FirstPrompt(string text)
+    sealed class FirstPrompt(string? text)
     {
-        public string Text { get; } = text;
+        /// <summary>Null for a thread opened without a prompt: only the starting message goes in.</summary>
+        public string? Text { get; } = text;
         public bool Started;
         public bool SeenBusy;
         /// <summary>Being typed in: other messages still wait for it (<see cref="AwaitsFirstPrompt"/>).</summary>
@@ -29,9 +32,8 @@ sealed partial class ShellController
 
     void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
     {
-        if (record.Launch.Provider != "gemini" || mode != "new" || record.Used == true
-            || record.Launch.InitialPrompt is not { Length: > 0 } prompt) return;
-        var waiting = firstPrompts[record.Id] = new FirstPrompt(prompt);
+        if (record.Launch.Provider != "gemini" || mode != "new" || record.Used == true) return;
+        var waiting = firstPrompts[record.Id] = new FirstPrompt(record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
 
@@ -45,6 +47,14 @@ sealed partial class ShellController
         for (var attempt = 1; attempt <= StartingTries; attempt++)
         {
             if (!firstPrompts.TryGetValue(sessionId, out var now) || now != waiting || !Runs(sessionId)) return;
+            // Without a prompt of its own: the user writes in it, or sent a first message already (that turn brings the
+            // tools up for the next one); a starting message now would only queue behind it.
+            if (waiting.Text is null && (InputGuard.UserOwns(sessionId) || StatusOf(sessionId) != "idle"))
+            {
+                firstPrompts.Remove(sessionId);
+                TaskLog($"first prompt: {sessionId} is in use already; no starting message");
+                return;
+            }
             waiting.Started = true;
             if (await TypeIntoAsync(sessionId, Starting))
             {
@@ -86,12 +96,18 @@ sealed partial class ShellController
     async Task GiveFirstPromptAsync(string sessionId)
     {
         if (!firstPrompts.TryGetValue(sessionId, out var waiting) || waiting.Giving || !State.Sessions.TryGetValue(sessionId, out var record)) return;
+        if (waiting.Text is not { } text)
+        {
+            firstPrompts.Remove(sessionId);
+            TaskLog($"first prompt: {sessionId} has had its starting turn; the user writes its first message");
+            return;
+        }
         // Paused (from the top bar) after its starting turn: the first prompt waits in the thread's queue for Continue
         // (kept over a restart, as the queue is).
         if (record.PausedAt is not null)
         {
             firstPrompts.Remove(sessionId);
-            QueueNotice(record, waiting.Text, "first prompt: the thread is paused");
+            QueueNotice(record, text, "first prompt: the thread is paused");
             return;
         }
         // Still awaited until it is in: nothing else goes in with or before it.
@@ -100,7 +116,7 @@ sealed partial class ShellController
         try
         {
             // A long one through a file, as a long message to a thread.
-            typed = await TypeInAsync(sessionId, ThroughFile(record, waiting.Text, out var given));
+            typed = await TypeInAsync(sessionId, ThroughFile(record, text, out var given));
             if (typed == Typed.Yes) MessageFileDelivered(sessionId, given);
         }
         finally

@@ -97,4 +97,14 @@ public class AntigravityFilesTests
         Assert.Empty(Antigravity.ConversationFiles("", Path.GetTempPath()));
         Assert.Empty(Antigravity.ConversationFiles(@"..\brain", Path.GetTempPath()));
     }
+
+    [Fact]
+    public void Reads_the_title_agys_rename_wrote()
+    {
+        Assert.Equal("EPIC Free Games Tracker", Antigravity.TitleOf("title:\"EPIC Free Games Tracker\" last_user_view_time:{seconds:1797692240 nanos:73565200} marked_as_unread:false"));
+        Assert.Equal("Caf\u00e9 \"x\" \\ y", Antigravity.TitleOf(@"title:""Caf\303\251 \""x\"" \\ y"""));
+        Assert.Null(Antigravity.TitleOf("last_user_view_time:{seconds:1} marked_as_unread:false"));
+        Assert.Null(Antigravity.TitleOf("subtitle:\"no\""));
+        Assert.Null(Antigravity.TitleOf("title:\"unterminated"));
+    }
 }
