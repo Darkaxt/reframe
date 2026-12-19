@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "534269246566fdcb92fe49e5f9f3d7fee4d2d963",
+  "sourceBase": "9a9d0302d35e5a336921948ba6b4bd4885dd27e9",
   "scope": "ChatGPT threads wait for the proxy",
   "inputHashes": [
     {
@@ -9,12 +9,24 @@
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.237.md",
+      "sha256": "c39879df179b0e669302d0a92bf0eed9e100ac3d93cdfa756e82d08ec3da3e10"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
       "file": "package.json",
-      "sha256": "721901ef5d0b6c75c10da3a33f76c92e8137074d1124aae7a5a9748660bfcccf"
+      "sha256": "0c6f58b537fde4184355c8658413b8dacd3e92cd34431072b6672e9472bd73d4"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
+      "sha256": "c34d8842dac67cdbf84ef1fe695018edc245fb8f970797d5555a122c3124ed7e"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "4a38dea5bd16d1e00fe6ae209b9985258bd767ff451fe34b69618a63791f0eb3"
     }
   ],
   "checksNotYetRun": [
