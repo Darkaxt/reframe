@@ -806,6 +806,17 @@ sealed partial class ShellController
                 if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
                 return;
             }
+            // A ChatGPT thread (or a new_chat run's ChatGPT thread) has no model while the proxy does not answer: what
+            // is typed in then only fails with a connection error (after a reboot, Reframe starts before the proxy).
+            // It waits, without the busy thread's time limit, until a check sees the proxy answer.
+            if ((record.Launch.Provider ?? "chatgpt") == "chatgpt" && ProxyHolds)
+            {
+                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: the proxy does not answer");
+                run.WaitedFor = "proxy";
+                run.WaitingSince = DateTimeOffset.Now;
+                if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
+                return;
+            }
             if (task.NewChat)
             {
                 var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, record.Id)) ?? State.Windows.FirstOrDefault();
