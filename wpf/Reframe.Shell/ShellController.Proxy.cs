@@ -32,6 +32,9 @@ sealed partial class ShellController
     public int ChatGptRunning => State.Sessions.Values.Count(r => r.Launch.Provider == "chatgpt" && Runs(r.Id));
 
     public ProxyState ProxyState => proxy.State;
+    /// <summary>Whether what goes into ChatGPT threads waits: the settings name a proxy and no check has seen it answer
+    /// since it last failed (from Reframe's start until its first answer too).</summary>
+    bool ProxyHolds => Fixture is null && proxy.State != Core.ProxyState.Up && ProxyUrl() is not null;
     public string? ProxyAddress => proxyAt;
     public DateTimeOffset? ProxyCheckedAt => proxyCheckedAt;
 
