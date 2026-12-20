@@ -840,6 +840,7 @@ public partial class MainWindow : Window
                     await CaptureNewSessionAsync(popup, dir);
                     await CaptureTakeoverAsync(popup, dir);
                     await CaptureHiddenAsync(popup, dir);
+                    await ChatView.CaptureRepoMapAsync(dir);
                     break;
                 case "overview":
                     await CaptureOverviewAsync(popup, dir, fixtureFile!);

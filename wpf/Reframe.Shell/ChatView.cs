@@ -121,9 +121,7 @@ sealed class ChatView : Border
                 historyAt = -1;
                 input.Clear();
                 status.Text = "";
-                pending.Add((text, baseline, DateTime.UtcNow));
-                Refresh(true);
-                ShowPending(true);
+                Sent(text, baseline);
             }
             else status.Text = "Not sent: the session is not running, Reframe is typing into it or stopping, or the connection closed while writing (check the session before sending again).";
             input.Focus();
@@ -786,6 +784,17 @@ sealed class ChatView : Border
         return null;
     }
 
+    void Sent(string text, int baseline)
+    {
+        // RepoMap returns a local result, never a user row in the transcript.
+        // Other slash inputs can be skills or model prompts; don't hide those.
+        if (transcriptPath is null || !(text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
+            pending.Add((text, baseline, DateTime.UtcNow));
+        Refresh(true);
+        ShowPending(true);
+        RefreshPreview();
+    }
+
     void ShowPending(bool toEnd)
     {
         if (pendingView is not null) rows.Children.Remove(pendingView);
@@ -817,14 +826,50 @@ sealed class ChatView : Border
     void RefreshPreview()
     {
         if (livePreview is null) return;
-        const int maxPreview = 6000;
+        // Deltas are bounded by ShellController and local results by the host. A
+        // second tail cut here hid the header and highest-ranked RepoMap files.
         var text = attached ? livePreview() : "";
-        if (text.Length > maxPreview) text = "…" + text[^maxPreview..];
         if (text == preview.Text) return;
         var atEnd = attached && scroll.VerticalOffset >= scroll.ScrollableHeight - 24;
         preview.Text = text;
         preview.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        if (atEnd) scroll.ScrollToEnd();
+        if (!atEnd) return;
+        // Follow streaming output, but start a completed local result at its header.
+        if (text.Length != 0 && sessionStatus() == "idle")
+        {
+            scroll.UpdateLayout();
+            scroll.ScrollToVerticalOffset(preview.TranslatePoint(new Point(), rows).Y);
+        }
+        else scroll.ScrollToEnd();
+    }
+
+    // Static --diag-capture fixture. No session, transcript, credentials or provider.
+    internal static async Task CaptureRepoMapAsync(string dir)
+    {
+        const string header = "Repository map: 2 files ranked (2 total) | Tokens: 3100 | Time: 12ms | Cache hit: false";
+        var result = header + "\n\nfocus.rs:\n  1│pub fn Orbit() {}\n\nmany.py:\n" +
+            string.Join("\n", Enumerable.Range(1, 340).Select(i => $"  {i}│def example_{i}(): pass"));
+        var local = "";
+        var chat = new ChatView(() => "", _ => Task.FromResult(false), () => "Default", _ => { },
+            () => [], () => "codexplan", () => { }, null, () => "Repository map", () => "chatgpt",
+            () => "idle", null, transcriptPath: _ => "", livePreview: () => local);
+        using var popup = DiagCapture.Host(chat);
+        await chat.Dispatcher.InvokeAsync(chat.UpdateLayout, DispatcherPriority.ApplicationIdle);
+        chat.Sent("/repomap --tokens 8192 --focus-symbols Orbit", 0);
+        local = result;
+        chat.RefreshPreview();
+        await chat.Dispatcher.InvokeAsync(chat.UpdateLayout, DispatcherPriority.ApplicationIdle);
+        var view = chat.scroll;
+        if (chat.pendingView is not null || chat.preview.Text != result || !chat.preview.IsVisible ||
+            view.ViewportHeight <= 0 || view.ScrollableHeight <= 0 || chat.preview.TranslatePoint(new Point(), view).Y < -1)
+            throw new InvalidOperationException("RepoMap lost its header, left a pending message or did not render.");
+        DiagCapture.Save(popup, chat, dir, "agent-repomap-first");
+        view.ScrollToEnd();
+        await chat.Dispatcher.InvokeAsync(chat.UpdateLayout, DispatcherPriority.ApplicationIdle);
+        if (view.VerticalOffset < view.ScrollableHeight - 1)
+            throw new InvalidOperationException("Cannot reach the last RepoMap entry.");
+        DiagCapture.Save(popup, chat, dir, "agent-repomap-last");
+        chat.timer.Stop();
     }
 
     /// <summary>The clipboard's image saved as a file (the way a pasted image reaches the terminal), or null.</summary>
