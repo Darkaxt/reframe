@@ -1,8 +1,13 @@
 //! The local HTTP endpoint for Claude Code's HTTP hooks and status line (src/main/hooks/server.ts):
 //! `POST /hook/<reframe session id>/<event>` with the host's token in `X-Reframe-Token`.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use reframe_services::usage;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -41,6 +46,47 @@ impl HookMessage {
     }
 }
 
+/// A note's line is given again after this long even when it has not changed (the thread may have compacted it away).
+const QUOTA_REPEAT: Duration = Duration::from_secs(3 * 3600);
+
+/// The subscription quota for the threads' prompts: a UserPromptSubmit is answered with Reframe's quota reading (the
+/// profile's quota.json, kept current by the shell and the status lines) as additional context, at a thread's first
+/// prompt since the host started, then when the line changes or after [`QUOTA_REPEAT`], so a long conversation does
+/// not plan with the figures it saw days ago. Nothing without a current reading. agy's relay answers agy on its own,
+/// so Gemini threads do not get it.
+pub struct QuotaNotes {
+    file: PathBuf,
+    given: Mutex<HashMap<String, (String, Instant)>>,
+}
+
+impl QuotaNotes {
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file,
+            given: Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn answer(&self, session: &str) -> Option<Value> {
+        let store = usage::read_store(&self.file).ok()?;
+        let note = usage::note(&usage::summary(&store, usage::now()))?;
+        let note = self.due(session, note, Instant::now())?;
+        Some(json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note } }))
+    }
+
+    /// The line, when this thread is to be given it now.
+    fn due(&self, session: &str, note: String, now: Instant) -> Option<String> {
+        let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((last, at)) = given.get(session) {
+            if *last == note && now.duration_since(*at) < QUOTA_REPEAT {
+                return None;
+            }
+        }
+        given.insert(session.to_string(), (note.clone(), now));
+        Some(note)
+    }
+}
+
 /// Listens on 127.0.0.1 (a free port); hooks go to `sink`.
 /// `attached`: whether a reframe is attached now. An `OpenThread` asked for while none is gets 503, so the
 /// open_thread tool says it was not taken instead of that it was asked (the host does not keep it for later).
@@ -48,6 +94,7 @@ pub async fn start(
     token: String,
     sink: UnboundedSender<HookMessage>,
     attached: Arc<AtomicBool>,
+    quota: Option<Arc<QuotaNotes>>,
 ) -> std::io::Result<u16> {
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
@@ -56,9 +103,9 @@ pub async fn start(
             let Ok((stream, _)) = listener.accept().await else {
                 continue;
             };
-            let (token, sink, attached) = (token.clone(), sink.clone(), attached.clone());
+            let (token, sink, attached, quota) = (token.clone(), sink.clone(), attached.clone(), quota.clone());
             tokio::spawn(async move {
-                if let Some(message) = serve(stream, &token, &attached).await {
+                if let Some(message) = serve(stream, &token, &attached, quota.as_deref()).await {
                     let _ = sink.send(message);
                 }
             });
@@ -68,7 +115,12 @@ pub async fn start(
 }
 
 /// Answers one request; returns the hook it carried, if it was one.
-async fn serve(mut stream: TcpStream, token: &str, attached: &AtomicBool) -> Option<HookMessage> {
+async fn serve(
+    mut stream: TcpStream,
+    token: &str,
+    attached: &AtomicBool,
+    quota: Option<&QuotaNotes>,
+) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
         if let Some(at) = find(&buffer, b"\r\n\r\n") {
@@ -150,7 +202,13 @@ async fn serve(mut stream: TcpStream, token: &str, attached: &AtomicBool) -> Opt
             })
         }
         None => {
-            reply(&mut stream, 200).await;
+            match quota
+                .filter(|_| event == "UserPromptSubmit")
+                .and_then(|q| q.answer(&session_id))
+            {
+                Some(answer) => reply_with(&mut stream, 200, &answer.to_string()).await,
+                None => reply(&mut stream, 200).await,
+            }
             Some(HookMessage {
                 session_id,
                 event,
@@ -322,6 +380,25 @@ pub fn decode_uri_component(text: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn quota_note_is_given_once_until_it_changes_or_is_old() {
+        let notes = QuotaNotes::new(PathBuf::from("unused"));
+        let t0 = Instant::now();
+        assert_eq!(notes.due("s1", "a".into(), t0).as_deref(), Some("a"));
+        assert_eq!(notes.due("s1", "a".into(), t0 + Duration::from_secs(60)), None);
+        assert_eq!(notes.due("s2", "a".into(), t0).as_deref(), Some("a"));
+        assert_eq!(
+            notes.due("s1", "b".into(), t0 + Duration::from_secs(120)).as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            notes
+                .due("s1", "b".into(), t0 + QUOTA_REPEAT + Duration::from_secs(120))
+                .as_deref(),
+            Some("b")
+        );
+    }
+
     fn head(method: &str, target: &str, token: Option<&str>) -> Head {
         Head {
             method: method.into(),
@@ -395,7 +472,7 @@ mod tests {
     async fn serves_hooks_over_http() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let attached = Arc::new(AtomicBool::new(false));
-        let port = start("tok".into(), tx, attached.clone()).await.unwrap();
+        let port = start("tok".into(), tx, attached.clone(), None).await.unwrap();
         let send = |request: String| async move {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();

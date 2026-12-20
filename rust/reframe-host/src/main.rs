@@ -109,7 +109,8 @@ async fn run(files: Files, mut config: Config) -> i32 {
 
     let (hook_tx, mut hook_rx) = mpsc::unbounded_channel();
     let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    config.hooks_port = match hooks::start(config.hooks_token.clone(), hook_tx, attached.clone()).await {
+    let quota = std::sync::Arc::new(hooks::QuotaNotes::new(files.quota_file()));
+    config.hooks_port = match hooks::start(config.hooks_token.clone(), hook_tx, attached.clone(), Some(quota)).await {
         Ok(port) => port,
         Err(error) => {
             files.log("hook endpoint failed", json!({ "error": error.to_string() }));
