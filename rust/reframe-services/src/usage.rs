@@ -499,7 +499,7 @@ pub fn note(summary: &Value) -> Option<String> {
                 Some(m) if provider["state"] != "available" && m >= 60.0 => {
                     format!(" (read {:.0} h ago)", (m / 60.0).floor())
                 }
-                Some(m) if provider["state"] != "available" => " (read under an hour ago)".to_string(),
+                Some(_) if provider["state"] != "available" => " (read under an hour ago)".to_string(),
                 _ => String::new(),
             };
             parts.push(format!("{label} {}{age}", windows.join(", ")));

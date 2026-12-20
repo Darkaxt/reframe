@@ -304,10 +304,10 @@ fn the_note_gives_each_provider_s_current_windows() {
                  "seven_day": { "used_percentage": 98.0, "resets_at": NOW + 7200.0 } }),
         NOW,
     );
-    let note = note(&summary(&store, NOW + 60.0)).unwrap();
-    assert!(note.contains("Codex weekly 65%"), "{note}");
-    assert!(note.contains("Claude 5-hour 85%, weekly 0%"), "{note}");
-    assert!(note.contains("Antigravity not read lately"), "{note}");
+    let line = note(&summary(&store, NOW + 60.0)).unwrap();
+    assert!(line.contains("Codex weekly 65%"), "{line}");
+    assert!(line.contains("Claude 5-hour 85%, weekly 0%"), "{line}");
+    assert!(line.contains("Antigravity not read lately"), "{line}");
     // Two hours on: Codex is stale and says so; nothing current at all gives no note.
     let later = note(&summary(&store, NOW + 2.0 * 3600.0 + 60.0)).unwrap_or_default();
     assert!(!later.contains("Claude 5-hour"), "{later}");
