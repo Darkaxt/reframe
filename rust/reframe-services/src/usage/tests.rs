@@ -297,19 +297,31 @@ fn a_store_that_cannot_be_read_is_not_replaced() {
 #[test]
 fn the_note_gives_each_provider_s_current_windows() {
     let mut store = load(Path::new("missing"));
-    ingest_codex(&mut store, &codex_answer(31.0, NOW + 3600.0), NOW).unwrap();
+    ingest_codex(&mut store, &codex_answer(31.0, NOW + 3.0 * 3600.0), NOW).unwrap();
     ingest_claude(
         &mut store,
         &json!({ "five_hour": { "used_percentage": 12.0, "resets_at": NOW + 600.0 },
                  "seven_day": { "used_percentage": 98.0, "resets_at": NOW + 7200.0 } }),
         NOW,
     );
-    let line = note(&summary(&store, NOW + 60.0)).unwrap();
+    let (line, figures) = note(&summary(&store, NOW + 60.0)).unwrap();
     assert!(line.contains("Codex weekly 65%"), "{line}");
     assert!(line.contains("Claude 5-hour 85%, weekly 0%"), "{line}");
     assert!(line.contains("Antigravity not read lately"), "{line}");
-    // Two hours on: Codex is stale and says so; nothing current at all gives no note.
-    let later = note(&summary(&store, NOW + 2.0 * 3600.0 + 60.0)).unwrap_or_default();
-    assert!(!later.contains("Claude 5-hour"), "{later}");
+    assert!(line.contains("rounded down to 5"), "{line}");
+    assert_eq!(
+        figures,
+        "Codex weekly 65%; Claude 5-hour 85%, weekly 0%; Antigravity not read lately"
+    );
+    // Two hours on: the Claude windows have reset, Codex is stale and says how old its reading is; the figures leave
+    // the age out.
+    let (later, figures) = note(&summary(&store, NOW + 2.0 * 3600.0 + 60.0)).unwrap();
+    assert!(later.contains("Codex weekly 65% (read 2 h ago)"), "{later}");
+    assert!(later.contains("Claude not read lately"), "{later}");
+    assert_eq!(
+        figures,
+        "Codex weekly 65%; Claude not read lately; Antigravity not read lately"
+    );
+    // Nothing current at all: no note.
     assert!(note(&summary(&load(Path::new("missing")), NOW)).is_none());
 }

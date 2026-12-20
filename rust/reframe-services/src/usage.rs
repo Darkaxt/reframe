@@ -467,10 +467,11 @@ pub fn summary(store: &Value, now: f64) -> Value {
 
 /// The quota as one line for a thread's prompt (`summary`'s answer): each provider's current windows as the percent
 /// left, rounded down to 5 so that small changes do not make a new line; a provider without a current reading says
-/// so. Codex's further limits (other buckets) are left out, as request_audit's seats leave them. None without any
-/// current window.
-pub fn note(summary: &Value) -> Option<String> {
+/// so. Codex's further limits (other buckets) are left out, as request_audit's seats leave them. With it, the same
+/// line without the readings' ages, which tells whether the figures changed. None without any current window.
+pub fn note(summary: &Value) -> Option<(String, String)> {
     let mut parts = Vec::new();
+    let mut figures = Vec::new();
     let mut any = false;
     for provider in summary["providers"].as_array().into_iter().flatten() {
         let (Some(id), Some(label)) = (provider["id"].as_str(), provider["label"].as_str()) else {
@@ -492,6 +493,7 @@ pub fn note(summary: &Value) -> Option<String> {
             .collect();
         if windows.is_empty() {
             parts.push(format!("{label} not read lately"));
+            figures.push(format!("{label} not read lately"));
         } else {
             any = true;
             // An older reading says how old it is (rounded to the hour past one, so it does not change every minute).
@@ -503,9 +505,18 @@ pub fn note(summary: &Value) -> Option<String> {
                 _ => String::new(),
             };
             parts.push(format!("{label} {}{age}", windows.join(", ")));
+            figures.push(format!("{label} {}", windows.join(", ")));
         }
     }
-    any.then(|| format!("[Reframe: subscription quota left now, as Reframe reads it; this replaces any earlier quota figure in this conversation: {}.]", parts.join("; ")))
+    any.then(|| {
+        (
+            format!(
+                "[Reframe: subscription quota left now (percent left, rounded down to 5), as Reframe reads it; this replaces any earlier quota figure in this conversation: {}.]",
+                parts.join("; ")
+            ),
+            figures.join("; "),
+        )
+    })
 }
 
 /// The quota now (`clock`: unix seconds): the store in `file` with the status line inboxes in `inbox` taken in and,

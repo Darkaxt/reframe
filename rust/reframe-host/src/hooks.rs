@@ -69,21 +69,22 @@ impl QuotaNotes {
 
     fn answer(&self, session: &str) -> Option<Value> {
         let store = usage::read_store(&self.file).ok()?;
-        let note = usage::note(&usage::summary(&store, usage::now()))?;
-        let note = self.due(session, note, Instant::now())?;
+        let (line, figures) = usage::note(&usage::summary(&store, usage::now()))?;
+        let note = self.due(session, figures, line, Instant::now())?;
         Some(json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": note } }))
     }
 
-    /// The line, when this thread is to be given it now.
-    fn due(&self, session: &str, note: String, now: Instant) -> Option<String> {
+    /// The line, when this thread is to be given it now: its figures (the line without the readings' ages) changed
+    /// since it was last given them, or that was [`QUOTA_REPEAT`] ago.
+    fn due(&self, session: &str, figures: String, line: String, now: Instant) -> Option<String> {
         let mut given = self.given.lock().unwrap_or_else(|e| e.into_inner());
         if let Some((last, at)) = given.get(session) {
-            if *last == note && now.duration_since(*at) < QUOTA_REPEAT {
+            if *last == figures && now.duration_since(*at) < QUOTA_REPEAT {
                 return None;
             }
         }
-        given.insert(session.to_string(), (note.clone(), now));
-        Some(note)
+        given.insert(session.to_string(), (figures, now));
+        Some(line)
     }
 }
 
@@ -384,17 +385,16 @@ mod tests {
     fn quota_note_is_given_once_until_it_changes_or_is_old() {
         let notes = QuotaNotes::new(PathBuf::from("unused"));
         let t0 = Instant::now();
-        assert_eq!(notes.due("s1", "a".into(), t0).as_deref(), Some("a"));
-        assert_eq!(notes.due("s1", "a".into(), t0 + Duration::from_secs(60)), None);
-        assert_eq!(notes.due("s2", "a".into(), t0).as_deref(), Some("a"));
+        let due = |session: &str, figures: &str, line: &str, after: Duration| {
+            notes.due(session, figures.into(), line.into(), t0 + after)
+        };
+        assert_eq!(due("s1", "a", "a (1 h)", Duration::ZERO).as_deref(), Some("a (1 h)"));
+        // Only the age changed: not given again.
+        assert_eq!(due("s1", "a", "a (2 h)", Duration::from_secs(60)), None);
+        assert_eq!(due("s2", "a", "a", Duration::ZERO).as_deref(), Some("a"));
+        assert_eq!(due("s1", "b", "b", Duration::from_secs(120)).as_deref(), Some("b"));
         assert_eq!(
-            notes.due("s1", "b".into(), t0 + Duration::from_secs(120)).as_deref(),
-            Some("b")
-        );
-        assert_eq!(
-            notes
-                .due("s1", "b".into(), t0 + QUOTA_REPEAT + Duration::from_secs(120))
-                .as_deref(),
+            due("s1", "b", "b", QUOTA_REPEAT + Duration::from_secs(120)).as_deref(),
             Some("b")
         );
     }
