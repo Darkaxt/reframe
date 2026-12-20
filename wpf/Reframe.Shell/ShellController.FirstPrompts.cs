@@ -78,6 +78,13 @@ sealed partial class ShellController
             if (attempt < StartingTries) await Task.Delay(StartingAfter);
             if (waiting.SeenBusy) return;
         }
+        // A thread without a prompt of its own: nothing to give (the user's first message brings the tools up).
+        if (waiting.Text is null)
+        {
+            if (firstPrompts.TryGetValue(sessionId, out var blank) && blank == waiting) firstPrompts.Remove(sessionId);
+            TaskLog($"first prompt: {sessionId} could not be given the starting message; its first message runs without the tools");
+            return;
+        }
         // The prompt is not lost: it goes in now, as the first turn (without Reframe's thread tools, which agy brings
         // up only once a turn starts; the thread can still use them from its next turn).
         TaskLog($"first prompt: {sessionId} could not be given the starting message; its first prompt goes in without it");

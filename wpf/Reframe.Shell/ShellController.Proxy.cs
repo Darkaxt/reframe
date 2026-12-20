@@ -34,6 +34,8 @@ sealed partial class ShellController
     public ProxyState ProxyState => proxy.State;
     /// <summary>Whether what goes into ChatGPT threads waits: the checks watch a proxy (the settings named one at the last
     /// check that could read them) and none has seen it answer since it last failed (from Reframe's start too).</summary>
+    Uri? proxyHealth;
+
     bool ProxyHolds => Fixture is null && proxy.State != Core.ProxyState.Up && proxyAt is not null;
     public string? ProxyAddress => proxyAt;
     public DateTimeOffset? ProxyCheckedAt => proxyCheckedAt;
@@ -158,19 +160,26 @@ sealed partial class ShellController
     {
         if (proxyBusy is not null) return;
         var url = ProxyUrl(out var unread);
-        // An unreadable settings file keeps the proxy watched as it was (its runs keep waiting while it is down).
-        if (url is null && unread) return;
+        // An unreadable settings file keeps the proxy watched at its last address (its runs wait while it is down, and go
+        // in once it answers there).
+        if (url is null && unread)
+        {
+            if (proxyHealth is null) return;
+            url = proxyHealth;
+        }
         if (url is null)
         {
             if (proxy.State != Core.ProxyState.Unknown)
             {
                 proxy.Reset();
                 proxyAt = null;
+                proxyHealth = null;
                 ProxyChanged?.Invoke();
             }
             return;
         }
         proxyAt = $"{url.Host}:{url.Port}";
+        proxyHealth = url;
         var answered = await ProbeProxyAsync(url);
         if (proxyBusy is not null) return;
         proxyCheckedAt = DateTimeOffset.Now;

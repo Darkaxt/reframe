@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2b7bbf9c669abf8babca9c050cf154d162daaea1",
+  "sourceBase": "9d4195deb2966f0e81387353572c92d7c462683b",
   "scope": "Audit fixes: agy renames, proxy wait, first prompts",
   "inputHashes": [
     {
@@ -9,12 +9,44 @@
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.239.md",
+      "sha256": "59819e8192f2ae7156954ead466921bf8a887246fd34a7d105144d9ed47724de"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
       "file": "package.json",
-      "sha256": "598b8420468c30bc1b49ac41ab3066b50261e34ee04637baf7a1f170c2fcefa3"
+      "sha256": "4d9b34104f83a88d355b3375341fa525a69d03ebf042c49240dfee6f359f9191"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Antigravity.cs",
+      "sha256": "6f87db4aa4ef9a79c5f58ed5d597817fdf108b704e83e4161f726fec3b889794"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
+      "sha256": "762e0c9201173ac6cc1c96a46e0fddb6f59e34f5e4266a1656c32abdc8d883b8"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
+      "sha256": "41700119b73a0a989493c800d9e327960dec0d88240afbafc027b055ed3c1ec6"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Goals.cs",
+      "sha256": "8221f51d1be2c638b7c6723138b65a88442dbae0209dc7767d721d9bd5c819b7"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Names.cs",
+      "sha256": "055acca21356fac1db1e4b2449fc2cd747c42021c44b27b476c1ecc9f11f4873"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
+      "sha256": "4d478c471ea106fd1ab5ebc390343ba6586bca5213644d3571d9dcfeaa38d455"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "f627df3773046ac5162551fa5b1ab608c7a9bc4c732ca6f3a946d252886182e7"
     }
   ],
   "checksNotYetRun": [
