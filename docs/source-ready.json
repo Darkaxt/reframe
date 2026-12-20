@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a4001fd8621906c5583114351a8a938a678c004a",
+  "sourceBase": "436ae42fd7a1a232705c0ec87a8f26e674d0fa5d",
   "scope": "Audit fixes: agy renames, proxy wait, first prompts",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.239.md",
-      "sha256": "25f28acaa088df329b83bd02b21b7bfee416964bf3877c9f1cdf075409765cca"
+      "sha256": "a8bfbfce45d2e6398b0a04485316eb9cbddb3cb8ddeecde788f7f842b391d48e"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -42,7 +42,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
-      "sha256": "6305fc0c33aa1018620392d7fe96fd3d8841284605016adf4fdff69399bd4206"
+      "sha256": "3357bd322495ab29b86fe3691ee181602168ca8a45ce3eea2ccd03214ebd0742"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
