@@ -32,9 +32,9 @@ sealed partial class ShellController
     public int ChatGptRunning => State.Sessions.Values.Count(r => r.Launch.Provider == "chatgpt" && Runs(r.Id));
 
     public ProxyState ProxyState => proxy.State;
-    /// <summary>Whether what goes into ChatGPT threads waits: the settings name a proxy and no check has seen it answer
-    /// since it last failed (from Reframe's start until its first answer too).</summary>
-    bool ProxyHolds => Fixture is null && proxy.State != Core.ProxyState.Up && ProxyUrl() is not null;
+    /// <summary>Whether what goes into ChatGPT threads waits: the checks watch a proxy (the settings named one at the last
+    /// check that could read them) and none has seen it answer since it last failed (from Reframe's start too).</summary>
+    bool ProxyHolds => Fixture is null && proxy.State != Core.ProxyState.Up && proxyAt is not null;
     public string? ProxyAddress => proxyAt;
     public DateTimeOffset? ProxyCheckedAt => proxyCheckedAt;
 
@@ -54,16 +54,37 @@ sealed partial class ShellController
         proxyTimer = null;
     }
 
-    static Uri? ProxyUrl()
+    static Uri? ProxyUrl() => ProxyUrl(out _);
+
+    /// <summary>The proxy's health address from the Claude settings; <paramref name="unread"/> when the file could not be
+    /// read or is not a JSON object just now (being written), which says nothing about the proxy.</summary>
+    static Uri? ProxyUrl(out bool unread)
     {
+        unread = false;
+        string text;
         try
         {
-            return ProxyWatch.HealthUrl(File.ReadAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json")));
+            text = File.ReadAllText(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".claude", "settings.json"));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (FileNotFoundException)
         {
             return null;
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            unread = true;
+            return null;
+        }
+        if (ProxyWatch.HealthUrl(text) is { } url) return url;
+        try
+        {
+            unread = System.Text.Json.Nodes.JsonNode.Parse(text) is not System.Text.Json.Nodes.JsonObject;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            unread = true;
+        }
+        return null;
     }
 
     static async Task<bool> ProbeProxyAsync(Uri url)
@@ -136,7 +157,9 @@ sealed partial class ShellController
     async Task CheckProxyAsync()
     {
         if (proxyBusy is not null) return;
-        var url = ProxyUrl();
+        var url = ProxyUrl(out var unread);
+        // An unreadable settings file keeps the proxy watched as it was (its runs keep waiting while it is down).
+        if (url is null && unread) return;
         if (url is null)
         {
             if (proxy.State != Core.ProxyState.Unknown)

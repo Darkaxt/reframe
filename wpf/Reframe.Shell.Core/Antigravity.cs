@@ -16,52 +16,52 @@ public static class Antigravity
         return File.Exists(file) ? file : null;
     }
 
-    /// <summary>The title agy's /rename gave a conversation: the <c>title:"..."</c> field of its annotations file (protobuf
-    /// text format, its escapes decoded), or null when it has none.</summary>
-    public static string? Title(string conversationId, string? home = null)
+    /// <summary>The last /rename typed in a conversation, from agy's input history (<c>history.jsonl</c>, its slash commands
+    /// with their conversation): the name and when it was typed, or null. agy also writes titles of its own into the
+    /// conversation's annotations, which are not renames, so those are not read. Only the file's last 256 KB are read.</summary>
+    public static (string Title, DateTimeOffset At)? LastRename(string conversationId, string? home = null)
     {
         if (!Guid.TryParse(conversationId, out _)) return null;
-        var file = Path.Combine(home ?? Home(), "annotations", conversationId + ".pbtxt");
+        var file = Path.Combine(home ?? Home(), "history.jsonl");
         string text;
+        bool whole;
         try
         {
             if (!File.Exists(file)) return null;
-            text = File.ReadAllText(file);
+            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            whole = stream.Length <= HistoryTail;
+            if (!whole) stream.Seek(-HistoryTail, SeekOrigin.End);
+            using var reader = new StreamReader(stream, System.Text.Encoding.UTF8);
+            text = reader.ReadToEnd();
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             return null;
         }
-        return TitleOf(text);
+        return LastRenameIn(text, conversationId, skipFirst: !whole);
     }
 
-    /// <summary>The <c>title</c> field of an annotations file's text.</summary>
-    public static string? TitleOf(string pbtxt)
+    const int HistoryTail = 256 * 1024;
+
+    /// <summary><see cref="LastRename"/> over the history's text (its first line skipped when it may be cut).</summary>
+    public static (string Title, DateTimeOffset At)? LastRenameIn(string history, string conversationId, bool skipFirst = false)
     {
-        var at = pbtxt.IndexOf("title:\"", StringComparison.Ordinal);
-        if (at < 0 || (at > 0 && !char.IsWhiteSpace(pbtxt[at - 1]) && pbtxt[at - 1] != '{')) return null;
-        var bytes = new List<byte>();
-        for (var i = at + "title:\"".Length; i < pbtxt.Length; i++)
+        var lines = history.Split('\n');
+        for (var i = lines.Length - 1; i >= (skipFirst ? 1 : 0); i--)
         {
-            var c = pbtxt[i];
-            if (c == '"') return System.Text.Encoding.UTF8.GetString([.. bytes]);
-            if (c != '\\')
+            var line = lines[i].Trim();
+            if (line.Length == 0 || !line.Contains("/rename", StringComparison.Ordinal)) continue;
+            try
             {
-                bytes.AddRange(System.Text.Encoding.UTF8.GetBytes(c.ToString()));
-                continue;
+                if (System.Text.Json.Nodes.JsonNode.Parse(line) is not System.Text.Json.Nodes.JsonObject entry) continue;
+                if ((string?)entry["type"] != "slash_command" || (string?)entry["conversationId"] != conversationId) continue;
+                if ((string?)entry["display"] is not { } display || !display.StartsWith("/rename ", StringComparison.Ordinal)) continue;
+                if (entry["timestamp"]?.GetValue<long>() is not { } ms) continue;
+                return (display["/rename ".Length..].Trim(), DateTimeOffset.FromUnixTimeMilliseconds(ms));
             }
-            if (++i >= pbtxt.Length) return null;
-            var e = pbtxt[i];
-            if (e is >= '0' and <= '7')
+            catch (Exception e) when (e is System.Text.Json.JsonException or InvalidOperationException or FormatException)
             {
-                var value = 0;
-                var digits = 0;
-                for (; digits < 3 && i < pbtxt.Length && pbtxt[i] is >= '0' and <= '7'; digits++, i++) value = value * 8 + (pbtxt[i] - '0');
-                i--;
-                bytes.Add((byte)value);
-                continue;
             }
-            bytes.Add((byte)(e switch { 'n' => '\n', 't' => '\t', 'r' => '\r', _ => e }));
         }
         return null;
     }

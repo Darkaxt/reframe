@@ -46,7 +46,9 @@ sealed partial class ShellController
         if (Quitting || !Writable) return;
         foreach (var record in State.Sessions.Values.ToList())
             // A paused thread's goal waits too: /goal can send it back to work.
+            // A ChatGPT thread's waits for the proxy, as its messages do (a /goal typed in then fails and counts as given).
             if (ThreadGoals.ToType(record) is { } text && !goaling.Contains(record.Id) && Runs(record.Id) && record.PausedAt is null
+                && !((record.Launch.Provider ?? "chatgpt") == "chatgpt" && ProxyHolds)
                 && ThreadGoals.CanTake(record, StatusOf(record.Id), firstPrompts.ContainsKey(record.Id)))
                 _ = GiveGoalAsync(record, text);
     }

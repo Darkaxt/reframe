@@ -1,16 +1,12 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "9a9d0302d35e5a336921948ba6b4bd4885dd27e9",
-  "scope": "ChatGPT threads wait for the proxy",
+  "sourceBase": "2b7bbf9c669abf8babca9c050cf154d162daaea1",
+  "scope": "Audit fixes: agy renames, proxy wait, first prompts",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
-    },
-    {
-      "file": "docs/releases/v0.11.0-claudegpt.237.md",
-      "sha256": "c39879df179b0e669302d0a92bf0eed9e100ac3d93cdfa756e82d08ec3da3e10"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,15 +14,7 @@
     },
     {
       "file": "package.json",
-      "sha256": "0c6f58b537fde4184355c8658413b8dacd3e92cd34431072b6672e9472bd73d4"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
-      "sha256": "c34d8842dac67cdbf84ef1fe695018edc245fb8f970797d5555a122c3124ed7e"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "4a38dea5bd16d1e00fe6ae209b9985258bd767ff451fe34b69618a63791f0eb3"
+      "sha256": "598b8420468c30bc1b49ac41ab3066b50261e34ee04637baf7a1f170c2fcefa3"
     }
   ],
   "checksNotYetRun": [
