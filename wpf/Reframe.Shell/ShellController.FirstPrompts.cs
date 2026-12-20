@@ -46,7 +46,19 @@ sealed partial class ShellController
         await Task.Delay(StartingAfter);
         for (var attempt = 1; attempt <= StartingTries; attempt++)
         {
-            if (!firstPrompts.TryGetValue(sessionId, out var now) || now != waiting || !Runs(sessionId)) return;
+            if (!firstPrompts.TryGetValue(sessionId, out var now) || now != waiting) return;
+            // Ended before it: nothing waits for it any more (a resumed thread is not "new" and gets no entry again).
+            if (!Runs(sessionId))
+            {
+                firstPrompts.Remove(sessionId);
+                return;
+            }
+            // Its client still starting (no status yet): the next try.
+            if (waiting.Text is null && StatusOf(sessionId) == "starting")
+            {
+                if (attempt < StartingTries) await Task.Delay(StartingAfter);
+                continue;
+            }
             // Without a prompt of its own: the user writes in it, or sent a first message already (that turn brings the
             // tools up for the next one); a starting message now would only queue behind it.
             if (waiting.Text is null && (InputGuard.UserOwns(sessionId) || StatusOf(sessionId) != "idle"))
@@ -65,6 +77,13 @@ sealed partial class ShellController
             if (waiting.SeenBusy) return;
             if (attempt < StartingTries) await Task.Delay(StartingAfter);
             if (waiting.SeenBusy) return;
+        }
+        // A thread without a prompt of its own: nothing to give (the user's first message brings the tools up).
+        if (waiting.Text is null)
+        {
+            if (firstPrompts.TryGetValue(sessionId, out var blank) && blank == waiting) firstPrompts.Remove(sessionId);
+            TaskLog($"first prompt: {sessionId} could not be given the starting message; its first message runs without the tools");
+            return;
         }
         // The prompt is not lost: it goes in now, as the first turn (without Reframe's thread tools, which agy brings
         // up only once a turn starts; the thread can still use them from its next turn).

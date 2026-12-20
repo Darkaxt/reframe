@@ -99,12 +99,17 @@ public class AntigravityFilesTests
     }
 
     [Fact]
-    public void Reads_the_title_agys_rename_wrote()
+    public void Takes_only_a_typed_rename_of_that_conversation()
     {
-        Assert.Equal("EPIC Free Games Tracker", Antigravity.TitleOf("title:\"EPIC Free Games Tracker\" last_user_view_time:{seconds:1797692240 nanos:73565200} marked_as_unread:false"));
-        Assert.Equal("Caf\u00e9 \"x\" \\ y", Antigravity.TitleOf(@"title:""Caf\303\251 \""x\"" \\ y"""));
-        Assert.Null(Antigravity.TitleOf("last_user_view_time:{seconds:1} marked_as_unread:false"));
-        Assert.Null(Antigravity.TitleOf("subtitle:\"no\""));
-        Assert.Null(Antigravity.TitleOf("title:\"unterminated"));
+        const string id = "9fea386e-1431-49fd-8153-c645c6bba73b", other = "11111111-2222-3333-4444-555555555555";
+        var history = string.Join("\n",
+            $$"""{"display":"/rename Old","timestamp":1000,"conversationId":"{{id}}","type":"slash_command"}""",
+            $$"""{"display":"/rename Elsewhere","timestamp":3000,"conversationId":"{{other}}","type":"slash_command"}""",
+            $$"""{"display":"/rename EPIC Free Games Tracker","timestamp":2000,"conversationId":"{{id}}","type":"slash_command"}""",
+            $$"""{"display":"please /rename this","timestamp":4000,"conversationId":"{{id}}"}""",
+            "{broken", "");
+        Assert.Equal(("EPIC Free Games Tracker", DateTimeOffset.FromUnixTimeMilliseconds(2000)), Antigravity.LastRenameIn(history, id));
+        Assert.Null(Antigravity.LastRenameIn(history, "22222222-2222-3333-4444-555555555555"));
+        Assert.Null(Antigravity.LastRename("..", Path.GetTempPath()));
     }
 }
