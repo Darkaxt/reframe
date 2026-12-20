@@ -465,6 +465,60 @@ pub fn summary(store: &Value, now: f64) -> Value {
     answer
 }
 
+/// The quota as one line for a thread's prompt (`summary`'s answer): each provider's current windows as the percent
+/// left, rounded down to 5 so that small changes do not make a new line; a provider without a current reading says
+/// so. Codex's further limits (other buckets) are left out, as request_audit's seats leave them. With it, the same
+/// line without the readings' ages, which tells whether the figures changed. None without any current window.
+pub fn note(summary: &Value) -> Option<(String, String)> {
+    let mut parts = Vec::new();
+    let mut figures = Vec::new();
+    let mut any = false;
+    for provider in summary["providers"].as_array().into_iter().flatten() {
+        let (Some(id), Some(label)) = (provider["id"].as_str(), provider["label"].as_str()) else {
+            continue;
+        };
+        let windows: Vec<String> = provider["windows"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["status"] == "current" && (id != "codex" || w["bucket"] == "codex"))
+            .filter_map(|w| {
+                let left = number(&w["remainingPercent"])?;
+                Some(format!(
+                    "{} {}%",
+                    w["label"].as_str()?.to_lowercase(),
+                    (left / 5.0).floor() as i64 * 5
+                ))
+            })
+            .collect();
+        if windows.is_empty() {
+            parts.push(format!("{label} not read lately"));
+            figures.push(format!("{label} not read lately"));
+        } else {
+            any = true;
+            // An older reading says how old it is (rounded to the hour past one, so it does not change every minute).
+            let age = match number(&provider["ageMinutes"]) {
+                Some(m) if provider["state"] != "available" && m >= 60.0 => {
+                    format!(" (read {:.0} h ago)", (m / 60.0).floor())
+                }
+                Some(_) if provider["state"] != "available" => " (read under an hour ago)".to_string(),
+                _ => String::new(),
+            };
+            parts.push(format!("{label} {}{age}", windows.join(", ")));
+            figures.push(format!("{label} {}", windows.join(", ")));
+        }
+    }
+    any.then(|| {
+        (
+            format!(
+                "[Reframe: subscription quota left now (percent left, rounded down to 5), as Reframe reads it; this replaces any earlier quota figure in this conversation: {}.]",
+                parts.join("; ")
+            ),
+            figures.join("; "),
+        )
+    })
+}
+
 /// The quota now (`clock`: unix seconds): the store in `file` with the status line inboxes in `inbox` taken in and,
 /// when due, a new Codex reading from `read_codex` (one at a time per profile: a caller that finds a read running waits
 /// for it and takes its result). Never fails: a failed read leaves the readings it has (stale once old), and its

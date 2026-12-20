@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "436ae42fd7a1a232705c0ec87a8f26e674d0fa5d",
-  "scope": "Audit fixes: agy renames, proxy wait, first prompts",
+  "sourceBase": "4e8985eb617d71249f32a1c8fef85d45a5c42ea9",
+  "scope": "Threads get the current quota with their prompts",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.239.md",
-      "sha256": "a8bfbfce45d2e6398b0a04485316eb9cbddb3cb8ddeecde788f7f842b391d48e"
+      "file": "docs/releases/v0.11.0-claudegpt.240.md",
+      "sha256": "2d2ae14502346d641d4f5cb95c8bfda2bfadabf1735f010b62e5ca18ffcaf034"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,35 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "4d9b34104f83a88d355b3375341fa525a69d03ebf042c49240dfee6f359f9191"
+      "sha256": "1dfa9fdec6d2fc64d78a02b16546ffa46031a4c28d25419db325d38b976811b6"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Antigravity.cs",
-      "sha256": "6f87db4aa4ef9a79c5f58ed5d597817fdf108b704e83e4161f726fec3b889794"
+      "file": "rust/reframe-host/src/hooks.rs",
+      "sha256": "bd04b4e6bd959aadf58797f6945689f10729a6b7c93e460344382e7ef649dfa9"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/AntigravityFilesTests.cs",
-      "sha256": "762e0c9201173ac6cc1c96a46e0fddb6f59e34f5e4266a1656c32abdc8d883b8"
+      "file": "rust/reframe-host/src/main.rs",
+      "sha256": "43a834100aea26615862a48efe48fd18f01944cb0e44bead4112b5cef067d22c"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
-      "sha256": "ec394180f6809541b4e4cde5630abfa71d5d4a2ad33578fbe0aed5f6660e87c8"
+      "file": "rust/reframe-services/src/usage.rs",
+      "sha256": "9eddd8248ee2621a992d1b6b0c2f0b91e5658bac125b033e60d0068b68a65c52"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Goals.cs",
-      "sha256": "8221f51d1be2c638b7c6723138b65a88442dbae0209dc7767d721d9bd5c819b7"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Names.cs",
-      "sha256": "055acca21356fac1db1e4b2449fc2cd747c42021c44b27b476c1ecc9f11f4873"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Proxy.cs",
-      "sha256": "3357bd322495ab29b86fe3691ee181602168ca8a45ce3eea2ccd03214ebd0742"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "f627df3773046ac5162551fa5b1ab608c7a9bc4c732ca6f3a946d252886182e7"
+      "file": "rust/reframe-services/src/usage/tests.rs",
+      "sha256": "66430ed3a89d28febb43e114884974e4ae2b8d9ef976b0f6a0d4c3271c61600f"
     }
   ],
   "checksNotYetRun": [
