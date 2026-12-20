@@ -32,10 +32,11 @@ sealed partial class ShellController
     public int ChatGptRunning => State.Sessions.Values.Count(r => r.Launch.Provider == "chatgpt" && Runs(r.Id));
 
     public ProxyState ProxyState => proxy.State;
-    /// <summary>Whether what goes into ChatGPT threads waits: the checks watch a proxy (the settings named one at the last
-    /// check that could read them) and none has seen it answer since it last failed (from Reframe's start too).</summary>
+    /// <summary>The health address of the last check, probed again while the settings file cannot be read.</summary>
     Uri? proxyHealth;
 
+    /// <summary>Whether what goes into ChatGPT threads waits: the checks watch a proxy (the settings named one at the last
+    /// check that could read them) and none has seen it answer since it last failed (from Reframe's start too).</summary>
     bool ProxyHolds => Fixture is null && proxy.State != Core.ProxyState.Up && proxyAt is not null;
     public string? ProxyAddress => proxyAt;
     public DateTimeOffset? ProxyCheckedAt => proxyCheckedAt;
@@ -169,13 +170,12 @@ sealed partial class ShellController
         }
         if (url is null)
         {
-            if (proxy.State != Core.ProxyState.Unknown)
-            {
-                proxy.Reset();
-                proxyAt = null;
-                proxyHealth = null;
-                ProxyChanged?.Invoke();
-            }
+            // Not watched any more, whatever the state (one failed check leaves it Unknown, with its runs waiting).
+            var watched = proxy.State != Core.ProxyState.Unknown || proxyAt is not null;
+            proxy.Reset();
+            proxyAt = null;
+            proxyHealth = null;
+            if (watched) ProxyChanged?.Invoke();
             return;
         }
         proxyAt = $"{url.Host}:{url.Port}";
