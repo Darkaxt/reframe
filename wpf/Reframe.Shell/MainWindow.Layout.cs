@@ -38,6 +38,8 @@ sealed class TileView
     public required UsageMeters Meters { get; init; }
     /// <summary>The header's clock: the thread's scheduled tasks (shown when it has any).</summary>
     public required Button Tasks { get; init; }
+    /// <summary>"N waiting · let in": Reframe's messages held while the prompt seems to hold the user's text.</summary>
+    public required Button Held { get; init; }
     public TerminalControl? Control { get; init; }
     public HostTerminalConnection? Terminal { get; init; }
     public TerminalBehaviour? Behaviour { get; init; }
@@ -422,6 +424,16 @@ public partial class MainWindow
         zoomButton.Click += (_, _) => ToggleZoom(sessionId);
         Right(zoomButton);
         Right(noticePill);
+        // Reframe's messages held for this thread while its prompt seems to hold the user's unsent text: shown, with a
+        // click that lets them in (the key count can be wrong; the user sees the prompt).
+        var held = new Button
+        {
+            Style = S("IconButton"), Width = double.NaN, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+            Content = new TextBlock { Style = S("Text12"), Foreground = B("warnBrush"), Margin = new Thickness(6, 0, 6, 1) },
+            ToolTip = Strings.T("tile.heldTooltip"),
+        };
+        held.Click += (_, _) => shell.ReleaseUserHold(sessionId);
+        Right(held);
         var tasksButton = new Button { Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(tasksButton, "Scheduled tasks");
         tasksButton.Click += (_, _) => TasksDialog.OpenFor(this, shell, sessionId, tasksButton);
@@ -539,7 +551,7 @@ public partial class MainWindow
         var view = new TileView
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
-            ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Control = control, Terminal = terminal, Behaviour = behaviour,
+            ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
             SetChat = setChat, Model = model, Client = client,
         };
         ShowBackground(background, dot, sessionId);
@@ -577,6 +589,7 @@ public partial class MainWindow
         };
         tiles[sessionId] = view;
         ShowTaskMark(view);
+        HeldForUser(sessionId, shell.HeldForUserCount(sessionId));
         surface.Children.Add(ring);
         ring.Visibility = Visibility.Hidden;
         if (StartupTrace.Early) System.Diagnostics.Trace.WriteLine($"ui: tile {sessionId} built in {built.ElapsedMilliseconds} ms at +{StartupTrace.Uptime.TotalSeconds:0.0}s");
@@ -697,6 +710,15 @@ public partial class MainWindow
 
     /// <summary>A session reported another model or effort (its status line), started, moved to another client, or its
     /// process ended.</summary>
+    /// <summary>How many of Reframe's messages wait for the user's prompt in this thread (0: the mark is hidden).</summary>
+    public void HeldForUser(string sessionId, int count)
+    {
+        if (!tiles.TryGetValue(sessionId, out var view)) return;
+        ((TextBlock)view.Held.Content).Text = Strings.T("tile.held", ("count", count));
+        AutomationProperties.SetName(view.Held, Strings.T("tile.held", ("count", count)));
+        view.Held.Visibility = count > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
     public void ModelChanged(string sessionId)
     {
         if (!tiles.TryGetValue(sessionId, out var view)) return;

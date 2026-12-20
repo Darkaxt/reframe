@@ -1,16 +1,12 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "4e8985eb617d71249f32a1c8fef85d45a5c42ea9",
-  "scope": "Threads get the current quota with their prompts",
+  "sourceBase": "c032abb12cb195e7ddc92725357481b749b06f9e",
+  "scope": "Audit verdicts on request; held messages shown on the tile",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
-    },
-    {
-      "file": "docs/releases/v0.11.0-claudegpt.240.md",
-      "sha256": "2d2ae14502346d641d4f5cb95c8bfda2bfadabf1735f010b62e5ca18ffcaf034"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,22 +15,6 @@
     {
       "file": "package.json",
       "sha256": "1dfa9fdec6d2fc64d78a02b16546ffa46031a4c28d25419db325d38b976811b6"
-    },
-    {
-      "file": "rust/reframe-host/src/hooks.rs",
-      "sha256": "bd04b4e6bd959aadf58797f6945689f10729a6b7c93e460344382e7ef649dfa9"
-    },
-    {
-      "file": "rust/reframe-host/src/main.rs",
-      "sha256": "43a834100aea26615862a48efe48fd18f01944cb0e44bead4112b5cef067d22c"
-    },
-    {
-      "file": "rust/reframe-services/src/usage.rs",
-      "sha256": "9eddd8248ee2621a992d1b6b0c2f0b91e5658bac125b033e60d0068b68a65c52"
-    },
-    {
-      "file": "rust/reframe-services/src/usage/tests.rs",
-      "sha256": "66430ed3a89d28febb43e114884974e4ae2b8d9ef976b0f6a0d4c3271c61600f"
     }
   ],
   "checksNotYetRun": [

@@ -6,7 +6,10 @@
 //! would. The two threads then talk with message_thread, whatever their providers (SendMessage, tagged with each one's
 //! provider and model by msgtag.rs, reaches only Claude sessions).
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use reframe_services::usage;
 use serde_json::{json, Value};
@@ -33,7 +36,13 @@ pub fn run(args: &[String]) -> i32 {
         _ => return 2,
     };
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+    let stdout = Arc::new(Mutex::new(std::io::stdout()));
+    let write = |stdout: &Mutex<std::io::Stdout>, answer: &Value| {
+        let mut out = stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        writeln!(out, "{answer}").and_then(|_| out.flush()).is_ok()
+    };
+    // request_audit's waits, by request id: a cancel from the client ends one.
+    let waiting: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
     let mut listed = false;
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
@@ -42,10 +51,55 @@ pub fn run(args: &[String]) -> i32 {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if message["method"] == "notifications/cancelled" {
+            let id = message["params"]["requestId"].to_string();
+            if let Some(flag) = waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&id)
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+            continue;
+        }
+        // A wait for an audit's verdict runs on a thread of its own: the other tools go on meanwhile.
+        if let (Some(tasks), true, Some(id)) = (tasks.as_ref(), crate::audit::waits(&message), message.get("id")) {
+            let (tasks, id) = (
+                Tasks {
+                    dir: tasks.dir.clone(),
+                    session_id: tasks.session_id.clone(),
+                },
+                id.clone(),
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.to_string(), flag.clone());
+            let (stdout, waiting) = (stdout.clone(), waiting.clone());
+            let arguments = message["params"]["arguments"].clone();
+            std::thread::spawn(move || {
+                let result =
+                    crate::audit::wait_status(&tasks, &arguments, &|| flag.load(Ordering::Relaxed), tasks::now_ms());
+                waiting
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id.to_string());
+                // A cancelled request is not answered (MCP).
+                if !flag.load(Ordering::Relaxed) {
+                    let result = match result {
+                        Ok(text) => text_result(false, &text),
+                        Err(text) => text_result(true, &text),
+                    };
+                    let _ = write(&stdout, &json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+                }
+            });
+            continue;
+        }
         if let Some(answer) = answer(&message, tasks.as_ref(), &mut |body| {
             statusline::post(url, token, body).unwrap_or(false)
         }) {
-            if writeln!(stdout, "{answer}").and_then(|_| stdout.flush()).is_err() {
+            if !write(&stdout, &answer) {
                 break;
             }
         }

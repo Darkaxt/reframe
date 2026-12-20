@@ -76,8 +76,11 @@ pub fn tool() -> Value {
             no seat is eligible, schedules the audit once at the quota's reset (the deployment then goes ahead; \
             record it as deferred). The brief carries a request id; the auditor answers you with \
             message_thread, its first line `VERDICT: AUTHORIZE at <commit> for <id>` or `VERDICT: BLOCK at <commit> \
-            for <id>`, and Reframe records it. Follow-up rounds go to the same thread with message_thread. With status: true, nothing is \
-            started: the project's last request and verdict and its last authorized commit are returned.",
+            for <id>`, and Reframe records it with the whole report. Follow-up rounds go to the same thread with message_thread. \
+            With status: true, nothing is started: the project's last request, its latest verdict with the whole report and \
+            the last authorized commit are returned; add wait: true and the call waits (up to 25 minutes, then call again) \
+            until a verdict you were not given yet is there. Get each round's verdict that way rather than waiting for the \
+            message.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -86,7 +89,8 @@ pub fn tool() -> Value {
                 "brief_file": { "type": "string", "description": "Absolute path of the brief (the auditor skill's brief): sent as it is." },
                 "base": { "type": "string", "description": "The last audited deployment's commit. Default: the last commit an auditor authorized for this project." },
                 "repo_dir": { "type": "string", "description": "The repository's folder: its open GitHub issues labelled audit (through gh) are appended to the brief, so the auditor rechecks them, and the size report (the auditor skill's size ratchet, measured at base and head through git)." },
-                "status": { "type": "boolean", "description": "Only report the project's last audit request and verdict." },
+                "status": { "type": "boolean", "description": "Only report the project's last audit request and verdict (with its whole report)." },
+                "wait": { "type": "boolean", "description": "With status: wait until a verdict you were not given yet is recorded (up to 25 minutes)." },
             },
             "required": ["project"],
         },
@@ -312,10 +316,17 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
                 .into(),
         );
     };
+    // The whole report goes in a file of its own, which the manager's request_audit status reads (and its wait
+    // watches for): the message itself may wait in the manager's queue.
+    let report = report_file(&dir, &request, now_ms);
+    let report = std::fs::create_dir_all(report.parent().unwrap_or(&dir))
+        .and_then(|()| std::fs::write(&report, message.trim()))
+        .ok()
+        .map(|()| report.display().to_string());
     let entry = json!({
         "kind": "verdict", "at": now_ms, "request": request, "verdict": verdict, "head": head,
         "auditor": tasks.session_id, "auditorName": field(&me, "name"), "auditorProvider": field(&me, "provider"),
-        "auditorOpenedBy": field(&me, "openedBy"),
+        "auditorOpenedBy": field(&me, "openedBy"), "report": report,
     });
     Some(match append(&dir, &entry) {
         Ok(()) => format!(" Reframe recorded your {verdict} at {head} for {request}."),
@@ -346,6 +357,133 @@ fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
         return None;
     }
     verdicts.rfind(|v| field(v, "auditor") == auditor)
+}
+
+/// How long a `status` with `wait` watches for the verdict before it answers that the audit still runs.
+const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(25 * 60);
+const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Where a verdict's whole report is kept: `audits/<request>-<at>.verdict.md` in the profile.
+fn report_file(dir: &Path, request: &str, at: i64) -> PathBuf {
+    let name: String = request
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+        .collect();
+    dir.join("audits").join(format!("{name}-{at}.verdict.md"))
+}
+
+/// Whether the manager was already given this verdict by a `status`.
+fn was_read(entries: &[Value], verdict: &Value, manager: &str) -> bool {
+    entries.iter().any(|e| {
+        e["kind"] == "read"
+            && field(e, "manager") == manager
+            && field(e, "request") == field(verdict, "request")
+            && e["verdictAt"].as_i64() >= verdict["at"].as_i64()
+    })
+}
+
+/// `request_audit` with status: the project's last request, its latest verdict with the whole report, and the last
+/// authorized commit. With `wait`, it watches the ledger (where a verdict names its report file) until a verdict this
+/// manager was not given yet comes, or `limit` passes; a request that went to no auditor is not waited for. A verdict
+/// given here is marked read, so the next wait is for the next round's.
+fn status(
+    dir: &Path,
+    project: &str,
+    manager: &str,
+    wait: bool,
+    limit: std::time::Duration,
+    cancelled: &dyn Fn() -> bool,
+    now_ms: i64,
+) -> String {
+    let start = std::time::Instant::now();
+    loop {
+        let entries = ledger_entries(dir);
+        let past = history(&entries, project, manager);
+        let last = past.last();
+        let waits_for_auditor = last.is_some_and(|(r, _)| matches!(field(r, "decision"), "launch" | "wake"));
+        let verdict = last.and_then(|(_, v)| v.as_ref());
+        let unread = verdict.filter(|v| !was_read(&entries, v, manager));
+        if !wait || unread.is_some() || !waits_for_auditor || start.elapsed() >= limit || cancelled() {
+            let report = verdict
+                .and_then(|v| v["report"].as_str())
+                .and_then(|file| std::fs::read_to_string(file).ok());
+            let note = match (unread, verdict) {
+                (Some(_), _) => {
+                    "A new verdict. The same report may also come to you as a message: it is not another verdict."
+                        .to_owned()
+                }
+                (None, _) if wait && waits_for_auditor => format!(
+                    "No new verdict in {} minutes: the audit still runs. Call request_audit with status and wait again.",
+                    limit.as_secs() / 60
+                ),
+                (None, Some(_)) => "No verdict newer than the one you were already given.".to_owned(),
+                (None, None) => String::new(),
+            };
+            if let Some(v) = unread {
+                let _ = append(
+                    dir,
+                    &json!({ "kind": "read", "at": now_ms, "manager": manager, "request": field(v, "request"),
+                        "verdictAt": v["at"] }),
+                );
+            }
+            return json!({
+                "project": project,
+                "request": last.map(|(r, _)| r),
+                "verdict": verdict,
+                "report": report,
+                "new": unread.is_some(),
+                "note": note,
+                "lastAuthorized": last_authorized(&past),
+            })
+            .to_string();
+        }
+        std::thread::sleep(WAIT_POLL.min(limit.saturating_sub(start.elapsed())));
+    }
+}
+
+/// Whether a tools/call is request_audit's status with wait: threads.rs answers it on a thread of its own, so the
+/// thread's other tools (and a cancel) are not held up while it waits.
+pub fn waits(message: &Value) -> bool {
+    message["method"] == "tools/call"
+        && message["params"]["name"] == "request_audit"
+        && message["params"]["arguments"]["status"] == true
+        && message["params"]["arguments"]["wait"] == true
+}
+
+/// request_audit's status with wait, for a manager thread: [`status`], ended early once `cancelled` says so.
+pub fn wait_status(
+    tasks: &Tasks,
+    arguments: &Value,
+    cancelled: &dyn Fn() -> bool,
+    now_ms: i64,
+) -> Result<String, String> {
+    let project = arguments
+        .get("project")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("Give the project.")?;
+    let dir = profile(tasks);
+    let threads = read_threads(&dir)?;
+    let me = threads
+        .iter()
+        .find(|t| field(t, "id") == tasks.session_id)
+        .ok_or("This thread is not in Reframe's thread list yet; try again in a moment.")?;
+    if !field(me, "openedBy").is_empty() {
+        return Err(format!(
+            "Only manager threads have audits: ask \"{}\".",
+            field(root_manager(&threads, me), "name")
+        ));
+    }
+    Ok(status(
+        &dir,
+        project,
+        &tasks.session_id,
+        true,
+        WAIT_LIMIT,
+        cancelled,
+        now_ms,
+    ))
 }
 
 /// A project's ledger key: its name ignoring case and outer spaces (not squashed: C and C++ differ).
@@ -529,14 +667,16 @@ pub fn request(
     let entries = ledger_entries(&dir);
     let past = history(&entries, project, &tasks.session_id);
     if arguments.get("status").and_then(Value::as_bool) == Some(true) {
-        let last = past.last();
-        return Ok(json!({
-            "project": project,
-            "request": last.map(|(r, _)| r),
-            "verdict": last.and_then(|(_, v)| v.as_ref()),
-            "lastAuthorized": last_authorized(&past),
-        })
-        .to_string());
+        let wait = arguments.get("wait").and_then(Value::as_bool) == Some(true);
+        return Ok(status(
+            &dir,
+            project,
+            &tasks.session_id,
+            wait,
+            WAIT_LIMIT,
+            &|| false,
+            now_ms,
+        ));
     }
     let head = text("head").ok_or("Give the head (the commit to ship).")?;
     let brief_file = text("brief_file").ok_or("Give brief_file, the brief's absolute path.")?;
@@ -742,8 +882,9 @@ pub fn request(
             record("launch", Some(seat), Some(&opened))?;
             Ok(format!(
                 "launch: \"{name}\" ({} {}, effort {EFFORT}) is being opened with the brief, request {id} ({reason}; \
-                 seats: {seats_text}). Its verdict comes to you as a message; follow-up rounds go to it with \
-                 message_thread. It is persistent: do not delete it.",
+                 seats: {seats_text}). Get its verdict with request_audit {{project, status: true, wait: true}} \
+                 (it also comes as a message); follow-up rounds go to it with message_thread. It is persistent: do not \
+                 delete it.",
                 seat.provider, seat.model
             ))
         }
@@ -759,8 +900,9 @@ pub fn request(
             )?;
             record("wake", Some(seat), Some(thread))?;
             Ok(format!(
-                "wake: \"{}\" was given the brief, request {id} ({reason}; seats: {seats_text}). Its verdict comes to you \
-                 as a message; follow-up rounds go to it with message_thread.{effort_note}",
+                "wake: \"{}\" was given the brief, request {id} ({reason}; seats: {seats_text}). Get its verdict \
+                 with request_audit {{project, status: true, wait: true}} (it also comes as a message); follow-up rounds go \
+                 to it with message_thread.{effort_note}",
                 field(thread, "name")
             ))
         }
