@@ -515,7 +515,7 @@ fn message_tool() -> Value {
                 "message": { "type": "string", "description": "What it should do or know: stand-alone, as it does not know why you write." },
                 "wake": { "type": "boolean", "description": "Resume the thread now if it has ended. False by default: it gets the message when it next starts." },
                 "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Only the thread of that name running on these models, when several share the name." },
-                "expect_report": { "type": "boolean", "description": "You expect it to answer you with message_thread (a task you gave a thread you did not open): if it stops without doing so, Reframe tells you (threads you opened are always followed this way)." },
+                "expect_report": { "type": "boolean", "description": "Whether you expect it to answer you with message_thread. true for a thread you did not open: if it stops without answering, Reframe tells you. Threads you opened are followed by default (their last turn comes to you); false for a message that needs no answer." },
             },
             "required": ["name", "message"],
         },
@@ -613,7 +613,7 @@ fn wake(arguments: &Value, resume: bool, post: &mut dyn FnMut(&[u8]) -> bool) ->
     };
     if !post(
         json!({ "wake": name, "message": message, "resume": resume, "provider": provider,
-            "expect_report": arguments.get("expect_report").and_then(Value::as_bool).unwrap_or(false) })
+            "expect_report": arguments.get("expect_report").and_then(Value::as_bool) })
         .to_string()
         .as_bytes(),
     ) {
