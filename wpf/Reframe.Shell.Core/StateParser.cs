@@ -434,7 +434,7 @@ public static class StateParser
     static ReportWait ReadReportWait(JsonElement element, string path)
     {
         var o = new Obj(element, path);
-        var r = new ReportWait { To = o.Str("to"), Started = o.OptBool("started"), MessagedAt = o.OptNum("messagedAt") };
+        var r = new ReportWait { To = o.OptStr("to"), Started = o.OptBool("started"), MessagedAt = o.OptNum("messagedAt"), StoppedAt = o.OptNum("stoppedAt") };
         o.KeepExtra(r);
         return r;
     }

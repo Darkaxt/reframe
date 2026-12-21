@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "47b84c9159fd05101412496cca63d381cbedd629",
+  "sourceBase": "5aa3600e5587eed003d7a685fb424f87b882bfbc",
   "scope": "Gemini tools after a resume; expect_report for peers; dragging makes a child",
   "inputHashes": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/StateJson.cs",
-      "sha256": "3f2d6ce50ea417bd996da03b659d4645ebe02621c77be2af148cc856d3501de7"
+      "sha256": "54c3a8e55a942379ac89a951777bfdd4a5105ca76c5f3ab73b61383dc08848bc"
     },
     {
       "file": "wpf/Reframe.Shell.Core/StateParser.cs",

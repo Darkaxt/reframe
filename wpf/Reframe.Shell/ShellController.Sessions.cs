@@ -155,10 +155,8 @@ sealed partial class ShellController
     public void MoveInSidebar(string sessionId, string? under)
     {
         if (!SidebarDropOf(sessionId, under, out var store) || State.Sessions[sessionId].SidebarParent == store) return;
-        var record = State.Sessions[sessionId];
-        var before = SidebarDrop.ShownParent(record, State.Sessions);
-        record.SidebarParent = store;
-        ReportParentChanged(record, before, SidebarDrop.ShownParent(record, State.Sessions));
+        // Its awaited reports follow: a working parent's wait names no thread, and is resolved when the report is due.
+        State.Sessions[sessionId].SidebarParent = store;
         Save();
         ListChanged();
     }
@@ -296,7 +294,7 @@ sealed partial class ShellController
             {
                 if (State.Sessions.Values.LastOrDefault(r => r.OpenedBy == openerId && r.Name == watched) is { } opened)
                 {
-                    AwaitReport(opened.Id, openerId);
+                    AwaitReport(opened.Id, null);
                     // Its goal: given with /goal once its Claude Code takes input (SyncGoals), or by Reframe at each stop (Gemini).
                     if (ThreadGoals.Normalize(hook["payload"]?["goal"] is JsonValue g && g.TryGetValue<string>(out var goalText) ? goalText : null) is { } wanted) SetGoalOf(opened, wanted);
                 }

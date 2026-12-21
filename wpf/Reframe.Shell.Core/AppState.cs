@@ -321,12 +321,15 @@ public sealed class Preferences : StateObject
 /// <summary>A thread awaiting another's report: from when its message to it was typed in.</summary>
 public sealed class ReportWait : StateObject
 {
-    /// <summary>The awaiting thread's id.</summary>
-    public string To { get; set; } = "";
+    /// <summary>The awaiting thread's id; null for the thread's working parent, whichever it is when the report is due
+    /// (<see cref="SidebarDrop.ShownParent"/>).</summary>
+    public string? To { get; set; }
     /// <summary>The thread has worked since the message went in (busy): its next stop decides.</summary>
     public bool? Started { get; set; }
     /// <summary>When it last messaged the awaiting thread meanwhile (unix ms): its report if close to its stop.</summary>
     public double? MessagedAt { get; set; }
+    /// <summary>When it last stopped after working (unix ms), so a reload during the check judges that stop.</summary>
+    public double? StoppedAt { get; set; }
 }
 
 public sealed class HiddenThread : StateObject

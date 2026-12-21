@@ -3,13 +3,14 @@ using Reframe.Shell.Core;
 namespace Reframe.Shell;
 
 /// <summary>A thread's report must reach the threads that await it: its working parent (the thread it is listed under in
-/// the sidebar, its opener unless the user dragged it elsewhere) for the messages that parent sends it, and a peer that
-/// asked with message_thread's expect_report. A wait starts once the message is typed in (or the thread is opened with
-/// its first prompt). When the thread then stops after working (idle or ended, and still so <see cref="ReportGrace"/>
-/// later), a message to the awaiting thread shortly before (<see cref="SubthreadReports.Reported"/>) was the report;
-/// otherwise its working parent is given its last turn, and a peer only a notice (the thread is not its own, so none of
-/// its turns are passed on). The waits are kept in the state (SessionRecord.ReportWaits, with whether it worked and when
-/// it last messaged), so a reload or an update restart does not drop or misjudge them.</summary>
+/// the sidebar, its opener unless the user dragged it elsewhere; resolved when the report is due, so a drag hands it on)
+/// for the messages a parent sends it, and a peer that asked with message_thread's expect_report. A wait starts as the
+/// message is typed in (or the thread is opened with its first prompt). When the thread then stops after working (idle
+/// or ended, and still so <see cref="ReportGrace"/> later), a message to the awaiting thread shortly before
+/// (<see cref="SubthreadReports.Reported"/>) was the report; otherwise its working parent is given its last turn, and a
+/// peer only a notice (the thread is not its own, so none of its turns are passed on). The waits are kept in the state
+/// (SessionRecord.ReportWaits, with whether it worked, when it last messaged and when it stopped), so a reload or an
+/// update restart does not drop or misjudge them.</summary>
 sealed partial class ShellController
 {
     static readonly TimeSpan ReportGrace = TimeSpan.FromSeconds(20);
@@ -17,18 +18,33 @@ sealed partial class ShellController
     /// <summary>Thread id → how many times it stopped: a pending check is for its latest stop only.</summary>
     readonly Dictionary<string, int> reportStops = [];
 
-    /// <summary><paramref name="requesterId"/> awaits <paramref name="childId"/>'s report from now (its message is in).</summary>
-    void AwaitReport(string childId, string requesterId)
+    /// <summary><paramref name="requesterId"/> (null: the thread's working parent) awaits <paramref name="childId"/>'s
+    /// report from now (its message goes in).</summary>
+    void AwaitReport(string childId, string? requesterId)
     {
         if (!Writable || childId == requesterId || !State.Sessions.TryGetValue(childId, out var record)) return;
+        if (requesterId is null && SidebarDrop.ShownParent(record, State.Sessions) is null) return;
         var waits = record.ReportWaits ??= [];
         var wait = waits.FirstOrDefault(w => w.To == requesterId);
         if (wait is null) waits.Add(wait = new ReportWait { To = requesterId });
         // Already working (a message queued into a busy thread may be taken in this turn): this turn's stop counts.
         wait.Started = Runs(childId) && StatusOf(childId) is "busy" or "background" ? true : null;
         wait.MessagedAt = null;
+        wait.StoppedAt = null;
         SaveWaits(record);
     }
+
+    /// <summary>A message is being typed in: its sender's wait for the thread's report starts.</summary>
+    void ArmReport(PendingRun run)
+    {
+        if (run.Awaits == "parent") AwaitReport(run.Task.TargetThreadId, null);
+        else if (run.Awaits == "sender" && run.AskerId is { Length: > 0 } asker) AwaitReport(run.Task.TargetThreadId, asker);
+    }
+
+    /// <summary>A report passed on (<see cref="HeldMessage.ReportOf"/>) whose thread was moved under another thread or to
+    /// the top level since: not given to its former parent.</summary>
+    bool StaleReport(PendingRun run) =>
+        run.ReportOf is { } childId && (!State.Sessions.TryGetValue(childId, out var child) || SidebarDrop.ShownParent(child, State.Sessions) != run.Task.TargetThreadId);
 
     void SaveWaits(SessionRecord record)
     {
@@ -38,7 +54,8 @@ sealed partial class ShellController
     }
 
     /// <summary>When reframe starts: the waits a previous run kept (an older version's too). A thread already stopped
-    /// after working is checked as if it had just stopped (it may have finished while reframe was away).</summary>
+    /// after working is judged at once, on the stop it was seen to make (it may have finished while reframe was away;
+    /// a resumed Gemini thread's starting turn comes later and is not its work).</summary>
     void RestoreAwaitedReports()
     {
         foreach (var record in State.Sessions.Values.ToList())
@@ -48,7 +65,7 @@ sealed partial class ShellController
             record.ReportWaits = restored;
             SaveWaits(record);
             if (restored.Any(w => w.Started == true) && Stopped(Runs(record.Id) ? StatusOf(record.Id) : "ended"))
-                _ = PassLastTurnAsync(record.Id, Stop(record.Id));
+                _ = PassLastTurnAsync(record.Id, Stop(record.Id), restored: true);
         }
     }
 
@@ -60,22 +77,11 @@ sealed partial class ShellController
     {
         if (!Writable || !State.Sessions.TryGetValue(childId, out var record) || record.ReportWaits is not { } waits) return;
         var to = targets.ToHashSet();
-        if (!waits.Any(w => to.Contains(w.To))) return;
-        if (Stopped(Runs(childId) ? StatusOf(childId) : "ended")) waits.RemoveAll(w => to.Contains(w.To));
-        else foreach (var wait in waits.Where(w => to.Contains(w.To))) wait.MessagedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-        SaveWaits(record);
-    }
-
-    /// <summary>The user dragged the thread under another (or to the top level): the waits of its former working parent
-    /// go to the new one (none at the top level).</summary>
-    void ReportParentChanged(SessionRecord record, string? before, string? after)
-    {
-        if (!Writable || before == after || before is null || record.ReportWaits is not { } waits) return;
-        foreach (var wait in waits.Where(w => w.To == before).ToList())
-        {
-            if (after is null || waits.Any(w => w.To == after)) waits.Remove(wait);
-            else wait.To = after;
-        }
+        var parent = SidebarDrop.ShownParent(record, State.Sessions);
+        bool For(ReportWait w) => (w.To ?? parent) is { } awaiting && to.Contains(awaiting);
+        if (!waits.Any(For)) return;
+        if (Stopped(Runs(childId) ? StatusOf(childId) : "ended")) waits.RemoveAll(For);
+        else foreach (var wait in waits.Where(For)) wait.MessagedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
         SaveWaits(record);
     }
 
@@ -90,53 +96,73 @@ sealed partial class ShellController
         var status = Runs(sessionId) ? StatusOf(sessionId) : "ended";
         if (status is "busy" or "background")
         {
-            if (waits.Any(w => w.Started != true))
+            if (waits.Any(w => w.Started != true || w.StoppedAt is not null))
             {
-                foreach (var wait in waits) wait.Started = true;
+                foreach (var wait in waits)
+                {
+                    wait.Started = true;
+                    wait.StoppedAt = null;
+                }
                 SaveWaits(record);
             }
         }
-        else if (Stopped(status) && waits.Any(w => w.Started == true)) _ = PassLastTurnAsync(sessionId, Stop(sessionId));
+        else if (Stopped(status) && waits.Any(w => w.Started == true))
+        {
+            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            foreach (var wait in waits.Where(w => w.Started == true)) wait.StoppedAt ??= now;
+            SaveWaits(record);
+            _ = PassLastTurnAsync(sessionId, Stop(sessionId), restored: false);
+        }
     }
 
-    async Task PassLastTurnAsync(string childId, int stop)
+    async Task PassLastTurnAsync(string childId, int stop, bool restored)
     {
-        var stoppedAt = DateTimeOffset.Now;
-        await Task.Delay(ReportGrace);
-        // The same stop (not busy again since), and still stopped.
-        if (reportStops.GetValueOrDefault(childId) != stop || !Stopped(Runs(childId) ? StatusOf(childId) : "ended")) return;
+        if (!restored)
+        {
+            await Task.Delay(ReportGrace);
+            // The same stop (not busy again since), and still stopped.
+            if (reportStops.GetValueOrDefault(childId) != stop || !Stopped(Runs(childId) ? StatusOf(childId) : "ended")) return;
+        }
         if (!State.Sessions.TryGetValue(childId, out var child) || child.ReportWaits is not { } waits) return;
+        var now = DateTimeOffset.Now;
         var due = waits.Where(w => w.Started == true).ToList();
         if (due.Count == 0) return;
         waits.RemoveAll(due.Contains);
         SaveWaits(child);
+        // Those that got no report: a message to them shortly before the stop was one.
+        due.RemoveAll(w => SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
+            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now));
+        if (due.Count == 0) return;
         var name = StateValues.SessionLabel(child.Name, child.ClaudeName, child.Cwd);
+        // Read before deciding who is told (read now, before a resumed thread's starting turn writes to it).
+        var digest = due.Any(w => w.To is null || w.To == SidebarDrop.ShownParent(child, State.Sessions)) ? (await DigestAsync(child, 1)).Item2 : null;
+        // Who is told: the working parent as it is now (the user may have dragged the thread meanwhile), each once.
         var parent = SidebarDrop.ShownParent(child, State.Sessions);
-        string? digest = null;
-        foreach (var wait in due)
+        var told = new HashSet<string>();
+        foreach (var wait in due.OrderBy(w => w.To is null ? 0 : 1))
         {
-            var messagedAt = wait.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : (DateTimeOffset?)null;
-            if (SubthreadReports.Reported(messagedAt, stoppedAt) || !State.Sessions.TryGetValue(wait.To, out var asker)) continue;
+            if ((wait.To ?? parent) is not { } to || !told.Add(to) || !State.Sessions.TryGetValue(to, out var asker)) continue;
             string text;
-            if (wait.To == parent)
+            var isParent = to == parent && digest is not null;
+            if (isParent)
             {
-                digest ??= (await DigestAsync(child, 1)).Item2;
-                var why = messagedAt is null
+                var why = wait.MessagedAt is null
                     ? "stopped without sending you a report with message_thread"
                     : "went on working after its last message to you and has now stopped without another";
-                var whose = child.OpenedBy == wait.To ? "you opened" : "listed under you";
+                var whose = child.OpenedBy == to ? "you opened" : "listed under you";
                 text = $"[Reframe: the thread \"{name}\" {whose} {why}. "
                     + $"Its last turn follows. Answer it with message_thread to \"{name}\"; read_thread shows more.]\n\n{digest}";
-                TaskLog($"report: {childId} stopped without a report{(messagedAt is null ? "" : " after its last message")}; its last turn goes to {wait.To}");
+                TaskLog($"report: {childId} stopped without a report{(wait.MessagedAt is null ? "" : " after its last message")}; its last turn goes to {to}");
             }
             else
             {
                 // A peer that asked for a report (expect_report) is told only that none came (read_thread shows more).
                 text = $"[Reframe: the thread \"{name}\" stopped after your message without answering you with message_thread. "
                     + "Ask it again with message_thread, or see what it did with read_thread.]";
-                TaskLog($"report: {childId} stopped without answering {wait.To}, which asked for a report");
+                TaskLog($"report: {childId} stopped without answering {to}, which asked for a report");
             }
-            var message = new HeldMessage(asker.Id, StateValues.SessionLabel(asker.Name, asker.ClaudeName, asker.Cwd), childId, name, text, DateTimeOffset.Now.ToUnixTimeMilliseconds());
+            var message = new HeldMessage(asker.Id, StateValues.SessionLabel(asker.Name, asker.ClaudeName, asker.Cwd), childId, name, text,
+                DateTimeOffset.Now.ToUnixTimeMilliseconds(), ReportOf: isParent ? childId : null);
             if (Runs(asker.Id)) await AdvanceAsync(WakeRun(message, resume: false));
             else Hold(message);
         }

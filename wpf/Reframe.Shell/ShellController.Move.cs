@@ -34,15 +34,7 @@ sealed partial class ShellController
         var target = matches[0];
         var id = target.Id;
         if (target.Launch.Provider == "gemini") return "not moved: a Gemini thread's conversation is not kept by folder; open a new thread there instead";
-        if (ThreadFolders.SameFolder(target.Cwd, folder))
-        {
-            // Moved before moves listed a thread on its own: it still stood under its opener. Asking again sets that right.
-            if (target.OpenedBy is not { Length: > 0 } || target.SidebarParent is not null) return $"it already works in {folder}";
-            target.SidebarParent = "";
-            Save();
-            SessionChanged(id);
-            return $"it already works in {folder}; it is now listed in that folder's project on its own, not under its opener";
-        }
+        if (ThreadFolders.SameFolder(target.Cwd, folder)) return $"it already works in {folder}";
         var home = ClaudeRegistry.Home();
         string? claudeJson = null;
         try
@@ -100,10 +92,8 @@ sealed partial class ShellController
             var from = target.Cwd;
             if (failure is null)
             {
+                // Only its folder changes: the thread it is listed under stays its working parent.
                 target.Cwd = folder;
-                // It now belongs to that folder's project: the sidebar lists it there on its own, not under its opener
-                // (who keeps owning it, as dragging its row out does).
-                if (target.OpenedBy is { Length: > 0 }) target.SidebarParent = "";
                 Save();
                 Trace.WriteLine($"move: {id} moved from {from} to {folder}");
             }

@@ -59,33 +59,38 @@ public class SubthreadReportsTests
         state.Sessions["worker"] = new SessionRecord
         {
             Id = "worker", ClaudeSessionId = "w", Cwd = @"D:\p", OpenedBy = "lead", AwaitsReport = true,
-            ReportWaits = [new ReportWait { To = "lead", Started = true, MessagedAt = 1234 }, new ReportWait { To = "peer" }, new ReportWait { To = "nobody" }],
+            ReportWaits = [new ReportWait { Started = true, MessagedAt = 1234, StoppedAt = 5678 }, new ReportWait { To = "peer" }, new ReportWait { To = "nobody" }],
         };
 
         var again = StateParser.Parse(StateJson.ToText(state)).State!;
 
         var waits = again.Sessions["worker"].ReportWaits!;
-        Assert.Equal(["lead", "peer", "nobody"], waits.Select(w => w.To));
+        Assert.Equal([null, "peer", "nobody"], waits.Select(w => w.To));
         Assert.True(waits[0].Started);
         Assert.Equal(1234, waits[0].MessagedAt);
+        Assert.Equal(5678, waits[0].StoppedAt);
         Assert.Null(waits[1].Started);
+        // The working parent's wait follows the thread: dragged under the peer, the peer awaits it (once).
+        again.Sessions["worker"].SidebarParent = "peer";
+        Assert.Equal(new[] { ("worker", "peer") }, SubthreadReports.Awaited(again).Distinct().ToArray());
+        again.Sessions["worker"].SidebarParent = null;
         // A thread that no longer exists awaits nothing.
         Assert.Equal(new[] { ("worker", "lead"), ("worker", "peer") }, SubthreadReports.Awaited(again).ToArray());
     }
 
     [Fact]
-    public void An_older_states_wait_is_its_openers_as_having_worked()
+    public void An_older_states_wait_is_its_working_parents_as_having_worked()
     {
         var sessions = new Dictionary<string, SessionRecord>
         {
             ["lead"] = new() { Id = "lead" },
             ["old"] = new() { Id = "old", OpenedBy = "lead", AwaitsReport = true },
             ["orphan"] = new() { Id = "orphan", OpenedBy = "gone", AwaitsReport = true },
-            ["twice"] = new() { Id = "twice", ReportWaits = [new ReportWait { To = "lead" }, new ReportWait { To = "lead", Started = true }, new ReportWait { To = "twice" }] },
+            ["twice"] = new() { Id = "twice", OpenedBy = "lead", ReportWaits = [new ReportWait { To = "lead" }, new ReportWait { To = "lead", Started = true }, new ReportWait { To = "twice" }] },
         };
 
         var old = Assert.Single(SubthreadReports.Restored(sessions["old"], sessions));
-        Assert.Equal("lead", old.To);
+        Assert.Null(old.To);
         Assert.True(old.Started);
         Assert.Empty(SubthreadReports.Restored(sessions["orphan"], sessions));
         var twice = Assert.Single(SubthreadReports.Restored(sessions["twice"], sessions));

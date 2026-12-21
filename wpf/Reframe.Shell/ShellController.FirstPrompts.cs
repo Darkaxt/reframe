@@ -36,8 +36,8 @@ sealed partial class ShellController
     void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
     {
         if (record.Launch.Provider != "gemini") return;
-        // A brief kept as a held message at a stop (the thread had not taken it) is that message's to give, not this.
-        var fresh = mode == "new" && record.Used != true && !Held.Any(m => m.TargetId == record.Id);
+        // A brief kept as a held message or queued (KeepPendingMessages, a pause) is no longer its InitialPrompt.
+        var fresh = mode == "new" && record.Used != true;
         var waiting = firstPrompts[record.Id] = new FirstPrompt(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
@@ -72,12 +72,13 @@ sealed partial class ShellController
                 TaskLog($"first prompt: {sessionId} is in use already; no starting message");
                 return;
             }
-            // Its own prompt waits, and the user writes in it or it works already: that turn brings the tools up (a
-            // starting message would only be lost in it); the prompt goes in once it has ended.
-            if (waiting.Text is not null && (InputGuard.UserOwns(sessionId) || StatusOf(sessionId) is "busy" or "background"))
+            // Its own prompt waits and it works already (the user sent a message): that turn brings the tools up (a
+            // starting message would only be lost in it); the prompt goes in once it has ended. A draft only waits:
+            // the starting message is typed in once the user sends or clears it.
+            if (waiting.Text is not null && StatusOf(sessionId) is "busy" or "background")
             {
                 waiting.Started = true;
-                waiting.SeenBusy = StatusOf(sessionId) is "busy" or "background";
+                waiting.SeenBusy = true;
                 TaskLog($"first prompt: {sessionId} is in use already; its prompt follows that turn");
                 return;
             }
@@ -141,6 +142,7 @@ sealed partial class ShellController
         {
             firstPrompts.Remove(sessionId);
             QueueNotice(record, text, "first prompt: the thread is paused");
+            GaveFirstPrompt(record);
             return;
         }
         // Still awaited until it is in: nothing else goes in with or before it.
@@ -151,6 +153,7 @@ sealed partial class ShellController
             // A long one through a file, as a long message to a thread.
             typed = await TypeInAsync(sessionId, ThroughFile(record, text, out var given));
             if (typed == Typed.Yes) MessageFileDelivered(sessionId, given);
+            if (typed == Typed.Held) GaveFirstPrompt(record);
         }
         finally
         {
@@ -162,5 +165,13 @@ sealed partial class ShellController
             Typed.Held => $"first prompt: {sessionId} could not take it yet; its first prompt waits in its queue",
             _ => $"first prompt: {sessionId} could not be given its first prompt",
         });
+    }
+
+    /// <summary>Its first prompt is a queued or held message now: a later start without a conversation (it never took
+    /// one) does not give it again.</summary>
+    void GaveFirstPrompt(SessionRecord record)
+    {
+        record.Launch.InitialPrompt = null;
+        SaveSoon();
     }
 }

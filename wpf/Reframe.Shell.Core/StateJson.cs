@@ -213,9 +213,11 @@ public static class StateJson
 
         public JsonNode ReportWait(ReportWait r)
         {
-            var o = new JsonObject { ["to"] = r.To };
+            var o = new JsonObject();
+            Opt(o, "to", r.To);
             Opt(o, "started", r.Started);
             Opt(o, "messagedAt", r.MessagedAt);
+            Opt(o, "stoppedAt", r.StoppedAt);
             return Done(o, r);
         }
 
