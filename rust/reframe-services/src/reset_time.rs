@@ -142,8 +142,8 @@ fn day(words: &[String], used: &[bool], today: i64) -> Day {
     for (i, word) in words.iter().enumerate() {
         let Some(month) = month(word) else { continue };
         // The day of the month next to it ("Dec 24", "24 Dec"), then perhaps a year ("Dec 24 2027", "24 Dec 2027").
-        // A month without one ("limits may reset") is not a date, nor is "5 may" ("tier 5 may get"): May only before
-        // its day.
+        // A month without one ("limits may reset") is not a date, nor is "5 may" unless a time, a year or nothing
+        // follows (may_ends_a_date).
         let after = free(i + 1).and_then(day_of_month);
         let before = i
             .checked_sub(1)

@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "103383071e34f4eedf6a9fff03af66e7eff67e92",
+  "sourceBase": "59bd819d77e9f81936e8e7f8529ac0353e465508",
   "scope": "Announced resets show when they land",
   "inputHashes": [
     {
@@ -26,7 +26,7 @@
     },
     {
       "file": "rust/reframe-services/src/reset_time.rs",
-      "sha256": "7f047c933f1cda4d25e19c34e7e5b576eb7600b8c36f6d078d856132d7e1ce62"
+      "sha256": "48ef8b401865fd9c00e50c27be0c1ad14d2e182fa4a8fdcb7f4dffee9111d30c"
     },
     {
       "file": "rust/reframe-services/src/usage_feed.rs",
