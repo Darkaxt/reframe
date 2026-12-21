@@ -16,6 +16,7 @@ pub mod quota;
 pub mod spawn_plan;
 pub mod state;
 pub mod usage;
+pub mod usage_feed;
 pub mod wsl;
 
 use std::fs;
