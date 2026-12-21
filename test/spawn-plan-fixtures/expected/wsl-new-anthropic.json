@@ -18,7 +18,7 @@
     "--model",
     "sonnet",
     "--settings",
-    "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_MODEL\":\"\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"\",\"ANTHROPIC_SMALL_FAST_MODEL\":\"\",\"CLAUDE_CODE_SUBAGENT_MODEL\":\"\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_CUSTOM_MODEL_OPTION\":\"\",\"ANTHROPIC_CUSTOM_MODEL_OPTION_NAME\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\"},\"apiKeyHelper\":\"\",\"model\":\"sonnet\"}",
+    "{\"env\":{\"ANTHROPIC_BASE_URL\":\"https://api.anthropic.com\",\"ANTHROPIC_AUTH_TOKEN\":\"\",\"ANTHROPIC_API_KEY\":\"\",\"ANTHROPIC_MODEL\":\"\",\"ANTHROPIC_DEFAULT_OPUS_MODEL\":\"claude-opus-5-6[1m]\",\"ANTHROPIC_DEFAULT_SONNET_MODEL\":\"claude-sonnet-5-6[1m]\",\"ANTHROPIC_DEFAULT_HAIKU_MODEL\":\"\",\"ANTHROPIC_SMALL_FAST_MODEL\":\"\",\"CLAUDE_CODE_SUBAGENT_MODEL\":\"\",\"ANTHROPIC_CUSTOM_HEADERS\":\"\",\"ANTHROPIC_CUSTOM_MODEL_OPTION\":\"\",\"ANTHROPIC_CUSTOM_MODEL_OPTION_NAME\":\"\",\"CLAUDE_CODE_USE_BEDROCK\":\"\",\"CLAUDE_CODE_USE_VERTEX\":\"\",\"CLAUDE_CODE_USE_FOUNDRY\":\"\"},\"apiKeyHelper\":\"\",\"model\":\"sonnet\"}",
     "--",
     "hi"
   ],
