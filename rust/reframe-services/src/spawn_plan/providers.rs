@@ -138,11 +138,19 @@ pub(super) fn codex_context_window(fs: &dyn PlanFs, env: &Env, model: &str, tier
         .filter(|w| *w > 0)
 }
 
+/// The models a Claude thread's `opus` and `sonnet` stand for (its /model, subagents and skills too). The adopted
+/// client (2.1.336) still resolves them to the 5.5 models and knows no later ones; Claude Code 2.1.354 moves them to
+/// 5.6, so these can go once such a client is adopted. `[1m]` keeps the 1M-token window an unknown id would not get.
+const CLAUDE_TIERS: [(&str, &str); 2] = [
+    ("ANTHROPIC_DEFAULT_OPUS_MODEL", "claude-opus-5-6[1m]"),
+    ("ANTHROPIC_DEFAULT_SONNET_MODEL", "claude-sonnet-5-6[1m]"),
+];
+
 /// The session settings for the thread's provider. A ChatGPT thread gets its model's catalog window (`window`) as
 /// both the window Claude Code assumes for the model (CLAUDE_CODE_MAX_CONTEXT_TOKENS) and where it compacts
 /// (CLAUDE_CODE_AUTO_COMPACT_WINDOW); without one it compacts at [`FALLBACK_CONTEXT_WINDOW`]. The window is the
 /// whole session's, its subagents' too (Claude Code has no per-model form of it). A Claude thread is left to Claude
-/// Code's own default for its model.
+/// Code's own default for its model, with its tier aliases on [`CLAUDE_TIERS`].
 pub(super) fn provider_settings(
     provider: Option<&str>,
     tiers: Option<&Value>,
@@ -165,7 +173,10 @@ pub(super) fn provider_settings(
             let v = if *k == "ANTHROPIC_BASE_URL" {
                 "https://api.anthropic.com"
             } else {
-                ""
+                CLAUDE_TIERS
+                    .iter()
+                    .find(|(key, _)| key == k)
+                    .map_or("", |(_, model)| model)
             };
             ((*k).to_owned(), json!(v))
         })

@@ -22,6 +22,8 @@ public class ModelBadgeTests
     {
         var shown = ModelBadge.Describe(new ModelInUse("Opus 5.5", "low"), "sonnet", "high")!.Value;
         Assert.Equal("Opus 5.5 · low effort", shown.Text);
+        Assert.Equal("Opus 5.6 · high effort", ModelBadge.Describe(new ModelInUse("claude-opus-5-6[1m]", null), "opus", "high")!.Value.Text);
+        Assert.Equal("Sonnet 5.6", ModelBadge.Describe(null, "claude-sonnet-5-6", null)!.Value.Text);
         Assert.True(shown.Low);
         Assert.Contains("reports", shown.Tooltip);
         // A report without an effort (a proxied model) keeps the launch effort, and says so.
