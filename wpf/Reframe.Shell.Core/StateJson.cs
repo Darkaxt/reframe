@@ -218,6 +218,7 @@ public static class StateJson
             Opt(o, "started", r.Started);
             Opt(o, "messagedAt", r.MessagedAt);
             Opt(o, "stoppedAt", r.StoppedAt);
+            Opt(o, "armedAt", r.ArmedAt);
             return Done(o, r);
         }
 

@@ -330,6 +330,9 @@ public sealed class ReportWait : StateObject
     public double? MessagedAt { get; set; }
     /// <summary>When it last stopped after working (unix ms), so a reload during the check judges that stop.</summary>
     public double? StoppedAt { get; set; }
+    /// <summary>When its message was written into the thread (unix ms): a thread that worked on it while reframe was
+    /// away shows it by a transcript written since.</summary>
+    public double? ArmedAt { get; set; }
 }
 
 public sealed class HiddenThread : StateObject

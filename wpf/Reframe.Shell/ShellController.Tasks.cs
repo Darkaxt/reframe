@@ -42,6 +42,8 @@ sealed partial class ShellController
         public string? Awaits { get; init; }
         /// <summary><see cref="HeldMessage.ReportOf"/>: dropped if its thread no longer lists the target as its parent.</summary>
         public string? ReportOf { get; init; }
+        /// <summary>When <see cref="ArmReport"/> armed its wait (let go if not taken).</summary>
+        public double? ArmedAt { get; set; }
         /// <summary>A watch's wake: the new item lines it brings (more merge in while it waits), typed in as
         /// <see cref="Watches.WakeText"/>. A watch's run is a saved task's run (unlike <see cref="Wake"/>).</summary>
         public List<string>? WatchItems { get; set; }
@@ -440,8 +442,8 @@ sealed partial class ShellController
         var runs = new List<PendingRun>();
         foreach (var target in matches)
         {
-            var awaits = target.Id == askerId || expectReport == false ? null : expectReport == true ? "sender"
-                : SidebarDrop.ShownParent(target, State.Sessions) == askerId ? "parent" : null;
+            var awaits = target.Id == askerId || expectReport == false ? null
+                : SidebarDrop.ShownParent(target, State.Sessions) == askerId ? "parent" : expectReport == true ? "sender" : null;
             var kept = new HeldMessage(target.Id, name, askerId, askerName, $"{by}\n{message}", DateTimeOffset.Now.ToUnixTimeMilliseconds(), Awaits: awaits);
             if (!resume && !Runs(target.Id))
             {
@@ -798,8 +800,8 @@ sealed partial class ShellController
                 }
                 if (CanTypeInNow(record))
                 {
-                    // A report for a thread the user has since moved under another one (or to the top level): dropped.
-                    foreach (var stale in pendingRuns.Values.Where(r => r.Task.TargetThreadId == record.Id && !r.Busy && StaleReport(r)).ToList())
+                    // A report for a thread moved since under another one (or to the top level): dropped.
+                    foreach (var stale in pendingRuns.Values.Where(r => r.Task.TargetThreadId == record.Id && (r == run || !r.Busy) && StaleReport(r)).ToList())
                     {
                         pendingRuns.Remove(stale.Task.Id);
                         TaskLog($"{stale.Task.Id}: dropped: {stale.ReportOf} is no longer listed under {record.Id}");
@@ -833,7 +835,7 @@ sealed partial class ShellController
                         // Checked again just before it is written (the thread may have turned busy, been paused or the
                         // shell begun to stop while it waited for its turn).
                         typed = await TypeInAsync(record.Id, string.Join("\n\n", parts), requeue: false, continues: continues,
-                            ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded), writing: () => batch.ForEach(b =>
+                            ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () => batch.ForEach(b =>
                             {
                                 b.Writing = true;
                                 ArmReport(b);
@@ -849,6 +851,7 @@ sealed partial class ShellController
                         }
                     }
                     if (typed != Typed.Yes) typedInto.Remove(record.Id);
+                    if (typed == Typed.No) batch.ForEach(DisarmReport);
                     if (typed == Typed.Held)
                     {
                         // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue

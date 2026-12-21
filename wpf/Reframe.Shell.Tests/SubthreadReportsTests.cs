@@ -59,7 +59,7 @@ public class SubthreadReportsTests
         state.Sessions["worker"] = new SessionRecord
         {
             Id = "worker", ClaudeSessionId = "w", Cwd = @"D:\p", OpenedBy = "lead", AwaitsReport = true,
-            ReportWaits = [new ReportWait { Started = true, MessagedAt = 1234, StoppedAt = 5678 }, new ReportWait { To = "peer" }, new ReportWait { To = "nobody" }],
+            ReportWaits = [new ReportWait { Started = true, MessagedAt = 1234, StoppedAt = 5678 }, new ReportWait { To = "peer", ArmedAt = 99 }, new ReportWait { To = "nobody" }],
         };
 
         var again = StateParser.Parse(StateJson.ToText(state)).State!;
@@ -70,6 +70,7 @@ public class SubthreadReportsTests
         Assert.Equal(1234, waits[0].MessagedAt);
         Assert.Equal(5678, waits[0].StoppedAt);
         Assert.Null(waits[1].Started);
+        Assert.Equal(99, waits[1].ArmedAt);
         // The working parent's wait follows the thread: dragged under the peer, the peer awaits it (once).
         again.Sessions["worker"].SidebarParent = "peer";
         Assert.Equal(new[] { ("worker", "peer") }, SubthreadReports.Awaited(again).Distinct().ToArray());

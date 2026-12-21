@@ -32,12 +32,13 @@ sealed partial class ShellController
 
     /// <summary>Every fresh agy process (a new thread, a resume, a restart) brings Reframe's tools up only once a turn
     /// starts, so it gets the starting turn before Reframe's messages go in: a report asked for after a restart then
-    /// has message_thread. Only a new, unused thread's own prompt follows it (a resumed one is not given it again).</summary>
-    void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
+    /// has message_thread. Only a thread started as new (<paramref name="requested"/>, not a resume that found no
+    /// conversation) gets its own prompt after it.</summary>
+    void AwaitToolsForFirstPrompt(SessionRecord record, string requested)
     {
         if (record.Launch.Provider != "gemini") return;
         // A brief kept as a held message or queued (KeepPendingMessages, a pause) is no longer its InitialPrompt.
-        var fresh = mode == "new" && record.Used != true;
+        var fresh = requested == "new" && record.Used != true;
         var waiting = firstPrompts[record.Id] = new FirstPrompt(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
@@ -75,7 +76,7 @@ sealed partial class ShellController
             // Its own prompt waits and it works already (the user sent a message): that turn brings the tools up (a
             // starting message would only be lost in it); the prompt goes in once it has ended. A draft only waits:
             // the starting message is typed in once the user sends or clears it.
-            if (waiting.Text is not null && StatusOf(sessionId) is "busy" or "background")
+            if (waiting.Text is not null && StatusOf(sessionId) == "busy")
             {
                 waiting.Started = true;
                 waiting.SeenBusy = true;
@@ -83,7 +84,10 @@ sealed partial class ShellController
                 return;
             }
             waiting.Started = true;
-            if (await TypeIntoAsync(sessionId, Starting))
+            // Written only while this is still the thread's attempt and it is at its prompt (the user may have sent a
+            // draft meanwhile: that turn then brings the tools up, and the prompt follows it).
+            if (await TypeInAsync(sessionId, Starting, ready: () => firstPrompts.GetValueOrDefault(sessionId) == waiting
+                && StatusOf(sessionId) is "idle" or "background") == Typed.Yes)
             {
                 TaskLog($"first prompt: {sessionId} was given the starting message" + (attempt > 1 ? $" (try {attempt})" : ""));
                 return;

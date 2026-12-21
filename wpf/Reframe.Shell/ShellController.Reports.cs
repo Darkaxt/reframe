@@ -37,8 +37,19 @@ sealed partial class ShellController
     /// <summary>A message is being typed in: its sender's wait for the thread's report starts.</summary>
     void ArmReport(PendingRun run)
     {
-        if (run.Awaits == "parent") AwaitReport(run.Task.TargetThreadId, null);
-        else if (run.Awaits == "sender" && run.AskerId is { Length: > 0 } asker) AwaitReport(run.Task.TargetThreadId, asker);
+        if (run.Awaits is null || !State.Sessions.TryGetValue(run.Task.TargetThreadId, out var record)) return;
+        var to = run.Awaits == "sender" ? run.AskerId : null;
+        if (run.Awaits == "sender" && to is not { Length: > 0 }) return;
+        AwaitReport(record.Id, to);
+        if (record.ReportWaits?.FirstOrDefault(w => w.To == to) is { } wait) run.ArmedAt = wait.ArmedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+    }
+
+    /// <summary>Its message was not taken after all (the thread never took the prompt): that wait is let go, unless the
+    /// thread has worked since (or another message armed it again).</summary>
+    void DisarmReport(PendingRun run)
+    {
+        if (run.ArmedAt is not { } armed || !State.Sessions.TryGetValue(run.Task.TargetThreadId, out var record) || record.ReportWaits is not { } waits) return;
+        if (waits.RemoveAll(w => w.ArmedAt == armed && w.Started != true) > 0) SaveWaits(record);
     }
 
     /// <summary>A report passed on (<see cref="HeldMessage.ReportOf"/>) whose thread was moved under another thread or to
@@ -53,19 +64,26 @@ sealed partial class ShellController
         SaveSoon();
     }
 
-    /// <summary>When reframe starts: the waits a previous run kept (an older version's too). A thread already stopped
-    /// after working is judged at once, on the stop it was seen to make (it may have finished while reframe was away;
-    /// a resumed Gemini thread's starting turn comes later and is not its work).</summary>
+    /// <summary>When reframe starts: the waits a previous run kept (an older version's too). A message written before
+    /// the stop counts as worked on when the thread works now, or its transcript was written since. A thread already
+    /// stopped after working is judged at once, on the stop it was seen to make (it may have finished while reframe was
+    /// away; a resumed Gemini thread's starting turn comes later and is not its work).</summary>
     void RestoreAwaitedReports()
     {
         foreach (var record in State.Sessions.Values.ToList())
         {
             var restored = SubthreadReports.Restored(record, State.Sessions);
             if (restored.Count == 0 && record.ReportWaits is null && record.AwaitsReport is null) continue;
+            var status = Runs(record.Id) ? StatusOf(record.Id) : "ended";
+            if (restored.Any(w => w.Started != true && w.ArmedAt is not null))
+            {
+                var written = TranscriptOf(record) is { } file && File.Exists(file) ? new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeMilliseconds() : 0;
+                foreach (var wait in restored.Where(w => w.Started != true && w.ArmedAt is { } armed && (status is "busy" or "background" || written > armed)))
+                    wait.Started = true;
+            }
             record.ReportWaits = restored;
             SaveWaits(record);
-            if (restored.Any(w => w.Started == true) && Stopped(Runs(record.Id) ? StatusOf(record.Id) : "ended"))
-                _ = PassLastTurnAsync(record.Id, Stop(record.Id), restored: true);
+            if (restored.Any(w => w.Started == true) && Stopped(status)) _ = PassLastTurnAsync(record.Id, Stop(record.Id), restored: true);
         }
     }
 

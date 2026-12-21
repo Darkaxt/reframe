@@ -234,7 +234,7 @@ sealed partial class ShellController
             else window.PlaceSession(record.Id, null);
         }
         else Save();
-        await SpawnAsync(record, plan);
+        await SpawnAsync(record, plan, "new");
         return (null, null);
     }
 
@@ -424,7 +424,7 @@ sealed partial class ShellController
                 SessionChanged(sessionId);
                 return;
             }
-            await SpawnAsync(record, plan);
+            await SpawnAsync(record, plan, mode);
         }
         catch (Exception e) when (e is HostServiceException or FormatException or IOException or UnauthorizedAccessException)
         {
@@ -639,7 +639,7 @@ sealed partial class ShellController
     }
 
     /// <summary>Writes the plan's settings file and sends the spawn; the session runs (starting) from now on.</summary>
-    async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan)
+    async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan, string requested)
     {
         if (Connection is not { IsOpen: true } connection) return;
         if (plan.SettingsFile is { } file && plan.SettingsContent is { } content)
@@ -660,7 +660,7 @@ sealed partial class ShellController
         Synthetic.Remove(record.Id);
         Log($"session start: {record.Id} {plan.Mode} in {plan.Cwd}");
         await connection.SpawnAsync(SpawnPlans.Spawn(record.Id, instance, plan));
-        AwaitToolsForFirstPrompt(record, plan.Mode);
+        AwaitToolsForFirstPrompt(record, requested);
         SessionChanged(record.Id);
     }
 }
