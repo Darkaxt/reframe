@@ -313,6 +313,7 @@ sealed partial class ShellController
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
+        ShowHeldForUser();
         AdoptRenames(now);
         SyncNames();
         SyncGoals();
@@ -682,6 +683,9 @@ sealed partial class ShellController
         // A caller holding a run across a wait (another thread's message to its sender first) may find it given or
         // replaced meanwhile: only the run still waiting under its id, and not being given, goes on.
         if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run) return;
+        // Set again below only while the user holds the thread's prompt (a pause or a busy thread holds it otherwise).
+        var waitedForUser = run.WaitedForUser;
+        run.WaitedForUser = false;
         if (Quitting)
         {
             if (KeepSafely(run)) SaveHeld();
@@ -777,7 +781,7 @@ sealed partial class ShellController
                 // The user writes in the thread: the run waits (typed in, it would be sent with their half-written prompt).
                 if (InputGuard.UserOwns(record.Id))
                 {
-                    if (!run.WaitedForUser) TaskLog($"{task.Id}: waits: the user is writing in its thread");
+                    if (!waitedForUser) TaskLog($"{task.Id}: waits: the user is writing in its thread");
                     run.WaitedForUser = true;
                     return;
                 }
@@ -801,6 +805,7 @@ sealed partial class ShellController
                         batch.Add(next);
                         next.Busy = true;
                         next.Typing = true;
+                        next.WaitedForUser = false;
                     }
                     if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
                     var continues = batch.Any(b => b.Continues);

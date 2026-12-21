@@ -32,6 +32,9 @@ public static class InputGuard
         public int Chars;
         public bool Unknown;
         public DateTimeOffset LastKey;
+        /// <summary>The user let Reframe's messages in (<see cref="ReleaseDraft"/>): free without the quiet time, until
+        /// their next key.</summary>
+        public bool Released;
         /// <summary>Completed (and replaced) when the prompt may have become free.</summary>
         public TaskCompletionSource Changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
@@ -143,6 +146,7 @@ public static class InputGuard
             }
             if (!keyed) return;
             draft.LastKey = now;
+            draft.Released = false;
             changed = draft.Changed;
             draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
@@ -179,6 +183,25 @@ public static class InputGuard
         changed?.TrySetResult();
     }
 
+    /// <summary>The user says the prompt holds nothing of theirs (the key count can be wrong): it is free once the quiet
+    /// time after their last key (until they type again). When they last typed is kept (other checks read it).</summary>
+    public static void ReleaseDraft(string sessionId)
+    {
+        TaskCompletionSource? changed = null;
+        lock (Gate)
+        {
+            if (Drafts.TryGetValue(sessionId, out var draft))
+            {
+                draft.Chars = 0;
+                draft.Unknown = false;
+                draft.Released = true;
+                changed = draft.Changed;
+                draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+        changed?.TrySetResult();
+    }
+
     /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
     public static List<string> Unsent()
     {
@@ -211,6 +234,7 @@ public static class InputGuard
     {
         if (!Drafts.TryGetValue(sessionId, out var draft)) return null;
         if (draft.Chars > 0 || draft.Unknown) return Timeout.InfiniteTimeSpan;
+        if (draft.Released) return null;
         var left = draft.LastKey + Quiet - now;
         return left > TimeSpan.Zero ? left : null;
     }

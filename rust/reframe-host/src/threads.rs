@@ -6,7 +6,10 @@
 //! would. The two threads then talk with message_thread, whatever their providers (SendMessage, tagged with each one's
 //! provider and model by msgtag.rs, reaches only Claude sessions).
 
+use std::collections::HashMap;
 use std::io::{BufRead, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use reframe_services::usage;
 use serde_json::{json, Value};
@@ -33,7 +36,13 @@ pub fn run(args: &[String]) -> i32 {
         _ => return 2,
     };
     let stdin = std::io::stdin();
-    let mut stdout = std::io::stdout();
+    let stdout = Arc::new(Mutex::new(std::io::stdout()));
+    let write = |stdout: &Mutex<std::io::Stdout>, answer: &Value| {
+        let mut out = stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        writeln!(out, "{answer}").and_then(|_| out.flush()).is_ok()
+    };
+    // request_audit's waits, by request id: a cancel from the client ends one.
+    let waiting: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
     let mut listed = false;
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
@@ -42,10 +51,66 @@ pub fn run(args: &[String]) -> i32 {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        if message["method"] == "notifications/cancelled" {
+            let id = message["params"]["requestId"].to_string();
+            if let Some(flag) = waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(&id)
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+            continue;
+        }
+        // A wait for an audit's verdict runs on a thread of its own: the other tools go on meanwhile.
+        if let (Some(tasks), true, Some(id)) = (tasks.as_ref(), crate::audit::waits(&message), message.get("id")) {
+            let (tasks, id) = (
+                Tasks {
+                    dir: tasks.dir.clone(),
+                    session_id: tasks.session_id.clone(),
+                },
+                id.clone(),
+            );
+            let flag = Arc::new(AtomicBool::new(false));
+            waiting
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(id.to_string(), flag.clone());
+            let (stdout, waiting) = (stdout.clone(), waiting.clone());
+            let arguments = message["params"]["arguments"].clone();
+            std::thread::spawn(move || {
+                let result =
+                    crate::audit::wait_status(&tasks, &arguments, &|| flag.load(Ordering::Relaxed), tasks::now_ms());
+                // A cancelled request is not answered (MCP) and its verdict stays new. The cancel is checked under the
+                // output's lock, and the receipt is written only once the answer is out, still under the lock (a next
+                // call waits for it): an answer that did not go out leaves the verdict new (given again, not lost).
+                let (result, receipt) = match result {
+                    Ok((text, receipt)) => (text_result(false, &text), receipt),
+                    Err(text) => (text_result(true, &text), None),
+                };
+                {
+                    let mut out = stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let written = !flag.load(Ordering::Relaxed)
+                        && writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                            .and_then(|_| out.flush())
+                            .is_ok();
+                    if let (true, Some(receipt)) = (written, receipt) {
+                        if let Err(e) = crate::audit::mark_read(&tasks, &receipt) {
+                            eprintln!("reframe thread tools: a verdict given could not be marked read ({e}); a next wait gives it again");
+                        }
+                    }
+                }
+                waiting
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&id.to_string());
+            });
+            continue;
+        }
         if let Some(answer) = answer(&message, tasks.as_ref(), &mut |body| {
             statusline::post(url, token, body).unwrap_or(false)
         }) {
-            if writeln!(stdout, "{answer}").and_then(|_| stdout.flush()).is_err() {
+            if !write(&stdout, &answer) {
                 break;
             }
         }
@@ -900,495 +965,4 @@ fn text_result(error: bool, text: &str) -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn rpc(method: &str, params: Value) -> Value {
-        json!({ "jsonrpc": "2.0", "id": 7, "method": method, "params": params })
-    }
-
-    #[test]
-    fn speaks_mcp() {
-        let mut never = |_: &[u8]| panic!("nothing is posted");
-        let init = answer(
-            &rpc("initialize", json!({ "protocolVersion": "2025-03-26" })),
-            None,
-            &mut never,
-        )
-        .unwrap();
-        assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
-        assert_eq!(init["id"], 7);
-        let list = answer(&rpc("tools/list", json!({})), None, &mut never).unwrap();
-        assert_eq!(list["result"]["tools"][0]["name"], "open_thread");
-        assert_eq!(
-            answer(&json!({ "method": "notifications/initialized" }), None, &mut never),
-            None
-        );
-        assert_eq!(
-            answer(&rpc("resources/list", json!({})), None, &mut never).unwrap()["error"]["code"],
-            -32601
-        );
-    }
-
-    #[test]
-    fn posts_the_request_to_reframe() {
-        let mut posted = Vec::new();
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "open_thread", "arguments": { "name": " Docs ", "prompt": "Review it", "provider": "openai", "folder": "D:\\P" } }),
-        );
-        let result = answer(&call, None, &mut |body| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        })
-        .unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        // The reply points to the tools that reach every provider, not SendMessage.
-        let reply = result["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(reply.contains("message_thread to \"Docs\"") && !reply.contains("message it with SendMessage"));
-        // The folder goes to the shell, which takes it only when the client trusts it.
-        assert!(reply.contains("in D:\\P if its client trusts"));
-        assert_eq!(
-            posted,
-            [
-                json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null, "goal": null })
-            ]
-        );
-        let refused = answer(&call, None, &mut |_| false).unwrap();
-        assert_eq!(refused["result"]["isError"], true);
-    }
-
-    #[test]
-    fn moves_a_thread_to_a_folder() {
-        let mut posted = Vec::new();
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "move_thread", "arguments": { "name": " Docs ", "folder": "C:\\P" } }),
-        );
-        let result = answer(&call, None, &mut |body| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        })
-        .unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        assert_eq!(posted, [json!({ "move": "Docs", "folder": "C:\\P" })]);
-        let bad = rpc(
-            "tools/call",
-            json!({ "name": "move_thread", "arguments": { "name": "Docs" } }),
-        );
-        let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
-        assert_eq!(refused["result"]["isError"], true);
-    }
-
-    #[test]
-    fn renames_a_thread() {
-        let mut posted = Vec::new();
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "rename_thread", "arguments": { "name": " Docs ", "new_name": " Review " } }),
-        );
-        let result = answer(&call, None, &mut |body| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        })
-        .unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        assert_eq!(posted, [json!({ "rename": "Docs", "to": "Review" })]);
-        let bad = rpc(
-            "tools/call",
-            json!({ "name": "rename_thread", "arguments": { "name": "Docs", "new_name": " " } }),
-        );
-        let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
-        assert_eq!(refused["result"]["isError"], true);
-    }
-
-    #[test]
-    fn changes_a_threads_model_or_effort() {
-        let mut posted = Vec::new();
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "set_thread_model", "arguments": { "name": " Review ", "reasoning_effort": "medium" } }),
-        );
-        let result = answer(&call, None, &mut |body| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        })
-        .unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        assert_eq!(
-            posted,
-            [json!({ "setModel": "Review", "model": null, "effort": "medium" })]
-        );
-        for arguments in [
-            json!({ "name": "Review" }),
-            json!({ "name": "Review", "reasoning_effort": "turbo" }),
-            json!({ "model": "opus" }),
-        ] {
-            let bad = rpc(
-                "tools/call",
-                json!({ "name": "set_thread_model", "arguments": arguments }),
-            );
-            let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
-            assert_eq!(refused["result"]["isError"], true);
-        }
-        let list = answer(&rpc("tools/list", json!({})), None, &mut |_| true).unwrap();
-        assert!(list["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|t| t["name"] == "set_thread_model"));
-    }
-
-    #[test]
-    fn sets_and_clears_a_goal() {
-        let mut posted = Vec::new();
-        let mut post = |body: &[u8]| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        };
-        let set = rpc(
-            "tools/call",
-            json!({ "name": "set_goal", "arguments": { "name": " Render ", "goal": " all done " } }),
-        );
-        assert_eq!(answer(&set, None, &mut post).unwrap()["result"]["isError"], false);
-        let clear = rpc(
-            "tools/call",
-            json!({ "name": "set_goal", "arguments": { "name": "Render", "goal": "" } }),
-        );
-        assert_eq!(answer(&clear, None, &mut post).unwrap()["result"]["isError"], false);
-        assert_eq!(
-            posted,
-            [
-                json!({ "setGoal": "Render", "goal": "all done" }),
-                json!({ "setGoal": "Render", "goal": "" })
-            ]
-        );
-        let long = "x".repeat(MAX_GOAL + 1);
-        let too_long = rpc(
-            "tools/call",
-            json!({ "name": "set_goal", "arguments": { "name": "Render", "goal": long } }),
-        );
-        assert_eq!(
-            answer(&too_long, None, &mut |_| panic!("nothing is posted")).unwrap()["result"]["isError"],
-            true
-        );
-        let open = rpc(
-            "tools/call",
-            json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "gemini", "goal": long } }),
-        );
-        assert_eq!(
-            answer(&open, None, &mut |_| panic!("nothing is posted")).unwrap()["result"]["isError"],
-            true
-        );
-        let list = answer(&rpc("tools/list", json!({})), None, &mut |_| true).unwrap();
-        assert!(list["result"]["tools"][0]["inputSchema"]["properties"]["goal"].is_object());
-    }
-
-    #[test]
-    fn closes_a_thread_by_name() {
-        let mut posted = Vec::new();
-        for arguments in [
-            json!({ "name": " Docs " }),
-            json!({ "name": "Docs", "action": "archive" }),
-            json!({ "names": ["A", " B ", ""], "action": "delete" }),
-        ] {
-            let call = rpc("tools/call", json!({ "name": "close_thread", "arguments": arguments }));
-            let result = answer(&call, None, &mut |body| {
-                posted.push(serde_json::from_slice::<Value>(body).unwrap());
-                true
-            })
-            .unwrap();
-            assert_eq!(result["result"]["isError"], false);
-        }
-        assert_eq!(
-            posted,
-            [
-                json!({ "close": ["Docs"], "action": "end" }),
-                json!({ "close": ["Docs"], "action": "archive" }),
-                json!({ "close": ["A", "B"], "action": "delete" })
-            ]
-        );
-        let bad = rpc(
-            "tools/call",
-            json!({ "name": "close_thread", "arguments": { "name": "Docs", "action": "remove" } }),
-        );
-        let refused = answer(&bad, None, &mut |_| panic!("nothing is posted")).unwrap();
-        assert_eq!(refused["result"]["isError"], true);
-    }
-
-    #[test]
-    fn takes_the_reasoning_effort() {
-        let list = answer(&rpc("tools/list", json!({})), None, &mut |_| true).unwrap();
-        let properties = &list["result"]["tools"][0]["inputSchema"]["properties"];
-        assert!(properties["reasoning_effort"].is_object());
-        let call = |effort: &str| {
-            rpc(
-                "tools/call",
-                json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "openai", "reasoning_effort": effort } }),
-            )
-        };
-        let mut posted = Vec::new();
-        let ok = answer(&call("low"), None, &mut |body| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        })
-        .unwrap();
-        assert_eq!(ok["result"]["isError"], false);
-        assert_eq!(posted[0]["effort"], "low");
-        let bad = answer(&call("bogus"), None, &mut |_| panic!("posted a bad effort")).unwrap();
-        assert_eq!(bad["result"]["isError"], true);
-    }
-
-    #[test]
-    fn wakes_a_thread_by_name() {
-        let mut posted = Vec::new();
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "wake_thread", "arguments": { "name": " Navic ", "message": " Carry on " } }),
-        );
-        let result = answer(&call, None, &mut |body| {
-            posted.push(serde_json::from_slice::<Value>(body).unwrap());
-            true
-        })
-        .unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        assert_eq!(
-            posted,
-            [json!({ "wake": "Navic", "message": "Carry on", "resume": true, "provider": null })]
-        );
-        let bad = rpc(
-            "tools/call",
-            json!({ "name": "wake_thread", "arguments": { "name": "Navic" } }),
-        );
-        assert_eq!(answer(&bad, None, &mut |_| true).unwrap()["result"]["isError"], true);
-        assert_eq!(answer(&call, None, &mut |_| false).unwrap()["result"]["isError"], true);
-    }
-
-    #[test]
-    fn lists_the_threads_from_the_map_beside_the_tasks() {
-        let root = std::env::temp_dir().join(format!("reframe-map-{}", std::process::id()));
-        let tasks = Tasks {
-            dir: root.join("tasks"),
-            session_id: "s1".into(),
-        };
-        let mut never = |_: &[u8]| panic!("nothing is posted");
-        let call = rpc("tools/call", json!({ "name": "list_threads", "arguments": {} }));
-        let _ = std::fs::remove_dir_all(&root);
-        assert_eq!(
-            answer(&call, Some(&tasks), &mut never).unwrap()["result"]["isError"],
-            true
-        );
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(root.join("threads.json"), r#"{"threads":[{"name":"Doodle Jump"}]}"#).unwrap();
-        let result = answer(&call, Some(&tasks), &mut never).unwrap();
-        assert_eq!(result["result"]["isError"], false);
-        assert!(result["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Doodle Jump"));
-        assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-
-    #[test]
-    fn asks_for_the_turns_of_a_thread() {
-        let mut posted = Vec::new();
-        for arguments in [
-            json!({ "name": " Worker " }),
-            json!({ "name": "Worker", "turns": 500, "provider": "claude" }),
-        ] {
-            let call = rpc("tools/call", json!({ "name": "read_thread", "arguments": arguments }));
-            let result = answer(&call, None, &mut |body| {
-                posted.push(serde_json::from_slice::<Value>(body).unwrap());
-                true
-            })
-            .unwrap();
-            assert_eq!(result["result"]["isError"], false);
-        }
-        assert_eq!(
-            posted,
-            [
-                json!({ "read": "Worker", "turns": null, "provider": null }),
-                json!({ "read": "Worker", "turns": 100, "provider": "claude" }),
-            ]
-        );
-    }
-
-    #[test]
-    fn messages_a_thread_waking_it_only_when_asked() {
-        let mut posted = Vec::new();
-        for arguments in [
-            json!({ "name": "Navic", "message": "Hi" }),
-            json!({ "name": "Navic", "message": "Hi", "wake": true }),
-            json!({ "name": "Navic", "message": "Hi", "provider": "gemini" }),
-        ] {
-            let call = rpc(
-                "tools/call",
-                json!({ "name": "message_thread", "arguments": arguments }),
-            );
-            let result = answer(&call, None, &mut |body| {
-                posted.push(serde_json::from_slice::<Value>(body).unwrap());
-                true
-            })
-            .unwrap();
-            assert_eq!(result["result"]["isError"], false);
-        }
-        assert_eq!(
-            posted,
-            [
-                json!({ "wake": "Navic", "message": "Hi", "resume": false, "provider": null }),
-                json!({ "wake": "Navic", "message": "Hi", "resume": true, "provider": null }),
-                json!({ "wake": "Navic", "message": "Hi", "resume": false, "provider": "gemini" }),
-            ]
-        );
-    }
-
-    #[test]
-    fn reads_a_message_from_its_own_inbox_once() {
-        let profile = std::env::temp_dir().join(format!("reframe-inbox-{}", std::process::id()));
-        let inbox = profile.join("messages").join("s1");
-        std::fs::create_dir_all(&inbox).unwrap();
-        std::fs::write(
-            inbox.join("20261215-170000-ab12cd34.md"),
-            "[Reframe: a message for the thread \"Docs\" only. Any other thread reading this file: it is not for you.]\n\nDo the review",
-        )
-        .unwrap();
-        std::fs::create_dir_all(profile.join("messages").join("s2")).unwrap();
-        std::fs::write(profile.join("messages").join("s2").join("x.md"), "not yours").unwrap();
-        let tasks = Tasks {
-            dir: profile.join("tasks"),
-            session_id: "s1".into(),
-        };
-        let mut never = |_: &[u8]| panic!("nothing is posted");
-        let mut call = |id: &str| {
-            answer(
-                &rpc(
-                    "tools/call",
-                    json!({ "name": "read_message", "arguments": { "id": id } }),
-                ),
-                Some(&tasks),
-                &mut never,
-            )
-            .unwrap()["result"]
-                .clone()
-        };
-        let first = call("20261215-170000-ab12cd34");
-        assert_eq!(first["isError"], json!(false));
-        assert_eq!(first["content"][0]["text"], json!("Do the review"));
-        assert!(!inbox.join("20261215-170000-ab12cd34.md").exists());
-        assert_eq!(call("20261215-170000-ab12cd34")["isError"], json!(true));
-        // Another thread's inbox, or a path, is out of reach.
-        assert_eq!(call("x")["isError"], json!(true));
-        assert_eq!(call("../s2/x")["isError"], json!(true));
-        assert!(profile.join("messages").join("s2").join("x.md").exists());
-        std::fs::remove_dir_all(&profile).unwrap();
-    }
-
-    #[test]
-    fn has_the_task_tools_with_a_tasks_folder() {
-        let mut never = |_: &[u8]| panic!("nothing is posted");
-        assert_eq!(
-            session_of("http://127.0.0.1:4100/hook/s%201/OpenThread").as_deref(),
-            Some("s 1")
-        );
-        let dir = std::env::temp_dir().join(format!("reframe-thread-tasks-{}", std::process::id()));
-        let tasks = Tasks {
-            dir: dir.clone(),
-            session_id: "s1".into(),
-        };
-        let init = answer(&rpc("initialize", json!({})), Some(&tasks), &mut never).unwrap();
-        assert!(init["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("schedule_task"));
-        assert!(init["result"]["instructions"]
-            .as_str()
-            .unwrap()
-            .contains("message_thread"));
-        // Messaging other threads is told without a tasks folder too.
-        let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
-        assert_eq!(bare["result"]["instructions"], MESSAGING);
-        let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-        assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),
-        );
-        assert_eq!(
-            answer(&call, Some(&tasks), &mut never).unwrap()["result"]["isError"],
-            false
-        );
-        assert!(dir.join("daily").join(tasks::FILE).exists());
-        assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn refuses_what_reframe_could_not_open() {
-        let mut never = |_: &[u8]| panic!("nothing is posted");
-        for arguments in [
-            json!({ "prompt": "x", "provider": "openai" }),
-            json!({ "name": "a", "prompt": " ", "provider": "openai" }),
-            json!({ "name": "a", "prompt": "x" }),
-            json!({ "name": "a", "prompt": "x", "provider": "mistral" }),
-        ] {
-            let call = rpc("tools/call", json!({ "name": "open_thread", "arguments": arguments }));
-            assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
-        }
-    }
-
-    #[test]
-    fn names_and_checks_the_models_of_models_json() {
-        let catalog = catalog_from(
-            r#"{"gemini":["gemini-4-neon-high","gemini-4-neon-xhigh","gemini-4-carbon-low","gemini-pro-orchestrator-neon","claude-opus-5-5-high"],
-                "openai":["gpt-6.1-sol","gpt-6.1-terra","text-embedding-3"],"checkedAt":"2026-12-05T00:00:00Z"}"#,
-        )
-        .unwrap();
-        assert_eq!(catalog.gemini, ["gemini-4-neon", "gemini-4-carbon"]);
-        let text = model_description(Some(&catalog));
-        assert!(text.contains("For gemini: gemini-4-neon or gemini-4-carbon, with"));
-        assert!(text.contains("explicitly: gpt-6.1-sol or gpt-6.1-terra, each"));
-        // Unknown (no file, invalid JSON or empty lists): the static names, and nothing is refused.
-        assert!(catalog_from("not json").is_none());
-        let empty = catalog_from("{}").unwrap();
-        assert!(model_description(Some(&empty)).contains("gemini-4-neon, gemini-4-carbon or gemini-4-hydrogen"));
-        assert_eq!(model_description(None), model_description(Some(&empty)));
-        assert_eq!(refusal(Some(&empty), "gemini", Some("gemini-4-argon")), None);
-        assert_eq!(refusal(None, "gemini", Some("gemini-4-argon")), None);
-        assert_eq!(refusal(Some(&catalog), "gemini", Some("gemini-4-neon-xhigh")), None);
-        assert_eq!(refusal(Some(&catalog), "openai", Some("gpt-6.1-sol-fast")), None);
-        assert_eq!(refusal(Some(&catalog), "openai", None), None);
-        assert_eq!(
-            refusal(Some(&catalog), "gemini", Some("gemini-4-argon")).as_deref(),
-            Some("gemini-4-argon is not available. Available Gemini models: gemini-4-neon, gemini-4-carbon.")
-        );
-        assert_eq!(
-            refusal(Some(&catalog), "openai", Some("gpt-9")).as_deref(),
-            Some("gpt-9 is not available. Available OpenAI models: gpt-6.1-sol, gpt-6.1-terra.")
-        );
-        // open_thread answers the refusal itself, posting nothing.
-        let root = std::env::temp_dir().join(format!("reframe-models-{}", std::process::id()));
-        std::fs::create_dir_all(&root).unwrap();
-        std::fs::write(
-            root.join("models.json"),
-            r#"{"gemini":["gemini-4-neon-high"],"openai":[]}"#,
-        )
-        .unwrap();
-        let tasks = Tasks {
-            dir: root.join("tasks"),
-            session_id: "s1".into(),
-        };
-        let mut never = |_: &[u8]| panic!("nothing is posted");
-        let call = rpc(
-            "tools/call",
-            json!({ "name": "open_thread", "arguments": { "name": "G", "prompt": "x", "provider": "gemini", "model": "gemini-3.8-flash" } }),
-        );
-        let result = answer(&call, Some(&tasks), &mut never).unwrap();
-        assert_eq!(result["result"]["isError"], true);
-        assert!(result["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap()
-            .contains("Available Gemini models: gemini-4-neon."));
-        std::fs::remove_dir_all(&root).unwrap();
-    }
-}
+mod tests;

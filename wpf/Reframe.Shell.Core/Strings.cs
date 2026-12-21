@@ -140,6 +140,8 @@ public static class Strings
         ["tile.resume"] = "Resume",
         ["tile.close"] = "Close",
         ["tile.startFresh"] = "Start a new session here",
+        ["tile.held"] = "{count} waiting · let in",
+        ["tile.heldTooltip"] = "Reframe holds its messages for this thread (another thread's report, a task) while your prompt seems to hold text you have not sent, so they are not sent with it. Click to let them in now: they go in after anything that is in the prompt.",
         ["tile.error.resumeFailed"] = "This session could not be resumed.",
         ["tile.error.transcriptMissing"] = "Claude Code no longer has this session's transcript.",
         ["tile.error.claudeNotFound"] = "Claude Code was not found: `claude` is not on your PATH. Install it on this computer: claude.com/claude-code",
