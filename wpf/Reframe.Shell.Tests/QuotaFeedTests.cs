@@ -48,8 +48,8 @@ public class QuotaFeedTests
     [Fact]
     public void Each_kind_has_its_own_mark()
     {
-        string[] marks = [Quota.FeedGlyph("announced"), Quota.FeedGlyph("reset"), Quota.FeedGlyph("changed"), Quota.FeedGlyph(null)];
-        Assert.Equal(marks.Length, marks.Distinct().Count());
+        // Segoe Fluent's Megaphone, Refresh, Edit and Info.
+        Assert.Equal(["\uE789", "\uE72C", "\uE70F", "\uE946"], new[] { "announced", "reset", "changed", null }.Select(Quota.FeedGlyph));
         Assert.Equal(Quota.FeedGlyph(null), Quota.FeedGlyph("other"));
     }
 

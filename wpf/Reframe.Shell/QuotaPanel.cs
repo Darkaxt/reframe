@@ -64,7 +64,7 @@ sealed class QuotaPanel : Border
     }
 
     /// <summary>A feed line's mark: a Segoe Fluent glyph a little smaller than the text, then a space.</summary>
-    static Run Mark(string glyph) => new(glyph + " ") { FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 10, BaselineAlignment = BaselineAlignment.Center };
+    static Run Mark(string glyph) => new(glyph + " ") { FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 10, FontWeight = FontWeights.Normal, BaselineAlignment = BaselineAlignment.Center };
 
     /// <summary>An announced reset still ahead (Stopwatch mark): when, in the accent colour and bold, so the quota left
     /// gets used first.</summary>

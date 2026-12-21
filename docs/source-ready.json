@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2c1a5b2f9af2880bb73ded12f260e37956aed29c",
+  "sourceBase": "fd642a3e51466e7cc64f510d13b5718a80cc6a99",
   "scope": "Feed lines say what kind of event they are",
   "inputHashes": [
     {
@@ -9,12 +9,28 @@
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.246.md",
+      "sha256": "45d4e219d59c373bd5c34089ad90007ae01902e5254692897d4ddc3d3ca7b12f"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
       "file": "package.json",
-      "sha256": "2cbc36d337fe98e2392a79e040be63a5d681e90c23e1ffe20ab318966165bb8c"
+      "sha256": "27146e5614ab74f113c3bee3b99c2a10ce1bcfc72aadc16f89b23fbe4ecb1585"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Quota.cs",
+      "sha256": "d993d2b930d896b7d1ddd741ae5acf23655943770ccbce5b0e1f4772d26d96a0"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
+      "sha256": "0dfc1f246bee0b4e1d438bf1bb6f09ff83981df26c6b9ef77235347e38f72aba"
+    },
+    {
+      "file": "wpf/Reframe.Shell/QuotaPanel.cs",
+      "sha256": "523198da61f38a2e15a2655f14aebf2202761ae97008fd0c0ed92fb0066cd2c7"
     }
   ],
   "checksNotYetRun": [
