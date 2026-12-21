@@ -149,7 +149,7 @@ fn day(words: &[String], used: &[bool], today: i64) -> Day {
             .checked_sub(1)
             .and_then(free)
             .and_then(day_of_month)
-            .filter(|_| word != "may");
+            .filter(|_| word != "may" || may_ends_a_date(words, used, i + 1));
         let (date, year_at) = match (after, before) {
             (Some(date), _) => (date, i + 2),
             (None, Some(date)) => (date, i + 1),
@@ -178,6 +178,17 @@ fn day(words: &[String], used: &[bool], today: i64) -> Day {
         }
     }
     Day::None
+}
+
+/// Whether "5 may" is a date by what follows it: nothing, "at"/"by"/"on", the clock time or a year ("5 May at noon",
+/// "5 May 2027"); "tier 5 may get" is not.
+fn may_ends_a_date(words: &[String], used: &[bool], next: usize) -> bool {
+    match words.get(next) {
+        None => true,
+        Some(word) => {
+            used[next] || matches!(word.as_str(), "at" | "by" | "on") || word.len() == 4 && number(word).is_some()
+        }
+    }
 }
 
 fn month(word: &str) -> Option<u32> {
@@ -406,6 +417,14 @@ mod tests {
         assert_eq!(
             expected_at("May 5 at noon UTC", utc(2026, 5, 2, 12, 0)),
             Some(utc(2026, 5, 5, 12, 0))
+        );
+        assert_eq!(
+            expected_at("Reset on 5 May at noon UTC", utc(2026, 5, 2, 12, 0)),
+            Some(utc(2026, 5, 5, 12, 0))
+        );
+        assert_eq!(
+            expected_at("Reset on 5 May.", utc(2026, 5, 2, 12, 0)),
+            Some(utc(2026, 5, 6, 7, 0))
         );
         assert_eq!(
             expected_at("in 336 hours", published),
