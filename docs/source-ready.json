@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "98b31f3d24068253e640ecbb94194bde4dbcb1be",
+  "sourceBase": "ccb86aaea26be32ab8ec1e69c956a2b825ea6b00",
   "scope": "Claude threads run Opus 5.6 and Sonnet 5.6",
   "inputHashes": [
     {

@@ -7,6 +7,14 @@ public static class ModelSync
     // Gemini's families stand for agy's ids with an effort (gemini-4-neon for gemini-4-neon-high).
     static readonly string[] Families = ["fable", "opus", "sonnet", "haiku", .. ModelNames.StaticGemini];
 
+    /// <summary>The models a Claude thread's tier aliases stand for now (spawn_plan/providers.rs CLAUDE_TIERS names the first
+    /// two for the client): a session seen on one keeps the alias, so it follows the next model of its tier and keeps the
+    /// [1m] window the alias gives, instead of a bare id the client does not know.</summary>
+    static readonly Dictionary<string, string> TierOf = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["claude-opus-5-6"] = "opus", ["claude-sonnet-5-6"] = "sonnet", ["claude-haiku-5-5"] = "haiku",
+    };
+
     /// <summary>The model to store when a session ran <paramref name="seen"/> while its record says <paramref name="stored"/>; null
     /// when they are the same model (an alias such as "opus" stands for any version of it, and a "[1m]" suffix is ignored) or
     /// nothing usable was seen. A record without a model takes the one seen.</summary>
@@ -14,6 +22,7 @@ public static class ModelSync
     {
         if (string.IsNullOrWhiteSpace(seen) || seen.StartsWith('<')) return null;
         seen = seen.Trim();
+        if (TierOf.TryGetValue(seen.Split('[')[0], out var tier)) seen = tier;
         var plain = (stored ?? "").Trim();
         var bracket = plain.IndexOf('[');
         if (bracket > 0) plain = plain[..bracket];

@@ -14,6 +14,11 @@ public class ModelSyncTests
     [InlineData("gpt-6.1-sol", "gpt-6.1-sol", null)]
     [InlineData("gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-sol-fast")]
     [InlineData("opus", "<synthetic>", null)]
+    // A tier's current model is kept as its alias (its window, its next version).
+    [InlineData("opus", "claude-opus-5-6", null)]
+    [InlineData("opus", "claude-sonnet-5-6", "sonnet")]
+    [InlineData("claude-opus-5-5", "claude-opus-5-6[1m]", "opus")]
+    [InlineData(null, "claude-haiku-5-5", "haiku")]
     [InlineData("opus", "", null)]
     public void A_model_is_kept_unless_the_session_runs_another(string? stored, string seen, string? expected) =>
         Assert.Equal(expected, ModelSync.Changed(stored, seen));
