@@ -28,6 +28,9 @@ sealed partial class ShellController
         var waits = record.ReportWaits ??= [];
         var wait = waits.FirstOrDefault(w => w.To == requesterId);
         if (wait is null) waits.Add(wait = new ReportWait { To = requesterId });
+        // One whose thread has worked is kept as it is: its stop (perhaps being checked now) still decides, should this
+        // message not be taken.
+        else if (wait.Started == true) return;
         // Already working (a message queued into a busy thread may be taken in this turn): this turn's stop counts.
         wait.Started = Runs(childId) && StatusOf(childId) is "busy" or "background" ? true : null;
         wait.MessagedAt = null;
@@ -58,6 +61,37 @@ sealed partial class ShellController
     bool StaleReport(PendingRun run) =>
         run.ReportOf is { } childId && (!State.Sessions.TryGetValue(childId, out var child) || SidebarDrop.ShownParent(child, State.Sessions) != run.Task.TargetThreadId);
 
+    /// <summary>Drops the stale reports waiting for <paramref name="run"/>'s thread; true when that was one of them.</summary>
+    bool DropStaleReports(PendingRun run)
+    {
+        foreach (var stale in pendingRuns.Values.Where(r => r.Task.TargetThreadId == run.Task.TargetThreadId && (r == run || !r.Busy) && StaleReport(r)).ToList())
+        {
+            pendingRuns.Remove(stale.Task.Id);
+            TaskLog($"{stale.Task.Id}: dropped: {stale.ReportOf} is no longer listed under {run.Task.TargetThreadId}");
+        }
+        return !pendingRuns.ContainsKey(run.Task.Id);
+    }
+
+    /// <summary>A batch not written after all: the files its long messages were put in are not left in the inbox (they
+    /// are written again when it goes in).</summary>
+    static void DiscardUnsent(IEnumerable<string?> files)
+    {
+        foreach (var file in files.OfType<string>())
+        {
+            try
+            {
+                File.Delete(file);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+    }
+
+    /// <summary>A report held by an older version (its last turn passed on, without <see cref="HeldMessage.ReportOf"/>):
+    /// the thread it came from, so it is still checked against the thread's working parent.</summary>
+    static string? LegacyReportOf(HeldMessage message) =>
+        message.AskerId is { Length: > 0 } && message.Text.StartsWith("[Reframe: the thread \"", StringComparison.Ordinal)
+            && message.Text.Contains("Its last turn follows.", StringComparison.Ordinal) ? message.AskerId : null;
+
     void SaveWaits(SessionRecord record)
     {
         if (record.ReportWaits is { Count: 0 }) record.ReportWaits = null;
@@ -76,11 +110,16 @@ sealed partial class ShellController
             var restored = SubthreadReports.Restored(record, State.Sessions);
             if (restored.Count == 0 && record.ReportWaits is null && record.AwaitsReport is null) continue;
             var status = Runs(record.Id) ? StatusOf(record.Id) : "ended";
+            // An older version's wait for a thread whose first prompt it kept unsent: that prompt's work, not done yet.
+            if (record.ReportWaits is null && Held.Any(m => m.TargetId == record.Id && m.AskerId == ""))
+                foreach (var wait in restored) wait.Started = null;
             if (restored.Any(w => w.Started != true && w.ArmedAt is not null))
             {
                 var written = TranscriptOf(record) is { } file && File.Exists(file) ? new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeMilliseconds() : 0;
                 foreach (var wait in restored.Where(w => w.Started != true && w.ArmedAt is { } armed && (status is "busy" or "background" || written > armed)))
                     wait.Started = true;
+                // No sign it was taken: let go now, before a resumed thread's own turns could pass for it.
+                restored.RemoveAll(w => w.Started != true && w.ArmedAt is not null);
             }
             record.ReportWaits = restored;
             SaveWaits(record);

@@ -84,10 +84,17 @@ sealed partial class ShellController
                 return;
             }
             waiting.Started = true;
-            // Written only while this is still the thread's attempt and it is at its prompt (the user may have sent a
-            // draft meanwhile: that turn then brings the tools up, and the prompt follows it).
+            // At its prompt with background tasks: a turn ran already (the user's), so its tools are up; the prompt goes in.
+            if (waiting.Text is not null && StatusOf(sessionId) == "background")
+            {
+                TaskLog($"first prompt: {sessionId} had a turn already; its prompt goes in");
+                await GiveFirstPromptAsync(sessionId);
+                return;
+            }
+            // Written only while this is still the thread's attempt and it is idle (the user may have sent a draft
+            // meanwhile: that turn then brings the tools up, and the prompt follows it).
             if (await TypeInAsync(sessionId, Starting, ready: () => firstPrompts.GetValueOrDefault(sessionId) == waiting
-                && StatusOf(sessionId) is "idle" or "background") == Typed.Yes)
+                && StatusOf(sessionId) == "idle") == Typed.Yes)
             {
                 TaskLog($"first prompt: {sessionId} was given the starting message" + (attempt > 1 ? $" (try {attempt})" : ""));
                 return;

@@ -473,7 +473,7 @@ sealed partial class ShellController
         var task = new ScheduledTask($"wake-{Guid.NewGuid():N}", "heartbeat", message.TargetName, message.Text, "ACTIVE", "", message.TargetId, "important", 0, 0, new Dictionary<string, object>());
         var run = new PendingRun(task, DateTimeOffset.Now)
         {
-            Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf,
+            Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? LegacyReportOf(message),
             Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt), Continues = message.Continues,
         };
         // The messages held for a running thread (e.g. kept at the last stop, before the first tick queued them) go into
@@ -800,13 +800,7 @@ sealed partial class ShellController
                 }
                 if (CanTypeInNow(record))
                 {
-                    // A report for a thread moved since under another one (or to the top level): dropped.
-                    foreach (var stale in pendingRuns.Values.Where(r => r.Task.TargetThreadId == record.Id && (r == run || !r.Busy) && StaleReport(r)).ToList())
-                    {
-                        pendingRuns.Remove(stale.Task.Id);
-                        TaskLog($"{stale.Task.Id}: dropped: {stale.ReportOf} is no longer listed under {record.Id}");
-                    }
-                    if (!pendingRuns.ContainsKey(task.Id)) return;
+                    if (DropStaleReports(run)) return;
                     typedInto[record.Id] = DateTimeOffset.Now;
                     // The other messages waiting for this thread go in with this one, oldest first (one sent just now
                     // does not pass those that waited, e.g. while the thread was paused). One a minute, a busy thread
@@ -857,6 +851,7 @@ sealed partial class ShellController
                         // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue
                         // is dropped).
                         foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
+                        DiscardUnsent(files);
                         TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
                         return;
                     }
