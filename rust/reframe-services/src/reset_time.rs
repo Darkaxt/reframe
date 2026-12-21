@@ -26,9 +26,9 @@ fn words(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// A plain number of at most four digits.
+/// A plain number of at most five digits.
 fn number(word: &str) -> Option<u32> {
-    if word.is_empty() || word.len() > 4 || !word.bytes().all(|b| b.is_ascii_digit()) {
+    if word.is_empty() || word.len() > 5 || !word.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     word.parse().ok()
@@ -62,14 +62,12 @@ fn absolute(words: &[String], published: f64) -> Option<f64> {
         (None, None) => return None,
         (Some(day), Some(seconds)) => zone.instant(day, seconds),
         (Some(day), None) => zone.instant(day, 86_400),
-        (None, Some(seconds)) => {
-            let at = zone.instant(today, seconds);
-            if at > published {
-                at
-            } else {
-                zone.instant(today + 1, seconds)
-            }
-        }
+        // The first time that clock shows after publishing (around a change of daylight time, an hour may come
+        // twice or not at all).
+        (None, Some(seconds)) => (today..today + 3)
+            .flat_map(|day| zone.candidates(day, seconds))
+            .filter(|at| *at > published)
+            .min_by(f64::total_cmp)?,
     })
 }
 
@@ -140,7 +138,36 @@ fn day(words: &[String], used: &[bool], today: i64) -> Day {
         "saturday",
     ];
     let free = |i: usize| words.get(i).filter(|_| !used[i]).map(String::as_str);
+    // A date first ("Monday, December 28": the weekday only names it).
     for (i, word) in words.iter().enumerate() {
+        let Some(month) = month(word) else { continue };
+        // The day of the month next to it ("Dec 24", "24 Dec"), then perhaps a year ("Dec 24 2027", "24 Dec 2027").
+        // A month without one ("limits may reset") is not a date, nor is "5 may" ("tier 5 may get"): May only before
+        // its day.
+        let after = free(i + 1).and_then(day_of_month);
+        let before = i
+            .checked_sub(1)
+            .and_then(free)
+            .and_then(day_of_month)
+            .filter(|_| word != "may");
+        let (date, year_at) = match (after, before) {
+            (Some(date), _) => (date, i + 2),
+            (None, Some(date)) => (date, i + 1),
+            (None, None) => continue,
+        };
+        let (this_year, _, _) = civil_from_days(today);
+        let year = match free(year_at).filter(|w| w.len() == 4).and_then(number) {
+            Some(year) => i64::from(year),
+            // Late in the year, an early month is next year's.
+            None if days_from_civil(this_year, month, 1) + 31 < today - 150 => this_year + 1,
+            None => this_year,
+        };
+        if date == 0 || date > days_in_month(year, month) {
+            return Day::Invalid;
+        }
+        return Day::Named(days_from_civil(year, month, date));
+    }
+    for word in words {
         match word.as_str() {
             "today" | "tonight" => return Day::Named(today),
             "tomorrow" => return Day::Named(today + 1),
@@ -149,27 +176,6 @@ fn day(words: &[String], used: &[bool], today: i64) -> Day {
         if let Some(weekday) = WEEKDAYS.iter().position(|w| w == word) {
             return Day::Named(today + (weekday as i64 - weekday_of(today)).rem_euclid(7));
         }
-        let Some(month) = month(word) else { continue };
-        // The day of the month next to it ("Dec 24", "24 Dec"), then perhaps a year ("Dec 24 2027", "24 Dec 2027").
-        // A month without one ("limits may reset") is not a date.
-        let after = free(i + 1).and_then(day_of_month);
-        let before = i.checked_sub(1).and_then(free).and_then(day_of_month);
-        let (date, year_at) = match (after, before) {
-            (Some(date), _) => (date, i + 2),
-            (None, Some(date)) => (date, i + 1),
-            (None, None) => continue,
-        };
-        let (this_year, _, _) = civil_from_days(today);
-        let year = match free(year_at).and_then(number).filter(|y| (2000..2100).contains(y)) {
-            Some(year) => i64::from(year),
-            // Late in the year, an early month is next year's.
-            None if days_from_civil(this_year, month, 1) + 31 < today - 150 => this_year + 1,
-            None => this_year,
-        };
-        if date > days_in_month(year, month) {
-            return Day::Invalid;
-        }
-        return Day::Named(days_from_civil(year, month, date));
     }
     Day::None
 }
@@ -201,7 +207,7 @@ fn day_of_month(word: &str) -> Option<u32> {
     if digits.len() > 2 || !matches!(&word[digits.len()..], "" | "st" | "nd" | "rd" | "th") {
         return None;
     }
-    number(digits).filter(|d| (1..=31).contains(d))
+    number(digits)
 }
 
 fn days_in_month(year: i64, month: u32) -> u32 {
@@ -266,6 +272,20 @@ impl Zone {
             (start - self.standard * 3600..end - (self.standard + 1) * 3600).contains(&at)
         });
         at + (self.standard + i64::from(daylight)) * 3600
+    }
+
+    /// The instants a local day and time can be: one, two in the repeated hour of November, none in the hour skipped in
+    /// March (a zone with daylight time fixed by the text has exactly one).
+    fn candidates(self, day: i64, seconds: u32) -> Vec<f64> {
+        if self.daylight.is_some() || self.standard == 0 {
+            return vec![self.instant(day, seconds)];
+        }
+        let local = day * 86_400 + i64::from(seconds);
+        [0, 1]
+            .into_iter()
+            .map(|daylight| (local - (self.standard + daylight) * 3600) as f64)
+            .filter(|at| self.local(*at) == local)
+            .collect()
     }
 
     /// The instant of a local day and time; the repeated hour in November counts as daylight time.
@@ -371,6 +391,23 @@ mod tests {
         );
         // The horizon's ends count.
         assert_eq!(
+            expected_at("in 20160 minutes", published),
+            Some(published + 14.0 * 86_400.0)
+        );
+        assert_eq!(
+            expected_at("in 10080 minutes", published),
+            Some(published + 7.0 * 86_400.0)
+        );
+        // A weekday next to a date only names it.
+        assert_eq!(
+            expected_at("Monday, December 28 at noon UTC", published),
+            Some(utc(2026, 12, 28, 12, 0))
+        );
+        assert_eq!(
+            expected_at("May 5 at noon UTC", utc(2026, 5, 2, 12, 0)),
+            Some(utc(2026, 5, 5, 12, 0))
+        );
+        assert_eq!(
             expected_at("in 336 hours", published),
             Some(published + 14.0 * 86_400.0)
         );
@@ -389,6 +426,16 @@ mod tests {
             Some(utc(2026, 11, 1, 7, 30))
         );
         assert_eq!(expected_at("tomorrow 3am PT", published), Some(utc(2026, 11, 1, 11, 0)));
+        // A clock without a day: 1 November 09:15 UTC is 01:15 PST, so 1:30 comes again in 15 minutes; 2:30 does not
+        // exist on 8 March, so it is the next day's.
+        assert_eq!(
+            expected_at("1:30 PT", utc(2026, 11, 1, 9, 15)),
+            Some(utc(2026, 11, 1, 9, 30))
+        );
+        assert_eq!(
+            expected_at("2:30 PT", utc(2026, 3, 8, 8, 15)),
+            Some(utc(2026, 3, 9, 9, 30))
+        );
         // Published 8 March 2026 09:30 UTC, 01:30 PST: "today" is 8 March, and 5pm there is PDT.
         assert_eq!(
             expected_at("today 5pm PT", utc(2026, 3, 8, 9, 30)),
@@ -410,6 +457,9 @@ mod tests {
             "Reset on 3 March 2027 at 4pm",
             "Dec 24 2027 at noon UTC",
             "Feb 30 at noon UTC",
+            "Users on tier 5 may get higher limits",
+            "May 32 at noon UTC",
+            "May 4 1999 at noon UTC",
             "in 337 hours",
             "Limits may reset soon.",
         ] {

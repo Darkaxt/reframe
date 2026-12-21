@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "ff3d7b3948de61eda800bbd4f52aa4dffd2456cd",
+  "sourceBase": "38d33f15cc2946be78ad7cdd3763d0c7ef745890",
   "scope": "Announced resets show when they land",
   "inputHashes": [
     {
@@ -26,11 +26,11 @@
     },
     {
       "file": "rust/reframe-services/src/reset_time.rs",
-      "sha256": "74e719f61a9145fc7bf86fc885c85076fccdcda477a30f31e0c472383f72ca74"
+      "sha256": "bd90dd3d153b3d0f9650b8e2534338ffc57f9612470ff682a6a69465c3aab4b4"
     },
     {
       "file": "rust/reframe-services/src/usage_feed.rs",
-      "sha256": "f748cf34c8bd1b2cb044ed65ff96d20e71a5f0a8668495f3276bda7a23de8ddf"
+      "sha256": "b754eb43fc6f2ddc1465dc38012800845931aa322f9ccf7109189b6959d07711"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
