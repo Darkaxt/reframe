@@ -27,19 +27,23 @@ sealed partial class ShellController
     void AwaitReport(string childId, string openerId)
     {
         awaitedReports[childId] = new AwaitedReport(openerId);
-        KeepAwaited(childId, true);
+        KeepAwaited(childId, openerId);
     }
 
     void EndAwait(string childId)
     {
         awaitedReports.Remove(childId);
-        KeepAwaited(childId, false);
+        KeepAwaited(childId, null);
     }
 
-    void KeepAwaited(string childId, bool awaits)
+    /// <summary>Keeps the wait in the state: the awaiting thread, named in ReportTo when it is not the opener.</summary>
+    void KeepAwaited(string childId, string? openerId)
     {
-        if (!Writable || !State.Sessions.TryGetValue(childId, out var record) || (record.AwaitsReport == true) == awaits) return;
-        record.AwaitsReport = awaits ? true : null;
+        if (!Writable || !State.Sessions.TryGetValue(childId, out var record)) return;
+        var reportTo = openerId is not null && openerId != record.OpenedBy ? openerId : null;
+        if ((record.AwaitsReport == true) == (openerId is not null) && record.ReportTo == reportTo) return;
+        record.AwaitsReport = openerId is not null ? true : null;
+        record.ReportTo = reportTo;
         SaveSoon();
     }
 
@@ -68,7 +72,8 @@ sealed partial class ShellController
 
     void ReportStatusChanged(string sessionId)
     {
-        if (!awaitedReports.TryGetValue(sessionId, out var awaited)) return;
+        // A Gemini thread's starting turn (new, or a fresh agy process) is not its work: not counted.
+        if (!awaitedReports.TryGetValue(sessionId, out var awaited) || AwaitsFirstPrompt(sessionId)) return;
         var status = Runs(sessionId) ? StatusOf(sessionId) : "ended";
         if (status is "busy" or "background") awaited.SeenBusy = true;
         else if (awaited.SeenBusy && Stopped(status)) _ = PassLastTurnAsync(sessionId, awaited, ++awaited.Stops);
@@ -85,6 +90,18 @@ sealed partial class ShellController
         if (SubthreadReports.Reported(awaited.MessagedAt, stoppedAt)) return;
         if (!State.Sessions.TryGetValue(childId, out var child) || !State.Sessions.TryGetValue(awaited.OpenerId, out var opener)) return;
         var name = StateValues.SessionLabel(child.Name, child.ClaudeName, child.Cwd);
+        // A peer that asked for a report (expect_report) is told only that none came: the thread is not its own, so
+        // none of its turns are passed on (read_thread shows them).
+        if (child.OpenedBy != opener.Id)
+        {
+            var note = $"[Reframe: the thread \"{name}\" stopped after your message without answering you with message_thread. "
+                + $"Ask it again with message_thread, or see what it did with read_thread.]";
+            TaskLog($"report: {childId} stopped without answering {opener.Id}, which asked for a report");
+            var peer = new HeldMessage(opener.Id, StateValues.SessionLabel(opener.Name, opener.ClaudeName, opener.Cwd), childId, name, note, DateTimeOffset.Now.ToUnixTimeMilliseconds());
+            if (Runs(opener.Id)) await AdvanceAsync(WakeRun(peer, resume: false));
+            else Hold(peer);
+            return;
+        }
         var (_, digest) = await DigestAsync(child, 1);
         var why = awaited.MessagedAt is null
             ? "stopped without sending you a report with message_thread"

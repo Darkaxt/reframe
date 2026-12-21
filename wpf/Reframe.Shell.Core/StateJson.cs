@@ -74,6 +74,7 @@ public static class StateJson
             Opt(o, "openedBy", s.OpenedBy);
             Opt(o, "sidebarParent", s.SidebarParent);
             Opt(o, "awaitsReport", s.AwaitsReport);
+            Opt(o, "reportTo", s.ReportTo);
             Opt(o, "goal", s.Goal);
             Opt(o, "goalSent", s.GoalSent);
             Opt(o, "notify", s.Notify);

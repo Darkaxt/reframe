@@ -204,6 +204,7 @@ public static class StateParser
         s.OpenedBy = o.OptStr("openedBy");
         s.SidebarParent = o.OptStr("sidebarParent");
         s.AwaitsReport = o.OptBool("awaitsReport");
+        s.ReportTo = o.OptStr("reportTo");
         s.Goal = o.OptStr("goal");
         s.GoalSent = o.OptStr("goalSent");
         s.Notify = o.OptBool("notify");

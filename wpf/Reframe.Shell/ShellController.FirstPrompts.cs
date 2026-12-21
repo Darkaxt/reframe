@@ -30,10 +30,14 @@ sealed partial class ShellController
     /// <summary>Session id → the first prompt it waits to be given.</summary>
     readonly Dictionary<string, FirstPrompt> firstPrompts = [];
 
+    /// <summary>Every fresh agy process (a new thread, a resume, a restart) brings Reframe's tools up only once a turn
+    /// starts, so it gets the starting turn before Reframe's messages go in: a report asked for after a restart then
+    /// has message_thread. Only a new, unused thread's own prompt follows it (a resumed one is not given it again).</summary>
     void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
     {
-        if (record.Launch.Provider != "gemini" || mode != "new" || record.Used == true) return;
-        var waiting = firstPrompts[record.Id] = new FirstPrompt(record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
+        if (record.Launch.Provider != "gemini") return;
+        var fresh = mode == "new" && record.Used != true;
+        var waiting = firstPrompts[record.Id] = new FirstPrompt(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
 

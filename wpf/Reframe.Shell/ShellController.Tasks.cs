@@ -422,7 +422,9 @@ sealed partial class ShellController
         }
         // A subthread messaging its opener has reported; an opener messaging its subthread awaits its answer.
         ReportSent(askerId, matches.Select(t => t.Id));
-        foreach (var target in matches.Where(t => t.OpenedBy == askerId)) AwaitReport(target.Id, askerId);
+        // A peer asks for one with expect_report: it is told if none comes (not given the thread's turns).
+        var expectReport = hook["payload"]?["expect_report"] is JsonValue er && er.TryGetValue<bool>(out var expects) && expects;
+        foreach (var target in matches.Where(t => t.Id != askerId && (t.OpenedBy == askerId || expectReport))) AwaitReport(target.Id, askerId);
         var resume = hook["payload"]?["resume"] is not JsonValue r || !r.TryGetValue<bool>(out var b) || b;
         // message_thread answers it, whatever its provider (a Gemini thread has no SendMessage).
         var by = $"[message from the Reframe thread \"{askerName}\"; answer it with message_thread to \"{askerName}\"]";

@@ -49,4 +49,18 @@ public class SubthreadReportsTests
         Assert.Null(again.Sessions["other"].AwaitsReport);
         Assert.False(StateJson.Write(again)["sessions"]!["other"]!.AsObject().ContainsKey("awaitsReport"));
     }
+
+    [Fact]
+    public void A_peer_that_asked_for_a_report_awaits_it_over_a_save()
+    {
+        var state = AppState.CreateDefault();
+        state.Sessions["peer"] = new SessionRecord { Id = "peer", ClaudeSessionId = "p", Cwd = @"D:\p" };
+        state.Sessions["worker"] = new SessionRecord { Id = "worker", ClaudeSessionId = "w", Cwd = @"D:\p", AwaitsReport = true, ReportTo = "peer" };
+        state.Sessions["gone"] = new SessionRecord { Id = "gone", ClaudeSessionId = "g", Cwd = @"D:\p", AwaitsReport = true, ReportTo = "nobody" };
+
+        var again = StateParser.Parse(StateJson.ToText(state)).State!;
+
+        Assert.Equal("peer", again.Sessions["worker"].ReportTo);
+        Assert.Equal(new[] { ("worker", "peer") }, SubthreadReports.Awaited(again).ToArray());
+    }
 }
