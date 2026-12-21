@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "dcdb189d7ac6f7158316c131d37d43f82de0d935",
+  "sourceBase": "5a39e492bb1eb0a563f2be416c8ee42ff8a101bf",
   "scope": "Limits boosts show how big they are and how long they last",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.248.md",
-      "sha256": "174d3fbffaba85bdab6fddc59116f24ffc9b96f0c37d992c1b2bcf08ac0e54cc"
+      "sha256": "9ee0c953a1989bfdb6a81aea950c4b57842ba31328445440af582d0fc66b531c"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-services/src/reset_time.rs",
-      "sha256": "7b4fe35c6c1b8be2044faa6ee796747e5247b41422531a0c2a773982b5231784"
+      "sha256": "6d5aab5505e10bf673b8917b5cf2c2ea520fd5663374910159139da24ce777b0"
     },
     {
       "file": "rust/reframe-services/src/usage_feed.rs",
