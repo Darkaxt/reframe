@@ -46,6 +46,14 @@ public class QuotaFeedTests
     }
 
     [Fact]
+    public void Each_kind_has_its_own_mark()
+    {
+        string[] marks = [Quota.FeedGlyph("announced"), Quota.FeedGlyph("reset"), Quota.FeedGlyph("changed"), Quota.FeedGlyph(null)];
+        Assert.Equal(marks.Length, marks.Distinct().Count());
+        Assert.Equal(Quota.FeedGlyph(null), Quota.FeedGlyph("other"));
+    }
+
+    [Fact]
     public void Antigravity_items_go_under_its_gemini_heading_when_shown()
     {
         var item = new FeedItem("antigravity", false, "t", null, 0, null);
