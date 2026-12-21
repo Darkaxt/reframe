@@ -220,7 +220,7 @@ pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>
         }
         return Ok(paths.split_terminator('\0').map(str::to_owned).collect());
     }
-    crate::files::repo_walk(&root)
+    crate::files::repo_walk(&root, cancel)
 }
 
 fn one_shot(cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {

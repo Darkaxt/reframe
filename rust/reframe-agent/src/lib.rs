@@ -10,6 +10,7 @@ pub use oauth::login_openai;
 mod codex;
 mod codex_schema;
 mod codex_stream;
+mod default_types;
 mod export;
 mod files;
 mod fork;
@@ -330,6 +331,14 @@ impl Session {
             }
             normalized = self.history.plan.transition_input(name, input)?;
             &normalized
+        } else if self.provider.name == "chatgpt"
+            && matches!(name, "Read" | "Edit" | "Grep" | "Glob")
+            && input.as_object().is_some_and(|o| o.values().any(Value::is_null))
+        {
+            let mut fields = input.as_object().unwrap().clone();
+            fields.retain(|_, v| !v.is_null());
+            normalized = Value::Object(fields);
+            &normalized
         } else {
             input
         };
@@ -372,7 +381,10 @@ impl Session {
         } else if name == "Read" {
             self.files.read_media(&self.root, input).and_then(|media| match media {
                 Some(blocks) => Ok(blocks),
-                None => self.files.run(&self.root, name, input).map(Value::String),
+                None => self
+                    .files
+                    .run_cancellable(&self.root, name, input, &self.cancel)
+                    .map(Value::String),
             })
         } else {
             match name {
@@ -382,7 +394,9 @@ impl Session {
                     question::result(qs, reply)
                 }),
                 "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
-                "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => self.files.run(&self.root, name, input),
+                "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => {
+                    self.files.run_cancellable(&self.root, name, input, &self.cancel)
+                }
                 "TaskUpdate" if !child && self.provider.name == "chatgpt" => {
                     let mut patch = input.clone();
                     if let Some(fields) = patch.as_object_mut() {
@@ -498,7 +512,7 @@ impl Session {
         let path = dir.path().join(format!("{id}.jsonl"));
         let mut history = History::open(&path, &self.root, &self.provider.name, false)?;
         history.append(&self.provider.name, Self::prompt_message(prompt, &context.context), "")?;
-        let tools: Vec<_> = files::schemas()
+        let tools: Vec<_> = files::schemas(self.provider.name == "chatgpt")
             .into_iter()
             .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
             .filter(|s| self.visible(s))
@@ -709,7 +723,7 @@ impl Session {
         }
         self.history
             .append(&self.provider.name, Self::prompt_message(&prompt, &context), "")?;
-        let mut tools = files::schemas();
+        let mut tools = files::schemas(self.provider.name == "chatgpt");
         tools.push(repomap::schema());
         tools.push(history::snip::schema());
         for name in ["Bash", "PowerShell"] {
@@ -1126,6 +1140,51 @@ mod enforcement_tests {
         assert_eq!(denied["tool_use_id"], "b");
         assert_eq!(ui.0, ["TaskList"]);
         assert!(!root.join("blocked").exists());
+    }
+
+    #[test]
+    fn guidance_and_map_do_not_authorize_mutations_in_the_same_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        fs::write(root.join("CLAUDE.md"), "fixture guidance").unwrap();
+        fs::write(root.join("a.rs"), "pub fn orbit() {}").unwrap();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+        session
+            .apply_snapshot(settings::Snapshot::load(root, root, None).unwrap(), &mut Approved)
+            .unwrap();
+        assert!(session.system.contains("fixture guidance"));
+        let map = session
+            .call(
+                "RepoMap",
+                &json!({"focus_files":[],"focus_symbols":[]}),
+                "map",
+                &mut Approved,
+                false,
+            )
+            .unwrap();
+        assert!(map.as_str().unwrap().contains("orbit"));
+        let tools = files::schemas(true);
+        let answer = json!({"content":[
+            {"type":"tool_use","id":"w","name":"Write","input":{"file_path":"CLAUDE.md","content":"wrong"}},
+            {"type":"tool_use","id":"e","name":"Edit","input":{"file_path":"a.rs","old_string":"orbit","new_string":"wrong"}},
+            {"type":"tool_use","id":"g","name":"Glob","input":{"pattern":"*.rs","path":null}},
+            {"type":"tool_use","id":"s","name":"Grep","input":{"pattern":"orbit","type":"rust","context":null,"output_mode":null}},
+            {"type":"tool_use","id":"r","name":"Read","input":{"file_path":"a.rs","offset":null,"limit":null}},
+            {"type":"tool_use","id":"ok","name":"Edit","input":{"file_path":"a.rs","old_string":"orbit","new_string":"moon","replace_all":null}}
+        ]});
+        let reply = session.results(&answer, &tools, &mut Approved, false).unwrap();
+        for (i, id) in ["w", "e", "g", "s", "r", "ok"].into_iter().enumerate() {
+            let row = &reply["content"][i];
+            assert_eq!(row["tool_use_id"], id);
+            assert_eq!(row["is_error"], i < 2, "{row}");
+            if i < 2 {
+                assert!(row["content"].as_str().unwrap().contains("Read the existing file"));
+            }
+        }
+        assert_eq!(fs::read_to_string(root.join("a.rs")).unwrap(), "pub fn moon() {}");
+        assert_eq!(fs::read_to_string(root.join("CLAUDE.md")).unwrap(), "fixture guidance");
     }
 
     #[test]

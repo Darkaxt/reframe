@@ -9,6 +9,7 @@ use std::{
     fs::{self, File, Metadata},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 const MAX_FILE: usize = 1024 * 1024;
@@ -33,11 +34,22 @@ fn default_lines() -> usize {
 }
 const TRUNCATED: &str = "[Results truncated or scan limit reached]";
 
-pub fn schemas() -> Vec<Value> {
+pub fn schemas(codex: bool) -> Vec<Value> {
     let string = json!({"type":"string"});
     let uint = json!({"type":"integer","minimum":0});
     let boolean = json!({"type":"boolean"});
-    let tool = |name: &str, description: &str, properties, required| {
+    let tool = |name: &str, description: &str, mut properties: Value, required: Value| {
+        // Responses strict mode requires every property. Null preserves omitted defaults.
+        if codex && name != "NotebookEdit" {
+            for (key, spec) in properties.as_object_mut().unwrap() {
+                if !required.as_array().unwrap().iter().any(|v| v == key) {
+                    spec["type"] = json!([spec["type"], "null"]);
+                    if let Some(values) = spec.get_mut("enum").and_then(Value::as_array_mut) {
+                        values.push(Value::Null);
+                    }
+                }
+            }
+        }
         json!({
             "name": name, "description": description,
             "input_schema": {
@@ -79,10 +91,11 @@ pub fn schemas() -> Vec<Value> {
         ),
         tool(
             "Grep",
-            "Search bounded workspace UTF-8 files using line-based Rust regex; skips hidden paths during traversal.",
+            "Search workspace UTF-8 files with Rust regex. Default files_with_matches; content supports line numbers (default on), context (-C or context overrides -A/-B), multiline enables dotall. Filter by type (e.g. rust, py, ts) or glob. Default 250 rows, offset skips rows. Hidden paths skipped; scan and output bounded.",
             json!({
                 "pattern":string,"path":string,"glob":string,"-i":boolean,"-n":boolean,"head_limit":uint,"offset":uint,
-                "output_mode":{"enum":["files_with_matches","content","count"]}
+                "-A":uint,"-B":uint,"-C":uint,"context":uint,"multiline":boolean,"type":string,
+                "output_mode":{"type":"string","enum":["files_with_matches","content","count"]}
             }),
             json!(["pattern"]),
         ),
@@ -289,7 +302,21 @@ fn numbered_text(content: &str, start: usize, limit: usize) -> Result<(String, b
     Ok((rendered, !capped))
 }
 
-fn replace(workspace: &Workspace<'_>, path: &Path, content: &str, original: Option<&[u8]>) -> Result<String, String> {
+fn active(cancel: &AtomicBool) -> Result<(), String> {
+    if cancel.load(Ordering::Acquire) {
+        Err("Cancelled".into())
+    } else {
+        Ok(())
+    }
+}
+
+fn replace(
+    workspace: &Workspace<'_>,
+    path: &Path,
+    content: &str,
+    original: Option<&[u8]>,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     if content.len() > MAX_FILE {
         return Err("Content exceeds the byte limit".into());
     }
@@ -314,9 +341,11 @@ fn replace(workspace: &Workspace<'_>, path: &Path, content: &str, original: Opti
         if bytes(path, MAX_FILE)? != previous {
             return Err("File changed during replacement; Read it again".into());
         }
+        active(cancel)?;
         temp.persist(path)
     } else {
         workspace.resolve(parent, false)?;
+        active(cancel)?;
         temp.persist_noclobber(path)
     }
     .map_err(|e| io_error(e.error))?;
@@ -471,7 +500,14 @@ struct Scan {
     files: Vec<(PathBuf, Metadata)>,
 }
 impl Scan {
-    fn walk(&mut self, directory: &Path, depth: usize, base: &Path, matcher: Option<&GlobMatcher>) {
+    fn walk(
+        &mut self,
+        directory: &Path,
+        depth: usize,
+        base: &Path,
+        matcher: Option<&GlobMatcher>,
+        cancel: &AtomicBool,
+    ) {
         if depth >= MAX_DEPTH {
             self.partial = true;
             return;
@@ -481,7 +517,7 @@ impl Scan {
             return;
         };
         for entry in entries {
-            if self.entries == MAX_ENTRIES {
+            if cancel.load(Ordering::Acquire) || self.entries == MAX_ENTRIES {
                 self.partial = true;
                 return;
             }
@@ -511,7 +547,7 @@ impl Scan {
                 {
                     continue;
                 }
-                self.walk(&path, depth + 1, base, matcher);
+                self.walk(&path, depth + 1, base, matcher, cancel);
             } else if meta.is_file() && matches_glob(matcher, path.strip_prefix(base).unwrap_or(&path)) {
                 self.files.push((path, meta));
             }
@@ -519,12 +555,13 @@ impl Scan {
     }
 }
 
-pub(crate) fn repo_walk(root: &Path) -> Result<Vec<String>, String> {
+pub(crate) fn repo_walk(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, String> {
     let mut scan = Scan {
         repo: true,
         ..Default::default()
     };
-    scan.walk(root, 0, root, None);
+    scan.walk(root, 0, root, None, cancel);
+    active(cancel)?;
     if scan.partial {
         return Err("Incomplete RepoMap walk: access, depth or entry limit".into());
     }
@@ -537,7 +574,81 @@ pub(crate) fn repo_walk(root: &Path) -> Result<Vec<String>, String> {
     Ok(paths)
 }
 
-fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String, String> {
+// GrepTool splits whitespace and non-braced comma lists into ordered -g overrides.
+fn grep_filters(input: &Value) -> Result<Vec<(bool, GlobMatcher)>, String> {
+    let mut filters = Vec::new();
+    if input.get("glob").is_some() {
+        let raw = text(input, "glob")?;
+        if raw.len() > 1024 {
+            return Err("Invalid glob length".into());
+        }
+        for group in raw.split_whitespace() {
+            for pat in group
+                .split(|c| c == ',' && !group.contains('{'))
+                .filter(|s| !s.is_empty())
+            {
+                filters.push((!pat.starts_with('!'), glob(pat.strip_prefix('!').unwrap_or(pat))?));
+            }
+        }
+    }
+    Ok(filters)
+}
+
+fn type_filter(kind: &str) -> Result<globset::GlobSet, String> {
+    let mut set = globset::GlobSetBuilder::new();
+    let mut found = false;
+    for &(names, patterns) in crate::default_types::DEFAULT_TYPES {
+        if kind == "all" || names.contains(&kind) {
+            found = true;
+            for pattern in patterns {
+                set.add(globset::Glob::new(pattern).map_err(|e| e.to_string())?);
+            }
+        }
+    }
+    if !found {
+        return Err(format!("Unknown file type: {kind}"));
+    }
+    set.build().map_err(|e| e.to_string())
+}
+
+// Track lines, not copies of their text. A multi-line match marks every line it touches.
+fn matching_lines(
+    content: &str,
+    regex: &regex::Regex,
+    multiline: bool,
+    cancel: &AtomicBool,
+) -> Result<Vec<bool>, String> {
+    let mut hits = Vec::new();
+    let mut spans = regex.find_iter(content).peekable();
+    let mut end = 0;
+    for line in content.split_inclusive('\n') {
+        active(cancel)?;
+        end += line.len();
+        if !multiline {
+            let line = line
+                .strip_suffix('\n')
+                .map_or(line, |s| s.strip_suffix('\r').unwrap_or(s));
+            hits.push(regex.is_match(line));
+            continue;
+        }
+        let mut hit = false;
+        while let Some(m) = spans.peek() {
+            if m.start() > end || (m.start() == end && line.ends_with('\n')) {
+                break;
+            }
+            hit = true;
+            if m.end() > end {
+                break;
+            }
+            spans.next();
+            active(cancel)?;
+        }
+        hits.push(hit);
+    }
+    Ok(hits)
+}
+
+fn search(workspace: &Workspace<'_>, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String, String> {
     let path = workspace.resolve(
         Path::new(if input.get("path").is_some() {
             text(input, "path")?
@@ -547,21 +658,14 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String
         false,
     )?;
     let pattern = text(input, "pattern")?;
-    let matcher = if name == "Glob" {
-        Some(glob(pattern)?)
-    } else if input.get("glob").is_some() {
-        Some(glob(text(input, "glob")?)?)
-    } else {
-        None
-    };
+    let matcher = (name == "Glob").then(|| glob(pattern)).transpose()?;
     let mut scan = Scan::default();
     let meta = fs::symlink_metadata(&path).map_err(io_error)?;
     if !reparse(&meta) && meta.is_dir() {
-        scan.walk(&path, 0, &path, matcher.as_ref());
+        scan.walk(&path, 0, &path, matcher.as_ref(), cancel);
+        active(cancel)?;
     } else if name == "Grep" && !reparse(&meta) && meta.is_file() {
-        if matches_glob(matcher.as_ref(), Path::new(path.file_name().ok_or("Missing name")?)) {
-            scan.files.push((path, meta));
-        }
+        scan.files.push((path.clone(), meta));
     } else {
         return Err("Expected a search directory (or a regular file for Grep)".into());
     }
@@ -573,6 +677,7 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String
         scan.files
             .sort_by(|(a, am), (b, bm)| bm.modified().ok().cmp(&am.modified().ok()).then_with(|| a.cmp(b)));
         for (i, (path, _)) in scan.files.iter().enumerate() {
+            active(cancel)?;
             if i == MAX_ROWS {
                 output.truncated = true;
                 break;
@@ -592,7 +697,24 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String
     if pattern.len() > 4096 {
         return Err("Regex exceeds the pattern limit".into());
     }
+    let filters = grep_filters(input)?;
+    let default_include = !filters.iter().any(|(include, _)| *include);
+    let types = input
+        .get("type")
+        .map(|_| type_filter(text(input, "type")?))
+        .transpose()?;
+    let base = path;
+    let multiline = flag(input, "multiline", false)?;
+    let (before, after) = if let Some(key) = ["context", "-C"].into_iter().find(|k| input.get(*k).is_some()) {
+        let both = number(input, key, 0)?;
+        (both, both)
+    } else {
+        (number(input, "-B", 0)?, number(input, "-A", 0)?)
+    };
     let regex = RegexBuilder::new(pattern)
+        .multi_line(multiline)
+        .dot_matches_new_line(multiline)
+        .crlf(multiline)
         .case_insensitive(flag(input, "-i", false)?)
         .size_limit(1024 * 1024)
         .dfa_size_limit(1024 * 1024)
@@ -628,7 +750,23 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String
     scan.files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut remaining = MAX_SCAN_BYTES;
     let mut partial = false;
-    'files: for (path, meta) in scan.files {
+    for (path, meta) in scan.files {
+        active(cancel)?;
+        let basename = Path::new(path.file_name().ok_or("Missing name")?);
+        let relative = path
+            .strip_prefix(&base)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(basename);
+        if types.as_ref().is_some_and(|t| !t.is_match(basename))
+            || !filters
+                .iter()
+                .rev()
+                .find(|(_, m)| matches_glob(Some(m), relative))
+                .map_or(default_include, |(include, _)| *include)
+        {
+            continue;
+        }
         if remaining == 0 {
             partial = true;
             break;
@@ -650,36 +788,54 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value) -> Result<String
             continue;
         };
         let label = path.strip_prefix(&workspace.canonical).unwrap_or(&path).display();
-        let mut count = 0;
+        if mode == "files_with_matches" {
+            let found = if multiline {
+                regex.is_match(content)
+            } else {
+                content
+                    .lines()
+                    .any(|line| cancel.load(Ordering::Acquire) || regex.is_match(line))
+            };
+            active(cancel)?;
+            if found && !emit(&label.to_string()) {
+                break;
+            }
+            continue;
+        }
+        let hits = matching_lines(content, &regex, multiline, cancel)?;
+        if mode == "count" {
+            let count = hits.iter().filter(|hit| **hit).count();
+            if count > 0 && !emit(&format!("{label}:{count}")) {
+                break;
+            }
+            continue;
+        }
+        let mut matches = hits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, hit)| hit.then_some(i))
+            .peekable();
+        let mut until = 0;
         for (i, line) in content.lines().enumerate() {
-            if !regex.is_match(line) {
+            active(cancel)?;
+            if hits[i] {
+                matches.next();
+                until = (i + 1).saturating_add(after);
+            } else if i >= until && matches.peek().is_none_or(|next| *next > i.saturating_add(before)) {
                 continue;
             }
-            count += 1;
-            match mode {
-                "files_with_matches" => {
-                    if !emit(&label.to_string()) {
-                        break 'files;
-                    }
-                    break;
-                }
-                "content" => {
-                    let row = if numbered {
-                        format!("{label}:{}:{line}", i + 1)
-                    } else {
-                        format!("{label}:{line}")
-                    };
-                    if !emit(&row) {
-                        break 'files;
-                    }
-                }
-                _ => {}
+            let sep = if hits[i] { ':' } else { '-' };
+            let row = if numbered {
+                format!("{label}{sep}{}{sep}{line}", i + 1)
+            } else {
+                format!("{label}{sep}{line}")
+            };
+            if !emit(&row) {
+                return Ok(output.finish());
             }
         }
-        if mode == "count" && count > 0 && !emit(&format!("{label}:{count}")) {
-            break;
-        }
     }
+    active(cancel)?;
     output.truncated |= partial;
     Ok(output.finish())
 }
@@ -712,7 +868,12 @@ fn require_read(reads: &ReadSnapshots, path: &Path) -> Result<Vec<u8>, String> {
     Ok(data)
 }
 
-fn notebook_edit(workspace: &Workspace<'_>, reads: &mut ReadSnapshots, input: &Value) -> Result<String, String> {
+fn notebook_edit(
+    workspace: &Workspace<'_>,
+    reads: &mut ReadSnapshots,
+    input: &Value,
+    cancel: &AtomicBool,
+) -> Result<String, String> {
     let fields = input.as_object().ok_or("Expected a NotebookEdit object")?;
     if fields.keys().any(|key| {
         !matches!(
@@ -847,7 +1008,7 @@ fn notebook_edit(workspace: &Workspace<'_>, reads: &mut ReadSnapshots, input: &V
     } else {
         std::borrow::Cow::Borrowed(formatted)
     };
-    replace(workspace, &path, &updated, Some(&original))?;
+    replace(workspace, &path, &updated, Some(&original), cancel)?;
     remember_read(reads, path, updated.as_bytes());
 
     let verb = match mode {
@@ -894,7 +1055,19 @@ impl Files {
         read_media(root, input, &mut self.notebook_reads)
     }
 
+    #[cfg(test)]
     pub fn run(&mut self, root: &Path, name: &str, input: &Value) -> Result<String, String> {
+        self.run_cancellable(root, name, input, &AtomicBool::new(false))
+    }
+
+    pub fn run_cancellable(
+        &mut self,
+        root: &Path,
+        name: &str,
+        input: &Value,
+        cancel: &AtomicBool,
+    ) -> Result<String, String> {
+        active(cancel)?;
         let workspace = Workspace::new(root)?;
         match name {
             "Read" => {
@@ -907,6 +1080,7 @@ impl Files {
                 let data = bytes(&path, MAX_FILE)?;
                 let content = utf8(&data)?;
                 let digest: [u8; 32] = Sha256::digest(&data).into();
+                active(cancel)?;
                 if self.visible.iter().any(|r| {
                     r.path == path
                         && r.digest == digest
@@ -916,6 +1090,10 @@ impl Files {
                     return Ok(UNCHANGED.into());
                 }
                 let (output, complete) = numbered_text(content, offset, limit)?;
+                active(cancel)?;
+                if !content.is_empty() && offset > content.lines().count() {
+                    return Ok(output);
+                }
                 remember_digest(&mut self.reads, path.clone(), digest);
                 self.visible.retain(|r| r.path != path);
                 if complete {
@@ -944,19 +1122,31 @@ impl Files {
                     Err(e) if e.kind() == io::ErrorKind::NotFound => None,
                     Err(e) => return Err(io_error(e)),
                 };
-                let result = replace(&workspace, &path, text(input, "content")?, original.as_deref())?;
+                let result = replace(&workspace, &path, text(input, "content")?, original.as_deref(), cancel)?;
                 self.reads.retain(|(key, _)| key != &path);
                 self.visible.retain(|r| r.path != path);
                 Ok(result)
             }
             "Edit" => {
-                let path = workspace.resolve(Path::new(text(input, "file_path")?), false)?;
-                let original = require_read(&self.reads, &path)?;
-                let content = utf8(&original)?;
                 let old = text(input, "old_string")?;
                 let new = text(input, "new_string")?;
-                if old.is_empty() || old == new {
-                    return Err("Edit requires a nonempty old_string and a different new_string".into());
+                if old == new {
+                    return Err("Edit requires a different new_string".into());
+                }
+                let path = workspace.resolve(Path::new(text(input, "file_path")?), old.is_empty())?;
+                if old.is_empty() && !path.try_exists().map_err(io_error)? {
+                    return replace(&workspace, &path, new, None, cancel);
+                }
+                let original = require_read(&self.reads, &path)?;
+                let content = utf8(&original)?;
+                if old.is_empty() {
+                    if !content.trim().is_empty() {
+                        return Err("Cannot create a file over existing content".into());
+                    }
+                    let result = replace(&workspace, &path, new, Some(&original), cancel)?;
+                    self.reads.retain(|(key, _)| key != &path);
+                    self.visible.retain(|r| r.path != path);
+                    return Ok(result);
                 }
                 let count = content.matches(old).count();
                 if count == 0 || (count != 1 && !flag(input, "replace_all", false)?) {
@@ -970,13 +1160,13 @@ impl Files {
                 {
                     return Err("Edited content would exceed the byte limit".into());
                 }
-                let result = replace(&workspace, &path, &content.replace(old, new), Some(&original))?;
+                let result = replace(&workspace, &path, &content.replace(old, new), Some(&original), cancel)?;
                 self.reads.retain(|(key, _)| key != &path);
                 self.visible.retain(|r| r.path != path);
                 Ok(result)
             }
-            "NotebookEdit" => notebook_edit(&workspace, &mut self.notebook_reads, input),
-            "Grep" | "Glob" => search(&workspace, name, input),
+            "NotebookEdit" => notebook_edit(&workspace, &mut self.notebook_reads, input, cancel),
+            "Grep" | "Glob" => search(&workspace, name, input, cancel),
             _ => Err(format!("Unknown file tool: {name}")),
         }
     }
@@ -1297,13 +1487,72 @@ mod tests {
             canonical: fs::canonicalize(root).unwrap(),
         };
         let canonical_path = workspace.resolve(Path::new("a"), false).unwrap();
-        assert!(replace(&workspace, &canonical_path, "new", None).is_err());
-        assert!(replace(&workspace, &canonical_path, "new", Some(b"was")).is_err());
+        let cancel = AtomicBool::new(false);
+        assert!(replace(&workspace, &canonical_path, "new", None, &cancel).is_err());
+        assert!(replace(&workspace, &canonical_path, "new", Some(b"was"), &cancel).is_err());
+        cancel.store(true, Ordering::Release);
+        assert_eq!(
+            replace(&workspace, &canonical_path, "new", Some(b"was changed"), &cancel).unwrap_err(),
+            "Cancelled"
+        );
+        assert_eq!(repo_walk(root, &cancel).unwrap_err(), "Cancelled");
+        assert_eq!(
+            search(&workspace, "Grep", &json!({"pattern":"was"}), &cancel).unwrap_err(),
+            "Cancelled"
+        );
+        assert_eq!(
+            matching_lines("was", &regex::Regex::new("was").unwrap(), false, &cancel).unwrap_err(),
+            "Cancelled"
+        );
         assert_eq!(fs::read(&path).unwrap(), b"was changed");
         files.run(root, "Read", &read).unwrap();
         files.run(root, "Write", &write).unwrap();
         assert!(files.run(root, "Write", &write).is_err());
         assert_eq!(fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn grep_pages_context_after_filtering_and_multiline_matching() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        for name in ["a.rs", "b.rs", "a.py"] {
+            fs::write(root.join(name), "before\r\nstart\r\nend\r\nafter\r\nextra").unwrap();
+        }
+        let mut input = json!({"pattern":"start.*end","multiline":true,"type":"rust","glob":"*.rs,*.py !b.rs","context":1,"-C":2,"output_mode":"content"});
+        assert_eq!(
+            run(root, "Grep", &input).unwrap(),
+            "a.rs-1-before\na.rs:2:start\na.rs:3:end\na.rs-4-after\n"
+        );
+        input["offset"] = json!(1);
+        input["head_limit"] = json!(2);
+        assert_eq!(
+            run(root, "Grep", &input).unwrap(),
+            format!("a.rs:2:start\na.rs:3:end\n{TRUNCATED}")
+        );
+        input["multiline"] = json!(false);
+        assert_eq!(run(root, "Grep", &input).unwrap(), "");
+        let tools = crate::codex_schema::tools(&schemas(true));
+        let spec = &tools.iter().find(|t| t["name"] == "Grep").unwrap()["parameters"]["properties"];
+        assert_eq!(spec["pattern"]["type"], "string");
+        assert_eq!(spec["context"]["type"], json!(["integer", "null"]));
+        assert!(spec["output_mode"]["enum"].as_array().unwrap().contains(&Value::Null));
+    }
+
+    #[test]
+    fn edit_creation_cannot_clobber_or_use_an_out_of_range_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut files = Files::default();
+        let input = json!({"file_path":"a","old_string":"","new_string":"one"});
+        files.run(dir.path(), "Edit", &input).unwrap();
+        files
+            .run(dir.path(), "Read", &json!({"file_path":"a","offset":2}))
+            .unwrap();
+        assert!(files
+            .run(dir.path(), "Write", &json!({"file_path":"a","content":"two"}))
+            .is_err());
+        files.run(dir.path(), "Read", &json!({"file_path":"a"})).unwrap();
+        assert!(files.run(dir.path(), "Edit", &input).is_err());
+        assert_eq!(fs::read(dir.path().join("a")).unwrap(), b"one");
     }
 
     #[test]
