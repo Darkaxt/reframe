@@ -136,6 +136,16 @@ public static class Quota
         return list.Any(i => i.Kind == "reset" && i.PublishedAt > announced.PublishedAt) ? null : at;
     }
 
+    /// <summary>A feed item's mark in Segoe Fluent Icons by its kind: Megaphone for an announced reset, Refresh for a reset,
+    /// Edit for changed limits, Info for anything else.</summary>
+    public static string FeedGlyph(string? kind) => kind switch
+    {
+        "announced" => "\uE789",
+        "reset" => "\uE72C",
+        "changed" => "\uE70F",
+        _ => "\uE946",
+    };
+
     /// <summary>The source heading a feed item goes under: Antigravity's under its Gemini models' when shown.</summary>
     public static string FeedSource(FeedItem item, IEnumerable<string> shown) =>
         item.Provider != "antigravity" ? item.Provider : shown.Contains("gemini") ? "gemini" : "antigravity";

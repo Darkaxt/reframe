@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "59bd819d77e9f81936e8e7f8529ac0353e465508",
-  "scope": "Announced resets show when they land",
+  "sourceBase": "b1277d20796e31c55205f08aa1ff7f2d8addb83b",
+  "scope": "Feed lines say what kind of event they are",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.245.md",
-      "sha256": "7a827be8d2ae6eba017ee6b36eed3b9ce4c54a49a12dbffe76e113b16cde119c"
+      "file": "docs/releases/v0.11.0-claudegpt.246.md",
+      "sha256": "45d4e219d59c373bd5c34089ad90007ae01902e5254692897d4ddc3d3ca7b12f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,35 +18,19 @@
     },
     {
       "file": "package.json",
-      "sha256": "2cbc36d337fe98e2392a79e040be63a5d681e90c23e1ffe20ab318966165bb8c"
-    },
-    {
-      "file": "rust/reframe-services/src/lib.rs",
-      "sha256": "5cd1dcb550e82da052ae45356b66ce239f62bbea0ab348abad12fa24a2185a44"
-    },
-    {
-      "file": "rust/reframe-services/src/reset_time.rs",
-      "sha256": "48ef8b401865fd9c00e50c27be0c1ad14d2e182fa4a8fdcb7f4dffee9111d30c"
-    },
-    {
-      "file": "rust/reframe-services/src/usage_feed.rs",
-      "sha256": "b754eb43fc6f2ddc1465dc38012800845931aa322f9ccf7109189b6959d07711"
+      "sha256": "27146e5614ab74f113c3bee3b99c2a10ce1bcfc72aadc16f89b23fbe4ecb1585"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "4212920330d2c2d154427161e34062dfb3c71b6b7b41370537fabd0f9f9b75d6"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Strings.cs",
-      "sha256": "7dd1890efad348606a1350b8060e380cd392f0c7b772e1aa96c2ae114c872ee9"
+      "sha256": "d993d2b930d896b7d1ddd741ae5acf23655943770ccbce5b0e1f4772d26d96a0"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
-      "sha256": "352f0d79055ded9dd73c90f63a2621fe6a4a56a776246e19de060de376784060"
+      "sha256": "3d32ea1bd3a805f72786cd7695b4b578818be78281f468e531a74ee3dfa617a8"
     },
     {
       "file": "wpf/Reframe.Shell/QuotaPanel.cs",
-      "sha256": "ea59c2f8a4920936ca38a2c898cb583bd080fa6e5f9516c3efa4419ccdd7a9fd"
+      "sha256": "405b702100f0849f54c15b7d68b786b3b9794ef8230e6114bf0bca381637f337"
     }
   ],
   "checksNotYetRun": [

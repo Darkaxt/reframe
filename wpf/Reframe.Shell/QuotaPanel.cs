@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Documents;
 using System.Windows.Media;
 using Reframe.Shell.Core;
 using static Reframe.Shell.Core.Strings;
@@ -39,7 +40,7 @@ sealed class QuotaPanel : Border
         // (percentages, "resets in", the observed time of the tooltips, the feed's items and ages) changed.
         var signature = string.Join(";", shown.Select(q => $"{q.Source}@{RelativeTime.Exact(q.At)}:" + string.Join(",", q.Windows.Select(w =>
             $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))))
-            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"))
+            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Kind}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"))
             + "|" + string.Join(";", shown.Select(q => Pending(q) is { } at ? Quota.UntilLabel(at, now) : ""));
         if (signature == shownSignature) return;
         shownSignature = signature;
@@ -62,28 +63,38 @@ sealed class QuotaPanel : Border
         double? Pending(ProviderQuota quota) => Quota.PendingReset(Items(quota), now);
     }
 
-    /// <summary>An announced reset still ahead: when, in the accent colour and bold, so the quota left gets used first.</summary>
+    /// <summary>A feed line's mark: a Segoe Fluent glyph a little smaller than the text, then a space.</summary>
+    static Run Mark(string glyph) => new(glyph + " ") { FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 10, FontWeight = FontWeights.Normal, BaselineAlignment = BaselineAlignment.Center };
+
+    /// <summary>An announced reset still ahead (Stopwatch mark): when, in the accent colour and bold, so the quota left
+    /// gets used first.</summary>
     static TextBlock PendingRow(double expected, double now)
     {
+        var text = T("quota.resetExpected", ("when", Quota.UntilLabel(expected, now)));
         var row = new TextBlock
         {
-            Text = T("quota.resetExpected", ("when", Quota.UntilLabel(expected, now))), Style = (Style)Application.Current.FindResource("Text11"),
+            Style = (Style)Application.Current.FindResource("Text11"),
             Foreground = B("accentBrush"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 2, 6, 1),
             ToolTip = TasksDialog.Tip(T("quota.resetExpectedAt", ("when", RelativeTime.Exact(expected)))),
         };
-        AutomationProperties.SetName(row, row.Text);
+        row.Inlines.Add(Mark("\uE916"));
+        row.Inlines.Add(new Run(text));
+        AutomationProperties.SetName(row, text);
         return row;
     }
 
-    /// <summary>A feed item: its age and title on one line (cut with an ellipsis), the whole text in its tooltip.</summary>
+    /// <summary>A feed item: its kind's mark (Quota.FeedGlyph), age and title on one line (cut with an ellipsis), the
+    /// whole text in its tooltip.</summary>
     static TextBlock FeedRow(FeedItem item, double now)
     {
         var row = new TextBlock
         {
-            Text = $"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}", Style = (Style)Application.Current.FindResource("Text11"),
+            Style = (Style)Application.Current.FindResource("Text11"),
             Foreground = B(item.News ? "warnBrush" : "accentBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 1, 6, 1),
             ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, RelativeTime.Exact(item.PublishedAt), item.Description ?? "" }.Where(s => s.Length > 0))),
         };
+        row.Inlines.Add(Mark(Quota.FeedGlyph(item.Kind)));
+        row.Inlines.Add(new Run($"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}"));
         AutomationProperties.SetName(row, item.Title);
         if (item.Link is { } link)
         {
