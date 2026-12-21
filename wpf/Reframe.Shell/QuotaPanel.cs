@@ -64,7 +64,7 @@ sealed class QuotaPanel : Border
         {
             Text = $"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}", Style = (Style)Application.Current.FindResource("Text11"),
             Foreground = B(item.News ? "warnBrush" : "accentBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 1, 6, 1),
-            ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, item.Description ?? "", RelativeTime.Exact(item.PublishedAt) }.Where(s => s.Length > 0))),
+            ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, RelativeTime.Exact(item.PublishedAt), item.Description ?? "" }.Where(s => s.Length > 0))),
         };
         AutomationProperties.SetName(row, item.Title);
         if (item.Link is { } link)

@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b693ce088862bb2d4b7f512f25cbcfff83b9b86f",
+  "sourceBase": "68ab1075bc2ced0653a73071e55c53096b02bfae",
   "scope": "Reset and news feed under the quota",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.243.md",
-      "sha256": "445c8a1fbf4497e19cba740cde0e7927ebe4987c7a8ff7101f43a2ff402e401c"
+      "sha256": "cdcf57ebb8f7d9035518ccb8863efca84d2f434d8c0bca8426c0d989f4d7266f"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -26,11 +26,19 @@
     },
     {
       "file": "rust/reframe-services/src/lib.rs",
-      "sha256": "95795974c8482db4cf45552ac996fec646e294b74e5925d4d797d64aac0d54a5"
+      "sha256": "2f5d18bc89cb5c89f2b536d57fffc0955f6a070934503bafde3b16fde4130c36"
+    },
+    {
+      "file": "rust/reframe-services/src/usage.rs",
+      "sha256": "8d6ab2d24c07d63d008e1c4f155081b0ef999a97bc830df348aedb9b2d8cd79f"
     },
     {
       "file": "rust/reframe-services/src/usage_feed.rs",
-      "sha256": "909fc501da888259dd990e3c6293d623ec6b47caae0821e6c5668ffdd0b8006c"
+      "sha256": "f74ba270d34d7cc3771c1b516797a6fcc3f42f6f4a1b551580114cfe1710e18f"
+    },
+    {
+      "file": "rust/reframe-services/src/wsl.rs",
+      "sha256": "28f441839708ebd5e280754a8931a5602e780575864f9832dfb8a46b1b675f8a"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Quota.cs",
@@ -46,7 +54,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/QuotaPanel.cs",
-      "sha256": "5b4de626b855e081c2aaa3758afbe1f9bd7b6f2ad981f93d031b69a7e9cb3d04"
+      "sha256": "631355768cb0adbd86a38598836f4ecfe03cb6cbcae191eda83f44032800ebec"
     }
   ],
   "checksNotYetRun": [
