@@ -611,12 +611,12 @@ fn wake(arguments: &Value, resume: bool, post: &mut dyn FnMut(&[u8]) -> bool) ->
         Some(p @ ("openai" | "claude" | "gemini")) => Some(p),
         Some(_) => return text_result(true, "provider is one of openai, claude or gemini."),
     };
-    if !post(
-        json!({ "wake": name, "message": message, "resume": resume, "provider": provider,
-            "expect_report": arguments.get("expect_report").and_then(Value::as_bool) })
-        .to_string()
-        .as_bytes(),
-    ) {
+    let mut request = json!({ "wake": name, "message": message, "resume": resume, "provider": provider });
+    // Only when given: without it an opener awaits its subthread's report, others nothing.
+    if let Some(expect) = arguments.get("expect_report").and_then(Value::as_bool) {
+        request["expect_report"] = json!(expect);
+    }
+    if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe's host did not take the request (is Reframe running?).");
     }
     text_result(
