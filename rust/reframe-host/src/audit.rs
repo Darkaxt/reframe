@@ -258,7 +258,8 @@ fn append(dir: &Path, entry: &Value) -> std::io::Result<()> {
         .create(true)
         .append(true)
         .open(dir.join(LEDGER))?;
-    writeln!(file, "{entry}")
+    // The whole line in one write (an appending write is not split by another writer's).
+    file.write_all(format!("{entry}\n").as_bytes())
 }
 
 /// A verdict line, `VERDICT: AUTHORIZE|BLOCK at <commit> for <request id>`: None when the line is no verdict, an error
@@ -318,7 +319,7 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
     };
     // The whole report goes in a file of its own, which the manager's request_audit status reads (and its wait
     // watches for): the message itself may wait in the manager's queue.
-    let report = report_file(&dir, &request, now_ms);
+    let report = report_file(&dir, &request, now_ms, &tasks.session_id);
     let report = std::fs::create_dir_all(report.parent().unwrap_or(&dir))
         .and_then(|()| std::fs::write(&report, message.trim()))
         .ok()
@@ -363,13 +364,15 @@ fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
 const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Where a verdict's whole report is kept: `audits/<request>-<at>.verdict.md` in the profile.
-fn report_file(dir: &Path, request: &str, at: i64) -> PathBuf {
-    let name: String = request
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
-        .collect();
-    dir.join("audits").join(format!("{name}-{at}.verdict.md"))
+/// Where a verdict's whole report is kept: `audits/<request>-<at>-<auditor>.verdict.md` in the profile.
+fn report_file(dir: &Path, request: &str, at: i64, auditor: &str) -> PathBuf {
+    let safe = |text: &str| -> String {
+        text.chars()
+            .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
+            .collect()
+    };
+    dir.join("audits")
+        .join(format!("{}-{at}-{}.verdict.md", safe(request), safe(auditor)))
 }
 
 /// Whether the manager was already given this verdict by a `status`.
@@ -378,14 +381,22 @@ fn was_read(entries: &[Value], verdict: &Value, manager: &str) -> bool {
         e["kind"] == "read"
             && field(e, "manager") == manager
             && field(e, "request") == field(verdict, "request")
-            && e["verdictAt"].as_i64() >= verdict["at"].as_i64()
+            && field(e, "auditor") == field(verdict, "auditor")
+            && e["verdictAt"] == verdict["at"]
     })
+}
+
+/// Marks a verdict given to its manager as read (the receipt `status` returned with it): only once the answer was
+/// written, so a cancelled or lost answer leaves it new.
+pub fn mark_read(tasks: &Tasks, receipt: &Value) -> std::io::Result<()> {
+    append(&profile(tasks), receipt)
 }
 
 /// `request_audit` with status: the project's last request, its latest verdict with the whole report, and the last
 /// authorized commit. With `wait`, it watches the ledger (where a verdict names its report file) until a verdict this
 /// manager was not given yet comes, or `limit` passes; a request that went to no auditor is not waited for. A verdict
-/// given here is marked read, so the next wait is for the next round's.
+/// given here comes with its read receipt, written once the answer is out (`mark_read`), so the next wait is for the
+/// next round's.
 fn status(
     dir: &Path,
     project: &str,
@@ -394,7 +405,7 @@ fn status(
     limit: std::time::Duration,
     cancelled: &dyn Fn() -> bool,
     now_ms: i64,
-) -> String {
+) -> (String, Option<Value>) {
     let start = std::time::Instant::now();
     loop {
         let entries = ledger_entries(dir);
@@ -404,9 +415,20 @@ fn status(
         let verdict = last.and_then(|(_, v)| v.as_ref());
         let unread = verdict.filter(|v| !was_read(&entries, v, manager));
         if !wait || unread.is_some() || !waits_for_auditor || start.elapsed() >= limit || cancelled() {
-            let report = verdict
-                .and_then(|v| v["report"].as_str())
-                .and_then(|file| std::fs::read_to_string(file).ok());
+            let (report, report_error) = match verdict.and_then(|v| v["report"].as_str()) {
+                Some(file) => match std::fs::read_to_string(file) {
+                    Ok(text) => (Some(text), None),
+                    Err(e) => (
+                        None,
+                        Some(format!("The report file {file} could not be read ({e}): call again.")),
+                    ),
+                },
+                None if verdict.is_some() => (
+                    None,
+                    Some("Reframe kept no report file for this verdict: it came as a message.".to_owned()),
+                ),
+                None => (None, None),
+            };
             let note = match (unread, verdict) {
                 (Some(_), _) => {
                     "A new verdict. The same report may also come to you as a message: it is not another verdict."
@@ -419,23 +441,25 @@ fn status(
                 (None, Some(_)) => "No verdict newer than the one you were already given.".to_owned(),
                 (None, None) => String::new(),
             };
-            if let Some(v) = unread {
-                let _ = append(
-                    dir,
-                    &json!({ "kind": "read", "at": now_ms, "manager": manager, "request": field(v, "request"),
-                        "verdictAt": v["at"] }),
-                );
-            }
-            return json!({
+            // An unreadable report is not given: the verdict stays new.
+            let receipt = unread
+                .filter(|_| report_error.is_none() || verdict.is_some_and(|v| v["report"].is_null()))
+                .map(|v| {
+                    json!({ "kind": "read", "at": now_ms, "manager": manager, "request": field(v, "request"),
+                    "auditor": field(v, "auditor"), "verdictAt": v["at"] })
+                });
+            let answer = json!({
                 "project": project,
                 "request": last.map(|(r, _)| r),
                 "verdict": verdict,
                 "report": report,
+                "reportError": report_error,
                 "new": unread.is_some(),
                 "note": note,
                 "lastAuthorized": last_authorized(&past),
             })
             .to_string();
+            return (answer, receipt);
         }
         std::thread::sleep(WAIT_POLL.min(limit.saturating_sub(start.elapsed())));
     }
@@ -450,13 +474,14 @@ pub fn waits(message: &Value) -> bool {
         && message["params"]["arguments"]["wait"] == true
 }
 
-/// request_audit's status with wait, for a manager thread: [`status`], ended early once `cancelled` says so.
+/// request_audit's status with wait, for a manager thread: [`status`], ended early once `cancelled` says so. The
+/// caller writes the answer, then the receipt with [`mark_read`].
 pub fn wait_status(
     tasks: &Tasks,
     arguments: &Value,
     cancelled: &dyn Fn() -> bool,
     now_ms: i64,
-) -> Result<String, String> {
+) -> Result<(String, Option<Value>), String> {
     let project = arguments
         .get("project")
         .and_then(Value::as_str)
@@ -668,15 +693,11 @@ pub fn request(
     let past = history(&entries, project, &tasks.session_id);
     if arguments.get("status").and_then(Value::as_bool) == Some(true) {
         let wait = arguments.get("wait").and_then(Value::as_bool) == Some(true);
-        return Ok(status(
-            &dir,
-            project,
-            &tasks.session_id,
-            wait,
-            WAIT_LIMIT,
-            &|| false,
-            now_ms,
-        ));
+        let (answer, receipt) = status(&dir, project, &tasks.session_id, wait, WAIT_LIMIT, &|| false, now_ms);
+        if let Some(receipt) = receipt {
+            append(&dir, &receipt).map_err(|e| format!("The audit ledger could not be written ({e}): call again."))?;
+        }
+        return Ok(answer);
     }
     let head = text("head").ok_or("Give the head (the commit to ship).")?;
     let brief_file = text("brief_file").ok_or("Give brief_file, the brief's absolute path.")?;

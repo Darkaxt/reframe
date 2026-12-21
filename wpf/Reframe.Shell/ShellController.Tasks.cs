@@ -682,12 +682,16 @@ sealed partial class ShellController
     readonly Dictionary<string, int> heldShown = new();
 
     /// <summary>How many runs wait in a thread because its prompt seems to hold the user's unsent text.</summary>
-    public int HeldForUserCount(string sessionId) => pendingRuns.Values.Count(r => r.WaitedForUser && r.Task.TargetThreadId == sessionId);
+    public int HeldForUserCount(string sessionId) =>
+        InputGuard.UserOwns(sessionId) ? pendingRuns.Values.Count(r => r.WaitedForUser && r.Task.TargetThreadId == sessionId) : 0;
 
     /// <summary>Tells the windows where the number of messages held for the user's prompt changed.</summary>
     void ShowHeldForUser()
     {
-        var counts = pendingRuns.Values.Where(r => r.WaitedForUser).GroupBy(r => r.Task.TargetThreadId).ToDictionary(g => g.Key, g => g.Count());
+        // Only while the prompt is still the user's: a flag left on a run that later waited for something else (busy,
+        // paused) or went in with a batch does not count.
+        var counts = pendingRuns.Values.Where(r => r.WaitedForUser).GroupBy(r => r.Task.TargetThreadId)
+            .Where(g => InputGuard.UserOwns(g.Key)).ToDictionary(g => g.Key, g => g.Count());
         foreach (var id in heldShown.Keys.Union(counts.Keys).ToList())
         {
             var count = counts.GetValueOrDefault(id);
@@ -703,7 +707,7 @@ sealed partial class ShellController
     public void ReleaseUserHold(string sessionId)
     {
         TaskLog($"{sessionId}: the user let in the messages held for its prompt");
-        InputGuard.Forget(sessionId);
+        InputGuard.Release(sessionId);
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy && r.Task.TargetThreadId == sessionId).OrderBy(r => r.Order).ToList())
             _ = AdvanceAsync(run);
         ShowHeldForUser();

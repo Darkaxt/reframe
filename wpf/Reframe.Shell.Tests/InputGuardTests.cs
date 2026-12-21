@@ -66,6 +66,18 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void Letting_messages_in_frees_the_prompt_and_keeps_when_the_user_last_typed()
+    {
+        var t = DateTimeOffset.Now;
+        InputGuard.NoteUser("l1", "\u001b[A", t);
+        Assert.True(InputGuard.UserOwns("l1", t + InputGuard.Quiet + TimeSpan.FromSeconds(1)));
+        InputGuard.Release("l1");
+        Assert.False(InputGuard.UserOwns("l1", t + InputGuard.Quiet + TimeSpan.FromSeconds(1)));
+        Assert.Equal(t, InputGuard.LastUserKey("l1"));
+        InputGuard.Forget("l1");
+    }
+
+    [Fact]
     public void The_user_owns_the_prompt_from_the_first_key_until_it_is_sent_or_cleared()
     {
         var t = DateTimeOffset.Now;

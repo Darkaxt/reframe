@@ -211,28 +211,29 @@ fn launches_wakes_defers_and_records_verdicts() {
         status["report"].as_str().unwrap().ends_with("Criteria: ..."),
         "{status}"
     );
-    let again: Value = serde_json::from_str(&super::status(
-        &dir,
-        "Reframe",
-        "m1",
-        true,
-        std::time::Duration::ZERO,
-        &|| false,
-        2600,
-    ))
-    .unwrap();
+    let again: Value =
+        serde_json::from_str(&super::status(&dir, "Reframe", "m1", true, std::time::Duration::ZERO, &|| false, 2600).0)
+            .unwrap();
     assert_eq!(again["new"], false);
     assert!(again["note"].as_str().unwrap().contains("still runs"), "{again}");
     assert!(again["report"].is_string());
     note_verdict(&auditor, "VERDICT: BLOCK at abcdef0 for reframe-1000\nA1 blocker", 2700);
-    let next: Value =
-        serde_json::from_str(&wait_status(&manager, &json!({ "project": "Reframe" }), &|| false, 2800).unwrap())
-            .unwrap();
+    let (text, receipt) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| false, 2800).unwrap();
+    let next: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         (next["new"].as_bool(), next["verdict"]["verdict"].as_str()),
         (Some(true), Some("BLOCK"))
     );
     assert!(next["report"].as_str().unwrap().ends_with("A1 blocker"));
+    // Not read until the caller wrote the answer and its receipt: a cancelled wait leaves it new.
+    let (text, _) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| true, 2850).unwrap();
+    assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["new"], true);
+    mark_read(&manager, &receipt.unwrap()).unwrap();
+    let (text, receipt) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| true, 2860).unwrap();
+    assert_eq!(
+        (serde_json::from_str::<Value>(&text).unwrap()["new"].as_bool(), receipt),
+        (Some(false), None)
+    );
     // The follow-up round authorizes again (the base below comes from it).
     note_verdict(&auditor, &format!("VERDICT: AUTHORIZE at {sha} for reframe-1000"), 2900);
     assert!(waits(

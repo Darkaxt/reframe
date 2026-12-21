@@ -179,6 +179,24 @@ public static class InputGuard
         changed?.TrySetResult();
     }
 
+    /// <summary>The user says the prompt holds nothing of theirs (the key count can be wrong): it is free once the quiet
+    /// time after their last key has passed. When they last typed is kept (other checks read it).</summary>
+    public static void Release(string sessionId)
+    {
+        TaskCompletionSource? changed = null;
+        lock (Gate)
+        {
+            if (Drafts.TryGetValue(sessionId, out var draft))
+            {
+                draft.Chars = 0;
+                draft.Unknown = false;
+                changed = draft.Changed;
+                draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            }
+        }
+        changed?.TrySetResult();
+    }
+
     /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
     public static List<string> Unsent()
     {
