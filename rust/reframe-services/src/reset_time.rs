@@ -53,12 +53,16 @@ pub fn boost(text: &str, published: f64) -> Option<(f64, Option<f64>)> {
                         | "costs"
                 )
             );
-        (!named_or_cost).then(|| multiplier(&words[i])).flatten()
+        if named_or_cost {
+            None
+        } else {
+            multiplier(&words[i])
+        }
     })?;
     let until = sentences(text)
         .into_iter()
         .find_map(|sentence| {
-            let words = words(sentence);
+            let words = self::words(sentence);
             let i = words
                 .iter()
                 .position(|w| matches!(w.as_str(), "until" | "till" | "through" | "thru"))?;
