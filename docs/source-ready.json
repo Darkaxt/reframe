@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "fd642a3e51466e7cc64f510d13b5718a80cc6a99",
+  "sourceBase": "b1277d20796e31c55205f08aa1ff7f2d8addb83b",
   "scope": "Feed lines say what kind of event they are",
   "inputHashes": [
     {
@@ -26,11 +26,11 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
-      "sha256": "0dfc1f246bee0b4e1d438bf1bb6f09ff83981df26c6b9ef77235347e38f72aba"
+      "sha256": "3d32ea1bd3a805f72786cd7695b4b578818be78281f468e531a74ee3dfa617a8"
     },
     {
       "file": "wpf/Reframe.Shell/QuotaPanel.cs",
-      "sha256": "523198da61f38a2e15a2655f14aebf2202761ae97008fd0c0ed92fb0066cd2c7"
+      "sha256": "405b702100f0849f54c15b7d68b786b3b9794ef8230e6114bf0bca381637f337"
     }
   ],
   "checksNotYetRun": [
