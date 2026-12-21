@@ -12,11 +12,12 @@ public static class SubthreadReports
         lastMessageAt is { } at && stoppedAt - at <= FinalWindow;
 
     /// <summary>A thread's report waits as restored when reframe starts: its <see cref="SessionRecord.ReportWaits"/>, or for
-    /// a state written by an older version (<see cref="SessionRecord.AwaitsReport"/> alone) its working parent's, as
-    /// having worked. Waits of threads that no longer exist are dropped.</summary>
+    /// a state written by an older version (<see cref="SessionRecord.AwaitsReport"/> alone) its working parent's, not
+    /// worked on yet: an older version never restored them, so what it kept may be long done or still held, and only the
+    /// thread's next work decides. Waits of threads that no longer exist are dropped.</summary>
     public static List<ReportWait> Restored(SessionRecord record, IReadOnlyDictionary<string, SessionRecord> sessions)
     {
-        var waits = record.ReportWaits ?? (record.AwaitsReport == true ? [new ReportWait { Started = true }] : []);
+        var waits = record.ReportWaits ?? (record.AwaitsReport == true ? [new ReportWait()] : []);
         return [.. waits.Where(w => w.To is null ? SidebarDrop.ShownParent(record, sessions) is not null : w.To != record.Id && sessions.ContainsKey(w.To)).GroupBy(w => w.To ?? "").Select(g => g.Last())];
     }
 

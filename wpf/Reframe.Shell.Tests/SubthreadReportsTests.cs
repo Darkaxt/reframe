@@ -80,7 +80,7 @@ public class SubthreadReportsTests
     }
 
     [Fact]
-    public void An_older_states_wait_is_its_working_parents_as_having_worked()
+    public void An_older_states_wait_is_its_working_parents_not_worked_on_yet()
     {
         var sessions = new Dictionary<string, SessionRecord>
         {
@@ -92,7 +92,7 @@ public class SubthreadReportsTests
 
         var old = Assert.Single(SubthreadReports.Restored(sessions["old"], sessions));
         Assert.Null(old.To);
-        Assert.True(old.Started);
+        Assert.Null(old.Started);
         Assert.Empty(SubthreadReports.Restored(sessions["orphan"], sessions));
         var twice = Assert.Single(SubthreadReports.Restored(sessions["twice"], sessions));
         Assert.True(twice.Started);

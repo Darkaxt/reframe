@@ -110,16 +110,14 @@ sealed partial class ShellController
             var restored = SubthreadReports.Restored(record, State.Sessions);
             if (restored.Count == 0 && record.ReportWaits is null && record.AwaitsReport is null) continue;
             var status = Runs(record.Id) ? StatusOf(record.Id) : "ended";
-            // An older version's wait for a thread whose first prompt it kept unsent: that prompt's work, not done yet.
-            if (record.ReportWaits is null && Held.Any(m => m.TargetId == record.Id && m.AskerId == ""))
-                foreach (var wait in restored) wait.Started = null;
             if (restored.Any(w => w.Started != true && w.ArmedAt is not null))
             {
                 var written = TranscriptOf(record) is { } file && File.Exists(file) ? new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeMilliseconds() : 0;
                 foreach (var wait in restored.Where(w => w.Started != true && w.ArmedAt is { } armed && (status is "busy" or "background" || written > armed)))
                     wait.Started = true;
-                // No sign it was taken: let go now, before a resumed thread's own turns could pass for it.
-                restored.RemoveAll(w => w.Started != true && w.ArmedAt is not null);
+                // No sign it was taken, and a new process will start for it: let go now, before its own turns (a
+                // Gemini thread's starting turn) could pass for it. A client that survived the reload keeps it.
+                if (!Runs(record.Id)) restored.RemoveAll(w => w.Started != true && w.ArmedAt is not null);
             }
             record.ReportWaits = restored;
             SaveWaits(record);
@@ -187,9 +185,11 @@ sealed partial class ShellController
         if (due.Count == 0) return;
         waits.RemoveAll(due.Contains);
         SaveWaits(child);
-        // Those that got no report: a message to them shortly before the stop was one.
+        // Those that got no report: a message to them shortly before the stop was one, unless a newer message was
+        // written in between (its work is what the stop ends).
         due.RemoveAll(w => SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
-            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now));
+            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now)
+            && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())));
         if (due.Count == 0) return;
         var name = StateValues.SessionLabel(child.Name, child.ClaudeName, child.Cwd);
         // Read before deciding who is told (read now, before a resumed thread's starting turn writes to it).
