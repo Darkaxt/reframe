@@ -846,7 +846,7 @@ sealed partial class ShellController
                         }
                     }
                     if (typed != Typed.Yes) typedInto.Remove(record.Id);
-                    if (typed == Typed.No) batch.ForEach(DisarmReport);
+                    if (typed == Typed.No) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
                     if (typed == Typed.Held)
                     {
                         // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue

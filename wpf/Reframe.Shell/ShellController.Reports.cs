@@ -56,8 +56,10 @@ sealed partial class ShellController
     void DisarmReport(PendingRun run)
     {
         if (run.ArmedAt is not { } armed || !State.Sessions.TryGetValue(run.Task.TargetThreadId, out var record) || record.ReportWaits is not { } waits) return;
-        foreach (var wait in waits.Where(w => w.ArmedAt == armed && w.Started == true)) wait.ArmedAt = run.PriorArmedAt;
-        waits.RemoveAll(w => w.ArmedAt == armed && w.Started != true);
+        // Its own wait only (the sender's, or the working parent's), undone in the reverse order of a batch's arms.
+        var to = run.Awaits == "sender" ? run.AskerId : null;
+        foreach (var wait in waits.Where(w => w.To == to && w.ArmedAt == armed && w.Started == true)) wait.ArmedAt = run.PriorArmedAt;
+        waits.RemoveAll(w => w.To == to && w.ArmedAt == armed && w.Started != true);
         SaveWaits(record);
     }
 
@@ -184,7 +186,12 @@ sealed partial class ShellController
         else if (Stopped(status) && waits.Any(w => w.Started == true))
         {
             var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-            foreach (var wait in waits.Where(w => w.Started == true)) wait.StoppedAt ??= now;
+            foreach (var wait in waits.Where(w => w.Started == true && w.StoppedAt is null))
+            {
+                // Its first stop since: a message taken while it was busy (no busy event) voids the reply before it.
+                wait.StoppedAt = now;
+                VoidOlderReply(wait);
+            }
             SaveWaits(record);
             _ = PassLastTurnAsync(sessionId, Stop(sessionId), restored: false);
         }
