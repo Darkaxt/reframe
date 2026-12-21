@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "936c00aeb4b3720b283f2d6119c84aa9740f11af",
+  "sourceBase": "b13f4b2db8fa0e087c09b6f282fe7fc84d32128d",
   "scope": "Claude threads run Opus 5.6 and Sonnet 5.6",
   "inputHashes": [
     {
@@ -34,7 +34,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
-      "sha256": "17dfb43086f974b602dec15f5b9687e82ed0c5b76f4ecac8d6439bd697cb8741"
+      "sha256": "9a3ecd93e91f8a0fcd0af52ff2287cede8e7d03eca8df6f3b5d9ac46dc6a9bf7"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ModelBadgeTests.cs",
@@ -42,7 +42,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ModelSyncTests.cs",
-      "sha256": "f91913a6529c1ab5d3582656be70ef7fcb8130f9b74982cbfff64f80317aa49f"
+      "sha256": "58a4d17d8c4f272825f08427f97dc711d0266a6b0138f7ef4876d7f4efe18ac8"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
