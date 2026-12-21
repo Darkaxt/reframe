@@ -13,6 +13,7 @@ pub mod cleanup;
 pub mod history;
 pub mod launch;
 pub mod quota;
+pub mod reset_time;
 pub mod spawn_plan;
 pub mod state;
 pub mod usage;
