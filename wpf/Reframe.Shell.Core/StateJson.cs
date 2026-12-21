@@ -74,7 +74,7 @@ public static class StateJson
             Opt(o, "openedBy", s.OpenedBy);
             Opt(o, "sidebarParent", s.SidebarParent);
             Opt(o, "awaitsReport", s.AwaitsReport);
-            if (s.ReportWaits is { Count: > 0 } waits) o["reportWaits"] = new JsonArray(waits.Select(w.ReportWait).ToArray());
+            if (s.ReportWaits is { Count: > 0 } waits) o["reportWaits"] = new JsonArray(waits.Select(ReportWait).ToArray());
             Opt(o, "goal", s.Goal);
             Opt(o, "goalSent", s.GoalSent);
             Opt(o, "notify", s.Notify);

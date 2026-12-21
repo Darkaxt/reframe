@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d166cb6aecb21c1998161f73e4007bbd15d3057e",
+  "sourceBase": "47b84c9159fd05101412496cca63d381cbedd629",
   "scope": "Gemini tools after a resume; expect_report for peers; dragging makes a child",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.242.md",
-      "sha256": "2c5aa8118d46729f53b1a14131cf3d0a4600de8f9e2e4c5ec575edc44a122b42"
+      "sha256": "7d0f70320f807a207fd8ab84a2f92bb8933e7b3d27bbcab1ec517fda621b2787"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -26,35 +26,71 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/AppState.cs",
-      "sha256": "268bf7e8a5e67ed385134cb33341baf7c641e0924059410aa6699e69692c8519"
+      "sha256": "65cf20ecc7307b3e6aba2bbd2bcd67340c81132d20e8de17e0721ada5889c209"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/HeldMessages.cs",
+      "sha256": "627972fdb012b8940e9147d47afdbd4fefda38b9eb55116d590d9eb87f162ba3"
     },
     {
       "file": "wpf/Reframe.Shell.Core/StateJson.cs",
-      "sha256": "2ef4a4bfb00adc21bbf0988a31d737a08bc32368e37f9dd38d016ddcd9d905a1"
+      "sha256": "3f2d6ce50ea417bd996da03b659d4645ebe02621c77be2af148cc856d3501de7"
     },
     {
       "file": "wpf/Reframe.Shell.Core/StateParser.cs",
-      "sha256": "7b718397275fc22f11de1244b6bdf41dd9fb44e36a7631b4ff0b27654aa4175d"
+      "sha256": "5ed1e3cc0de45494a266f2e9958fcdb969389484ada3eec73a05e6ac49bb1b11"
     },
     {
       "file": "wpf/Reframe.Shell.Core/SubthreadReports.cs",
-      "sha256": "6f1064130ef6825faa9d2699c61b4439ea7fd850f6a41efc1065911efe1dc675"
+      "sha256": "4ac90648aa9dbbfed1eaa40cfc33803962df4911ae9acf09800157df09d63029"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ThreadGoals.cs",
+      "sha256": "d2648f3f90aa1efaa316591ce9ec14365406f3c5f077ae50100acd9e9fd8c066"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/SubthreadReportsTests.cs",
-      "sha256": "347ef127af57889d85f0384311f718ba7739879c7755d081e2a2a0ee636f9fb4"
+      "sha256": "a86c28601925555e716bfe8a75f3dbf5c52723d58867de585439bfb334bb578c"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ThreadGoalsTests.cs",
+      "sha256": "36e1d783ddf1ac160a6cd7868f061e345ddf5f652641eb05af47a61025b3d6f8"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.FirstPrompts.cs",
-      "sha256": "44a507d6a36a66fbdbeaf16128cabf815c8522333d51731454320e629f3c831f"
+      "sha256": "bb5c43f5ce7fd142a3d959c1e85014b2c106cce175c8bf45b7ebb63574fa8920"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Goals.cs",
+      "sha256": "c800e63d5abee4e3401b493c124ceb1bfbe6d10b648670373cb7d7988bac7b75"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Move.cs",
+      "sha256": "9d4b1764972bc9c1ae2db523f403fff33feb1d7694c6927a5c26159e008b42b5"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Rename.cs",
+      "sha256": "e45e18b5ee8f0538ccf6e9798b799d3975eec480ce65892f2beabb07ac27798e"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Reports.cs",
-      "sha256": "06ad04456ddf489cec53e58b0e2110a5f65daffe2cef1027f848976da7205279"
+      "sha256": "f74705a886b8548078541df4af65553be87ffa0efb666fd493c0e0e807a74800"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "3f601b1b29a0d294691d2952eaae2c15d4927031e6bd4ad908123ed69dbe58aa"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "a51a85770488605a0fa7e0dda5a23850a93d3aadcd4a6d679437cecd61982ba8"
+      "sha256": "537729f2adfaeaea456f9693aadbc6a6b4cef27da62a21c06d62807b91b5e6de"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.ThreadModels.cs",
+      "sha256": "c2b4db1b7dd051802407ce5c73f812b78ebaf3e3682890d6b0013b8aebf93296"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.TurnErrors.cs",
+      "sha256": "3ff9204d84c25e8ac96ab7719cb8d34031e18439410ba65cfc4c90cc323de395"
     }
   ],
   "checksNotYetRun": [
