@@ -71,8 +71,11 @@ public class InputGuardTests
         var t = DateTimeOffset.Now;
         InputGuard.NoteUser("l1", "\u001b[A", t);
         Assert.True(InputGuard.UserOwns("l1", t + InputGuard.Quiet + TimeSpan.FromSeconds(1)));
-        InputGuard.Release("l1");
-        Assert.False(InputGuard.UserOwns("l1", t + InputGuard.Quiet + TimeSpan.FromSeconds(1)));
+        InputGuard.ReleaseDraft("l1");
+        Assert.False(InputGuard.UserOwns("l1", t));
+        InputGuard.NoteUser("l1", "x", t);
+        Assert.True(InputGuard.UserOwns("l1", t));
+        InputGuard.ReleaseDraft("l1");
         Assert.Equal(t, InputGuard.LastUserKey("l1"));
         InputGuard.Forget("l1");
     }

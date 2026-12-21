@@ -248,9 +248,16 @@ fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manage
 }
 
 fn ledger_entries(dir: &Path) -> Vec<Value> {
-    std::fs::read_to_string(dir.join(LEDGER))
-        .map(|text| text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect())
-        .unwrap_or_default()
+    read_ledger(dir).unwrap_or_default()
+}
+
+/// The ledger's entries; a missing ledger is empty, another read error is one.
+fn read_ledger(dir: &Path) -> std::io::Result<Vec<Value>> {
+    match std::fs::read_to_string(dir.join(LEDGER)) {
+        Ok(text) => Ok(text.lines().filter_map(|l| serde_json::from_str(l).ok()).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e),
+    }
 }
 
 fn append(dir: &Path, entry: &Value) -> std::io::Result<()> {
@@ -364,15 +371,22 @@ fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
 const WAIT_LIMIT: std::time::Duration = std::time::Duration::from_secs(25 * 60);
 const WAIT_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// Where a verdict's whole report is kept: `audits/<request>-<at>-<auditor>.verdict.md` in the profile.
+/// Where a verdict's whole report is kept: `audits/<request>-<at>-<auditor>-<process>-<n>.verdict.md` in the profile,
+/// one file per verdict (the receipt names it too).
 fn report_file(dir: &Path, request: &str, at: i64, auditor: &str) -> PathBuf {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let safe = |text: &str| -> String {
         text.chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
             .collect()
     };
-    dir.join("audits")
-        .join(format!("{}-{at}-{}.verdict.md", safe(request), safe(auditor)))
+    dir.join("audits").join(format!(
+        "{}-{at}-{}-{}-{n}.verdict.md",
+        safe(request),
+        safe(auditor),
+        std::process::id()
+    ))
 }
 
 /// Whether the manager was already given this verdict by a `status`.
@@ -383,6 +397,7 @@ fn was_read(entries: &[Value], verdict: &Value, manager: &str) -> bool {
             && field(e, "request") == field(verdict, "request")
             && field(e, "auditor") == field(verdict, "auditor")
             && e["verdictAt"] == verdict["at"]
+            && field(e, "report") == field(verdict, "report")
     })
 }
 
@@ -408,7 +423,14 @@ fn status(
 ) -> (String, Option<Value>) {
     let start = std::time::Instant::now();
     loop {
-        let entries = ledger_entries(dir);
+        let entries = match read_ledger(dir) {
+            Ok(entries) => entries,
+            Err(e) => {
+                let answer = json!({ "project": project, "ledgerError": format!(
+                    "The audit ledger could not be read ({e}): call again.") });
+                return (answer.to_string(), None);
+            }
+        };
         let past = history(&entries, project, manager);
         let last = past.last();
         let waits_for_auditor = last.is_some_and(|(r, _)| matches!(field(r, "decision"), "launch" | "wake"));
@@ -446,7 +468,7 @@ fn status(
                 .filter(|_| report_error.is_none() || verdict.is_some_and(|v| v["report"].is_null()))
                 .map(|v| {
                     json!({ "kind": "read", "at": now_ms, "manager": manager, "request": field(v, "request"),
-                    "auditor": field(v, "auditor"), "verdictAt": v["at"] })
+                    "auditor": field(v, "auditor"), "verdictAt": v["at"], "report": v["report"] })
                 });
             let answer = json!({
                 "project": project,

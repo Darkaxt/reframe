@@ -81,21 +81,28 @@ pub fn run(args: &[String]) -> i32 {
             std::thread::spawn(move || {
                 let result =
                     crate::audit::wait_status(&tasks, &arguments, &|| flag.load(Ordering::Relaxed), tasks::now_ms());
-                let (result, receipt) = match result {
-                    Ok((text, receipt)) => (text_result(false, &text), receipt),
-                    Err(text) => (text_result(true, &text), None),
-                };
-                // A cancelled request is not answered (MCP); the cancel is checked under the output's lock, and the
-                // verdict counts as given only once its answer is out.
-                let written = {
+                // A cancelled request is not answered (MCP) and its verdict stays new: the cancel is checked under
+                // the output's lock, and the receipt is written there just before the answer (so a next call sees it).
+                {
                     let mut out = stdout.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                    !flag.load(Ordering::Relaxed)
-                        && writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result }))
-                            .and_then(|_| out.flush())
-                            .is_ok()
-                };
-                if let (true, Some(receipt)) = (written, receipt) {
-                    let _ = crate::audit::mark_read(&tasks, &receipt);
+                    if !flag.load(Ordering::Relaxed) {
+                        let result = match result {
+                            Ok((mut text, Some(receipt))) => {
+                                if let Err(e) = crate::audit::mark_read(&tasks, &receipt) {
+                                    let mut answer: Value = serde_json::from_str(&text).unwrap_or_default();
+                                    answer["receiptError"] = json!(format!(
+                                        "Reframe could not record this verdict as given ({e}): a next wait returns it again."
+                                    ));
+                                    text = answer.to_string();
+                                }
+                                text_result(false, &text)
+                            }
+                            Ok((text, None)) => text_result(false, &text),
+                            Err(text) => text_result(true, &text),
+                        };
+                        let _ = writeln!(out, "{}", json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+                            .and_then(|_| out.flush());
+                    }
                 }
                 waiting
                     .lock()

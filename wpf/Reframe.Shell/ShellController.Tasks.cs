@@ -678,46 +678,13 @@ sealed partial class ShellController
         if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
     }
 
-    /// <summary>The threads' marks of messages held for the user's prompt (<see cref="HeldForUserCount"/>), as shown.</summary>
-    readonly Dictionary<string, int> heldShown = new();
-
-    /// <summary>How many runs wait in a thread because its prompt seems to hold the user's unsent text.</summary>
-    public int HeldForUserCount(string sessionId) =>
-        InputGuard.UserOwns(sessionId) ? pendingRuns.Values.Count(r => r.WaitedForUser && r.Task.TargetThreadId == sessionId) : 0;
-
-    /// <summary>Tells the windows where the number of messages held for the user's prompt changed.</summary>
-    void ShowHeldForUser()
-    {
-        // Only while the prompt is still the user's: a flag left on a run that later waited for something else (busy,
-        // paused) or went in with a batch does not count.
-        var counts = pendingRuns.Values.Where(r => r.WaitedForUser).GroupBy(r => r.Task.TargetThreadId)
-            .Where(g => InputGuard.UserOwns(g.Key)).ToDictionary(g => g.Key, g => g.Count());
-        foreach (var id in heldShown.Keys.Union(counts.Keys).ToList())
-        {
-            var count = counts.GetValueOrDefault(id);
-            if (heldShown.GetValueOrDefault(id) == count) continue;
-            if (count == 0) heldShown.Remove(id);
-            else heldShown[id] = count;
-            foreach (var window in windows.Values) window.HeldForUser(id, count);
-        }
-    }
-
-    /// <summary>The tile's "let in": the user says the prompt is theirs no more (Reframe follows it from the keys only,
-    /// which can be wrong), so the messages held for it go in now.</summary>
-    public void ReleaseUserHold(string sessionId)
-    {
-        TaskLog($"{sessionId}: the user let in the messages held for its prompt");
-        InputGuard.Release(sessionId);
-        foreach (var run in pendingRuns.Values.Where(r => !r.Busy && r.Task.TargetThreadId == sessionId).OrderBy(r => r.Order).ToList())
-            _ = AdvanceAsync(run);
-        ShowHeldForUser();
-    }
-
     async Task AdvanceAsync(PendingRun run)
     {
         // A caller holding a run across a wait (another thread's message to its sender first) may find it given or
         // replaced meanwhile: only the run still waiting under its id, and not being given, goes on.
         if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run) return;
+        // Set again below only while the user holds the thread's prompt (a pause or a busy thread holds it otherwise).
+        run.WaitedForUser = false;
         if (Quitting)
         {
             if (KeepSafely(run)) SaveHeld();
@@ -817,7 +784,6 @@ sealed partial class ShellController
                     run.WaitedForUser = true;
                     return;
                 }
-                run.WaitedForUser = false;
                 if (CanTypeInNow(record))
                 {
                     typedInto[record.Id] = DateTimeOffset.Now;
