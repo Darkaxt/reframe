@@ -515,6 +515,7 @@ fn message_tool() -> Value {
                 "message": { "type": "string", "description": "What it should do or know: stand-alone, as it does not know why you write." },
                 "wake": { "type": "boolean", "description": "Resume the thread now if it has ended. False by default: it gets the message when it next starts." },
                 "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Only the thread of that name running on these models, when several share the name." },
+                "expect_report": { "type": "boolean", "description": "Whether you expect it to answer you with message_thread. true for a thread not listed under you: if it stops without answering, Reframe tells you. Threads listed under you in the sidebar (those you opened, unless the user dragged them elsewhere, and those the user dragged under you) are followed by default (their last turn comes to you); false for a message that needs no answer." },
             },
             "required": ["name", "message"],
         },
@@ -610,11 +611,12 @@ fn wake(arguments: &Value, resume: bool, post: &mut dyn FnMut(&[u8]) -> bool) ->
         Some(p @ ("openai" | "claude" | "gemini")) => Some(p),
         Some(_) => return text_result(true, "provider is one of openai, claude or gemini."),
     };
-    if !post(
-        json!({ "wake": name, "message": message, "resume": resume, "provider": provider })
-            .to_string()
-            .as_bytes(),
-    ) {
+    let mut request = json!({ "wake": name, "message": message, "resume": resume, "provider": provider });
+    // Only when given: without it an opener awaits its subthread's report, others nothing.
+    if let Some(expect) = arguments.get("expect_report").and_then(Value::as_bool) {
+        request["expect_report"] = json!(expect);
+    }
+    if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe's host did not take the request (is Reframe running?).");
     }
     text_result(
@@ -703,8 +705,8 @@ fn move_tool() -> Value {
             you opened for another project, which started in your folder. Its conversation's files move to that folder's \
             Claude Code project, its folder becomes that one (its scheduled tasks stay with it), and a running thread \
             resumes its own conversation there; a busy one is refused, ask again once it is idle. Only to a folder Claude \
-            Code already trusts (a thread works or worked there). A thread you did not open moves only after the user \
-            agrees in Reframe's window. A message tells you the outcome, with its new transcript's path.",
+            Code already trusts (a thread works or worked there). A thread not listed under you (those you opened, unless the \
+            user dragged them elsewhere) moves only after the user agrees in Reframe's window. A message tells you the outcome, with its new transcript's path.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -739,7 +741,7 @@ fn move_thread(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value 
 fn rename_tool() -> Value {
     json!({
         "name": "rename_thread",
-        "description": "Rename another Reframe thread (Claude, ChatGPT or Gemini), for example one you opened whose name             no longer fits its work. Reframe's list and tile show the new name, message_thread and close_thread reach it             by it, and a running Claude Code is told it with /rename once it is idle. A thread you did not open is             renamed only after the user agrees in Reframe's window. A message tells you the outcome.",
+        "description": "Rename another Reframe thread (Claude, ChatGPT or Gemini), for example one you opened whose name             no longer fits its work. Reframe's list and tile show the new name, message_thread and close_thread reach it             by it, and a running Claude Code is told it with /rename once it is idle. A thread not listed under you is             renamed only after the user agrees in Reframe's window. A message tells you the outcome.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -761,7 +763,7 @@ const GOAL_DESCRIPTION: &str = "A goal: the condition that must hold before the 
 fn goal_tool() -> Value {
     json!({
         "name": "set_goal",
-        "description": "Set, change or clear the goal of a Reframe thread you opened (or the manager thread for any): the \
+        "description": "Set, change or clear the goal of a Reframe thread listed under you (one you opened, unless the user dragged it elsewhere, or one the user dragged under you; the manager thread: any): the \
             condition that must hold before it may stop (see open_thread's goal). A running thread gets it as /goal at \
             once (a Gemini thread when it is next idle); one not running, when it next starts. An empty goal clears it. \
             A thread does not set or clear its own goal: its client's goal check decides when it holds. A message tells \
@@ -809,7 +811,7 @@ fn set_goal(arguments: &Value, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
 fn model_tool() -> Value {
     json!({
         "name": "set_thread_model",
-        "description": "Change the model or reasoning effort of a Reframe thread you opened (or the manager thread for             any), for example a reviewer opened at the wrong effort. Give model, reasoning_effort or both; the same             names as open_thread's. The thread keeps its conversation: a running Claude or ChatGPT thread is given             /model and /effort once it is idle; a running Gemini thread (its effort is part of agy's model id) is             restarted on the new model once it is idle and resumes its conversation; a thread not running starts with             it next time. list_threads shows each thread's model and effort. A message tells you the outcome.",
+        "description": "Change the model or reasoning effort of a Reframe thread listed under you (or the manager thread for             any), for example a reviewer opened at the wrong effort. Give model, reasoning_effort or both; the same             names as open_thread's. The thread keeps its conversation: a running Claude or ChatGPT thread is given             /model and /effort once it is idle; a running Gemini thread (its effort is part of agy's model id) is             restarted on the new model once it is idle and resumes its conversation; a thread not running starts with             it next time. list_threads shows each thread's model and effort. A message tells you the outcome.",
         "inputSchema": {
             "type": "object",
             "properties": {

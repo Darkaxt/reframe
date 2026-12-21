@@ -299,7 +299,6 @@ sealed partial class ShellController
                 BackgroundStatusChanged(listed.SessionId);
                 WakeupStatusChanged(listed.SessionId);
             }
-            if (Writable) RestoreAwaitedReports();
         }
         catch (HostServiceException e)
         {
@@ -357,6 +356,8 @@ sealed partial class ShellController
         }
         var shown = ShellWindows.WindowsToShow(State.Windows).Select(w => w.Id).ToHashSet();
         foreach (var w in State.Windows.ToList()) Open(w, !hidden && shown.Contains(w.Id));
+        // With the state and every host's sessions known, before a resumed thread can start a new turn.
+        if (Writable && Fixture is null) RestoreAwaitedReports();
         ResumeSessions();
         tray = new TrayIcon(Tooltip(), TrayMenu, RunTray, () => Show(State.Windows[0].Id));
         _ = KeepTrayShownAsync();

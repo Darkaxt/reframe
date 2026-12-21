@@ -39,9 +39,12 @@ sealed partial class ShellController
 
     /// <summary>The thread's transcript and its last <paramref name="turns"/> turns (the end of the transcript, at most
     /// TranscriptReader.MaxRead, parsed off the UI thread); no file when it has no transcript yet.</summary>
+    string? TranscriptOf(SessionRecord target) =>
+        ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
+
     async Task<(string? File, string Digest)> DigestAsync(SessionRecord target, int turns)
     {
-        var file = ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
+        var file = TranscriptOf(target);
         if (file is null || !File.Exists(file)) return (null, "Its transcript was not found (it may not have started yet).");
         var digest = await System.Threading.Tasks.Task.Run(() =>
         {

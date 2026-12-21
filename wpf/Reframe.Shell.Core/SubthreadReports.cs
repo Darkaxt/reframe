@@ -11,10 +11,18 @@ public static class SubthreadReports
     public static bool Reported(DateTimeOffset? lastMessageAt, DateTimeOffset stoppedAt) =>
         lastMessageAt is { } at && stoppedAt - at <= FinalWindow;
 
-    /// <summary>The subthreads whose openers still await a report (<see cref="SessionRecord.AwaitsReport"/>), restored
-    /// when reframe starts: subthread id → opener id. An opener that no longer exists awaits nothing.</summary>
+    /// <summary>A thread's report waits as restored when reframe starts: its <see cref="SessionRecord.ReportWaits"/>, or for
+    /// a state written by an older version (<see cref="SessionRecord.AwaitsReport"/> alone) its working parent's, not
+    /// worked on yet: an older version never restored them, so what it kept may be long done or still held, and only the
+    /// thread's next work decides. Waits of threads that no longer exist are dropped.</summary>
+    public static List<ReportWait> Restored(SessionRecord record, IReadOnlyDictionary<string, SessionRecord> sessions)
+    {
+        var waits = record.ReportWaits ?? (record.AwaitsReport == true ? [new ReportWait()] : []);
+        return [.. waits.Where(w => w.To is null ? SidebarDrop.ShownParent(record, sessions) is not null : w.To != record.Id && sessions.ContainsKey(w.To)).GroupBy(w => w.To ?? "").Select(g => g.Last())];
+    }
+
+    /// <summary>Every awaited report as (thread id, awaiting thread id), as restored, the working parent resolved.</summary>
     public static IEnumerable<(string ChildId, string OpenerId)> Awaited(AppState state) =>
-        state.Sessions.Values
-            .Where(r => r.AwaitsReport == true && r.OpenedBy is { Length: > 0 } opener && state.Sessions.ContainsKey(opener))
-            .Select(r => (r.Id, r.OpenedBy!));
+        state.Sessions.Values.SelectMany(r => Restored(r, state.Sessions)
+            .Select(w => w.To ?? SidebarDrop.ShownParent(r, state.Sessions)).OfType<string>().Select(to => (r.Id, to)));
 }

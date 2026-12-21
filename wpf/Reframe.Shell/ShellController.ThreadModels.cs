@@ -35,7 +35,7 @@ sealed partial class ShellController
         if (matches.Count == 0) return "not changed: no other thread has that name (a thread does not change its own model)";
         if (matches.Count > 1) return "not changed: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
         var target = matches[0];
-        if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread)) return "not changed: only the thread that opened it (or the manager thread) changes its model";
+        if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread, State.Sessions)) return "not changed: only the thread it is listed under (its opener unless the user moved it) or the manager thread changes its model";
         var gemini = target.Launch.Provider == "gemini";
         var (newModel, newEffort, refusal) = ThreadModelChange.Check(target.Launch.Provider ?? "chatgpt", model, effort, ModelCatalog.Current);
         if (refusal is not null) return "not changed: " + refusal;

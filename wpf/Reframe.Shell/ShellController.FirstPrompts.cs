@@ -30,10 +30,16 @@ sealed partial class ShellController
     /// <summary>Session id → the first prompt it waits to be given.</summary>
     readonly Dictionary<string, FirstPrompt> firstPrompts = [];
 
-    void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
+    /// <summary>Every fresh agy process (a new thread, a resume, a restart) brings Reframe's tools up only once a turn
+    /// starts, so it gets the starting turn before Reframe's messages go in: a report asked for after a restart then
+    /// has message_thread. Only a thread started as new (<paramref name="requested"/>, not a resume that found no
+    /// conversation) gets its own prompt after it.</summary>
+    void AwaitToolsForFirstPrompt(SessionRecord record, string requested)
     {
-        if (record.Launch.Provider != "gemini" || mode != "new" || record.Used == true) return;
-        var waiting = firstPrompts[record.Id] = new FirstPrompt(record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
+        if (record.Launch.Provider != "gemini") return;
+        // A brief kept as a held message or queued (KeepPendingMessages, a pause) is no longer its InitialPrompt.
+        var fresh = requested == "new" && record.Used != true;
+        var waiting = firstPrompts[record.Id] = new FirstPrompt(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
 
@@ -67,8 +73,28 @@ sealed partial class ShellController
                 TaskLog($"first prompt: {sessionId} is in use already; no starting message");
                 return;
             }
+            // Its own prompt waits and it works already (the user sent a message): that turn brings the tools up (a
+            // starting message would only be lost in it); the prompt goes in once it has ended. A draft only waits:
+            // the starting message is typed in once the user sends or clears it.
+            if (waiting.Text is not null && StatusOf(sessionId) == "busy")
+            {
+                waiting.Started = true;
+                waiting.SeenBusy = true;
+                TaskLog($"first prompt: {sessionId} is in use already; its prompt follows that turn");
+                return;
+            }
             waiting.Started = true;
-            if (await TypeIntoAsync(sessionId, Starting))
+            // At its prompt with background tasks: a turn ran already (the user's), so its tools are up; the prompt goes in.
+            if (waiting.Text is not null && StatusOf(sessionId) == "background")
+            {
+                TaskLog($"first prompt: {sessionId} had a turn already; its prompt goes in");
+                await GiveFirstPromptAsync(sessionId);
+                return;
+            }
+            // Written only while this is still the thread's attempt and it is idle (the user may have sent a draft
+            // meanwhile: that turn then brings the tools up, and the prompt follows it).
+            if (await TypeInAsync(sessionId, Starting, ready: () => firstPrompts.GetValueOrDefault(sessionId) == waiting
+                && StatusOf(sessionId) == "idle") == Typed.Yes)
             {
                 TaskLog($"first prompt: {sessionId} was given the starting message" + (attempt > 1 ? $" (try {attempt})" : ""));
                 return;
@@ -127,6 +153,7 @@ sealed partial class ShellController
         {
             firstPrompts.Remove(sessionId);
             QueueNotice(record, text, "first prompt: the thread is paused");
+            GaveFirstPrompt(record);
             return;
         }
         // Still awaited until it is in: nothing else goes in with or before it.
@@ -137,6 +164,7 @@ sealed partial class ShellController
             // A long one through a file, as a long message to a thread.
             typed = await TypeInAsync(sessionId, ThroughFile(record, text, out var given));
             if (typed == Typed.Yes) MessageFileDelivered(sessionId, given);
+            if (typed == Typed.Held) GaveFirstPrompt(record);
         }
         finally
         {
@@ -148,5 +176,13 @@ sealed partial class ShellController
             Typed.Held => $"first prompt: {sessionId} could not take it yet; its first prompt waits in its queue",
             _ => $"first prompt: {sessionId} could not be given its first prompt",
         });
+    }
+
+    /// <summary>Its first prompt is a queued or held message now: a later start without a conversation (it never took
+    /// one) does not give it again.</summary>
+    void GaveFirstPrompt(SessionRecord record)
+    {
+        record.Launch.InitialPrompt = null;
+        SaveSoon();
     }
 }

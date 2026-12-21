@@ -125,6 +125,10 @@ public sealed class SessionRecord : StateObject
     /// <summary>True while its opener awaits its report (<see cref="SubthreadReports"/>): kept here so a reload or an
     /// update restart while it works does not lose the wait.</summary>
     public bool? AwaitsReport { get; set; }
+    /// <summary>The threads awaiting its report (<see cref="SubthreadReports"/>): its working parent by default, a peer
+    /// with message_thread's expect_report. Null when none; <see cref="AwaitsReport"/> is written beside it for older
+    /// versions.</summary>
+    public List<ReportWait>? ReportWaits { get; set; }
     /// <summary>Its goal (<see cref="ThreadGoals"/>): the condition that must hold before it may stop, or null.</summary>
     public string? Goal { get; set; }
     /// <summary>The goal its Claude Code was last given with /goal (null: none, or cleared).</summary>
@@ -312,6 +316,23 @@ public sealed class Preferences : StateObject
     public int? EndAfterRunMinutes { get; set; }
     public const int EndAfterRunDefault = 60;
     public int EndAfterRun => EndAfterRunMinutes ?? EndAfterRunDefault;
+}
+
+/// <summary>A thread awaiting another's report: from when its message to it was typed in.</summary>
+public sealed class ReportWait : StateObject
+{
+    /// <summary>The awaiting thread's id; null for the thread's working parent, whichever it is when the report is due
+    /// (<see cref="SidebarDrop.ShownParent"/>).</summary>
+    public string? To { get; set; }
+    /// <summary>The thread has worked since the message went in (busy): its next stop decides.</summary>
+    public bool? Started { get; set; }
+    /// <summary>When it last messaged the awaiting thread meanwhile (unix ms): its report if close to its stop.</summary>
+    public double? MessagedAt { get; set; }
+    /// <summary>When it last stopped after working (unix ms), so a reload during the check judges that stop.</summary>
+    public double? StoppedAt { get; set; }
+    /// <summary>When its message was written into the thread (unix ms): a thread that worked on it while reframe was
+    /// away shows it by a transcript written since.</summary>
+    public double? ArmedAt { get; set; }
 }
 
 public sealed class HiddenThread : StateObject

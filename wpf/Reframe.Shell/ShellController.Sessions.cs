@@ -149,10 +149,13 @@ sealed partial class ShellController
     /// <summary>Whether the thread's row may be dragged under another thread's (null: to the top level).</summary>
     public bool CanMoveInSidebar(string sessionId, string? under) => SidebarDropOf(sessionId, under, out _);
 
-    /// <summary>A thread's row dropped under another's or at the top level: only where the sidebar lists it changes.</summary>
+    /// <summary>A thread's row dropped under another's or at the top level: that thread becomes its working parent (it
+    /// gets its reports and manages it: goal, model, name, folder; none at the top level). Who opened it (and may delete it
+    /// without asking) does not change.</summary>
     public void MoveInSidebar(string sessionId, string? under)
     {
         if (!SidebarDropOf(sessionId, under, out var store) || State.Sessions[sessionId].SidebarParent == store) return;
+        // Its awaited reports follow: a working parent's wait names no thread, and is resolved when the report is due.
         State.Sessions[sessionId].SidebarParent = store;
         Save();
         ListChanged();
@@ -231,7 +234,7 @@ sealed partial class ShellController
             else window.PlaceSession(record.Id, null);
         }
         else Save();
-        await SpawnAsync(record, plan);
+        await SpawnAsync(record, plan, "new");
         return (null, null);
     }
 
@@ -291,7 +294,7 @@ sealed partial class ShellController
             {
                 if (State.Sessions.Values.LastOrDefault(r => r.OpenedBy == openerId && r.Name == watched) is { } opened)
                 {
-                    AwaitReport(opened.Id, openerId);
+                    AwaitReport(opened.Id, null);
                     // Its goal: given with /goal once its Claude Code takes input (SyncGoals), or by Reframe at each stop (Gemini).
                     if (ThreadGoals.Normalize(hook["payload"]?["goal"] is JsonValue g && g.TryGetValue<string>(out var goalText) ? goalText : null) is { } wanted) SetGoalOf(opened, wanted);
                 }
@@ -421,7 +424,7 @@ sealed partial class ShellController
                 SessionChanged(sessionId);
                 return;
             }
-            await SpawnAsync(record, plan);
+            await SpawnAsync(record, plan, mode);
         }
         catch (Exception e) when (e is HostServiceException or FormatException or IOException or UnauthorizedAccessException)
         {
@@ -636,7 +639,7 @@ sealed partial class ShellController
     }
 
     /// <summary>Writes the plan's settings file and sends the spawn; the session runs (starting) from now on.</summary>
-    async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan)
+    async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan, string requested)
     {
         if (Connection is not { IsOpen: true } connection) return;
         if (plan.SettingsFile is { } file && plan.SettingsContent is { } content)
@@ -657,7 +660,7 @@ sealed partial class ShellController
         Synthetic.Remove(record.Id);
         Log($"session start: {record.Id} {plan.Mode} in {plan.Cwd}");
         await connection.SpawnAsync(SpawnPlans.Spawn(record.Id, instance, plan));
-        AwaitToolsForFirstPrompt(record, plan.Mode);
+        AwaitToolsForFirstPrompt(record, requested);
         SessionChanged(record.Id);
     }
 }

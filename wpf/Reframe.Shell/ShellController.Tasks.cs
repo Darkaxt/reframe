@@ -38,6 +38,13 @@ sealed partial class ShellController
         /// <summary>A message_thread message without wake: held again instead of resuming its thread, should the thread
         /// end before it is typed in.</summary>
         public HeldMessage? HoldIfEnded { get; init; }
+        /// <summary><see cref="HeldMessage.Awaits"/>: whose wait for the thread's report starts as it is typed in.</summary>
+        public string? Awaits { get; init; }
+        /// <summary><see cref="HeldMessage.ReportOf"/>: dropped if its thread no longer lists the target as its parent.</summary>
+        public string? ReportOf { get; init; }
+        /// <summary>When <see cref="ArmReport"/> armed its wait, and the arm before (back if not taken).</summary>
+        public double? ArmedAt { get; set; }
+        public double? PriorArmedAt { get; set; }
         /// <summary>A watch's wake: the new item lines it brings (more merge in while it waits), typed in as
         /// <see cref="Watches.WakeText"/>. A watch's run is a saved task's run (unlike <see cref="Wake"/>).</summary>
         public List<string>? WatchItems { get; set; }
@@ -422,17 +429,23 @@ sealed partial class ShellController
         }
         // A subthread messaging its opener has reported; an opener messaging its subthread awaits its answer.
         ReportSent(askerId, matches.Select(t => t.Id));
-        foreach (var target in matches.Where(t => t.OpenedBy == askerId)) AwaitReport(target.Id, askerId);
+        // Once the message is in, its sender awaits the thread's report: a working parent unless it says expect_report:
+        // false (a message that needs no answer), a peer when it says true (told if none comes, not given the turns).
+        bool? expectReport = hook["payload"]?["expect_report"] is JsonValue er && er.TryGetValue<bool>(out var expects) ? expects : null;
         var resume = hook["payload"]?["resume"] is not JsonValue r || !r.TryGetValue<bool>(out var b) || b;
         // message_thread answers it, whatever its provider (a Gemini thread has no SendMessage).
-        var by = $"[message from the Reframe thread \"{askerName}\"; answer it with message_thread to \"{askerName}\"]";
+        var by = expectReport == false
+            ? $"[message from the Reframe thread \"{askerName}\"; it needs no answer]"
+            : $"[message from the Reframe thread \"{askerName}\"; answer it with message_thread to \"{askerName}\"]";
         var notes = new List<string>();
         if (matches.Count > 1)
             notes.Add($"{matches.Count} threads are named \"{name}\" and each gets your message: {string.Join(", ", matches.Select(t => $"[{t.Id[..6]}] ({ToolProvider(t)}, {(Runs(t.Id) ? "running" : "ended")})"))}. Give provider, or the id in brackets after the name, to reach one.");
         var runs = new List<PendingRun>();
         foreach (var target in matches)
         {
-            var kept = new HeldMessage(target.Id, name, askerId, askerName, $"{by}\n{message}", DateTimeOffset.Now.ToUnixTimeMilliseconds());
+            var awaits = target.Id == askerId || expectReport == false ? null
+                : SidebarDrop.ShownParent(target, State.Sessions) == askerId ? "parent" : expectReport == true ? "sender" : null;
+            var kept = new HeldMessage(target.Id, name, askerId, askerName, $"{by}\n{message}", DateTimeOffset.Now.ToUnixTimeMilliseconds(), Awaits: awaits);
             if (!resume && !Runs(target.Id))
             {
                 Hold(kept);
@@ -461,7 +474,7 @@ sealed partial class ShellController
         var task = new ScheduledTask($"wake-{Guid.NewGuid():N}", "heartbeat", message.TargetName, message.Text, "ACTIVE", "", message.TargetId, "important", 0, 0, new Dictionary<string, object>());
         var run = new PendingRun(task, DateTimeOffset.Now)
         {
-            Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message,
+            Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? LegacyReportOf(message),
             Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt), Continues = message.Continues,
         };
         // The messages held for a running thread (e.g. kept at the last stop, before the first tick queued them) go into
@@ -559,6 +572,7 @@ sealed partial class ShellController
             var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
             Held.Add(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", waiting.Text, now, KeptSince: now));
             firstPrompts.Remove(id);
+            GaveFirstPrompt(record);
             TaskLog($"first prompt: {id} has not had its first prompt yet; kept for the next start");
             kept++;
         }
@@ -577,7 +591,7 @@ sealed partial class ShellController
         // A Continue stays one (its thread stays paused, and it goes in first at the next start); a superseded one is dropped.
         if (run.Continues && run.Superseded) { }
         else if (run.Wake is not null)
-            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues));
+            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf));
         else if (run.WatchItems is { } items)
         {
             // Its items are kept with the watch and given again at the next start, as the watch's own run.
@@ -787,6 +801,7 @@ sealed partial class ShellController
                 }
                 if (CanTypeInNow(record))
                 {
+                    if (DropStaleReports(run)) return;
                     typedInto[record.Id] = DateTimeOffset.Now;
                     // The other messages waiting for this thread go in with this one, oldest first (one sent just now
                     // does not pass those that waited, e.g. while the thread was paused). One a minute, a busy thread
@@ -815,7 +830,11 @@ sealed partial class ShellController
                         // Checked again just before it is written (the thread may have turned busy, been paused or the
                         // shell begun to stop while it waited for its turn).
                         typed = await TypeInAsync(record.Id, string.Join("\n\n", parts), requeue: false, continues: continues,
-                            ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded), writing: () => batch.ForEach(b => b.Writing = true));
+                            ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () => batch.ForEach(b =>
+                            {
+                                b.Writing = true;
+                                ArmReport(b);
+                            }));
                     }
                     finally
                     {
@@ -827,11 +846,13 @@ sealed partial class ShellController
                         }
                     }
                     if (typed != Typed.Yes) typedInto.Remove(record.Id);
+                    if (typed == Typed.No) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
                     if (typed == Typed.Held)
                     {
                         // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue
                         // is dropped).
                         foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
+                        DiscardUnsent(files);
                         TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
                         return;
                     }
