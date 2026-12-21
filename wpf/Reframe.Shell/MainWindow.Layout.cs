@@ -398,7 +398,7 @@ public partial class MainWindow
             Child = new TextBlock { Style = S("Text12"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 300 },
         };
         Left(client, 8);
-        // The model and reasoning effort ("Opus 5.5 · high effort"): a low effort stands out.
+        // The model and reasoning effort ("Opus 5.6 · high effort"): a low effort stands out.
         var model = new Border
         {
             CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 1), VerticalAlignment = VerticalAlignment.Center,

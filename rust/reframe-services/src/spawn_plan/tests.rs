@@ -83,7 +83,13 @@ fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
         provider_settings(Some("anthropic"), Some(&tiers), None),
     ))
     .unwrap();
-    assert_eq!(anthropic["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "");
+    assert_eq!(anthropic["env"]["ANTHROPIC_DEFAULT_OPUS_MODEL"], "claude-opus-5-6[1m]");
+    assert_eq!(
+        anthropic["env"]["ANTHROPIC_DEFAULT_SONNET_MODEL"],
+        "claude-sonnet-5-6[1m]"
+    );
+    assert_eq!(anthropic["env"]["ANTHROPIC_DEFAULT_HAIKU_MODEL"], "");
+    assert_eq!(anthropic["env"]["ANTHROPIC_MODEL"], "");
     assert!(anthropic["env"].get("CLAUDE_CODE_AUTO_COMPACT_WINDOW").is_none());
     assert!(anthropic["env"].get("CLAUDE_CODE_MAX_CONTEXT_TOKENS").is_none());
     assert_eq!(model_label("gpt-6-luna"), "GPT-6 Luna");

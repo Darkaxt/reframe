@@ -2,7 +2,7 @@ using System.Text.Json.Nodes;
 
 namespace Reframe.Shell.Core;
 
-/// <summary>The model and reasoning effort a thread runs with, as its tile header shows them ("Opus 5.5 · high").</summary>
+/// <summary>The model and reasoning effort a thread runs with, as its tile header shows them ("Opus 5.6 · high").</summary>
 public sealed record ModelInUse(string? Model, string? Effort);
 
 public static class ModelBadge
@@ -21,7 +21,7 @@ public static class ModelBadge
     /// with. Null when nothing is known.</summary>
     public static (string Text, string Tooltip, bool Low)? Describe(ModelInUse? live, string? launchModel, string? launchEffort)
     {
-        var model = live?.Model ?? launchModel;
+        var model = Short(live?.Model ?? launchModel);
         // Claude Code leaves the effort out for a model it knows no levels of (a proxied one): the launch choice then.
         var effort = live?.Effort ?? launchEffort;
         if (model is null && effort is null) return null;
@@ -31,6 +31,13 @@ public static class ModelBadge
             : "as the running session reports them (its last turn)";
         return (text, $"Model and reasoning effort, {source}", effort is "low" or "minimal");
     }
+
+    /// <summary>A Claude model id the client has no display name for (one newer than it, as the tier aliases can name:
+    /// "claude-opus-5-6[1m]") as Claude Code names the ones it knows: "Opus 5.6".</summary>
+    static string? Short(string? model) =>
+        model is not null && model.StartsWith("claude-", StringComparison.OrdinalIgnoreCase)
+            ? ModelNames.Label(model[..(model.IndexOf('[') is > 0 and var b ? b : model.Length)])["Claude ".Length..]
+            : model;
 
     /// <summary>The effort (and model) of the last assistant turn in a Claude Code transcript's tail: each assistant entry
     /// carries the "effort" its request ran with. Null when the tail has none.</summary>
