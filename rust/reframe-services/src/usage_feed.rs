@@ -2,13 +2,12 @@
 //! read from its read-only `coordinator-client usage quota` (https://github.com/Darkaxt/llm-coordinator, 0.31.51 on):
 //! no fetch of our own, no account, no chat identity. Kept in `<profile>/feed.json` and read again at most every
 //! [`REREAD`] seconds (a failed read too), so the quota panel's five-minute reads do not start the client each time.
+//! When feed.json cannot be written no read is recorded, so the client is then started at each quota read.
 
 use std::cmp::Ordering;
 use std::fs;
-use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::mpsc;
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -72,7 +71,8 @@ pub fn items(answer: &Value) -> Vec<Value> {
 }
 
 /// The feed at `now` (unix seconds): the kept items, read again through `run` when the last read (or failed read) is
-/// [`REREAD`] old. A failed read keeps the items it had.
+/// [`REREAD`] old. A failed read keeps the items it had, as does an answer the client marks failed (`ok: false`) or
+/// one without providers.
 pub fn read(file: &Path, now: f64, run: impl FnOnce() -> Result<Value, String>) -> Value {
     let stored: Value = fs::read(file)
         .ok()
@@ -86,15 +86,27 @@ pub fn read(file: &Path, now: f64, run: impl FnOnce() -> Result<Value, String>) 
     if now >= last && now - last < REREAD {
         return items_of(&stored);
     }
-    let next = match run() {
+    let next = match run().and_then(checked) {
         Ok(answer) => json!({ "readAt": now, "items": items(&answer) }),
         Err(why) => json!({ "readAt": stored["readAt"], "failedAt": now, "error": why, "items": items_of(&stored) }),
     };
-    let temporary = file.with_extension("json.tmp");
-    if fs::write(&temporary, next.to_string()).is_ok() && fs::rename(&temporary, file).is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
+    let _ = crate::usage::save(file, &next);
     items_of(&next)
+}
+
+/// The answer, or Err when the client reports a failure (it answers `{"ok": false, "error": ...}` and exits 2) or the
+/// answer has no providers.
+fn checked(answer: Value) -> Result<Value, String> {
+    if answer["ok"] == Value::Bool(false) {
+        return Err(format!(
+            "coordinator-client failed: {}",
+            answer["error"].as_str().unwrap_or("no reason given")
+        ));
+    }
+    if !answer.get("quota").unwrap_or(&answer)["providers"].is_array() {
+        return Err("coordinator-client's answer has no providers".into());
+    }
+    Ok(answer)
 }
 
 fn items_of(feed: &Value) -> Value {
@@ -104,40 +116,11 @@ fn items_of(feed: &Value) -> Value {
         .unwrap_or_else(|| json!([]))
 }
 
-/// One read of `coordinator-client usage quota` (hidden), its JSON answer.
+/// One read of `coordinator-client usage quota` (hidden), its JSON answer; Err when it fails to run, exits with a
+/// failure or does not exit within [`TIMEOUT`].
 pub fn run(exe: &Path) -> Result<Value, String> {
-    let mut command = Command::new(exe);
-    command
-        .args(["usage", "quota"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000);
-    }
-    let mut child = command
-        .spawn()
-        .map_err(|e| format!("cannot start coordinator-client: {e}"))?;
-    let mut stdout = child.stdout.take().ok_or("no output pipe")?;
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        let read = (&mut stdout).take(MAX_OUTPUT).read_to_end(&mut bytes).map(|_| bytes);
-        let _ = tx.send(read);
-    });
-    let output = match rx.recv_timeout(TIMEOUT) {
-        Ok(read) => {
-            let _ = child.wait();
-            read.map_err(|e| format!("reading coordinator-client: {e}"))?
-        }
-        Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err("coordinator-client did not answer in time".into());
-        }
-    };
+    let output = crate::run_hidden(Command::new(exe).args(["usage", "quota"]), MAX_OUTPUT, TIMEOUT)
+        .map_err(|e| format!("coordinator-client: {e}"))?;
     serde_json::from_slice(&output).map_err(|e| format!("coordinator-client's answer is not JSON: {e}"))
 }
 
@@ -186,6 +169,16 @@ mod tests {
         let failed = read(&file, 1000.0 + REREAD, || Err("down".into()));
         assert_eq!(failed.as_array().unwrap().len(), 3);
         read(&file, 1000.0 + REREAD + 1.0, || panic!("retried too early"));
+        // A failure the client reports in its answer, or an answer without providers, keeps them too.
+        let reported = read(&file, 1000.0 + 2.0 * REREAD, || {
+            Ok(json!({ "ok": false, "error": "refused" }))
+        });
+        assert_eq!(reported.as_array().unwrap().len(), 3);
+        let stored: Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        assert_eq!(stored["failedAt"], 1000.0 + 2.0 * REREAD);
+        assert_eq!(stored["readAt"], 1000.0);
+        let empty = read(&file, 1000.0 + 3.0 * REREAD, || Ok(json!({ "ok": true })));
+        assert_eq!(empty.as_array().unwrap().len(), 3);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

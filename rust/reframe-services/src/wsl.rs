@@ -7,11 +7,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::Read;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use reframe_sessions::registry::looks_like_claude;
 use serde_json::{json, Value};
@@ -387,48 +386,9 @@ impl Distros {
         cmd.args(&command.prefix_args)
             .args(args)
             .env("WSL_UTF8", "1")
-            .envs(command.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            cmd.creation_flags(CREATE_NO_WINDOW);
-        }
-        let mut child = cmd.spawn().map_err(|e| e.to_string())?;
-        let mut stdout = child.stdout.take().ok_or("no output")?;
-        let (tx, rx) = mpsc::channel();
-        std::thread::spawn(move || {
-            let mut output = Vec::new();
-            let read = (&mut stdout).take(MAX_OUTPUT + 1).read_to_end(&mut output);
-            let _ = tx.send(read.ok().filter(|_| output.len() as u64 <= MAX_OUTPUT).map(|_| output));
-        });
-        let deadline = Instant::now() + timeout;
-        let output = match rx.recv_timeout(timeout) {
-            Ok(Some(output)) => output,
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("no answer".into());
-            }
-        };
-        loop {
-            if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
-                return if status.success() {
-                    Ok(decode_wsl_output(&output))
-                } else {
-                    Err(format!("wsl.exe failed ({status})"))
-                };
-            }
-            if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err("no answer".into());
-            }
-            std::thread::sleep(Duration::from_millis(20));
-        }
+            .envs(command.env.iter().map(|(k, v)| (k, v)));
+        let output = crate::run_hidden(&mut cmd, MAX_OUTPUT, timeout).map_err(|e| format!("wsl.exe: {e}"))?;
+        Ok(decode_wsl_output(&output))
     }
 }
 

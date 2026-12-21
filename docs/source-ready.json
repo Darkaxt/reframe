@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "5730944c4bfaad21ec19f459fdc6db7779bca255",
+  "sourceBase": "b693ce088862bb2d4b7f512f25cbcfff83b9b86f",
   "scope": "Reset and news feed under the quota",
   "inputHashes": [
     {

@@ -39,7 +39,7 @@ sealed class QuotaPanel : Border
         // (percentages, "resets in", the observed time of the tooltips, the feed's items and ages) changed.
         var signature = string.Join(";", shown.Select(q => $"{q.Source}@{RelativeTime.Exact(q.At)}:" + string.Join(",", q.Windows.Select(w =>
             $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))))
-            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Title}/{RelativeTime.Short(f.PublishedAt, now)}"));
+            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"));
         if (signature == shownSignature) return;
         shownSignature = signature;
         content.Children.Clear();
@@ -64,7 +64,7 @@ sealed class QuotaPanel : Border
         {
             Text = $"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}", Style = (Style)Application.Current.FindResource("Text11"),
             Foreground = B(item.News ? "warnBrush" : "accentBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 1, 6, 1),
-            ToolTip = string.Join("\n", new[] { item.Title, item.Description ?? "", RelativeTime.Exact(item.PublishedAt) }.Where(s => s.Length > 0)),
+            ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, item.Description ?? "", RelativeTime.Exact(item.PublishedAt) }.Where(s => s.Length > 0))),
         };
         AutomationProperties.SetName(row, item.Title);
         if (item.Link is { } link)
@@ -74,9 +74,9 @@ sealed class QuotaPanel : Border
             {
                 try
                 {
-                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(link) { UseShellExecute = true });
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(new Uri(link).AbsoluteUri) { UseShellExecute = true });
                 }
-                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException)
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or UriFormatException)
                 {
                     System.Diagnostics.Trace.WriteLine($"quota feed: cannot open {link}: {e.Message}");
                 }

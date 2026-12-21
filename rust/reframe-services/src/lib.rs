@@ -20,7 +20,11 @@ pub mod usage_feed;
 pub mod wsl;
 
 use std::fs;
+use std::io::Read;
 use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
 
@@ -32,6 +36,53 @@ pub fn is_absolute(path: &str) -> bool {
         Some(b'\\' | b'/') => true,
         Some(c) if c.is_ascii_alphabetic() => b.len() >= 3 && b[1] == b':' && matches!(b[2], b'\\' | b'/'),
         _ => false,
+    }
+}
+
+/// Runs `command` hidden, without input and with its errors dropped: its output; Err when it cannot start, writes more
+/// than `max_output` bytes, exits with a failure or does not exit within `timeout` (then it is killed).
+pub(crate) fn run_hidden(command: &mut Command, max_output: u64, timeout: Duration) -> Result<Vec<u8>, String> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(|e| e.to_string())?;
+    let mut stdout = child.stdout.take().ok_or("no output")?;
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let mut output = Vec::new();
+        let read = (&mut stdout).take(max_output + 1).read_to_end(&mut output);
+        let _ = tx.send(read.ok().filter(|_| output.len() as u64 <= max_output).map(|_| output));
+    });
+    let deadline = Instant::now() + timeout;
+    let output = match rx.recv_timeout(timeout) {
+        Ok(Some(output)) => output,
+        _ => {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("no answer".into());
+        }
+    };
+    loop {
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            return if status.success() {
+                Ok(output)
+            } else {
+                Err(format!("failed ({status})"))
+            };
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("no answer".into());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
