@@ -18,6 +18,11 @@ public sealed record ProviderQuota(string Source, IReadOnlyList<QuotaWindow> Win
 
 public sealed record ObservedQuota(IReadOnlyList<QuotaWindow> Windows, double At);
 
+/// <summary>An item of LLM Coordinator's reset and news feed (the host's usage_feed.rs): its provider (codex, claude,
+/// antigravity), whether it is news (else usage: a reset, an announced or possible one), title, https link, when it
+/// was published (unix ms) and description.</summary>
+public sealed record FeedItem(string Provider, bool News, string Title, string? Link, double PublishedAt, string? Description);
+
 public static class Quota
 {
     static double? Finite(JsonNode? node) =>
@@ -101,6 +106,26 @@ public static class Quota
         return quotas;
     }
 
+    /// <summary>The feed of a <c>quota.codex</c> answer's usage (<c>feed</c>); null when the host sends none (an older
+    /// one), so what is shown stays.</summary>
+    public static List<FeedItem>? ParseFeed(JsonNode? usage)
+    {
+        if (usage is not JsonObject o || o["feed"] is not JsonArray list) return null;
+        static string? Str(JsonNode? n) => n is JsonValue v && v.GetValueKind() == JsonValueKind.String ? v.GetValue<string>() : null;
+        var items = new List<FeedItem>();
+        foreach (var item in list.OfType<JsonObject>())
+        {
+            if (Str(item["provider"]) is not { } provider || Str(item["title"]) is not { Length: > 0 } title || Finite(item["publishedAt"]) is not { } at) continue;
+            var link = Str(item["link"]) is { } l && l.StartsWith("https://", StringComparison.Ordinal) ? l : null;
+            items.Add(new FeedItem(provider, Str(item["category"]) == "news", title, link, at * 1000, Str(item["description"])));
+        }
+        return items;
+    }
+
+    /// <summary>The source heading a feed item goes under: Antigravity's under its Gemini models' when shown.</summary>
+    public static string FeedSource(FeedItem item, IEnumerable<string> shown) =>
+        item.Provider != "antigravity" ? item.Provider : shown.Contains("gemini") ? "gemini" : "antigravity";
+
     /// <summary>The sources only LLM Coordinator reports: Antigravity's Gemini models and its other models.</summary>
     public static readonly string[] CoordinatorOnly = ["gemini", "antigravity"];
 
@@ -168,6 +193,9 @@ public sealed class QuotaBoard
 
     public IReadOnlyList<ProviderQuota> Shown => [.. quotas.Values.OrderBy(q => q.Source, StringComparer.Ordinal).Where(q => q.Windows.Count > 0)];
 
+    /// <summary>LLM Coordinator's reset and news feed, newest first per provider, as last read.</summary>
+    public IReadOnlyList<FeedItem> Feed { get; private set; } = [];
+
     /// <summary>Drops the windows whose reset passed by <paramref name="now"/> (ms): not reported since, they are
     /// unknown, not full. Whether the shown windows changed.</summary>
     public bool Expire(double now)
@@ -218,6 +246,11 @@ public sealed class QuotaBoard
         if (Quota.ParseCoordinatorProviders(usage).TryGetValue("claude", out var claude)
             && Quota.CoordinatorQuotaIsNewer(quotas.GetValueOrDefault("claude"), claude))
             changed |= Set(new ProviderQuota("claude", claude.Windows, claude.At));
+        if (Quota.ParseFeed(usage) is { } feed && !feed.SequenceEqual(Feed))
+        {
+            Feed = feed;
+            changed = true;
+        }
         // Shown while the Coordinator reports them: once their windows are no longer current (agy has not run since
         // they reset), they go.
         var providers = Quota.ParseCoordinatorProviders(usage);

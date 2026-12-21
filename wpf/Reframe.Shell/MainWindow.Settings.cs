@@ -181,7 +181,7 @@ public partial class MainWindow
     void ShowQuota()
     {
         quota.Expire(Now);
-        sidebar.Quota.Show(quota.Shown, Now);
+        sidebar.Quota.Show(quota.Shown, quota.Feed, Now);
     }
 
     void ShowProxy() => sidebar.Proxy.Show(shell.ProxyState, shell.ProxyAddress, shell.ProxyCheckedAt, shell.ProxyControllable, shell.ProxyBusy, shell.ProxySignedIn);

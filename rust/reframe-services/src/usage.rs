@@ -85,7 +85,7 @@ pub fn load(file: &Path) -> Value {
 }
 
 /// Written whole, through a file of its own beside it (another process may read it meanwhile), removed on failure.
-fn save(file: &Path, store: &Value) -> std::io::Result<()> {
+pub(crate) fn save(file: &Path, store: &Value) -> std::io::Result<()> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir)?;

@@ -12,6 +12,8 @@ namespace Reframe.Shell;
 /// The subscription quota at the foot of the session list (QuotaPanel.tsx, .sidebar-quota): per source, its heading and
 /// one row per window: the window's length, a 6 px bar (green, orange from 70 %, red from 90 %), the percentage and
 /// when it resets. Hidden while there is no quota. The rows' tooltips say how much is used, when it resets and as of when.
+/// Under each source, LLM Coordinator's reset and news feed for it (resets.pro): usage items in the accent colour, news
+/// in the warning colour (as its taskbar widget shows them), each opening its page when clicked.
 /// </summary>
 sealed class QuotaPanel : Border
 {
@@ -31,12 +33,13 @@ sealed class QuotaPanel : Border
 
     string? shownSignature;
 
-    public void Show(IReadOnlyList<ProviderQuota> shown, double now)
+    public void Show(IReadOnlyList<ProviderQuota> shown, IReadOnlyList<FeedItem> feed, double now)
     {
         // Every status line of a Claude session reports the quota: the rows are built again only when what they show
-        // (percentages, "resets in", the observed time of the tooltips) changed.
+        // (percentages, "resets in", the observed time of the tooltips, the feed's items and ages) changed.
         var signature = string.Join(";", shown.Select(q => $"{q.Source}@{RelativeTime.Exact(q.At)}:" + string.Join(",", q.Windows.Select(w =>
-            $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))));
+            $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))))
+            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"));
         if (signature == shownSignature) return;
         shownSignature = signature;
         content.Children.Clear();
@@ -50,7 +53,36 @@ sealed class QuotaPanel : Border
                 LineHeight = 15.4, Foreground = B("mutedBrush"), Margin = new Thickness(6, 6, 6, 4), HorizontalAlignment = HorizontalAlignment.Left,
             });
             foreach (var window in quota.Windows) content.Children.Add(Row(quota, window, now));
+            foreach (var item in feed.Where(f => Quota.FeedSource(f, shown.Select(q => q.Source)) == quota.Source)) content.Children.Add(FeedRow(item, now));
         }
+    }
+
+    /// <summary>A feed item: its age and title on one line (cut with an ellipsis), the whole text in its tooltip.</summary>
+    static TextBlock FeedRow(FeedItem item, double now)
+    {
+        var row = new TextBlock
+        {
+            Text = $"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}", Style = (Style)Application.Current.FindResource("Text11"),
+            Foreground = B(item.News ? "warnBrush" : "accentBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 1, 6, 1),
+            ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, RelativeTime.Exact(item.PublishedAt), item.Description ?? "" }.Where(s => s.Length > 0))),
+        };
+        AutomationProperties.SetName(row, item.Title);
+        if (item.Link is { } link)
+        {
+            row.Cursor = System.Windows.Input.Cursors.Hand;
+            row.MouseLeftButtonUp += (_, _) =>
+            {
+                try
+                {
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(new Uri(link).AbsoluteUri) { UseShellExecute = true });
+                }
+                catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException or UriFormatException)
+                {
+                    System.Diagnostics.Trace.WriteLine($"quota feed: cannot open {link}: {e.Message}");
+                }
+            };
+        }
+        return row;
     }
 
     /// <summary>.quota-row: columns 2.2em, 1fr, 3em and auto, 6 apart; padding 2px 6px; 11 px.</summary>

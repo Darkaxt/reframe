@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use reframe_services::adoption::{adopted_client, Hashes};
 use reframe_services::state::{StateError, StateFiles};
-use reframe_services::{launch, quota, spawn_plan, usage};
+use reframe_services::{launch, quota, spawn_plan, usage, usage_feed};
 use reframe_transcripts::overview::{self, Config as OverviewConfig, Home, OffsetFn, Overview};
 use serde_json::{json, Value};
 
@@ -100,8 +100,14 @@ impl Services {
             ("quota", "codex") => {
                 let file = self.quota_file.clone();
                 Box::new(move || {
-                    let usage = usage::quota(&file, Some(Path::new(usage::COORDINATOR_INBOX)), &usage::now, || {
+                    let mut usage = usage::quota(&file, Some(Path::new(usage::COORDINATOR_INBOX)), &usage::now, || {
                         usage::read_codex(usage::CODEX_TIMEOUT)
+                    });
+                    // LLM Coordinator's reset and news feed per provider (usage_feed.rs), shown under the quota.
+                    usage["feed"] = usage_feed::read(&file.with_file_name(usage_feed::FILE), usage::now(), || {
+                        usage_feed::client()
+                            .ok_or_else(|| "LLM Coordinator's client is not installed".to_string())
+                            .and_then(|exe| usage_feed::run(&exe))
                     });
                     let error = [&usage["codexError"], &usage["storeError"]]
                         .into_iter()
