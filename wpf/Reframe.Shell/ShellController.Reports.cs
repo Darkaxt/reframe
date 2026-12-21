@@ -1,3 +1,4 @@
+using System.IO;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
