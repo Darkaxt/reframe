@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b13f4b2db8fa0e087c09b6f282fe7fc84d32128d",
-  "scope": "Claude threads run Opus 5.6 and Sonnet 5.6",
+  "sourceBase": "dcdb189d7ac6f7158316c131d37d43f82de0d935",
+  "scope": "Limits boosts show how big they are and how long they last",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.247.md",
-      "sha256": "fe085feb2d3147e21921bb19e17f9bead384fc201624cb1958e87524db4e9a83"
+      "file": "docs/releases/v0.11.0-claudegpt.248.md",
+      "sha256": "174d3fbffaba85bdab6fddc59116f24ffc9b96f0c37d992c1b2bcf08ac0e54cc"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,35 +18,31 @@
     },
     {
       "file": "package.json",
-      "sha256": "db1dc1dad9bac5822b54a6d59eabeab4fe2d68f1231c3193e8178047d7407d20"
+      "sha256": "f49301eb684608cc8f88e8d3edb6388e9a02ade3e802d0f9d06b3712b2b01643"
     },
     {
-      "file": "rust/reframe-services/src/spawn_plan/providers.rs",
-      "sha256": "c922263338bc3f3ec4d907fc1f506e03d92e265708b69495274edc1e2e0788e1"
+      "file": "rust/reframe-services/src/reset_time.rs",
+      "sha256": "7b4fe35c6c1b8be2044faa6ee796747e5247b41422531a0c2a773982b5231784"
     },
     {
-      "file": "rust/reframe-services/src/spawn_plan/tests.rs",
-      "sha256": "33fc1d5ccf88d27d2235957f08201f4b25f6b55806c04b95477bbb9f0fc19c31"
+      "file": "rust/reframe-services/src/usage_feed.rs",
+      "sha256": "5baaca2fbdc710c07a5279238af7392a068f59c5d42243cab6da7b356c1db5ac"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ModelBadge.cs",
-      "sha256": "6875fa7e79a5bfb23cbeea412a3c0d2425f974055beb67084d46cabc6ae247bb"
+      "file": "wpf/Reframe.Shell.Core/Quota.cs",
+      "sha256": "1c96e6f46726e1607f3f5cde9fca207268720cb204db3a2f7321b4d3b955a471"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
-      "sha256": "9a3ecd93e91f8a0fcd0af52ff2287cede8e7d03eca8df6f3b5d9ac46dc6a9bf7"
+      "file": "wpf/Reframe.Shell.Core/Strings.cs",
+      "sha256": "9509d286bc4ee858c101439fd4198f4667a40a7107195f042a7fad961a61f322"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/ModelBadgeTests.cs",
-      "sha256": "be6b559d4bf6c257fed9ec575868550b0c43e50876876b7b83a5c4ce680428b1"
+      "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
+      "sha256": "57f95625adc993b9aa905eb9ef8804d14bbaea985efb105baa3079d927ae6370"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/ModelSyncTests.cs",
-      "sha256": "58a4d17d8c4f272825f08427f97dc711d0266a6b0138f7ef4876d7f4efe18ac8"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
-      "sha256": "52f7d0c1b4562c35fb8c03d5674ac37c722fa097a0fcd957fe93af9c2aad67ab"
+      "file": "wpf/Reframe.Shell/QuotaPanel.cs",
+      "sha256": "56a8c9a9ae496e4583630df00cb85c5cc5de7dccac0b6342561d3e0b77e30ba0"
     }
   ],
   "checksNotYetRun": [
