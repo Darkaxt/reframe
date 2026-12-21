@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "be7bd3f689f517aa735a79a10fa1901ad8ebe5f1",
+  "sourceBase": "48b7f43a4388428c7ca45a3f296caa5c18f82145",
   "scope": "Audit verdicts on request; held messages shown on the tile",
   "inputHashes": [
     {
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "c2a1fcd535dafa4c1e415ecd1fbee40cb04bcfbbd0f3b7fd5327d89bd9f032ac"
+      "sha256": "b44577f27bab9874057a881bcf11abedfaaac5863c5bfeee82b1c4893fbf72a3"
     },
     {
       "file": "rust/reframe-host/src/audit/tests.rs",
@@ -30,7 +30,7 @@
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "7bb99c93cf8720dbe2a47f7b2abefefa945224bd29be64f4f8831e6b943f4362"
+      "sha256": "2f4ee8695dc6b63bcac9707cb39f94bc75c5cfe538b2fdf2bf89bd05c9e21d10"
     },
     {
       "file": "rust/reframe-host/src/threads/tests.rs",
@@ -38,7 +38,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
-      "sha256": "5762b806ce8a43357cac2ad0564825c1598f550b103989108e3900d1a6933718"
+      "sha256": "77081174e1bba3815677005466c92f46a7b06770446eaeb4242f73f0557d796d"
     },
     {
       "file": "wpf/Reframe.Shell.Core/Strings.cs",
@@ -46,15 +46,19 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
-      "sha256": "ac320bccd43c57c855f187813ed0fabe9ff5bca0cff8bcd6bbfffca70d791135"
+      "sha256": "6b4b11e96128549d65207dbda3219fd9b2f5152710faf356dfeda922c0105ffc"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
       "sha256": "0db1ad2e0d9c87963c5849412ddfc3a3fc371285a64eb97dd42474b3f8f05d55"
     },
     {
+      "file": "wpf/Reframe.Shell/ShellController.Held.cs",
+      "sha256": "8a1ff33bad68166023c9d6e064158b0cc826cb7fd165109f7d12ef5466c0847d"
+    },
+    {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "8376c1709abb799da4b54972226cfcc0a3e9cdfab2591c5823ae9f5a1bc106c5"
+      "sha256": "999d77eed69eaca4d340eb5798682036d428471f17b9130885cfb981bb8fb9fc"
     }
   ],
   "checksNotYetRun": [
