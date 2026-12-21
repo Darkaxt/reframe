@@ -2,12 +2,14 @@
 //! read from its read-only `coordinator-client usage quota` (https://github.com/Darkaxt/llm-coordinator, 0.31.51 on):
 //! no fetch of our own, no account, no chat identity. Kept in `<profile>/feed.json` and read again at most every
 //! [`REREAD`] seconds (a failed read too), so the quota panel's five-minute reads do not start the client each time.
+//! The client takes 40 s or more to answer, so [`kept`] reads it on a thread of its own and the quota never waits.
 //! When feed.json cannot be written no read is recorded, so the client is then started at each quota read.
 
 use std::cmp::Ordering;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::time::Duration;
 
 use serde_json::{json, Value};
@@ -16,8 +18,8 @@ use serde_json::{json, Value};
 pub const FILE: &str = "feed.json";
 /// Seconds between two reads of the client.
 pub const REREAD: f64 = 900.0;
-/// How long the client may take.
-const TIMEOUT: Duration = Duration::from_secs(20);
+/// How long the client may take (it usually answers in 40 to 45 s).
+const TIMEOUT: Duration = Duration::from_secs(90);
 /// Its answer is a few KB; more is not read.
 const MAX_OUTPUT: u64 = 4 << 20;
 /// The newest items kept per provider.
@@ -73,17 +75,13 @@ pub fn items(answer: &Value) -> Vec<Value> {
 /// The feed at `now` (unix seconds): the kept items, read again through `run` when the last read (or failed read) is
 /// [`REREAD`] old. A failed read keeps the items it had, as does an answer the client marks failed (`ok: false`) or
 /// one without providers.
+/// Null (nothing changes in the panel) when feed.json exists but cannot be read now: it is then neither read again nor
+/// written over.
 pub fn read(file: &Path, now: f64, run: impl FnOnce() -> Result<Value, String>) -> Value {
-    let stored: Value = fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}));
-    let last = [&stored["readAt"], &stored["failedAt"]]
-        .into_iter()
-        .filter_map(Value::as_f64)
-        .fold(f64::NEG_INFINITY, f64::max);
-    if now >= last && now - last < REREAD {
+    let Some(stored) = load(file) else {
+        return Value::Null;
+    };
+    if !due(&stored, now) {
         return items_of(&stored);
     }
     let next = match run().and_then(checked) {
@@ -107,6 +105,65 @@ fn checked(answer: Value) -> Result<Value, String> {
         return Err("coordinator-client's answer has no providers".into());
     }
     Ok(answer)
+}
+
+/// Set while a background read runs (one per process).
+static READING: AtomicBool = AtomicBool::new(false);
+
+/// Releases [`READING`] when dropped: when the read ends, panics, or its thread cannot start (the closure holding it
+/// is then dropped).
+struct Reading;
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.store(false, AtomicOrdering::SeqCst);
+    }
+}
+
+/// The kept items at once (null when feed.json cannot be read now); when a read is due, [`read`] runs the client on a
+/// thread of its own (one at a time), and its items come with a later call. The thread takes the time again, so a read
+/// another call finished meanwhile counts.
+pub fn kept(file: &Path, now: f64) -> Value {
+    let Some(stored) = load(file) else {
+        return Value::Null;
+    };
+    if due(&stored, now) && !READING.swap(true, AtomicOrdering::SeqCst) {
+        let reading = Reading;
+        let file = file.to_path_buf();
+        let _ = std::thread::Builder::new().name("usage-feed".into()).spawn(move || {
+            let _reading = reading;
+            read(&file, crate::usage::now(), || {
+                client()
+                    .ok_or_else(|| "LLM Coordinator's client is not installed".to_string())
+                    .and_then(|exe| run(&exe))
+            });
+        });
+    }
+    items_of(&stored)
+}
+
+/// The kept feed: empty when there is none yet (or it is not a JSON object), None when the file exists but cannot be
+/// read now (another process may hold it).
+fn load(file: &Path) -> Option<Value> {
+    match fs::read(file) {
+        Ok(bytes) => Some(
+            serde_json::from_slice(&bytes)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(json!({})),
+        Err(_) => None,
+    }
+}
+
+/// Whether the last read (or failed read) is [`REREAD`] old, or in the future (a clock set back).
+fn due(stored: &Value, now: f64) -> bool {
+    let last = [&stored["readAt"], &stored["failedAt"]]
+        .into_iter()
+        .filter_map(Value::as_f64)
+        .fold(f64::NEG_INFINITY, f64::max);
+    !(now >= last && now - last < REREAD)
 }
 
 fn items_of(feed: &Value) -> Value {
@@ -179,6 +236,14 @@ mod tests {
         assert_eq!(stored["readAt"], 1000.0);
         let empty = read(&file, 1000.0 + 3.0 * REREAD, || Ok(json!({ "ok": true })));
         assert_eq!(empty.as_array().unwrap().len(), 3);
+        // A feed.json that cannot be read (here a folder) is neither read again nor written over.
+        let folder = dir.join("unreadable.json");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(
+            read(&folder, 1000.0, || panic!("read over an unreadable file")),
+            Value::Null
+        );
+        assert_eq!(super::kept(&folder, 1000.0), Value::Null);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
