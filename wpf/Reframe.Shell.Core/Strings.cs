@@ -24,6 +24,8 @@ public static class Strings
         ["quota.resetsAt"] = "Resets {when}",
         ["quota.used"] = "{percent}% used",
         ["quota.observed"] = "As of {when}",
+        ["quota.resetExpected"] = "Reset expected in {when}: use what's left",
+        ["quota.resetExpectedAt"] = "An announced reset, expected {when}. Until then the quota left is lost at the reset.",
         ["about.title"] = "About Reframe",
         ["about.version"] = "Version {version}",
         ["about.tagline"] = "Your Claude Code sessions side by side, and all of them back after a restart.",

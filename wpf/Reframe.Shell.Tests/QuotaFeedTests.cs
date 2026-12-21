@@ -31,6 +31,21 @@ public class QuotaFeedTests
     }
 
     [Fact]
+    public void An_announced_reset_is_pending_until_it_passes_or_a_reset_comes()
+    {
+        var announced = new FeedItem("codex", false, "ChatGPT reset announced", null, 1_000, "Tomorrow by 4pm PST", "announced", 50_000);
+        Assert.Equal(50_000.0, Quota.PendingReset([announced], 2_000));
+        Assert.Null(Quota.PendingReset([announced], 50_000));
+        Assert.Null(Quota.PendingReset([announced, new FeedItem("codex", false, "ChatGPT limits reset", null, 3_000, null, "reset")], 4_000));
+        // A reset before the announcement does not count; an announcement without a time is never pending.
+        Assert.Equal(50_000.0, Quota.PendingReset([announced, new FeedItem("codex", false, "older reset", null, 500, null, "reset")], 2_000));
+        Assert.Null(Quota.PendingReset([announced with { ExpectedAt = null }], 2_000));
+        var feed = Quota.ParseFeed(Usage("""[ { "provider": "codex", "kind": "announced", "title": "t", "publishedAt": 1, "expectedAt": 2 } ]"""))!;
+        Assert.Equal("announced", feed[0].Kind);
+        Assert.Equal(2_000.0, feed[0].ExpectedAt);
+    }
+
+    [Fact]
     public void Antigravity_items_go_under_its_gemini_heading_when_shown()
     {
         var item = new FeedItem("antigravity", false, "t", null, 0, null);

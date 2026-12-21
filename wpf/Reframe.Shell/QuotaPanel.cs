@@ -39,7 +39,8 @@ sealed class QuotaPanel : Border
         // (percentages, "resets in", the observed time of the tooltips, the feed's items and ages) changed.
         var signature = string.Join(";", shown.Select(q => $"{q.Source}@{RelativeTime.Exact(q.At)}:" + string.Join(",", q.Windows.Select(w =>
             $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))))
-            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"));
+            + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"))
+            + "|" + string.Join(";", shown.Select(q => Pending(q) is { } at ? Quota.UntilLabel(at, now) : ""));
         if (signature == shownSignature) return;
         shownSignature = signature;
         content.Children.Clear();
@@ -53,8 +54,25 @@ sealed class QuotaPanel : Border
                 LineHeight = 15.4, Foreground = B("mutedBrush"), Margin = new Thickness(6, 6, 6, 4), HorizontalAlignment = HorizontalAlignment.Left,
             });
             foreach (var window in quota.Windows) content.Children.Add(Row(quota, window, now));
-            foreach (var item in feed.Where(f => Quota.FeedSource(f, shown.Select(q => q.Source)) == quota.Source)) content.Children.Add(FeedRow(item, now));
+            if (Pending(quota) is { } expected) content.Children.Add(PendingRow(expected, now));
+            foreach (var item in Items(quota)) content.Children.Add(FeedRow(item, now));
         }
+
+        IEnumerable<FeedItem> Items(ProviderQuota quota) => feed.Where(f => Quota.FeedSource(f, shown.Select(q => q.Source)) == quota.Source);
+        double? Pending(ProviderQuota quota) => Quota.PendingReset(Items(quota), now);
+    }
+
+    /// <summary>An announced reset still ahead: when, in the accent colour and bold, so the quota left gets used first.</summary>
+    static TextBlock PendingRow(double expected, double now)
+    {
+        var row = new TextBlock
+        {
+            Text = T("quota.resetExpected", ("when", Quota.UntilLabel(expected, now))), Style = (Style)Application.Current.FindResource("Text11"),
+            Foreground = B("accentBrush"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 2, 6, 1),
+            ToolTip = TasksDialog.Tip(T("quota.resetExpectedAt", ("when", RelativeTime.Exact(expected)))),
+        };
+        AutomationProperties.SetName(row, row.Text);
+        return row;
     }
 
     /// <summary>A feed item: its age and title on one line (cut with an ellipsis), the whole text in its tooltip.</summary>

@@ -21,7 +21,10 @@ public sealed record ObservedQuota(IReadOnlyList<QuotaWindow> Windows, double At
 /// <summary>An item of LLM Coordinator's reset and news feed (the host's usage_feed.rs): its provider (codex, claude,
 /// antigravity), whether it is news (else usage: a reset, an announced or possible one), title, https link, when it
 /// was published (unix ms) and description.</summary>
-public sealed record FeedItem(string Provider, bool News, string Title, string? Link, double PublishedAt, string? Description);
+/// <summary>A feed item; <see cref="Kind"/> is resets.pro's (reset, announced, changed...), <see cref="ExpectedAt"/> (ms)
+/// when an announced reset is expected, if its text says.</summary>
+public sealed record FeedItem(string Provider, bool News, string Title, string? Link, double PublishedAt, string? Description,
+    string? Kind = null, double? ExpectedAt = null);
 
 public static class Quota
 {
@@ -117,9 +120,20 @@ public static class Quota
         {
             if (Str(item["provider"]) is not { } provider || Str(item["title"]) is not { Length: > 0 } title || Finite(item["publishedAt"]) is not { } at) continue;
             var link = Str(item["link"]) is { } l && l.StartsWith("https://", StringComparison.Ordinal) ? l : null;
-            items.Add(new FeedItem(provider, Str(item["category"]) == "news", title, link, at * 1000, Str(item["description"])));
+            items.Add(new FeedItem(provider, Str(item["category"]) == "news", title, link, at * 1000, Str(item["description"]),
+                Str(item["kind"]), Finite(item["expectedAt"]) * 1000));
         }
         return items;
+    }
+
+    /// <summary>When the newest announced reset among <paramref name="items"/> (one source's) is expected (ms): while it is
+    /// still ahead and no reset was reported after it was announced; else null.</summary>
+    public static double? PendingReset(IEnumerable<FeedItem> items, double now)
+    {
+        var list = items as IReadOnlyCollection<FeedItem> ?? items.ToList();
+        var announced = list.Where(i => i.Kind == "announced").MaxBy(i => i.PublishedAt);
+        if (announced?.ExpectedAt is not { } at || at <= now) return null;
+        return list.Any(i => i.Kind == "reset" && i.PublishedAt > announced.PublishedAt) ? null : at;
     }
 
     /// <summary>The source heading a feed item goes under: Antigravity's under its Gemini models' when shown.</summary>

@@ -14,6 +14,8 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
+use crate::reset_time;
+
 /// The file, in the profile folder.
 pub const FILE: &str = "feed.json";
 /// Seconds between two reads of the client.
@@ -33,7 +35,8 @@ pub fn client() -> Option<PathBuf> {
 
 /// The feed items of a `usage quota` answer, newest first, at most [`PER_PROVIDER`] per provider: provider, category
 /// (`usage` or `news`; an older Coordinator without categories: its `changed` and `other` kinds are news), kind, title,
-/// link (https only), publishedAt (unix seconds) and description.
+/// link (https only), publishedAt (unix seconds) and description; an `announced` reset also its expectedAt (unix
+/// seconds), when its description says when (reset_time.rs).
 pub fn items(answer: &Value) -> Vec<Value> {
     let root = answer.get("quota").unwrap_or(answer);
     let mut out = Vec::new();
@@ -58,6 +61,9 @@ pub fn items(answer: &Value) -> Vec<Value> {
                 Some(category) => category == "news",
                 None => matches!(event["kind"].as_str(), Some("changed" | "other")),
             };
+            let expected_at = (event["kind"] == "announced")
+                .then(|| reset_time::expected_at(event["description"].as_str()?, event["publishedAt"].as_f64()?))
+                .flatten();
             out.push(json!({
                 "provider": id,
                 "category": if news { "news" } else { "usage" },
@@ -66,6 +72,7 @@ pub fn items(answer: &Value) -> Vec<Value> {
                 "link": event["link"].as_str().filter(|l| l.starts_with("https://")),
                 "publishedAt": event["publishedAt"],
                 "description": event["description"],
+                "expectedAt": expected_at,
             }));
         }
     }
@@ -210,6 +217,19 @@ mod tests {
         assert_eq!(items[1]["category"], "news");
         assert_eq!(items[1]["link"], "https://resets.pro/x");
         assert_eq!(items[2]["category"], "news");
+    }
+
+    #[test]
+    fn an_announced_reset_says_when_it_is_expected() {
+        let answer = json!({ "quota": { "providers": [{ "id": "codex", "resetEvents": [
+            { "kind": "announced", "title": "ChatGPT reset announced", "description": "Reset in 2 hours.", "publishedAt": 100.0 },
+            { "kind": "changed", "title": "Limits changed", "description": "Reset in 2 hours.", "publishedAt": 50.0 },
+            { "kind": "announced", "title": "Soon", "description": "Soon.", "publishedAt": 40.0 }
+        ] }] } });
+        let items = items(&answer);
+        assert_eq!(items[0]["expectedAt"], 7300.0);
+        assert_eq!(items[1]["expectedAt"], Value::Null);
+        assert_eq!(items[2]["expectedAt"], Value::Null);
     }
 
     #[test]
