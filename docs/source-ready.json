@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b1277d20796e31c55205f08aa1ff7f2d8addb83b",
-  "scope": "Feed lines say what kind of event they are",
+  "sourceBase": "3dca352c09e2505b572de1715daca72449300f18",
+  "scope": "Claude threads run Opus 5.6 and Sonnet 5.6",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.246.md",
-      "sha256": "45d4e219d59c373bd5c34089ad90007ae01902e5254692897d4ddc3d3ca7b12f"
+      "file": "docs/releases/v0.11.0-claudegpt.247.md",
+      "sha256": "bc23e2270679e796cfd7670978810da4e8f1e0074b1db7a6abb38c8e4791e2e4"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "27146e5614ab74f113c3bee3b99c2a10ce1bcfc72aadc16f89b23fbe4ecb1585"
+      "sha256": "db1dc1dad9bac5822b54a6d59eabeab4fe2d68f1231c3193e8178047d7407d20"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "d993d2b930d896b7d1ddd741ae5acf23655943770ccbce5b0e1f4772d26d96a0"
+      "file": "rust/reframe-services/src/spawn_plan/providers.rs",
+      "sha256": "c922263338bc3f3ec4d907fc1f506e03d92e265708b69495274edc1e2e0788e1"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
-      "sha256": "3d32ea1bd3a805f72786cd7695b4b578818be78281f468e531a74ee3dfa617a8"
+      "file": "rust/reframe-services/src/spawn_plan/tests.rs",
+      "sha256": "33fc1d5ccf88d27d2235957f08201f4b25f6b55806c04b95477bbb9f0fc19c31"
     },
     {
-      "file": "wpf/Reframe.Shell/QuotaPanel.cs",
-      "sha256": "405b702100f0849f54c15b7d68b786b3b9794ef8230e6114bf0bca381637f337"
+      "file": "wpf/Reframe.Shell.Core/ModelBadge.cs",
+      "sha256": "6875fa7e79a5bfb23cbeea412a3c0d2425f974055beb67084d46cabc6ae247bb"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ModelBadgeTests.cs",
+      "sha256": "be6b559d4bf6c257fed9ec575868550b0c43e50876876b7b83a5c4ce680428b1"
+    },
+    {
+      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
+      "sha256": "52f7d0c1b4562c35fb8c03d5674ac37c722fa097a0fcd957fe93af9c2aad67ab"
     }
   ],
   "checksNotYetRun": [
