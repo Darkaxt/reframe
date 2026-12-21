@@ -36,8 +36,9 @@ public static class ThreadGoals
     public static bool CanTake(SessionRecord record, string status, bool firstPromptPending) =>
         record.Launch.Provider == "gemini" ? status == "idle" && !firstPromptPending : status is "idle" or "busy";
 
-    /// <summary>Whether <paramref name="askerId"/> may set the goal of <paramref name="target"/>: the thread that opened
-    /// it, or the manager thread. A thread does not clear its own: its client's goal check decides.</summary>
-    public static bool MaySet(string askerId, SessionRecord target, string? managerThread) =>
-        target.OpenedBy == askerId || managerThread == askerId;
+    /// <summary>Whether <paramref name="askerId"/> may set the goal (or model) of <paramref name="target"/>: its working
+    /// parent (the thread it is listed under, <see cref="SidebarDrop.ShownParent"/>: its opener unless the user dragged it
+    /// elsewhere), or the manager thread. A thread does not clear its own: its client's goal check decides.</summary>
+    public static bool MaySet(string askerId, SessionRecord target, string? managerThread, IReadOnlyDictionary<string, SessionRecord> sessions) =>
+        SidebarDrop.ShownParent(target, sessions) == askerId || managerThread == askerId;
 }

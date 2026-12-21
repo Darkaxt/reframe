@@ -204,7 +204,7 @@ public static class StateParser
         s.OpenedBy = o.OptStr("openedBy");
         s.SidebarParent = o.OptStr("sidebarParent");
         s.AwaitsReport = o.OptBool("awaitsReport");
-        s.ReportTo = o.OptStr("reportTo");
+        s.ReportWaits = o.OptArray("reportWaits", ReadReportWait);
         s.Goal = o.OptStr("goal");
         s.GoalSent = o.OptStr("goalSent");
         s.Notify = o.OptBool("notify");
@@ -429,6 +429,14 @@ public static class StateParser
         var x = new TakeoverExclusion { ClaudeSessionId = o.Str("claudeSessionId"), Label = o.Str("label"), Cwd = o.Str("cwd"), ExcludedAt = o.Num("excludedAt") };
         o.KeepExtra(x);
         return x;
+    }
+
+    static ReportWait ReadReportWait(JsonElement element, string path)
+    {
+        var o = new Obj(element, path);
+        var r = new ReportWait { To = o.Str("to"), Started = o.OptBool("started"), MessagedAt = o.OptNum("messagedAt") };
+        o.KeepExtra(r);
+        return r;
     }
 
     static HiddenThread ReadHiddenThread(JsonElement element, string path)

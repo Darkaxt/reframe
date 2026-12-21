@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d11d2745d54484ade76083dde22e19704887ca80",
-  "scope": "Gemini tools after a resume; expect_report for peers",
+  "sourceBase": "d166cb6aecb21c1998161f73e4007bbd15d3057e",
+  "scope": "Gemini tools after a resume; expect_report for peers; dragging makes a child",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.242.md",
-      "sha256": "74f3acb45a97294ef7c6bf602d46f56604fa5b2b1ba5c473ab5155dbe6a936d5"
+      "sha256": "2c5aa8118d46729f53b1a14131cf3d0a4600de8f9e2e4c5ec575edc44a122b42"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "9302236e4038b05fd558135cbe8a0b18dbcc0ad23197d60ce77586b1793150ad"
+      "sha256": "c00a95626574b145701772d23dcc13a41de546431488037c3280b38f406286a2"
     },
     {
       "file": "wpf/Reframe.Shell.Core/AppState.cs",
@@ -54,7 +54,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "ceca9d9f51f1d332e5dcf9f7bb38880baab138a0846294753846255fa026fd73"
+      "sha256": "a51a85770488605a0fa7e0dda5a23850a93d3aadcd4a6d679437cecd61982ba8"
     }
   ],
   "checksNotYetRun": [

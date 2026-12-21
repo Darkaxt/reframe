@@ -11,11 +11,17 @@ public static class SubthreadReports
     public static bool Reported(DateTimeOffset? lastMessageAt, DateTimeOffset stoppedAt) =>
         lastMessageAt is { } at && stoppedAt - at <= FinalWindow;
 
-    /// <summary>The threads whose openers (or the peer named by <see cref="SessionRecord.ReportTo"/>) still await a report
-    /// (<see cref="SessionRecord.AwaitsReport"/>), restored when reframe starts: thread id → awaiting thread id. One that
-    /// no longer exists awaits nothing.</summary>
+    /// <summary>A thread's report waits as restored when reframe starts: its <see cref="SessionRecord.ReportWaits"/>, or for
+    /// a state written by an older version (<see cref="SessionRecord.AwaitsReport"/> alone) its opener's, as having
+    /// worked. Waits of threads that no longer exist are dropped.</summary>
+    public static List<ReportWait> Restored(SessionRecord record, IReadOnlyDictionary<string, SessionRecord> sessions)
+    {
+        var waits = record.ReportWaits
+            ?? (record.AwaitsReport == true && record.OpenedBy is { Length: > 0 } opener ? [new ReportWait { To = opener, Started = true }] : []);
+        return [.. waits.Where(w => w.To != record.Id && sessions.ContainsKey(w.To)).GroupBy(w => w.To).Select(g => g.Last())];
+    }
+
+    /// <summary>Every awaited report as (thread id, awaiting thread id), as restored.</summary>
     public static IEnumerable<(string ChildId, string OpenerId)> Awaited(AppState state) =>
-        state.Sessions.Values
-            .Where(r => r.AwaitsReport == true && (r.ReportTo ?? r.OpenedBy) is { Length: > 0 } opener && state.Sessions.ContainsKey(opener))
-            .Select(r => (r.Id, (r.ReportTo ?? r.OpenedBy)!));
+        state.Sessions.Values.SelectMany(r => Restored(r, state.Sessions).Select(w => (r.Id, w.To)));
 }

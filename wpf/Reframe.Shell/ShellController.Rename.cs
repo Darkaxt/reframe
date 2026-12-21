@@ -33,7 +33,7 @@ sealed partial class ShellController
         if (string.Equals(label, to, StringComparison.Ordinal)) return $"it is already named \"{to}\"";
         // Names reach threads (message_thread, close_thread): another running thread of that name would make them ambiguous.
         if (ThreadsNamed(target.Id, to).Any(r => Runs(r.Id))) return $"not renamed: a running thread is already named \"{to}\"";
-        if (target.OpenedBy != askerId && State.Preferences.ManagerThread != askerId)
+        if (SidebarDrop.ShownParent(target, State.Sessions) != askerId && State.Preferences.ManagerThread != askerId)
         {
             var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, target.Id)) ?? State.Windows.FirstOrDefault();
             var shownIn = windows.GetValueOrDefault(window?.Id ?? "");

@@ -74,7 +74,7 @@ public static class StateJson
             Opt(o, "openedBy", s.OpenedBy);
             Opt(o, "sidebarParent", s.SidebarParent);
             Opt(o, "awaitsReport", s.AwaitsReport);
-            Opt(o, "reportTo", s.ReportTo);
+            if (s.ReportWaits is { Count: > 0 } waits) o["reportWaits"] = new JsonArray(waits.Select(w.ReportWait).ToArray());
             Opt(o, "goal", s.Goal);
             Opt(o, "goalSent", s.GoalSent);
             Opt(o, "notify", s.Notify);
@@ -209,6 +209,14 @@ public static class StateJson
                 o["providerDefaults"] = Done(d, set);
             }
             return Done(o, p);
+        }
+
+        public JsonNode ReportWait(ReportWait r)
+        {
+            var o = new JsonObject { ["to"] = r.To };
+            Opt(o, "started", r.Started);
+            Opt(o, "messagedAt", r.MessagedAt);
+            return Done(o, r);
         }
 
         public JsonNode HiddenThread(HiddenThread h)

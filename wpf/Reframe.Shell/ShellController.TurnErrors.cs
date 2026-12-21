@@ -22,9 +22,9 @@ sealed partial class ShellController
                 _ = TypeIntoAsync(id, GeminiTurnErrors.Retry(error!));
                 break;
             case GeminiTurnErrors.Action.Report:
-                System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" stopped on an error again ({error}); telling {record.OpenedBy ?? "the user"}");
+                System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" stopped on an error again ({error}); telling {SidebarDrop.ShownParent(record, State.Sessions) ?? "the user"}");
                 toasts?.Show(id, $"Thread stopped on an error: {record.Name}", error!.Length > 200 ? error[..200] + "…" : error);
-                if (record.OpenedBy is { Length: > 0 } opener && State.Sessions.ContainsKey(opener))
+                if (SidebarDrop.ShownParent(record, State.Sessions) is { } opener)
                     _ = TypeIntoAsync(opener, GeminiTurnErrors.Report(record.Name ?? id, error));
                 break;
         }

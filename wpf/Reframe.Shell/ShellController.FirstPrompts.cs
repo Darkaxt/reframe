@@ -36,7 +36,8 @@ sealed partial class ShellController
     void AwaitToolsForFirstPrompt(SessionRecord record, string mode)
     {
         if (record.Launch.Provider != "gemini") return;
-        var fresh = mode == "new" && record.Used != true;
+        // A brief kept as a held message at a stop (the thread had not taken it) is that message's to give, not this.
+        var fresh = mode == "new" && record.Used != true && !Held.Any(m => m.TargetId == record.Id);
         var waiting = firstPrompts[record.Id] = new FirstPrompt(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
@@ -69,6 +70,15 @@ sealed partial class ShellController
             {
                 firstPrompts.Remove(sessionId);
                 TaskLog($"first prompt: {sessionId} is in use already; no starting message");
+                return;
+            }
+            // Its own prompt waits, and the user writes in it or it works already: that turn brings the tools up (a
+            // starting message would only be lost in it); the prompt goes in once it has ended.
+            if (waiting.Text is not null && (InputGuard.UserOwns(sessionId) || StatusOf(sessionId) is "busy" or "background"))
+            {
+                waiting.Started = true;
+                waiting.SeenBusy = StatusOf(sessionId) is "busy" or "background";
+                TaskLog($"first prompt: {sessionId} is in use already; its prompt follows that turn");
                 return;
             }
             waiting.Started = true;

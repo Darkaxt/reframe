@@ -43,14 +43,24 @@ public class ThreadGoalsTests
     }
 
     [Fact]
-    public void Its_opener_or_the_manager_sets_it()
+    public void The_thread_it_is_listed_under_or_the_manager_sets_it()
     {
         var child = Thread("gemini");
-        Assert.True(ThreadGoals.MaySet("opener", child, managerThread: null));
-        Assert.True(ThreadGoals.MaySet("manager", child, managerThread: "manager"));
-        Assert.False(ThreadGoals.MaySet("other", child, managerThread: "manager"));
+        var sessions = new Dictionary<string, SessionRecord>
+        {
+            ["opener"] = new() { Id = "opener" }, ["other"] = new() { Id = "other" }, ["child"] = child,
+        };
+        Assert.True(ThreadGoals.MaySet("opener", child, managerThread: null, sessions));
+        Assert.True(ThreadGoals.MaySet("manager", child, managerThread: "manager", sessions));
+        Assert.False(ThreadGoals.MaySet("other", child, managerThread: "manager", sessions));
         // Its client's goal check decides when it holds, not the thread.
-        Assert.False(ThreadGoals.MaySet("child", child, managerThread: null));
+        Assert.False(ThreadGoals.MaySet("child", child, managerThread: null, sessions));
+        // Dragged under another thread: that one manages it now; at the top level only the manager does.
+        child.SidebarParent = "other";
+        Assert.True(ThreadGoals.MaySet("other", child, managerThread: null, sessions));
+        Assert.False(ThreadGoals.MaySet("opener", child, managerThread: null, sessions));
+        child.SidebarParent = "";
+        Assert.False(ThreadGoals.MaySet("opener", child, managerThread: null, sessions));
     }
 
     [Fact]

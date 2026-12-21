@@ -53,7 +53,7 @@ sealed partial class ShellController
         if (!ThreadFolders.Trusted(target.Launch.Provider ?? "anthropic", folder, State.Sessions.Values, claudeJson))
             return $"not moved: {folder} is not a folder Claude Code trusts yet (no thread has worked there); the user opens a thread there once first";
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id));
-        if (target.OpenedBy != askerId && State.Preferences.ManagerThread != askerId)
+        if (SidebarDrop.ShownParent(target, State.Sessions) != askerId && State.Preferences.ManagerThread != askerId)
         {
             var shownIn = windows.GetValueOrDefault((window ?? State.Windows.FirstOrDefault())?.Id ?? "");
             var asker = State.Sessions[askerId];

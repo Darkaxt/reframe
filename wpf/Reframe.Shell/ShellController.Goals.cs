@@ -27,7 +27,7 @@ sealed partial class ShellController
         if (matches.Count == 0) return "not set: no other thread has that name (a thread does not set or clear its own goal)";
         if (matches.Count > 1) return "not set: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
         var target = matches[0];
-        if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread)) return "not set: only the thread that opened it (or the manager thread) sets its goal";
+        if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread, State.Sessions)) return "not set: only the thread it is listed under (its opener unless the user moved it) or the manager thread sets its goal";
         SetGoalOf(target, goal);
         var when = Runs(target.Id) ? "now" : "when it next starts";
         return goal is null ? $"goal cleared ({(target.Launch.Provider == "gemini" ? "it is asked to cancel its /goal" : "/goal clear")} {when})" : $"goal set: it is given /goal {when}";
