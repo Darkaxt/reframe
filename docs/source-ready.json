@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "48b7f43a4388428c7ca45a3f296caa5c18f82145",
+  "sourceBase": "b285f4f3fed4b3c2118ce252c024695067972a6d",
   "scope": "Audit verdicts on request; held messages shown on the tile",
   "inputHashes": [
     {
@@ -30,7 +30,7 @@
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "2f4ee8695dc6b63bcac9707cb39f94bc75c5cfe538b2fdf2bf89bd05c9e21d10"
+      "sha256": "717d62ad07c95340aaf3f7bc69a3fe37d5c0f954bfac976206af3aaa2b885f13"
     },
     {
       "file": "rust/reframe-host/src/threads/tests.rs",
@@ -58,7 +58,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "999d77eed69eaca4d340eb5798682036d428471f17b9130885cfb981bb8fb9fc"
+      "sha256": "59f71264775a8d2a5f6b8ef56123516f008a4b3f93630db35348e8f7fc2c116d"
     }
   ],
   "checksNotYetRun": [
