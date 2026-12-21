@@ -110,11 +110,16 @@ sealed partial class ShellController
             var restored = SubthreadReports.Restored(record, State.Sessions);
             if (restored.Count == 0 && record.ReportWaits is null && record.AwaitsReport is null) continue;
             var status = Runs(record.Id) ? StatusOf(record.Id) : "ended";
-            if (restored.Any(w => w.Started != true && w.ArmedAt is not null))
+            // Armed and not judged by a stop since: was its message worked on?
+            if (restored.Any(w => w.ArmedAt > (w.StoppedAt ?? 0) && w.Started != true || w.Started == true && w.StoppedAt < w.ArmedAt))
             {
                 var written = TranscriptOf(record) is { } file && File.Exists(file) ? new DateTimeOffset(File.GetLastWriteTimeUtc(file)).ToUnixTimeMilliseconds() : 0;
-                foreach (var wait in restored.Where(w => w.Started != true && w.ArmedAt is { } armed && (status is "busy" or "background" || written > armed)))
-                    wait.Started = true;
+                foreach (var wait in restored.Where(w => w.ArmedAt is { } armed && (status is "busy" or "background" || written > armed)))
+                {
+                    // A follow-up written after the stop it had: its work (since) is what is judged now.
+                    if (wait.Started == true && wait.StoppedAt < wait.ArmedAt) wait.StoppedAt = null;
+                    wait.Started ??= true;
+                }
                 // No sign it was taken, and a new process will start for it: let go now, before its own turns (a
                 // Gemini thread's starting turn) could pass for it. A client that survived the reload keeps it.
                 if (!Runs(record.Id)) restored.RemoveAll(w => w.Started != true && w.ArmedAt is not null);
@@ -184,6 +189,11 @@ sealed partial class ShellController
         var due = waits.Where(w => w.Started == true).ToList();
         if (due.Count == 0) return;
         waits.RemoveAll(due.Contains);
+        // A message written after this stop (its Enter may still be coming): this settles the stop only, and its own wait
+        // goes on (not for a thread that runs no more since the restart: nothing of it was taken).
+        foreach (var wait in due.Where(w => w.ArmedAt > (w.StoppedAt ?? now.ToUnixTimeMilliseconds())))
+            if (!restored || Runs(childId))
+                waits.Add(new ReportWait { To = wait.To, ArmedAt = wait.ArmedAt, Started = Runs(childId) && StatusOf(childId) is "busy" or "background" ? true : null });
         SaveWaits(child);
         // Those that got no report: a message to them shortly before the stop was one, unless a newer message was
         // written in between (its work is what the stop ends).

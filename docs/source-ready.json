@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "9a23de3add2747fa49cbd2a888cd91f67c769b03",
+  "sourceBase": "21db1cdab4820dcf4f43e1f5c96103168cea86c9",
   "scope": "Gemini tools after a resume; expect_report for peers; dragging makes a child",
   "inputHashes": [
     {
@@ -42,7 +42,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/SubthreadReports.cs",
-      "sha256": "56f4d59c0bc2cc7f22e9a14eceeffa89697be898cedc398f1901d387d17327df"
+      "sha256": "a9690f329c7abed44281924f9e2fb5fbf814fc8658835c35f5a96016723e8856"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ThreadGoals.cs",
@@ -50,7 +50,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/SubthreadReportsTests.cs",
-      "sha256": "b3c88ae9f4681b09694e3e065ce911c40d60ae0e42be52ae316c88b5203e727d"
+      "sha256": "973877b14350fabaf45b8a7bc6ca94461293840df17b459905085c8a575916ff"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ThreadGoalsTests.cs",
@@ -78,7 +78,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Reports.cs",
-      "sha256": "9566c2370ee62732a6f0d0a0dea49c630e7066967e27dcc72fcf6ac8cb6b81d4"
+      "sha256": "ea1154a0fbc567f2e97059012d3372bbd154c590c214e03966dca28d197af27b"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
