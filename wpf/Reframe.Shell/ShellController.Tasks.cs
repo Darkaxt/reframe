@@ -42,8 +42,9 @@ sealed partial class ShellController
         public string? Awaits { get; init; }
         /// <summary><see cref="HeldMessage.ReportOf"/>: dropped if its thread no longer lists the target as its parent.</summary>
         public string? ReportOf { get; init; }
-        /// <summary>When <see cref="ArmReport"/> armed its wait (let go if not taken).</summary>
+        /// <summary>When <see cref="ArmReport"/> armed its wait, and the arm before (back if not taken).</summary>
         public double? ArmedAt { get; set; }
+        public double? PriorArmedAt { get; set; }
         /// <summary>A watch's wake: the new item lines it brings (more merge in while it waits), typed in as
         /// <see cref="Watches.WakeText"/>. A watch's run is a saved task's run (unlike <see cref="Wake"/>).</summary>
         public List<string>? WatchItems { get; set; }

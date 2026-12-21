@@ -45,15 +45,27 @@ sealed partial class ShellController
         var to = run.Awaits == "sender" ? run.AskerId : null;
         if (run.Awaits == "sender" && to is not { Length: > 0 }) return;
         AwaitReport(record.Id, to);
-        if (record.ReportWaits?.FirstOrDefault(w => w.To == to) is { } wait) run.ArmedAt = wait.ArmedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        if (record.ReportWaits?.FirstOrDefault(w => w.To == to) is not { } wait) return;
+        run.PriorArmedAt = wait.ArmedAt;
+        run.ArmedAt = wait.ArmedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        SaveWaits(record);
     }
 
-    /// <summary>Its message was not taken after all (the thread never took the prompt): that wait is let go, unless the
-    /// thread has worked since (or another message armed it again).</summary>
+    /// <summary>Its message was not taken after all (the thread never took the prompt): the wait it started is let go;
+    /// one the thread had worked for is left as it was before (its stop still decides as it would have).</summary>
     void DisarmReport(PendingRun run)
     {
         if (run.ArmedAt is not { } armed || !State.Sessions.TryGetValue(run.Task.TargetThreadId, out var record) || record.ReportWaits is not { } waits) return;
-        if (waits.RemoveAll(w => w.ArmedAt == armed && w.Started != true) > 0) SaveWaits(record);
+        foreach (var wait in waits.Where(w => w.ArmedAt == armed && w.Started == true)) wait.ArmedAt = run.PriorArmedAt;
+        waits.RemoveAll(w => w.ArmedAt == armed && w.Started != true);
+        SaveWaits(record);
+    }
+
+    /// <summary>The thread works on a message written after its last reply: that reply answered an earlier one, and
+    /// never counts again (whatever is armed later).</summary>
+    static void VoidOlderReply(ReportWait wait)
+    {
+        if (wait.ArmedAt > wait.MessagedAt) wait.MessagedAt = null;
     }
 
     /// <summary>A report passed on (<see cref="HeldMessage.ReportOf"/>) whose thread was moved under another thread or to
@@ -119,6 +131,7 @@ sealed partial class ShellController
                     // A follow-up written after the stop it had: its work (since) is what is judged now.
                     if (wait.Started == true && wait.StoppedAt < wait.ArmedAt) wait.StoppedAt = null;
                     wait.Started ??= true;
+                    VoidOlderReply(wait);
                 }
                 // No sign it was taken, and a new process will start for it: let go now, before its own turns (a
                 // Gemini thread's starting turn) could pass for it. A client that survived the reload keeps it.
@@ -157,12 +170,13 @@ sealed partial class ShellController
         var status = Runs(sessionId) ? StatusOf(sessionId) : "ended";
         if (status is "busy" or "background")
         {
-            if (waits.Any(w => w.Started != true || w.StoppedAt is not null))
+            if (waits.Any(w => w.Started != true || w.StoppedAt is not null || w.ArmedAt > w.MessagedAt))
             {
                 foreach (var wait in waits)
                 {
                     wait.Started = true;
                     wait.StoppedAt = null;
+                    VoidOlderReply(wait);
                 }
                 SaveWaits(record);
             }
