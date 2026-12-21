@@ -75,8 +75,12 @@ pub fn items(answer: &Value) -> Vec<Value> {
 /// The feed at `now` (unix seconds): the kept items, read again through `run` when the last read (or failed read) is
 /// [`REREAD`] old. A failed read keeps the items it had, as does an answer the client marks failed (`ok: false`) or
 /// one without providers.
+/// Null (nothing changes in the panel) when feed.json exists but cannot be read now: it is then neither read again nor
+/// written over.
 pub fn read(file: &Path, now: f64, run: impl FnOnce() -> Result<Value, String>) -> Value {
-    let stored = load(file);
+    let Some(stored) = load(file) else {
+        return Value::Null;
+    };
     if !due(&stored, now) {
         return items_of(&stored);
     }
@@ -103,34 +107,54 @@ fn checked(answer: Value) -> Result<Value, String> {
     Ok(answer)
 }
 
-/// The kept items at once; when a read is due, [`read`] runs the client on a thread of its own (one at a time), and
-/// its items come with a later call.
+/// Set while a background read runs (one per process).
+static READING: AtomicBool = AtomicBool::new(false);
+
+/// Releases [`READING`] when dropped: when the read ends, panics, or its thread cannot start (the closure holding it
+/// is then dropped).
+struct Reading;
+
+impl Drop for Reading {
+    fn drop(&mut self) {
+        READING.store(false, AtomicOrdering::SeqCst);
+    }
+}
+
+/// The kept items at once (null when feed.json cannot be read now); when a read is due, [`read`] runs the client on a
+/// thread of its own (one at a time), and its items come with a later call. The thread takes the time again, so a read
+/// another call finished meanwhile counts.
 pub fn kept(file: &Path, now: f64) -> Value {
-    static READING: AtomicBool = AtomicBool::new(false);
-    let stored = load(file);
+    let Some(stored) = load(file) else {
+        return Value::Null;
+    };
     if due(&stored, now) && !READING.swap(true, AtomicOrdering::SeqCst) {
+        let reading = Reading;
         let file = file.to_path_buf();
-        let started = std::thread::Builder::new().name("usage-feed".into()).spawn(move || {
-            read(&file, now, || {
+        let _ = std::thread::Builder::new().name("usage-feed".into()).spawn(move || {
+            let _reading = reading;
+            read(&file, crate::usage::now(), || {
                 client()
                     .ok_or_else(|| "LLM Coordinator's client is not installed".to_string())
                     .and_then(|exe| run(&exe))
             });
-            READING.store(false, AtomicOrdering::SeqCst);
         });
-        if started.is_err() {
-            READING.store(false, AtomicOrdering::SeqCst);
-        }
     }
     items_of(&stored)
 }
 
-fn load(file: &Path) -> Value {
-    fs::read(file)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| json!({}))
+/// The kept feed: empty when there is none yet (or it is not a JSON object), None when the file exists but cannot be
+/// read now (another process may hold it).
+fn load(file: &Path) -> Option<Value> {
+    match fs::read(file) {
+        Ok(bytes) => Some(
+            serde_json::from_slice(&bytes)
+                .ok()
+                .filter(Value::is_object)
+                .unwrap_or_else(|| json!({})),
+        ),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Some(json!({})),
+        Err(_) => None,
+    }
 }
 
 /// Whether the last read (or failed read) is [`REREAD`] old, or in the future (a clock set back).
@@ -212,6 +236,14 @@ mod tests {
         assert_eq!(stored["readAt"], 1000.0);
         let empty = read(&file, 1000.0 + 3.0 * REREAD, || Ok(json!({ "ok": true })));
         assert_eq!(empty.as_array().unwrap().len(), 3);
+        // A feed.json that cannot be read (here a folder) is neither read again nor written over.
+        let folder = dir.join("unreadable.json");
+        fs::create_dir_all(&folder).unwrap();
+        assert_eq!(
+            read(&folder, 1000.0, || panic!("read over an unreadable file")),
+            Value::Null
+        );
+        assert_eq!(kept(&folder, 1000.0), Value::Null);
         fs::remove_dir_all(&dir).unwrap();
     }
 }

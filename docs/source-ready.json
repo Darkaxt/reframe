@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "a1ba29008275c4efe37c7c508ae1a9eee015e66c",
+  "sourceBase": "cf360cdae9b6736683ca6c30a58edd0518cfc468",
   "scope": "The quota feed shows up",
   "inputHashes": [
     {
@@ -9,12 +9,24 @@
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.244.md",
+      "sha256": "6a0eae985e68b3ff61adab4f70619b17ec789b2ac750ab286d6b346969f73e1e"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
       "file": "package.json",
-      "sha256": "09f3dabc14d08d69fff22475de61e82e6335c6b8b924ab878189e5254ee76ff0"
+      "sha256": "7cdd6e1a1b82ab038964f2ce38a19d148fa4fb23935696dde80626c821fff527"
+    },
+    {
+      "file": "rust/reframe-host/src/services.rs",
+      "sha256": "950162731035be6b7a459f5147d9361ff03696e39516ee690562621afb6a0f8f"
+    },
+    {
+      "file": "rust/reframe-services/src/usage_feed.rs",
+      "sha256": "23bfeebb9363041c35193507a6429da06d2bd874e15e0092226cdb21d0c51fbf"
     }
   ],
   "checksNotYetRun": [
