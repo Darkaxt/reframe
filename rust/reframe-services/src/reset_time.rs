@@ -15,22 +15,76 @@ pub fn expected_at(text: &str, published: f64) -> Option<f64> {
 
 /// A limits boost an announcement gives: its multiplier ("up to 2x", "2×", "1.5x", "double", "triple") and, when the
 /// text says, when it ends ("until Jan 3, 4pm PT", "through Sunday": after the word, read as [`expected_at`] reads a
-/// day and time, at most 90 days after publishing). Only in a text about limits or usage, and a multiplier above 1 and
-/// at most 10 ("10x faster" in a text about speed is not a boost).
+/// day and time within that word's sentence, at most 90 days after publishing). Only in a text about limits or usage,
+/// and a multiplier above 1 and at most 10 that is not a plan's name ("Max 5x", "5x subscribers") or a speed or a cost
+/// ("2x faster", "counts 2x against").
 pub fn boost(text: &str, published: f64) -> Option<(f64, Option<f64>)> {
     let words = words(text);
     let about_limits = words.iter().any(|w| {
-        ["limit", "usage", "allowance", "quota", "rate"]
-            .iter()
-            .any(|k| w.starts_with(k))
+        matches!(
+            w.as_str(),
+            "limit" | "limits" | "usage" | "allowance" | "allowances" | "quota" | "quotas" | "rate"
+        )
     });
-    let factor = words.iter().find_map(|w| multiplier(w)).filter(|_| about_limits)?;
-    let until = words
-        .iter()
-        .position(|w| matches!(w.as_str(), "until" | "till" | "through" | "thru"))
-        .and_then(|i| absolute(&words[i + 1..], published))
+    if !about_limits {
+        return None;
+    }
+    let factor = (0..words.len()).find_map(|i| {
+        let after = words.get(i + 1).map(String::as_str);
+        let named_or_cost = i.checked_sub(1).is_some_and(|b| words[b] == "max")
+            || matches!(
+                after,
+                Some(
+                    "plan"
+                        | "plans"
+                        | "tier"
+                        | "tiers"
+                        | "users"
+                        | "subscribers"
+                        | "subscription"
+                        | "subscriptions"
+                        | "faster"
+                        | "slower"
+                        | "against"
+                        | "toward"
+                        | "towards"
+                        | "credits"
+                        | "cost"
+                        | "costs"
+                )
+            );
+        (!named_or_cost).then(|| multiplier(&words[i])).flatten()
+    })?;
+    let until = sentences(text)
+        .into_iter()
+        .find_map(|sentence| {
+            let words = words(sentence);
+            let i = words
+                .iter()
+                .position(|w| matches!(w.as_str(), "until" | "till" | "through" | "thru"))?;
+            Some(absolute(&words[i + 1..], published))
+        })
+        .flatten()
         .filter(|at| *at > published && *at <= published + 90.0 * 86_400.0);
     Some((factor, until))
+}
+
+/// The text's sentences: a '.', '!' or '?' then a space and a capital ends one ("Jan. 3" does not).
+fn sentences(text: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        let ends = matches!(c, '.' | '!' | '?')
+            && chars.get(k + 1).is_some_and(|(_, n)| n.is_whitespace())
+            && chars.get(k + 2).is_some_and(|(_, n)| n.is_uppercase());
+        if ends {
+            out.push(&text[start..i + c.len_utf8()]);
+            start = i + c.len_utf8();
+        }
+    }
+    out.push(&text[start..]);
+    out
 }
 
 /// "2x", "2×", "1.5x", "double(d)", "twice", "triple(d)": the factor, above 1 and at most 10.
@@ -523,6 +577,29 @@ mod tests {
         assert_eq!(
             boost("2x usage limits until further notice", published),
             Some((2.0, None))
+        );
+        // A plan's name, a speed, a cost; an end only in the until-word's sentence.
+        let plans = "Higher weekly limits for Max 5x and Max 20x subscribers through Sunday.";
+        assert_eq!(boost(plans, published), None);
+        assert_eq!(
+            boost(
+                "For a limited time, image generation is 2x faster, until Jan 3.",
+                published
+            ),
+            None
+        );
+        assert_eq!(
+            boost(
+                "Until Jan 10, fast mode counts 2x against your usage limits.",
+                published
+            ),
+            None
+        );
+        let next = "Usage limits are doubled through the holidays. The next weekly reset is Monday 9am PT.";
+        assert_eq!(boost(next, published), Some((2.0, None)));
+        assert_eq!(
+            sentences("Until Jan. 3 only. Then back."),
+            ["Until Jan. 3 only.", " Then back."]
         );
     }
 
