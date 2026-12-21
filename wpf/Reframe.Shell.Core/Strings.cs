@@ -24,6 +24,8 @@ public static class Strings
         ["quota.resetsAt"] = "Resets {when}",
         ["quota.used"] = "{percent}% used",
         ["quota.observed"] = "As of {when}",
+        ["quota.boost"] = "Limits up to {factor}× for {when} more",
+        ["quota.boostUntil"] = "{title}\nUp to {factor}× the usual limits until {when}.",
         ["quota.resetExpected"] = "Reset expected in {when}: use what's left",
         ["quota.resetExpectedAt"] = "An announced reset, expected {when}. Until then the quota left is lost at the reset.",
         ["about.title"] = "About Reframe",

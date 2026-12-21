@@ -13,6 +13,101 @@ pub fn expected_at(text: &str, published: f64) -> Option<f64> {
     (at >= published - 86_400.0 && at <= published + 14.0 * 86_400.0).then_some(at)
 }
 
+/// A limits boost an announcement gives: its multiplier ("up to 2x", "2×", "1.5x", "double", "triple") and, when the
+/// text says, when it ends ("until Jan 3, 4pm PT", "through Sunday": after the word, read as [`expected_at`] reads a
+/// day and time within that word's sentence, at most 90 days after publishing). Only in a text about limits or usage,
+/// and a multiplier above 1 and at most 10 that is not a plan's name ("Max 5x", "5x subscribers") or a speed or a cost
+/// ("2x faster", "counts 2x against").
+pub fn boost(text: &str, published: f64) -> Option<(f64, Option<f64>)> {
+    let words = words(text);
+    let about_limits = words.iter().any(|w| {
+        matches!(
+            w.as_str(),
+            "limit" | "limits" | "usage" | "allowance" | "allowances" | "quota" | "quotas" | "rate"
+        )
+    });
+    if !about_limits {
+        return None;
+    }
+    let factor = (0..words.len()).find_map(|i| {
+        let after = words.get(i + 1).map(String::as_str);
+        let named_or_cost = i.checked_sub(1).is_some_and(|b| words[b] == "max")
+            || matches!(
+                after,
+                Some(
+                    "plan"
+                        | "plans"
+                        | "tier"
+                        | "tiers"
+                        | "users"
+                        | "subscribers"
+                        | "subscription"
+                        | "subscriptions"
+                        | "faster"
+                        | "slower"
+                        | "against"
+                        | "toward"
+                        | "towards"
+                        | "credits"
+                        | "cost"
+                        | "costs"
+                )
+            );
+        if named_or_cost {
+            None
+        } else {
+            multiplier(&words[i])
+        }
+    })?;
+    let until = sentences(text)
+        .into_iter()
+        .find_map(|sentence| {
+            let words = self::words(sentence);
+            let i = words
+                .iter()
+                .position(|w| matches!(w.as_str(), "until" | "till" | "through" | "thru"))?;
+            Some(absolute(&words[i + 1..], published))
+        })
+        .flatten()
+        .filter(|at| *at > published && *at <= published + 90.0 * 86_400.0);
+    Some((factor, until))
+}
+
+/// The text's sentences: a '.', '!' or '?' then a space and a capital ends one ("Jan. 3" does not).
+fn sentences(text: &str) -> Vec<&str> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut out = Vec::new();
+    let mut start = 0;
+    for (k, &(i, c)) in chars.iter().enumerate() {
+        let ends = matches!(c, '.' | '!' | '?')
+            && chars.get(k + 1).is_some_and(|(_, n)| n.is_whitespace())
+            && chars.get(k + 2).is_some_and(|(_, n)| n.is_uppercase())
+            && !["a.m", "p.m"].iter().any(|m| text[..i].to_lowercase().ends_with(m));
+        if ends {
+            out.push(&text[start..i + c.len_utf8()]);
+            start = i + c.len_utf8();
+        }
+    }
+    out.push(&text[start..]);
+    out
+}
+
+/// "2x", "2×", "1.5x", "double(d)", "twice", "triple(d)": the factor, above 1 and at most 10.
+fn multiplier(word: &str) -> Option<f64> {
+    let factor = match word {
+        "double" | "doubled" | "doubling" | "twice" => 2.0,
+        "triple" | "tripled" | "tripling" => 3.0,
+        _ => {
+            let n = word.strip_suffix('x').or_else(|| word.strip_suffix('×'))?;
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                return None;
+            }
+            n.parse().ok()?
+        }
+    };
+    (factor > 1.0 && factor <= 10.0).then_some(factor)
+}
+
 /// The words, lower case, without the punctuation around them ("5%" and "GPT-6.3" stay as they are); links are left
 /// out.
 fn words(text: &str) -> Vec<String> {
@@ -459,6 +554,62 @@ mod tests {
         assert_eq!(
             expected_at("today 5pm PT", utc(2026, 3, 8, 9, 30)),
             Some(utc(2026, 3, 9, 0, 0))
+        );
+    }
+
+    #[test]
+    fn boosts_give_their_factor_and_end() {
+        // Published 2026-12-21 19:59 UTC.
+        let published = 1_797_883_176.0;
+        let text =
+            "One last thing: for the holidays, we\u{2019}re increasing usage limits up to 2x on eligible paid plans \
+                    until Jan 3, 4pm PT. Details and terms below.";
+        // Jan 3 2027, 16:00 PST = 24:00 UTC.
+        assert_eq!(boost(text, published), Some((2.0, Some(utc(2027, 1, 4, 0, 0)))));
+        assert_eq!(
+            boost("Usage limits are doubled through Sunday", published),
+            Some((2.0, Some(utc(2026, 12, 28, 8, 0))))
+        );
+        assert_eq!(
+            boost("1.5× rate limits for Pro, for a while", published),
+            Some((1.5, None))
+        );
+        // Not about limits, not a boost, or an end long past or far away.
+        assert_eq!(boost("Image generation is now 10x faster", published), None);
+        assert_eq!(boost("Usage limits changed for Plus users", published), None);
+        assert_eq!(boost("Usage 1x for everyone", published), None);
+        assert_eq!(boost("2x usage limits until Dec 1", published), Some((2.0, None)));
+        assert_eq!(
+            boost("2x usage limits until further notice", published),
+            Some((2.0, None))
+        );
+        // A plan's name, a speed, a cost; an end only in the until-word's sentence.
+        let plans = "Higher weekly limits for Max 5x and Max 20x subscribers through Sunday.";
+        assert_eq!(boost(plans, published), None);
+        assert_eq!(
+            boost(
+                "For a limited time, image generation is 2x faster, until Jan 3.",
+                published
+            ),
+            None
+        );
+        assert_eq!(
+            boost(
+                "Until Jan 10, fast mode counts 2x against your usage limits.",
+                published
+            ),
+            None
+        );
+        let next = "Usage limits are doubled through the holidays. The next weekly reset is Monday 9am PT.";
+        assert_eq!(boost(next, published), Some((2.0, None)));
+        assert_eq!(
+            sentences("Until Jan. 3 only. Then back."),
+            ["Until Jan. 3 only.", " Then back."]
+        );
+        // "4 p.m. ET" keeps its zone.
+        assert_eq!(
+            boost("Usage limits 2x until Jan 3, 4 p.m. ET. Enjoy.", published),
+            Some((2.0, Some(utc(2027, 1, 3, 21, 0))))
         );
     }
 

@@ -46,6 +46,21 @@ public class QuotaFeedTests
     }
 
     [Fact]
+    public void A_boost_shows_while_it_runs()
+    {
+        var feed = Quota.ParseFeed(Usage("""
+            [ { "provider": "claude", "kind": "changed", "title": "Claude limits changed", "publishedAt": 10, "multiplier": 2, "boostUntil": 100 } ]
+            """))!;
+        Assert.Equal(2.0, feed[0].Multiplier);
+        Assert.Equal(100_000.0, feed[0].BoostUntil);
+        Assert.Same(feed[0], Quota.ActiveBoost(feed, 50_000));
+        Assert.Null(Quota.ActiveBoost(feed, 100_000));
+        Assert.Null(Quota.ActiveBoost([feed[0] with { BoostUntil = null }], 50_000));
+        Assert.Equal("1.5", Quota.Factor(1.5));
+        Assert.Equal("2", Quota.Factor(2));
+    }
+
+    [Fact]
     public void Each_kind_has_its_own_mark()
     {
         // Segoe Fluent's Megaphone, Refresh, Edit and Info.

@@ -72,6 +72,9 @@ pub fn items(answer: &Value) -> Vec<Value> {
             let expected_at = (event["kind"] == "announced")
                 .then(|| reset_time::expected_at(event["description"].as_str()?, event["publishedAt"].as_f64()?))
                 .flatten();
+            let boost = matches!(event["kind"].as_str(), Some("changed" | "other"))
+                .then(|| reset_time::boost(event["description"].as_str()?, event["publishedAt"].as_f64()?))
+                .flatten();
             out.push(json!({
                 "provider": id,
                 "category": if news { "news" } else { "usage" },
@@ -81,6 +84,8 @@ pub fn items(answer: &Value) -> Vec<Value> {
                 "publishedAt": event["publishedAt"],
                 "description": event["description"],
                 "expectedAt": expected_at,
+                "multiplier": boost.map(|(factor, _)| factor),
+                "boostUntil": boost.and_then(|(_, until)| until),
             }));
         }
     }
@@ -100,11 +105,28 @@ pub fn read(file: &Path, now: f64, run: impl FnOnce() -> Result<Value, String>) 
         return items_of(&stored);
     }
     let next = match run().and_then(checked) {
-        Ok(answer) => json!({ "readAt": now, "items": items(&answer) }),
+        Ok(answer) => json!({ "readAt": now, "items": with_running_boosts(items(&answer), &items_of(&stored), now) }),
         Err(why) => json!({ "readAt": stored["readAt"], "failedAt": now, "error": why, "items": items_of(&stored) }),
     };
     let _ = crate::usage::save(file, &next);
     items_of(&next)
+}
+
+/// The new items, and the stored ones of a limits boost still running at `now` that the answer no longer has: the
+/// client keeps about a week of events, and a boost may last longer.
+fn with_running_boosts(mut items: Vec<Value>, stored: &Value, now: f64) -> Vec<Value> {
+    let same = |a: &Value, b: &Value| {
+        a["provider"] == b["provider"] && a["title"] == b["title"] && a["publishedAt"] == b["publishedAt"]
+    };
+    let running: Vec<Value> = stored
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|s| s["boostUntil"].as_f64().is_some_and(|until| until > now) && !items.iter().any(|i| same(i, s)))
+        .cloned()
+        .collect();
+    items.extend(running);
+    items
 }
 
 /// The answer, or Err when the client reports a failure (it answers `{"ok": false, "error": ...}` and exits 2) or the
@@ -225,6 +247,25 @@ mod tests {
         assert_eq!(items[1]["category"], "news");
         assert_eq!(items[1]["link"], "https://resets.pro/x");
         assert_eq!(items[2]["category"], "news");
+    }
+
+    #[test]
+    fn a_change_carries_its_boost_and_keeps_it_while_it_runs() {
+        let text = "Usage limits up to 2x until Jan 3, 4pm PT.";
+        let answer = json!({ "quota": { "providers": [{ "id": "claude", "resetEvents": [
+            { "kind": "changed", "title": "Claude limits changed", "description": text, "publishedAt": 1_797_883_176.0 },
+            { "kind": "reset", "title": "Claude limits reset", "description": text, "publishedAt": 1_797_800_000.0 }
+        ] }] } });
+        let found = items(&answer);
+        assert_eq!(found[0]["multiplier"], 2.0);
+        assert_eq!(found[0]["boostUntil"], 1_799_020_800.0);
+        assert_eq!(found[1]["multiplier"], Value::Null);
+        assert_eq!(found[1]["boostUntil"], Value::Null);
+        // Dropped from a later answer: kept until the boost ends.
+        let stored = json!(found.clone());
+        assert_eq!(with_running_boosts(vec![], &stored, 1_798_000_000.0).len(), 1);
+        assert!(with_running_boosts(vec![], &stored, 1_799_020_800.0).is_empty());
+        assert_eq!(with_running_boosts(found.clone(), &stored, 1_798_000_000.0).len(), 2);
     }
 
     #[test]

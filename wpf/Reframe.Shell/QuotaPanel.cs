@@ -41,7 +41,8 @@ sealed class QuotaPanel : Border
         var signature = string.Join(";", shown.Select(q => $"{q.Source}@{RelativeTime.Exact(q.At)}:" + string.Join(",", q.Windows.Select(w =>
             $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))))
             + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Kind}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"))
-            + "|" + string.Join(";", shown.Select(q => Pending(q) is { } at ? Quota.UntilLabel(at, now) : ""));
+            + "|" + string.Join(";", shown.Select(q => Pending(q) is { } at ? Quota.UntilLabel(at, now) : ""))
+            + "|" + string.Join(";", shown.Select(q => Quota.ActiveBoost(Items(q), now) is { } b ? $"{b.Title}/{b.Multiplier}/{Quota.UntilLabel(b.BoostUntil!.Value, now)}" : ""));
         if (signature == shownSignature) return;
         shownSignature = signature;
         content.Children.Clear();
@@ -55,6 +56,7 @@ sealed class QuotaPanel : Border
                 LineHeight = 15.4, Foreground = B("mutedBrush"), Margin = new Thickness(6, 6, 6, 4), HorizontalAlignment = HorizontalAlignment.Left,
             });
             foreach (var window in quota.Windows) content.Children.Add(Row(quota, window, now));
+            if (Quota.ActiveBoost(Items(quota), now) is { } boost) content.Children.Add(BoostRow(boost, now));
             if (Pending(quota) is { } expected) content.Children.Add(PendingRow(expected, now));
             foreach (var item in Items(quota)) content.Children.Add(FeedRow(item, now));
         }
@@ -65,6 +67,24 @@ sealed class QuotaPanel : Border
 
     /// <summary>A feed line's mark: a Segoe Fluent glyph a little smaller than the text, then a space.</summary>
     static Run Mark(string glyph) => new(glyph + " ") { FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 10, FontWeight = FontWeights.Normal, BaselineAlignment = BaselineAlignment.Center };
+
+    /// <summary>A limits boost still running (Lightning mark): its multiplier and how long it lasts, in the ok colour and bold.</summary>
+    static TextBlock BoostRow(FeedItem boost, double now)
+    {
+        var until = boost.BoostUntil!.Value;
+        var factor = Quota.Factor(boost.Multiplier!.Value);
+        var text = T("quota.boost", ("factor", factor), ("when", Quota.UntilLabel(until, now)));
+        var row = new TextBlock
+        {
+            Style = (Style)Application.Current.FindResource("Text11"),
+            Foreground = B("okBrush"), FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 2, 6, 1),
+            ToolTip = TasksDialog.Tip(T("quota.boostUntil", ("title", boost.Title), ("factor", factor), ("when", RelativeTime.Exact(until)))),
+        };
+        row.Inlines.Add(Mark("\uE945"));
+        row.Inlines.Add(new Run(text));
+        AutomationProperties.SetName(row, text);
+        return row;
+    }
 
     /// <summary>An announced reset still ahead (Stopwatch mark): when, in the accent colour and bold, so the quota left
     /// gets used first.</summary>
