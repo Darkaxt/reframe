@@ -103,12 +103,9 @@ impl Services {
                     let mut usage = usage::quota(&file, Some(Path::new(usage::COORDINATOR_INBOX)), &usage::now, || {
                         usage::read_codex(usage::CODEX_TIMEOUT)
                     });
-                    // LLM Coordinator's reset and news feed per provider (usage_feed.rs), shown under the quota.
-                    usage["feed"] = usage_feed::read(&file.with_file_name(usage_feed::FILE), usage::now(), || {
-                        usage_feed::client()
-                            .ok_or_else(|| "LLM Coordinator's client is not installed".to_string())
-                            .and_then(|exe| usage_feed::run(&exe))
-                    });
+                    // LLM Coordinator's reset and news feed per provider (usage_feed.rs), shown under the quota;
+                    // read again in the background, so this answer never waits for its client.
+                    usage["feed"] = usage_feed::kept(&file.with_file_name(usage_feed::FILE), usage::now());
                     let error = [&usage["codexError"], &usage["storeError"]]
                         .into_iter()
                         .find(|e| e.is_string())
