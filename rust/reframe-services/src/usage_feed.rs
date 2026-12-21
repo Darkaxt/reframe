@@ -33,7 +33,8 @@ pub fn client() -> Option<PathBuf> {
     exe.is_file().then_some(exe)
 }
 
-/// The feed items of a `usage quota` answer, newest first, at most [`PER_PROVIDER`] per provider: provider, category
+/// The feed items of a `usage quota` answer, newest first, at most [`PER_PROVIDER`] per provider (and besides them its
+/// newest announced reset and newest reset, so newer news never hides a reset still expected): provider, category
 /// (`usage` or `news`; an older Coordinator without categories: its `changed` and `other` kinds are news), kind, title,
 /// link (https only), publishedAt (unix seconds) and description; an `announced` reset also its expectedAt (unix
 /// seconds), when its description says when (reset_time.rs).
@@ -56,7 +57,14 @@ pub fn items(answer: &Value) -> Vec<Value> {
                 .partial_cmp(&a["publishedAt"].as_f64())
                 .unwrap_or(Ordering::Equal)
         });
-        for event in events.into_iter().take(PER_PROVIDER) {
+        let newest = |kind: &str| events.iter().position(|e| e["kind"] == kind);
+        let kept = [newest("announced"), newest("reset")];
+        let events = events
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i < PER_PROVIDER || kept.contains(&Some(*i)))
+            .map(|(_, e)| *e);
+        for event in events {
             let news = match event["category"].as_str() {
                 Some(category) => category == "news",
                 None => matches!(event["kind"].as_str(), Some("changed" | "other")),
@@ -230,6 +238,31 @@ mod tests {
         assert_eq!(items[0]["expectedAt"], 7300.0);
         assert_eq!(items[1]["expectedAt"], Value::Null);
         assert_eq!(items[2]["expectedAt"], Value::Null);
+    }
+
+    #[test]
+    fn newer_news_does_not_hide_a_pending_announcement() {
+        let mut events: Vec<Value> = (0..6)
+            .map(|i| json!({ "kind": "changed", "title": format!("news {i}"), "publishedAt": 100.0 + f64::from(i) }))
+            .collect();
+        events.push(
+            json!({ "kind": "announced", "title": "announced", "description": "in 2 hours", "publishedAt": 50.0 }),
+        );
+        events.push(json!({ "kind": "reset", "title": "older reset", "publishedAt": 10.0 }));
+        let items = items(&json!({ "providers": [{ "id": "codex", "resetEvents": events }] }));
+        let titles: Vec<_> = items.iter().map(|i| i["title"].as_str().unwrap()).collect();
+        assert_eq!(
+            titles,
+            [
+                "news 5",
+                "news 4",
+                "news 3",
+                "news 2",
+                "news 1",
+                "announced",
+                "older reset"
+            ]
+        );
     }
 
     #[test]

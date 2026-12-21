@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "00e2b68d4600aa712f9ac4c71d91ae6bb89fada3",
+  "sourceBase": "ff3d7b3948de61eda800bbd4f52aa4dffd2456cd",
   "scope": "Announced resets show when they land",
   "inputHashes": [
     {

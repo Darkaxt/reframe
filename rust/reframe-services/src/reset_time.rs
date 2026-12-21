@@ -1,58 +1,135 @@
 //! When an announced reset is expected, read from the announcement's text ("Reset landing tomorrow by 4pm PST"),
 //! relative to when it was published. Only what the text plainly says: "in N hours" (or minutes), or a day (today,
-//! tonight, tomorrow, a weekday, "December 20" or "20 Dec") and a time ("4pm", "4:30 pm", "16:00", "noon",
-//! "midnight"), in a zone (PT, PST, PDT, MT, CT, ET and their S/D forms, UTC, GMT; none: US Pacific, where these
-//! announcements come from). A day without a time is its end ("by tomorrow"); a time without a day is its next
-//! occurrence. Anything else, or a result outside a day before to two weeks after publishing, is no answer.
+//! tonight, tomorrow, a weekday, "December 20", "20 Dec", "Dec 24 2027") and a clock time ("4pm", "4 pm", "4:30pm",
+//! "16:00", "noon", "midnight"), in a zone (PT, PST, PDT, MT, CT, ET and their S/D forms, UTC, GMT; none: US Pacific,
+//! where these announcements come from). A day without a time is its end ("by tomorrow"); a time without a day is its
+//! next occurrence after publishing. Links, versions ("GPT-6.3"), percentages and other numbers are not read; an
+//! invalid date, or a result outside a day before to two weeks after publishing, is no answer.
 
 /// The expected reset (unix seconds) an announcement's `text` gives, published at `published` (unix seconds).
 pub fn expected_at(text: &str, published: f64) -> Option<f64> {
-    let lower = text.to_lowercase();
-    let tokens: Vec<&str> = lower
-        .split(|c: char| !(c.is_alphanumeric() || c == ':'))
-        .filter(|t| !t.is_empty())
-        .collect();
-    let at = relative(&tokens, published).or_else(|| absolute(&tokens, published))?;
-    (at > published - 86_400.0 && at < published + 14.0 * 86_400.0).then_some(at)
+    let words = words(text);
+    let at = relative(&words, published).or_else(|| absolute(&words, published))?;
+    (at >= published - 86_400.0 && at <= published + 14.0 * 86_400.0).then_some(at)
+}
+
+/// The words, lower case, without the punctuation around them ("5%" and "GPT-6.3" stay as they are); links are left
+/// out.
+fn words(text: &str) -> Vec<String> {
+    const AROUND: &[char] = &[
+        '.', ',', ';', ':', '!', '?', '(', ')', '[', ']', '"', '\'', '“', '”', '‘', '’', '…',
+    ];
+    text.split_whitespace()
+        .filter(|w| !w.contains('/') && !w.to_lowercase().starts_with("www."))
+        .map(|w| w.trim_matches(AROUND).to_lowercase())
+        .filter(|w| !w.is_empty())
+        .collect()
+}
+
+/// A plain number of at most four digits.
+fn number(word: &str) -> Option<u32> {
+    if word.is_empty() || word.len() > 4 || !word.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    word.parse().ok()
 }
 
 /// "in N hours" or "in N minutes".
-fn relative(tokens: &[&str], published: f64) -> Option<f64> {
-    tokens.windows(3).find_map(|w| {
-        let n: f64 = w[1].parse().ok().filter(|_| w[0] == "in")?;
-        let unit = match w[2] {
-            "hour" | "hours" | "hr" | "hrs" | "h" => 3600.0,
+fn relative(words: &[String], published: f64) -> Option<f64> {
+    words.windows(3).find_map(|w| {
+        let n = number(&w[1]).filter(|_| w[0] == "in")?;
+        let unit = match w[2].as_str() {
+            "hour" | "hours" | "hr" | "hrs" => 3600.0,
             "minute" | "minutes" | "min" | "mins" => 60.0,
             _ => return None,
         };
-        Some(published + n * unit)
+        Some(published + f64::from(n) * unit)
     })
 }
 
 /// A day and a time in a zone.
-fn absolute(tokens: &[&str], published: f64) -> Option<f64> {
-    let zone = Zone::of(tokens);
-    let published_day = local_day(published, zone);
-    let day = day(tokens, published_day);
-    let time = time(tokens);
-    let (day, seconds) = match (day, time) {
-        (None, None) => return None,
-        (Some(day), Some(seconds)) => (day, seconds),
-        (Some(day), None) => (day, 86_400),
-        (None, Some(seconds)) => {
-            let today = instant(published_day, seconds, zone);
-            return Some(if today >= published {
-                today
-            } else {
-                instant(published_day + 1, seconds, zone)
-            });
-        }
+fn absolute(words: &[String], published: f64) -> Option<f64> {
+    let zone = Zone::of(words);
+    let today = zone.local(published).div_euclid(86_400);
+    let mut used = vec![false; words.len()];
+    let time = time(words, &mut used);
+    let day = match day(words, &used, today) {
+        Day::Named(day) => Some(day),
+        Day::None => None,
+        Day::Invalid => return None,
     };
-    Some(instant(day, seconds, zone))
+    Some(match (day, time) {
+        (None, None) => return None,
+        (Some(day), Some(seconds)) => zone.instant(day, seconds),
+        (Some(day), None) => zone.instant(day, 86_400),
+        (None, Some(seconds)) => {
+            let at = zone.instant(today, seconds);
+            if at > published {
+                at
+            } else {
+                zone.instant(today + 1, seconds)
+            }
+        }
+    })
 }
 
-/// The day the text names, as days since 1970-01-01, from `today` (the publishing day in the zone).
-fn day(tokens: &[&str], today: i64) -> Option<i64> {
+/// Seconds after midnight of the first clock time ("4pm", "4 pm", "4:30pm", "16:00", "noon", "midnight"); the words it
+/// takes are marked in `used`. A bare number is not a time.
+fn time(words: &[String], used: &mut [bool]) -> Option<u32> {
+    let meridiem_of = |w: &str| match w {
+        "am" | "a.m" => Some(false),
+        "pm" | "p.m" => Some(true),
+        _ => None,
+    };
+    for (i, word) in words.iter().enumerate() {
+        match word.as_str() {
+            "noon" | "midday" => {
+                used[i] = true;
+                return Some(12 * 3600);
+            }
+            "midnight" => {
+                used[i] = true;
+                return Some(24 * 3600);
+            }
+            _ => {}
+        }
+        let (clock, meridiem, takes_next) = match word.strip_suffix("am").or_else(|| word.strip_suffix("pm")) {
+            Some(clock) => (clock, Some(word.ends_with("pm")), false),
+            None => match words.get(i + 1).and_then(|w| meridiem_of(w)) {
+                Some(pm) => (word.as_str(), Some(pm), true),
+                None => (word.as_str(), None, false),
+            },
+        };
+        let parsed = match clock.split_once(':') {
+            Some((h, m)) if (1..=2).contains(&h.len()) && m.len() == 2 => number(h).zip(number(m).filter(|m| *m < 60)),
+            Some(_) => None,
+            None if meridiem.is_some() && clock.len() <= 2 => number(clock).map(|h| (h, 0)),
+            None => None,
+        };
+        let hours = match (parsed, meridiem) {
+            (Some((h, _)), Some(pm)) if (1..=12).contains(&h) => h % 12 + if pm { 12 } else { 0 },
+            (Some((h, _)), None) if h < 24 => h,
+            _ => continue,
+        };
+        let minutes = parsed.map_or(0, |(_, m)| m);
+        used[i] = true;
+        if takes_next {
+            used[i + 1] = true;
+        }
+        return Some(hours * 3600 + minutes * 60);
+    }
+    None
+}
+
+enum Day {
+    None,
+    Named(i64),
+    Invalid,
+}
+
+/// The day the text names, as days since 1970-01-01, from `today` (the publishing day in the zone); words in `used`
+/// (the clock time) are not read as a date.
+fn day(words: &[String], used: &[bool], today: i64) -> Day {
     const WEEKDAYS: [&str; 7] = [
         "sunday",
         "monday",
@@ -62,37 +139,42 @@ fn day(tokens: &[&str], today: i64) -> Option<i64> {
         "friday",
         "saturday",
     ];
-    for (i, token) in tokens.iter().enumerate() {
-        match *token {
-            "today" | "tonight" => return Some(today),
-            "tomorrow" => return Some(today + 1),
+    let free = |i: usize| words.get(i).filter(|_| !used[i]).map(String::as_str);
+    for (i, word) in words.iter().enumerate() {
+        match word.as_str() {
+            "today" | "tonight" => return Day::Named(today),
+            "tomorrow" => return Day::Named(today + 1),
             _ => {}
         }
-        if let Some(weekday) = WEEKDAYS.iter().position(|w| w == token) {
-            return Some(today + (weekday as i64 - weekday_of(today)).rem_euclid(7));
+        if let Some(weekday) = WEEKDAYS.iter().position(|w| w == word) {
+            return Day::Named(today + (weekday as i64 - weekday_of(today)).rem_euclid(7));
         }
-        if let Some(month) = month(token) {
-            // A month without a day next to it ("limits may reset") is not a date.
-            let Some(date) = [tokens.get(i + 1), i.checked_sub(1).and_then(|p| tokens.get(p))]
-                .into_iter()
-                .flatten()
-                .find_map(|t| day_of_month(t))
-            else {
-                continue;
-            };
-            let (year, _, _) = civil_from_days(today);
-            let this_year = days_from_civil(year, month, date);
-            return Some(if this_year < today - 180 {
-                days_from_civil(year + 1, month, date)
-            } else {
-                this_year
-            });
+        let Some(month) = month(word) else { continue };
+        // The day of the month next to it ("Dec 24", "24 Dec"), then perhaps a year ("Dec 24 2027", "24 Dec 2027").
+        // A month without one ("limits may reset") is not a date.
+        let after = free(i + 1).and_then(day_of_month);
+        let before = i.checked_sub(1).and_then(free).and_then(day_of_month);
+        let (date, year_at) = match (after, before) {
+            (Some(date), _) => (date, i + 2),
+            (None, Some(date)) => (date, i + 1),
+            (None, None) => continue,
+        };
+        let (this_year, _, _) = civil_from_days(today);
+        let year = match free(year_at).and_then(number).filter(|y| (2000..2100).contains(y)) {
+            Some(year) => i64::from(year),
+            // Late in the year, an early month is next year's.
+            None if days_from_civil(this_year, month, 1) + 31 < today - 150 => this_year + 1,
+            None => this_year,
+        };
+        if date > days_in_month(year, month) {
+            return Day::Invalid;
         }
+        return Day::Named(days_from_civil(year, month, date));
     }
-    None
+    Day::None
 }
 
-fn month(token: &str) -> Option<u32> {
+fn month(word: &str) -> Option<u32> {
     const MONTHS: [&str; 12] = [
         "january",
         "february",
@@ -107,60 +189,31 @@ fn month(token: &str) -> Option<u32> {
         "november",
         "december",
     ];
-    // A whole name, or its first three or four letters ("dec", "sept").
+    // A whole name, its first three letters ("dec"), or "sept".
     let index = MONTHS
         .iter()
-        .position(|m| *m == token || (3..=4).contains(&token.len()) && m.starts_with(token))?;
+        .position(|m| *m == word || word.len() == 3 && m.starts_with(word) || word == "sept" && *m == "september")?;
     Some(index as u32 + 1)
 }
 
-fn day_of_month(token: &str) -> Option<u32> {
-    let digits = token.trim_end_matches(|c: char| c.is_ascii_alphabetic());
-    let suffix = &token[digits.len()..];
-    if !matches!(suffix, "" | "st" | "nd" | "rd" | "th") {
+fn day_of_month(word: &str) -> Option<u32> {
+    let digits = word.trim_end_matches(|c: char| c.is_ascii_alphabetic());
+    if digits.len() > 2 || !matches!(&word[digits.len()..], "" | "st" | "nd" | "rd" | "th") {
         return None;
     }
-    digits.parse().ok().filter(|d| (1..=31).contains(d))
+    number(digits).filter(|d| (1..=31).contains(d))
 }
 
-/// Seconds after midnight: "4pm", "4 pm", "4:30pm", "16:00", "noon", "midnight". A bare number is not a time.
-fn time(tokens: &[&str]) -> Option<u32> {
-    for (i, token) in tokens.iter().enumerate() {
-        match *token {
-            "noon" | "midday" => return Some(12 * 3600),
-            "midnight" => return Some(24 * 3600),
-            _ => {}
-        }
-        let (clock, mut meridiem) = match token.strip_suffix("am").or_else(|| token.strip_suffix("pm")) {
-            Some(clock) => (clock, Some(token.ends_with("pm"))),
-            None => (*token, None),
-        };
-        if meridiem.is_none() {
-            meridiem = match tokens.get(i + 1) {
-                Some(&"am") => Some(false),
-                Some(&"pm") => Some(true),
-                _ => None,
-            };
-        }
-        let parsed = match clock.split_once(':') {
-            Some((h, m)) => h.parse::<u32>().ok().zip(m.parse::<u32>().ok().filter(|m| *m < 60)),
-            None if meridiem.is_some() => clock.parse::<u32>().ok().map(|h| (h, 0)),
-            None => None,
-        };
-        let Some((hours, minutes)) = parsed else {
-            continue;
-        };
-        let hours = match meridiem {
-            Some(pm) if (1..=12).contains(&hours) => hours % 12 + if pm { 12 } else { 0 },
-            None if hours < 24 => hours,
-            _ => continue,
-        };
-        return Some(hours * 3600 + minutes * 60);
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        2 if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) => 29,
+        2 => 28,
+        4 | 6 | 9 | 11 => 30,
+        _ => 31,
     }
-    None
 }
 
-/// A US zone (its standard offset, and whether the text fixed standard or daylight time) or UTC.
+/// A US zone (its standard offset in hours, and whether the text fixed standard or daylight time) or UTC.
 #[derive(Clone, Copy)]
 struct Zone {
     standard: i64,
@@ -168,15 +221,10 @@ struct Zone {
 }
 
 impl Zone {
-    fn of(tokens: &[&str]) -> Zone {
-        for token in tokens {
-            let (standard, daylight) = match *token {
-                "utc" | "gmt" => {
-                    return Zone {
-                        standard: 0,
-                        daylight: Some(false),
-                    }
-                }
+    fn of(words: &[String]) -> Zone {
+        for word in words {
+            let (standard, daylight) = match word.as_str() {
+                "utc" | "gmt" => (0, Some(false)),
                 "pt" | "pacific" => (-8, None),
                 "pst" => (-8, Some(false)),
                 "pdt" => (-8, Some(true)),
@@ -199,29 +247,37 @@ impl Zone {
         }
     }
 
-    /// The offset in seconds on a local day.
-    fn offset(self, day: i64) -> i64 {
-        let daylight = self.daylight.unwrap_or_else(|| self.standard != 0 && us_daylight(day));
-        (self.standard + i64::from(daylight)) * 3600
+    /// US daylight time in a year, as local (wall clock) seconds since 1970: from 2:00 on the second Sunday of March
+    /// to 2:00 (daylight time) on the first Sunday of November.
+    fn daylight_span(year: i64) -> (i64, i64) {
+        let sunday_from = |date: i64| date + (7 - weekday_of(date)).rem_euclid(7);
+        let start = sunday_from(days_from_civil(year, 3, 1)) + 7;
+        let end = sunday_from(days_from_civil(year, 11, 1));
+        (start * 86_400 + 2 * 3600, end * 86_400 + 2 * 3600)
     }
-}
 
-/// US daylight saving time: from the second Sunday of March to the first Sunday of November (by day).
-fn us_daylight(day: i64) -> bool {
-    let (year, _, _) = civil_from_days(day);
-    let sunday_from = |date: i64| date + (7 - weekday_of(date)).rem_euclid(7);
-    let start = sunday_from(days_from_civil(year, 3, 1)) + 7;
-    let end = sunday_from(days_from_civil(year, 11, 1));
-    (start..end).contains(&day)
-}
+    /// The local (wall clock) seconds of an instant.
+    fn local(self, at: f64) -> i64 {
+        let at = at.floor() as i64;
+        let daylight = self.daylight.unwrap_or_else(|| {
+            let (year, _, _) = civil_from_days((at + self.standard * 3600).div_euclid(86_400));
+            let (start, end) = Self::daylight_span(year);
+            // As instants: the start is 2:00 standard time, the end 2:00 daylight time.
+            (start - self.standard * 3600..end - (self.standard + 1) * 3600).contains(&at)
+        });
+        at + (self.standard + i64::from(daylight)) * 3600
+    }
 
-fn local_day(at: f64, zone: Zone) -> i64 {
-    let standard = (at as i64 + zone.standard * 3600).div_euclid(86_400);
-    (at as i64 + zone.offset(standard)).div_euclid(86_400)
-}
-
-fn instant(day: i64, seconds: u32, zone: Zone) -> f64 {
-    (day * 86_400 + i64::from(seconds) - zone.offset(day)) as f64
+    /// The instant of a local day and time; the repeated hour in November counts as daylight time.
+    fn instant(self, day: i64, seconds: u32) -> f64 {
+        let local = day * 86_400 + i64::from(seconds);
+        let daylight = self.daylight.unwrap_or_else(|| {
+            let (year, _, _) = civil_from_days(day);
+            let (start, end) = Self::daylight_span(year);
+            (start..end).contains(&local)
+        });
+        (local - (self.standard + i64::from(daylight)) * 3600) as f64
+    }
 }
 
 /// 0 for Sunday.
@@ -256,40 +312,106 @@ fn civil_from_days(days: i64) -> (i64, u32, u32) {
 mod tests {
     use super::*;
 
+    /// Unix seconds of a UTC date and time.
+    fn utc(year: i64, month: u32, day: u32, hour: i64, minute: i64) -> f64 {
+        (days_from_civil(year, month, day) * 86_400 + hour * 3600 + minute * 60) as f64
+    }
+
     #[test]
     fn announcements_give_their_reset_time() {
         // 2026-12-19 04:41:43 UTC, 18 December 20:41 in Pacific time: tomorrow 4pm PST is 20 December 00:00 UTC.
         let published = 1_797_655_303.0;
+        assert_eq!(published, utc(2026, 12, 19, 4, 41) + 43.0);
         let said = "OK fine. Reset landing tomorrow by 4pm PST. Merry GPT-6.3 Astra.";
-        assert_eq!(expected_at(said, published), Some(1_797_724_800.0));
+        assert_eq!(expected_at(said, published), Some(utc(2026, 12, 20, 0, 0)));
         assert_eq!(
             expected_at("Limits reset in 3 hours.", published),
             Some(published + 10_800.0)
         );
-        assert_eq!(expected_at("Back by tomorrow.", published), Some(1_797_753_600.0));
-        // Friday 18 December 17:00 UTC: Monday 9am ET.
+        // The end of 19 December in Pacific time.
         assert_eq!(
-            expected_at("Resetting Monday at 9 am ET", 1_797_613_200.0),
-            Some(1_797_861_600.0)
+            expected_at("Back by tomorrow.", published),
+            Some(utc(2026, 12, 20, 8, 0))
+        );
+        assert_eq!(
+            expected_at("tomorrow: 4pm UTC", published),
+            Some(utc(2026, 12, 20, 16, 0))
+        );
+        assert_eq!(
+            expected_at("Reset on 20 Dec 4 pm UTC", published),
+            Some(utc(2026, 12, 20, 16, 0))
         );
         assert_eq!(
             expected_at("Reset on Dec 24th at noon UTC", published),
-            Some(1_798_113_600.0)
+            Some(utc(2026, 12, 24, 12, 0))
         );
-        // Summer: Pacific time is PDT. 1 July 15:00 UTC: 2 July 10:00 PT.
-        assert_eq!(expected_at("July 2, 10:00 PT", 1_782_918_000.0), Some(1_783_011_600.0));
+        assert_eq!(
+            expected_at("Dec 24 2026, 16:00 UTC", published),
+            Some(utc(2026, 12, 24, 16, 0))
+        );
+        // Friday 18 December 17:00 UTC: Monday 9am ET.
+        assert_eq!(
+            expected_at("Resetting Monday at 9 am ET", utc(2026, 12, 18, 17, 0)),
+            Some(utc(2026, 12, 21, 14, 0))
+        );
+        // Summer: Pacific time is PDT.
+        assert_eq!(
+            expected_at("July 2, 10:00 PT", utc(2026, 7, 1, 15, 0)),
+            Some(utc(2026, 7, 2, 17, 0))
+        );
+        // Late December names January of the next year.
+        assert_eq!(
+            expected_at("Jan 2 at noon UTC", utc(2026, 12, 28, 0, 0)),
+            Some(utc(2027, 1, 2, 12, 0))
+        );
+        // A time without a day: its next occurrence, strictly after publishing.
+        assert_eq!(
+            expected_at("at 4pm UTC", utc(2026, 12, 19, 16, 0)),
+            Some(utc(2026, 12, 20, 16, 0))
+        );
+        // The horizon's ends count.
+        assert_eq!(
+            expected_at("in 336 hours", published),
+            Some(published + 14.0 * 86_400.0)
+        );
+    }
+
+    #[test]
+    fn daylight_time_changes_at_two_in_the_morning() {
+        // 8 March 2026: 01:00 is still PST (09:00 UTC), 03:00 already PDT (10:00 UTC).
+        let published = utc(2026, 3, 7, 12, 0);
+        assert_eq!(expected_at("tomorrow 1am PT", published), Some(utc(2026, 3, 8, 9, 0)));
+        assert_eq!(expected_at("tomorrow 3am PT", published), Some(utc(2026, 3, 8, 10, 0)));
+        // 1 November 2026: 00:30 is still PDT (07:30 UTC), 03:00 PST (11:00 UTC).
+        let published = utc(2026, 10, 31, 12, 0);
+        assert_eq!(
+            expected_at("tomorrow 00:30 PT", published),
+            Some(utc(2026, 11, 1, 7, 30))
+        );
+        assert_eq!(expected_at("tomorrow 3am PT", published), Some(utc(2026, 11, 1, 11, 0)));
+        // Published 8 March 2026 09:30 UTC, 01:30 PST: "today" is 8 March, and 5pm there is PDT.
+        assert_eq!(
+            expected_at("today 5pm PT", utc(2026, 3, 8, 9, 30)),
+            Some(utc(2026, 3, 9, 0, 0))
+        );
     }
 
     #[test]
     fn other_text_gives_nothing() {
-        let published = 1_797_655_303.0;
+        let published = utc(2026, 5, 2, 12, 0);
         for text in [
             "Merry GPT-6.3 Astra.",
+            "GPT-6.3 may get higher limits",
+            "Only 5% may qualify",
+            "A 2:1 ratio for video.",
+            "See https://resets.pro/tomorrow/4pm for the team's notes.",
             "Turning on video won't use up your allowance any faster.",
             "Back to 100%. What will you do this weekend?",
             "Reset on 3 March 2027 at 4pm",
+            "Dec 24 2027 at noon UTC",
+            "Feb 30 at noon UTC",
+            "in 337 hours",
             "Limits may reset soon.",
-            "See https://resets.pro for the team's notes.",
         ] {
             assert_eq!(expected_at(text, published), None, "{text}");
         }
