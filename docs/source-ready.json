@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "cf360cdae9b6736683ca6c30a58edd0518cfc468",
+  "sourceBase": "7af41017e1e484ab1466328d454c4734ab4633bd",
   "scope": "The quota feed shows up",
   "inputHashes": [
     {
@@ -25,8 +25,12 @@
       "sha256": "950162731035be6b7a459f5147d9361ff03696e39516ee690562621afb6a0f8f"
     },
     {
+      "file": "rust/reframe-services/src/lib.rs",
+      "sha256": "b63cb0eaa3dca71a855c77416b9a4d4e93bd10b4aaa3e16f0484d62e5a1c5de8"
+    },
+    {
       "file": "rust/reframe-services/src/usage_feed.rs",
-      "sha256": "23bfeebb9363041c35193507a6429da06d2bd874e15e0092226cdb21d0c51fbf"
+      "sha256": "b0b8dce44380ba19aed7fa412383e13fa6edefec182a2c06675fb9d6ae2d6239"
     }
   ],
   "checksNotYetRun": [

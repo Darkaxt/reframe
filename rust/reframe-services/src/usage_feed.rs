@@ -243,7 +243,7 @@ mod tests {
             read(&folder, 1000.0, || panic!("read over an unreadable file")),
             Value::Null
         );
-        assert_eq!(kept(&folder, 1000.0), Value::Null);
+        assert_eq!(super::kept(&folder, 1000.0), Value::Null);
         fs::remove_dir_all(&dir).unwrap();
     }
 }
