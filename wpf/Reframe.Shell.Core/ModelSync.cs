@@ -26,6 +26,7 @@ public static class ModelSync
         var plain = (stored ?? "").Trim();
         var bracket = plain.IndexOf('[');
         if (bracket > 0) plain = plain[..bracket];
+        if (TierOf.TryGetValue(plain, out var storedTier)) plain = storedTier;
         if (plain.Length == 0 || plain.Equals("default", StringComparison.OrdinalIgnoreCase)) return seen;
         if (Families.Contains(plain, StringComparer.OrdinalIgnoreCase) || ModelNames.Gemini.Contains(plain, StringComparer.OrdinalIgnoreCase))
             return seen.Contains(plain, StringComparison.OrdinalIgnoreCase) ? null : seen;

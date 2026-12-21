@@ -19,6 +19,8 @@ public class ModelSyncTests
     [InlineData("opus", "claude-sonnet-5-6", "sonnet")]
     [InlineData("claude-opus-5-5", "claude-opus-5-6[1m]", "opus")]
     [InlineData(null, "claude-haiku-5-5", "haiku")]
+    [InlineData("claude-opus-5-6", "claude-opus-5-6", null)]
+    [InlineData("claude-opus-5-6", "claude-sonnet-5-6", "sonnet")]
     [InlineData("opus", "", null)]
     public void A_model_is_kept_unless_the_session_runs_another(string? stored, string seen, string? expected) =>
         Assert.Equal(expected, ModelSync.Changed(stored, seen));

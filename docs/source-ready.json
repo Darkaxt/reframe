@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "ccb86aaea26be32ab8ec1e69c956a2b825ea6b00",
+  "sourceBase": "936c00aeb4b3720b283f2d6119c84aa9740f11af",
   "scope": "Claude threads run Opus 5.6 and Sonnet 5.6",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.247.md",
-      "sha256": "bc23e2270679e796cfd7670978810da4e8f1e0074b1db7a6abb38c8e4791e2e4"
+      "sha256": "fe085feb2d3147e21921bb19e17f9bead384fc201624cb1958e87524db4e9a83"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -33,8 +33,16 @@
       "sha256": "6875fa7e79a5bfb23cbeea412a3c0d2425f974055beb67084d46cabc6ae247bb"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/ModelSync.cs",
+      "sha256": "17dfb43086f974b602dec15f5b9687e82ed0c5b76f4ecac8d6439bd697cb8741"
+    },
+    {
       "file": "wpf/Reframe.Shell.Tests/ModelBadgeTests.cs",
       "sha256": "be6b559d4bf6c257fed9ec575868550b0c43e50876876b7b83a5c4ce680428b1"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/ModelSyncTests.cs",
+      "sha256": "f91913a6529c1ab5d3582656be70ef7fcb8130f9b74982cbfff64f80317aa49f"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
