@@ -77,7 +77,8 @@ fn sentences(text: &str) -> Vec<&str> {
     for (k, &(i, c)) in chars.iter().enumerate() {
         let ends = matches!(c, '.' | '!' | '?')
             && chars.get(k + 1).is_some_and(|(_, n)| n.is_whitespace())
-            && chars.get(k + 2).is_some_and(|(_, n)| n.is_uppercase());
+            && chars.get(k + 2).is_some_and(|(_, n)| n.is_uppercase())
+            && !["a.m", "p.m"].iter().any(|m| text[..i].to_lowercase().ends_with(m));
         if ends {
             out.push(&text[start..i + c.len_utf8()]);
             start = i + c.len_utf8();
@@ -554,7 +555,7 @@ mod tests {
 
     #[test]
     fn boosts_give_their_factor_and_end() {
-        // Published 2026-12-21 08:39 UTC.
+        // Published 2026-12-21 19:59 UTC.
         let published = 1_797_883_176.0;
         let text =
             "One last thing: for the holidays, we\u{2019}re increasing usage limits up to 2x on eligible paid plans \
@@ -600,6 +601,11 @@ mod tests {
         assert_eq!(
             sentences("Until Jan. 3 only. Then back."),
             ["Until Jan. 3 only.", " Then back."]
+        );
+        // "4 p.m. ET" keeps its zone.
+        assert_eq!(
+            boost("Usage limits 2x until Jan 3, 4 p.m. ET. Enjoy.", published),
+            Some((2.0, Some(utc(2027, 1, 3, 21, 0))))
         );
     }
 
