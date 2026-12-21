@@ -22,9 +22,10 @@ public sealed record ObservedQuota(IReadOnlyList<QuotaWindow> Windows, double At
 /// antigravity), whether it is news (else usage: a reset, an announced or possible one), title, https link, when it
 /// was published (unix ms) and description.</summary>
 /// <summary>A feed item; <see cref="Kind"/> is resets.pro's (reset, announced, changed...), <see cref="ExpectedAt"/> (ms)
-/// when an announced reset is expected, if its text says.</summary>
+/// when an announced reset is expected, if its text says; <see cref="Multiplier"/> the limits boost a change announces
+/// ("up to 2x") and <see cref="BoostUntil"/> (ms) when it ends, if its text says.</summary>
 public sealed record FeedItem(string Provider, bool News, string Title, string? Link, double PublishedAt, string? Description,
-    string? Kind = null, double? ExpectedAt = null);
+    string? Kind = null, double? ExpectedAt = null, double? Multiplier = null, double? BoostUntil = null);
 
 public static class Quota
 {
@@ -121,7 +122,7 @@ public static class Quota
             if (Str(item["provider"]) is not { } provider || Str(item["title"]) is not { Length: > 0 } title || Finite(item["publishedAt"]) is not { } at) continue;
             var link = Str(item["link"]) is { } l && l.StartsWith("https://", StringComparison.Ordinal) ? l : null;
             items.Add(new FeedItem(provider, Str(item["category"]) == "news", title, link, at * 1000, Str(item["description"]),
-                Str(item["kind"]), Finite(item["expectedAt"]) * 1000));
+                Str(item["kind"]), Finite(item["expectedAt"]) * 1000, Finite(item["multiplier"]), Finite(item["boostUntil"]) * 1000));
         }
         return items;
     }
@@ -145,6 +146,14 @@ public static class Quota
         "changed" => "\uE70F",
         _ => "\uE946",
     };
+
+    /// <summary>The newest limits boost among <paramref name="items"/> (one source's) still running at <paramref name="now"/>
+    /// (ms): its item; one without an end is not shown as running.</summary>
+    public static FeedItem? ActiveBoost(IEnumerable<FeedItem> items, double now) =>
+        items.Where(i => i.Multiplier is > 1 && i.BoostUntil > now && i.PublishedAt <= now).MaxBy(i => i.PublishedAt);
+
+    /// <summary>"2", "1.5": a multiplier as the boost line shows it.</summary>
+    public static string Factor(double multiplier) => multiplier.ToString("0.##", CultureInfo.InvariantCulture);
 
     /// <summary>The source heading a feed item goes under: Antigravity's under its Gemini models' when shown.</summary>
     public static string FeedSource(FeedItem item, IEnumerable<string> shown) =>

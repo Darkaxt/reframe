@@ -72,6 +72,9 @@ pub fn items(answer: &Value) -> Vec<Value> {
             let expected_at = (event["kind"] == "announced")
                 .then(|| reset_time::expected_at(event["description"].as_str()?, event["publishedAt"].as_f64()?))
                 .flatten();
+            let boost = matches!(event["kind"].as_str(), Some("changed" | "other"))
+                .then(|| reset_time::boost(event["description"].as_str()?, event["publishedAt"].as_f64()?))
+                .flatten();
             out.push(json!({
                 "provider": id,
                 "category": if news { "news" } else { "usage" },
@@ -81,6 +84,8 @@ pub fn items(answer: &Value) -> Vec<Value> {
                 "publishedAt": event["publishedAt"],
                 "description": event["description"],
                 "expectedAt": expected_at,
+                "multiplier": boost.map(|(factor, _)| factor),
+                "boostUntil": boost.and_then(|(_, until)| until),
             }));
         }
     }

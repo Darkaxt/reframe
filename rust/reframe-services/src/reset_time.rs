@@ -13,6 +13,42 @@ pub fn expected_at(text: &str, published: f64) -> Option<f64> {
     (at >= published - 86_400.0 && at <= published + 14.0 * 86_400.0).then_some(at)
 }
 
+/// A limits boost an announcement gives: its multiplier ("up to 2x", "2×", "1.5x", "double", "triple") and, when the
+/// text says, when it ends ("until Jan 3, 4pm PT", "through Sunday": after the word, read as [`expected_at`] reads a
+/// day and time, at most 90 days after publishing). Only in a text about limits or usage, and a multiplier above 1 and
+/// at most 10 ("10x faster" in a text about speed is not a boost).
+pub fn boost(text: &str, published: f64) -> Option<(f64, Option<f64>)> {
+    let words = words(text);
+    let about_limits = words.iter().any(|w| {
+        ["limit", "usage", "allowance", "quota", "rate"]
+            .iter()
+            .any(|k| w.starts_with(k))
+    });
+    let factor = words.iter().find_map(|w| multiplier(w)).filter(|_| about_limits)?;
+    let until = words
+        .iter()
+        .position(|w| matches!(w.as_str(), "until" | "till" | "through" | "thru"))
+        .and_then(|i| absolute(&words[i + 1..], published))
+        .filter(|at| *at > published && *at <= published + 90.0 * 86_400.0);
+    Some((factor, until))
+}
+
+/// "2x", "2×", "1.5x", "double(d)", "twice", "triple(d)": the factor, above 1 and at most 10.
+fn multiplier(word: &str) -> Option<f64> {
+    let factor = match word {
+        "double" | "doubled" | "doubling" | "twice" => 2.0,
+        "triple" | "tripled" | "tripling" => 3.0,
+        _ => {
+            let n = word.strip_suffix('x').or_else(|| word.strip_suffix('×'))?;
+            if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                return None;
+            }
+            n.parse().ok()?
+        }
+    };
+    (factor > 1.0 && factor <= 10.0).then_some(factor)
+}
+
 /// The words, lower case, without the punctuation around them ("5%" and "GPT-6.3" stay as they are); links are left
 /// out.
 fn words(text: &str) -> Vec<String> {
@@ -459,6 +495,34 @@ mod tests {
         assert_eq!(
             expected_at("today 5pm PT", utc(2026, 3, 8, 9, 30)),
             Some(utc(2026, 3, 9, 0, 0))
+        );
+    }
+
+    #[test]
+    fn boosts_give_their_factor_and_end() {
+        // Published 2026-12-21 08:39 UTC.
+        let published = 1_797_883_176.0;
+        let text =
+            "One last thing: for the holidays, we\u{2019}re increasing usage limits up to 2x on eligible paid plans \
+                    until Jan 3, 4pm PT. Details and terms below.";
+        // Jan 3 2027, 16:00 PST = 24:00 UTC.
+        assert_eq!(boost(text, published), Some((2.0, Some(utc(2027, 1, 4, 0, 0)))));
+        assert_eq!(
+            boost("Usage limits are doubled through Sunday", published),
+            Some((2.0, Some(utc(2026, 12, 28, 8, 0))))
+        );
+        assert_eq!(
+            boost("1.5× rate limits for Pro, for a while", published),
+            Some((1.5, None))
+        );
+        // Not about limits, not a boost, or an end long past or far away.
+        assert_eq!(boost("Image generation is now 10x faster", published), None);
+        assert_eq!(boost("Usage limits changed for Plus users", published), None);
+        assert_eq!(boost("Usage 1x for everyone", published), None);
+        assert_eq!(boost("2x usage limits until Dec 1", published), Some((2.0, None)));
+        assert_eq!(
+            boost("2x usage limits until further notice", published),
+            Some((2.0, None))
         );
     }
 
