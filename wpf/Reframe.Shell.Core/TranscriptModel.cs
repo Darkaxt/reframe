@@ -62,11 +62,16 @@ public sealed class ToolCallItem : ChatItem
     public string Name { get; init; } = "";
     /// <summary>Short text for the collapsed row (command, file path, pattern ...).</summary>
     public string Summary { get; init; } = "";
-    /// <summary>For an edit or a write: the changed lines, each starting with "-" (removed) or "+" (added); empty for other calls.</summary>
+    /// <summary>For an edit or a write: the changed lines, each starting with "-" (removed) or "+" (added); empty for other calls.
+    /// At most MaxDiffLines of them: Added and Removed count them all.</summary>
     public IReadOnlyList<string> Diff { get; init; } = [];
+    public int Added { get; init; }
+    public int Removed { get; init; }
     public string? Result { get; internal set; }
     public bool IsError { get; internal set; }
     public bool IsPending => Result is null;
+    /// <summary>It ran and did not fail: a refused or failed edit changed nothing.</summary>
+    public bool Succeeded => !IsPending && !IsError;
     /// <summary>Subagent (sidechain) items spawned by this call, in arrival order. Flat, not grouped.</summary>
     public List<ChatItem> Children { get; } = new();
 }
@@ -288,6 +293,7 @@ public sealed class TranscriptModel
                     break;
                 case "tool_use":
                     var id = Str(block, "id") ?? "";
+                    var diff = block.TryGetProperty("input", out var edited) ? BuildDiff(Str(block, "name"), edited) : new EditLines();
                     var call = new ToolCallItem
                     {
                         Uuid = uuid,
@@ -295,7 +301,9 @@ public sealed class TranscriptModel
                         Id = id,
                         Name = Str(block, "name") ?? "(tool)",
                         Summary = block.TryGetProperty("input", out var input) ? Summarize(input) : "",
-                        Diff = block.TryGetProperty("input", out var edited) ? BuildDiff(Str(block, "name"), edited) : [],
+                        Diff = diff.Lines,
+                        Added = diff.Added,
+                        Removed = diff.Removed,
                     };
                     if (id.Length > 0)
                     {
@@ -323,7 +331,7 @@ public sealed class TranscriptModel
     static readonly Dictionary<string, string> AgyTools = new()
     {
         ["run_command"] = "Bash", ["read_file"] = "Read", ["view_file"] = "Read", ["write_file"] = "Write",
-        ["write_to_file"] = "Write", ["replace_file_content"] = "Edit", ["multi_replace_file_content"] = "Edit",
+        ["write_to_file"] = "Write", ["replace_file_content"] = "Edit", ["multi_replace_file_content"] = "Edit", ["edit_file"] = "Edit",
         ["grep_search"] = "Grep", ["find_by_name"] = "Glob", ["list_dir"] = "Glob", ["read_url_content"] = "WebFetch",
         ["search_web"] = "WebSearch", ["invoke_subagent"] = "Agent",
     };
@@ -355,10 +363,11 @@ public sealed class TranscriptModel
                     {
                         var name = Str(tool, "name") ?? "(tool)";
                         var args = tool.TryGetProperty("args", out var a) ? a : default;
+                        var diff = AgyDiff(name, args);
                         var call = new ToolCallItem
                         {
                             Uuid = uuid, Timestamp = ts, Id = $"agy-{step}-{i++}", Name = AgyTools.GetValueOrDefault(name, name),
-                            Summary = AgySummary(args), Diff = AgyDiff(name, args),
+                            Summary = AgySummary(args), Diff = diff.Lines, Added = diff.Added, Removed = diff.Removed,
                         };
                         agyPending.Enqueue(call);
                         produced.Add(call);
@@ -369,7 +378,7 @@ public sealed class TranscriptModel
                 if (!agyPending.TryDequeue(out var pending)) break;
                 var result = string.Join('\n', (content ?? "").Replace("\r\n", "\n").Split('\n')
                     .SkipWhile(l => l.StartsWith("Created At:", StringComparison.Ordinal) || l.StartsWith("Completed At:", StringComparison.Ordinal)));
-                var error = Str(root, "status") == "ERROR";
+                var error = Str(root, "status") is "ERROR" or "INVALID";
                 if (error && Str(root, "error") is { Length: > 0 } why) result = result.Length > 0 ? why + "\n" + result : why;
                 pending.Result = result;
                 pending.IsError = error;
@@ -389,33 +398,37 @@ public sealed class TranscriptModel
         return Summarize(args);
     }
 
-    static List<string> AgyDiff(string tool, JsonElement args)
+    static EditLines AgyDiff(string tool, JsonElement args)
     {
-        var lines = new List<string>();
-        void Add(char sign, string? text)
-        {
-            if (string.IsNullOrEmpty(text)) return;
-            foreach (var l in text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n'))
-                if (lines.Count < MaxDiffLines) lines.Add(sign + l);
-        }
+        var diff = new EditLines();
         void Replaced(JsonElement chunk)
         {
-            Add('-', Str(chunk, "TargetContent"));
-            Add('+', Str(chunk, "ReplacementContent"));
+            diff.Add('-', Str(chunk, "TargetContent"));
+            diff.Add('+', Str(chunk, "ReplacementContent"));
         }
-        if (args.ValueKind != JsonValueKind.Object) return lines;
+        void Edited(JsonElement edit)
+        {
+            diff.Add('-', Str(edit, "Target"));
+            diff.Add('+', Str(edit, "Replacement"));
+        }
+        if (args.ValueKind != JsonValueKind.Object) return diff;
         switch (tool)
         {
             case "write_file" or "write_to_file":
-                Add('+', Str(args, "Content") ?? Str(args, "CodeContent"));
+                diff.Add('+', Str(args, "Content") ?? Str(args, "CodeContent"));
                 break;
             case "replace_file_content" or "multi_replace_file_content":
                 Replaced(args);
                 if (args.TryGetProperty("ReplacementChunks", out var chunks) && chunks.ValueKind == JsonValueKind.Array)
                     foreach (var chunk in chunks.EnumerateArray()) Replaced(chunk);
                 break;
+            case "edit_file":
+                Edited(args);
+                if (args.TryGetProperty("Edits", out var edits) && edits.ValueKind == JsonValueKind.Array)
+                    foreach (var edit in edits.EnumerateArray()) Edited(edit);
+                break;
         }
-        return lines;
+        return diff;
     }
 
     void AttachResult(JsonElement block)
@@ -498,35 +511,47 @@ public sealed class TranscriptModel
 
     const int MaxDiffLines = 200;
 
-    /// <summary>The lines an Edit, MultiEdit or Write changed, as "-old" and "+new" lines (at most 200).</summary>
-    static List<string> BuildDiff(string? tool, JsonElement input)
+    /// <summary>The lines an Edit, MultiEdit or Write changed, as "-old" and "+new" lines (at most 200), and how many there are of each.</summary>
+    sealed class EditLines
     {
-        var lines = new List<string>();
-        void Add(char sign, string? text)
+        public List<string> Lines { get; } = [];
+        public int Added { get; private set; }
+        public int Removed { get; private set; }
+
+        public void Add(char sign, string? text)
         {
             if (string.IsNullOrEmpty(text)) return;
             foreach (var l in text.Replace("\r\n", "\n").TrimEnd('\n').Split('\n'))
-                if (lines.Count < MaxDiffLines) lines.Add(sign + l);
+            {
+                if (sign == '+') Added++;
+                else Removed++;
+                if (Lines.Count < MaxDiffLines) Lines.Add(sign + l);
+            }
         }
-        if (input.ValueKind != JsonValueKind.Object) return lines;
+    }
+
+    static EditLines BuildDiff(string? tool, JsonElement input)
+    {
+        var diff = new EditLines();
+        if (input.ValueKind != JsonValueKind.Object) return diff;
         switch (tool)
         {
             case "Edit":
-                Add('-', Str(input, "old_string"));
-                Add('+', Str(input, "new_string"));
+                diff.Add('-', Str(input, "old_string"));
+                diff.Add('+', Str(input, "new_string"));
                 break;
             case "MultiEdit" when input.TryGetProperty("edits", out var edits) && edits.ValueKind == JsonValueKind.Array:
                 foreach (var e in edits.EnumerateArray())
                 {
-                    Add('-', Str(e, "old_string"));
-                    Add('+', Str(e, "new_string"));
+                    diff.Add('-', Str(e, "old_string"));
+                    diff.Add('+', Str(e, "new_string"));
                 }
                 break;
             case "Write":
-                Add('+', Str(input, "content"));
+                diff.Add('+', Str(input, "content"));
                 break;
         }
-        return lines;
+        return diff;
     }
 
     static bool IsSubagentTool(string name) => name is "Task" or "Agent";

@@ -70,6 +70,8 @@ sealed class ChatView : Border
     readonly Action<string, bool> fork;
     readonly List<string> history = [];
     int historyAt = -1;
+    // The message Up or Down put in the box, and what you had written there before: Down past the newest one gives it back.
+    string recalled = "", unsent = "";
     readonly Border side = new() { Width = 300, Visibility = Visibility.Collapsed, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 6, 18, 14), VerticalAlignment = VerticalAlignment.Top };
     readonly StackPanel sideRows = new() { Margin = new Thickness(16, 8, 16, 14) };
     readonly HashSet<string> sideAll = [];
@@ -110,10 +112,14 @@ sealed class ChatView : Border
             if (sent)
             {
                 if (!attached) JumpToLatest();
+                // A message sent from the ones before leaves in the box what you were writing.
+                input.Text = historyAt >= 0 ? unsent : "";
+                input.CaretIndex = input.Text.Length;
                 historyAt = -1;
-                input.Clear();
                 status.Text = "";
-                pending.Add((text, this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text), DateTime.UtcNow));
+                // The same text sent again waits for its own row, after those of the ones still waiting.
+                var shown = this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text);
+                pending.Add((text, shown + pending.Count(m => m.Text == text && m.Baseline >= shown), DateTime.UtcNow));
                 Refresh(true);
                 ShowPending(true);
             }
@@ -132,17 +138,18 @@ sealed class ChatView : Border
             // Up and Down walk the messages sent before (from the first line / the last line of the box).
             if (e.Key == Key.Up && Keyboard.Modifiers == ModifierKeys.None && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == 0 && history.Count > 0)
             {
+                if (historyAt < 0 || input.Text != recalled) (historyAt, unsent) = (-1, input.Text);
                 historyAt = Math.Min(historyAt + 1, history.Count - 1);
-                input.Text = history[history.Count - 1 - historyAt];
+                input.Text = recalled = history[history.Count - 1 - historyAt];
                 input.CaretIndex = input.Text.Length;
                 e.Handled = true;
                 return;
             }
-            if (e.Key == Key.Down && Keyboard.Modifiers == ModifierKeys.None && historyAt >= 0
+            if (e.Key == Key.Down && Keyboard.Modifiers == ModifierKeys.None && historyAt >= 0 && historyAt < history.Count && input.Text == recalled
                 && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1)
             {
                 historyAt--;
-                input.Text = historyAt < 0 ? "" : history[history.Count - 1 - historyAt];
+                input.Text = recalled = historyAt < 0 ? unsent : history[history.Count - 1 - historyAt];
                 input.CaretIndex = input.Text.Length;
                 e.Handled = true;
                 return;
@@ -939,8 +946,8 @@ sealed class ChatView : Border
         if (!sideOpen) return;
         var calls = CallsOf(model.Items).ToList();
         var tasks = scheduled();
-        var changed = calls.Where(c => EditTools.Contains(c.Name)).Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
-        var written = calls.Where(c => c.Name == "Write").Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
+        var changed = calls.Where(c => c.Succeeded && EditTools.Contains(c.Name)).Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
+        var written = calls.Where(c => c.Succeeded && c.Name == "Write").Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
         var agents = calls.Where(c => c.Name is "Task" or "Agent").ToList();
         var sources = calls.Where(c => c.Name is "WebFetch" or "WebSearch" or "Read").Select(c => (c.Name == "WebSearch" ? "search: " : "") + c.Summary)
             .Where(s => s.Length > 0).Distinct().ToList();
@@ -1042,11 +1049,11 @@ sealed class ChatView : Border
         var edited = new List<string>();
         var counts = new Dictionary<string, (int Added, int Removed)>();
         foreach (var call in CallsOf(rest))
-            if (call.Name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit")
+            if (call.Succeeded && call.Name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit")
             {
                 if (!edited.Contains(call.Summary)) edited.Add(call.Summary);
                 var (added, removed) = counts.GetValueOrDefault(call.Summary);
-                counts[call.Summary] = (added + call.Diff.Count(l => l.StartsWith('+')), removed + call.Diff.Count(l => l.StartsWith('-')));
+                counts[call.Summary] = (added + call.Added, removed + call.Removed);
             }
         if (edited.Count > 0 && finalText is not null) target.Children.Add(FilesCard(edited, "turnfiles:" + turnKey, counts));
     }
@@ -1295,6 +1302,7 @@ sealed class ChatView : Border
                 Text = line, FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = B("textBrush"), TextWrapping = TextWrapping.Wrap,
                 Background = line[0] == '-' ? removed : added, Padding = new Thickness(6, 0, 6, 0),
             });
+        if (call.Added + call.Removed > call.Diff.Count) lines.Children.Add(Note($"… {call.Added + call.Removed - call.Diff.Count} more lines"));
         return new Border
         {
             Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
@@ -1302,7 +1310,7 @@ sealed class ChatView : Border
         };
     }
 
-    /// <summary>"Edited 3 files" and the files, as Codex's card of a turn's changes (without counts: the transcript does not hold them).</summary>
+    /// <summary>"Edited 3 files" and the files, as Codex's card of a turn's changes, with the lines its edits asked to add and remove.</summary>
     UIElement FilesCard(List<string> files, string key, Dictionary<string, (int Added, int Removed)> counts)
     {
         var card = new StackPanel();

@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "5a39e492bb1eb0a563f2be416c8ee42ff8a101bf",
-  "scope": "Limits boosts show how big they are and how long they last",
+  "sourceBase": "82b9117762d2209da715276503ad19b8c9d17a11",
+  "scope": "The chat view counts only edits that succeeded and keeps an unsent message",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.248.md",
-      "sha256": "9ee0c953a1989bfdb6a81aea950c4b57842ba31328445440af582d0fc66b531c"
+      "file": "docs/releases/v0.11.0-claudegpt.249.md",
+      "sha256": "99030ac75c25a18e26490255a1449b559541495812f02335e4c3a18f1e358a5a"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,31 +18,23 @@
     },
     {
       "file": "package.json",
-      "sha256": "f49301eb684608cc8f88e8d3edb6388e9a02ade3e802d0f9d06b3712b2b01643"
+      "sha256": "e13da1f3a6be8f8e494fa65cfa8d7102a85be7f44dbab5f30c3cfff1eccbd4c5"
     },
     {
-      "file": "rust/reframe-services/src/reset_time.rs",
-      "sha256": "6d5aab5505e10bf673b8917b5cf2c2ea520fd5663374910159139da24ce777b0"
+      "file": "wpf/Reframe.Shell.Core/TranscriptModel.cs",
+      "sha256": "1648914980e20464262d50232da2b3b1fe6e79c12fc10f0315a03b6cc91e7cbe"
     },
     {
-      "file": "rust/reframe-services/src/usage_feed.rs",
-      "sha256": "5baaca2fbdc710c07a5279238af7392a068f59c5d42243cab6da7b356c1db5ac"
+      "file": "wpf/Reframe.Shell.Tests/AgyTranscriptTests.cs",
+      "sha256": "fd73c5af66d060094bbaa694569fada878480cb5f6b84c9978dce98602b89983"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "1c96e6f46726e1607f3f5cde9fca207268720cb204db3a2f7321b4d3b955a471"
+      "file": "wpf/Reframe.Shell.Tests/TranscriptImageTests.cs",
+      "sha256": "f707bd66836498836e44643778f35fb4c6cf6084e48dd9aacf89b749dc10c639"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Strings.cs",
-      "sha256": "9509d286bc4ee858c101439fd4198f4667a40a7107195f042a7fad961a61f322"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
-      "sha256": "57f95625adc993b9aa905eb9ef8804d14bbaea985efb105baa3079d927ae6370"
-    },
-    {
-      "file": "wpf/Reframe.Shell/QuotaPanel.cs",
-      "sha256": "56a8c9a9ae496e4583630df00cb85c5cc5de7dccac0b6342561d3e0b77e30ba0"
+      "file": "wpf/Reframe.Shell/ChatView.cs",
+      "sha256": "ab0c145658deca97824262a8cce3c30ca2a40e48e1a938facad406b228051f99"
     }
   ],
   "checksNotYetRun": [

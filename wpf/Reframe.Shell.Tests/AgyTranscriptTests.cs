@@ -17,6 +17,24 @@ public class AgyTranscriptTests
     ];
 
     [Fact]
+    public void Its_edits_keep_their_lines_and_a_failed_one_did_not_succeed()
+    {
+        var model = new TranscriptModel();
+        model.Append([
+            """{"step_index":1,"type":"PLANNER_RESPONSE","status":"DONE","tool_calls":[{"name":"edit_file","args":{"Path":"a.txt","Target":"one\ntwo","Replacement":"three"}},{"name":"edit_file","args":{"Path":"b.txt","Edits":[{"Target":"x","Replacement":"y"},{"Target":"p","Replacement":"q\nr"}]}},{"name":"edit_file","args":{"Path":"c.txt","Target":"x","Replacement":"y"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"DONE","content":"ok"}""",
+            """{"step_index":3,"type":"GENERIC","status":"ERROR","error":"target not found"}""",
+            """{"step_index":4,"type":"GENERIC","status":"INVALID","content":"bad arguments"}""",
+        ]);
+        var calls = model.Items.OfType<ToolGroupItem>().SelectMany(g => g.Calls).ToList();
+        Assert.All(calls, c => Assert.Equal("Edit", c.Name));
+        Assert.Equal(["a.txt", "b.txt", "c.txt"], calls.Select(c => c.Summary));
+        Assert.Equal(["-one", "-two", "+three"], calls[0].Diff);
+        Assert.Equal((3, 2), (calls[1].Added, calls[1].Removed));
+        Assert.Equal([true, false, false], calls.Select(c => c.Succeeded));
+    }
+
+    [Fact]
     public void Its_steps_become_messages_and_tool_calls()
     {
         var model = new TranscriptModel();
@@ -28,6 +46,7 @@ public class AgyTranscriptTests
         var write = Assert.IsType<ToolCallItem>(top[2]);
         Assert.Equal(("Write", true), (write.Name, write.IsError));
         Assert.Equal(new[] { "+HELLO" }, write.Diff);
+        Assert.Equal((1, 0, false), (write.Added, write.Removed, write.Succeeded));
         Assert.StartsWith("access denied", write.Result);
         Assert.Equal("done.", Assert.IsType<AssistantTextItem>(top[3]).Text);
         Assert.Equal(4, top.Count);
