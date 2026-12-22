@@ -56,7 +56,7 @@ fn image(view: View) -> Result<Vec<u8>> {
         return Err("Expected a raster page".into());
     };
     // Composite premultiplied RGBA over paper white before JPEG drops alpha.
-    for px in pixels.chunks_exact_mut(4) {
+    for px in pixels.as_chunks_mut::<4>().0 {
         let white = 255 - px[3];
         for c in &mut px[..3] {
             *c = c.saturating_add(white);
