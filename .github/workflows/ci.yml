@@ -20,10 +20,15 @@ jobs:
       - run: cargo test --workspace --locked
       - run: cargo build --release --locked -p reframe-host -p reframe-agent
       - run: ./target/release/reframe-agent.exe --help
+      - name: Pin native preview libraries for both portable entry points
+        shell: pwsh
+        run: ../maintenance/Get-PreviewCores.ps1 -Destination target/release/cores
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: reframe-agent-win-x64
-          path: rust/target/release/reframe-agent.exe
+          path: |
+            rust/target/release/reframe-agent.exe
+            rust/target/release/cores/*.dll
           if-no-files-found: error
       # The conformance tests' stand-in for LLM Coordinator (never the real one).
       - run: cargo build --release --locked -p reframe-services --example fake-coordinator
@@ -34,6 +39,7 @@ jobs:
         run: |
           version=1.1.0
           mkdir -p dist-host ../.node-pty
+          mv target/release/cores dist-host/
           npm pack "node-pty@$version" --pack-destination ../.node-pty
           tar -xzf "../.node-pty/node-pty-$version.tgz" -C ../.node-pty
           cp target/release/reframe-host.exe ../.node-pty/package/prebuilds/win32-x64/conpty/conpty.dll             ../.node-pty/package/prebuilds/win32-x64/conpty/OpenConsole.exe dist-host/

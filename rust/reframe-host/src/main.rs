@@ -48,6 +48,7 @@ use host::{Config, Flow, Host, Input, Outgoing};
 use protocol::{pipe_name, LineDecoder};
 
 fn main() {
+    reframe_agent::preview_worker();
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some(reframe_services::spawn_plan::STATUS_LINE_RELAY_ARG) {
         std::process::exit(statusline::relay(&args[2..]));

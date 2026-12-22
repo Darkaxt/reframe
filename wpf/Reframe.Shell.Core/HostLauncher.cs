@@ -18,7 +18,10 @@ public delegate Task<HostDescriptor> HostStarter(string hostDir, string token, C
 public sealed class HostLauncher(string sourceDir, string version)
 {
     /// <summary>What a Rust host runs from (RUST_HOST_FILES in src/main/ptyhost-files.ts).</summary>
-    public static readonly string[] Files = ["reframe-host.exe", "conpty.dll", "OpenConsole.exe"];
+    public static readonly string[] Files = ["reframe-host.exe", "conpty.dll", "OpenConsole.exe",
+        "cores/VCRUNTIME140.dll", "cores/pathweft_wordcraft.dll", "cores/pathweft_gridcraft.dll",
+        "cores/pathweft_deckcraft.dll", "cores/pathweft_photocraft.dll", "cores/pathweft_vectorcraft.dll",
+        "cores/pathweft_figcraft.dll", "cores/pathweft_pdfcraft.dll"];
     public const string Exe = "reframe-host.exe";
     static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(20);
 
@@ -80,10 +83,13 @@ public sealed class HostLauncher(string sourceDir, string version)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes("rust"));
+        var buffer = new byte[65536];
         foreach (var file in Files)
         {
             hash.AppendData(Encoding.UTF8.GetBytes(file));
-            hash.AppendData(File.ReadAllBytes(Path.Combine(sourceDir, file)));
+            using var stream = File.OpenRead(Path.Combine(sourceDir, file));
+            int count;
+            while ((count = stream.Read(buffer)) != 0) hash.AppendData(buffer, 0, count);
         }
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
@@ -96,7 +102,7 @@ public sealed class HostLauncher(string sourceDir, string version)
         if (File.Exists(Path.Combine(target, Exe))) return target;
         var temp = Path.Combine(root, $"{name}.tmp-{Environment.ProcessId}");
         if (Directory.Exists(temp)) Directory.Delete(temp, true);
-        Directory.CreateDirectory(temp);
+        Directory.CreateDirectory(Path.Combine(temp, "cores"));
         foreach (var file in Files) File.Copy(Path.Combine(sourceDir, file), Path.Combine(temp, file));
         try
         {
@@ -134,6 +140,13 @@ public sealed class HostLauncher(string sourceDir, string version)
                 var exe = Path.Combine(dir, Exe);
                 if (File.Exists(exe)) File.Delete(exe);
                 foreach (var file in Directory.GetFiles(dir)) File.Delete(file);
+                var cores = Path.Combine(dir, "cores");
+                if (Directory.Exists(cores) && (File.GetAttributes(cores) & FileAttributes.ReparsePoint) == 0)
+                {
+                    foreach (var file in Files.Where(f => f.StartsWith("cores/", StringComparison.Ordinal)))
+                        File.Delete(Path.Combine(dir, file));
+                    if (Directory.GetFileSystemEntries(cores).Length == 0) Directory.Delete(cores);
+                }
                 if (Directory.GetFileSystemEntries(dir).Length == 0) { Directory.Delete(dir); removed++; }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

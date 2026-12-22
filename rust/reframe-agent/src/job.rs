@@ -23,6 +23,10 @@ pub(crate) struct OwnedChild(pub Child, OwnedHandle);
 
 impl OwnedChild {
     pub fn spawn(cmd: &mut Command) -> io::Result<Self> {
+        Self::spawn_limited(cmd, 0)
+    }
+
+    pub fn spawn_limited(cmd: &mut Command, memory: usize) -> io::Result<Self> {
         // SAFETY: unnamed, non-inheritable job. Own the sole handle immediately.
         let raw = unsafe { CreateJobObjectW(null(), null()) };
         if raw.is_null() {
@@ -31,6 +35,11 @@ impl OwnedChild {
         let job = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
         limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+        if memory != 0 {
+            limits.BasicLimitInformation.LimitFlags |=
+                windows_sys::Win32::System::JobObjects::JOB_OBJECT_LIMIT_JOB_MEMORY;
+            limits.JobMemoryLimit = memory;
+        }
         // SAFETY: the live job and the typed buffer cover this synchronous call.
         if unsafe {
             SetInformationJobObject(

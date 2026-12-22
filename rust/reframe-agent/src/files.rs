@@ -61,9 +61,9 @@ pub fn schemas(codex: bool) -> Vec<Value> {
     vec![
         tool(
             "Read",
-            &format!("Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cells with stored outputs (never executed). For text, offset is the starting line (1-based; 0 means 1) and limit is a line count (default {}). Notebook offset is a zero-based cell index and limit is a cell count. Images do not accept ranges.", default_lines()),
+            &format!("Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cells with stored outputs (never executed). For text, offset is the starting line (1-based; 0 means 1) and limit is a line count (default {}). Notebook offset is a zero-based cell index and limit is a cell count. For PDF use pages (1-based, e.g. 3 or 2-5, max 20; required above 10 pages). Word, spreadsheets, PPTX, PSD/PSB, SVG/SVGZ, PDF-compatible AI, FIG and native Craft documents return located text and a first view. Use pages for specific visual views in document order instead. No offset/limit for these formats or images.", default_lines()),
             json!({
-                "file_path":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
+                "file_path":string,"pages":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
             }),
             json!(["file_path"]),
         ),
@@ -510,14 +510,24 @@ fn notebook_blocks(data: &[u8], offset: usize, limit: usize) -> Result<Value, St
 }
 
 // Notebook reads record the exact bytes rendered, not a second read of the path.
-fn read_media(root: &Path, input: &Value, notebook_reads: &mut ReadSnapshots) -> Result<Option<Value>, String> {
+fn read_media(
+    root: &Path,
+    input: &Value,
+    notebook_reads: &mut ReadSnapshots,
+    cancel: &AtomicBool,
+) -> Result<Option<Value>, String> {
     let raw = Path::new(text(input, "file_path")?);
     let ext = raw
         .extension()
         .and_then(|ext| ext.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
+    let preview = crate::preview::core(&ext).is_some();
+    if !preview && input.get("pages").is_some() {
+        return Err("pages requires a PDF or supported preview document".into());
+    }
     let media_type = match ext.as_str() {
+        _ if preview => "",
         "png" => "image/png",
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
@@ -534,6 +544,21 @@ fn read_media(root: &Path, input: &Value, notebook_reads: &mut ReadSnapshots) ->
         canonical,
     }
     .resolve(raw, false)?;
+    if preview {
+        if input.get("offset").is_some() || input.get("limit").is_some() {
+            return Err("Use pages instead of offset/limit for preview documents".into());
+        }
+        let pages = match input.get("pages") {
+            None => "",
+            Some(v) => v
+                .as_str()
+                .filter(|s| !s.trim().is_empty() && s.len() <= 32 && !s.contains('\0'))
+                .ok_or("Expected pages like 3 or 1-5")?,
+        };
+        let data = bytes(&path, crate::preview::MAX_INPUT)
+            .map_err(|e| format!("{e}; preview input limit 64 MiB, split larger files first"))?;
+        return crate::process::preview(data, &ext, pages, cancel).map(Some);
+    }
     if ext == "ipynb" {
         let offset = number(input, "offset", 0)?;
         let limit = number(input, "limit", MAX_ROWS)?;
@@ -1139,8 +1164,13 @@ struct ReadRange {
 
 impl Files {
     /// Returns structured image or notebook content, or None for the text reader.
+    #[cfg(test)]
     pub fn read_media(&mut self, root: &Path, input: &Value) -> Result<Option<Value>, String> {
-        read_media(root, input, &mut self.notebook_reads)
+        self.media(root, input, &AtomicBool::new(false))
+    }
+
+    pub fn media(&mut self, root: &Path, input: &Value, cancel: &AtomicBool) -> Result<Option<Value>, String> {
+        read_media(root, input, &mut self.notebook_reads, cancel)
     }
 
     #[cfg(test)]

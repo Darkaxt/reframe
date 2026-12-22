@@ -226,16 +226,54 @@ pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>
 fn one_shot(cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
     run_bounded(cmd, input, until, cancel, OUTPUT)
 }
+pub(crate) fn preview(data: Vec<u8>, ext: &str, pages: &str, cancel: &AtomicBool) -> Result<Value> {
+    let exe = std::env::current_exe().map_err(io_error)?;
+    let mut cmd = Command::new(&exe);
+    cmd.current_dir(exe.parent().ok_or("Missing preview location")?)
+        .env_clear();
+    for key in ["SystemRoot", "WINDIR", "TEMP", "TMP"] {
+        if let Some(value) = std::env::var_os(key) {
+            cmd.env(key, value);
+        }
+    }
+    cmd.args(["--preview-worker", ext, pages])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let (out, _) = run_limited(
+        cmd,
+        Some(data),
+        Instant::now() + RPC_TIMEOUT,
+        cancel,
+        3 << 20,
+        768 << 20,
+    )?;
+    let reply: Value = serde_json::from_str(&out).map_err(|_| "Invalid preview reply")?;
+    if let Some(message) = reply.as_str() {
+        return Err(message.to_owned());
+    }
+    Ok(reply)
+}
+
 fn run_bounded(
-    mut cmd: Command,
+    cmd: Command,
     input: Option<Vec<u8>>,
     until: Instant,
     cancel: &AtomicBool,
     limit: usize,
 ) -> Result<(String, String)> {
+    run_limited(cmd, input, until, cancel, limit, 0)
+}
+fn run_limited(
+    mut cmd: Command,
+    input: Option<Vec<u8>>,
+    until: Instant,
+    cancel: &AtomicBool,
+    limit: usize,
+    memory: usize,
+) -> Result<(String, String)> {
     checkpoint(cancel, until)?;
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
+    let mut child = OwnedChild::spawn_limited(&mut cmd, memory).map_err(io_error)?;
     let write_error = input.map(|bytes| {
         let (tx, rx) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let _ = tx.try_send(bytes);

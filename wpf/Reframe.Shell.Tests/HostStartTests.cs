@@ -316,7 +316,7 @@ public class HostStartTests
         string Copy(string name)
         {
             var dir = Path.Combine(root, name);
-            Directory.CreateDirectory(dir);
+            Directory.CreateDirectory(Path.Combine(dir, "cores"));
             foreach (var file in HostLauncher.Files) File.WriteAllText(Path.Combine(dir, file), name);
             return dir;
         }

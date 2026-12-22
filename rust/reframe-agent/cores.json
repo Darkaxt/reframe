@@ -1,0 +1,14 @@
+{
+  "archive": "https://github.com/Darkaxt/Pathweft/releases/download/v1.1.262/Pathweft-1.1.262-portable.zip",
+  "sha256": "4ece7942f466342b1fc621d0fd0f2a94ff64700640fc79b1241700226056e9c2",
+  "files": {
+    "VCRUNTIME140.dll": "d5e4d9a3e835fa679450145d6a7d94e36573a509317111904d9b3712c30d9066",
+    "pathweft_wordcraft.dll": "748b6d2f17e699f89584db82bf339f1b62ff7222a5402a77d5d773ddbe669ae5",
+    "pathweft_gridcraft.dll": "ca932557cdece500ee04a92394201f51afb52e7e133f80176b73b7fc6b1f96fb",
+    "pathweft_deckcraft.dll": "687afd6f321f88f6e3e05f7eaf1356874c5d3729917c347fd326407459fa4f9b",
+    "pathweft_photocraft.dll": "c282bdfce366ff300f07871a418754102f186faf4e274b885f6e7e70fb2b286f",
+    "pathweft_vectorcraft.dll": "48fedb62d9f9473684ad5ca8042377aa02fa25b3ef246fa1a68bcce7bb8f5596",
+    "pathweft_figcraft.dll": "bb5ef33e7e0a1210dd09ba439e7c0be4dd5a3dcdd8041d8cb8af53f2b58a2aa0",
+    "pathweft_pdfcraft.dll": "cc483f1320e7267323f8bac59e12791cfc21fe3cdc124becd1ce101933ffe01a"
+  }
+}

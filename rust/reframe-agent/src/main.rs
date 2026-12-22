@@ -222,6 +222,7 @@ fn run_console(mut session: Session, mut ui: Console, prompt: Option<String>) ->
     Ok(())
 }
 fn main() {
+    reframe_agent::preview_worker();
     if let Err(e) = run() {
         eprintln!("{e:?}");
         std::process::exit(1)

@@ -27,6 +27,8 @@ mod plan;
 mod settings;
 mod skills;
 pub use history::{import_native, import_native_branch};
+mod preview;
+pub use preview::preview_worker;
 mod process;
 mod provider;
 mod question;
@@ -379,13 +381,15 @@ impl Session {
         } else if document {
             self.history.plan.access(name, input).map(Value::String)
         } else if name == "Read" {
-            self.files.read_media(&self.root, input).and_then(|media| match media {
-                Some(blocks) => Ok(blocks),
-                None => self
-                    .files
-                    .run_cancellable(&self.root, name, input, &self.cancel)
-                    .map(Value::String),
-            })
+            self.files
+                .media(&self.root, input, &self.cancel)
+                .and_then(|media| match media {
+                    Some(blocks) => Ok(blocks),
+                    None => self
+                        .files
+                        .run_cancellable(&self.root, name, input, &self.cancel)
+                        .map(Value::String),
+                })
         } else {
             match name {
                 "AskUserQuestion" if !child && ui.interactive() => question::validate(input).and_then(|qs| {
@@ -567,17 +571,14 @@ impl Session {
             };
             let mut error = result.is_err();
             let mut content = result.unwrap_or_else(Value::String);
-            if content[0]["type"] == "text" && content[1]["type"] == "image" {
-                // Notebook output: preserve its text in the paired result and move the image
-                // to the same provider-neutral position as a standalone image Read.
-                let image = content.as_array_mut().unwrap().remove(1);
+            if name == "Read" && content[0]["type"] == "text" && content[1]["type"] == "image" {
+                // A bounded document range travels together after the paired tool results.
                 if images.is_empty() {
-                    images.push(image);
+                    images = content.as_array_mut().unwrap().split_off(1);
                 } else {
-                    content
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"type":"text","text":"Notebook image omitted: one image per batch."}));
+                    let blocks = content.as_array_mut().unwrap();
+                    blocks.truncate(1);
+                    blocks.push(json!({"type":"text","text":"Images omitted: request this file separately (one visual document per batch)."}));
                 }
             }
             if content.is_array() && content[0]["type"] == "image" {

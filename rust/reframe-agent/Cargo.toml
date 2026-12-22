@@ -9,7 +9,8 @@ rust-version = "1.100"
 [dependencies]
 base64 = "0.23"
 getrandom = "0.4"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+jpeg-encoder = "0.6.1"
+windows-sys = { version = "0.61", features = ["Win32_System_LibraryLoader", "Win32_Foundation", "Win32_System_JobObjects", "Win32_System_Threading", "Win32_Security_Cryptography", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 ureq = { version = "3", default-features = false, features = ["native-tls"] }
 tempfile = "3"

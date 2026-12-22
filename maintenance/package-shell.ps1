@@ -26,7 +26,12 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Version) { $Version = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version }
 $ShellDir = [IO.Path]::GetFullPath($ShellDir); $HostDir = [IO.Path]::GetFullPath($HostDir)
+$pins = Get-Content -Raw -LiteralPath (Join-Path $root 'rust/reframe-agent/cores.json') | ConvertFrom-Json -AsHashtable
 $hostFiles = @('reframe-host.exe', 'conpty.dll', 'OpenConsole.exe')
+foreach ($dll in $pins.files.Keys) {
+    if ((Get-FileHash -LiteralPath (Join-Path $HostDir "cores/$dll")).Hash -ne $pins.files[$dll]) { throw "Invalid preview core $dll" }
+    $hostFiles += "cores/$dll"
+}
 $terminal = @('Microsoft.Terminal.Wpf.dll', 'Microsoft.Terminal.Control.dll')
 foreach ($f in @('Reframe.Shell.exe', 'Reframe.Shell.dll', 'Reframe.Shell.runtimeconfig.json') + $terminal) {
     if (-not (Test-Path -LiteralPath (Join-Path $ShellDir $f) -PathType Leaf)) { throw "$ShellDir is not the reframe-shell artifact: $f missing" }
@@ -50,7 +55,7 @@ foreach ($file in Get-ChildItem -LiteralPath $ShellDir -File -Recurse) {
     [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
     [IO.File]::Copy($file.FullName, $target)
 }
-[IO.Directory]::CreateDirectory((Join-Path $folder 'reframe-host')) | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $folder 'reframe-host/cores')) | Out-Null
 foreach ($f in $hostFiles) { [IO.File]::Copy((Join-Path $HostDir $f), (Join-Path $folder "reframe-host\$f")) }
 $sources = [ordered]@{
     'history_backend.py' = 'maintenance\history_backend.py'
