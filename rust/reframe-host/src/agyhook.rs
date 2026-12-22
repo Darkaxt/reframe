@@ -73,7 +73,7 @@ fn is_subagent(input: &Value) -> bool {
 }
 
 /// agy's PreToolUse as Claude Code's, for the host's delete guard (deleteguard.rs): run_command is a Bash call,
-/// delete_directory an `rm -rf` of each path it is given, a file tool with a TargetFile or a Path a Write. None: not checked.
+/// delete_directory an `rm -rf` of each path it is given, a file tool with a TargetFile a Write. None: not checked.
 pub fn guard_payload(input: &Value) -> Option<Value> {
     let call = input.get("toolCall")?;
     let args = call.get("args").cloned().unwrap_or(Value::Null);
@@ -93,10 +93,7 @@ pub fn guard_payload(input: &Value) -> Option<Value> {
                 .collect();
             ("Bash", json!({ "command": paths.join(" && ") }))
         }
-        _ => (
-            "Write",
-            json!({ "file_path": text("TargetFile").or_else(|| text("Path"))? }),
-        ),
+        _ => ("Write", json!({ "file_path": text("TargetFile")? })),
     };
     Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd }))
 }
@@ -309,11 +306,6 @@ mod tests {
         assert_eq!(
             guard_payload(&write).unwrap()["tool_input"]["file_path"],
             json!("E:/Temp/a/b.txt")
-        );
-        let edit = json!({ "toolCall": { "name": "edit_file", "args": { "Path": "E:/Temp/a/c.txt" } } });
-        assert_eq!(
-            guard_payload(&edit).unwrap()["tool_input"]["file_path"],
-            json!("E:/Temp/a/c.txt")
         );
         assert!(guard_payload(&json!({ "toolCall": { "name": "view_file", "args": {} } })).is_none());
         let deny = crate::deleteguard::deny_answer("no");
