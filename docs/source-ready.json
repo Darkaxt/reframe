@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "eced712dbf79ab2809c618ec263f66f705ba370f",
+  "sourceBase": "82b9117762d2209da715276503ad19b8c9d17a11",
   "scope": "The chat view counts only edits that succeeded and keeps an unsent message",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.249.md",
-      "sha256": "375edf004f8245a56eb8ac4e9804066daa6365a1a8cadd05f8e2cfb9154b9bdc"
+      "sha256": "99030ac75c25a18e26490255a1449b559541495812f02335e4c3a18f1e358a5a"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,14 +19,6 @@
     {
       "file": "package.json",
       "sha256": "e13da1f3a6be8f8e494fa65cfa8d7102a85be7f44dbab5f30c3cfff1eccbd4c5"
-    },
-    {
-      "file": "rust/reframe-host/src/agyhook.rs",
-      "sha256": "96dfa2eb39afdecd39d83cdfc02d62b78962fabf0734c3404c451b098a6594eb"
-    },
-    {
-      "file": "rust/reframe-services/src/spawn_plan.rs",
-      "sha256": "ff49a0595ef040f8c0999f8b222ca5157e4d86e4c0588183b7f518d128a1db9f"
     },
     {
       "file": "wpf/Reframe.Shell.Core/TranscriptModel.cs",
