@@ -1,16 +1,12 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "5a39e492bb1eb0a563f2be416c8ee42ff8a101bf",
-  "scope": "Limits boosts show how big they are and how long they last",
+  "sourceBase": "eb08a4b39217ad6bfb15fa65d76fa578117b6f07",
+  "scope": "The chat view counts only edits that succeeded and keeps an unsent message",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
-    },
-    {
-      "file": "docs/releases/v0.11.0-claudegpt.248.md",
-      "sha256": "9ee0c953a1989bfdb6a81aea950c4b57842ba31328445440af582d0fc66b531c"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -19,30 +15,6 @@
     {
       "file": "package.json",
       "sha256": "f49301eb684608cc8f88e8d3edb6388e9a02ade3e802d0f9d06b3712b2b01643"
-    },
-    {
-      "file": "rust/reframe-services/src/reset_time.rs",
-      "sha256": "6d5aab5505e10bf673b8917b5cf2c2ea520fd5663374910159139da24ce777b0"
-    },
-    {
-      "file": "rust/reframe-services/src/usage_feed.rs",
-      "sha256": "5baaca2fbdc710c07a5279238af7392a068f59c5d42243cab6da7b356c1db5ac"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Quota.cs",
-      "sha256": "1c96e6f46726e1607f3f5cde9fca207268720cb204db3a2f7321b4d3b955a471"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Strings.cs",
-      "sha256": "9509d286bc4ee858c101439fd4198f4667a40a7107195f042a7fad961a61f322"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/QuotaFeedTests.cs",
-      "sha256": "57f95625adc993b9aa905eb9ef8804d14bbaea985efb105baa3079d927ae6370"
-    },
-    {
-      "file": "wpf/Reframe.Shell/QuotaPanel.cs",
-      "sha256": "56a8c9a9ae496e4583630df00cb85c5cc5de7dccac0b6342561d3e0b77e30ba0"
     }
   ],
   "checksNotYetRun": [

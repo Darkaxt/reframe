@@ -28,6 +28,7 @@ public class AgyTranscriptTests
         var write = Assert.IsType<ToolCallItem>(top[2]);
         Assert.Equal(("Write", true), (write.Name, write.IsError));
         Assert.Equal(new[] { "+HELLO" }, write.Diff);
+        Assert.Equal((1, 0, false), (write.Added, write.Removed, write.Succeeded));
         Assert.StartsWith("access denied", write.Result);
         Assert.Equal("done.", Assert.IsType<AssistantTextItem>(top[3]).Text);
         Assert.Equal(4, top.Count);
