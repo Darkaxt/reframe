@@ -146,6 +146,12 @@ Unlike the upstream disk tag cache, only the last 20 rendered results per open i
 
 ## Port decisions and evidence
 
+**Read backends (owner decision, 2026-12-22; planned, not verified).** Keep OpenClaude’s `Read` interface, workspace restrictions, hooks and approvals. Reuse the Rust preview libraries behind [Pathweft’s integrations](https://github.com/Darkaxt/Pathweft/tree/8be64eb7ce3d37bab70d8083b1c1652e2e5b5f74/native/office) rather than porting separate extraction helpers. Both the host and portable recovery CLI must work without Pathweft installed or running. Bound extraction, rendering and provider payloads and verify both packages with synthetic files.
+
+- [#393](https://github.com/Darkaxt/reframe/issues/393): PDFCraft for PDF inspection, page selection, text and rendering. Preserve visual content on scanned pages; text extraction alone is not sufficient.
+- [#394](https://github.com/Darkaxt/reframe/issues/394): PhotoCraft for raster processing where needed; retain direct handling for already supported images.
+- [#497](https://github.com/Darkaxt/reframe/issues/497): WordCraft, GridCraft, DeckCraft, VectorCraft and FigCraft for documents, spreadsheets, slides, vector graphics and Figma. This extends upstream coverage; it is not a prerequisite for PDF parity.
+
 **Notebook reads and edits ([#392](https://github.com/Darkaxt/reframe/issues/392), 2026-12-22).**
 
 - OpenClaude `2fb88b8`: `src/utils/notebook.ts`, `src/types/notebook.ts`, FileReadTool and NotebookEditTool. No dedicated notebook fixtures found at the pin; Rust fixtures follow the source types. Read joins source fragments, identifies cells by ID or zero-based `cell-N`, and exposes stored streams, plain results, errors and PNG/JPEG without execution. Strict Responses nulls now preserve optional defaults, including insertion before the first cell. Replacement clears stale code results; insert and delete retain neighboring cells.
