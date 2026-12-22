@@ -107,8 +107,10 @@ sealed class ChatView : Border
         var placeholder = new TextBlock { Text = "Message this session  ·  Enter sends, Shift+Enter adds a line", Foreground = B("mutedBrush"), FontSize = 14, IsHitTestVisible = false, Margin = new Thickness(8, 8, 0, 0) };
         input.TextChanged += (_, _) => placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var sendButton = Round("", "Send (Enter)", true);
         var tray = new WrapPanel();
         var pictures = new List<byte[]>();
+        void Armed() => sendButton.Opacity = input.Text.Trim().Length > 0 || pictures.Count > 0 ? 1 : 0.35;
         const int maxBytes = 2 * 1024 * 1024;
         void Attach(string name, string? file = null)
         {
@@ -138,8 +140,9 @@ sealed class ChatView : Border
                 }
                 if (!IsRaster(data)) throw new InvalidDataException();
                 var chip = new Button { Content = name + "  ×", ToolTip = "Remove " + name, MaxWidth = 180, Margin = new Thickness(2) };
-                chip.Click += (_, _) => { pictures.Remove(data); tray.Children.Remove(chip); input.Focus(); };
+                chip.Click += (_, _) => { pictures.Remove(data); tray.Children.Remove(chip); Armed(); input.Focus(); };
                 pictures.Add(data);
+                Armed();
                 tray.Children.Add(chip);
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
@@ -163,6 +166,7 @@ sealed class ChatView : Border
             {
                 var withImages = pictures.Count != 0;
                 pictures.Clear();
+                Armed();
                 tray.Children.Clear();
                 if (!attached) JumpToLatest();
                 historyAt = -1;
@@ -253,10 +257,8 @@ sealed class ChatView : Border
         stopButton = Round("\uE71A", transcriptPath is null ? "Interrupt the model (Esc in the terminal)" : "Stop response", false);
         stopButton.Visibility = Visibility.Collapsed;
         stopButton.Click += (_, _) => interrupt();
-        var sendButton = Round("\uE74A", "Send (Enter)", true);
         sendButton.Click += (_, _) => _ = Send();
         stopButton.IsVisibleChanged += (_, _) => sendButton.Visibility = stopButton.IsVisible ? Visibility.Collapsed : Visibility.Visible;
-        void Armed() => sendButton.Opacity = input.Text.Trim().Length > 0 ? 1 : 0.35;
         input.TextChanged += (_, _) => Armed();
         Armed();
         var bar = new DockPanel { Margin = new Thickness(0, 4, 0, 0) };
@@ -265,9 +267,9 @@ sealed class ChatView : Border
         DockPanel.SetDock(modelChip, Dock.Right);
         DockPanel.SetDock(stopButton, Dock.Right);
         DockPanel.SetDock(sendButton, Dock.Right);
+        if (transcriptPath is null || sendImages is not null) bar.Children.Add(plus);
         if (transcriptPath is null)
         {
-            bar.Children.Add(plus);
             bar.Children.Add(mode);
             bar.Children.Add(modelChip);
         }
