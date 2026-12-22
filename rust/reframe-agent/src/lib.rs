@@ -332,7 +332,7 @@ impl Session {
             normalized = self.history.plan.transition_input(name, input)?;
             &normalized
         } else if self.provider.name == "chatgpt"
-            && matches!(name, "Read" | "Edit" | "Grep" | "Glob")
+            && matches!(name, "Read" | "Edit" | "Grep" | "Glob" | "NotebookEdit")
             && input.as_object().is_some_and(|o| o.values().any(Value::is_null))
         {
             let mut fields = input.as_object().unwrap().clone();
@@ -567,6 +567,19 @@ impl Session {
             };
             let mut error = result.is_err();
             let mut content = result.unwrap_or_else(Value::String);
+            if content[0]["type"] == "text" && content[1]["type"] == "image" {
+                // Notebook output: preserve its text in the paired result and move the image
+                // to the same provider-neutral position as a standalone image Read.
+                let image = content.as_array_mut().unwrap().remove(1);
+                if images.is_empty() {
+                    images.push(image);
+                } else {
+                    content
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"type":"text","text":"Notebook image omitted: one image per batch."}));
+                }
+            }
             if content.is_array() && content[0]["type"] == "image" {
                 // Keep binary data out of function_call_output text. Both Responses and Gemini
                 // accept image parts after the contiguous batch of tool results.
@@ -1140,6 +1153,46 @@ mod enforcement_tests {
         assert_eq!(denied["tool_use_id"], "b");
         assert_eq!(ui.0, ["TaskList"]);
         assert!(!root.join("blocked").exists());
+    }
+
+    #[test]
+    fn notebook_results_pair_text_before_images_and_allow_null_insert_anchor() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join("fixture.ipynb");
+        let cell = json!({"id":"first","cell_type":"code","metadata":{},"source":["show()\n"],"outputs":[{"output_type":"display_data","data":{"image/png":"iVBO Rw0KGgo=","text/plain":"plot"}}]});
+        fs::write(
+            &path,
+            json!({"nbformat":4,"nbformat_minor":5,"metadata":{"language_info":{"name":"julia"}},"cells":[cell]})
+                .to_string(),
+        )
+        .unwrap();
+        let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+        let session_path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let mut session = Session::open(root, &session_path, false, provider, Arc::default()).unwrap();
+        session
+            .apply_snapshot(settings::Snapshot::load(root, root, None).unwrap(), &mut Approved)
+            .unwrap();
+        let tools = files::schemas(true);
+        let wire = codex_schema::tools(&tools);
+        let params = &wire.iter().find(|t| t["name"] == "NotebookEdit").unwrap()["parameters"]["properties"];
+        assert_eq!(params["cell_id"]["type"], json!(["string", "null"]));
+        assert_eq!(params["cell_type"]["enum"], json!(["code", "markdown", null]));
+        let answer = json!({"content":[
+            {"type":"tool_use","id":"r","name":"Read","input":{"file_path":path}},
+            {"type":"tool_use","id":"i","name":"NotebookEdit","input":{"notebook_path":path,"cell_id":null,"cell_type":"code","edit_mode":"insert","new_source":"start()"}}
+        ]});
+        let reply = session.results(&answer, &tools, &mut Approved, false).unwrap();
+        let blocks = &reply["content"];
+        let text = blocks[0]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains("<language>julia</language>show()\n") && text.contains("plot"));
+        assert!(!text.contains("iVBO"));
+        assert_eq!(blocks[1]["tool_use_id"], "i");
+        assert_eq!(blocks[1]["is_error"], false);
+        assert_eq!(blocks[2]["source"]["data"], "iVBORw0KGgo=");
+        let updated: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(updated["cells"][1], cell);
+        assert_eq!(updated["cells"][0]["outputs"], json!([]));
     }
 
     #[test]

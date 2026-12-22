@@ -40,7 +40,7 @@ pub fn schemas(codex: bool) -> Vec<Value> {
     let boolean = json!({"type":"boolean"});
     let tool = |name: &str, description: &str, mut properties: Value, required: Value| {
         // Responses strict mode requires every property. Null preserves omitted defaults.
-        if codex && name != "NotebookEdit" {
+        if codex {
             for (key, spec) in properties.as_object_mut().unwrap() {
                 if !required.as_array().unwrap().iter().any(|v| v == key) {
                     spec["type"] = json!([spec["type"], "null"]);
@@ -61,7 +61,7 @@ pub fn schemas(codex: bool) -> Vec<Value> {
     vec![
         tool(
             "Read",
-            &format!("Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cell sources. For text, offset is the starting line (1-based; 0 means 1) and limit is a line count (default {}). Notebook offset is a zero-based cell index and limit is a cell count. Images do not accept ranges.", default_lines()),
+            &format!("Read workspace text with line numbers, PNG/JPEG/WebP/GIF images, or Jupyter notebook cells with stored outputs (never executed). For text, offset is the starting line (1-based; 0 means 1) and limit is a line count (default {}). Notebook offset is a zero-based cell index and limit is a cell count. Images do not accept ranges.", default_lines()),
             json!({
                 "file_path":string,"offset":uint,"limit":{"type":"integer","minimum":1,"maximum":MAX_ROWS}
             }),
@@ -84,8 +84,8 @@ pub fn schemas(codex: bool) -> Vec<Value> {
             "Replace, insert, or delete a cell in a previously read Jupyter notebook. Use its absolute workspace path and an actual cell ID or zero-based cell-N. Insert after the specified cell, or at the beginning with no ID; insertion requires a cell type.",
             json!({
                 "notebook_path":string,"cell_id":string,"new_source":string,
-                "cell_type":{"enum":["code","markdown"]},
-                "edit_mode":{"enum":["replace","insert","delete"],"default":"replace"}
+                "cell_type":{"type":"string","enum":["code","markdown"]},
+                "edit_mode":{"type":"string","enum":["replace","insert","delete"],"default":"replace"}
             }),
             json!(["notebook_path", "new_source"]),
         ),
@@ -375,12 +375,94 @@ impl Output {
     }
 }
 
-fn notebook_text(data: &[u8], offset: usize, limit: usize) -> Result<String, String> {
+// OpenClaude src/utils/notebook.ts: keep source line breaks and read persisted outputs only.
+fn notebook_string(value: &Value, separator: &str) -> Result<String, String> {
+    match value {
+        Value::String(s) => Ok(s.clone()),
+        Value::Array(parts) => {
+            let mut s = String::new();
+            for (i, part) in parts.iter().enumerate() {
+                if i != 0 {
+                    s.push_str(separator);
+                }
+                s.push_str(part.as_str().ok_or("Expected a notebook string")?);
+            }
+            Ok(s)
+        }
+        _ => Err("Expected notebook text or an array of strings".into()),
+    }
+}
+
+fn cell_outputs(cell: &Value, image_available: bool) -> Result<(String, Option<Value>), String> {
+    let mut rendered = String::new();
+    let mut image = None;
+    let mut size = 0;
+    for out in cell["outputs"].as_array().into_iter().flatten() {
+        let data = &out["data"];
+        let kind = out["output_type"].as_str().unwrap_or_default();
+        let text = match kind {
+            "stream" => notebook_string(&out["text"], "")?,
+            "execute_result" | "display_data" => data
+                .get("text/plain")
+                .map(|v| notebook_string(v, ""))
+                .transpose()?
+                .unwrap_or_default(),
+            "error" => format!(
+                "{}: {}\n{}",
+                text(out, "ename")?,
+                text(out, "evalue")?,
+                notebook_string(&out["traceback"], "\n")?
+            ),
+            _ => continue,
+        };
+        let picture = matches!(kind, "execute_result" | "display_data")
+            .then(|| {
+                ["image/png", "image/jpeg"].into_iter().find_map(|mime| {
+                    data[mime]
+                        .as_str()
+                        .map(|s| (mime, s.chars().filter(|c| !c.is_whitespace()).collect::<String>()))
+                })
+            })
+            .flatten();
+        size += text.encode_utf16().count() + picture.as_ref().map_or(0, |(_, s)| s.len());
+        if size > 10_000 {
+            return Ok(("\n[Outputs are too large to include]".into(), None));
+        }
+        if !text.is_empty() {
+            rendered.push_str("\n\n");
+            rendered.push_str(&text);
+        }
+        if let Some((mime, encoded)) = picture {
+            let valid = STANDARD.decode(&encoded).is_ok_and(|bytes| match mime {
+                "image/png" => bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                _ => bytes.starts_with(b"\xff\xd8\xff"),
+            });
+            if !valid {
+                rendered.push_str("\n[Invalid notebook image omitted]");
+            } else if image_available && image.is_none() {
+                image = Some(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":encoded}}));
+                rendered.push_str("\n[Notebook image output]");
+            } else {
+                rendered.push_str("\n[Additional notebook image omitted]");
+            }
+        }
+    }
+    Ok((rendered, image))
+}
+
+fn notebook_blocks(data: &[u8], offset: usize, limit: usize) -> Result<Value, String> {
     let notebook: Value = serde_json::from_slice(data).map_err(|e| format!("Invalid notebook JSON: {e}"))?;
     if notebook["nbformat"].as_u64() != Some(4) {
         return Err("Expected a Jupyter nbformat 4 notebook".into());
     }
     let cells = notebook["cells"].as_array().ok_or("Expected a notebook cells array")?;
+    if offset >= cells.len() && (offset != 0 || !cells.is_empty()) {
+        return Err("Notebook offset is beyond the last cell".into());
+    }
+    let language = notebook["metadata"]["language_info"]["name"]
+        .as_str()
+        .unwrap_or("python");
+    let mut image = None;
     let mut output = Output::default();
     for (i, cell) in cells.iter().enumerate().skip(offset) {
         if i - offset == limit {
@@ -391,34 +473,40 @@ fn notebook_text(data: &[u8], offset: usize, limit: usize) -> Result<String, Str
             Some(kind @ ("code" | "markdown" | "raw")) => kind,
             _ => return Err(format!("Invalid notebook cell type at cell {}", i + 1)),
         };
-        let source = match &cell["source"] {
-            Value::String(source) => std::borrow::Cow::Borrowed(source.as_str()),
-            Value::Array(parts) => {
-                let mut source = String::new();
-                for part in parts {
-                    source.push_str(part.as_str().ok_or("Expected a notebook source string")?);
-                }
-                std::borrow::Cow::Owned(source)
-            }
-            _ => return Err("Expected notebook source text or an array of strings".into()),
+        let source = notebook_string(&cell["source"], "")?;
+        let id = cell["id"]
+            .as_str()
+            .map(str::to_owned)
+            .unwrap_or_else(|| format!("cell-{i}"));
+        let metadata = if kind != "code" {
+            format!("<cell_type>{kind}</cell_type>")
+        } else if language != "python" {
+            format!("<language>{language}</language>")
+        } else {
+            String::new()
         };
-        let mut header = format!("Cell {} ({kind})", i + 1);
-        if let Some(id) = cell["id"].as_str() {
-            header.push_str(&format!(" — ID: {}", json!(id)));
-        }
-        if !output.line(&header) {
+        let (outputs, picture) = if kind == "code" {
+            cell_outputs(cell, image.is_none())?
+        } else {
+            (String::new(), None)
+        };
+        let tag = format!("cell id={}", json!(id));
+        if !output.line(&format!("<{tag}>{metadata}{source}</{tag}>{outputs}")) {
+            if i == offset {
+                return Err(format!("Notebook cell {i} exceeds the Read output byte limit"));
+            }
             break;
         }
-        for (line_no, line) in source.lines().enumerate() {
-            if !output.line(&format!("{}\t{line}", line_no + 1)) {
-                return Ok(output.finish());
-            }
+        if picture.is_some() {
+            image = picture;
         }
     }
-    if output.text.is_empty() {
-        output.line("[No notebook cells in the requested range]");
+    if cells.is_empty() {
+        output.line("[Empty notebook]");
     }
-    Ok(output.finish())
+    let mut blocks = vec![json!({"type":"text","text":output.finish()})];
+    blocks.extend(image);
+    Ok(Value::Array(blocks))
 }
 
 // Notebook reads record the exact bytes rendered, not a second read of the path.
@@ -453,9 +541,9 @@ fn read_media(root: &Path, input: &Value, notebook_reads: &mut ReadSnapshots) ->
             return Err("Invalid Read limit".into());
         }
         let data = bytes(&path, MAX_FILE)?;
-        let notebook = notebook_text(&data, offset, limit)?;
+        let notebook = notebook_blocks(&data, offset, limit)?;
         remember_read(notebook_reads, path, &data);
-        return Ok(Some(json!([{"type": "text", "text": notebook}])));
+        return Ok(Some(notebook));
     }
     if input.get("offset").is_some() || input.get("limit").is_some() {
         return Err("Image Read does not accept offset or limit".into());
@@ -1232,7 +1320,7 @@ mod tests {
         fs::write(&path, fixture.to_string()).unwrap();
         let mut files = Files::default();
         let page = files.read_media(root, &json!({"file_path":path})).unwrap().unwrap();
-        assert!(page[0]["text"].as_str().unwrap().contains("ID: \"cell-0\""));
+        assert!(page[0]["text"].as_str().unwrap().contains("<cell id=\"cell-0\">old"));
         assert_eq!(
             files
                 .run(
@@ -1315,7 +1403,7 @@ mod tests {
     }
 
     #[test]
-    fn notebook_reads_paginate_sources_without_outputs_or_write_authority() {
+    fn notebook_reads_paginate_cells_and_outputs_without_raw_write_authority() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         fs::write(
@@ -1324,7 +1412,11 @@ mod tests {
             "nbformat": 4, "nbformat_minor": 5, "metadata": {"hidden": "metadata-token"},
             "cells": [
                 {"cell_type": "markdown", "source": "# Heading", "attachments": {"x": "attachment-token"}},
-                {"cell_type": "code", "source": ["a = ", "1\n", "print(a)"], "outputs": ["output-token"]}
+                {"cell_type": "code", "source": ["a = ", "1\n", "print(a)"], "outputs": [
+                    {"output_type":"stream","text":["one","\n"]},
+                    {"output_type":"execute_result","data":{"text/plain":["result"],"text/html":"hidden"}},
+                    {"output_type":"error","ename":"Error","evalue":"bad","traceback":["line1","line2"]}
+                ]}
             ]
         }"##,
         )
@@ -1333,7 +1425,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let first_text = first[0]["text"].as_str().unwrap();
-        assert!(first_text.starts_with("Cell 1 (markdown)\n1\t# Heading\n"));
+        assert!(first_text
+            .starts_with("<cell id=\"cell-0\"><cell_type>markdown</cell_type># Heading</cell id=\"cell-0\">\n"));
         assert!(first_text.ends_with(TRUNCATED));
         assert!(!first_text.contains("attachment-token"));
         let second = read_media(root, &json!({"file_path":"sample.ipynb", "offset":1}))
@@ -1341,7 +1434,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             second,
-            json!([{"type":"text", "text":"Cell 2 (code)\n1\ta = 1\n2\tprint(a)\n"}])
+            json!([{"type":"text", "text":"<cell id=\"cell-1\">a = 1\nprint(a)</cell id=\"cell-1\">\n\none\n\n\nresult\n\nError: bad\nline1\nline2\n"}])
         );
         assert!(run(
             root,
@@ -1350,6 +1443,13 @@ mod tests {
         )
         .is_err());
         assert!(read_media(root, &json!({"file_path":"sample.ipynb", "limit":0})).is_err());
+        assert!(read_media(root, &json!({"file_path":"sample.ipynb", "offset":2})).is_err());
+        let large =
+            json!({"outputs":[{"output_type":"stream","text":"x".repeat(10_000)},{"output_type":"stream","text":"y"}]});
+        assert_eq!(
+            cell_outputs(&large, true).unwrap(),
+            ("\n[Outputs are too large to include]".into(), None)
+        );
         fs::write(root.join("bad.ipynb"), br#"{"nbformat":4,"cells":{}}"#).unwrap();
         assert!(read_media(root, &json!({"file_path":"bad.ipynb"})).is_err());
     }
