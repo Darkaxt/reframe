@@ -331,7 +331,7 @@ public sealed class TranscriptModel
     static readonly Dictionary<string, string> AgyTools = new()
     {
         ["run_command"] = "Bash", ["read_file"] = "Read", ["view_file"] = "Read", ["write_file"] = "Write",
-        ["write_to_file"] = "Write", ["replace_file_content"] = "Edit", ["multi_replace_file_content"] = "Edit",
+        ["write_to_file"] = "Write", ["replace_file_content"] = "Edit", ["multi_replace_file_content"] = "Edit", ["edit_file"] = "Edit",
         ["grep_search"] = "Grep", ["find_by_name"] = "Glob", ["list_dir"] = "Glob", ["read_url_content"] = "WebFetch",
         ["search_web"] = "WebSearch", ["invoke_subagent"] = "Agent",
     };
@@ -378,7 +378,7 @@ public sealed class TranscriptModel
                 if (!agyPending.TryDequeue(out var pending)) break;
                 var result = string.Join('\n', (content ?? "").Replace("\r\n", "\n").Split('\n')
                     .SkipWhile(l => l.StartsWith("Created At:", StringComparison.Ordinal) || l.StartsWith("Completed At:", StringComparison.Ordinal)));
-                var error = Str(root, "status") == "ERROR";
+                var error = Str(root, "status") is "ERROR" or "INVALID";
                 if (error && Str(root, "error") is { Length: > 0 } why) result = result.Length > 0 ? why + "\n" + result : why;
                 pending.Result = result;
                 pending.IsError = error;
@@ -406,6 +406,11 @@ public sealed class TranscriptModel
             diff.Add('-', Str(chunk, "TargetContent"));
             diff.Add('+', Str(chunk, "ReplacementContent"));
         }
+        void Edited(JsonElement edit)
+        {
+            diff.Add('-', Str(edit, "Target"));
+            diff.Add('+', Str(edit, "Replacement"));
+        }
         if (args.ValueKind != JsonValueKind.Object) return diff;
         switch (tool)
         {
@@ -416,6 +421,11 @@ public sealed class TranscriptModel
                 Replaced(args);
                 if (args.TryGetProperty("ReplacementChunks", out var chunks) && chunks.ValueKind == JsonValueKind.Array)
                     foreach (var chunk in chunks.EnumerateArray()) Replaced(chunk);
+                break;
+            case "edit_file":
+                Edited(args);
+                if (args.TryGetProperty("Edits", out var edits) && edits.ValueKind == JsonValueKind.Array)
+                    foreach (var edit in edits.EnumerateArray()) Edited(edit);
                 break;
         }
         return diff;

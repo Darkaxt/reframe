@@ -112,8 +112,10 @@ sealed class ChatView : Border
             if (sent)
             {
                 if (!attached) JumpToLatest();
+                // A message sent from the ones before leaves in the box what you were writing.
+                input.Text = historyAt >= 0 ? unsent : "";
+                input.CaretIndex = input.Text.Length;
                 historyAt = -1;
-                input.Clear();
                 status.Text = "";
                 // The same text sent again waits for its own row, after those of the ones still waiting.
                 var shown = this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text);
@@ -1308,7 +1310,7 @@ sealed class ChatView : Border
         };
     }
 
-    /// <summary>"Edited 3 files" and the files, as Codex's card of a turn's changes (without counts: the transcript does not hold them).</summary>
+    /// <summary>"Edited 3 files" and the files, as Codex's card of a turn's changes, with the lines its edits asked to add and remove.</summary>
     UIElement FilesCard(List<string> files, string key, Dictionary<string, (int Added, int Removed)> counts)
     {
         var card = new StackPanel();

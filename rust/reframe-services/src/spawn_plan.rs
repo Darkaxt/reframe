@@ -792,7 +792,7 @@ fn agy_args(session: &Value, mode: &str, root: Option<&str>) -> Vec<String> {
 
 /// The agy tools whose calls the host's delete guard checks.
 pub const AGY_DELETE_GUARD_MATCHER: &str =
-    "run_command|delete_directory|write_to_file|replace_file_content|multi_replace_file_content|file_change";
+    "run_command|delete_directory|write_to_file|replace_file_content|multi_replace_file_content|write_file|edit_file|file_change";
 
 /// The session's `.agents/hooks.json`: the hooks its status follows, run through the host's relay (agy runs a hook's
 /// command through cmd.exe in that folder, with the session's environment). `skip_permissions`: the PreToolUse relay

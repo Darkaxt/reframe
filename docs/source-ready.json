@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "eb08a4b39217ad6bfb15fa65d76fa578117b6f07",
+  "sourceBase": "cf81f5574e4d0dabc444ad8556c1eff21f4734c9",
   "scope": "The chat view counts only edits that succeeded and keeps an unsent message",
   "inputHashes": [
     {
@@ -9,12 +9,32 @@
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
+      "file": "docs/releases/v0.11.0-claudegpt.249.md",
+      "sha256": "44aa23629648f4409354764a44ab9c70439766c62e1771209553fa573ef03280"
+    },
+    {
       "file": "docs/wpf-cutover.md",
       "sha256": "981946325780f61184baa82cd7a6c24393935b066c0abc6f44ad1010a694d6d7"
     },
     {
       "file": "package.json",
-      "sha256": "f49301eb684608cc8f88e8d3edb6388e9a02ade3e802d0f9d06b3712b2b01643"
+      "sha256": "e13da1f3a6be8f8e494fa65cfa8d7102a85be7f44dbab5f30c3cfff1eccbd4c5"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/TranscriptModel.cs",
+      "sha256": "5e2bb3478abce0e09767dcc149e91c7ac22a01fab538b073e1ea5c3fe31337e1"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/AgyTranscriptTests.cs",
+      "sha256": "0daaa819c62a51932db114cdeb0c54867526ec2f5382e7d656ecaac5dc2ca650"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/TranscriptImageTests.cs",
+      "sha256": "f707bd66836498836e44643778f35fb4c6cf6084e48dd9aacf89b749dc10c639"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ChatView.cs",
+      "sha256": "feab4229318f0837df26d428f8ba091b245337db2cba57a18f5942b7d20fc077"
     }
   ],
   "checksNotYetRun": [
