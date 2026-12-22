@@ -87,7 +87,8 @@ sealed class ChatView : Border
     public ChatView(Func<string> claudeSessionId, Func<string, Task<bool>> send, Func<string> permission, Action<FrameworkElement> permissionMenu,
         Func<IReadOnlyList<(string Name, string Detail)>> scheduled, Func<string> model, Action interrupt, Action<string, bool>? fork, Func<string> title, Func<string?> provider,
         Func<string> sessionStatus, Action? showTerminal, Func<string?>? effort = null,
-        Func<string, string>? transcriptPath = null, Func<string>? livePreview = null)
+        Func<string, string>? transcriptPath = null, Func<string>? livePreview = null,
+        Func<string, byte[][], Task<bool>>? sendImages = null)
     {
         conversation = claudeSessionId;
         providerOf = provider;
@@ -106,28 +107,81 @@ sealed class ChatView : Border
         var placeholder = new TextBlock { Text = "Message this session  ·  Enter sends, Shift+Enter adds a line", Foreground = B("mutedBrush"), FontSize = 14, IsHitTestVisible = false, Margin = new Thickness(8, 8, 0, 0) };
         input.TextChanged += (_, _) => placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
+        var tray = new WrapPanel();
+        var pictures = new List<byte[]>();
+        const int maxBytes = 2 * 1024 * 1024;
+        void Attach(string name, string? file = null)
+        {
+            if (!input.IsEnabled) return;
+            try
+            {
+                int left = maxBytes - pictures.Sum(p => p.Length);
+                if (pictures.Count >= 20 || left <= 0) throw new InvalidDataException();
+                byte[] data;
+                if (file is not null)
+                {
+                    using var stream = File.OpenRead(file);
+                    if (stream.Length > left) throw new InvalidDataException();
+                    data = new byte[(int)stream.Length];
+                    stream.ReadExactly(data);
+                }
+                else
+                {
+                    var bitmap = Clipboard.GetImage() ?? throw new InvalidDataException();
+                    if ((long)bitmap.PixelWidth * bitmap.PixelHeight > 16000000) throw new InvalidDataException();
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
+                    using var buffer = new MemoryStream();
+                    encoder.Save(buffer);
+                    if (buffer.Length > left) throw new InvalidDataException();
+                    data = buffer.ToArray();
+                }
+                if (!IsRaster(data)) throw new InvalidDataException();
+                var chip = new Button { Content = name + "  ×", ToolTip = "Remove " + name, MaxWidth = 180, Margin = new Thickness(2) };
+                chip.Click += (_, _) => { pictures.Remove(data); tray.Children.Remove(chip); input.Focus(); };
+                pictures.Add(data);
+                tray.Children.Add(chip);
+            }
+            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
+            {
+                status.Text = "Not added: use PNG, JPEG, GIF or WebP (20 images, 2 MiB total).";
+            }
+        }
         async Task Send()
         {
             var text = input.Text.Trim();
+            if (pictures.Count > 0 && text.StartsWith('/')) { status.Text = "Send images with a message, not a command."; return; }
+            if (pictures.Count > 0 && text.Length == 0) text = "[image]";
             if (text.Length == 0 || !input.IsEnabled || (transcriptPath is not null && sessionStatus() == "busy")) return;
             var baseline = this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text);
             input.IsEnabled = false;
             bool sent;
-            try { sent = await send(text); }
-            finally { input.IsEnabled = true; }
+            tray.IsEnabled = false;
+            try { sent = pictures.Count == 0 ? await send(text) : await sendImages!(text, pictures.ToArray()); }
+            finally { input.IsEnabled = tray.IsEnabled = true; }
             if (sent)
             {
+                var withImages = pictures.Count != 0;
+                pictures.Clear();
+                tray.Children.Clear();
                 if (!attached) JumpToLatest();
                 historyAt = -1;
                 input.Clear();
                 status.Text = "";
-                Sent(text, baseline);
+                if (withImages) Refresh(true); else Sent(text, baseline);
             }
             else status.Text = "Not sent: the session is not running, Reframe is typing into it or stopping, or the connection closed while writing (check the session before sending again).";
             input.Focus();
         }
         input.PreviewKeyDown += (_, e) =>
         {
+            if (sendImages is not null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage())
+            {
+                e.Handled = true;
+                status.Text = "";
+                Attach("Clipboard image");
+                return;
+            }
             if (transcriptPath is null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted)
             {
                 e.Handled = true;
@@ -158,10 +212,24 @@ sealed class ChatView : Border
             _ = Send();
         };
         var plus = IconChip("\uE710", "Add files: their paths are put in the message");
+        if (sendImages is not null)
+        {
+            plus.ToolTip = "Attach images (20 images, 2 MiB total) or insert file paths";
+            System.Windows.Automation.AutomationProperties.SetName(plus, "Attach images or files");
+        }
         plus.Click += (_, _) =>
         {
+            if (!input.IsEnabled) return;
             var dialog = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Add files to the message" };
+            if (sendImages is not null) dialog.Filter = "Attach images|*.png;*.jpg;*.jpeg;*.gif;*.webp|Insert paths only|*.*";
             if (dialog.ShowDialog() != true) return;
+            if (sendImages is not null && dialog.FilterIndex == 1)
+            {
+                status.Text = "";
+                foreach (var file in dialog.FileNames) Attach(Path.GetFileName(file), file);
+                input.Focus();
+                return;
+            }
             input.SelectedText = string.Join(" ", dialog.FileNames.Select(f => f.Contains(' ') ? "\"" + f + "\"" : f)) + " ";
             input.CaretIndex = input.SelectionStart + input.SelectionLength;
             input.Focus();
@@ -207,6 +275,7 @@ sealed class ChatView : Border
         bar.Children.Add(stopButton);
         bar.Children.Add(status);
         var stack = new StackPanel();
+        if (sendImages is not null) stack.Children.Add(new ScrollViewer { Content = tray, MaxHeight = 88, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         stack.Children.Add(new Grid { Children = { input, placeholder } });
         stack.Children.Add(bar);
         var composer = new Border
@@ -523,7 +592,7 @@ sealed class ChatView : Border
                 using (var stream = TranscriptHistory.Open(file)) end = LastLineEnd(stream);
                 var lines = new List<string>();
                 var first = -1L;
-                end = TranscriptReader.Scan(file, Math.Max(0, end - InitialTail), end, (at, line) =>
+                end = TranscriptReader.Scan(file, Math.Max(0, end - (transcriptPath is null ? InitialTail : MaxWindow)), end, (at, line) =>
                 {
                     if (first < 0) first = at;
                     lines.Add(System.Text.Encoding.UTF8.GetString(line));
@@ -1217,11 +1286,12 @@ sealed class ChatView : Border
     {
         if (InjectedMessage.Parse(user.Text) is { } injected) return Injected(user, injected);
         var inner = new StackPanel { ContextMenu = ForkMenu(user.Uuid, true) };
-        foreach (var data in user.Images.Take(6))
+        for (int i = 0; i < Math.Min(20, user.Images.Count); i++)
         {
-            var image = Picture(data);
-            if (image is not null) inner.Children.Add(image);
+            var image = Picture(user.Images[i], user.MovedImages?.Contains(i) == true);
+            inner.Children.Add(image is null ? Plain("[Image preview unavailable]", "mutedBrush") : image);
         }
+        if (user.Images.Count > 20) inner.Children.Add(Plain($"[{user.Images.Count - 20} more images]", "mutedBrush"));
         var text = string.Join("\n", user.Text.Split('\n').Where(l => l != "[image]" && !System.Text.RegularExpressions.Regex.IsMatch(l.Trim(), @"^\[Image #\d+\]$"))).Trim();
         if (text.Length > 0)
         {
@@ -1278,18 +1348,28 @@ sealed class ChatView : Border
         return row;
     }
 
-    /// <summary>A pasted image from its base64 data, at most 260 pixels high; null when it cannot be decoded.</summary>
-    /// <summary>A pasted image, from its base64 or, once Reframe moved it out of the transcript, its file.</summary>
-    static Image? Picture(string base64OrFile)
+    static bool IsRaster(ReadOnlySpan<byte> bytes) => bytes is [137, 80, 78, 71, 13, 10, 26, 10, ..] or [255, 216, 255, ..]
+        || bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)
+        || (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes[8..].StartsWith("WEBP"u8));
+
+    static Image? Picture(string base64OrFile, bool moved)
     {
         try
         {
+            var bytes = moved ? File.ReadAllBytes(base64OrFile) : Convert.FromBase64String(base64OrFile);
+            if (!IsRaster(bytes)) return null;
+            using var stream = new MemoryStream(bytes);
+            var frame = System.Windows.Media.Imaging.BitmapFrame.Create(stream, System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation, System.Windows.Media.Imaging.BitmapCacheOption.None);
+            if ((long)frame.PixelWidth * frame.PixelHeight > 16000000) return null;
             var bitmap = new System.Windows.Media.Imaging.BitmapImage();
             bitmap.BeginInit();
             bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = base64OrFile.Length < 1024 && Path.IsPathRooted(base64OrFile)
-                ? new MemoryStream(File.ReadAllBytes(base64OrFile))
-                : new MemoryStream(Convert.FromBase64String(base64OrFile));
+            if (frame.PixelWidth > 1280 || frame.PixelHeight > 1280)
+            {
+                if (frame.PixelWidth > frame.PixelHeight) bitmap.DecodePixelWidth = 1280;
+                else bitmap.DecodePixelHeight = 1280;
+            }
+            bitmap.StreamSource = new MemoryStream(bytes);
             bitmap.EndInit();
             bitmap.Freeze();
             var image = new Image
@@ -1300,7 +1380,7 @@ sealed class ChatView : Border
             image.MouseLeftButtonUp += (_, _) => ImageViewer.Open(image, bitmap);
             return image;
         }
-        catch (Exception error) when (error is FormatException or NotSupportedException or IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is FormatException or NotSupportedException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException or OverflowException)
         {
             return null;
         }

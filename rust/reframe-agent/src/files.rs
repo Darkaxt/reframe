@@ -574,20 +574,93 @@ fn read_media(
         return Err("Image Read does not accept offset or limit".into());
     }
     let data = bytes(&path, MAX_IMAGE)?;
-    // Recognize the container signature without decoding or decompressing the image.
-    let signature_matches = match media_type {
-        "image/png" => data.starts_with(b"\x89PNG\r\n\x1a\n"),
-        "image/jpeg" => data.starts_with(b"\xff\xd8\xff"),
-        "image/webp" => data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()),
-        "image/gif" => data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a"),
-        _ => false,
-    };
-    if !signature_matches {
+    if image_type(&data) != Some(media_type) {
         return Err(format!("File does not have the expected {media_type} signature"));
     }
     Ok(Some(json!([{"type": "image", "source": {
         "type": "base64", "media_type": media_type, "data": STANDARD.encode(data)
     }}])))
+}
+
+fn image_type(data: &[u8]) -> Option<&'static str> {
+    match data {
+        [137, 80, 78, 71, 13, 10, 26, 10, ..] => Some("image/png"),
+        [255, 216, 255, ..] => Some("image/jpeg"),
+        _ if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()) => Some("image/webp"),
+        _ if data.starts_with(b"GIF87a") || data.starts_with(b"GIF89a") => Some("image/gif"),
+        _ => None,
+    }
+}
+
+/// Explicit user input only. Never resolve paths supplied in prompt text or by the host.
+#[derive(Default)]
+pub struct Attachments {
+    pub(crate) blocks: Vec<Value>,
+    size: usize,
+}
+impl Attachments {
+    fn add(&mut self, data: &[u8]) -> Result<(), String> {
+        let mime = image_type(data).ok_or("Expected a PNG, JPEG, GIF or WebP image")?;
+        if self.size + data.len() > MAX_IMAGE || self.blocks.len() >= 20 {
+            return Err("Attach at most 20 images totaling 2 MiB".into());
+        }
+        self.size += data.len();
+        self.blocks
+            .push(json!({"type":"image","source":{"type":"base64","media_type":mime,"data":STANDARD.encode(data)}}));
+        Ok(())
+    }
+    pub fn from_encoded(values: &[Value]) -> Result<Self, String> {
+        let mut images = Self::default();
+        for value in values {
+            let encoded = value
+                .as_str()
+                .filter(|s| s.len() <= MAX_IMAGE.div_ceil(3) * 4)
+                .ok_or("Expected base64 image up to 2 MiB")?;
+            images.add(&STANDARD.decode(encoded).map_err(|_| "Invalid base64 image")?)?;
+        }
+        Ok(images)
+    }
+    pub fn from_paths(root: &Path, paths: &[PathBuf]) -> Result<Self, String> {
+        let mut images = Self::default();
+        let workspace = Workspace {
+            supplied: root,
+            canonical: fs::canonicalize(root).map_err(io_error)?,
+        };
+        for path in paths {
+            images.add(&bytes(&workspace.resolve(path, false)?, MAX_IMAGE - images.size)?)?;
+        }
+        Ok(images)
+    }
+    pub(crate) fn collect_read(&mut self, content: &mut Value) -> Result<(), String> {
+        let Some(blocks) = content.as_array_mut() else {
+            return Ok(());
+        };
+        let Some(start) = blocks.iter().position(|b| b["type"] == "image") else {
+            return Ok(());
+        };
+        // Read produces canonical padded base64. Reserve the entire range or none of it.
+        let count = blocks.len() - start;
+        let total: usize = blocks[start..]
+            .iter()
+            .map(|b| {
+                let s = b["source"]["data"].as_str().unwrap_or_default();
+                s.len() / 4 * 3 - (s.len() - s.trim_end_matches('=').len())
+            })
+            .sum();
+        if self.blocks.len() + count > 20 || self.size + total > MAX_IMAGE {
+            return Err("Image batch limit (20 images, 2 MiB total); request this file separately".into());
+        }
+        self.size += total;
+        let first = self.blocks.len() + 1;
+        self.blocks.extend(blocks.drain(start..));
+        let note = format!("Attached after tool results: {count} image(s) starting at #{first}");
+        if blocks.is_empty() {
+            *content = Value::String(note);
+        } else {
+            blocks.push(json!({"type":"text","text":note}));
+        }
+        Ok(())
+    }
 }
 
 fn glob(pattern: &str) -> Result<GlobMatcher, String> {
@@ -1413,6 +1486,23 @@ mod tests {
         assert!(read_media(dir.path(), &json!({"file_path":"ordinary.txt"}))
             .unwrap()
             .is_none());
+    }
+
+    #[test]
+    fn attachments_bound_decoded_bytes_count_and_complete_ranges() {
+        let small = json!(STANDARD.encode(b"GIF89a"));
+        let mut data = b"RIFF1234WEBP".to_vec();
+        data.resize(MAX_IMAGE, 0);
+        let full = json!(STANDARD.encode(&data));
+        let mut images = Attachments::from_encoded(std::slice::from_ref(&full)).unwrap();
+        assert!(Attachments::from_encoded(&[full, small.clone()]).is_err());
+        assert!(Attachments::from_encoded(&vec![small.clone(); 21]).is_err());
+        assert!(Attachments::from_encoded(&[json!("bad!")]).is_err());
+        assert!(Attachments::from_encoded(&[json!("AAAA")]).is_err());
+        let mut range = Value::Array(Attachments::from_encoded(&[small.clone(), small]).unwrap().blocks);
+        assert!(images.collect_read(&mut range).is_err());
+        assert_eq!(images.blocks.len(), 1);
+        assert_eq!(range.as_array().unwrap().len(), 2);
     }
 
     #[test]

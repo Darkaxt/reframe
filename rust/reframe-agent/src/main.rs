@@ -10,6 +10,7 @@ use std::{
 
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
   [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl [--leaf MESSAGE_UUID] | --fork UUID.jsonl --before|--after MESSAGE_UUID] [--config TRUSTED.json] [-p PROMPT]
+  [--image WORKSPACE_FILE]... (first prompt only; PNG/JPEG/GIF/WebP, 20 images and 2 MiB total)
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
 ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
@@ -117,6 +118,7 @@ fn run() -> Result<(), String> {
     let mut point = None;
     let mut dir = None;
     let mut prompt = None;
+    let mut images = Vec::new();
     let mut config = None;
     while let Some(flag) = args.next() {
         if matches!(flag.as_str(), "-V" | "--version") {
@@ -143,6 +145,7 @@ fn run() -> Result<(), String> {
             "--leaf" if leaf.is_none() => leaf = Some(uuid::Uuid::parse_str(&arg).map_err(|_| HELP)?),
             "--session-dir" => dir = Some(PathBuf::from(arg)),
             "--config" => config = Some(PathBuf::from(arg)),
+            "--image" => images.push(PathBuf::from(arg)),
             "-p" | "--print" => prompt = Some(arg),
             _ => return Err(HELP.into()),
         }
@@ -184,19 +187,33 @@ fn run() -> Result<(), String> {
         reframe_agent::import_native_branch(&source, &path, &root, &provider.name, leaf)?;
         eprintln!("Imported into {} (source unchanged)", path.display());
     }
+    let attachments = if images.is_empty() {
+        None
+    } else {
+        Some(reframe_agent::Attachments::from_paths(&root, &images)?)
+    };
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
     session.configure(config.as_deref(), &mut ui)?;
     let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
     lifecycle.start(&mut session)?;
     eprintln!("Session: {}", path.display());
-    let result = run_console(session, ui, prompt);
+    let result = run_console(session, ui, prompt, attachments);
     let end = lifecycle.finish(if interactive { "prompt_input_exit" } else { "other" });
     result.and(end)
 }
-fn run_console(mut session: Session, mut ui: Console, prompt: Option<String>) -> Result<(), String> {
+fn run_console(
+    mut session: Session,
+    mut ui: Console,
+    prompt: Option<String>,
+    mut images: Option<reframe_agent::Attachments>,
+) -> Result<(), String> {
     let interactive = ui.interactive;
+    let mut submit = |text: &str| match images.take() {
+        None => session.console_turn(text, &mut ui),
+        Some(images) => session.turn_with_images(text, images, &mut ui),
+    };
     if let Some(text) = prompt {
-        session.console_turn(&text, &mut ui)?;
+        submit(&text)?;
         println!();
         return Ok(());
     }
@@ -211,7 +228,7 @@ fn run_console(mut session: Session, mut ui: Console, prompt: Option<String>) ->
         if line.trim().is_empty() {
             continue;
         }
-        if let Err(e) = session.console_turn(line.trim_end(), &mut ui) {
+        if let Err(e) = submit(line.trim_end()) {
             if !interactive {
                 return Err(e);
             }

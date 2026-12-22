@@ -16,6 +16,19 @@ public class TranscriptImageTests
     }
 
     [Fact]
+    public void Inline_images_never_become_paths_and_unsupported_sources_are_visible_without_payloads()
+    {
+        var m = new TranscriptModel();
+        m.Append(["""{"type":"user","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"/9j/"}},{"type":"image","source":{"type":"url","data":"secret"}},{"type":"image","source":false},{"type":"audio","data":"secret"}]}}"""]);
+        var user = Assert.IsType<UserMessageItem>(Assert.Single(m.Items));
+        Assert.Equal(["/9j/"], user.Images);
+        Assert.Null(user.MovedImages);
+        Assert.Contains("Unsupported image", user.Text);
+        Assert.Contains("Unsupported media", user.Text);
+        Assert.DoesNotContain("secret", user.Text);
+    }
+
+    [Fact]
     public void A_system_line_without_content_is_bare()
     {
         var m = new TranscriptModel();

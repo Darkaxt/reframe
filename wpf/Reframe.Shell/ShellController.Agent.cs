@@ -75,7 +75,7 @@ sealed partial class ShellController
         AgentStatus(record, instance, "idle");
     }
 
-    public async Task<bool> SendAgentAsync(string sessionId, string text) => await SendChatMessageAsync(sessionId, text, null);
+    public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null) => await SendChatMessageAsync(sessionId, text, null, images);
 
     async Task<string> ChangeAgentModelAsync(SessionRecord record, string? model, string? effort, string? asker = null)
     {
@@ -109,8 +109,9 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
     }
 
-    async Task<bool> SubmitAgentAsync(SessionRecord record, string text)
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null)
     {
+        if (images is not null && text.TrimStart().StartsWith('/')) return false;
         var id = record.Id;
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
         if (text.Trim().Split(' ', 2) is ["/model" or "/effort", var value] control)
@@ -122,6 +123,12 @@ sealed partial class ShellController
         }
         var request = AgentRequest(record, host.Instance);
         request["text"] = text;
+        if (images is not null)
+        {
+            var encoded = new JsonArray();
+            foreach (var image in images) encoded.Add(Convert.ToBase64String(image));
+            request["images"] = encoded;
+        }
         agentPreviews.Remove(id);
         AgentStatus(record, host.Instance, "busy");
         try

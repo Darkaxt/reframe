@@ -13,6 +13,7 @@ mod codex_stream;
 mod default_types;
 mod export;
 mod files;
+pub use files::Attachments;
 mod fork;
 pub use fork::fork_session;
 mod history;
@@ -498,6 +499,17 @@ impl Session {
         }
         self.policy.decide(name, &json!({})) != permissions::Decision::Deny
     }
+    fn attached_message(prompt: &str, context: &str, images: Attachments) -> Value {
+        let mut message = Self::prompt_message(prompt, context);
+        if !images.blocks.is_empty() {
+            if message["content"].is_string() {
+                message["content"] = json!([{"type":"text","text":prompt}]);
+            }
+            message["content"].as_array_mut().unwrap().extend(images.blocks);
+        }
+        message
+    }
+
     fn prompt_message(prompt: &str, context: &str) -> Value {
         if context.is_empty() {
             return json!({"role":"user","content":prompt});
@@ -552,7 +564,8 @@ impl Session {
             return Err("Invalid tool batch size".into());
         }
         let mut results = vec![];
-        let mut images = Vec::new();
+        let mut images = Attachments::default();
+        let mut text_left = 1024 * 1024usize;
         let initial_mode = self.history.plan.active;
         for call in calls {
             let name = call["name"].as_str().ok_or("Missing tool name")?;
@@ -571,25 +584,10 @@ impl Session {
             };
             let mut error = result.is_err();
             let mut content = result.unwrap_or_else(Value::String);
-            if name == "Read" && content[0]["type"] == "text" && content[1]["type"] == "image" {
-                // A bounded document range travels together after the paired tool results.
-                if images.is_empty() {
-                    images = content.as_array_mut().unwrap().split_off(1);
-                } else {
-                    let blocks = content.as_array_mut().unwrap();
-                    blocks.truncate(1);
-                    blocks.push(json!({"type":"text","text":"Images omitted: request this file separately (one visual document per batch)."}));
-                }
-            }
-            if content.is_array() && content[0]["type"] == "image" {
-                // Keep binary data out of function_call_output text. Both Responses and Gemini
-                // accept image parts after the contiguous batch of tool results.
-                if images.is_empty() {
-                    images.push(content[0].take());
-                    content = json!("Image attached after tool results");
-                } else {
+            if name == "Read" {
+                if let Err(reason) = images.collect_read(&mut content) {
                     error = true;
-                    content = json!("Read one image per tool batch");
+                    content = Value::String(reason);
                 }
             }
             if let Value::String(s) = &mut content {
@@ -602,9 +600,15 @@ impl Session {
                     s.push_str("\n[truncated]");
                 }
             }
+            let size = content.to_string().len();
+            if size > text_left {
+                content = json!("[Output omitted: batch transcript limit; do not repeat side effects]");
+            } else {
+                text_left -= size;
+            }
             results.push(json!({"type":"tool_result","tool_use_id":call["id"],"content":content,"is_error":error}));
         }
-        results.extend(images);
+        results.extend(images.blocks);
         Ok(json!({"role":"user","content":results}))
     }
     /// Console control. The embedded host receives its selection from the owning
@@ -624,6 +628,13 @@ impl Session {
     }
 
     pub fn turn(&mut self, prompt: &str, ui: &mut dyn Ui) -> Result<(), String> {
+        self.turn_with_images(prompt, Attachments::default(), ui)
+    }
+
+    pub fn turn_with_images(&mut self, prompt: &str, images: Attachments, ui: &mut dyn Ui) -> Result<(), String> {
+        if !images.blocks.is_empty() && prompt.trim_start().starts_with('/') {
+            return Err("Send images with a message, not a slash command".into());
+        }
         if !self.configured {
             return Err("Session settings not loaded".into());
         }
@@ -732,11 +743,13 @@ impl Session {
             prompt.to_owned()
         };
         let context = self.hook("UserPromptSubmit", json!({"prompt":prompt}))?.context;
-        if self.history.should_compact(&self.provider.model, 350_000) {
+        let message = Self::attached_message(&prompt, &context, images);
+        if self.history.should_compact(&self.provider.model, 350_000)
+            || (message["content"].is_array() && self.history.bytes + message.to_string().len() > 3500 * 1024)
+        {
             self.compact(ui, "auto")?;
         }
-        self.history
-            .append(&self.provider.name, Self::prompt_message(&prompt, &context), "")?;
+        self.history.append(&self.provider.name, message, "")?;
         let mut tools = files::schemas(self.provider.name == "chatgpt");
         tools.push(repomap::schema());
         tools.push(history::snip::schema());
@@ -1154,6 +1167,49 @@ mod enforcement_tests {
         assert_eq!(denied["tool_use_id"], "b");
         assert_eq!(ui.0, ["TaskList"]);
         assert!(!root.join("blocked").exists());
+    }
+
+    #[test]
+    fn images_survive_resume_and_follow_all_paired_results_on_each_wire() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let provider = || Provider::new("chatgpt", "codexplan", None).unwrap();
+        let mut session = Session::open(root, &path, false, provider(), Arc::default()).unwrap();
+        session
+            .apply_snapshot(settings::Snapshot::load(root, root, None).unwrap(), &mut Approved)
+            .unwrap();
+        fs::write(root.join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+        fs::write(root.join("b.jpg"), b"\xff\xd8\xff").unwrap();
+        let images = Attachments::from_paths(root, &["a.png".into(), "b.jpg".into()]).unwrap();
+        let prompt = Session::attached_message("compare", "", images);
+        let answer = json!({"role":"assistant","content":[
+            {"type":"tool_use","id":"a","name":"Read","input":{"file_path":"a.png"}},
+            {"type":"tool_use","id":"b","name":"Read","input":{"file_path":"b.jpg"}}]});
+        let result = session
+            .results(&answer, &files::schemas(true), &mut Approved, false)
+            .unwrap();
+        for message in [prompt, answer, result] {
+            session.history.append("chatgpt", message, "").unwrap();
+        }
+        drop(session);
+        fs::remove_file(root.join("a.png")).unwrap();
+        let session = Session::open(root, &path, true, provider(), Arc::default()).unwrap();
+        let body = json!({"model":"test","messages":session.history.messages});
+        let parts = &body["messages"][2]["content"];
+        let gem = stream::gemini_request(&body).unwrap();
+        let codex = codex::request(&body, None).unwrap();
+        for (i, mime) in ["image/png", "image/jpeg"].iter().enumerate() {
+            assert_eq!(parts[i]["is_error"], false);
+            let src = &parts[i + 2]["source"];
+            assert_eq!(src["media_type"], *mime);
+            assert_eq!(src, &body["messages"][0]["content"][i + 1]["source"]);
+            assert_eq!(gem["contents"][2]["parts"][i + 2]["inlineData"]["data"], src["data"]);
+            assert_eq!(gem["contents"][0]["parts"][i + 1]["inlineData"]["mimeType"], *mime);
+            assert_eq!(codex["input"][3 + i]["type"], "function_call_output");
+            assert_eq!(codex["input"][5]["content"][i], codex["input"][0]["content"][i + 1]);
+            assert_eq!(codex["input"][5]["content"][i]["type"], "input_image");
+        }
     }
 
     #[test]

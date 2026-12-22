@@ -493,7 +493,7 @@ public partial class MainWindow
                 },
                 () => CurrentRecord()?.Name ?? "Thread", () => CurrentRecord()?.Launch.Provider,
                 () => shell.StatusOf(sessionId), null, transcriptPath: ShellController.AgentPath,
-                livePreview: () => shell.AgentPreview(sessionId)));
+                livePreview: () => shell.AgentPreview(sessionId), sendImages: (text, images) => shell.SendAgentAsync(sessionId, text, images)));
         }
         else if (control is not null && terminalHost is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
         {

@@ -251,6 +251,10 @@ impl Agents {
             .ok_or("Open the matching agent session before submitting")?;
         let lifecycle = opened.lifecycle.clone();
         let prompt = string("text")?.to_owned();
+        let images = match p.get("images") {
+            None => Default::default(),
+            Some(list) => reframe_agent::Attachments::from_encoded(list.as_array().ok_or("Expected image array")?)?,
+        };
         let (answers, rx) = mpsc::sync_channel(1);
         let mut ui = Bridge {
             inputs,
@@ -289,7 +293,7 @@ impl Agents {
                     let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
                     session.configure(config.as_deref(), &mut ui)?;
                     lifecycle.start(&mut session)?;
-                    session.turn(&prompt, &mut ui)
+                    session.turn_with_images(&prompt, images, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
                 let error = if ui.cancel.load(Ordering::Acquire) {

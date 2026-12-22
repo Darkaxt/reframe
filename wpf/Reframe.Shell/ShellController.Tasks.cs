@@ -1068,8 +1068,9 @@ sealed partial class ShellController
     }
 
     /// <summary>A message the user wrote in the chat view: typed into the running thread as Reframe's own messages are.</summary>
-    public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own)
+    public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own, byte[][]? images = null)
     {
+        if (images is not null && own is not null) return false;
         var running = Runs(sessionId);
         // Declined before anything changes (the pause and its Continue stay as they are; the chat view keeps the text):
         // the shell stops, or Reframe is typing a message into the thread right now.
@@ -1102,7 +1103,7 @@ sealed partial class ShellController
                 WriteEntered();
             }
         }
-        else if (running) sent = await TypeIntoAsync(sessionId, text, queued: false);
+        else if (running) sent = await TypeInAsync(sessionId, text, queued: false, images: images) == Typed.Yes;
         TaskLog($"chat: {text.Length} characters to {sessionId}: {(sent ? "typed" : running ? "typing failed" : "not running")}");
         return sent;
     }
@@ -1122,7 +1123,7 @@ sealed partial class ShellController
     /// thread may have been paused while they waited); /goal waits for Continue (not given), other slash commands such as
     /// /model or /rename go in (they start no turn); a Gemini thread's starting message too.</summary>
     async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, bool queued = true, bool requeue = true,
-        bool continues = false, Func<bool>? ready = null, Action? writing = null)
+        bool continues = false, Func<bool>? ready = null, Action? writing = null, byte[][]? images = null)
     {
         // Not written, for certain: a queued batch (requeue false) stays in the queue.
         var notWritten = requeue ? Typed.No : Typed.Held;
@@ -1146,8 +1147,9 @@ sealed partial class ShellController
             if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } held) return held;
             if (StatusOf(sessionId) != "idle") return notWritten;
             writing?.Invoke();
-            return await SubmitAgentAsync(agent, text) ? Typed.Yes : Typed.No;
+            return await SubmitAgentAsync(agent, text, images) ? Typed.Yes : Typed.No;
         }
+        if (images is not null) return notWritten;
         var view = connection.CreateView(sessionId);
         var beforeEnter = false;
         try

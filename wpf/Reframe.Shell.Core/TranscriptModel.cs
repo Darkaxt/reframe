@@ -19,6 +19,7 @@ public sealed class UserMessageItem : ChatItem
     public string Text { get; init; } = "";
     /// <summary>Pasted images: base64 data of each (the transcript holds them inline).</summary>
     public IReadOnlyList<string> Images { get; init; } = [];
+    public IReadOnlySet<int>? MovedImages { get; init; }
 }
 
 public sealed class AssistantTextItem : ChatItem
@@ -224,6 +225,7 @@ public sealed class TranscriptModel
 
         var text = new StringBuilder();
         var images = new List<string>();
+        HashSet<int>? files = null;
         foreach (var block in content.EnumerateArray())
         {
             if (block.ValueKind != JsonValueKind.Object) continue;
@@ -239,6 +241,7 @@ public sealed class TranscriptModel
                     {
                         if (text.Length > 0) text.Append('\n');
                         text.Append("[image]");
+                        (files ??= []).Add(images.Count);
                         images.Add(moved);
                     }
                     else if (!string.IsNullOrEmpty(t))
@@ -249,12 +252,21 @@ public sealed class TranscriptModel
                     break;
                 case "image":
                     if (text.Length > 0) text.Append('\n');
-                    text.Append("[image]");
-                    if (block.TryGetProperty("source", out var source) && Str(source, "data") is { Length: > 0 } data) images.Add(data);
+                    if (block.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object
+                        && Str(source, "type") == "base64" && Str(source, "media_type") is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
+                        && Str(source, "data") is { Length: > 0 and <= 5242880 } data)
+                    {
+                        text.Append("[image]");
+                        images.Add(data);
+                    }
+                    else text.Append("[Unsupported image]");
+                    break;
+                case "document" or "audio" or "video":
+                    text.AppendLine("[Unsupported media]");
                     break;
             }
         }
-        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = text.ToString(), Images = images });
+        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = text.ToString(), Images = images, MovedImages = files });
     }
 
     void ParseAssistant(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)
