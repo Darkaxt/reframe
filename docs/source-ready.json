@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "bc8a79339c669f6f037525a982781fa1fe1cdd0f",
+  "sourceBase": "70a5cef5d4a01cc58bafe0702d80efd5904576a2",
   "scope": "Messages no longer wait behind a prompt that is empty",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.251.md",
-      "sha256": "2cde1c7736384fdc6b184256b3a6b3c3690fb49af4432a1c9ae9d8487372b685"
+      "sha256": "01ef142136034a4d2db18950e911f67b9af43d73cf484827de5c935758f6a6e6"
     },
     {
       "file": "docs/wpf-cutover.md",
