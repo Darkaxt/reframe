@@ -60,6 +60,8 @@ sealed partial class ShellController
         foreach (var gone in promptSeen.Keys.Where(id => !heldShown.ContainsKey(id)).ToList()) promptSeen.Remove(gone);
         foreach (var id in heldShown.Keys.ToList())
         {
+            // agy draws its prompt in another way.
+            if (!State.Sessions.TryGetValue(id, out var record) || record.Launch.Provider == "gemini") continue;
             if (InputGuard.LastUserKey(id) is not { } key || now - key < PromptSettled
                 || promptSeen.TryGetValue(id, out var seen) && seen > key + PromptSettled && now - seen < PromptRecheck) continue;
             promptSeen[id] = now;

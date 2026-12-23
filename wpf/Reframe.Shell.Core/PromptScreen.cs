@@ -1,8 +1,8 @@
 namespace Reframe.Shell.Core;
 
 /// <summary>
-/// Reads Claude Code's prompt off a thread's screen (the host's snapshot): the lowest line that starts with its marker
-/// and stands alone between two rules. Used where <see cref="InputGuard"/>, which follows the user's keys only, may be
+/// Reads Claude Code's prompt off a thread's screen (the host's snapshot): the line that starts with its marker and
+/// stands alone between the lowest rule and one above it. Used where <see cref="InputGuard"/>, which follows the user's keys only, may be
 /// wrong: Up then Down leaves the prompt empty, and a digit that answers a hint is not written in it.
 /// </summary>
 public static class PromptScreen
@@ -12,16 +12,15 @@ public static class PromptScreen
     public static bool IsEmpty(string snapshot, int rows)
     {
         var lines = snapshot.Split("\r\n");
-        for (var i = lines.Length - 2; i > 0 && i >= lines.Length - rows; i--)
-        {
-            var cells = Cells(lines[i]);
-            if (cells.Count == 0 || cells[0].Char is not ('❯' or '>') || cells.Count > 1 && !char.IsWhiteSpace(cells[1].Char)) continue;
-            if (!IsRule(lines[i - 1]) || !IsRule(lines[i + 1])) continue;
-            var written = cells.Skip(1).Where(c => !char.IsWhiteSpace(c.Char)).ToList();
-            // The placeholder: its first character is under the cursor (inverse), the rest dim. What is typed is not dim.
-            return written.Count == 0 || written.Count > 1 && written[0] is { Inverse: true } or { Dim: true } && written.Skip(1).All(c => c.Dim);
-        }
-        return false;
+        // The lowest rule closes the prompt in use. Nothing above it is looked at instead: an older frame may still be there.
+        var rule = lines.Length - 1;
+        while (rule >= 0 && !IsRule(lines[rule])) rule--;
+        if (rule < 2 || rule < lines.Length - rows || !IsRule(lines[rule - 2])) return false;
+        var cells = Cells(lines[rule - 1]);
+        if (cells.Count == 0 || cells[0].Char is not ('❯' or '>') || cells.Count > 1 && !char.IsWhiteSpace(cells[1].Char)) return false;
+        var written = cells.Skip(1).Where(c => !char.IsWhiteSpace(c.Char)).ToList();
+        // The placeholder: its first character is under the cursor (inverse), the rest dim. What is typed is not dim.
+        return written.Count == 0 || written.Count > 1 && written[0] is { Inverse: true } or { Dim: true } && written.Skip(1).All(c => c.Dim);
     }
 
     /// <summary>A rule over or under the prompt; the thread's name or a note may stand in it.</summary>

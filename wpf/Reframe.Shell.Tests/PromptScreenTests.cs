@@ -38,6 +38,9 @@ public class PromptScreenTests
         Assert.False(PromptScreen.IsEmpty(Screen("!\u00a0" + Cursor), 40));
         Assert.False(PromptScreen.IsEmpty("Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No", 40));
         Assert.False(PromptScreen.IsEmpty("", 40));
+        // The prompt in use holds a draft (several lines, or shell mode) below an older empty one still on the screen.
+        Assert.False(PromptScreen.IsEmpty(Screen("❯\u00a0" + Cursor) + "\r\n" + Screen("❯\u00a0first\r\n  second" + Cursor), 40));
+        Assert.False(PromptScreen.IsEmpty(Screen("❯\u00a0" + Cursor) + "\r\n" + Screen("!\u00a0ls" + Cursor), 40));
         // One that has scrolled off the screen.
         Assert.False(PromptScreen.IsEmpty(Screen("❯\u00a0" + Cursor) + string.Concat(Enumerable.Repeat("\r\nline", 40)), 40));
     }
