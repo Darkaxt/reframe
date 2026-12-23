@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "eae805128fd6e9a589fc7f585e4c8cd7e93cbbc8",
-  "scope": "Thread names survive Claude Code's name clash suffix",
+  "sourceBase": "882a8da71c6099c1da3178f91f7ae0e5c843e7e5",
+  "scope": "A thread no longer gets a name nobody gave it",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -22,15 +22,15 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ShellActions.cs",
-      "sha256": "aaa77d304f92c4caace81d53b3c0badd44b9fa446884a3e06a8371f01d3d8be2"
+      "sha256": "e22d03bad9c2c8b1d594c3ec7652d162a7d662ab2c373d447a83de276a6f638f"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
-      "sha256": "2b46c6cac52cdb67fd46283806c30a6325aeb4c13182d424d6cd4b6452eca9ec"
+      "sha256": "8deea0da92facab9127d87d4140f2cc7c6a55db49905d9d0c8a6e012a8027965"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Names.cs",
-      "sha256": "21cf217635033ff68dbfedfc94626f10f8c692c7159054b1e9ae66e13ecbe3ed"
+      "sha256": "93ddea37eab3b0078be56dd6c2d277e25e8658d50b57f4a97b045c9afab23430"
     }
   ],
   "checksNotYetRun": [
