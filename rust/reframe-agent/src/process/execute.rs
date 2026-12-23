@@ -49,7 +49,7 @@ pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
     }
     message_bytes(input)?;
     let root = root_path(root)?;
-    let target = resolve(&root, name)?;
+    let target = resolve(&root.canonical, name)?;
     let exe = drive_path(&target).unwrap_or(&target);
     working_directory(&root, exe)?;
     let mut resolved = input.clone();
@@ -57,7 +57,7 @@ pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
     Ok(resolved)
 }
 
-fn direct(root: &Path, input: &Value) -> Result<Command> {
+fn direct(root: &Workspace, input: &Value) -> Result<Command> {
     let exe = Path::new(input["executable"].as_str().ok_or("Missing executable")?);
     if !exe.is_absolute() || exe.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("exe")) {
         return Err("Expected a resolved .exe".into());
@@ -68,6 +68,15 @@ fn direct(root: &Path, input: &Value) -> Result<Command> {
     }
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
     Ok(cmd)
+}
+
+pub(crate) fn record(input: &Value, result: Result<Value>) -> Result<Value> {
+    let exe = input["executable"].as_str().expect("prepared executable");
+    match result {
+        Ok(Value::String(output)) => Ok(Value::String(format!("Executable: {exe}\n{output}"))),
+        Err(e) => Err(format!("Executable: {exe}\n{e}")),
+        _ => unreachable!("commands return text"),
+    }
 }
 
 fn timeout(input: &Value) -> Result<Duration> {
@@ -128,10 +137,19 @@ mod tests {
                 "{tool}: {output}"
             );
         }
+        assert_eq!(
+            verified_drive(&root, &root.canonicalize().unwrap()),
+            Some(root.as_path())
+        );
+        assert!(verified_drive(&root, &temp.path().canonicalize().unwrap()).is_none());
         for unsupported in [
             PathBuf::from(r"\\?\UNC\server\share"),
-            PathBuf::from(format!(r"\\?\C:\{}", "x".repeat(260))),
+            PathBuf::from(format!(r"\\?\C:\{}", "x".repeat(256))),
         ] {
+            let unsupported = Workspace {
+                canonical: unsupported,
+                opened: PathBuf::new(),
+            };
             assert!(command(&unsupported, Path::new(r"C:\Windows\System32\CMD.EXE"))
                 .unwrap_err()
                 .contains("drive path"));

@@ -492,8 +492,24 @@ public sealed class TranscriptModel
 
     static readonly string[] SummaryKeys = { "command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description", "prompt" };
 
-    static string Argument(string value) => value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '"')
-        ? JsonSerializer.Serialize(value) : value;
+    // Display argv boundaries, not shell syntax. Keep punctuation readable,
+    // but never let directional formatting reorder the displayed command.
+    static string Argument(string value)
+    {
+        static bool Escape(char c) => char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format;
+        if (value.Length > 0 && !value.Any(c => char.IsWhiteSpace(c) || Escape(c) || c == '"')) return value;
+        var text = new StringBuilder("\"");
+        foreach (var c in value)
+        {
+            if (Escape(c) || c is '\u2028' or '\u2029') text.Append($"\\u{(int)c:X4}");
+            else
+            {
+                if (c is '\\' or '"') text.Append('\\');
+                text.Append(c);
+            }
+        }
+        return text.Append('"').ToString();
+    }
 
     static string Summarize(JsonElement input, string? tool = null)
     {

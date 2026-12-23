@@ -128,7 +128,7 @@ impl Extensions {
             hooks: hook_list(config)?,
             ..Self::default()
         };
-        let root = ext.root.clone();
+        let root = ext.root.opened.clone();
         let config = json!({"mcpServers":servers});
         // Dropping discovery (including after a successful receive) must not cancel the turn.
         let stop = std::sync::Arc::new(AtomicBool::new(false));

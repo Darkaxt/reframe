@@ -31,12 +31,21 @@ fn io_error(e: std::io::Error) -> String {
     e.to_string()
 }
 
-fn root_path(root: &Path) -> Result<PathBuf> {
-    let root = root.canonicalize().map_err(io_error)?;
+#[derive(Clone, Default)]
+struct Workspace {
+    canonical: PathBuf,
+    opened: PathBuf,
+}
+
+fn root_path(opened: &Path) -> Result<Workspace> {
+    let root = opened.canonicalize().map_err(io_error)?;
     if !root.is_dir() {
         return Err("workspace is not a directory".into());
     }
-    Ok(root)
+    Ok(Workspace {
+        canonical: root,
+        opened: opened.to_owned(),
+    })
 }
 
 fn inside(path: &Path, root: &Path) -> bool {
@@ -92,18 +101,22 @@ pub(crate) fn system_exe(relative: &str) -> Option<PathBuf> {
 // when Win32 will resolve its ordinary spelling to the very same object.
 fn drive_path(canonical: &Path) -> Option<&Path> {
     let text = canonical.to_str()?.strip_prefix(r"\\?\")?;
-    let plain = Path::new(text);
+    verified_drive(Path::new(text), canonical)
+}
+
+fn verified_drive<'a>(plain: &'a Path, canonical: &Path) -> Option<&'a Path> {
     if !matches!(plain.components().next()?, std::path::Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_)))
         || !plain.is_absolute()
-        || text.encode_utf16().count() >= 260
+        || plain.to_str()?.encode_utf16().count() >= 259
     {
         return None;
     }
     (plain.canonicalize().ok()? == canonical).then_some(plain)
 }
 
-fn working_directory<'a>(root: &'a Path, exe: &Path) -> Result<&'a Path> {
-    if let Some(plain) = drive_path(root) {
+fn working_directory<'a>(root: &'a Workspace, exe: &Path) -> Result<&'a Path> {
+    // Mapped drives may canonicalize to UNC. Recheck the mapping at launch.
+    if let Some(plain) = drive_path(&root.canonical).or_else(|| verified_drive(&root.opened, &root.canonical)) {
         return Ok(plain);
     }
     if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe")) {
@@ -111,10 +124,10 @@ fn working_directory<'a>(root: &'a Path, exe: &Path) -> Result<&'a Path> {
             "cmd.exe requires a short local drive path for the workspace; refusing Windows directory fallback".into(),
         );
     }
-    Ok(root)
+    Ok(&root.canonical)
 }
 
-fn command(root: &Path, exe: &Path) -> Result<Command> {
+fn command(root: &Workspace, exe: &Path) -> Result<Command> {
     let mut cmd = Command::new(exe);
     cmd.current_dir(working_directory(root, exe)?).env_clear();
     for key in [
@@ -137,7 +150,7 @@ fn command(root: &Path, exe: &Path) -> Result<Command> {
             cmd.env(key, value);
         }
     }
-    if let Ok(path) = std::env::join_paths(search_path(root).iter().map(|p| drive_path(p).unwrap_or(p))) {
+    if let Ok(path) = std::env::join_paths(search_path(&root.canonical).iter().map(|p| drive_path(p).unwrap_or(p))) {
         cmd.env("PATH", path);
     }
     Ok(cmd)
@@ -177,16 +190,16 @@ fn write_pipe(mut writer: impl Write + Send + 'static) -> (SyncSender<Vec<u8>>, 
     (tx, error_rx)
 }
 
-fn shell_command(root: &Path, name: &str, script: &str) -> Result<Command> {
+fn shell_command(root: &Workspace, name: &str, script: &str) -> Result<Command> {
     if script.is_empty() || script.len() > INPUT || script.contains('\0') {
         return Err("invalid shell command length or content".into());
     }
     let mut cmd = match name {
         "Bash" => {
-            let git_bash = resolve(root, "git")
-                .ok()
-                .and_then(|git| exe_at(&git.parent()?.parent()?.join("bin/bash.exe")).filter(|p| !inside(p, root)));
-            let exe = git_bash.map(Ok).unwrap_or_else(|| resolve(root, "bash"))?;
+            let git_bash = resolve(&root.canonical, "git").ok().and_then(|git| {
+                exe_at(&git.parent()?.parent()?.join("bin/bash.exe")).filter(|p| !inside(p, &root.canonical))
+            });
+            let exe = git_bash.map(Ok).unwrap_or_else(|| resolve(&root.canonical, "bash"))?;
             if system_exe("System32/bash.exe").as_ref() == Some(&exe) {
                 return Err("Windows WSL Bash shim is not supported; install native Git Bash".into());
             }
@@ -195,7 +208,7 @@ fn shell_command(root: &Path, name: &str, script: &str) -> Result<Command> {
             cmd
         }
         "PowerShell" => {
-            let exe = resolve(root, "pwsh").or_else(|_| {
+            let exe = resolve(&root.canonical, "pwsh").or_else(|_| {
                 system_exe("System32/WindowsPowerShell/v1.0/powershell.exe")
                     .ok_or_else(|| "PowerShell executable not found".to_owned())
             })?;
@@ -222,12 +235,12 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
 
 pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
     let root = root_path(root)?;
-    for dir in root.ancestors() {
+    for dir in root.canonical.ancestors() {
         if !dir.join(".git").try_exists().map_err(io_error)? {
             continue;
         }
         // Never replace a failed Git enumeration with a traversal of ignored files.
-        let git = resolve(&root, "git")?;
+        let git = resolve(&root.canonical, "git")?;
         let mut cmd = command(&root, drive_path(&git).unwrap_or(&git))?;
         cmd.args([
             "-c",
@@ -247,7 +260,7 @@ pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>
         }
         return Ok(paths.split_terminator('\0').map(str::to_owned).collect());
     }
-    crate::files::repo_walk(&root, cancel)
+    crate::files::repo_walk(&root.canonical, cancel)
 }
 
 fn one_shot(cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
@@ -425,7 +438,7 @@ impl Server {
         }
     }
 
-    fn open(root: &Path, name: &str, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
+    fn open(root: &Workspace, name: &str, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
         let config = config.as_object().ok_or("expected MCP server configuration object")?;
         if config
             .keys()
@@ -435,7 +448,7 @@ impl Server {
             return Err("MCP supports only stdio command/args configuration (no env overrides)".into());
         }
         let exe = resolve(
-            root,
+            &root.canonical,
             config
                 .get("command")
                 .and_then(Value::as_str)
@@ -520,7 +533,7 @@ pub struct Extensions {
     pending: Option<discovery::Pending>,
     selected: std::collections::HashSet<String>,
     updated: bool,
-    root: PathBuf,
+    root: Workspace,
     servers: Vec<Option<Server>>,
     resource_servers: std::collections::BTreeMap<String, usize>,
     tools: Vec<Tool>,

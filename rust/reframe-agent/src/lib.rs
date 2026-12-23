@@ -494,12 +494,7 @@ impl Session {
             result
         };
         if name == "Exec" {
-            let exe = input["executable"].as_str().expect("prepared executable");
-            return match result {
-                Ok(Value::String(output)) => Ok(Value::String(format!("Executable: {exe}\n{output}"))),
-                Err(e) => Err(format!("Executable: {exe}\n{e}")),
-                _ => unreachable!("commands return text"),
-            };
+            return process::execute::record(input, result);
         }
         let result = result?;
         if transition {
