@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c8dd33f106f946f0002f4e26414508a17076069e",
+  "sourceBase": "bc8a79339c669f6f037525a982781fa1fe1cdd0f",
   "scope": "Messages no longer wait behind a prompt that is empty",
   "inputHashes": [
     {
@@ -26,7 +26,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/PromptScreen.cs",
-      "sha256": "38f724e36921f74159c5a8f4baefd1b94635dbaee1f88e3eb24f150dd0365b5b"
+      "sha256": "1cd50fd285a3098e589d34bf39b94cf95ec10777c9255e0108ac00528bb40ca8"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
@@ -34,11 +34,11 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/PromptScreenTests.cs",
-      "sha256": "eb0d2aaeb4e89fc3888ac015fab36a70476dbe048911409b398c17bd989f0242"
+      "sha256": "0ddc35b78fd48e8a20bd554beee3f916f1cdfd8c17a7afce249c0e47a185f195"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Held.cs",
-      "sha256": "b9bf4735ec82c3ee07567a4c79b0e3603a20d3e34a1f8713369fceb6a35485df"
+      "sha256": "22ef1ab05f5ff6fa18b96ae14b1873770696e6ae2cb5891ab4c32d052bd04b43"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
