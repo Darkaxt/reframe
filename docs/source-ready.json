@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "9674dd02006d832a852f45f790415e1d2401b410",
+  "sourceBase": "545c2aa2d2c74d65c06c244a0d6ee114407969e6",
   "scope": "A thread moved to the top level is a manager",
   "inputHashes": [
     {
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "5bec0c23772828724dca4dcdcb31e6a11c14a0d818237fa99956bfc728a048fa"
+      "sha256": "a2aa4c6bda40f18165b7ac79a3b9180d688e64e8941b5e46a21571b5522b00c2"
     },
     {
       "file": "rust/reframe-host/src/audit/tests.rs",
