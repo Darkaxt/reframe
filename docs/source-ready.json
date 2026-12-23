@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "70a5cef5d4a01cc58bafe0702d80efd5904576a2",
-  "scope": "Messages no longer wait behind a prompt that is empty",
+  "sourceBase": "9674dd02006d832a852f45f790415e1d2401b410",
+  "scope": "A thread moved to the top level is a manager",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.251.md",
-      "sha256": "01ef142136034a4d2db18950e911f67b9af43d73cf484827de5c935758f6a6e6"
+      "file": "docs/releases/v0.11.0-claudegpt.252.md",
+      "sha256": "87e8391b4b9a75d91c4ad45e9445404c258be53ccc54e3bfe91f2da3a1b78798"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,31 +18,31 @@
     },
     {
       "file": "package.json",
-      "sha256": "0035be76a2e9ecacf9202258d0bba50cbcdb117670ae1126ffa9955025a04bd9"
+      "sha256": "68d47ab607d9b262095a880b7d8c9df2696a0cce760e7a59a04161475cbfc881"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
-      "sha256": "79158795ec48a2ba9ad07906a1ef75bfdcd212ed0bb2e76a0fba3dec71da5afb"
+      "file": "rust/reframe-host/src/audit.rs",
+      "sha256": "5bec0c23772828724dca4dcdcb31e6a11c14a0d818237fa99956bfc728a048fa"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/PromptScreen.cs",
-      "sha256": "1cd50fd285a3098e589d34bf39b94cf95ec10777c9255e0108ac00528bb40ca8"
+      "file": "rust/reframe-host/src/audit/tests.rs",
+      "sha256": "c903957eeb68b4fd77a3c5322f2f893c49b311bf2abde1d886dff6fe1a1f992c"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
-      "sha256": "043ee7c5d2ba5302bbb5d6f22532c67204b40254ec84d49df409716f74c98df8"
+      "file": "wpf/Reframe.Shell.Core/ThreadLimits.cs",
+      "sha256": "7b6c092c62829bee0c41e5b6600d1ece73ccee046d77aaee19f5a6da819d6a27"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/PromptScreenTests.cs",
-      "sha256": "0ddc35b78fd48e8a20bd554beee3f916f1cdfd8c17a7afce249c0e47a185f195"
+      "file": "wpf/Reframe.Shell.Tests/ThreadLimitsTests.cs",
+      "sha256": "95e1405d9a55185dc6b78ddd490b7ec282e658d5dc0a837fef6a3623ea762a3d"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Held.cs",
-      "sha256": "22ef1ab05f5ff6fa18b96ae14b1873770696e6ae2cb5891ab4c32d052bd04b43"
+      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
+      "sha256": "98b1fed82510ccfd99f57bad5aa35b1abb85dd1d9304bb5d1e6d8dbac4bef5c4"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "bab28fca74e8dbc3cee04d1f854348ca159227800830c107ed9e220a9b74dc1c"
+      "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
+      "sha256": "61818f7dd9519f77fd9d553d4ab4569c361d9cbd7fb8c4d6369e4dd3f821fcd1"
     }
   ],
   "checksNotYetRun": [
