@@ -2,7 +2,7 @@
 use super::*;
 
 pub(crate) fn timeout_schema() -> Value {
-    json!({"description":"Command timeout in milliseconds (default 120000)","anyOf":[{"type":"integer","minimum":1,"maximum":600000},{"type":"null"}]})
+    json!({"description":"Milliseconds, 1..600000. Default: foreground 120000, background no time limit","anyOf":[{"type":"integer","minimum":1,"maximum":600000},{"type":"null"}]})
 }
 
 pub(crate) fn schema() -> Value {
@@ -19,7 +19,7 @@ pub(crate) fn schemas(interactive: bool) -> Vec<Value> {
     }
     if interactive && background::enabled() {
         for tool in &mut commands {
-            tool["input_schema"]["properties"]["run_in_background"] = json!({"type":["boolean","null"],"description":"True only for authorized background work. Default false. Returns a job ID, not completion. The user can inspect or stop it with /jobs. Keep required launchers and watchdogs."});
+            tool["input_schema"]["properties"]["run_in_background"] = json!({"type":["boolean","null"],"description":"True only for authorized background work. Default false. No time limit unless timeout is supplied; ends when the owner closes. Returns a job ID, not completion. The user can inspect or stop it with /jobs. Keep required launchers and watchdogs."});
         }
     }
     commands
@@ -106,7 +106,7 @@ fn timeout(input: &Value) -> Result<Duration> {
     Ok(Duration::from_millis(millis))
 }
 
-fn build(root: &Path, name: &str, input: &Value) -> Result<(Command, Instant)> {
+fn build(root: &Path, name: &str, input: &Value) -> Result<(Command, Duration)> {
     let root = root_path(root)?;
     let duration = timeout(input)?;
     let cmd = if name == "Exec" {
@@ -117,7 +117,7 @@ fn build(root: &Path, name: &str, input: &Value) -> Result<(Command, Instant)> {
         }
         shell_command(&root, name, input["command"].as_str().ok_or("expected command string")?)?
     };
-    Ok((cmd, Instant::now() + duration))
+    Ok((cmd, duration))
 }
 
 pub(crate) fn run(
@@ -128,22 +128,23 @@ pub(crate) fn run(
     launched: &mut Option<String>,
 ) -> Result<String> {
     let background = background::requested(input)?;
-    let (cmd, until) = build(&session.root, name, input)?;
+    let (cmd, duration) = build(&session.root, name, input)?;
     if !background {
-        return one_shot(cmd, None, until, &session.cancel).map(combine);
+        return one_shot(cmd, None, Instant::now() + duration, &session.cancel).map(combine);
     }
     if !ui.interactive() {
         return Err("Background commands require an interactive owner".into());
     }
+    let limit = (!input["timeout"].is_null()).then_some(duration);
     let id = session.jobs.launch(
         cmd,
         name,
-        until,
+        limit,
         &session.cancel,
         session.history.lease.clone(),
         ui.job_notice(),
     )?;
-    let receipt=format!("Background job {id} started; not a completion result. User controls: /jobs {id} or /jobs stop {id}. Do not repeat.");
+    let receipt=format!("Background job {id} started; {}. Ends when the chat closes or host restarts. Not a completion result. User controls: /jobs {id} or /jobs stop {id}. Do not repeat.",background::deadline(limit));
     *launched = Some(id);
     Ok(receipt)
 }
@@ -174,8 +175,8 @@ mod tests {
             ("Bash", json!({"command":"cmd //c cd"})),
             ("PowerShell", json!({"command":"cmd /c cd"})),
         ] {
-            let (cmd, until) = build(&root, tool, &request).unwrap();
-            let output = combine(one_shot(cmd, None, until, &AtomicBool::new(false)).unwrap());
+            let (cmd, duration) = build(&root, tool, &request).unwrap();
+            let output = combine(one_shot(cmd, None, Instant::now() + duration, &AtomicBool::new(false)).unwrap());
             assert_eq!(
                 Path::new(output.trim()).canonicalize().unwrap(),
                 root.canonicalize().unwrap(),

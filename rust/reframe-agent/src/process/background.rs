@@ -29,93 +29,186 @@ pub(crate) fn requested(input: &Value) -> Result<bool> {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Jobs(Arc<Mutex<Registry>>);
+pub struct Jobs(Arc<Mutex<Registry>>);
 #[derive(Default)]
 struct Registry {
     closed: bool,
-    jobs: VecDeque<Job>,
+    jobs: VecDeque<Arc<Job>>,
 }
 struct Job {
     id: String,
     tool: String,
-    cancel: Arc<AtomicBool>,
-    ready: Arc<AtomicBool>,
-    worker: Option<thread::JoinHandle<Result<String>>>,
-    result: Option<Result<String>>,
+    command: String,
+    start: Instant,
+    limit: Option<Duration>,
+    state: Arc<State>,
+    worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
-
-impl Job {
-    fn join(&mut self) {
-        if let Some(worker) = self.worker.take() {
-            self.result = Some(
-                worker
-                    .join()
-                    .unwrap_or_else(|_| Err("Supervisor panicked; inspect effects".into())),
-            );
+#[derive(Default)]
+struct State {
+    cancel: AtomicBool,
+    result: Mutex<Option<(Duration, Result<()>)>>,
+    out: Arc<Mutex<Tail>>,
+    err: Arc<Mutex<Tail>>,
+}
+#[derive(Default)]
+struct Tail {
+    bytes: VecDeque<u8>,
+    truncated: bool,
+}
+impl Tail {
+    fn append(&mut self, data: &[u8]) {
+        let excess = (self.bytes.len() + data.len()).saturating_sub(30 * 1024);
+        if excess > 0 {
+            self.bytes.drain(..excess);
+            self.truncated = true;
         }
+        self.bytes.extend(data);
     }
-    fn show(&mut self, detail: bool) -> String {
-        if self.ready.load(Ordering::Acquire) || self.worker.as_ref().is_some_and(|w| w.is_finished()) {
-            self.join();
-        }
-        let mut text = format!("{} {} ", self.id, self.tool);
-        if let Some(result) = &self.result {
-            text.push_str(status(result));
-            if detail {
-                text.push('\n');
-                let output = match result {
-                    Ok(s) | Err(s) => s,
-                };
-                text.push_str(output);
-            }
+    fn text(&self) -> String {
+        let bytes: Vec<_> = self.bytes.iter().copied().collect();
+        let text = String::from_utf8_lossy(&bytes);
+        // Bound the UTF-8 reply even for arbitrary binary output.
+        let offset = text.ceil_char_boundary(text.len().saturating_sub(30 * 1024));
+        let marker = if self.truncated || offset != 0 {
+            "[earlier bytes omitted]\n"
         } else {
-            text.push_str("running");
-        }
-        text
+            ""
+        };
+        format!("{marker}{}", &text[offset..])
     }
 }
-fn status(result: &Result<String>) -> &'static str {
+fn drain(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<Tail>>) -> Result<thread::JoinHandle<Result<()>>> {
+    thread::Builder::new()
+        .name("agent-tail".into())
+        .spawn(move || {
+            let mut buf = [0; 8192];
+            loop {
+                match pipe.read(&mut buf) {
+                    Ok(0) => return Ok(()),
+                    Ok(n) => tail.lock().unwrap().append(&buf[..n]),
+                    Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                    Err(e) => return Err(io_error(e)),
+                }
+            }
+        })
+        .map_err(io_error)
+}
+fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Result<()> {
+    let out = drain(child.0.stdout.take().unwrap(), state.out.clone())?;
+    let err = drain(child.0.stderr.take().unwrap(), state.err.clone())?;
+    let result = loop {
+        if state.cancel.load(Ordering::Acquire) {
+            break Err("process cancelled".into());
+        }
+        if until.is_some_and(|time| Instant::now() >= time) {
+            break Err("process deadline exceeded".into());
+        }
+        match child.0.try_wait() {
+            Ok(Some(exit)) if exit.success() => break Ok(()),
+            Ok(Some(exit)) => break Err(format!("process exited with {exit}")),
+            Err(e) => break Err(io_error(e)),
+            Ok(None) => thread::sleep(TICK),
+        }
+    };
+    // Close all writers, including grandchildren, before waiting for EOF.
+    child.settle().map_err(io_error)?;
+    drop(child);
+    for reader in [out, err] {
+        reader.join().map_err(|_| "Output reader failed")??;
+    }
+    result
+}
+fn status(result: &Result<()>) -> &'static str {
     match result {
-        Ok(_) => "completed",
+        Ok(()) => "completed",
         Err(e) if e == "process cancelled" => "cancelled",
         Err(e) if e == "process deadline exceeded" => "timed out",
         Err(_) => "failed",
     }
 }
-impl Registry {
-    fn close(&mut self) {
-        self.closed = true;
-        for job in &self.jobs {
-            job.cancel.store(true, Ordering::Release);
+pub(super) fn deadline(limit: Option<Duration>) -> String {
+    limit.map_or_else(|| "no time limit".to_owned(), |d| format!("limit {} ms", d.as_millis()))
+}
+impl Job {
+    fn join(&self) {
+        let mut guard = self.worker.lock().unwrap();
+        if let Some(worker) = guard.take() {
+            if worker.join().is_err() {
+                *self.state.result.lock().unwrap() =
+                    Some((self.start.elapsed(), Err("Supervisor failed; inspect effects".into())));
+            }
         }
-        for job in &mut self.jobs {
-            job.join();
+    }
+    fn finished(&self) -> bool {
+        self.state.result.lock().unwrap().is_some()
+    }
+    fn show(&self, detail: bool) -> String {
+        let result = self.state.result.lock().unwrap().clone();
+        let (elapsed, label) = result
+            .as_ref()
+            .map_or_else(|| (self.start.elapsed(), "running"), |(t, r)| (*t, status(r)));
+        let mut text = format!(
+            "{} {} {} ({}s, {}) {}",
+            self.id,
+            self.tool,
+            label,
+            elapsed.as_secs(),
+            deadline(self.limit),
+            self.command
+        );
+        if detail {
+            if let Some((_, Err(e))) = result {
+                text.push('\n');
+                text.push_str(&e);
+            }
+            let out = self.state.out.lock().unwrap().text();
+            let err = self.state.err.lock().unwrap().text();
+            if !out.is_empty() {
+                text.push('\n');
+                text.push_str(&out);
+            }
+            if !err.is_empty() {
+                text.push_str("\n[stderr]\n");
+                text.push_str(&err);
+            }
         }
-        self.jobs.clear();
+        text
+    }
+}
+fn stop_all(jobs: VecDeque<Arc<Job>>) {
+    for job in &jobs {
+        job.state.cancel.store(true, Ordering::Release);
+    }
+    for job in jobs {
+        job.join();
     }
 }
 impl Drop for Registry {
     fn drop(&mut self) {
-        self.close();
+        stop_all(std::mem::take(&mut self.jobs));
     }
 }
-
 impl Jobs {
     fn lock(&self) -> std::sync::MutexGuard<'_, Registry> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
-    pub(crate) fn close(&self) {
-        self.lock().close();
+    pub fn close(&self) {
+        let jobs = {
+            let mut registry = self.lock();
+            registry.closed = true;
+            std::mem::take(&mut registry.jobs)
+        };
+        stop_all(jobs);
     }
     pub(crate) fn occupied(&self) -> bool {
         !self.lock().jobs.is_empty()
     }
-
     pub(crate) fn launch(
         &self,
         mut cmd: Command,
         tool: &str,
-        until: Instant,
+        limit: Option<Duration>,
         turn: &AtomicBool,
         lease: Arc<File>,
         notify: Box<dyn FnOnce(String) + Send>,
@@ -125,78 +218,74 @@ impl Jobs {
             return Err("Background owner closed".into());
         }
         let jobs = &mut registry.jobs;
-        for job in jobs.iter_mut() {
-            if job.worker.as_ref().is_some_and(|w| w.is_finished()) {
-                job.join();
-            }
-        }
-        if jobs.iter().filter(|j| j.worker.is_some()).count() >= 4 {
+        if jobs.iter().filter(|j| !j.finished()).count() >= 4 {
             return Err("Four background commands already running; use /jobs".into());
-        }
-        if jobs.len() == 16 {
-            let oldest = jobs.iter().position(|j| j.result.is_some()).expect("finished job");
-            jobs.remove(oldest);
         }
         let id = uuid::Uuid::new_v4().to_string();
         let label = format!("{id} {tool}");
-        let cancel = Arc::new(AtomicBool::new(false));
-        let flag = cancel.clone();
-        let ready = Arc::new(AtomicBool::new(false));
-        let done = ready.clone();
-        // Start the supervisor first. A failed supervisor launch cannot start a command.
+        let command = std::iter::once(cmd.get_program())
+            .chain(cmd.get_args())
+            .map(|a| format!("{a:?}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let command = if command.len() > 240 {
+            format!("{}…", &command[..command.floor_char_boundary(240)])
+        } else {
+            command
+        };
+        let state = Arc::new(State::default());
+        let active = state.clone();
+        let start = Instant::now();
         let (tx, rx) = mpsc::sync_channel::<OwnedChild>(1);
         let worker = thread::Builder::new()
             .name("agent-command".into())
             .spawn(move || {
-                let child = rx.recv().map_err(|_| "Launch withdrawn")?;
-                let mut result = supervise(child, None, until, &flag, OUTPUT).map(execute::combine);
-                let output = match &mut result {
-                    Ok(s) | Err(s) => s,
-                };
-                if output.len() > 60 * 1024 {
-                    output.truncate(output.floor_char_boundary(60 * 1024));
-                    output.push_str("\n[truncated]");
-                }
-                // No writer can take over the transcript while its command is running.
+                let Ok(child) = rx.recv() else { return };
+                let result = monitor(child, &active, limit.map(|d| start + d));
                 drop(lease);
-                done.store(true, Ordering::Release);
-                notify(format!("Background {label}: {}", status(&result)));
-                result
+                let message = format!("Background {label}: {}", status(&result));
+                *active.result.lock().unwrap() = Some((start.elapsed(), result));
+                notify(message);
             })
             .map_err(io_error)?;
         cmd.stdin(Stdio::null());
-        checkpoint(turn, until)?;
+        if turn.load(Ordering::Acquire) {
+            return Err("process cancelled".into());
+        }
         let child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
         tx.send(child)
             .map_err(|_| "Supervisor lost after launch; inspect effects, do not repeat")?;
-        jobs.push_back(Job {
+        if jobs.len() == 16 {
+            let oldest = jobs.iter().position(|j| j.finished()).expect("finished job");
+            jobs.remove(oldest);
+        }
+        jobs.push_back(Arc::new(Job {
             id: id.clone(),
             tool: tool.into(),
-            cancel,
-            ready,
-            worker: Some(worker),
-            result: None,
-        });
+            command,
+            start,
+            limit,
+            state,
+            worker: Mutex::new(Some(worker)),
+        }));
         Ok(id)
     }
-
-    pub(crate) fn control(&self, args: &str) -> Result<String> {
-        let mut registry = self.lock();
-        let jobs = &mut registry.jobs;
+    pub fn control(&self, args: &str) -> Result<String> {
+        // Never hold the registry or output lock across a join.
+        let jobs = self.lock().jobs.clone();
         let args = args.split_whitespace().take(3).collect::<Vec<_>>();
         let (id, stop) = match args.as_slice() {
             [] if jobs.is_empty() => return Ok("No background commands in this open session".into()),
-            [] => return Ok(jobs.iter_mut().map(|j| j.show(false)).collect::<Vec<_>>().join("\n")),
+            [] => return Ok(jobs.iter().map(|j| j.show(false)).collect::<Vec<_>>().join("\n")),
             [id] => (*id, false),
             ["stop", id] => (*id, true),
             _ => return Err("Use /jobs, /jobs ID or /jobs stop ID".into()),
         };
-        let job = jobs
-            .iter_mut()
-            .find(|j| j.id == id)
-            .ok_or("Unknown background job in this open session")?;
+        let job = jobs.iter().find(|j| j.id == id).ok_or(
+            "Unknown background job in this open session; jobs end when their chat closes or the host restarts",
+        )?;
         if stop {
-            job.cancel.store(true, Ordering::Release);
+            job.state.cancel.store(true, Ordering::Release);
             job.join();
         }
         Ok(job.show(true))

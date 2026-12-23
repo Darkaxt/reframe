@@ -59,12 +59,12 @@ fn background_approval_hooks_and_bounded_completion() {
         (
             "Bash",
             json!({"command":"printf shell-ok","run_in_background":true}),
-            "completed\nshell-ok",
+            "\nshell-ok",
         ),
         (
             "PowerShell",
             json!({"command":"[Console]::Write('ps-ok')","run_in_background":true}),
-            "completed\nps-ok",
+            "\nps-ok",
         ),
         (
             "Exec",
@@ -73,12 +73,12 @@ fn background_approval_hooks_and_bounded_completion() {
         ),
         (
             "Bash",
-            json!({"command":"printf '%140000s' x","run_in_background":true}),
-            "failed\nprocess output exceeded limit",
+            json!({"command":"printf 'error-line' >&2; printf '%140000s' x; printf end-tail; exit 7","run_in_background":true}),
+            "end-tail\n[stderr]\nerror-line",
         ),
         (
             "Bash",
-            json!({"command":"sleep 60","run_in_background":true,"timeout":250}),
+            json!({"command":"printf starting; sleep 60","run_in_background":true,"timeout":2500}),
             "timed out",
         ),
     ] {
@@ -86,6 +86,17 @@ fn background_approval_hooks_and_bounded_completion() {
         let notice = rx.recv_timeout(Duration::from_secs(30)).unwrap();
         assert!(notice.contains(&id));
         let result = s.jobs.control(&id).unwrap();
+        if expected == "timed out" {
+            assert!(
+                result.contains("limit 2500 ms") && result.contains("\nstarting"),
+                "{result}"
+            );
+        } else {
+            assert!(result.contains("no time limit"));
+        }
+        if expected.starts_with("end-tail") {
+            assert!(result.contains("failed") && result.contains("[earlier bytes omitted]") && result.len() < 65536);
+        }
         assert!(result.contains(expected), "{result}");
     }
 }

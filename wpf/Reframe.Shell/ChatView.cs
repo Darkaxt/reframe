@@ -117,7 +117,7 @@ sealed partial class ChatView : Border
             var text = input.Text.Trim();
             if (pictures.Count > 0 && text.StartsWith('/')) { status.Text = "Send images with a message, not a command."; return; }
             if (pictures.Count > 0 && text.Length == 0) text = "[image]";
-            if (text.Length == 0 || !input.IsEnabled || (transcriptPath is not null && sessionStatus() == "busy")) return;
+            if (text.Length == 0 || !input.IsEnabled || (transcriptPath is not null && sessionStatus() == "busy" && !ShellController.IsJobCommand(text))) return;
             var baseline = this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text);
             input.IsEnabled = false;
             bool sent;
@@ -791,7 +791,7 @@ sealed partial class ChatView : Border
     {
         // RepoMap returns a local result, never a user row in the transcript.
         // Other slash inputs can be skills or model prompts; don't hide those.
-        if (transcriptPath is null || !(text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
+        if (transcriptPath is null || !(ShellController.IsJobCommand(text) || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
             pending.Add((text, baseline, DateTime.UtcNow));
         Refresh(true);
         ShowPending(true);

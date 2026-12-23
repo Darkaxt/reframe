@@ -25,7 +25,7 @@ struct OpenSession {
     path: PathBuf,
     root: PathBuf,
     lifecycle: Arc<std::sync::Mutex<reframe_agent::Lifecycle>>,
-    stop_jobs: Box<dyn FnOnce() + Send>,
+    jobs: reframe_agent::Jobs,
     generation: Arc<AtomicBool>,
 }
 impl Drop for Agents {
@@ -123,7 +123,7 @@ impl Agents {
         match std::thread::Builder::new()
             .name("agent-session-end".into())
             .spawn(move || {
-                (session.stop_jobs)();
+                session.jobs.close();
                 let mut life = session.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
                 if let Err(e) = life.finish("other") {
                     eprintln!("Agent session end failed: {e}");
@@ -183,6 +183,33 @@ impl Agents {
         )
     }
 
+    fn open(&mut self, id: String, owner: OpenSession, resume: bool, provider: Provider) -> Result<Value, String> {
+        std::fs::create_dir_all(owner.path.parent().unwrap()).map_err(|e| e.to_string())?;
+        if resume
+            && self.sessions.get(&id).is_some_and(|old| {
+                old.path == owner.path
+                    && old.root == owner.root
+                    && old.conn == owner.conn
+                    && owner.instance > old.instance
+            })
+        {
+            self.dispose(&id, None);
+        }
+        let session = Session::open(&owner.root, &owner.path, resume, provider, Arc::default())?;
+        let status = session.status();
+        drop(session);
+        self.dispose(&id, None);
+        self.sessions.insert(id, owner);
+        Ok(status)
+    }
+    pub fn job_control(&self, conn: u64, p: &Value) -> Result<reframe_agent::Jobs, String> {
+        let owner = p["sessionId"]
+            .as_str()
+            .and_then(|id| self.sessions.get(id))
+            .filter(|s| s.conn == conn && Some(s.instance) == p["instance"].as_u64())
+            .ok_or("Stale session instance")?;
+        Ok(owner.jobs.clone())
+    }
     pub fn request(
         &mut self,
         conn: u64,
@@ -248,26 +275,18 @@ impl Agents {
         let provider = Self::provider(p)?;
         let cancel = Arc::<AtomicBool>::default();
         if method == "open" {
-            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
             let resume = p["resume"] == true;
-            let session = Session::open(&root, &path, resume, provider, cancel)?;
-            let status = session.status();
-            drop(session);
-            self.dispose(&id, None);
             let lifecycle = reframe_agent::Lifecycle::new(resume);
-            self.sessions.insert(
-                id,
-                OpenSession {
-                    instance,
-                    conn,
-                    path,
-                    root,
-                    generation: Arc::default(),
-                    stop_jobs: Box::new(lifecycle.job_shutdown()),
-                    lifecycle: Arc::new(std::sync::Mutex::new(lifecycle)),
-                },
-            );
-            return Ok(status);
+            let owner = OpenSession {
+                instance,
+                conn,
+                path,
+                root,
+                generation: Arc::default(),
+                jobs: lifecycle.jobs(),
+                lifecycle: Arc::new(std::sync::Mutex::new(lifecycle)),
+            };
+            return self.open(id, owner, resume, provider);
         }
         let opened = self
             .sessions

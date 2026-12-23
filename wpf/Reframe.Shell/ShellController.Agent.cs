@@ -23,9 +23,12 @@ sealed partial class ShellController
 
     readonly Dictionary<string, string> agentPreviews = [];
     readonly Dictionary<string, string> jobNotices = [];
+    readonly Dictionary<string, string> jobResults = [];
+    internal static bool IsJobCommand(string text) => text == "/jobs" || text.StartsWith("/jobs ", StringComparison.Ordinal);
     public string AgentPreview(string sessionId)
     {
         var preview = agentPreviews.GetValueOrDefault(sessionId, "");
+        if (jobResults.TryGetValue(sessionId, out var output)) preview += "\n" + output;
         return jobNotices.TryGetValue(sessionId, out var notice) ? notice + "\n" + preview : preview;
     }
     public static string AgentPath(string conversation) => Path.Combine(App.ProfileDir, "agent-sessions", Guid.Parse(conversation).ToString() + ".jsonl");
@@ -70,18 +73,41 @@ sealed partial class ShellController
         var instance = ++instances;
         var request = AgentRequest(record, instance);
         request["resume"] = resume;
-        var status = await connection.CallAsync("agent", "open", request);
+        // Only a definitive lock refusal is retryable. Retirement is off the pipe router.
+        JsonNode? status;
+        var deadline = Environment.TickCount64 + 5500;
+        for (;;)
+        {
+            try { status = await connection.CallAsync("agent", "open", request.DeepClone().AsObject()); break; }
+            catch (HostServiceException e) when (resume && e.Message == "Session is in use" && Environment.TickCount64 < deadline)
+            {
+                await Task.Delay(75);
+                if (Quitting || !ReferenceEquals(connection, Connection) || !connection.IsOpen || HostSessions.ContainsKey(record.Id)) throw;
+            }
+        }
         if (!ReferenceEquals(connection, Connection) || !connection.IsOpen || Quitting) throw new IOException("Host disconnected");
         HostSessions[record.Id] = new HostSession(record.Id, instance, 0, null, null, record.ClaudeSessionId);
         endedAt.Remove(record.Id);
         startErrors.Remove(record.Id);
         agentPreviews.Remove(record.Id);
         jobNotices.Remove(record.Id);
+        jobResults.Remove(record.Id);
         if (status is JsonObject metrics) AgentMetrics(record.Id, metrics);
         AgentStatus(record, instance, "idle");
     }
 
-    public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null) => await SendChatMessageAsync(sessionId, text, null, images);
+    public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
+    {
+        if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images);
+        if (!Writable || Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(sessionId, out var host)) return false;
+        var request = new JsonObject { ["sessionId"] = sessionId, ["instance"] = host.Instance, ["args"] = text[5..] };
+        string result;
+        try { result = (string?)await connection.CallAsync("agent", "jobs", request) ?? "No result"; }
+        catch (Exception e) when (e is IOException or HostServiceException) { result = "Job control: " + e.Message; }
+        if (ReferenceEquals(connection, Connection) && HostSessions.GetValueOrDefault(sessionId)?.Instance == host.Instance)
+            jobResults[sessionId] = result;
+        return true;
+    }
 
     async Task<string> ChangeAgentModelAsync(SessionRecord record, string? model, string? effort, string? asker = null)
     {
@@ -137,6 +163,7 @@ sealed partial class ShellController
         }
         agentPreviews.Remove(id);
         jobNotices.Remove(id);
+        jobResults.Remove(id);
         AgentStatus(record, host.Instance, "busy");
         try
         {
@@ -182,7 +209,8 @@ sealed partial class ShellController
             case "job":
                 if ((string?)data["text"] is { } notice)
                 {
-                    jobNotices[id] = notice + ". Use /jobs ID for output.";
+                    var lines = jobNotices.GetValueOrDefault(id, "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
+                    jobNotices[id] = string.Join("\n", lines.TakeLast(15).Append(notice + ". Use /jobs ID for output."));
                     if (StatusOf(id) == "idle") Notify(id, "done");
                 }
                 break;

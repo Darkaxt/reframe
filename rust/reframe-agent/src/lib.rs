@@ -22,6 +22,8 @@ mod interrupt;
 mod job;
 mod lifecycle;
 pub use lifecycle::Lifecycle;
+pub use process::background::Jobs;
+mod approval;
 mod native_branch;
 mod permissions;
 mod plan;
@@ -389,37 +391,7 @@ impl Session {
         let mut payload = json!({"tool_name":name,"tool_input":input,"tool_use_id":id});
         let checklist = matches!(name, "TaskCreate" | "TaskList" | "TaskGet" | "TaskUpdate" | "TodoWrite");
         let document = plan::document(name, input);
-        let policy = self.policy.decide(name, input);
-        let denied = if refusal.is_some() {
-            refusal
-        } else if self.history.plan.active
-            && !(document || matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"))
-        {
-            Some("Plan mode forbids this operation")
-        } else if policy == permissions::Decision::Deny || name == "RepoMap" && !self.can_map() {
-            Some("Tool denied by permission policy")
-        } else {
-            // OpenClaude hooks.ts: PreToolUse can require a prompt even for
-            // normally automatic tools. Neither hook can mint UI consent.
-            let pre = self.hook("PreToolUse", payload.clone())?;
-            let automatic = checklist && policy == permissions::Decision::Allow || name == "AskUserQuestion";
-            if pre.denied {
-                Some("Tool denied by PreToolUse hook")
-            } else if automatic && !pre.ask {
-                None
-            } else if self.hook("PermissionRequest", payload.clone())?.denied {
-                Some("Tool denied by PermissionRequest hook")
-            } else {
-                self.active()?;
-                (!ui.approve(name, input)).then_some("User rejected tool use")
-            }
-        };
-        if let Some(reason) = denied {
-            payload["reason"] = json!(reason);
-            self.hook("PermissionDenied", payload)?;
-            return Err(reason.into());
-        }
-        self.active()?;
+        self.authorize(name, input, &mut payload, refusal, ui)?;
         let mut launched = None;
         let result = if transition {
             Ok(Value::String(self.history.plan.notice(name == "EnterPlanMode")))
@@ -523,27 +495,6 @@ impl Session {
             self.history.plan.transition(name == "EnterPlanMode");
         }
         Ok(result)
-    }
-    fn direct_refusal(&self, child: bool) -> Option<&'static str> {
-        if child {
-            Some("Read-only subagents cannot use Exec")
-        } else if self.history.plan.active {
-            Some("Plan mode forbids Exec")
-        } else if ["Exec", "Bash", "PowerShell"]
-            .iter()
-            .any(|tool| self.policy.decide(tool, &json!({})) == permissions::Decision::Deny)
-        {
-            Some("Exec denied by command permission policy")
-        } else if !self.extensions.covers_direct_commands() {
-            Some("Shell hook matcher does not cover Exec")
-        } else {
-            None
-        }
-    }
-    fn can_map(&self) -> bool {
-        ["Read", "Grep", "Glob"]
-            .iter()
-            .all(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
     }
     fn visible(&self, schema: &Value) -> bool {
         if schema["name"] == "Exec" && self.direct_refusal(false).is_some() {

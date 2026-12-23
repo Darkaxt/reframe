@@ -680,12 +680,19 @@ impl Host {
             };
             return self.svc_answer(conn, id, Err(error));
         }
-        if service == "agent" && method == "fork" {
+        if service == "agent" && matches!(method, "fork" | "jobs") {
+            let jobs = (method == "jobs").then(|| self.agents.job_control(conn, params));
             let inputs = self.inputs.clone();
             let params = params.clone();
             let answer_id = id.clone();
-            if let Err(e) = std::thread::Builder::new().name("agent-fork".into()).spawn(move || {
-                let outcome = crate::agent::fork(&params).map_err(|message| SvcError { code: "agent", message });
+            if let Err(e) = std::thread::Builder::new().name("agent-control".into()).spawn(move || {
+                let outcome = match jobs {
+                    None => crate::agent::fork(&params),
+                    Some(owner) => owner
+                        .and_then(|j| j.control(params["args"].as_str().ok_or("Expected job arguments")?))
+                        .map(Value::String),
+                }
+                .map_err(|message| SvcError { code: "agent", message });
                 let _ = inputs.send(Input::SvcDone {
                     conn,
                     id: answer_id,

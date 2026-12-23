@@ -74,10 +74,8 @@ impl Lifecycle {
         Ok(())
     }
 
-    /// Retire commands even if a provider or a turn hook still holds the lifecycle mutex.
-    pub fn job_shutdown(&self) -> impl FnOnce() + Send + 'static {
-        let jobs = self.jobs.clone();
-        move || jobs.close()
+    pub fn jobs(&self) -> process::background::Jobs {
+        self.jobs.clone()
     }
 
     pub fn job_control(&self, prompt: &str) -> Option<Result<String, String>> {
