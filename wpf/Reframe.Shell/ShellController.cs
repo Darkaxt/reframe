@@ -346,6 +346,9 @@ sealed partial class ShellController
     public async Task StartAsync(bool hidden)
     {
         await AttachAsync();
+        // The thread tools read threads.json: this version's, before a window shows or a thread resumes. The first tasks
+        // tick comes 20 s later, and until then they would go by what the previous run (or version) left.
+        if (Fixture is null) WriteThreadMap();
         if (State.Windows.Count == 0) State.Windows.Add(WindowState.Empty(Guid.NewGuid().ToString()));
         var restored = LayoutActions.WindowsToRestore(State.Windows);
         if (restored.Count != State.Windows.Count)

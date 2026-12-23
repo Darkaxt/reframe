@@ -6,7 +6,7 @@ using Reframe.Shell.Core;
 namespace Reframe.Shell;
 
 /// <summary>The thread map: <c>ProfileDir\threads.json</c>, each thread Reframe has with its name, provider, model,
-/// conversation id, client pid (while it runs), status and folders, rewritten when it changes (at each tasks tick).
+/// conversation id, client pid (while it runs), status and folders, rewritten at the start, before anything resumes, and when it changes (at each tasks tick).
 /// The thread tools' list_threads reads it, and so can any tool (a client's REFRAME_SESSION is the thread's id; an agy
 /// client runs in its hook folder). Also the hook files of threads Reframe no longer has are removed.</summary>
 sealed partial class ShellController
