@@ -88,9 +88,35 @@ pub(crate) fn system_exe(relative: &str) -> Option<PathBuf> {
         .and_then(|p| exe_at(&p))
 }
 
-fn command(root: &Path, exe: &Path) -> Command {
+// Canonical paths stay verbatim for containment. Only shorten a drive path
+// when Win32 will resolve its ordinary spelling to the very same object.
+fn drive_path(canonical: &Path) -> Option<&Path> {
+    let text = canonical.to_str()?.strip_prefix(r"\\?\")?;
+    let plain = Path::new(text);
+    if !matches!(plain.components().next()?, std::path::Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_)))
+        || !plain.is_absolute()
+        || text.encode_utf16().count() >= 260
+    {
+        return None;
+    }
+    (plain.canonicalize().ok()? == canonical).then_some(plain)
+}
+
+fn working_directory<'a>(root: &'a Path, exe: &Path) -> Result<&'a Path> {
+    if let Some(plain) = drive_path(root) {
+        return Ok(plain);
+    }
+    if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe")) {
+        return Err(
+            "cmd.exe requires a short local drive path for the workspace; refusing Windows directory fallback".into(),
+        );
+    }
+    Ok(root)
+}
+
+fn command(root: &Path, exe: &Path) -> Result<Command> {
     let mut cmd = Command::new(exe);
-    cmd.current_dir(root).env_clear();
+    cmd.current_dir(working_directory(root, exe)?).env_clear();
     for key in [
         "SystemRoot",
         "WINDIR",
@@ -111,10 +137,10 @@ fn command(root: &Path, exe: &Path) -> Command {
             cmd.env(key, value);
         }
     }
-    if let Ok(path) = std::env::join_paths(search_path(root)) {
+    if let Ok(path) = std::env::join_paths(search_path(root).iter().map(|p| drive_path(p).unwrap_or(p))) {
         cmd.env("PATH", path);
     }
-    cmd
+    Ok(cmd)
 }
 
 fn capture(reader: impl Read + Send + 'static, limit: usize) -> Receiver<Result<Vec<u8>>> {
@@ -164,7 +190,7 @@ fn shell_command(root: &Path, name: &str, script: &str) -> Result<Command> {
             if system_exe("System32/bash.exe").as_ref() == Some(&exe) {
                 return Err("Windows WSL Bash shim is not supported; install native Git Bash".into());
             }
-            let mut cmd = command(root, &exe);
+            let mut cmd = command(root, drive_path(&exe).unwrap_or(&exe))?;
             cmd.args(["--noprofile", "--norc", "-c", script]);
             cmd
         }
@@ -173,7 +199,7 @@ fn shell_command(root: &Path, name: &str, script: &str) -> Result<Command> {
                 system_exe("System32/WindowsPowerShell/v1.0/powershell.exe")
                     .ok_or_else(|| "PowerShell executable not found".to_owned())
             })?;
-            let mut cmd = command(root, &exe);
+            let mut cmd = command(root, drive_path(&exe).unwrap_or(&exe))?;
             cmd.args(["-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]);
             cmd
         }
@@ -201,7 +227,8 @@ pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>
             continue;
         }
         // Never replace a failed Git enumeration with a traversal of ignored files.
-        let mut cmd = command(&root, &resolve(&root, "git")?);
+        let git = resolve(&root, "git")?;
+        let mut cmd = command(&root, drive_path(&git).unwrap_or(&git))?;
         cmd.args([
             "-c",
             "core.fsmonitor=false",
@@ -414,7 +441,7 @@ impl Server {
                 .and_then(Value::as_str)
                 .ok_or("MCP command required")?,
         )?;
-        let mut cmd = command(root, &exe);
+        let mut cmd = command(root, drive_path(&exe).unwrap_or(&exe))?;
         if let Some(args) = config.get("args") {
             for arg in args.as_array().ok_or("expected MCP args array")? {
                 cmd.arg(arg.as_str().ok_or("expected MCP argument string")?);

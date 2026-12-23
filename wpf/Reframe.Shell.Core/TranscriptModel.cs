@@ -310,7 +310,7 @@ public sealed class TranscriptModel
                         Timestamp = ts,
                         Id = id,
                         Name = Str(block, "name") ?? "(tool)",
-                        Summary = block.TryGetProperty("input", out var input) ? Summarize(input) : "",
+                        Summary = block.TryGetProperty("input", out var input) ? Summarize(input, Str(block, "name")) : "",
                         Diff = block.TryGetProperty("input", out var edited) ? BuildDiff(Str(block, "name"), edited) : [],
                     };
                     if (id.Length > 0)
@@ -492,11 +492,25 @@ public sealed class TranscriptModel
 
     static readonly string[] SummaryKeys = { "command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description", "prompt" };
 
-    static string Summarize(JsonElement input)
+    static string Argument(string value) => value.Length == 0 || value.Any(c => char.IsWhiteSpace(c) || char.IsControl(c) || c == '"')
+        ? JsonSerializer.Serialize(value) : value;
+
+    static string Summarize(JsonElement input, string? tool = null)
     {
         string text = "";
         if (input.ValueKind == JsonValueKind.Object)
         {
+            if (tool == "Exec" && Str(input, "executable") is string exe &&
+                input.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Array)
+            {
+                var line = new StringBuilder(Argument(exe));
+                foreach (var arg in args.EnumerateArray())
+                {
+                    if (line.Length > 200) break;
+                    line.Append(' ').Append(arg.ValueKind == JsonValueKind.String ? Argument(arg.GetString()!) : arg.GetRawText());
+                }
+                text = line.ToString();
+            }
             foreach (var key in SummaryKeys)
             {
                 var s = Str(input, key);

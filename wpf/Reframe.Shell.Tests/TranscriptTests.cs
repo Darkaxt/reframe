@@ -111,6 +111,18 @@ public class TranscriptReaderTests
 
 public class TranscriptModelTests
 {
+    [Fact]
+    public void Direct_commands_show_argument_boundaries_and_resolved_result()
+    {
+        var m = new TranscriptModel();
+        m.Append([
+            """{"type":"assistant","uuid":"a","message":{"content":[{"type":"tool_use","id":"x","name":"Exec","input":{"executable":"git","args":["show","two words","","a&b"]}}]}}""",
+            """{"type":"user","uuid":"b","message":{"content":[{"type":"tool_result","tool_use_id":"x","content":"Executable: C:\\git.exe\nok"}]}}""" ]);
+        var call = Assert.Single(Assert.IsType<ToolGroupItem>(Assert.Single(m.Items)).Calls);
+        Assert.Equal("git show \"two words\" \"\" a&b", call.Summary);
+        Assert.Contains(@"C:\git.exe", call.Result);
+    }
+
     static string User(string text, string uuid = "u1") =>
         "{\"type\":\"user\",\"uuid\":\"" + uuid + "\",\"message\":{\"role\":\"user\",\"content\":\"" + text + "\"}}";
 

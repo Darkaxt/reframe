@@ -1,9 +1,13 @@
 //! Bash and PowerShell follow Twigpine/OpenClaude @ 2fb88b8. Exec is a Reframe extension.
 use super::*;
 
+pub(crate) fn timeout_schema() -> Value {
+    json!({"description":"Foreground timeout in milliseconds (default 120000)","anyOf":[{"type":"integer","minimum":1,"maximum":600000},{"type":"null"}]})
+}
+
 pub(crate) fn schema() -> Value {
     json!({"name":"Exec","description":"Run an .exe directly in the workspace with explicit approval. Supply a bare PATH name or absolute .exe and literal string arguments ([] for none). No shell quoting, expansion, pipes or redirection. Use Bash or PowerShell for shell syntax. Respect required launchers and gates.",
-        "input_schema":{"type":"object","properties":{"executable":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"required":["executable","args"],"additionalProperties":false}})
+        "input_schema":{"type":"object","properties":{"timeout":timeout_schema(),"executable":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"required":["executable","args"],"additionalProperties":false}})
 }
 
 impl Extensions {
@@ -25,8 +29,12 @@ impl Extensions {
 pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
     let fields = input
         .as_object()
-        .filter(|o| o.len() == 2)
-        .ok_or("Exec expects only executable and args")?;
+        .filter(|o| {
+            o.keys()
+                .all(|k| matches!(k.as_str(), "executable" | "args" | "timeout"))
+        })
+        .ok_or("Exec expects executable, args and optional timeout only")?;
+    timeout(input)?;
     let name = fields
         .get("executable")
         .and_then(Value::as_str)
@@ -40,7 +48,10 @@ pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
         return Err("Expected literal string arguments without NUL".into());
     }
     message_bytes(input)?;
-    let exe = resolve(&root_path(root)?, name)?;
+    let root = root_path(root)?;
+    let target = resolve(&root, name)?;
+    let exe = drive_path(&target).unwrap_or(&target);
+    working_directory(&root, exe)?;
     let mut resolved = input.clone();
     resolved["executable"] = json!(exe.to_str().ok_or("Executable path cannot be displayed exactly")?);
     Ok(resolved)
@@ -51,7 +62,7 @@ fn direct(root: &Path, input: &Value) -> Result<Command> {
     if !exe.is_absolute() || exe.extension().is_none_or(|ext| !ext.eq_ignore_ascii_case("exe")) {
         return Err("Expected a resolved .exe".into());
     }
-    let mut cmd = command(root, exe);
+    let mut cmd = command(root, exe)?;
     for arg in input["args"].as_array().ok_or("Missing arguments")? {
         cmd.arg(arg.as_str().ok_or("Expected string argument")?);
     }
@@ -59,27 +70,32 @@ fn direct(root: &Path, input: &Value) -> Result<Command> {
     Ok(cmd)
 }
 
-pub(crate) fn run(root: &Path, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
-    let root = root_path(root)?;
-    if input.get("run_in_background").is_some_and(|v| v != false) {
-        return Err("background execution is unsupported".into());
-    }
-    if input.get("request_admin").is_some() {
-        return Err("Administrator requests require a separate Coordinator approval".into());
-    }
+fn timeout(input: &Value) -> Result<Duration> {
     let millis = match input.get("timeout") {
-        None => 120_000,
+        None | Some(Value::Null) => 120_000,
         Some(v) => v
             .as_u64()
             .filter(|n| (1..=600_000).contains(n))
             .ok_or("timeout must be 1..=600000 milliseconds")?,
     };
+    Ok(Duration::from_millis(millis))
+}
+
+pub(crate) fn run(root: &Path, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
+    let root = root_path(root)?;
+    let duration = timeout(input)?;
     let cmd = if name == "Exec" {
         direct(&root, input)?
     } else {
+        if input.get("run_in_background").is_some_and(|v| v != false) {
+            return Err("background execution is unsupported".into());
+        }
+        if input.get("request_admin").is_some() {
+            return Err("Administrator requests require a separate Coordinator approval".into());
+        }
         shell_command(&root, name, input["command"].as_str().ok_or("expected command string")?)?
     };
-    let (stdout, stderr) = one_shot(cmd, None, Instant::now() + Duration::from_millis(millis), cancel)?;
+    let (stdout, stderr) = one_shot(cmd, None, Instant::now() + duration, cancel)?;
     let separator = if stdout.is_empty() || stderr.is_empty() {
         ""
     } else {
@@ -92,6 +108,35 @@ pub(crate) fn run(root: &Path, name: &str, input: &Value, cancel: &AtomicBool) -
 mod tests {
     use super::*;
     use crate::{Provider, Session, Ui};
+
+    #[test]
+    fn cmd_keeps_the_workspace_across_all_three_tools() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("two words");
+        std::fs::create_dir(&root).unwrap();
+        let input = prepare(&root, &json!({"executable":"cmd","args":["/c","cd"],"timeout":30000})).unwrap();
+        assert!(!input["executable"].as_str().unwrap().starts_with(r"\\?\"));
+        for (tool, request) in [
+            ("Exec", input),
+            ("Bash", json!({"command":"cmd //c cd"})),
+            ("PowerShell", json!({"command":"cmd /c cd"})),
+        ] {
+            let output = run(&root, tool, &request, &AtomicBool::new(false)).unwrap();
+            assert_eq!(
+                Path::new(output.trim()).canonicalize().unwrap(),
+                root.canonicalize().unwrap(),
+                "{tool}: {output}"
+            );
+        }
+        for unsupported in [
+            PathBuf::from(r"\\?\UNC\server\share"),
+            PathBuf::from(format!(r"\\?\C:\{}", "x".repeat(260))),
+        ] {
+            assert!(command(&unsupported, Path::new(r"C:\Windows\System32\CMD.EXE"))
+                .unwrap_err()
+                .contains("drive path"));
+        }
+    }
 
     #[test]
     fn direct_arguments_and_approval_match_the_hook_snapshot() {
@@ -144,7 +189,15 @@ mod tests {
         ui.1 = true;
         let output = s.call("Exec", &input, "allow", &mut ui, false).unwrap();
         assert_eq!(
-            output.as_str().unwrap().trim(),
+            output
+                .as_str()
+                .unwrap()
+                .strip_prefix(&format!(
+                    "Executable: {}\n",
+                    ui.0.as_ref().unwrap()["executable"].as_str().unwrap()
+                ))
+                .unwrap()
+                .trim(),
             r#"'two words' '' 'a&b' '$HOME' 'a"b' 'x y\'"#
         );
         let hook: Value = serde_json::from_slice(&std::fs::read(root.join("observed.json")).unwrap()).unwrap();
@@ -154,7 +207,13 @@ mod tests {
         s.policy = crate::permissions::Policy::parse(&json!({"permissions":{"deny":["PowerShell"],"allow":["Exec"]}}))
             .unwrap();
         assert!(!s.visible(&schema()));
-        assert!(s.call("Exec", &input, "policy", &mut ui, false).is_err());
+        s.extensions = Extensions::open(root,&json!({"hooks":{"PermissionDenied":[{"matcher":"Exec","hooks":[{"type":"command","command":"cat > denied.json"}]}]}}),&s.cancel).unwrap();
+        let reason = s.call("Exec", &input, "policy", &mut ui, false).unwrap_err();
+        assert!(reason.contains("policy"));
+        let denied: Value = serde_json::from_slice(&std::fs::read(root.join("denied.json")).unwrap()).unwrap();
+        assert_eq!(denied["reason"], reason);
+        assert!(ui.0.is_none());
+        assert!(prepare(root, &json!({"executable":"git","args":[],"timeout":600001})).is_err());
         for bad in [json!([1]), json!(["a\u{0}b"]), json!("script")] {
             assert!(prepare(root, &json!({"executable":"git","args":bad})).is_err());
         }

@@ -344,10 +344,12 @@ impl Session {
         self.active()?;
         let transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
         let normalized;
-        let input = if name == "Exec" {
-            if child || self.history.plan.active || !self.can_execute_directly() {
-                return Err("Direct execution requires main-session permissions and matching shell hooks".into());
-            }
+        let refusal = if name == "Exec" {
+            self.direct_refusal(child)
+        } else {
+            None
+        };
+        let input = if name == "Exec" && refusal.is_none() {
             normalized = process::execute::prepare(&self.root, input)?;
             &normalized
         } else if transition {
@@ -371,7 +373,9 @@ impl Session {
         let checklist = matches!(name, "TaskCreate" | "TaskList" | "TaskGet" | "TaskUpdate" | "TodoWrite");
         let document = plan::document(name, input);
         let policy = self.policy.decide(name, input);
-        let denied = if self.history.plan.active
+        let denied = if refusal.is_some() {
+            refusal
+        } else if self.history.plan.active
             && !(document || matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"))
         {
             Some("Plan mode forbids this operation")
@@ -478,26 +482,47 @@ impl Session {
                 "PostToolUseFailure"
             }
         };
-        if let Err(e) = self.hook(event, payload) {
+        let result = if let Err(e) = self.hook(event, payload) {
             if name == "Read" {
                 // A failed post hook withholds the result from the model.
                 self.files = files::Files::default();
             }
-            return Err(format!(
+            Err(format!(
                 "Post hook failed; operation already attempted, do not repeat: {e}"
-            ));
+            ))
+        } else {
+            result
+        };
+        if name == "Exec" {
+            let exe = input["executable"].as_str().expect("prepared executable");
+            return match result {
+                Ok(Value::String(output)) => Ok(Value::String(format!("Executable: {exe}\n{output}"))),
+                Err(e) => Err(format!("Executable: {exe}\n{e}")),
+                _ => unreachable!("commands return text"),
+            };
         }
+        let result = result?;
         if transition {
             self.active()?;
             self.history.plan.transition(name == "EnterPlanMode");
         }
-        result
+        Ok(result)
     }
-    fn can_execute_directly(&self) -> bool {
-        self.extensions.covers_direct_commands()
-            && ["Exec", "Bash", "PowerShell"]
-                .iter()
-                .all(|tool| self.policy.decide(tool, &json!({})) != permissions::Decision::Deny)
+    fn direct_refusal(&self, child: bool) -> Option<&'static str> {
+        if child {
+            Some("Read-only subagents cannot use Exec")
+        } else if self.history.plan.active {
+            Some("Plan mode forbids Exec")
+        } else if ["Exec", "Bash", "PowerShell"]
+            .iter()
+            .any(|tool| self.policy.decide(tool, &json!({})) == permissions::Decision::Deny)
+        {
+            Some("Exec denied by command permission policy")
+        } else if !self.extensions.covers_direct_commands() {
+            Some("Shell hook matcher does not cover Exec")
+        } else {
+            None
+        }
     }
     fn can_map(&self) -> bool {
         ["Read", "Grep", "Glob"]
@@ -505,7 +530,7 @@ impl Session {
             .all(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
     }
     fn visible(&self, schema: &Value) -> bool {
-        if schema["name"] == "Exec" && !self.can_execute_directly() {
+        if schema["name"] == "Exec" && self.direct_refusal(false).is_some() {
             return false;
         }
         if schema["name"] == "RepoMap" && !self.can_map() {
@@ -604,7 +629,8 @@ impl Session {
             let name = call["name"].as_str().ok_or("Missing tool name")?;
             let result = if self.history.plan.active != initial_mode {
                 Err("Plan mode changed; submit remaining actions separately under the new mode".into())
-            } else if tools.iter().any(|s| s["name"] == name) {
+            } else if tools.iter().any(|s| s["name"] == name) || name == "Exec" && self.direct_refusal(child).is_some()
+            {
                 self.call(
                     name,
                     &call["input"],
@@ -680,7 +706,7 @@ impl Session {
             return Err("Session settings not loaded".into());
         }
         if self.needs_recovery {
-            return Err("Interrupted tool batch; inspect session before resuming".into());
+            return Err("Interrupted tool batch; inspect session before resuming. Any Exec approval and resolved executable are unknown.".into());
         }
         if prompt.trim().is_empty() || prompt.len() > 131072 {
             return Err("Expected a nonempty prompt up to 128 KiB".into());
@@ -797,11 +823,13 @@ impl Session {
         tools.push(history::snip::schema());
         tools.push(process::execute::schema());
         for name in ["Bash", "PowerShell"] {
-            tools.push(schema(
+            let mut shell = schema(
                 name,
                 "command",
                 "Run a foreground command in the workspace with explicit approval. Before destructive Git operations (reset --hard, push --force, checkout --), prefer a safer alternative that achieves the same goal.",
-            ));
+            );
+            shell["input_schema"]["properties"]["timeout"] = process::execute::timeout_schema();
+            tools.push(shell);
         }
         tools.push(schema(
             "Agent",

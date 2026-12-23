@@ -285,7 +285,7 @@ pub fn parse_timestamp(text: &str) -> Option<i64> {
 pub fn tool_kind(name: &str) -> &'static str {
     match name {
         "Edit" | "MultiEdit" | "Write" | "NotebookEdit" => "edit",
-        "Bash" | "BashOutput" | "KillShell" | "KillBash" | "PowerShell" => "bash",
+        "Bash" | "BashOutput" | "KillShell" | "KillBash" | "PowerShell" | "Exec" => "bash",
         "Read" | "Glob" | "Grep" | "LS" | "NotebookRead" => "read",
         "WebFetch" | "WebSearch" => "web",
         _ => "other",

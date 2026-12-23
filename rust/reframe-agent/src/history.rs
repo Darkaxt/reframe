@@ -194,7 +194,17 @@ impl History {
                     .as_array()
                     .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"))
             {
-                return Err("Interrupted tool batch; inspect effects before continuing. Nothing was replayed.".into());
+                let note = if last["content"]
+                    .as_array()
+                    .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use" && b["name"] == "Exec"))
+                {
+                    " Exec approval and resolved executable are unknown."
+                } else {
+                    ""
+                };
+                return Err(format!(
+                    "Interrupted tool batch; inspect effects before continuing.{note} Nothing was replayed."
+                ));
             }
         }
         Ok(())
