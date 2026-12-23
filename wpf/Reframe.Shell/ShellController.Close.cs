@@ -53,7 +53,7 @@ sealed partial class ShellController
         var asking = new List<string>();
         foreach (var name in names)
         {
-            var matches = ThreadsNamed(askerId, name);
+            var matches = SidebarDrop.Own(askerId, ThreadsNamed(askerId, name), State.Sessions);
             string? why = null;
             if (!Writable) why = "Reframe is watching read-only";
             else if (matches.Count == 0) why = State.Sessions[askerId] is var own && string.Equals(StateValues.SessionLabel(own.Name, own.ClaudeName, own.Cwd).Trim(), name, StringComparison.OrdinalIgnoreCase)

@@ -409,7 +409,8 @@ sealed partial class ShellController
     /// <summary>A thread messaged another by name (its <c>message_thread</c> or <c>wake_thread</c> tool): the message is
     /// delivered like a task's run (waiting until it can be typed in, resuming an ended thread); without "resume"
     /// (message_thread's wake false) an ended thread is not resumed: the message is held until it next runs. An older
-    /// host posts no "resume": it wakes. Threads sharing the name all get it (only the running ones if any runs), unless
+    /// host posts no "resume": it wakes. Threads sharing the name all get it (only those the
+    /// asker works with if any, SidebarDrop.Own, then only the running ones if any runs), unless
     /// "provider" picks one; the asker is told which got it, or that no thread has the name.</summary>
     async Task WakeThreadAsync(JsonObject hook)
     {
@@ -418,6 +419,7 @@ sealed partial class ShellController
         if (askerId is null || !State.Sessions.TryGetValue(askerId, out var asker) || Text("wake") is not { } name || Text("message") is not { } message) return;
         var provider = Text("provider");
         var matches = ThreadsNamed(askerId, name).Where(r => provider is null || ToolProvider(r) == provider).ToList();
+        matches = SidebarDrop.Own(askerId, matches, State.Sessions);
         // Several of that name all get it (a copy of a thread, or one per provider), only the running ones if any runs.
         if (matches.Count > 1 && matches.Any(r => Runs(r.Id))) matches = matches.Where(r => Runs(r.Id)).ToList();
         var askerName = StateValues.SessionLabel(asker.Name, asker.ClaudeName, asker.Cwd);

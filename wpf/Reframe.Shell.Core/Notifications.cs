@@ -69,14 +69,16 @@ public static class Notifications
         count == 1 ? Strings.T("title.waitingOne") : Strings.T("title.waiting", ("n", count));
 
     /// <summary>Whether the thread's notifications are muted: as the user chose with its bell, else muted for a thread
-    /// another thread opened (it reports to its opener) unless the subthreads setting turns them on.</summary>
+    /// another thread opened (it reports to its opener; not one the user moved to the top level) unless the subthreads setting turns them on.</summary>
     public static bool Muted(Preferences preferences, SessionRecord record) =>
-        record.Notify is { } notify ? !notify : record.OpenedBy is { Length: > 0 } && !preferences.NotifySubthreads;
+        record.Notify is { } notify ? !notify : Subthread(record) && !preferences.NotifySubthreads;
 
     /// <summary>The bell a thread's row shows: null for none (a thread of the user's own with notifications on, as
     /// they all start), else whether it is crossed (muted).</summary>
     public static bool? Bell(Preferences preferences, SessionRecord record) =>
-        record.Notify is null && record.OpenedBy is not { Length: > 0 } ? null : Muted(preferences, record);
+        record.Notify is null && !Subthread(record) ? null : Muted(preferences, record);
+
+    static bool Subthread(SessionRecord record) => record.OpenedBy is { Length: > 0 } && record.SidebarParent != "";
 
     /// <summary>What notify() does for a host's <c>notify</c> (done or waiting).</summary>
     public sealed record Decision(bool Flash, bool Toast, string? Skipped);

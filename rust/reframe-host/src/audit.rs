@@ -245,8 +245,9 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
 }
 
 /// The persistent auditor: "<manager or project> Auditor" by its own name (not a folder's leaf, `named` false), compared
-/// ignoring case and spaces only, opened by the owner or by this manager. Not the manager itself, nor one the user moved
-/// to the top level: that one is a manager now, and may have written the change.
+/// ignoring case and spaces only, opened by the owner or listed under this manager (its opener's, in a list without
+/// `parent`). Not the manager itself, nor one the user moved away: to the top level, that one is a manager now, and may
+/// have written the change; under another thread, only that one may set its model.
 fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
     let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
@@ -256,8 +257,8 @@ fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manage
                 && t["named"].as_bool() != Some(false)
                 && key(field(t, "name")) == wanted
                 && field(t, "id") != manager_id
-                && !promoted(t)
-                && (field(t, "openedBy").is_empty() || field(t, "openedBy") == manager_id)
+                && (field(t, "openedBy").is_empty()
+                    || t.get("parent").unwrap_or(&t["openedBy"]).as_str() == Some(manager_id))
         })
     })
 }

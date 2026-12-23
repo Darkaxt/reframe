@@ -33,6 +33,11 @@ public class SubthreadNotificationTests
         // Its own thread has no bell; a thread another opened starts muted, crossed.
         Assert.Null(Notifications.Bell(state.Preferences, state.Sessions["a"]));
         Assert.True(Notifications.Bell(state.Preferences, state.Sessions["b"]));
+        // Moved to the top level it is the user's own: on, and no bell.
+        state.Sessions["b"].SidebarParent = "";
+        Assert.Null(Notifications.Bell(state.Preferences, state.Sessions["b"]));
+        Assert.Equal(new Notifications.Decision(true, true, null), Notifications.Decide(state, "b", "waiting", attentive: false, disabled: false));
+        state.Sessions["b"].SidebarParent = null;
         state.Sessions["b"].Notify = true;
         Assert.False(Notifications.Bell(state.Preferences, state.Sessions["b"]));
         Assert.Equal(new Notifications.Decision(true, true, null), Notifications.Decide(state, "b", "waiting", attentive: false, disabled: false));

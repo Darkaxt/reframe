@@ -396,9 +396,10 @@ fn a_thread_moved_to_the_top_level_is_a_manager_and_no_longer_an_auditor() {
         assert!(ask("a1", &status).unwrap_err().contains("\"Rom\""));
         assert!(ask("m1", &audit).unwrap().starts_with("wake"));
     }
-    // Under another manager: that one is named.
+    // Under another manager: that one is named, and Rom gets a new auditor.
     threads(Some(json!("m2")));
     assert!(ask("a1", &status).unwrap_err().contains("\"Other\""));
+    assert!(ask("m1", &audit).unwrap().starts_with("launch"));
     // At the top level: it runs its own audits, is the manager of the threads under it, and audits neither Rom nor itself.
     threads(Some(Value::Null));
     assert!(ask("a1", &status).is_ok());

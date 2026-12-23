@@ -11,12 +11,13 @@ public static class ThreadLimits
     public const int MaxDepth = 3;
     public const int MaxRunning = 6;
 
-    /// <summary>How many openers stand above the thread: 0 for one the user started or moved to the top level.</summary>
+    /// <summary>How many openers stand above the thread: 0 for one the user started, or one at the sidebar's top level.</summary>
     public static int Depth(string sessionId, IReadOnlyDictionary<string, SessionRecord> sessions)
     {
         var depth = 0;
         var seen = new HashSet<string>(StringComparer.Ordinal) { sessionId };
-        for (var id = sessionId; sessions.TryGetValue(id, out var record) && record.SidebarParent != "" && record.OpenedBy is { Length: > 0 } up && seen.Add(up) && sessions.ContainsKey(up); id = up)
+        for (var id = sessionId; sessions.TryGetValue(id, out var record) && SidebarDrop.ShownParent(record, sessions) is not null
+             && record.OpenedBy is { Length: > 0 } up && seen.Add(up) && sessions.ContainsKey(up); id = up)
             depth++;
         return depth;
     }

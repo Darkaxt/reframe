@@ -137,4 +137,18 @@ public class SubagentTreeTests
         sessions["w2"].SidebarParent = "";
         Assert.Equal("w2", Drop("lead", "w2"));
     }
+
+    [Fact]
+    public void A_name_two_threads_share_means_the_one_the_sender_works_with()
+    {
+        // "moved" was the lead's auditor; "new" took its place under the same name.
+        var sessions = Records(("lead", null, null), ("moved", "lead", ""), ("new", "lead", null), ("sub", "moved", null), ("peer", null, null));
+        string Own(string asker, params string[] named) =>
+            string.Join(",", SidebarDrop.Own(asker, [.. named.Select(n => sessions[n])], sessions).Select(r => r.Id));
+        Assert.Equal("new", Own("lead", "moved", "new"));
+        Assert.Equal("moved", Own("sub", "moved", "new"));
+        Assert.Equal("moved,new", Own("peer", "moved", "new"));
+        // One match is taken as it is: by its id, the lead still reaches the moved thread.
+        Assert.Equal("moved", Own("lead", "moved"));
+    }
 }

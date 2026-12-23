@@ -506,7 +506,7 @@ fn message_tool() -> Value {
             it when idle. An ended thread is not started: it gets the message when it next runs (the user's Resume, a \
             task, a wake), unless wake is true, which resumes it now (its own conversation, as the user's Resume does). \
             The message is marked with your thread's name, so it can answer with message_thread too. When several \
-            threads have that name, all of them get it (only the running ones if any runs), unless provider picks one. \
+            threads have that name, those you work with get it (listed under you, or the one you are listed under), else all of them (only the running ones if any runs), unless provider picks one. \
             If no thread has that name, Reframe tells you in a message.",
         "inputSchema": {
             "type": "object",
@@ -623,7 +623,7 @@ fn wake(arguments: &Value, resume: bool, post: &mut dyn FnMut(&[u8]) -> bool) ->
         false,
         &format!(
             "Reframe was asked to give the thread \"{name}\" your message. A running thread gets it now; {} If no \
-             thread has that name, a message tells you; if several have it, all of them get it unless provider says \
+             thread has that name, a message tells you; if several have it, those you work with get it, else all of them, unless provider says \
              which.",
             if resume {
                 "an ended one is resumed first, which takes a minute."
