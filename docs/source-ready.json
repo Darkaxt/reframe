@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "62d69c2c304df0c10de77b99908f620a5bb1164c",
-  "scope": "threads.json is written before anything resumes; a state that could not be read is never saved over",
+  "sourceBase": "2bcda7404c189cbf9a642e9c6e94a8411e725e18",
+  "scope": "Switching threads no longer scrambles the terminal",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.253.md",
-      "sha256": "01fcf8b25dce24ccb90c582f9c834985fd1f1b4e58e25c522f677d4515c8e4e2"
+      "file": "docs/releases/v0.11.0-claudegpt.254.md",
+      "sha256": "795b0fc06aedad61d5f538f25eb17fa52bf485cc8d65f5f6db82045772cf5d92"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,23 +18,27 @@
     },
     {
       "file": "package.json",
-      "sha256": "90067cfaf1a6a8c2ed7cf026079a1bda8998656799f7bbe02937b6eec0333a4a"
+      "sha256": "590f9fa7790f65ffa809807e0c54b5b6459f78702c7b86a60656562664e2b4a2"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/StateStore.cs",
-      "sha256": "31df55768de15b7d73aa1c59165e18c33e22b136b0dbbba5fcccb70d81fc3e56"
+      "file": "wpf/Reframe.Shell.Core/FittedSize.cs",
+      "sha256": "f85d9eccf14d1611b46d4a21653a7b0a8d89ee431662811afda5705af4eb7f90"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
-      "sha256": "8c26896701f639069db630918409d188feaadf4829ba35aa8d486e2b8e8c6fa6"
+      "file": "wpf/Reframe.Shell.Tests/FittedSizeTests.cs",
+      "sha256": "5ab4dd1863407ca4332f8bf22588631cffe188e5605d9e0f2b4999c0801381d0"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
-      "sha256": "149c7d2ed15a4ff4b69b310881546b356b761c30011d9aa79c89204b513a6669"
+      "file": "wpf/Reframe.Shell/HostTerminalConnection.cs",
+      "sha256": "654a9ae75c99364cca61f63fb45c029e1f4877dfb8c1affa4e2cd25398561e59"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "61157b84f492ff45ec05b4a6c82467724d77942ce94345932bf9f18aaefbf4ff"
+      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
+      "sha256": "386239d45b72f68bd2395b1beae103e28df6c84892bfccd744249a3f626d2268"
+    },
+    {
+      "file": "wpf/Reframe.Shell/TerminalBehaviour.cs",
+      "sha256": "9bc7d3f5a7c22d292c152f1a820c6a0bf2332be99287da06081bbc0d31b6f75a"
     }
   ],
   "checksNotYetRun": [
