@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2f56764bd393cbfeaff2a85001d0ef4ab446f6a6",
+  "sourceBase": "62d69c2c304df0c10de77b99908f620a5bb1164c",
   "scope": "threads.json is written before anything resumes; a state that could not be read is never saved over",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.253.md",
-      "sha256": "d61e1dff9f14e2b69225ef9ccf8ebbd75c6d41bc4bb3f27f93193c8dc4df7bef"
+      "sha256": "01fcf8b25dce24ccb90c582f9c834985fd1f1b4e58e25c522f677d4515c8e4e2"
     },
     {
       "file": "docs/wpf-cutover.md",
