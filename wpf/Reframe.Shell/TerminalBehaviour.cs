@@ -99,6 +99,7 @@ sealed class TerminalBehaviour
             // Created where it is not shown (IsVisibleChanged has nothing to change from), or its native terminal
             // made again (it starts drawing).
             painting = null;
+            applied = null;
             UpdatePainting();
             if (painting != true) ApplyFont();
             if (host is not null) return;
@@ -129,17 +130,26 @@ sealed class TerminalBehaviour
         var on = control.IsVisible && window?.WindowState != System.Windows.WindowState.Minimized;
         if (painting == on) return;
         painting = on;
-        // Shown again: the font is set anew, with the display scale the tile has now. The native terminal keeps the
-        // scale it was last given, and a hidden tile could keep another monitor's (its text drawn larger or smaller
-        // than its neighbours' at the same size).
-        if (on && control.IsLoaded) ApplyFont();
+        // Shown again: the font is set anew when its size or the display scale changed meanwhile. The native terminal
+        // keeps the scale it was last given, and a hidden tile could keep another monitor's (its text drawn larger or
+        // smaller than its neighbours' at the same size). Unchanged, it is left alone: a thread shown again must not
+        // resize its session. It is fitted once the layout has settled: one uncovered from the Chat view gets no other fit.
+        if (on)
+        {
+            RefreshFont();
+            HostTerminalConnection.FitSoon(control);
+        }
         control.SetPainting(on);
     }
 
-    /// <summary>The font set anew at the tile's current display scale (the window moved to another monitor).</summary>
+    /// <summary>The font size and display scale the native terminal was given last.</summary>
+    (int Px, double Dpi)? applied;
+
+    /// <summary>The font set anew when its size or the tile's display scale (the window moved to another monitor) is not
+    /// the one applied; a terminal that is not shown gets it when it is.</summary>
     public void RefreshFont()
     {
-        if (control.IsLoaded) ApplyFont();
+        if (control.IsLoaded && control.IsVisible && applied != (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX)) ApplyFont();
     }
 
     /// <summary>The find bar (.tile-find), above the terminal while it is open.</summary>
@@ -152,17 +162,22 @@ sealed class TerminalBehaviour
     {
         if (px == fontPx) return;
         fontPx = px;
-        if (control.IsLoaded) ApplyFont();
+        RefreshFont();
     }
 
     /// <summary>Theme and font: the patched control's TerminalSetFont takes fractional points and xterm's row height
-    /// (Shortcuts.TerminalFont); SetTheme's whole points are replaced by it at once.</summary>
+    /// (Shortcuts.TerminalFont); SetTheme's whole points are replaced by it at once. Both size the control without its
+    /// scrollbar's columns on the way, so the session hears only of the size it is fitted to at the end.</summary>
     void ApplyFont()
     {
         // TerminalSetFont passes the control's display scale (VisualTreeHelper.GetDpi) to the native terminal too.
         var (pt, cellHeight) = Shortcuts.TerminalFont(fontPx);
-        control.SetTheme(Theme, FontFamilyName, (short)Math.Max(1, Math.Round(pt)), Background);
-        control.SetFont(FontFamilyName, pt, "", $"{cellHeight}px");
+        applied = (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX);
+        terminal.Refit(control, () =>
+        {
+            control.SetTheme(Theme, FontFamilyName, (short)Math.Max(1, Math.Round(pt)), Background);
+            control.SetFont(FontFamilyName, pt, "", $"{cellHeight}px");
+        });
     }
 
     // ---------- keys ----------

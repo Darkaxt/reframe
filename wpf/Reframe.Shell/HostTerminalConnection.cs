@@ -153,14 +153,44 @@ sealed class HostTerminalConnection : ITerminalConnection
         return done.Task;
     }
 
-    (uint Rows, uint Columns)? sent;
+    readonly FittedSize size = new();
 
     /// <summary>The size to the session, unless it is the one sent last (a refit of an unchanged tile).</summary>
-    public void Resize(uint rows, uint columns)
+    public void Resize(uint rows, uint columns) => Send(size.Offer(rows, columns));
+
+    void Send((uint Rows, uint Columns)? changed)
     {
-        if (sent == (rows, columns)) return;
-        sent = (rows, columns);
-        _ = view.ResizeAsync((int)columns, (int)rows);
+        if (changed is { } to) _ = view.ResizeAsync((int)to.Columns, (int)to.Rows);
+    }
+
+    /// <summary>Changes the control in steps (its font), then fits it to its tile; the session gets the size it ends
+    /// with, once, and only when that changed. Not shown, the control is not fitted and the session keeps its size.</summary>
+    public void Refit(TerminalControl control, Action change)
+    {
+        var fitted = false;
+        size.Hold();
+        try
+        {
+            change();
+            fitted = Fit(control);
+        }
+        finally
+        {
+            Send(size.Release(fitted));
+        }
+    }
+
+    /// <summary><see cref="Fit"/> once the layout has settled.</summary>
+    public static void FitSoon(TerminalControl control) =>
+        control.Dispatcher.InvokeAsync(() => Fit(control), System.Windows.Threading.DispatcherPriority.Loaded);
+
+    /// <summary>Fits the control to its tile, when it is shown there.</summary>
+    static bool Fit(TerminalControl control)
+    {
+        if (!control.IsVisible || control.RenderSize.Width < 1 || control.RenderSize.Height < 1) return false;
+        Unpin(control);
+        control.TriggerResize(control.RenderSize);
+        return true;
     }
 
     public void Close()
