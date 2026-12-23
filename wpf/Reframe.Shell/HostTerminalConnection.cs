@@ -11,12 +11,14 @@ namespace Reframe.Shell;
 sealed class HostTerminalConnection : ITerminalConnection
 {
     readonly HostView view;
+    readonly TerminalControl control;
     /// <summary>Set by <see cref="Close"/>: the tile is going, and its native terminal may already be destroyed.</summary>
     volatile bool closed;
 
     public HostTerminalConnection(HostView view, TerminalControl control)
     {
         this.view = view;
+        this.control = control;
         // A snapshot or output queued on the dispatcher can run after the tile was disposed (many threads opening and
         // closing at once): calling into a destroyed native terminal is an access violation that ends the process, so a
         // closed or unloaded control is left alone, and so is one whose terminal window is not built yet or was destroyed
@@ -32,15 +34,18 @@ sealed class HostTerminalConnection : ITerminalConnection
         async Task ApplySnapshotAsync(string data, int cols, int rows)
         {
             if (Gone()) return;
-            // As reframe's renderer does: a terminal of the snapshot's size, reset, then the repaint.
-            await control.ResizeAsync((uint)rows, (uint)cols, CancellationToken.None);
-            if (Gone()) return;
-            // Named around what runs at once only: a scope held over an await named whatever ran meanwhile.
+            // As reframe's renderer does: a terminal of the snapshot's size, reset, then the repaint. The session is not
+            // told that size: it has it, or was fitted to the tile since. All of it at once: output that waits behind the
+            // snapshot ran before it when it was written after an await, and the reset wiped it.
+            var pinned = Task.CompletedTask;
+            Quietly(() => pinned = control.ResizeAsync((uint)rows, (uint)cols, CancellationToken.None));
             using (UiWatchdog.Enter("a terminal's snapshot")) Output("\u001bc" + data);
-            Unpin(control);
             // Back to the control's own size; that resize goes to the host. A hidden one (a single window's other
             // threads) keeps the snapshot's size: its stale size would shrink the session; it is fitted when shown.
-            if (control.IsVisible && !Gone() && control.RenderSize is { Width: > 0, Height: > 0 }) control.TriggerResize(control.RenderSize);
+            Fit();
+            // ResizeAsync sets its margin later.
+            await pinned;
+            if (!Gone()) Unpin(control);
         }
         // The output that comes while one batch waits for the UI thread joins it: one dispatch then, not one per chunk
         // (a busy thread, or every thread at once after a restart, queued thousands, and each scrolled the terminal).
@@ -163,29 +168,48 @@ sealed class HostTerminalConnection : ITerminalConnection
         if (changed is { } to) _ = view.ResizeAsync((int)to.Columns, (int)to.Rows);
     }
 
-    /// <summary>Changes the control in steps (its font), then fits it to its tile; the session gets the size it ends
-    /// with, once, and only when that changed. Not shown, the control is not fitted and the session keeps its size.</summary>
-    public void Refit(TerminalControl control, Action change)
+    bool fitQueued;
+    /// <summary>What to change in the control right before the queued fit (its font).</summary>
+    Action? beforeFit;
+
+    /// <summary>
+    /// Fits the control to its tile once the layout has settled, one fit however often it is asked for. With
+    /// <paramref name="change"/> (the font) the sizes passed on the way, the layout's own included, are held: the session
+    /// gets the size it ends with, once, and only when that changed. No output comes in between (<see cref="OutputPriority"/>
+    /// is lower). A control hidden again by then is left as it is.
+    /// </summary>
+    public void FitSoon(Action? change = null)
     {
-        var fitted = false;
-        size.Hold();
-        try
+        if (change is not null)
         {
-            change();
-            fitted = Fit(control);
+            beforeFit = change;
+            size.Hold();
         }
-        finally
+        if (fitQueued) return;
+        fitQueued = true;
+        control.Dispatcher.InvokeAsync(() =>
         {
-            Send(size.Release(fitted));
-        }
+            fitQueued = false;
+            var before = beforeFit;
+            beforeFit = null;
+            var fitted = false;
+            try
+            {
+                if (control.IsVisible) before?.Invoke();
+                fitted = Fit();
+            }
+            finally
+            {
+                if (before is not null) Send(size.Release(fitted));
+            }
+        }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
-    /// <summary><see cref="Fit"/> once the layout has settled.</summary>
-    public static void FitSoon(TerminalControl control) =>
-        control.Dispatcher.InvokeAsync(() => Fit(control), System.Windows.Threading.DispatcherPriority.Loaded);
+    /// <summary>Changes the control without its session hearing of the sizes it passes through.</summary>
+    public void Quietly(Action change) => size.Ignore(change);
 
     /// <summary>Fits the control to its tile, when it is shown there.</summary>
-    static bool Fit(TerminalControl control)
+    bool Fit()
     {
         if (!control.IsVisible || control.RenderSize.Width < 1 || control.RenderSize.Height < 1) return false;
         Unpin(control);

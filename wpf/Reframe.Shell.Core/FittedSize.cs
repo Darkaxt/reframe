@@ -28,6 +28,21 @@ public sealed class FittedSize
         step = null;
     }
 
+    /// <summary>Drops the sizes <paramref name="change"/> passes through; steps already held stay held.</summary>
+    public void Ignore(Action change)
+    {
+        var (heldBefore, stepBefore) = (held, step);
+        held = true;
+        try
+        {
+            change();
+        }
+        finally
+        {
+            (held, step) = (heldBefore, stepBefore);
+        }
+    }
+
     /// <summary>Ends <see cref="Hold"/>: the size to send, when the last step changed it. <paramref name="keep"/> false
     /// drops the steps (a terminal that is not shown does not size its session).</summary>
     public (uint Rows, uint Columns)? Release(bool keep)

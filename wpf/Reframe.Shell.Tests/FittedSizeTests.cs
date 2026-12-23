@@ -40,6 +40,24 @@ public class FittedSizeTests
         Assert.Null(size.Offer(60, 182));
     }
 
+    /// <summary>A snapshot's replay at the size the session had, after the tile was fitted.</summary>
+    [Fact]
+    public void AnIgnoredSizeIsNeitherSentNorRemembered()
+    {
+        var size = new FittedSize();
+        size.Offer(71, 207);
+        size.Ignore(() => Assert.Null(size.Offer(24, 80)));
+        Assert.Null(size.Offer(71, 207));
+        size.Hold();
+        size.Offer(60, 182);
+        Assert.Throws<InvalidOperationException>(() => size.Ignore(() =>
+        {
+            size.Offer(24, 80);
+            throw new InvalidOperationException();
+        }));
+        Assert.Equal((60u, 182u), size.Release(true));
+    }
+
     [Fact]
     public void AHiddenTerminalsStepsAreDropped()
     {

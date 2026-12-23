@@ -99,9 +99,9 @@ sealed class TerminalBehaviour
             // Created where it is not shown (IsVisibleChanged has nothing to change from), or its native terminal
             // made again (it starts drawing).
             painting = null;
-            applied = null;
+            // The font first, whether shown or not; the session gets its size from the fit.
+            terminal.Quietly(ApplyFont);
             UpdatePainting();
-            if (painting != true) ApplyFont();
             if (host is not null) return;
             host = FindHost(control);
             if (host is not null) host.MessageHook += Hook;
@@ -137,7 +137,7 @@ sealed class TerminalBehaviour
         if (on)
         {
             RefreshFont();
-            HostTerminalConnection.FitSoon(control);
+            terminal.FitSoon();
         }
         control.SetPainting(on);
     }
@@ -149,7 +149,7 @@ sealed class TerminalBehaviour
     /// the one applied; a terminal that is not shown gets it when it is.</summary>
     public void RefreshFont()
     {
-        if (control.IsLoaded && control.IsVisible && applied != (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX)) ApplyFont();
+        if (control.IsLoaded && control.IsVisible && applied != (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX)) terminal.FitSoon(ApplyFont);
     }
 
     /// <summary>The find bar (.tile-find), above the terminal while it is open.</summary>
@@ -167,17 +167,14 @@ sealed class TerminalBehaviour
 
     /// <summary>Theme and font: the patched control's TerminalSetFont takes fractional points and xterm's row height
     /// (Shortcuts.TerminalFont); SetTheme's whole points are replaced by it at once. Both size the control without its
-    /// scrollbar's columns on the way, so the session hears only of the size it is fitted to at the end.</summary>
+    /// scrollbar's columns on the way: run through the connection's FitSoon or Quietly, which hold those sizes.</summary>
     void ApplyFont()
     {
         // TerminalSetFont passes the control's display scale (VisualTreeHelper.GetDpi) to the native terminal too.
         var (pt, cellHeight) = Shortcuts.TerminalFont(fontPx);
         applied = (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX);
-        terminal.Refit(control, () =>
-        {
-            control.SetTheme(Theme, FontFamilyName, (short)Math.Max(1, Math.Round(pt)), Background);
-            control.SetFont(FontFamilyName, pt, "", $"{cellHeight}px");
-        });
+        control.SetTheme(Theme, FontFamilyName, (short)Math.Max(1, Math.Round(pt)), Background);
+        control.SetFont(FontFamilyName, pt, "", $"{cellHeight}px");
     }
 
     // ---------- keys ----------
