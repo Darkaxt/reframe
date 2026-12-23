@@ -56,6 +56,12 @@ public static class ShellActions
         return trimmed.Length == 0 ? null : trimmed.Length > 100 ? trimmed[..100].TrimEnd() : trimmed;
     }
 
+    /// <summary>The name asked for when <paramref name="title"/> is one Claude Code made up: a live session on this
+    /// machine already had that name (a Claude and a ChatGPT thread may share one here), so it added a suffix such as
+    /// "-cuddly-brook" or "-cuddly-brook-12". Null for a title without such a suffix.</summary>
+    public static string? NameBeforeClash(string title) =>
+        System.Text.RegularExpressions.Regex.Match(title, @"^(.*\S)-[a-z]+-[a-z]+(-[0-9]{1,4})?$") is { Success: true } made ? made.Groups[1].Value : null;
+
     /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
     /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
     /// rename here wins), nor when the names changed since the title was asked for (<paramref name="asked"/>: a rename
@@ -64,6 +70,8 @@ public static class ShellActions
     {
         if (TitleName(title) is not { } trimmed) return false;
         if (asked is { } before && before != NamesOf(record)) return false;
+        // Claude Code's own suffix on the name the thread has is not a rename.
+        if (record.Name?.Trim() is { Length: > 0 } name && NameBeforeClash(trimmed) == name) return false;
         if (record.HasClaudeName && record.ClaudeName == trimmed) return false;
         if (NameToSync(record) is not null) return false;
         NameSynced(record, trimmed);

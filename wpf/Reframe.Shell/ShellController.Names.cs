@@ -72,6 +72,8 @@ sealed partial class ShellController
                     return;
             }
             var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
+            // Renamed in the CLI to a name a running thread has: Claude Code added a suffix, and the name is taken here too.
+            if (ShellActions.NameBeforeClash(title) is { } wanted && wanted != record.Name?.Trim() && NameTaken(record, wanted, "its CLI")) return;
             if (NameTaken(record, title, "its CLI") || !ShellActions.AdoptClaudeTitle(record, title, asked)) return;
             NameAdopted(record, label, "its CLI");
         }

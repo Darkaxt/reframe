@@ -247,6 +247,26 @@ public class ShellActionTests
     }
 
     [Fact]
+    public void A_suffix_claude_code_adds_to_a_name_in_use_is_not_a_rename()
+    {
+        // A Claude and a ChatGPT thread share a name; Claude Code allows one live session per name and renames the second.
+        var second = new SessionRecord { Id = "a", Name = "Shop Auditor" };
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook-12"));
+        Assert.Equal("Shop Auditor", second.Name);
+        // Nor after a rename here was told: nothing is left to tell, so /rename is not typed again.
+        ShellActions.NameSynced(second, "Shop Auditor");
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
+        Assert.Null(ShellActions.NameToSync(second));
+        // A name of the user's own is still taken, one that ends alike included.
+        Assert.True(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-old"));
+        Assert.True(ShellActions.AdoptClaudeTitle(second, "nightly-build-check"));
+        Assert.Equal("nightly-build-check", second.Name);
+        Assert.Null(ShellActions.NameBeforeClash("Shop Auditor"));
+        Assert.Null(ShellActions.NameBeforeClash("Shop Auditor-Cuddly-Brook"));
+    }
+
+    [Fact]
     public void Permission_mode_is_set_for_the_next_start_and_default_clears_it()
     {
         var state = Full();
