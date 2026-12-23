@@ -273,11 +273,17 @@ public class ShellActionTests
         Assert.Equal("nightly-build-check", second.Name);
         // Another thread's name asked for in the CLI: only Claude Code's registry tells its suffix from such a name.
         var made = new RunningClaude(7, "c", null, "nightly-build-check", null, "collision");
-        Assert.True(ShellActions.MadeUpByClaude(made, "c", " nightly-build-check"));
-        Assert.False(ShellActions.MadeUpByClaude(made with { NameSource = "user" }, "c", "nightly-build-check"));
-        Assert.False(ShellActions.MadeUpByClaude(made, "d", "nightly-build-check"));
-        Assert.False(ShellActions.MadeUpByClaude(made, "c", "nightly"));
-        Assert.False(ShellActions.MadeUpByClaude(null, "c", "nightly-build-check"));
+        string?[] running = [null, "nightly"];
+        Assert.True(ShellActions.MadeUpByClaude(made, "c", " nightly-build-check", []));
+        Assert.False(ShellActions.MadeUpByClaude(made with { NameSource = "user" }, "c", "nightly-build-check", running));
+        // The registry does not tell (the thread ended, its entry unreadable, another conversation's or an older name's):
+        // not taken while a thread with that name runs.
+        foreach (var entry in new[] { null, made with { NameSource = null }, made with { SessionId = "d" }, made with { Name = "Shop Auditor", NameSource = "user" } })
+        {
+            Assert.True(ShellActions.MadeUpByClaude(entry, "c", "nightly-build-check", running));
+            Assert.False(ShellActions.MadeUpByClaude(entry, "c", "nightly-build-check", ["weekly"]));
+            Assert.False(ShellActions.MadeUpByClaude(entry, "c", "release notes", running));
+        }
     }
 
     [Fact]

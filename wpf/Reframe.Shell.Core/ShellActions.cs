@@ -63,10 +63,17 @@ public static class ShellActions
         name?.Trim() is { Length: > 0 } own && title.Trim() is var whole && whole.StartsWith(own, StringComparison.Ordinal)
         && System.Text.RegularExpressions.Regex.IsMatch(whole[own.Length..], @"^-[a-z]+-[a-z]+(-[0-9]{1,4})?$");
 
-    /// <summary>Whether Claude Code's registry says it made up <paramref name="title"/> for this conversation, the name
-    /// asked for being in use: whatever that name was, it is not one the user gave.</summary>
-    public static bool MadeUpByClaude(RunningClaude? entry, string conversation, string? title) =>
-        entry is { NameSource: "collision", Name: { } made } && entry.SessionId == conversation && made.Trim() == title?.Trim();
+    /// <summary>Whether Claude Code made up <paramref name="title"/> for this conversation, the name asked for being in
+    /// use: its registry says so. When the registry does not tell this title's origin (the process ended, its entry is
+    /// unreadable or older than the title), a running thread's name (<paramref name="running"/>) with Claude Code's
+    /// suffix is taken for one: not adopting a name is harmless, saving one nobody gave is not.</summary>
+    public static bool MadeUpByClaude(RunningClaude? entry, string conversation, string? title, IEnumerable<string?> running)
+    {
+        if (title is null) return false;
+        if (entry is { NameSource: { } source, Name: { } name } && entry.SessionId == conversation && name.Trim() == title.Trim())
+            return source == "collision";
+        return running.Any(other => SuffixedByClaude(title, other));
+    }
 
     /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
     /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a

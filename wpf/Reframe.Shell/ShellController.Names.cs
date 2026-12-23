@@ -75,7 +75,8 @@ sealed partial class ShellController
                     return;
             }
             var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
-            if (ShellActions.MadeUpByClaude(entry, conversation, read.Title)) return;
+            var others = State.Sessions.Values.Where(r => r.Id != record.Id && Runs(r.Id)).SelectMany(r => new[] { r.Name, r.ClaudeName });
+            if (ShellActions.MadeUpByClaude(entry, conversation, read.Title, others)) return;
             if (NameTaken(record, title, "its CLI") || !ShellActions.AdoptClaudeTitle(record, read.Title, asked)) return;
             NameAdopted(record, label, "its CLI");
         }
