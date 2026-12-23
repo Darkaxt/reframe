@@ -16,6 +16,10 @@ public class ThreadLimitsTests
         Assert.Equal(3, ThreadLimits.Depth("c", sessions));
         Assert.Null(ThreadLimits.Refusal("b", sessions, _ => false));
         Assert.Contains("levels", ThreadLimits.Refusal("c", sessions, _ => false));
+        // One the user moved to the top level counts as his own: it may open its auditor.
+        sessions["c"].SidebarParent = "";
+        Assert.Equal(0, ThreadLimits.Depth("c", sessions));
+        Assert.Null(ThreadLimits.Refusal("c", sessions, _ => false));
         // An opener that is gone, or a loop left by a changed opener, ends the count.
         Assert.Equal(0, ThreadLimits.Depth("x", Sessions(("x", "gone"))));
         Assert.Equal(1, ThreadLimits.Depth("p", Sessions(("p", "q"), ("q", "p"))));

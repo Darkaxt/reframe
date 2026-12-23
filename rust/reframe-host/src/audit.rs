@@ -66,7 +66,7 @@ pub fn tool() -> Value {
     json!({
         "name": "request_audit",
         "description": "The pre-deployment audit (the auditor skill), done by Reframe: for a manager thread (one the \
-            user opened) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
+            user opened or moved to the top level) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
             Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
             unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
@@ -217,13 +217,25 @@ fn field<'a>(thread: &'a Value, key: &str) -> &'a str {
     thread[key].as_str().unwrap_or("")
 }
 
-/// The thread the owner opened above this one (following openedBy).
+/// Whether a thread another one opened stands at the sidebar's top level: the user moved it there, or the thread it was
+/// under is gone. threads.json then gives its `parent` as null (a list without `parent`, from before .252, does not say).
+fn promoted(thread: &Value) -> bool {
+    !field(thread, "openedBy").is_empty() && thread.get("parent").is_some_and(Value::is_null)
+}
+
+/// A thread the user opened, or moved to the top level.
+fn is_manager(thread: &Value) -> bool {
+    field(thread, "openedBy").is_empty() || promoted(thread)
+}
+
+/// The manager above a thread: up the threads it is listed under (its opener in a list without `parent`).
 fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
     let mut seen = std::collections::HashSet::new();
-    while let Some(parent) = threads
-        .iter()
-        .find(|t| !field(thread, "openedBy").is_empty() && field(t, "id") == field(thread, "openedBy"))
-    {
+    while !is_manager(thread) {
+        let up = thread["parent"].as_str().unwrap_or(field(thread, "openedBy"));
+        let Some(parent) = threads.iter().find(|t| field(t, "id") == up) else {
+            break;
+        };
         if !seen.insert(field(thread, "id").to_string()) {
             break;
         }
@@ -233,7 +245,9 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
 }
 
 /// The persistent auditor: "<manager or project> Auditor" by its own name (not a folder's leaf, `named` false), compared
-/// ignoring case and spaces only, opened by the owner or by this manager.
+/// ignoring case and spaces only, opened by the owner or listed under this manager (its opener's, in a list without
+/// `parent`). Not the manager itself, nor one the user moved away: to the top level, that one is a manager now, and may
+/// have written the change; under another thread, only that one may set its model.
 fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
     let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
@@ -242,7 +256,9 @@ fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manage
             field(t, "provider") == provider
                 && t["named"].as_bool() != Some(false)
                 && key(field(t, "name")) == wanted
-                && (field(t, "openedBy").is_empty() || field(t, "openedBy") == manager_id)
+                && field(t, "id") != manager_id
+                && (field(t, "openedBy").is_empty()
+                    || t.get("parent").unwrap_or(&t["openedBy"]).as_str() == Some(manager_id))
         })
     })
 }
@@ -516,7 +532,7 @@ pub fn wait_status(
         .iter()
         .find(|t| field(t, "id") == tasks.session_id)
         .ok_or("This thread is not in Reframe's thread list yet; try again in a moment.")?;
-    if !field(me, "openedBy").is_empty() {
+    if !is_manager(me) {
         return Err(format!(
             "Only manager threads have audits: ask \"{}\".",
             field(root_manager(&threads, me), "name")
@@ -704,10 +720,10 @@ pub fn request(
         .iter()
         .find(|t| field(t, "id") == tasks.session_id)
         .ok_or("This thread is not in Reframe's thread list yet; try again in a moment.")?;
-    if !field(me, "openedBy").is_empty() {
+    if !is_manager(me) {
         let manager = root_manager(&threads, me);
         return Err(format!(
-            "Only manager threads (ones the user opened) deploy and run the audit: hand the verified change to \"{}\" instead.",
+            "Only manager threads (ones the user opened or moved to the top level) deploy and run the audit: hand the verified change to \"{}\" instead.",
             field(manager, "name")
         ));
     }

@@ -38,6 +38,9 @@ sealed partial class ShellController
                 ["folder"] = r.Cwd,
                 ["hookFolder"] = Directory.Exists(agy) ? agy : null,
                 ["openedBy"] = r.OpenedBy,
+                // The thread it is listed under (its working parent), null at the top level: request_audit takes a thread
+                // the user moved there for a manager.
+                ["parent"] = SidebarDrop.ShownParent(r, State.Sessions),
                 // false: "name" is the folder's leaf, the thread has no name of its own.
                 ["named"] = !string.IsNullOrWhiteSpace(r.Name) || !string.IsNullOrWhiteSpace(r.ClaudeName),
             });

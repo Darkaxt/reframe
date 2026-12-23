@@ -150,7 +150,7 @@ sealed partial class ShellController
     public bool CanMoveInSidebar(string sessionId, string? under) => SidebarDropOf(sessionId, under, out _);
 
     /// <summary>A thread's row dropped under another's or at the top level: that thread becomes its working parent (it
-    /// gets its reports and manages it: goal, model, name, folder; none at the top level). Who opened it (and may delete it
+    /// gets its reports and manages it: goal, model, name, folder; none at the top level, where it is a manager and may run audits). Who opened it (and may delete it
     /// without asking) does not change.</summary>
     public void MoveInSidebar(string sessionId, string? under)
     {
@@ -159,6 +159,7 @@ sealed partial class ShellController
         State.Sessions[sessionId].SidebarParent = store;
         Save();
         ListChanged();
+        WriteThreadMap();
     }
 
     bool SidebarDropOf(string sessionId, string? under, out string? store)

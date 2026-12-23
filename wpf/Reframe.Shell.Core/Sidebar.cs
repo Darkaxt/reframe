@@ -339,6 +339,17 @@ public static class SidebarDrop
     public static string? ShownParent(SessionRecord record, IReadOnlyDictionary<string, SessionRecord> sessions) =>
         (record.SidebarParent ?? record.OpenedBy) is { Length: > 0 } parent && parent != record.Id && sessions.ContainsKey(parent) ? parent : null;
 
+    /// <summary>Of several threads with the name a thread gave, those it works with: listed under it, or the one it is
+    /// listed under. All of them when it works with none. A thread the user moved away keeps its name (a former auditor),
+    /// and what its opener sends the one that took its place is not for it.</summary>
+    public static List<SessionRecord> Own(string askerId, List<SessionRecord> named, IReadOnlyDictionary<string, SessionRecord> sessions)
+    {
+        if (named.Count < 2) return named;
+        var above = sessions.TryGetValue(askerId, out var asker) ? ShownParent(asker, sessions) : null;
+        var own = named.Where(r => r.Id == above || ShownParent(r, sessions) == askerId).ToList();
+        return own.Count > 0 ? own : named;
+    }
+
     /// <summary>Whether <paramref name="dragged"/> may be dropped under <paramref name="target"/> (null: the top level),
     /// and the <see cref="SessionRecord.SidebarParent"/> to store then: null when its opener alone lists it there. Not
     /// onto itself or a thread listed under it (that would make a loop).</summary>

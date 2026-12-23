@@ -358,3 +358,52 @@ fn launches_wakes_defers_and_records_verdicts() {
     assert_eq!(ledger_entries(&dir).last().unwrap()["decision"], "pending");
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_thread_moved_to_the_top_level_is_a_manager_and_no_longer_an_auditor() {
+    let dir = temp();
+    let threads = |parent: Option<Value>| {
+        let mut moved = json!({ "id": "a1", "name": "Rom Auditor", "provider": "openai", "model": "gpt-6.3-astra",
+            "effort": "high", "openedBy": "m1" });
+        if let Some(parent) = parent {
+            moved["parent"] = parent;
+        }
+        let list = json!([
+            { "id": "m1", "name": "Rom", "provider": "claude", "openedBy": null, "parent": null },
+            { "id": "m2", "name": "Other", "provider": "claude", "openedBy": null, "parent": null },
+            moved,
+            { "id": "w1", "name": "Worker", "provider": "claude", "openedBy": "m1", "parent": "a1" },
+        ]);
+        std::fs::write(dir.join("threads.json"), json!({ "threads": list }).to_string()).unwrap();
+    };
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "Audit it.").unwrap();
+    let ask = |id: &str, args: &Value| {
+        let me = Tasks {
+            dir: dir.join("tasks"),
+            session_id: id.into(),
+        };
+        let mut healthy = || Ok(quota((50.0, 75.0), (50.0, 56.0)));
+        request(&me, args, None, &mut healthy, &mut |_| true, 1000)
+    };
+    let status = json!({ "project": "Rom", "status": true });
+    let audit =
+        json!({ "project": "Rom", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap() });
+
+    // Listed under its opener, or in a list that does not say where: refused, and it is Rom's auditor.
+    for parent in [None, Some(json!("m1"))] {
+        threads(parent);
+        assert!(ask("a1", &status).unwrap_err().contains("\"Rom\""));
+        assert!(ask("m1", &audit).unwrap().starts_with("wake"));
+    }
+    // Under another manager: that one is named, and Rom gets a new auditor.
+    threads(Some(json!("m2")));
+    assert!(ask("a1", &status).unwrap_err().contains("\"Other\""));
+    assert!(ask("m1", &audit).unwrap().starts_with("launch"));
+    // At the top level: it runs its own audits, is the manager of the threads under it, and audits neither Rom nor itself.
+    threads(Some(Value::Null));
+    assert!(ask("a1", &status).is_ok());
+    assert!(ask("w1", &status).unwrap_err().contains("\"Rom Auditor\""));
+    assert!(ask("a1", &audit).unwrap().starts_with("launch"));
+    assert!(ask("m1", &audit).unwrap().starts_with("launch"));
+}
