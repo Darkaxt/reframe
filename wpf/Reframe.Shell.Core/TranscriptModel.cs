@@ -226,6 +226,7 @@ public sealed class TranscriptModel
         var text = new StringBuilder();
         var images = new List<string>();
         HashSet<int>? files = null;
+        var toolResults = content.EnumerateArray().Any(b => Str(b, "type") == "tool_result");
         foreach (var block in content.EnumerateArray())
         {
             if (block.ValueKind != JsonValueKind.Object) continue;
@@ -239,6 +240,7 @@ public sealed class TranscriptModel
                     // An image Reframe moved out of the transcript: shown from its file (ChatView's Picture takes either).
                     if (TranscriptImages.MovedFile(t) is { } moved)
                     {
+                        if (toolResults) break;
                         if (text.Length > 0) text.Append('\n');
                         text.Append("[image]");
                         (files ??= []).Add(images.Count);
@@ -251,6 +253,7 @@ public sealed class TranscriptModel
                     }
                     break;
                 case "image":
+                    if (toolResults) break;
                     if (text.Length > 0) text.Append('\n');
                     if (block.TryGetProperty("source", out var source) && source.ValueKind == JsonValueKind.Object
                         && Str(source, "type") == "base64" && Str(source, "media_type") is "image/png" or "image/jpeg" or "image/webp" or "image/gif"
@@ -262,7 +265,8 @@ public sealed class TranscriptModel
                     else text.Append("[Unsupported image]");
                     break;
                 case "document" or "audio" or "video":
-                    text.AppendLine("[Unsupported media]");
+                    if (text.Length > 0) text.Append('\n');
+                    text.Append("[Unsupported media]");
                     break;
             }
         }

@@ -15,7 +15,7 @@ namespace Reframe.Shell;
 /// output, markdown in the answers, a card of the files edited, and a rounded message box with a + button and the permission
 /// mode. It reads the transcript file the CLI writes; the message box types into the running session. Rebuilt when the
 /// transcript grew, at most once a second while shown.</summary>
-sealed class ChatView : Border
+sealed partial class ChatView : Border
 {
     const int MaxItems = 400;
     const int MaxResult = 6000;
@@ -107,49 +107,11 @@ sealed class ChatView : Border
         var placeholder = new TextBlock { Text = "Message this session  ·  Enter sends, Shift+Enter adds a line", Foreground = B("mutedBrush"), FontSize = 14, IsHitTestVisible = false, Margin = new Thickness(8, 8, 0, 0) };
         input.TextChanged += (_, _) => placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        var sendButton = Round("", "Send (Enter)", true);
+        var sendButton = Round("\uE74A", "Send (Enter)", true);
         var tray = new WrapPanel();
-        var pictures = new List<byte[]>();
+        var pictures = new AgentAttachments();
         void Armed() => sendButton.Opacity = input.Text.Trim().Length > 0 || pictures.Count > 0 ? 1 : 0.35;
-        const int maxBytes = 2 * 1024 * 1024;
-        void Attach(string name, string? file = null)
-        {
-            if (!input.IsEnabled) return;
-            try
-            {
-                int left = maxBytes - pictures.Sum(p => p.Length);
-                if (pictures.Count >= 20 || left <= 0) throw new InvalidDataException();
-                byte[] data;
-                if (file is not null)
-                {
-                    using var stream = File.OpenRead(file);
-                    if (stream.Length > left) throw new InvalidDataException();
-                    data = new byte[(int)stream.Length];
-                    stream.ReadExactly(data);
-                }
-                else
-                {
-                    var bitmap = Clipboard.GetImage() ?? throw new InvalidDataException();
-                    if ((long)bitmap.PixelWidth * bitmap.PixelHeight > 16000000) throw new InvalidDataException();
-                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(bitmap));
-                    using var buffer = new MemoryStream();
-                    encoder.Save(buffer);
-                    if (buffer.Length > left) throw new InvalidDataException();
-                    data = buffer.ToArray();
-                }
-                if (!IsRaster(data)) throw new InvalidDataException();
-                var chip = new Button { Content = name + "  ×", ToolTip = "Remove " + name, MaxWidth = 180, Margin = new Thickness(2) };
-                chip.Click += (_, _) => { pictures.Remove(data); tray.Children.Remove(chip); Armed(); input.Focus(); };
-                pictures.Add(data);
-                Armed();
-                tray.Children.Add(chip);
-            }
-            catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
-            {
-                status.Text = "Not added: use PNG, JPEG, GIF or WebP (20 images, 2 MiB total).";
-            }
-        }
+        var plus = AttachmentPicker(input, status, tray, pictures, Armed, sendImages is not null);
         async Task Send()
         {
             var text = input.Text.Trim();
@@ -179,14 +141,7 @@ sealed class ChatView : Border
         }
         input.PreviewKeyDown += (_, e) =>
         {
-            if (sendImages is not null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage())
-            {
-                e.Handled = true;
-                status.Text = "";
-                Attach("Clipboard image");
-                return;
-            }
-            if (transcriptPath is null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted)
+            if (sendImages is null && transcriptPath is null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && !Clipboard.ContainsText() && Clipboard.ContainsImage() && PasteImage() is { } pasted)
             {
                 e.Handled = true;
                 input.SelectedText = (pasted.Contains(' ') ? "\"" + pasted + "\"" : pasted) + " ";
@@ -214,29 +169,6 @@ sealed class ChatView : Border
             if (e.Key != Key.Enter || Keyboard.Modifiers.HasFlag(ModifierKeys.Shift)) return;
             e.Handled = true;
             _ = Send();
-        };
-        var plus = IconChip("\uE710", "Add files: their paths are put in the message");
-        if (sendImages is not null)
-        {
-            plus.ToolTip = "Attach images (20 images, 2 MiB total) or insert file paths";
-            System.Windows.Automation.AutomationProperties.SetName(plus, "Attach images or files");
-        }
-        plus.Click += (_, _) =>
-        {
-            if (!input.IsEnabled) return;
-            var dialog = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Add files to the message" };
-            if (sendImages is not null) dialog.Filter = "Attach images|*.png;*.jpg;*.jpeg;*.gif;*.webp|Insert paths only|*.*";
-            if (dialog.ShowDialog() != true) return;
-            if (sendImages is not null && dialog.FilterIndex == 1)
-            {
-                status.Text = "";
-                foreach (var file in dialog.FileNames) Attach(Path.GetFileName(file), file);
-                input.Focus();
-                return;
-            }
-            input.SelectedText = string.Join(" ", dialog.FileNames.Select(f => f.Contains(' ') ? "\"" + f + "\"" : f)) + " ";
-            input.CaretIndex = input.SelectionStart + input.SelectionLength;
-            input.Focus();
         };
         var mode = Chip(StateValues.PermissionLabel(permission()) + " " + Chevron, "Permission mode (applies when the session starts next)");
         mode.Click += (_, _) => permissionMenu(mode);
@@ -1290,7 +1222,7 @@ sealed class ChatView : Border
         var inner = new StackPanel { ContextMenu = ForkMenu(user.Uuid, true) };
         for (int i = 0; i < Math.Min(20, user.Images.Count); i++)
         {
-            var image = Picture(user.Images[i], user.MovedImages?.Contains(i) == true);
+            var image = Picture(user, i);
             inner.Children.Add(image is null ? Plain("[Image preview unavailable]", "mutedBrush") : image);
         }
         if (user.Images.Count > 20) inner.Children.Add(Plain($"[{user.Images.Count - 20} more images]", "mutedBrush"));
@@ -1348,44 +1280,6 @@ sealed class ChatView : Border
         };
         row.Children.Add(copy);
         return row;
-    }
-
-    static bool IsRaster(ReadOnlySpan<byte> bytes) => bytes is [137, 80, 78, 71, 13, 10, 26, 10, ..] or [255, 216, 255, ..]
-        || bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)
-        || (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes[8..].StartsWith("WEBP"u8));
-
-    static Image? Picture(string base64OrFile, bool moved)
-    {
-        try
-        {
-            var bytes = moved ? File.ReadAllBytes(base64OrFile) : Convert.FromBase64String(base64OrFile);
-            if (!IsRaster(bytes)) return null;
-            using var stream = new MemoryStream(bytes);
-            var frame = System.Windows.Media.Imaging.BitmapFrame.Create(stream, System.Windows.Media.Imaging.BitmapCreateOptions.DelayCreation, System.Windows.Media.Imaging.BitmapCacheOption.None);
-            if ((long)frame.PixelWidth * frame.PixelHeight > 16000000) return null;
-            var bitmap = new System.Windows.Media.Imaging.BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            if (frame.PixelWidth > 1280 || frame.PixelHeight > 1280)
-            {
-                if (frame.PixelWidth > frame.PixelHeight) bitmap.DecodePixelWidth = 1280;
-                else bitmap.DecodePixelHeight = 1280;
-            }
-            bitmap.StreamSource = new MemoryStream(bytes);
-            bitmap.EndInit();
-            bitmap.Freeze();
-            var image = new Image
-            {
-                Source = bitmap, MaxHeight = 260, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6),
-                Cursor = Cursors.Hand, ToolTip = "Click to enlarge",
-            };
-            image.MouseLeftButtonUp += (_, _) => ImageViewer.Open(image, bitmap);
-            return image;
-        }
-        catch (Exception error) when (error is FormatException or NotSupportedException or IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.Runtime.InteropServices.COMException or OverflowException)
-        {
-            return null;
-        }
     }
 
     // One tint and one icon per kind of event: commands green, reading and searching blue, edits amber, agents purple, errors red.

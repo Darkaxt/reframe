@@ -24,8 +24,37 @@ public class TranscriptImageTests
         Assert.Equal(["/9j/"], user.Images);
         Assert.Null(user.MovedImages);
         Assert.Contains("Unsupported image", user.Text);
-        Assert.Contains("Unsupported media", user.Text);
+        Assert.EndsWith("\n[Unsupported media]", user.Text);
         Assert.DoesNotContain("secret", user.Text);
+    }
+
+    [Fact]
+    public void Read_images_do_not_create_user_turns_even_before_the_result()
+    {
+        var m = new TranscriptModel();
+        m.Append([
+            """{"type":"assistant","message":{"content":[{"type":"tool_use","id":"r","name":"Read","input":{}}]}}""",
+            """{"type":"user","message":{"content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"tool_result","tool_use_id":"r","content":"attached"}]}}"""
+        ]);
+        var group = Assert.IsType<ToolGroupItem>(Assert.Single(m.Items));
+        Assert.Equal("attached", Assert.Single(group.Calls).Result);
+    }
+
+    [Fact]
+    public void Attachment_limits_apply_to_the_whole_draft_and_text_wins_on_paste()
+    {
+        Assert.False(AgentAttachments.ShouldPasteImage(true, true));
+        Assert.True(AgentAttachments.ShouldPasteImage(false, true));
+        var draft = new AgentAttachments();
+        byte[] jpeg = [255, 216, 255];
+        var full = new byte[2 * 1024 * 1024];
+        jpeg.CopyTo(full, 0);
+        draft.Add(full);
+        Assert.Throws<InvalidDataException>(() => draft.Add(jpeg));
+        draft.Remove(full);
+        Assert.Throws<InvalidDataException>(() => draft.Add([1, 2, 3]));
+        for (int i = 0; i < 20; i++) draft.Add(jpeg);
+        Assert.Throws<InvalidDataException>(() => draft.Add(jpeg));
     }
 
     [Fact]
