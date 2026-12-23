@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2625005497085d8e3e0cf5d8636a721da05f3f80",
+  "sourceBase": "eae805128fd6e9a589fc7f585e4c8cd7e93cbbc8",
   "scope": "Thread names survive Claude Code's name clash suffix",
   "inputHashes": [
     {
@@ -22,15 +22,15 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ShellActions.cs",
-      "sha256": "e440d2e7358f450ed9d89a1c0f8abffd2499b48501ce194c909a553dc8a4659c"
+      "sha256": "aaa77d304f92c4caace81d53b3c0badd44b9fa446884a3e06a8371f01d3d8be2"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
-      "sha256": "f6e5951faaf21575d5e1b322d66f12dfe84ecb3938ec906fb601506abc849f2a"
+      "sha256": "2b46c6cac52cdb67fd46283806c30a6325aeb4c13182d424d6cd4b6452eca9ec"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Names.cs",
-      "sha256": "524edc9783a98519992a1d1785b20957280b3fd3d4d2ee25bed7357d1efaa027"
+      "sha256": "21cf217635033ff68dbfedfc94626f10f8c692c7159054b1e9ae66e13ecbe3ed"
     }
   ],
   "checksNotYetRun": [
