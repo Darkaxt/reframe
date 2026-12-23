@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "545c2aa2d2c74d65c06c244a0d6ee114407969e6",
+  "sourceBase": "24a8ac4e4c05a19405e8f80a8d66bf27573410e0",
   "scope": "A thread moved to the top level is a manager",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.252.md",
-      "sha256": "87e8391b4b9a75d91c4ad45e9445404c258be53ccc54e3bfe91f2da3a1b78798"
+      "sha256": "1e9706845b261350a4f38754f785a23d4d7bd8e1b03247acebf2aca9840b1021"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,23 +22,51 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "a2aa4c6bda40f18165b7ac79a3b9180d688e64e8941b5e46a21571b5522b00c2"
+      "sha256": "d63355ff316c1fa48dea58f773ed9678a9d1a081344cc2ac7721f87af9def26f"
     },
     {
       "file": "rust/reframe-host/src/audit/tests.rs",
-      "sha256": "c903957eeb68b4fd77a3c5322f2f893c49b311bf2abde1d886dff6fe1a1f992c"
+      "sha256": "3a304619262dd9edddb4798874ef0356568348591b0aa2fbb0d2b205dbca206a"
+    },
+    {
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "02b8b344cfaab58570172bf18d8f38a46d3b4d02d85b6ad0d3ed2ca68aa11a3f"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Notifications.cs",
+      "sha256": "5011a802fcf2ba9a5fe394bf8e492806ea8c68a301ef7c0c60f90621475012f2"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/Sidebar.cs",
+      "sha256": "5aa98eecce06e49df30a32bab84ff092773335a877dbe63b96403d698baed83e"
     },
     {
       "file": "wpf/Reframe.Shell.Core/ThreadLimits.cs",
-      "sha256": "7b6c092c62829bee0c41e5b6600d1ece73ccee046d77aaee19f5a6da819d6a27"
+      "sha256": "1a8e3f833edf8f0558db4841b8e113d5859e97f488eb15d2555cb2fddc1d3eed"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/SubagentTreeTests.cs",
+      "sha256": "4bab88af9cfd85363e19c53ab1ab8c57b97cade2b392c6abe1223f75636ab95f"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/SubthreadNotificationTests.cs",
+      "sha256": "c5f975be7b62f0f5fb8476ba2c4ce658665b0f0fdf7d8cea64b767aab0e5bafd"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ThreadLimitsTests.cs",
       "sha256": "95e1405d9a55185dc6b78ddd490b7ec282e658d5dc0a837fef6a3623ea762a3d"
     },
     {
+      "file": "wpf/Reframe.Shell/ShellController.Close.cs",
+      "sha256": "918e200afd31c5fe4291377d4dbec404dd60c0eb080293810bee25e5657faa48"
+    },
+    {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
       "sha256": "98b1fed82510ccfd99f57bad5aa35b1abb85dd1d9304bb5d1e6d8dbac4bef5c4"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "835ec2012fd69a18181b694331638a41681011ca01cf23cd2d2362023cb4fee8"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
