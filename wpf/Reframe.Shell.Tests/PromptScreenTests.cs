@@ -1,4 +1,5 @@
 using Reframe.Shell.Core;
+using Xunit;
 
 namespace Reframe.Shell.Tests;
 
