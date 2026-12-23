@@ -5,6 +5,63 @@ use serde_json::Value;
 use std::{env, io::BufReader, time::Duration};
 use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
 
+pub(crate) enum QueryError {
+    Rejected(String),
+    Other(String),
+}
+impl From<String> for QueryError {
+    fn from(message: String) -> Self {
+        Self::Other(message)
+    }
+}
+impl QueryError {
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::Rejected(s) | Self::Other(s) => s,
+        }
+    }
+}
+
+// Only the documented message field, never headers, request objects or arbitrary response bodies.
+fn reason(body: &[u8], sensitive: &[&str]) -> Option<String> {
+    let value: Value = serde_json::from_slice(body).ok()?;
+    let raw = value["error"]["message"]
+        .as_str()
+        .or_else(|| value["detail"].as_str())?;
+    let mut message = raw.to_owned();
+    for secret in sensitive.iter().filter(|s| !s.is_empty()) {
+        message = message.replace(*secret, "[redacted]");
+    }
+    let lower = message.to_ascii_lowercase();
+    if [
+        "api key",
+        "api_key",
+        "api-key",
+        "bearer",
+        "account",
+        "authorization",
+        "token=",
+        "sk-",
+        "aiza",
+        "organization",
+        "org-",
+        "@",
+    ]
+    .iter()
+    .any(|key| lower.contains(key))
+    {
+        return None;
+    }
+    let opaque = regex::Regex::new(r"[A-Za-z0-9_+/=-]{24,}").ok()?;
+    let clean: String = opaque
+        .replace_all(&message, "[redacted]")
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(384)
+        .collect();
+    (!clean.trim().is_empty()).then_some(clean)
+}
+
 pub struct Provider {
     pub name: String,
     pub model: String,
@@ -92,7 +149,14 @@ impl Provider {
         crate::usage::usage(&self.agent, &key, &account)
     }
 
-    pub fn query(&self, mut request: Value, ui: &mut dyn Ui) -> Result<Value, String> {
+    pub(crate) fn query(&self, mut request: Value, ui: &mut dyn Ui) -> Result<Value, QueryError> {
+        use std::io::Read;
+        let (key, account) = match self.name.as_str() {
+            "gemini" => (secret("GEMINI_API_KEY")?, String::new()),
+            "anthropic" => (secret("ANTHROPIC_API_KEY")?, String::new()),
+            "chatgpt" => Self::codex_login()?,
+            _ => return Err(QueryError::Other("Unknown provider".into())),
+        };
         let post = match self.name.as_str() {
             "gemini" => {
                 request = stream::gemini_request(&request)?;
@@ -101,36 +165,52 @@ impl Provider {
                         "https://generativelanguage.googleapis.com/v1beta/models/{}:streamGenerateContent?alt=sse",
                         self.model
                     ))
-                    .header("x-goog-api-key", secret("GEMINI_API_KEY")?)
+                    .header("x-goog-api-key", key.as_str())
             }
             "anthropic" => self
                 .agent
                 .post("https://api.anthropic.com/v1/messages")
                 .header("anthropic-version", "2023-06-01")
-                .header("x-api-key", secret("ANTHROPIC_API_KEY")?),
+                .header("x-api-key", key.as_str()),
             "chatgpt" => {
-                let (key, account) = Self::codex_login()?;
                 request = codex::request(&request, self.effort.as_deref())?;
                 self.agent
                     .post("https://chatgpt.com/backend-api/codex/responses")
                     .header("originator", "openclaude")
-                    .header("chatgpt-account-id", account)
+                    .header("chatgpt-account-id", account.as_str())
                     .header("authorization", format!("Bearer {key}"))
             }
-            _ => return Err("Unknown provider".into()),
+            _ => unreachable!(),
         };
         let body = serde_json::to_vec(&request).map_err(|e| e.to_string())?;
         drop(request);
         let mut response = post
             .header("content-type", "application/json")
             .header("accept", "text/event-stream")
+            .config()
+            .http_status_as_error(false)
+            .build()
             .send(body.as_slice())
-            .map_err(|e| match e {
-                ureq::Error::StatusCode(code) => format!("{} returned HTTP {code}; request not replayed", self.name),
-                _ => "Connection failed; outcome uncertain, not replayed".to_string(),
-            })?;
-        if !response.status().is_success() {
-            return Err(format!("Unexpected provider status {}", response.status()));
+            .map_err(|_| "Connection failed; outcome uncertain, not replayed".to_string())?;
+        let status = response.status();
+        if status.is_client_error() {
+            let mut data = Vec::new();
+            let detail = response
+                .body_mut()
+                .as_reader()
+                .take(16384)
+                .read_to_end(&mut data)
+                .ok()
+                .and_then(|_| reason(&data, &[&key, &account]))
+                .unwrap_or_else(|| status.canonical_reason().unwrap_or("Request rejected").to_owned());
+            return Err(QueryError::Rejected(format!(
+                "{} returned HTTP {}: {detail}; request not replayed",
+                self.name,
+                status.as_u16()
+            )));
+        }
+        if !status.is_success() {
+            return Err(QueryError::Other(format!("Unexpected provider status {status}")));
         }
         let reader = BufReader::new(response.body_mut().as_reader());
         if self.name == "chatgpt" {
@@ -138,6 +218,7 @@ impl Provider {
         } else {
             stream::parse(reader, self.name == "gemini", &mut |s| ui.delta(s))
         }
+        .map_err(QueryError::Other)
     }
 }
 
@@ -150,6 +231,19 @@ mod tests {
         sync::mpsc,
         thread,
     };
+
+    #[test]
+    fn error_detail_uses_only_bounded_message_without_credentials() {
+        let data = br#"{"error":{"message":"Invalid PNG data\n key123 id456","debug":"hidden"}}"#;
+        assert_eq!(
+            reason(data, &["key123", "id456"]).unwrap(),
+            "Invalid PNG data [redacted] [redacted]"
+        );
+        assert!(reason(br#"{"error":{"message":"Incorrect API key: partial"}}"#, &[]).is_none());
+        assert!(reason(b"<html>unknown</html>", &[]).is_none());
+        let long = serde_json::json!({"detail":"bad image ".repeat(90)});
+        assert_eq!(reason(long.to_string().as_bytes(), &[]).unwrap().len(), 384);
+    }
 
     #[test]
     fn cancel_interrupts_a_stalled_response_without_replaying() {

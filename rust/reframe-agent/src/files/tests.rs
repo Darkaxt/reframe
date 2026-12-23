@@ -133,7 +133,7 @@ fn attachments_bound_decoded_bytes_count_and_complete_ranges() {
     assert!(Attachments::from_encoded(&[json!("bad!")]).is_err());
     assert!(Attachments::from_encoded(&[json!("AAAA")]).is_err());
     let mut range = Value::Array(Attachments::from_encoded(&[small.clone(), small]).unwrap().blocks);
-    assert!(images.collect_read(&mut range).is_err());
+    assert!(images.collect_read("chatgpt", &mut range).is_err());
     assert_eq!(images.blocks.len(), 1);
     assert_eq!(range.as_array().unwrap().len(), 2);
 }

@@ -289,6 +289,94 @@ fn permission_hooks_can_require_or_veto_a_prompt_but_not_approve_it_for_the_user
 }
 
 #[test]
+fn gemini_refuses_gif_before_storage_and_controls_keep_pending_images() {
+    struct Console;
+    impl Ui for Console {
+        fn approve(&mut self, _: &str, _: &Value) -> bool {
+            true
+        }
+        fn delta(&mut self, _: &str) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let provider = Provider::new("gemini", "gemini-2.5-flash", None).unwrap();
+    let mut session = Session::open(root, &path, false, provider, Arc::default()).unwrap();
+    session
+        .apply_snapshot(settings::Snapshot::load(root, root, None).unwrap(), &mut Console)
+        .unwrap();
+    fs::write(root.join("card.gif"), b"GIF89a").unwrap();
+    let mut images = Attachments::from_paths(root, &["card.gif".into()]).unwrap();
+    session.console_input("/status", &mut images, &mut Console).unwrap();
+    let before = fs::read(&path).unwrap();
+    assert!(session
+        .console_input("look", &mut images, &mut Console)
+        .unwrap_err()
+        .contains("GIF"));
+    assert_eq!(images.blocks.len(), 1);
+    assert_eq!(fs::read(&path).unwrap(), before);
+    let answer = json!({"content":[{"type":"tool_use","id":"a","name":"Read","input":{"file_path":"card.gif"}}]});
+    let reply = session
+        .results(&answer, &files::schemas(false), &mut Console, false)
+        .unwrap();
+    assert_eq!(reply["content"].as_array().unwrap().len(), 1);
+    assert_eq!(reply["content"][0]["is_error"], true);
+    assert!(reply["content"][0]["content"].as_str().unwrap().contains("GIF"));
+}
+
+#[test]
+fn rejected_images_are_removed_on_resume_without_splitting_or_replaying_tools() {
+    use provider::QueryError;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let open = |resume| {
+        Session::open(
+            root,
+            &path,
+            resume,
+            Provider::new("chatgpt", "codexplan", None).unwrap(),
+            Arc::default(),
+        )
+        .unwrap()
+    };
+    let mut s = open(false);
+    let image = json!({"type":"image","source":{"type":"base64","data":"/9j/","media_type":"image/jpeg"}});
+    let rejected = || Err(QueryError::Rejected("HTTP 400: invalid image".into()));
+    s.history
+        .append(
+            "chatgpt",
+            json!({"role":"user","content":[{"type":"text","text":"compare"},image]}),
+            "",
+        )
+        .unwrap();
+    assert!(s.finish_query(Err(QueryError::Other("transport".into()))).is_err());
+    assert_eq!(s.history.messages.len(), 1);
+    assert!(s.finish_query(rejected()).unwrap_err().contains("Removed"));
+    assert!(s.history.messages.is_empty());
+    s.history
+        .append("chatgpt", json!({"role":"user","content":"original"}), "")
+        .unwrap();
+    s.history.append("chatgpt",json!({"role":"assistant","content":[{"type":"text","text":"work"},{"type":"tool_use","id":"a","name":"Read","input":{}}]}),"").unwrap();
+    s.history
+        .append(
+            "chatgpt",
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":"done"},image]}),
+            "",
+        )
+        .unwrap();
+    assert!(s.finish_query(rejected()).unwrap_err().contains("Removed"));
+    drop(s);
+    let s = open(true);
+    assert_eq!(s.history.messages.len(), 3);
+    assert_eq!(s.history.messages[2]["content"][0]["tool_use_id"], "a");
+    assert!(!json!(s.history.messages).to_string().contains("/9j/"));
+    assert_eq!(fs::read_to_string(path).unwrap().matches("snip_boundary").count(), 2);
+}
+
+#[test]
 fn images_survive_resume_and_follow_all_paired_results_on_each_wire() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();

@@ -10,7 +10,7 @@ use std::{
 
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
   [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl [--leaf MESSAGE_UUID] | --fork UUID.jsonl --before|--after MESSAGE_UUID] [--config TRUSTED.json] [-p PROMPT]
-  [--image WORKSPACE_FILE]... (first prompt only; PNG/JPEG/GIF/WebP, 20 images and 2 MiB total)
+  [--image WORKSPACE_FILE]... (first non-command prompt; PNG/JPEG/WebP, GIF except on Gemini; 20 images and 2 MiB total)
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
 ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
@@ -162,6 +162,12 @@ fn run() -> Result<(), String> {
     {
         return Err(HELP.into());
     }
+    let root = env::current_dir().map_err(|e| e.to_string())?;
+    let attachments = reframe_agent::Attachments::from_paths(&root, &images)?;
+    attachments.validate(&provider.name)?;
+    if !images.is_empty() && prompt.as_deref().is_some_and(|s| s.trim_start().starts_with('/')) {
+        return Err("Use --image with a message, not a slash command".into());
+    }
     let continuing = resume.is_some() || import.is_some() || fork.is_some();
     let path = if let Some(path) = resume {
         if dir.is_some() || import.is_some() {
@@ -178,7 +184,6 @@ fn run() -> Result<(), String> {
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
         folder.join(format!("{}.jsonl", uuid::Uuid::new_v4()))
     };
-    let root = env::current_dir().map_err(|e| e.to_string())?;
     if let (Some(source), Some((at, before))) = (fork, point) {
         reframe_agent::fork_session(&source, &path, &root, &provider.name, &at, before)?;
         eprintln!("Forked into {} (source unchanged; goals not inherited)", path.display());
@@ -187,11 +192,6 @@ fn run() -> Result<(), String> {
         reframe_agent::import_native_branch(&source, &path, &root, &provider.name, leaf)?;
         eprintln!("Imported into {} (source unchanged)", path.display());
     }
-    let attachments = if images.is_empty() {
-        None
-    } else {
-        Some(reframe_agent::Attachments::from_paths(&root, &images)?)
-    };
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
     session.configure(config.as_deref(), &mut ui)?;
     let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
@@ -205,13 +205,10 @@ fn run_console(
     mut session: Session,
     mut ui: Console,
     prompt: Option<String>,
-    mut images: Option<reframe_agent::Attachments>,
+    mut images: reframe_agent::Attachments,
 ) -> Result<(), String> {
     let interactive = ui.interactive;
-    let mut submit = |text: &str| match images.take() {
-        None => session.console_turn(text, &mut ui),
-        Some(images) => session.turn_with_images(text, images, &mut ui),
-    };
+    let mut submit = |text: &str| session.console_input(text, &mut images, &mut ui);
     if let Some(text) = prompt {
         submit(&text)?;
         println!();

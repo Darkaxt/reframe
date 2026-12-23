@@ -153,6 +153,23 @@ impl Agents {
         }
         Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":event.data}))
     }
+    fn attachments(p: &Value, provider: &Provider) -> Result<reframe_agent::Attachments, String> {
+        let Some(list) = p.get("images") else {
+            return Ok(Default::default());
+        };
+        let images = reframe_agent::Attachments::from_encoded(list.as_array().ok_or("Expected image array")?)?;
+        images.validate(&provider.name)?;
+        Ok(images)
+    }
+
+    fn provider(p: &Value) -> Result<Provider, String> {
+        Provider::new(
+            p["provider"].as_str().ok_or("Missing provider")?,
+            p["model"].as_str().ok_or("Missing model")?,
+            p["effort"].as_str().map(str::to_owned),
+        )
+    }
+
     pub fn request(
         &mut self,
         conn: u64,
@@ -170,11 +187,7 @@ impl Agents {
                 .ok_or_else(|| format!("Missing {key}"))
         };
         if method == "resolve" {
-            let provider = Provider::new(
-                string("provider")?,
-                string("model")?,
-                p["effort"].as_str().map(str::to_owned),
-            )?;
+            let provider = Self::provider(p)?;
             return Ok(json!({"model":provider.model,"effort":provider.effort}));
         }
         let id = string("sessionId")?.to_owned();
@@ -219,11 +232,7 @@ impl Agents {
         }
         let dir = profile.join("agent-sessions");
         let path = dir.join(format!("{conversation}.jsonl"));
-        let provider = Provider::new(
-            string("provider")?,
-            string("model")?,
-            p["effort"].as_str().map(str::to_owned),
-        )?;
+        let provider = Self::provider(p)?;
         let cancel = Arc::<AtomicBool>::default();
         if method == "open" {
             std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
@@ -251,10 +260,7 @@ impl Agents {
             .ok_or("Open the matching agent session before submitting")?;
         let lifecycle = opened.lifecycle.clone();
         let prompt = string("text")?.to_owned();
-        let images = match p.get("images") {
-            None => Default::default(),
-            Some(list) => reframe_agent::Attachments::from_encoded(list.as_array().ok_or("Expected image array")?)?,
-        };
+        let mut images = Self::attachments(p, &provider)?;
         let (answers, rx) = mpsc::sync_channel(1);
         let mut ui = Bridge {
             inputs,
@@ -293,7 +299,7 @@ impl Agents {
                     let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
                     session.configure(config.as_deref(), &mut ui)?;
                     lifecycle.start(&mut session)?;
-                    session.turn_with_images(&prompt, images, &mut ui)
+                    session.turn_with_images(&prompt, &mut images, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
                 let error = if ui.cancel.load(Ordering::Acquire) {

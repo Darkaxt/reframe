@@ -592,8 +592,15 @@ fn image_type(data: &[u8]) -> Option<&'static str> {
     }
 }
 
+fn validate_images(provider: &str, images: &[Value]) -> Result<(), String> {
+    if provider == "gemini" && images.iter().any(|b| b["source"]["media_type"] == "image/gif") {
+        return Err("Gemini does not accept GIF images; use PNG, JPEG or WebP".into());
+    }
+    Ok(())
+}
+
 /// Explicit user input only. Never resolve paths supplied in prompt text or by the host.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Attachments {
     pub(crate) blocks: Vec<Value>,
     size: usize,
@@ -631,7 +638,10 @@ impl Attachments {
         }
         Ok(images)
     }
-    pub(crate) fn collect_read(&mut self, content: &mut Value) -> Result<(), String> {
+    pub fn validate(&self, provider: &str) -> Result<(), String> {
+        validate_images(provider, &self.blocks)
+    }
+    pub(crate) fn collect_read(&mut self, provider: &str, content: &mut Value) -> Result<(), String> {
         let Some(blocks) = content.as_array_mut() else {
             return Ok(());
         };
@@ -639,6 +649,7 @@ impl Attachments {
             return Ok(());
         };
         // Read produces canonical padded base64. Reserve the entire range or none of it.
+        validate_images(provider, &blocks[start..])?;
         let count = blocks.len() - start;
         let total: usize = blocks[start..]
             .iter()

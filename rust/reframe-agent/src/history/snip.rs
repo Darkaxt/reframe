@@ -145,7 +145,44 @@ impl History {
         self.append(provider, json!({"removedUuids":ids}), "snip_boundary")?;
         Ok(true)
     }
+    // A provider rejection is not a model snip. Bind it exclusively to the last
+    // image-bearing user row. Keep tool results (including side effects) paired.
+    fn rejected_tail(&self) -> Option<Uuid> {
+        let last = self.messages.last()?;
+        (last["role"] == "user" && blocks(last).iter().any(|b| b["type"] == "image"))
+            .then(|| self.snips.entries.last().unwrap().id)
+    }
+    pub(crate) fn reject_images(&mut self, provider: &str) -> Result<bool, String> {
+        let Some(id) = self.rejected_tail() else {
+            return Ok(false);
+        };
+        self.append(
+            provider,
+            json!({"rejectedImageMessage":id.to_string()}),
+            "snip_boundary",
+        )?;
+        Ok(true)
+    }
     pub(super) fn project_snips(&mut self, metadata: &Value) -> Result<(), String> {
+        if let Some(raw) = metadata.get("rejectedImageMessage") {
+            let id = Uuid::parse_str(raw.as_str().ok_or("Invalid rejected image ID")?).map_err(err)?;
+            if self.rejected_tail() != Some(id) || metadata.get("removedUuids").is_some() {
+                return Err("Rejected image boundary does not match the latest message".into());
+            }
+            let last = self.messages.last_mut().unwrap();
+            if blocks(last).iter().any(|b| b["type"] == "tool_result") {
+                let content = last["content"].as_array_mut().unwrap();
+                content.retain(|b| b["type"] != "image");
+                content.push(json!({"type":"text","text":"Images omitted after provider rejection. Tool results remain valid; do not repeat actions."}));
+                self.snips.entries.last_mut().unwrap().size = last.to_string().len();
+            } else {
+                self.messages.pop();
+                self.snips.entries.pop();
+                self.snips.seen.remove(&id);
+            }
+            self.recount();
+            return Ok(());
+        }
         let raw = metadata["removedUuids"]
             .as_array()
             .filter(|ids| !ids.is_empty() && ids.len() <= self.messages.len())
@@ -163,6 +200,10 @@ impl History {
         self.messages.retain(|_| !removed.contains(&entries.next().unwrap().id));
         self.snips.entries.retain(|e| !removed.contains(&e.id));
         self.snips.seen.retain(|id| !removed.contains(id));
+        self.recount();
+        Ok(())
+    }
+    fn recount(&mut self) {
         self.input_tokens = None;
         self.bytes = 0;
         self.budget = ContextBudget::default();
@@ -170,7 +211,6 @@ impl History {
             self.bytes += entry.size;
             self.budget.observe(m, entry.size, None);
         }
-        Ok(())
     }
 }
 

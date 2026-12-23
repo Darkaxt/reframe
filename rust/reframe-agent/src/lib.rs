@@ -239,7 +239,21 @@ impl Session {
         self.hook_interrupted |= output.interrupt;
         Ok(output)
     }
-    fn query(&self, messages: &[Value], tools: &[Value], ui: &mut dyn Ui) -> Result<Value, String> {
+    fn finish_query(&mut self, result: Result<Value, provider::QueryError>) -> Result<Value, String> {
+        match result {
+            Ok(value) => Ok(value),
+            Err(provider::QueryError::Other(e)) => Err(e),
+            Err(provider::QueryError::Rejected(e)) => match self.history.reject_images(&self.provider.name) {
+                Ok(false) => Err(e),
+                Ok(true) => {
+                    self.files = files::Files::default();
+                    Err(format!("{e}. Image request not accepted. Removed the rejected prompt or result images from active context; original records remain on disk."))
+                }
+                Err(save) => Err(format!("{e}. Could not save image rejection boundary: {save}")),
+            },
+        }
+    }
+    fn query(&self, messages: &[Value], tools: &[Value], ui: &mut dyn Ui) -> Result<Value, provider::QueryError> {
         self.active()?;
         let mut body = json!({"model":self.provider.model,"messages":messages,"stream":true,"max_tokens":8192,"system":self.system});
         if self.history.plan.active && !tools.is_empty() {
@@ -263,7 +277,7 @@ impl Session {
         let result = self.query(&messages, &[], ui);
         messages.pop();
         self.history.messages = messages;
-        let answer = result?;
+        let answer = self.finish_query(result)?;
         let summary = text(&answer);
         if answer["stop_reason"] != "end_turn" || summary.trim().is_empty() {
             return Err("No complete summary; original context retained".into());
@@ -534,7 +548,9 @@ impl Session {
             .filter(|s| self.visible(s))
             .collect();
         for _ in 0..8 {
-            let answer = self.query(&history.messages, &tools, ui)?;
+            let answer = self
+                .query(&history.messages, &tools, ui)
+                .map_err(provider::QueryError::message)?;
             history.append(&self.provider.name, answer.clone(), "")?;
             if answer["stop_reason"] == "end_turn" {
                 let output = text(&answer);
@@ -585,7 +601,7 @@ impl Session {
             let mut error = result.is_err();
             let mut content = result.unwrap_or_else(Value::String);
             if name == "Read" {
-                if let Err(reason) = images.collect_read(&mut content) {
+                if let Err(reason) = images.collect_read(&self.provider.name, &mut content) {
                     error = true;
                     content = Value::String(reason);
                 }
@@ -628,10 +644,18 @@ impl Session {
     }
 
     pub fn turn(&mut self, prompt: &str, ui: &mut dyn Ui) -> Result<(), String> {
-        self.turn_with_images(prompt, Attachments::default(), ui)
+        self.turn_with_images(prompt, &mut Attachments::default(), ui)
     }
 
-    pub fn turn_with_images(&mut self, prompt: &str, images: Attachments, ui: &mut dyn Ui) -> Result<(), String> {
+    pub fn console_input(&mut self, prompt: &str, images: &mut Attachments, ui: &mut dyn Ui) -> Result<(), String> {
+        if images.blocks.is_empty() || prompt.trim_start().starts_with('/') {
+            return self.console_turn(prompt, ui);
+        }
+        self.turn_with_images(prompt, images, ui)
+    }
+
+    pub fn turn_with_images(&mut self, prompt: &str, images: &mut Attachments, ui: &mut dyn Ui) -> Result<(), String> {
+        images.validate(&self.provider.name)?;
         if !images.blocks.is_empty() && prompt.trim_start().starts_with('/') {
             return Err("Send images with a message, not a slash command".into());
         }
@@ -743,13 +767,14 @@ impl Session {
             prompt.to_owned()
         };
         let context = self.hook("UserPromptSubmit", json!({"prompt":prompt}))?.context;
-        let message = Self::attached_message(&prompt, &context, images);
+        let message = Self::attached_message(&prompt, &context, images.clone());
         if self.history.should_compact(&self.provider.model, 350_000)
             || (message["content"].is_array() && self.history.bytes + message.to_string().len() > 3500 * 1024)
         {
             self.compact(ui, "auto")?;
         }
         self.history.append(&self.provider.name, message, "")?;
+        *images = Attachments::default();
         let mut tools = files::schemas(self.provider.name == "chatgpt");
         tools.push(repomap::schema());
         tools.push(history::snip::schema());
@@ -807,7 +832,8 @@ impl Session {
                 }
                 registered_mode = Some(self.history.plan.active);
             }
-            let mut answer = self.query(&self.history.messages, &available, ui)?;
+            let result = self.query(&self.history.messages, &available, ui);
+            let mut answer = self.finish_query(result)?;
             answer["model"] = json!(self.provider.model);
             let calling = answer["stop_reason"] == "tool_use";
             if !calling
