@@ -12,14 +12,15 @@ public sealed class AgentAttachments
     public byte[][] ToArray() => images.ToArray();
     public void Clear() => images.Clear();
     public void Remove(byte[] data) => images.Remove(data);
-    public void Add(byte[] data)
+    public void Add(byte[] data, string? provider = null)
     {
-        if (data.Length > Remaining || !IsRaster(data)) throw new InvalidDataException();
+        if (data.Length > Remaining || !IsRaster(data) || (provider == "gemini" && IsGif(data))) throw new InvalidDataException();
         images.Add(data);
     }
 
     public static bool ShouldPasteImage(bool hasText, bool hasImage) => !hasText && hasImage;
+    static bool IsGif(ReadOnlySpan<byte> bytes) => bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8);
     public static bool IsRaster(ReadOnlySpan<byte> bytes) => bytes is [137, 80, 78, 71, 13, 10, 26, 10, ..] or [255, 216, 255, ..]
-        || bytes.StartsWith("GIF87a"u8) || bytes.StartsWith("GIF89a"u8)
+        || IsGif(bytes)
         || (bytes.Length >= 12 && bytes.StartsWith("RIFF"u8) && bytes[8..].StartsWith("WEBP"u8));
 }

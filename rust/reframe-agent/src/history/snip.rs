@@ -7,6 +7,11 @@ pub(crate) fn schema() -> Value {
     json!({"name":"snip","description":"Queue clearly stale tool interactions for removal from active context, not disk. Use raw system-generated snip_id values only; never mention these in replies. Preserve current work. Mixed turns and incomplete parallel results may be kept.","input_schema":{"type":"object","properties":{"message_ids":{"type":"array","items":{"type":"string"},"maxItems":256}},"required":["message_ids"],"additionalProperties":false}})
 }
 
+pub(crate) enum RemovedImages {
+    Prompt,
+    Results,
+}
+
 struct Entry {
     id: Uuid,
     size: usize,
@@ -152,16 +157,21 @@ impl History {
         (last["role"] == "user" && blocks(last).iter().any(|b| b["type"] == "image"))
             .then(|| self.snips.entries.last().unwrap().id)
     }
-    pub(crate) fn reject_images(&mut self, provider: &str) -> Result<bool, String> {
+    pub(crate) fn reject_images(&mut self, provider: &str) -> Result<Option<RemovedImages>, String> {
         let Some(id) = self.rejected_tail() else {
-            return Ok(false);
+            return Ok(None);
+        };
+        let removed = if self.snips.entries.last().unwrap().tag.is_some() {
+            RemovedImages::Results
+        } else {
+            RemovedImages::Prompt
         };
         self.append(
             provider,
             json!({"rejectedImageMessage":id.to_string()}),
             "snip_boundary",
         )?;
-        Ok(true)
+        Ok(Some(removed))
     }
     pub(super) fn project_snips(&mut self, metadata: &Value) -> Result<(), String> {
         if let Some(raw) = metadata.get("rejectedImageMessage") {

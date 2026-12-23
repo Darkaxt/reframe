@@ -23,11 +23,47 @@ impl QueryError {
 }
 
 // Only the documented message field, never headers, request objects or arbitrary response bodies.
-fn reason(body: &[u8], sensitive: &[&str]) -> Option<String> {
-    let value: Value = serde_json::from_slice(body).ok()?;
+pub(crate) fn client_error(provider: &str, status: u16, fallback: &str, body: &[u8], sensitive: &[&str]) -> QueryError {
+    let value = serde_json::from_slice::<Value>(body).unwrap_or_default();
     let raw = value["error"]["message"]
         .as_str()
-        .or_else(|| value["detail"].as_str())?;
+        .or_else(|| value["detail"].as_str())
+        .unwrap_or_default()
+        .trim();
+    // Classify before display filtering. A false positive would discard a prompt on every resume.
+    let text = raw.to_ascii_lowercase();
+    let picture = text.split(|c: char| !c.is_ascii_alphanumeric()).any(|word| {
+        matches!(
+            word,
+            "image" | "images" | "mime" | "mimetype" | "media" | "mediatype" | "inlinedata"
+        )
+    }) || text.contains("inline data")
+        || text.contains("inline_data");
+    // A quota or login error can name the affected image service too.
+    let unrelated = [
+        "api key",
+        "api_key",
+        "api-key",
+        "credit",
+        "billing",
+        "quota",
+        "rate limit",
+        "authentication",
+        "expired login",
+    ]
+    .iter()
+    .any(|term| text.contains(term));
+    let rejected = matches!(status, 400 | 413 | 415 | 422) && picture && !unrelated;
+    let detail = reason(raw, sensitive).unwrap_or_else(|| fallback.to_owned());
+    let message = format!("{provider} returned HTTP {status}: {detail}; request not replayed");
+    if rejected {
+        QueryError::Rejected(message)
+    } else {
+        QueryError::Other(message)
+    }
+}
+
+fn reason(raw: &str, sensitive: &[&str]) -> Option<String> {
     let mut message = raw.to_owned();
     for secret in sensitive.iter().filter(|s| !s.is_empty()) {
         message = message.replace(*secret, "[redacted]");
@@ -39,6 +75,8 @@ fn reason(body: &[u8], sensitive: &[&str]) -> Option<String> {
         "api-key",
         "bearer",
         "account",
+        "project",
+        "consumer",
         "authorization",
         "token=",
         "sk-",
@@ -68,6 +106,8 @@ pub struct Provider {
     pub effort: Option<String>,
     agent: ureq::Agent,
     pending: crate::interrupt::Stop,
+    #[cfg(test)]
+    pub(crate) test_error: Option<(u16, String)>,
 }
 
 fn secret(name: &str) -> Result<String, String> {
@@ -116,6 +156,8 @@ impl Provider {
             effort,
             agent,
             pending,
+            #[cfg(test)]
+            test_error: None,
         })
     }
 
@@ -151,6 +193,16 @@ impl Provider {
 
     pub(crate) fn query(&self, mut request: Value, ui: &mut dyn Ui) -> Result<Value, QueryError> {
         use std::io::Read;
+        #[cfg(test)]
+        if let Some((code, body)) = &self.test_error {
+            return Err(client_error(
+                &self.name,
+                *code,
+                "Request rejected",
+                body.as_bytes(),
+                &[],
+            ));
+        }
         let (key, account) = match self.name.as_str() {
             "gemini" => (secret("GEMINI_API_KEY")?, String::new()),
             "anthropic" => (secret("ANTHROPIC_API_KEY")?, String::new()),
@@ -195,19 +247,22 @@ impl Provider {
         let status = response.status();
         if status.is_client_error() {
             let mut data = Vec::new();
-            let detail = response
+            if response
                 .body_mut()
                 .as_reader()
                 .take(16384)
                 .read_to_end(&mut data)
-                .ok()
-                .and_then(|_| reason(&data, &[&key, &account]))
-                .unwrap_or_else(|| status.canonical_reason().unwrap_or("Request rejected").to_owned());
-            return Err(QueryError::Rejected(format!(
-                "{} returned HTTP {}: {detail}; request not replayed",
-                self.name,
-                status.as_u16()
-            )));
+                .is_err()
+            {
+                data.clear();
+            }
+            return Err(client_error(
+                &self.name,
+                status.as_u16(),
+                status.canonical_reason().unwrap_or("Request rejected"),
+                &data,
+                &[&key, &account],
+            ));
         }
         if !status.is_success() {
             return Err(QueryError::Other(format!("Unexpected provider status {status}")));
@@ -234,15 +289,34 @@ mod tests {
 
     #[test]
     fn error_detail_uses_only_bounded_message_without_credentials() {
+        let classify = |code, body: &[u8]| client_error("test", code, "fallback", body, &["key123", "id456"]);
         let data = br#"{"error":{"message":"Invalid PNG data\n key123 id456","debug":"hidden"}}"#;
         assert_eq!(
-            reason(data, &["key123", "id456"]).unwrap(),
-            "Invalid PNG data [redacted] [redacted]"
+            classify(400, data).message(),
+            "test returned HTTP 400: Invalid PNG data [redacted] [redacted]; request not replayed"
         );
-        assert!(reason(br#"{"error":{"message":"Incorrect API key: partial"}}"#, &[]).is_none());
-        assert!(reason(b"<html>unknown</html>", &[]).is_none());
-        let long = serde_json::json!({"detail":"bad image ".repeat(90)});
-        assert_eq!(reason(long.to_string().as_bytes(), &[]).unwrap().len(), 384);
+        for message in [
+            "Incorrect API key: partial",
+            "project 123456789012",
+            "consumer 123456789012",
+        ] {
+            let body = serde_json::json!({"detail":message}).to_string();
+            assert!(classify(400, body.as_bytes()).message().contains("fallback"));
+        }
+        assert!(matches!(
+            classify(400, br#"{"detail":"Image quota exceeded"}"#),
+            QueryError::Other(_)
+        ));
+        assert!(matches!(classify(400, b"<html>image</html>"), QueryError::Other(_)));
+        assert!(matches!(
+            classify(415, br#"{"detail":"unsupported MIME type"}"#),
+            QueryError::Rejected(_)
+        ));
+        assert!(matches!(
+            classify(422, br#"{"detail":"invalid inlineData"}"#),
+            QueryError::Rejected(_)
+        ));
+        assert_eq!(reason(&"bad image ".repeat(90), &[]).unwrap().len(), 384);
     }
 
     #[test]

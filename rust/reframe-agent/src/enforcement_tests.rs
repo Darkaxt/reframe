@@ -344,7 +344,15 @@ fn rejected_images_are_removed_on_resume_without_splitting_or_replaying_tools() 
     };
     let mut s = open(false);
     let image = json!({"type":"image","source":{"type":"base64","data":"/9j/","media_type":"image/jpeg"}});
-    let rejected = || Err(QueryError::Rejected("HTTP 400: invalid image".into()));
+    let rejected = || {
+        Err(provider::client_error(
+            "chatgpt",
+            400,
+            "Bad Request",
+            br#"{"error":{"message":"Invalid image for account user@example.test"}}"#,
+            &[],
+        ))
+    };
     s.history
         .append(
             "chatgpt",
@@ -354,6 +362,31 @@ fn rejected_images_are_removed_on_resume_without_splitting_or_replaying_tools() 
         .unwrap();
     assert!(s.finish_query(Err(QueryError::Other("transport".into()))).is_err());
     assert_eq!(s.history.messages.len(), 1);
+    let unchanged = |s: &mut Session| {
+        let messages = s.history.messages.clone();
+        let disk = fs::read(&path).unwrap();
+        for (code, message) in [
+            (429, "Image rate limit"),
+            (401, "Expired login"),
+            (400, "Invalid API key"),
+            (400, "Your credit balance is too low"),
+            (400, "Immediate action required"),
+        ] {
+            s.provider.test_error = Some((code, json!({"error":{"message":message}}).to_string()));
+            let result = s.query(&s.history.messages, &[], &mut Approved);
+            assert!(s.finish_query(result).unwrap_err().contains(&format!("HTTP {code}")));
+            assert_eq!(s.history.messages, messages);
+            assert_eq!(fs::read(&path).unwrap(), disk);
+            assert!(s
+                .compact(&mut Approved, "manual")
+                .unwrap_err()
+                .contains(&format!("HTTP {code}")));
+            assert_eq!(s.history.messages, messages);
+            assert_eq!(fs::read(&path).unwrap(), disk);
+        }
+        s.provider.test_error = None;
+    };
+    unchanged(&mut s);
     assert!(s.finish_query(rejected()).unwrap_err().contains("Removed"));
     assert!(s.history.messages.is_empty());
     s.history
@@ -367,7 +400,9 @@ fn rejected_images_are_removed_on_resume_without_splitting_or_replaying_tools() 
             "",
         )
         .unwrap();
-    assert!(s.finish_query(rejected()).unwrap_err().contains("Removed"));
+    unchanged(&mut s);
+    let error = s.finish_query(rejected()).unwrap_err();
+    assert!(error.contains("Removed") && !error.contains("example.test"));
     drop(s);
     let s = open(true);
     assert_eq!(s.history.messages.len(), 3);

@@ -244,9 +244,11 @@ impl Session {
             Ok(value) => Ok(value),
             Err(provider::QueryError::Other(e)) => Err(e),
             Err(provider::QueryError::Rejected(e)) => match self.history.reject_images(&self.provider.name) {
-                Ok(false) => Err(e),
-                Ok(true) => {
-                    self.files = files::Files::default();
+                Ok(None) => Err(e),
+                Ok(Some(removed)) => {
+                    if matches!(removed, history::snip::RemovedImages::Results) {
+                        self.files = files::Files::default();
+                    }
                     Err(format!("{e}. Image request not accepted. Removed the rejected prompt or result images from active context; original records remain on disk."))
                 }
                 Err(save) => Err(format!("{e}. Could not save image rejection boundary: {save}")),

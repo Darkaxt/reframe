@@ -11,7 +11,7 @@ namespace Reframe.Shell;
 
 sealed partial class ChatView
 {
-    static Button AttachmentPicker(TextBox input, TextBlock status, WrapPanel tray, AgentAttachments pictures, Action Armed, bool enabled)
+    Button AttachmentPicker(TextBox input, TextBlock status, WrapPanel tray, AgentAttachments pictures, Action Armed, bool enabled)
     {
         void Attach(string name, string? file = null)
         {
@@ -39,7 +39,7 @@ sealed partial class ChatView
                     if (buffer.Length > left) throw new InvalidDataException();
                     data = buffer.ToArray();
                 }
-                pictures.Add(data);
+                pictures.Add(data, providerOf());
                 var chip = new Button { Content = name + "  ×", ToolTip = "Remove " + name, MaxWidth = 180, Margin = new Thickness(2) };
                 chip.Click += (_, _) => { pictures.Remove(data); tray.Children.Remove(chip); Armed(); input.Focus(); };
                 Armed();
@@ -47,7 +47,9 @@ sealed partial class ChatView
             }
             catch (Exception ex) when (ex is IOException or InvalidDataException or UnauthorizedAccessException or NotSupportedException or ArgumentException or System.Runtime.InteropServices.COMException)
             {
-                status.Text = "Not added: use PNG, JPEG, GIF or WebP (20 images, 2 MiB total).";
+                status.Text = providerOf() == "gemini"
+                    ? "Not added: Gemini accepts PNG, JPEG or WebP (20 images, 2 MiB total)."
+                    : "Not added: use PNG, JPEG, GIF or WebP (20 images, 2 MiB total).";
             }
         }
         if (enabled) input.PreviewKeyDown += (_, e) =>
@@ -72,7 +74,9 @@ sealed partial class ChatView
         {
             if (!input.IsEnabled) return;
             var dialog = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Add files to the message" };
-            if (enabled) dialog.Filter = "Attach images|*.png;*.jpg;*.jpeg;*.gif;*.webp|Insert paths only|*.*";
+            if (enabled) dialog.Filter = providerOf() == "gemini"
+                ? "Attach images|*.png;*.jpg;*.jpeg;*.webp|Insert paths only|*.*"
+                : "Attach images|*.png;*.jpg;*.jpeg;*.gif;*.webp|Insert paths only|*.*";
             if (dialog.ShowDialog() != true) return;
             if (enabled && dialog.FilterIndex == 1)
             {

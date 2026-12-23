@@ -46,6 +46,11 @@ public class TranscriptImageTests
         Assert.False(AgentAttachments.ShouldPasteImage(true, true));
         Assert.True(AgentAttachments.ShouldPasteImage(false, true));
         var draft = new AgentAttachments();
+        var gif = "GIF89a"u8.ToArray();
+        Assert.Throws<InvalidDataException>(() => draft.Add(gif, "gemini"));
+        Assert.Empty(draft.ToArray());
+        draft.Add(gif, "chatgpt");
+        draft.Remove(gif);
         byte[] jpeg = [255, 216, 255];
         var full = new byte[2 * 1024 * 1024];
         jpeg.CopyTo(full, 0);
