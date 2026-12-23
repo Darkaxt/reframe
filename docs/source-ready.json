@@ -1,8 +1,8 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "f2746cc5b284188045de1a0cb70a31304477d41b",
-  "scope": "threads.json is written before anything resumes",
+  "sourceBase": "2f56764bd393cbfeaff2a85001d0ef4ab446f6a6",
+  "scope": "threads.json is written before anything resumes; a state that could not be read is never saved over",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.253.md",
-      "sha256": "8c047ee51f6fc6347c82221f59664b647a7b8bfb1c7cb5fd4b15981b1792f4ed"
+      "sha256": "d61e1dff9f14e2b69225ef9ccf8ebbd75c6d41bc4bb3f27f93193c8dc4df7bef"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -21,12 +21,20 @@
       "sha256": "90067cfaf1a6a8c2ed7cf026079a1bda8998656799f7bbe02937b6eec0333a4a"
     },
     {
+      "file": "wpf/Reframe.Shell.Core/StateStore.cs",
+      "sha256": "31df55768de15b7d73aa1c59165e18c33e22b136b0dbbba5fcccb70d81fc3e56"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
+      "sha256": "8c26896701f639069db630918409d188feaadf4829ba35aa8d486e2b8e8c6fa6"
+    },
+    {
       "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
       "sha256": "149c7d2ed15a4ff4b69b310881546b356b761c30011d9aa79c89204b513a6669"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "cf004c92c219d5e7a061e707250eaec857a1cc68996d78763caa5a9e4546b38e"
+      "sha256": "61157b84f492ff45ec05b4a6c82467724d77942ce94345932bf9f18aaefbf4ff"
     }
   ],
   "checksNotYetRun": [
