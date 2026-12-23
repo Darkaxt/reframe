@@ -40,13 +40,24 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
 
     IStateFiles? Served() => abandoned ? null : host();
 
-    /// <summary>Loads (StateLoader: file, else .bak, else defaults); an unusable file is set aside first.</summary>
+    /// <summary>Loads (StateLoader: file, else .bak, else defaults); an unusable file is set aside first. A read that
+    /// fails makes the store read-only: its caller goes on with an empty state, and saving that would replace the file,
+    /// and at the next save its backup.</summary>
     public async Task<StateLoadResult> LoadAsync()
     {
         var served = Served();
-        var result = served is null
-            ? await StateLoader.LoadFileAsync(File)
-            : await StateLoader.LoadAsync(File, async f => { var (c, r) = await served.ReadAsync(f); return (c, r); });
+        StateLoadResult result;
+        try
+        {
+            result = served is null
+                ? await StateLoader.LoadFileAsync(File)
+                : await StateLoader.LoadAsync(File, async f => { var (c, r) = await served.ReadAsync(f); return (c, r); });
+        }
+        catch
+        {
+            ReadOnly = true;
+            throw;
+        }
         if (result.Source == StateSource.Newer) ReadOnly = true;
         if (result.Rejected is not null && result.Source != StateSource.Newer)
         {

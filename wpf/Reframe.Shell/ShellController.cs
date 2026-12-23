@@ -234,7 +234,8 @@ sealed partial class ShellController
         }
         catch (Exception e) when (e is HostServiceException or IOException)
         {
-            SetStatus(Status + $" (state: {e.Message})");
+            SetStatus(Status + $" (your threads could not be read, so nothing is saved until Reframe is restarted: {e.Message})");
+            Log($"state not read; nothing is saved in this run: {e.Message}");
         }
         // Before anything can type into a session (the overview, the tasks, a hook from the host): the prompts the user
         // left unsent stay theirs.
@@ -346,6 +347,9 @@ sealed partial class ShellController
     public async Task StartAsync(bool hidden)
     {
         await AttachAsync();
+        // The thread tools read threads.json: this version's, before a window shows or a thread resumes. The first tasks
+        // tick comes 20 s later, and until then they would go by what the previous run (or version) left.
+        if (Fixture is null) WriteThreadMap();
         if (State.Windows.Count == 0) State.Windows.Add(WindowState.Empty(Guid.NewGuid().ToString()));
         var restored = LayoutActions.WindowsToRestore(State.Windows);
         if (restored.Count != State.Windows.Count)

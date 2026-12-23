@@ -12,10 +12,11 @@ sealed class MemoryStateFiles : IStateFiles
     public readonly Dictionary<string, string?> Files = [];
     readonly Dictionary<string, long> revisions = [];
     public int Writes, Conflicts;
-    public bool LastBackup;
+    public bool LastBackup, FailReads;
 
     public Task<(string? Content, long Revision)> ReadAsync(string file)
     {
+        if (FailReads) throw new HostServiceException("timeout", "no answer");
         if (!revisions.ContainsKey(file)) revisions[file] = ++last;
         return Task.FromResult((Files.GetValueOrDefault(file), revisions[file]));
     }
@@ -163,6 +164,20 @@ public class StateStoreTests : IDisposable
         await store.FlushAsync();
         Assert.Equal(0, host.Writes);
         Assert.True(store.ReadOnly);
+    }
+
+    [Fact]
+    public async Task A_state_that_could_not_be_read_is_never_overwritten()
+    {
+        var host = new MemoryStateFiles { FailReads = true };
+        host.Files[File_] = "the threads";
+        var store = new StateStore(File_, host);
+        await Assert.ThrowsAsync<HostServiceException>(store.LoadAsync);
+        host.FailReads = false;
+        store.Save(AppState.CreateDefault());
+        await store.FlushAsync();
+        Assert.Equal("the threads", host.Files[File_]);
+        Assert.False(File.Exists(File_));
     }
 
     [Fact]
