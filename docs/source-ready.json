@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "2bcda7404c189cbf9a642e9c6e94a8411e725e18",
+  "sourceBase": "b1b4127514aa53f8d90d4ddd7f1a58cff89a6e17",
   "scope": "Switching threads no longer scrambles the terminal",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.254.md",
-      "sha256": "795b0fc06aedad61d5f538f25eb17fa52bf485cc8d65f5f6db82045772cf5d92"
+      "sha256": "7edfa6ac0eb0c878c05c77a57682f7527e62b72932f954186a22989233404ee8"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -22,23 +22,23 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/FittedSize.cs",
-      "sha256": "f85d9eccf14d1611b46d4a21653a7b0a8d89ee431662811afda5705af4eb7f90"
+      "sha256": "eaa5fbbf7142d03deb1003dc2dc934f38fdf9196e11f4a63956112c1cf82aa87"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/FittedSizeTests.cs",
-      "sha256": "5ab4dd1863407ca4332f8bf22588631cffe188e5605d9e0f2b4999c0801381d0"
+      "sha256": "ebc7951abafc8ad9449d3de7a11b322a5b84c651a57992f6f3cd1ccaebffda22"
     },
     {
       "file": "wpf/Reframe.Shell/HostTerminalConnection.cs",
-      "sha256": "654a9ae75c99364cca61f63fb45c029e1f4877dfb8c1affa4e2cd25398561e59"
+      "sha256": "ab862b6444a7ad802c0cee9e6c2bba639f5011b4d35da8417ba6dfb321648994"
     },
     {
       "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
-      "sha256": "386239d45b72f68bd2395b1beae103e28df6c84892bfccd744249a3f626d2268"
+      "sha256": "ea90fc2fcb38c194bda1d304ede98baf1b490358adb346fc2d8d14f3ade9d8b6"
     },
     {
       "file": "wpf/Reframe.Shell/TerminalBehaviour.cs",
-      "sha256": "9bc7d3f5a7c22d292c152f1a820c6a0bf2332be99287da06081bbc0d31b6f75a"
+      "sha256": "e54865ccee74af3b7e852e5b5fb6a28f476aac2f400b16194d6a0d7799f473f7"
     }
   ],
   "checksNotYetRun": [
