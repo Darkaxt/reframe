@@ -77,6 +77,12 @@ public class InputGuardTests
         Assert.True(InputGuard.UserOwns("l1", t));
         InputGuard.ReleaseDraft("l1");
         Assert.Equal(t, InputGuard.LastUserKey("l1"));
+        // Seen empty on screen, but the user has typed since: still theirs.
+        InputGuard.NoteUser("l1", "y", t + TimeSpan.FromSeconds(1));
+        Assert.False(InputGuard.ReleaseDraft("l1", t));
+        Assert.True(InputGuard.UserOwns("l1", t + TimeSpan.FromHours(1)));
+        Assert.True(InputGuard.ReleaseDraft("l1", t + TimeSpan.FromSeconds(1)));
+        Assert.False(InputGuard.UserOwns("l1", t + TimeSpan.FromSeconds(1)));
         InputGuard.Forget("l1");
     }
 
