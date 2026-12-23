@@ -35,8 +35,61 @@ sealed partial class ShellController
     {
         TaskLog($"{sessionId}: the user let in the messages held for its prompt");
         InputGuard.ReleaseDraft(sessionId);
+        LetIn(sessionId);
+    }
+
+    void LetIn(string sessionId)
+    {
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy && r.Task.TargetThreadId == sessionId).OrderBy(r => r.Order).ToList())
             _ = AdvanceAsync(run);
         ShowHeldForUser();
+    }
+
+    /// <summary>How long after the user's last key a held thread's prompt is looked at (its client has drawn the key by
+    /// then), and how often again while it still holds something.</summary>
+    static readonly TimeSpan PromptSettled = TimeSpan.FromSeconds(10), PromptRecheck = TimeSpan.FromMinutes(1);
+
+    /// <summary>When each held thread's prompt was last looked at.</summary>
+    readonly Dictionary<string, DateTimeOffset> promptSeen = new();
+
+    /// <summary>The keys can say a prompt holds the user's text when it is empty (Up then Down, a digit that answered a
+    /// hint): the messages held for it would wait until the user's next Enter. The prompt on the thread's screen
+    /// decides: seen empty, they go in.</summary>
+    void CheckHeldPrompts(DateTimeOffset now)
+    {
+        foreach (var gone in promptSeen.Keys.Where(id => !heldShown.ContainsKey(id)).ToList()) promptSeen.Remove(gone);
+        foreach (var id in heldShown.Keys.ToList())
+        {
+            // agy draws its prompt in another way.
+            if (!State.Sessions.TryGetValue(id, out var record) || record.Launch.Provider == "gemini") continue;
+            if (InputGuard.LastUserKey(id) is not { } key || now - key < PromptSettled
+                || promptSeen.TryGetValue(id, out var seen) && seen > key + PromptSettled && now - seen < PromptRecheck) continue;
+            promptSeen[id] = now;
+            _ = LetInIfEmptyAsync(id, key);
+        }
+    }
+
+    async Task LetInIfEmptyAsync(string sessionId, DateTimeOffset key)
+    {
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return;
+        var view = connection.CreateView(sessionId);
+        var screen = new TaskCompletionSource<(string Data, int Rows)>(TaskCreationOptions.RunContinuationsAsynchronously);
+        view.Snapshot += (data, _, rows) => screen.TrySetResult((data, rows));
+        try
+        {
+            await view.OpenAsync();
+            var (data, rows) = await screen.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            if (Quitting || !PromptScreen.IsEmpty(data, rows) || !InputGuard.ReleaseDraft(sessionId, key)) return;
+            TaskLog($"{sessionId}: its prompt is empty on screen: the messages held for it go in");
+            LetIn(sessionId);
+        }
+        catch (Exception e)
+        {
+            TaskLog($"{sessionId}: its prompt was not read: {e.Message}");
+        }
+        finally
+        {
+            view.Close();
+        }
     }
 }

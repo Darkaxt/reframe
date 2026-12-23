@@ -321,6 +321,7 @@ sealed partial class ShellController
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
         ShowHeldForUser();
+        CheckHeldPrompts(now);
         AdoptRenames(now);
         SyncNames();
         SyncGoals();

@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "c64ae927f3462d48a2a95078d74a93ceb44813a0",
-  "scope": "A thread no longer gets a name nobody gave it",
+  "sourceBase": "70a5cef5d4a01cc58bafe0702d80efd5904576a2",
+  "scope": "Messages no longer wait behind a prompt that is empty",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.250.md",
-      "sha256": "d7ef72933429befaf5c56ef6cc3d584fa96b26e412003117c2274f4512b25603"
+      "file": "docs/releases/v0.11.0-claudegpt.251.md",
+      "sha256": "01ef142136034a4d2db18950e911f67b9af43d73cf484827de5c935758f6a6e6"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,19 +18,31 @@
     },
     {
       "file": "package.json",
-      "sha256": "e9ba062b3c65bab94d8b0b3eea69ce07f3858c193b1ac31a753f8845ed965940"
+      "sha256": "0035be76a2e9ecacf9202258d0bba50cbcdb117670ae1126ffa9955025a04bd9"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ShellActions.cs",
-      "sha256": "e22d03bad9c2c8b1d594c3ec7652d162a7d662ab2c373d447a83de276a6f638f"
+      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
+      "sha256": "79158795ec48a2ba9ad07906a1ef75bfdcd212ed0bb2e76a0fba3dec71da5afb"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/StateWriteTests.cs",
-      "sha256": "8deea0da92facab9127d87d4140f2cc7c6a55db49905d9d0c8a6e012a8027965"
+      "file": "wpf/Reframe.Shell.Core/PromptScreen.cs",
+      "sha256": "1cd50fd285a3098e589d34bf39b94cf95ec10777c9255e0108ac00528bb40ca8"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Names.cs",
-      "sha256": "93ddea37eab3b0078be56dd6c2d277e25e8658d50b57f4a97b045c9afab23430"
+      "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
+      "sha256": "043ee7c5d2ba5302bbb5d6f22532c67204b40254ec84d49df409716f74c98df8"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/PromptScreenTests.cs",
+      "sha256": "0ddc35b78fd48e8a20bd554beee3f916f1cdfd8c17a7afce249c0e47a185f195"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Held.cs",
+      "sha256": "22ef1ab05f5ff6fa18b96ae14b1873770696e6ae2cb5891ab4c32d052bd04b43"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
+      "sha256": "bab28fca74e8dbc3cee04d1f854348ca159227800830c107ed9e220a9b74dc1c"
     }
   ],
   "checksNotYetRun": [

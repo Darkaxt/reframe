@@ -185,12 +185,16 @@ public static class InputGuard
 
     /// <summary>The user says the prompt holds nothing of theirs (the key count can be wrong): it is free once the quiet
     /// time after their last key (until they type again). When they last typed is kept (other checks read it).</summary>
-    public static void ReleaseDraft(string sessionId)
+    public static void ReleaseDraft(string sessionId) => ReleaseDraft(sessionId, null);
+
+    /// <summary><see cref="ReleaseDraft(string)"/>, only while <paramref name="lastKey"/> still is the user's last key (null:
+    /// whatever it is): a prompt seen empty before a newer key may not be. True when it was let go.</summary>
+    public static bool ReleaseDraft(string sessionId, DateTimeOffset? lastKey)
     {
         TaskCompletionSource? changed = null;
         lock (Gate)
         {
-            if (Drafts.TryGetValue(sessionId, out var draft))
+            if (Drafts.TryGetValue(sessionId, out var draft) && (lastKey is null || draft.LastKey == lastKey))
             {
                 draft.Chars = 0;
                 draft.Unknown = false;
@@ -200,6 +204,7 @@ public static class InputGuard
             }
         }
         changed?.TrySetResult();
+        return changed is not null;
     }
 
     /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
