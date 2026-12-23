@@ -258,12 +258,26 @@ public class ShellActionTests
         ShellActions.NameSynced(second, "Shop Auditor");
         Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
         Assert.Null(ShellActions.NameToSync(second));
+        // Cleared here: the name Claude Code was given still labels the thread.
+        second.Name = null;
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
+        Assert.Equal((null, "Shop Auditor"), (second.Name, second.ClaudeName));
+        second.Name = "Shop Auditor";
+        // A long name: the suffix is seen before the title is cut to a name's length.
+        var named = new SessionRecord { Id = "l", Name = new string('n', 95) };
+        Assert.False(ShellActions.AdoptClaudeTitle(named, named.Name + "-cuddly-brook"));
+        Assert.False(ShellActions.AdoptClaudeTitle(named, named.Name + "-cuddly-brook-12"));
         // A name of the user's own is still taken, one that ends alike included.
         Assert.True(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-old"));
         Assert.True(ShellActions.AdoptClaudeTitle(second, "nightly-build-check"));
         Assert.Equal("nightly-build-check", second.Name);
-        Assert.Null(ShellActions.NameBeforeClash("Shop Auditor"));
-        Assert.Null(ShellActions.NameBeforeClash("Shop Auditor-Cuddly-Brook"));
+        // Another thread's name asked for in the CLI: only Claude Code's registry tells its suffix from such a name.
+        var made = new RunningClaude(7, "c", null, "nightly-build-check", null, "collision");
+        Assert.True(ShellActions.MadeUpByClaude(made, "c", " nightly-build-check"));
+        Assert.False(ShellActions.MadeUpByClaude(made with { NameSource = "user" }, "c", "nightly-build-check"));
+        Assert.False(ShellActions.MadeUpByClaude(made, "d", "nightly-build-check"));
+        Assert.False(ShellActions.MadeUpByClaude(made, "c", "nightly"));
+        Assert.False(ShellActions.MadeUpByClaude(null, "c", "nightly-build-check"));
     }
 
     [Fact]

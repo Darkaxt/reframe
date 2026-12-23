@@ -56,11 +56,17 @@ public static class ShellActions
         return trimmed.Length == 0 ? null : trimmed.Length > 100 ? trimmed[..100].TrimEnd() : trimmed;
     }
 
-    /// <summary>The name asked for when <paramref name="title"/> is one Claude Code made up: a live session on this
-    /// machine already had that name (a Claude and a ChatGPT thread may share one here), so it added a suffix such as
-    /// "-cuddly-brook" or "-cuddly-brook-12". Null for a title without such a suffix.</summary>
-    public static string? NameBeforeClash(string title) =>
-        System.Text.RegularExpressions.Regex.Match(title, @"^(.*\S)-[a-z]+-[a-z]+(-[0-9]{1,4})?$") is { Success: true } made ? made.Groups[1].Value : null;
+    /// <summary>Whether <paramref name="title"/> is <paramref name="name"/> with the suffix Claude Code adds when another
+    /// live session on this machine has that name (a Claude and a ChatGPT thread may share one here), such as
+    /// "-cuddly-brook" or "-cuddly-brook-12". The whole title, not one cut to a name's length.</summary>
+    public static bool SuffixedByClaude(string title, string? name) =>
+        name?.Trim() is { Length: > 0 } own && title.Trim() is var whole && whole.StartsWith(own, StringComparison.Ordinal)
+        && System.Text.RegularExpressions.Regex.IsMatch(whole[own.Length..], @"^-[a-z]+-[a-z]+(-[0-9]{1,4})?$");
+
+    /// <summary>Whether Claude Code's registry says it made up <paramref name="title"/> for this conversation, the name
+    /// asked for being in use: whatever that name was, it is not one the user gave.</summary>
+    public static bool MadeUpByClaude(RunningClaude? entry, string conversation, string? title) =>
+        entry is { NameSource: "collision", Name: { } made } && entry.SessionId == conversation && made.Trim() == title?.Trim();
 
     /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
     /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
@@ -70,8 +76,8 @@ public static class ShellActions
     {
         if (TitleName(title) is not { } trimmed) return false;
         if (asked is { } before && before != NamesOf(record)) return false;
-        // Claude Code's own suffix on the name the thread has is not a rename.
-        if (record.Name?.Trim() is { Length: > 0 } name && NameBeforeClash(trimmed) == name) return false;
+        // Claude Code's own suffix on the name the thread has (its cleared name still labels it) is not a rename.
+        if (SuffixedByClaude(title!, string.IsNullOrWhiteSpace(record.Name) ? record.ClaudeName : record.Name)) return false;
         if (record.HasClaudeName && record.ClaudeName == trimmed) return false;
         if (NameToSync(record) is not null) return false;
         NameSynced(record, trimmed);
