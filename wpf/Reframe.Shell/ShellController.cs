@@ -234,7 +234,8 @@ sealed partial class ShellController
         }
         catch (Exception e) when (e is HostServiceException or IOException)
         {
-            SetStatus(Status + $" (state: {e.Message})");
+            SetStatus(Status + $" (your threads could not be read, so nothing is saved until Reframe is restarted: {e.Message})");
+            Log($"state not read; nothing is saved in this run: {e.Message}");
         }
         // Before anything can type into a session (the overview, the tasks, a hook from the host): the prompts the user
         // left unsent stay theirs.
