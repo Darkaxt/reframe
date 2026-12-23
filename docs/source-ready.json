@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "24a8ac4e4c05a19405e8f80a8d66bf27573410e0",
+  "sourceBase": "44780743507a2b3eda07f84948f49aeb78686112",
   "scope": "A thread moved to the top level is a manager",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.252.md",
-      "sha256": "1e9706845b261350a4f38754f785a23d4d7bd8e1b03247acebf2aca9840b1021"
+      "sha256": "485f395e1acc9e60b08af8a693cdf695cf93bc226e8c6373cdb56680d7df94c0"
     },
     {
       "file": "docs/wpf-cutover.md",
