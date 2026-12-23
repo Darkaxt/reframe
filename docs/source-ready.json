@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "882a8da71c6099c1da3178f91f7ae0e5c843e7e5",
+  "sourceBase": "c64ae927f3462d48a2a95078d74a93ceb44813a0",
   "scope": "A thread no longer gets a name nobody gave it",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.250.md",
-      "sha256": "1a32ef5f19caa25bdcf33fe4df0a19766a36ac6be1890b575fcda5524f7129dd"
+      "sha256": "d7ef72933429befaf5c56ef6cc3d584fa96b26e412003117c2274f4512b25603"
     },
     {
       "file": "docs/wpf-cutover.md",
