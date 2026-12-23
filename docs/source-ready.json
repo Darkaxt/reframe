@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "b1b4127514aa53f8d90d4ddd7f1a58cff89a6e17",
+  "sourceBase": "5b7f56e881d48d4c12126cc28e8811600ae74bb4",
   "scope": "Switching threads no longer scrambles the terminal",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.254.md",
-      "sha256": "7edfa6ac0eb0c878c05c77a57682f7527e62b72932f954186a22989233404ee8"
+      "sha256": "4ee5234dbb51a8fd71409cddcdd7aa02432d3befba5b9c1c8e25550a9a719c34"
     },
     {
       "file": "docs/wpf-cutover.md",
