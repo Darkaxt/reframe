@@ -289,13 +289,7 @@ public partial class MainWindow
     /// fitted while hidden or at another display scale would stay with the session: it would draw in part of the tile.</summary>
     void RefitSoon(TileView view)
     {
-        if (view.Control is not { } control) return;
-        Dispatcher.InvokeAsync(() =>
-        {
-            if (!control.IsVisible || control.RenderSize.Width < 1 || control.RenderSize.Height < 1) return;
-            HostTerminalConnection.Unpin(control);
-            control.TriggerResize(control.RenderSize);
-        }, System.Windows.Threading.DispatcherPriority.Loaded);
+        view.Terminal?.FitSoon();
     }
 
     /// <summary>A single window showing no thread: the next one is the user's choice.</summary>
