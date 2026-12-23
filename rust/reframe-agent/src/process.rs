@@ -306,35 +306,7 @@ fn run_limited(
     }
 }
 
-pub fn shell(root: &Path, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
-    let root = root_path(root)?;
-    let script = input
-        .get("command")
-        .and_then(Value::as_str)
-        .ok_or("expected command string")?;
-    if input.get("run_in_background").is_some_and(|v| v != false) {
-        return Err("background shell execution is unsupported".into());
-    }
-    let millis = match input.get("timeout") {
-        None => 120_000,
-        Some(v) => v
-            .as_u64()
-            .filter(|n| (1..=600_000).contains(n))
-            .ok_or("timeout must be 1..=600000 milliseconds")?,
-    };
-    let (stdout, stderr) = one_shot(
-        shell_command(&root, name, script)?,
-        None,
-        Instant::now() + Duration::from_millis(millis),
-        cancel,
-    )?;
-    let separator = if stdout.is_empty() || stderr.is_empty() {
-        ""
-    } else {
-        "\n"
-    };
-    Ok(format!("{stdout}{separator}{stderr}"))
-}
+pub(crate) mod execute;
 
 fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {
     let (tx, rx) = mpsc::sync_channel(4);

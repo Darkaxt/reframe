@@ -1301,7 +1301,7 @@ sealed partial class ChatView : Border
 
     static (string Glyph, Brush Tint) KindOf(string name) => name switch
     {
-        "Bash" => ("\uE756", CommandTint),
+        "Bash" or "PowerShell" or "Exec" => ("\uE756", CommandTint),
         "Edit" or "MultiEdit" or "NotebookEdit" => ("\uE70F", EditTint),
         "Write" => ("\uE74E", EditTint),
         "Read" => ("\uE8A5", ReadTint),
@@ -1315,7 +1315,8 @@ sealed partial class ChatView : Border
         var (glyph, tint) = KindOf(call.Name);
         var verb = call.Name switch
         {
-            "Bash" => "Ran",
+            "Bash" or "PowerShell" => "Ran",
+            "Exec" => "Ran directly",
             "Edit" or "MultiEdit" or "NotebookEdit" => "Edited",
             "Write" => "Wrote",
             "Read" => "Read",

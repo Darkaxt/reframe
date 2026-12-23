@@ -576,7 +576,7 @@ public sealed class TranscriptModel
     {
         int n = run.Count;
         string Plural(string one, string many) => n == 1 ? one : many;
-        if (run.All(c => c.Name == "Bash"))
+        if (run.All(c => c.Name is "Bash" or "PowerShell" or "Exec"))
             return $"Ran {n} " + Plural("command", "commands");
         if (run.All(c => c.Name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit"))
             return $"Edited {n} " + Plural("file", "files");

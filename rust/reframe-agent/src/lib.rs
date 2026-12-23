@@ -344,7 +344,13 @@ impl Session {
         self.active()?;
         let transition = matches!(name, "EnterPlanMode" | "ExitPlanMode");
         let normalized;
-        let input = if transition {
+        let input = if name == "Exec" {
+            if child || self.history.plan.active || !self.can_execute_directly() {
+                return Err("Direct execution requires main-session permissions and matching shell hooks".into());
+            }
+            normalized = process::execute::prepare(&self.root, input)?;
+            &normalized
+        } else if transition {
             if child || !ui.interactive() {
                 return Err("Plan transitions require an interactive main session".into());
             }
@@ -414,7 +420,7 @@ impl Session {
                     self.active()?;
                     question::result(qs, reply)
                 }),
-                "Bash" | "PowerShell" => process::shell(&self.root, name, input, &self.cancel),
+                "Bash" | "PowerShell" | "Exec" => process::execute::run(&self.root, name, input, &self.cancel),
                 "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => {
                     self.files.run_cancellable(&self.root, name, input, &self.cancel)
                 }
@@ -487,12 +493,21 @@ impl Session {
         }
         result
     }
+    fn can_execute_directly(&self) -> bool {
+        self.extensions.covers_direct_commands()
+            && ["Exec", "Bash", "PowerShell"]
+                .iter()
+                .all(|tool| self.policy.decide(tool, &json!({})) != permissions::Decision::Deny)
+    }
     fn can_map(&self) -> bool {
         ["Read", "Grep", "Glob"]
             .iter()
             .all(|name| self.policy.decide(name, &json!({})) != permissions::Decision::Deny)
     }
     fn visible(&self, schema: &Value) -> bool {
+        if schema["name"] == "Exec" && !self.can_execute_directly() {
+            return false;
+        }
         if schema["name"] == "RepoMap" && !self.can_map() {
             return false;
         }
@@ -780,6 +795,7 @@ impl Session {
         let mut tools = files::schemas(self.provider.name == "chatgpt");
         tools.push(repomap::schema());
         tools.push(history::snip::schema());
+        tools.push(process::execute::schema());
         for name in ["Bash", "PowerShell"] {
             tools.push(schema(
                 name,
