@@ -66,7 +66,7 @@ pub fn tool() -> Value {
     json!({
         "name": "request_audit",
         "description": "The pre-deployment audit (the auditor skill), done by Reframe: for a manager thread (one the \
-            user opened) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
+            user opened or moved to the top level) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
             Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
             unless its provider reports reset credits the owner can use), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
