@@ -61,6 +61,9 @@ sealed partial class ShellController
             var conversation = record.ClaudeSessionId!;
             var read = await services.CustomTitleAsync(ClaudeRegistry.Home(), conversation);
             var title = ShellActions.TitleName(read.Title);
+            // Read after the title: Claude Code writes the title first.
+            var entry = HostSessions.TryGetValue(record.Id, out var running) && running.Pid != 0
+                ? await Task.Run(() => ClaudeRegistry.Entry(ClaudeRegistry.Home(), running.Pid)) : null;
             if (title is null || record.ClaudeSessionId != conversation || renaming.Contains(record.Id)
                 || !State.Sessions.ContainsKey(record.Id)) return;
             if (toldName.TryGetValue(record.Id, out var told))
@@ -72,7 +75,9 @@ sealed partial class ShellController
                     return;
             }
             var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
-            if (NameTaken(record, title, "its CLI") || !ShellActions.AdoptClaudeTitle(record, title, asked)) return;
+            var others = State.Sessions.Values.Where(r => r.Id != record.Id && Runs(r.Id)).SelectMany(r => new[] { r.Name, r.ClaudeName });
+            if (ShellActions.MadeUpByClaude(entry, conversation, read.Title, others)) return;
+            if (NameTaken(record, title, "its CLI") || !ShellActions.AdoptClaudeTitle(record, read.Title, asked)) return;
             NameAdopted(record, label, "its CLI");
         }
         catch (HostServiceException e)

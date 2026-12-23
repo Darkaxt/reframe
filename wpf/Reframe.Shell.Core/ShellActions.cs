@@ -56,6 +56,25 @@ public static class ShellActions
         return trimmed.Length == 0 ? null : trimmed.Length > 100 ? trimmed[..100].TrimEnd() : trimmed;
     }
 
+    /// <summary>Whether <paramref name="title"/> is <paramref name="name"/> with the suffix Claude Code adds when another
+    /// live session on this machine has that name (a Claude and a ChatGPT thread may share one here), such as
+    /// "-cuddly-brook" or "-cuddly-brook-12". The whole title, not one cut to a name's length.</summary>
+    public static bool SuffixedByClaude(string title, string? name) =>
+        name?.Trim() is { Length: > 0 } own && title.Trim() is var whole && whole.StartsWith(own, StringComparison.Ordinal)
+        && System.Text.RegularExpressions.Regex.IsMatch(whole[own.Length..], @"^-[a-z]+-[a-z]+(-[0-9]{1,4})?$");
+
+    /// <summary>Whether Claude Code made up <paramref name="title"/> for this conversation, the name asked for being in
+    /// use: its registry says so. When the registry does not tell this title's origin (the process ended, its entry is
+    /// unreadable or older than the title), a running thread's name (<paramref name="running"/>) with Claude Code's
+    /// suffix is taken for one: not adopting a name is harmless, saving one nobody gave is not.</summary>
+    public static bool MadeUpByClaude(RunningClaude? entry, string conversation, string? title, IEnumerable<string?> running)
+    {
+        if (title is null) return false;
+        if (entry is { NameSource: { } source, Name: { } name } && entry.SessionId == conversation && name.Trim() == title.Trim())
+            return source == "collision";
+        return running.Any(other => SuffixedByClaude(title, other));
+    }
+
     /// <summary>A name the user gave the session in Claude Code itself (/rename, its transcript's custom title) becomes
     /// its Reframe name. Not when Claude Code still has the name Reframe gave it (<see cref="NameToSync"/> pending: a
     /// rename here wins), nor when the names changed since the title was asked for (<paramref name="asked"/>: a rename
@@ -64,6 +83,8 @@ public static class ShellActions
     {
         if (TitleName(title) is not { } trimmed) return false;
         if (asked is { } before && before != NamesOf(record)) return false;
+        // Claude Code's own suffix on the name the thread has (its cleared name still labels it) is not a rename.
+        if (SuffixedByClaude(title!, string.IsNullOrWhiteSpace(record.Name) ? record.ClaudeName : record.Name)) return false;
         if (record.HasClaudeName && record.ClaudeName == trimmed) return false;
         if (NameToSync(record) is not null) return false;
         NameSynced(record, trimmed);

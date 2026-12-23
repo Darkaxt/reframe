@@ -247,6 +247,46 @@ public class ShellActionTests
     }
 
     [Fact]
+    public void A_suffix_claude_code_adds_to_a_name_in_use_is_not_a_rename()
+    {
+        // A Claude and a ChatGPT thread share a name; Claude Code allows one live session per name and renames the second.
+        var second = new SessionRecord { Id = "a", Name = "Shop Auditor" };
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook-12"));
+        Assert.Equal("Shop Auditor", second.Name);
+        // Nor after a rename here was told: nothing is left to tell, so /rename is not typed again.
+        ShellActions.NameSynced(second, "Shop Auditor");
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
+        Assert.Null(ShellActions.NameToSync(second));
+        // Cleared here: the name Claude Code was given still labels the thread.
+        second.Name = null;
+        Assert.False(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-cuddly-brook"));
+        Assert.Equal((null, "Shop Auditor"), (second.Name, second.ClaudeName));
+        second.Name = "Shop Auditor";
+        // A long name: the suffix is seen before the title is cut to a name's length.
+        var named = new SessionRecord { Id = "l", Name = new string('n', 95) };
+        Assert.False(ShellActions.AdoptClaudeTitle(named, named.Name + "-cuddly-brook"));
+        Assert.False(ShellActions.AdoptClaudeTitle(named, named.Name + "-cuddly-brook-12"));
+        // A name of the user's own is still taken, one that ends alike included.
+        Assert.True(ShellActions.AdoptClaudeTitle(second, "Shop Auditor-old"));
+        Assert.True(ShellActions.AdoptClaudeTitle(second, "nightly-build-check"));
+        Assert.Equal("nightly-build-check", second.Name);
+        // Another thread's name asked for in the CLI: only Claude Code's registry tells its suffix from such a name.
+        var made = new RunningClaude(7, "c", null, "nightly-build-check", null, "collision");
+        string?[] running = [null, "nightly"];
+        Assert.True(ShellActions.MadeUpByClaude(made, "c", " nightly-build-check", []));
+        Assert.False(ShellActions.MadeUpByClaude(made with { NameSource = "user" }, "c", "nightly-build-check", running));
+        // The registry does not tell (the thread ended, its entry unreadable, another conversation's or an older name's):
+        // not taken while a thread with that name runs.
+        foreach (var entry in new[] { null, made with { NameSource = null }, made with { SessionId = "d" }, made with { Name = "Shop Auditor", NameSource = "user" } })
+        {
+            Assert.True(ShellActions.MadeUpByClaude(entry, "c", "nightly-build-check", running));
+            Assert.False(ShellActions.MadeUpByClaude(entry, "c", "nightly-build-check", ["weekly"]));
+            Assert.False(ShellActions.MadeUpByClaude(entry, "c", "release notes", running));
+        }
+    }
+
+    [Fact]
     public void Permission_mode_is_set_for_the_next_start_and_default_clears_it()
     {
         var state = Full();
