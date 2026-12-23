@@ -17,7 +17,7 @@ pub(crate) mod snip;
 pub struct History {
     snips: snip::Snips,
     file: File,
-    _lock: File,
+    pub(crate) lease: std::sync::Arc<File>,
     pub id: Uuid,
     pub goal: Option<String>,
     // Conversation checklists, not Reframe scheduler jobs. A snapshot travels
@@ -84,18 +84,32 @@ impl History {
             || self.budget.due(crate::models::context(model), fallback_bytes)
     }
     pub fn open(path: &Path, cwd: &Path, provider: &str, resume: bool) -> Result<Self, String> {
+        Self::open_owned(path, cwd, provider, resume, None)
+    }
+    pub(crate) fn open_owned(
+        path: &Path,
+        cwd: &Path,
+        provider: &str,
+        resume: bool,
+        lease: Option<std::sync::Arc<File>>,
+    ) -> Result<Self, String> {
         if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
             return Err("Expected a UUID.jsonl session file".into());
         }
         let id = Uuid::parse_str(path.file_stem().and_then(|s| s.to_str()).unwrap_or_default())
             .map_err(|_| "Expected a UUID.jsonl session file")?;
-        let lock = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(path.with_extension("lock"))
-            .map_err(err)?;
-        lock.try_lock_exclusive().map_err(|_| "Session is in use")?;
+        let lease = if let Some(lease) = lease {
+            lease
+        } else {
+            let lock = OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(path.with_extension("lock"))
+                .map_err(err)?;
+            lock.try_lock_exclusive().map_err(|_| "Session is in use")?;
+            std::sync::Arc::new(lock)
+        };
         let file = OpenOptions::new()
             .read(true)
             .append(true)
@@ -104,7 +118,7 @@ impl History {
             .map_err(err)?;
         let mut history = Self {
             file,
-            _lock: lock,
+            lease,
             id,
             parent: None,
             goal: None,
@@ -345,7 +359,7 @@ pub fn import_native_branch(
     {
         let mut history = History {
             file: temp.as_file().try_clone().map_err(err)?,
-            _lock: temp.as_file().try_clone().map_err(err)?,
+            lease: std::sync::Arc::new(temp.as_file().try_clone().map_err(err)?),
             id,
             goal: None,
             tasks: Value::Null,

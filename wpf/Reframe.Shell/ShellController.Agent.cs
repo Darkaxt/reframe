@@ -22,7 +22,12 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<string, string> agentPreviews = [];
-    public string AgentPreview(string sessionId) => agentPreviews.GetValueOrDefault(sessionId, "");
+    readonly Dictionary<string, string> jobNotices = [];
+    public string AgentPreview(string sessionId)
+    {
+        var preview = agentPreviews.GetValueOrDefault(sessionId, "");
+        return jobNotices.TryGetValue(sessionId, out var notice) ? notice + "\n" + preview : preview;
+    }
     public static string AgentPath(string conversation) => Path.Combine(App.ProfileDir, "agent-sessions", Guid.Parse(conversation).ToString() + ".jsonl");
 
     public async Task<JsonArray?> AgentCatalogAsync()
@@ -71,6 +76,7 @@ sealed partial class ShellController
         endedAt.Remove(record.Id);
         startErrors.Remove(record.Id);
         agentPreviews.Remove(record.Id);
+        jobNotices.Remove(record.Id);
         if (status is JsonObject metrics) AgentMetrics(record.Id, metrics);
         AgentStatus(record, instance, "idle");
     }
@@ -130,6 +136,7 @@ sealed partial class ShellController
             request["images"] = encoded;
         }
         agentPreviews.Remove(id);
+        jobNotices.Remove(id);
         AgentStatus(record, host.Instance, "busy");
         try
         {
@@ -172,8 +179,15 @@ sealed partial class ShellController
                     ["sessionId"] = id, ["event"] = "OpenThread", ["payload"] = data["payload"]?.DeepClone(),
                 }});
                 break;
+            case "job":
+                if ((string?)data["text"] is { } notice)
+                {
+                    jobNotices[id] = notice + ". Use /jobs ID for output.";
+                    if (StatusOf(id) == "idle") Notify(id, "done");
+                }
+                break;
             case "delta":
-                var text = AgentPreview(id) + (string?)data["text"];
+                var text = agentPreviews.GetValueOrDefault(id, "") + (string?)data["text"];
                 agentPreviews[id] = text.Length <= 8192 ? text : text[^8192..];
                 break;
             case "question":
@@ -205,7 +219,9 @@ sealed partial class ShellController
     {
         if (windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner) return false;
         var plan = (string?)data["name"] == "ExitPlanMode" ? (string?)data["input"]?["plan"] : null;
-        var title = plan is null ? "Allow agent action once?" : "Approve plan and leave plan mode?";
+        var background = (string?)data["name"] is "Bash" or "PowerShell" or "Exec"
+            && data["input"] is JsonObject input && input["run_in_background"] is JsonValue flag && flag.TryGetValue<bool>(out var requested) && requested;
+        var title = background ? "Allow background command once?" : plan is null ? "Allow agent action once?" : "Approve plan and leave plan mode?";
         var dialog = new Window { Owner = owner, Title = title, Width = 680, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var panel = new DockPanel { Margin = new Thickness(16) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };

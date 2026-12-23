@@ -9,6 +9,7 @@ The table below is historical. For current behavior and test boundaries see [the
 - `NotebookEdit` and model-callable `Skill` joined the main inventory. Interactive threads also have questions, plan transitions and four checklist tools; noninteractive uses `TodoWrite` unless V2 is forced.
 - The three resource helpers depend on server capabilities. Approved stdio MCP servers participate in `ToolSearch` with live list invalidation. Static blanket denials and active plan mode now filter registrations.
 - `RepoMap` and `/repomap` share native tree-sitter extraction, weighted file ranking and cl100k_base rendering. Main session only, with explicit approval; no automatic injection.
+- Bash, PowerShell and direct `Exec` share optional `timeout` and interactive `run_in_background` (#526, #395); `/jobs` is a local user control, not a model tool.
 - `snip` projects out complete stale tool interactions only. It never deletes transcript rows. `Monitor` remains missing.
 
 ## OpenClaude: how registration works

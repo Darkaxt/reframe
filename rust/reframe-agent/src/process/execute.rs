@@ -2,12 +2,27 @@
 use super::*;
 
 pub(crate) fn timeout_schema() -> Value {
-    json!({"description":"Foreground timeout in milliseconds (default 120000)","anyOf":[{"type":"integer","minimum":1,"maximum":600000},{"type":"null"}]})
+    json!({"description":"Command timeout in milliseconds (default 120000)","anyOf":[{"type":"integer","minimum":1,"maximum":600000},{"type":"null"}]})
 }
 
 pub(crate) fn schema() -> Value {
     json!({"name":"Exec","description":"Run an .exe directly in the workspace with explicit approval. Supply a bare PATH name or absolute .exe and literal string arguments ([] for none). No shell quoting, expansion, pipes or redirection. Use Bash or PowerShell for shell syntax. Respect required launchers and gates.",
         "input_schema":{"type":"object","properties":{"timeout":timeout_schema(),"executable":{"type":"string"},"args":{"type":"array","items":{"type":"string"}}},"required":["executable","args"],"additionalProperties":false}})
+}
+
+pub(crate) fn schemas(interactive: bool) -> Vec<Value> {
+    let mut commands = vec![schema()];
+    for name in ["Bash", "PowerShell"] {
+        let mut shell = crate::schema(name,"command","Run a command in the workspace with explicit approval. Before destructive Git operations (reset --hard, push --force, checkout --), prefer a safer alternative that achieves the same goal.");
+        shell["input_schema"]["properties"]["timeout"] = timeout_schema();
+        commands.push(shell);
+    }
+    if interactive && background::enabled() {
+        for tool in &mut commands {
+            tool["input_schema"]["properties"]["run_in_background"] = json!({"type":["boolean","null"],"description":"True only for authorized background work. Default false. Returns a job ID, not completion. The user can inspect or stop it with /jobs. Keep required launchers and watchdogs."});
+        }
+    }
+    commands
 }
 
 impl Extensions {
@@ -31,10 +46,11 @@ pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
         .as_object()
         .filter(|o| {
             o.keys()
-                .all(|k| matches!(k.as_str(), "executable" | "args" | "timeout"))
+                .all(|k| matches!(k.as_str(), "executable" | "args" | "timeout" | "run_in_background"))
         })
-        .ok_or("Exec expects executable, args and optional timeout only")?;
+        .ok_or("Exec expects executable, args and optional timeout/run_in_background")?;
     timeout(input)?;
+    background::requested(input)?;
     let name = fields
         .get("executable")
         .and_then(Value::as_str)
@@ -90,27 +106,55 @@ fn timeout(input: &Value) -> Result<Duration> {
     Ok(Duration::from_millis(millis))
 }
 
-pub(crate) fn run(root: &Path, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
+fn build(root: &Path, name: &str, input: &Value) -> Result<(Command, Instant)> {
     let root = root_path(root)?;
     let duration = timeout(input)?;
     let cmd = if name == "Exec" {
         direct(&root, input)?
     } else {
-        if input.get("run_in_background").is_some_and(|v| v != false) {
-            return Err("background execution is unsupported".into());
-        }
         if input.get("request_admin").is_some() {
             return Err("Administrator requests require a separate Coordinator approval".into());
         }
         shell_command(&root, name, input["command"].as_str().ok_or("expected command string")?)?
     };
-    let (stdout, stderr) = one_shot(cmd, None, Instant::now() + duration, cancel)?;
+    Ok((cmd, Instant::now() + duration))
+}
+
+pub(crate) fn run(
+    session: &crate::Session,
+    name: &str,
+    input: &Value,
+    ui: &dyn crate::Ui,
+    launched: &mut Option<String>,
+) -> Result<String> {
+    let background = background::requested(input)?;
+    let (cmd, until) = build(&session.root, name, input)?;
+    if !background {
+        return one_shot(cmd, None, until, &session.cancel).map(combine);
+    }
+    if !ui.interactive() {
+        return Err("Background commands require an interactive owner".into());
+    }
+    let id = session.jobs.launch(
+        cmd,
+        name,
+        until,
+        &session.cancel,
+        session.history.lease.clone(),
+        ui.job_notice(),
+    )?;
+    let receipt=format!("Background job {id} started; not a completion result. User controls: /jobs {id} or /jobs stop {id}. Do not repeat.");
+    *launched = Some(id);
+    Ok(receipt)
+}
+
+pub(super) fn combine((stdout, stderr): (String, String)) -> String {
     let separator = if stdout.is_empty() || stderr.is_empty() {
         ""
     } else {
         "\n"
     };
-    Ok(format!("{stdout}{separator}{stderr}"))
+    format!("{stdout}{separator}{stderr}")
 }
 
 #[cfg(test)]
@@ -130,7 +174,8 @@ mod tests {
             ("Bash", json!({"command":"cmd //c cd"})),
             ("PowerShell", json!({"command":"cmd /c cd"})),
         ] {
-            let output = run(&root, tool, &request, &AtomicBool::new(false)).unwrap();
+            let (cmd, until) = build(&root, tool, &request).unwrap();
+            let output = combine(one_shot(cmd, None, until, &AtomicBool::new(false)).unwrap());
             assert_eq!(
                 Path::new(output.trim()).canonicalize().unwrap(),
                 root.canonicalize().unwrap(),

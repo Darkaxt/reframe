@@ -1,0 +1,128 @@
+use super::*;
+use crate::{Lifecycle, Provider, Session, Ui};
+
+struct Review(bool, mpsc::Sender<String>);
+impl Ui for Review {
+    fn approve(&mut self, _: &str, input: &Value) -> bool {
+        assert_eq!(input["run_in_background"], true);
+        self.0
+    }
+    fn delta(&mut self, _: &str) -> Result<()> {
+        unreachable!()
+    }
+    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
+        let tx = self.1.clone();
+        Box::new(move |text| {
+            let _ = tx.send(text);
+        })
+    }
+}
+fn provider() -> Provider {
+    Provider::new("chatgpt", "codexplan", None).unwrap()
+}
+fn launch(s: &mut Session, ui: &mut Review, name: &str, input: &Value) -> String {
+    let receipt = s.call(name, input, "fixture", ui, false).unwrap();
+    let text = receipt.as_str().unwrap();
+    let id = text
+        .split_once("Background job ")
+        .unwrap()
+        .1
+        .split_whitespace()
+        .next()
+        .unwrap();
+    uuid::Uuid::parse_str(id).unwrap().to_string()
+}
+#[test]
+fn background_approval_hooks_and_bounded_completion() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let mut s = Session::open(root, &path, false, provider(), Arc::default()).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut ui = Review(false, tx);
+    let input = json!({"command":"printf ok > marker","run_in_background":true});
+    assert!(s
+        .call("Bash", &input, "deny", &mut ui, false)
+        .unwrap_err()
+        .contains("User rejected"));
+    ui.0 = true;
+    s.extensions=Extensions::open(root,&json!({"hooks":{"PreToolUse":[{"matcher":"Bash","hooks":[{"type":"command","command":"cat > observed; exit 1"}]}]}}),&s.cancel).unwrap();
+    assert!(s
+        .call("Bash", &input, "hook", &mut ui, false)
+        .unwrap_err()
+        .contains("PreToolUse"));
+    let hook: Value = serde_json::from_slice(&std::fs::read(root.join("observed")).unwrap()).unwrap();
+    assert_eq!(hook["tool_input"], input);
+    assert!(!root.join("marker").exists() && !s.jobs.occupied());
+    s.extensions = Default::default();
+    for (name, input, expected) in [
+        (
+            "Bash",
+            json!({"command":"printf shell-ok","run_in_background":true}),
+            "completed\nshell-ok",
+        ),
+        (
+            "PowerShell",
+            json!({"command":"[Console]::Write('ps-ok')","run_in_background":true}),
+            "completed\nps-ok",
+        ),
+        (
+            "Exec",
+            json!({"executable":"git","args":["rev-parse","--sq-quote","two words","a&b"],"run_in_background":true}),
+            "'two words' 'a&b'",
+        ),
+        (
+            "Bash",
+            json!({"command":"printf '%140000s' x","run_in_background":true}),
+            "failed\nprocess output exceeded limit",
+        ),
+        (
+            "Bash",
+            json!({"command":"sleep 60","run_in_background":true,"timeout":250}),
+            "timed out",
+        ),
+    ] {
+        let id = launch(&mut s, &mut ui, name, &input);
+        let notice = rx.recv_timeout(Duration::from_secs(30)).unwrap();
+        assert!(notice.contains(&id));
+        let result = s.jobs.control(&id).unwrap();
+        assert!(result.contains(expected), "{result}");
+    }
+}
+
+#[test]
+fn commands_survive_turn_not_owner_and_hold_exclusive_lease() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let mut life = Lifecycle::new(false);
+    let mut s = Session::open(root, &path, false, provider(), Arc::default()).unwrap();
+    s.configured = true;
+    life.start(&mut s).unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut ui = Review(true, tx);
+    let input = json!({"command":"sleep 60","run_in_background":true});
+    let id = launch(&mut s, &mut ui, "Bash", &input);
+    drop(s);
+    assert!(Session::open(root, &path, true, provider(), Arc::default()).is_err());
+    let mut next = life.resume_turn(root, &path, provider(), Arc::default()).unwrap();
+    assert!(life.resume_turn(root, &path, provider(), Arc::default()).is_err());
+    next.configured = true;
+    life.start(&mut next).unwrap();
+    assert!(next.jobs.control(&id).unwrap().contains("running"));
+    assert!(Jobs::default().control(&format!("stop {id}")).is_err());
+    assert!(life
+        .job_control(&format!("/jobs stop {id}"))
+        .unwrap()
+        .unwrap()
+        .contains("cancelled"));
+    assert!(rx.recv_timeout(Duration::from_secs(5)).unwrap().contains(&id));
+    let last = launch(&mut next, &mut ui, "Bash", &input);
+    drop(next);
+    life.finish("other").unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+        format!("Background {last} Bash: cancelled")
+    );
+    assert!(Session::open(root, &path, true, provider(), Arc::default()).is_ok());
+}

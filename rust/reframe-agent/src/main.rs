@@ -16,11 +16,14 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
     interactive: bool,
 }
 impl Ui for Console {
+    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
+        Box::new(|notice| eprintln!("\n{notice}. Use /jobs ID for output."))
+    }
     fn interactive(&self) -> bool {
         self.interactive
     }

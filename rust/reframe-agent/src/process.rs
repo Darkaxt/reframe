@@ -313,7 +313,17 @@ fn run_limited(
 ) -> Result<(String, String)> {
     checkpoint(cancel, until)?;
     cmd.stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() });
-    let mut child = OwnedChild::spawn_limited(&mut cmd, memory).map_err(io_error)?;
+    let child = OwnedChild::spawn_limited(&mut cmd, memory).map_err(io_error)?;
+    supervise(child, input, until, cancel, limit)
+}
+
+fn supervise(
+    mut child: OwnedChild,
+    input: Option<Vec<u8>>,
+    until: Instant,
+    cancel: &AtomicBool,
+    limit: usize,
+) -> Result<(String, String)> {
     let write_error = input.map(|bytes| {
         let (tx, rx) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let _ = tx.try_send(bytes);
@@ -346,6 +356,7 @@ fn run_limited(
     }
 }
 
+pub(crate) mod background;
 pub(crate) mod execute;
 
 fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {

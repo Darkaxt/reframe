@@ -4,6 +4,10 @@ use super::*;
 
 pub struct Lifecycle {
     maps: repomap::Cache,
+    jobs: process::background::Jobs,
+    transcript: Option<PathBuf>,
+    lease: std::sync::Weak<fs::File>,
+    writer: std::sync::Weak<()>,
     source: &'static str,
     started: Option<Result<(), String>>,
     end: Option<(process::Extensions, Value)>,
@@ -13,10 +17,32 @@ impl Lifecycle {
     pub fn new(resume: bool) -> Self {
         Self {
             maps: Default::default(),
+            jobs: Default::default(),
+            transcript: None,
+            lease: Default::default(),
+            writer: Default::default(),
             source: if resume { "resume" } else { "startup" },
             started: None,
             end: None,
         }
+    }
+
+    /// Only the same open instance can reuse the lock held by a running command.
+    /// A weak writer token prevents two live turn writers sharing that lock.
+    pub fn resume_turn(
+        &mut self,
+        root: &Path,
+        path: &Path,
+        provider: Provider,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<Session, String> {
+        let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
+        if self.writer.upgrade().is_some() || self.transcript.as_ref().is_some_and(|p| p != &absolute) {
+            return Err("Session writer busy or transcript changed".into());
+        }
+        let session = Session::open_owned(root, path, true, provider, cancel, self.lease.upgrade())?;
+        self.writer = Arc::downgrade(&session.writer);
+        Ok(session)
     }
 
     pub fn start(&mut self, session: &mut Session) -> Result<(), String> {
@@ -33,6 +59,13 @@ impl Lifecycle {
             }
             Ok(())
         }).clone()?;
+        if self.transcript.as_ref().is_some_and(|p| p != &session.transcript) {
+            return Err("Session transcript changed".into());
+        }
+        self.transcript = Some(session.transcript.clone());
+        self.lease = Arc::downgrade(&session.history.lease);
+        self.writer = Arc::downgrade(&session.writer);
+        session.jobs = self.jobs.clone();
         session.maps = self.maps.clone();
         self.end = session
             .extensions
@@ -41,11 +74,22 @@ impl Lifecycle {
         Ok(())
     }
 
-    pub fn has_end_hooks(&self) -> bool {
-        self.end.is_some()
+    /// Retire commands even if a provider or a turn hook still holds the lifecycle mutex.
+    pub fn job_shutdown(&self) -> impl FnOnce() + Send + 'static {
+        let jobs = self.jobs.clone();
+        move || jobs.close()
+    }
+
+    pub fn job_control(&self, prompt: &str) -> Option<Result<String, String>> {
+        process::background::arguments(prompt).map(|args| self.jobs.control(args))
+    }
+
+    pub fn needs_finish(&self) -> bool {
+        self.end.is_some() || self.jobs.occupied()
     }
 
     pub fn finish(&mut self, reason: &str) -> Result<(), String> {
+        self.jobs.close();
         let Some((mut hooks, mut payload)) = self.end.take() else {
             return Ok(());
         };

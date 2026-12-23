@@ -25,6 +25,8 @@ struct OpenSession {
     path: PathBuf,
     root: PathBuf,
     lifecycle: Arc<std::sync::Mutex<reframe_agent::Lifecycle>>,
+    stop_jobs: Box<dyn FnOnce() + Send>,
+    generation: Arc<AtomicBool>,
 }
 impl Drop for Agents {
     fn drop(&mut self) {
@@ -114,13 +116,14 @@ impl Agents {
     }
     fn retire(&mut self, session: OpenSession) {
         // Never run an extension or wait for a cancelled turn on the pipe router.
-        if session.lifecycle.try_lock().is_ok_and(|life| !life.has_end_hooks()) {
+        if session.lifecycle.try_lock().is_ok_and(|life| !life.needs_finish()) {
             return;
         }
         self.closing.retain(|worker| !worker.is_finished());
         match std::thread::Builder::new()
             .name("agent-session-end".into())
             .spawn(move || {
+                (session.stop_jobs)();
                 let mut life = session.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
                 if let Err(e) = life.finish("other") {
                     eprintln!("Agent session end failed: {e}");
@@ -137,6 +140,16 @@ impl Agents {
         }
     }
     pub fn event(&mut self, event: Event) -> Option<Value> {
+        if event.data["kind"] == "job" {
+            let session = self.sessions.get(&event.id)?;
+            if session.conn != event.conn
+                || session.instance != event.instance
+                || !Arc::ptr_eq(&session.generation, &event.turn)
+            {
+                return None;
+            }
+            return Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":event.data}));
+        }
         let t = self.turns.get_mut(&event.id)?;
         if t.instance != event.instance || t.conn != event.conn || !Arc::ptr_eq(&event.turn, &t.cancel) {
             return None;
@@ -241,6 +254,7 @@ impl Agents {
             let status = session.status();
             drop(session);
             self.dispose(&id, None);
+            let lifecycle = reframe_agent::Lifecycle::new(resume);
             self.sessions.insert(
                 id,
                 OpenSession {
@@ -248,7 +262,9 @@ impl Agents {
                     conn,
                     path,
                     root,
-                    lifecycle: Arc::new(std::sync::Mutex::new(reframe_agent::Lifecycle::new(resume))),
+                    generation: Arc::default(),
+                    stop_jobs: Box::new(lifecycle.job_shutdown()),
+                    lifecycle: Arc::new(std::sync::Mutex::new(lifecycle)),
                 },
             );
             return Ok(status);
@@ -260,9 +276,13 @@ impl Agents {
             .ok_or("Open the matching agent session before submitting")?;
         let lifecycle = opened.lifecycle.clone();
         let prompt = string("text")?.to_owned();
+        if prompt.trim_start().starts_with('/') && p["images"].as_array().is_some_and(|v| !v.is_empty()) {
+            return Err("Send images with a message, not a slash command".into());
+        }
         let mut images = Self::attachments(p, &provider)?;
         let (answers, rx) = mpsc::sync_channel(1);
         let mut ui = Bridge {
+            generation: opened.generation.clone(),
             inputs,
             conn,
             instance,
@@ -294,7 +314,11 @@ impl Agents {
                     if cancel.load(Ordering::Acquire) {
                         return Err("Cancelled".into());
                     }
-                    let mut session = Session::open(&root, &path, true, provider, cancel)?;
+                    // A broken transcript or rejected new hook config must never prevent stopping an owned job.
+                    if let Some(result) = lifecycle.job_control(&prompt) {
+                        return ui.local(&result?);
+                    }
+                    let mut session = lifecycle.resume_turn(&root, &path, provider, cancel)?;
                     ui.status(session.status())?;
                     let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
                     session.configure(config.as_deref(), &mut ui)?;
@@ -315,6 +339,7 @@ impl Agents {
     }
 }
 struct Bridge {
+    generation: Arc<AtomicBool>,
     inputs: UnboundedSender<Input>,
     conn: u64,
     instance: u64,
@@ -351,6 +376,22 @@ impl Bridge {
     }
 }
 impl Ui for Bridge {
+    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
+        let inputs = self.inputs.downgrade();
+        let mut event = Event {
+            turn: self.generation.clone(),
+            conn: self.conn,
+            id: self.tasks.session_id.clone(),
+            instance: self.instance,
+            data: Value::Null,
+        };
+        Box::new(move |text| {
+            event.data = json!({"kind":"job","text":text});
+            if let Some(tx) = inputs.upgrade() {
+                let _ = tx.send(Input::Agent(event));
+            }
+        })
+    }
     fn status(&mut self, status: Value) -> Result<(), String> {
         self.event(status)
     }
