@@ -165,9 +165,7 @@ fn identifier(name: &str) -> bool {
 fn canonical_name(name: &str) -> &str {
     match name {
         "Task" => "Agent",
-        "KillShell" => "TaskStop",
-        "AgentOutputTool" | "BashOutputTool" => "TaskOutput",
-        _ => name,
+        _ => crate::process::background::tools::canonical(name),
     }
 }
 

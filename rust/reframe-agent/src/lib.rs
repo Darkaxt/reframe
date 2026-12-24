@@ -371,6 +371,9 @@ impl Session {
         let input = if name == "Exec" && refusal.is_none() {
             normalized = process::execute::prepare(&self.root, input)?;
             &normalized
+        } else if matches!(name, "TaskOutput" | "TaskStop") {
+            normalized = process::background::tools::normalize(name, input, !child && ui.interactive())?;
+            &normalized
         } else if transition {
             if child || !ui.interactive() {
                 return Err("Plan transitions require an interactive main session".into());
@@ -414,6 +417,7 @@ impl Session {
                     self.active()?;
                     question::result(qs, reply)
                 }),
+                "TaskOutput" | "TaskStop" => self.jobs.task(name, input, &self.cancel, ui),
                 "Bash" | "PowerShell" | "Exec" => process::execute::run(self, name, input, ui, &mut launched),
                 "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => {
                     self.files.run_cancellable(&self.root, name, input, &self.cancel)
@@ -593,7 +597,7 @@ impl Session {
         let mut text_left = 1024 * 1024usize;
         let initial_mode = self.history.plan.active;
         for call in calls {
-            let name = call["name"].as_str().ok_or("Missing tool name")?;
+            let name = process::background::tools::canonical(call["name"].as_str().ok_or("Missing tool name")?);
             let result = if self.history.plan.active != initial_mode {
                 Err("Plan mode changed; submit remaining actions separately under the new mode".into())
             } else if tools.iter().any(|s| s["name"] == name) || name == "Exec" && self.direct_refusal(child).is_some()
@@ -792,6 +796,9 @@ impl Session {
         tools.push(repomap::schema());
         tools.push(history::snip::schema());
         tools.extend(process::execute::schemas(ui.interactive()));
+        if ui.interactive() && process::background::enabled() {
+            tools.extend(process::background::tools::schemas());
+        }
         tools.push(schema(
             "Agent",
             "prompt",

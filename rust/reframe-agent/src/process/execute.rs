@@ -130,7 +130,9 @@ pub(crate) fn run(
     let background = background::requested(input)?;
     let (cmd, duration) = build(&session.root, name, input)?;
     if !background {
-        return one_shot(cmd, None, Instant::now() + duration, &session.cancel).map(combine);
+        return one_shot(cmd, None, Instant::now() + duration, &session.cancel)
+            .map(|streams| redact::output(&combine(streams)))
+            .map_err(|e| redact::output(&e));
     }
     if !ui.interactive() {
         return Err("Background commands require an interactive owner".into());
@@ -139,12 +141,12 @@ pub(crate) fn run(
     let id = session.jobs.launch(
         cmd,
         name,
-        limit,
+        (input, limit),
         &session.cancel,
         session.history.lease.clone(),
         ui.job_notice(),
     )?;
-    let receipt=format!("Background job {id} started; {}. Ends when the chat closes or host restarts. Not a completion result. User controls: /jobs {id} or /jobs stop {id}. Do not repeat.",background::deadline(limit));
+    let receipt=format!("Background job {id} started; {}. Ends when the chat closes or host restarts. Not a completion result. Use TaskOutput or TaskStop with task_id {id}. User controls: /jobs {id} or /jobs stop {id}. Do not repeat.",background::deadline(limit));
     *launched = Some(id);
     Ok(receipt)
 }

@@ -131,6 +131,7 @@ sealed partial class ShellController
         agentContexts.Remove(id);
         agentPreviews.Remove(id);
         jobNotices.Remove(id);
+        taskWaits.Remove(id);
         jobResults.Remove(id);
         HostSessions.Remove(id);
         LeaveOlderHost(id);

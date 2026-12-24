@@ -23,11 +23,13 @@ sealed partial class ShellController
 
     readonly Dictionary<string, string> agentPreviews = [];
     readonly Dictionary<string, string> jobNotices = [];
+    readonly Dictionary<string, string> taskWaits = [];
     readonly Dictionary<string, string> jobResults = [];
     internal static bool IsJobCommand(string text) => text == "/jobs" || text.StartsWith("/jobs ", StringComparison.Ordinal);
     public string AgentPreview(string sessionId)
     {
         var preview = agentPreviews.GetValueOrDefault(sessionId, "");
+        if (taskWaits.TryGetValue(sessionId, out var waiting)) preview += "\n" + waiting;
         if (jobResults.TryGetValue(sessionId, out var output)) preview += "\n" + output;
         return jobNotices.TryGetValue(sessionId, out var notice) ? notice + "\n" + preview : preview;
     }
@@ -91,6 +93,7 @@ sealed partial class ShellController
         startErrors.Remove(record.Id);
         agentPreviews.Remove(record.Id);
         jobNotices.Remove(record.Id);
+        taskWaits.Remove(record.Id);
         jobResults.Remove(record.Id);
         if (status is JsonObject metrics) AgentMetrics(record.Id, metrics);
         AgentStatus(record, instance, "idle");
@@ -99,7 +102,12 @@ sealed partial class ShellController
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
     {
         if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images);
-        if (!Writable || Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(sessionId, out var host)) return false;
+        if (!HostSessions.TryGetValue(sessionId, out var host))
+        {
+            jobResults[sessionId] = "No background commands: the chat is not open";
+            return true;
+        }
+        if (!Writable || Quitting || Connection is not { IsOpen: true, IsObserver: false } connection) return false;
         var request = new JsonObject { ["sessionId"] = sessionId, ["instance"] = host.Instance, ["args"] = text[5..] };
         string result;
         try { result = (string?)await connection.CallAsync("agent", "jobs", request) ?? "No result"; }
@@ -206,6 +214,12 @@ sealed partial class ShellController
                     ["sessionId"] = id, ["event"] = "OpenThread", ["payload"] = data["payload"]?.DeepClone(),
                 }});
                 break;
+            case "task_wait":
+                taskWaits[id] = "Waiting for background job " + (string?)data["task_id"] + "…";
+                break;
+            case "task_wait_end":
+                taskWaits.Remove(id);
+                break;
             case "job":
                 if ((string?)data["text"] is { } notice)
                 {
@@ -234,6 +248,7 @@ sealed partial class ShellController
                 _ = ControlAgentAsync(id, question ? "respond" : "answer", reply);
                 break;
             case "done":
+                taskWaits.Remove(id);
                 if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
                 else if ((string?)data["local"] is { } local) agentPreviews[id] = local;
                 else agentPreviews.Remove(id);
@@ -249,7 +264,12 @@ sealed partial class ShellController
         var plan = (string?)data["name"] == "ExitPlanMode" ? (string?)data["input"]?["plan"] : null;
         var background = (string?)data["name"] is "Bash" or "PowerShell" or "Exec"
             && data["input"] is JsonObject input && input["run_in_background"] is JsonValue flag && flag.TryGetValue<bool>(out var requested) && requested;
-        var title = background ? "Allow background command once?" : plan is null ? "Allow agent action once?" : "Approve plan and leave plan mode?";
+        var title = (string?)data["name"] switch
+        {
+            "TaskStop" => "Stop this background command and its descendants?",
+            "TaskOutput" => "Share background output with the model?",
+            _ => background ? "Allow background command once?" : plan is null ? "Allow agent action once?" : "Approve plan and leave plan mode?",
+        };
         var dialog = new Window { Owner = owner, Title = title, Width = 680, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var panel = new DockPanel { Margin = new Thickness(16) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };

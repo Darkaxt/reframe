@@ -358,6 +358,7 @@ fn supervise(
 
 pub(crate) mod background;
 pub(crate) mod execute;
+mod redact;
 
 fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {
     let (tx, rx) = mpsc::sync_channel(4);

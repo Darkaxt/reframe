@@ -21,6 +21,12 @@ struct Console {
     interactive: bool,
 }
 impl Ui for Console {
+    fn status(&mut self, data: Value) -> Result<(), String> {
+        if data["kind"] == "task_wait" {
+            eprintln!("Waiting for background job {}", data["task_id"]);
+        }
+        Ok(())
+    }
     fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
         Box::new(|notice| eprintln!("\n{notice}. Use /jobs ID for output."))
     }

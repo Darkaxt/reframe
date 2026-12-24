@@ -1,6 +1,7 @@
 //! Explicit background launches, adapted from Twigpine/OpenClaude 2fb88b8
 //! src/tasks/LocalShellTask/LocalShellTask.tsx. One registry per open instance.
 use super::*;
+pub(crate) mod tools;
 use std::{
     collections::VecDeque,
     fs::File,
@@ -48,6 +49,8 @@ struct Job {
 struct State {
     cancel: AtomicBool,
     result: Mutex<Option<(Duration, Result<()>)>>,
+    changed: std::sync::Condvar,
+    exit_code: std::sync::OnceLock<i32>,
     out: Arc<Mutex<Tail>>,
     err: Arc<Mutex<Tail>>,
 }
@@ -105,8 +108,16 @@ fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Resu
             break Err("process deadline exceeded".into());
         }
         match child.0.try_wait() {
-            Ok(Some(exit)) if exit.success() => break Ok(()),
-            Ok(Some(exit)) => break Err(format!("process exited with {exit}")),
+            Ok(Some(exit)) => {
+                if let Some(code) = exit.code() {
+                    let _ = state.exit_code.set(code);
+                }
+                break if exit.success() {
+                    Ok(())
+                } else {
+                    Err(format!("process exited with {exit}"))
+                };
+            }
             Err(e) => break Err(io_error(e)),
             Ok(None) => thread::sleep(TICK),
         }
@@ -166,11 +177,11 @@ impl Job {
             let err = self.state.err.lock().unwrap().text();
             if !out.is_empty() {
                 text.push('\n');
-                text.push_str(&out);
+                text.push_str(&redact::tail(&out, 30 * 1024));
             }
             if !err.is_empty() {
                 text.push_str("\n[stderr]\n");
-                text.push_str(&err);
+                text.push_str(&redact::tail(&err, 30 * 1024));
             }
         }
         text
@@ -208,11 +219,12 @@ impl Jobs {
         &self,
         mut cmd: Command,
         tool: &str,
-        limit: Option<Duration>,
+        request: (&Value, Option<Duration>),
         turn: &AtomicBool,
         lease: Arc<File>,
         notify: Box<dyn FnOnce(String) + Send>,
     ) -> Result<String> {
+        let (input, limit) = request;
         let mut registry = self.lock();
         if registry.closed {
             return Err("Background owner closed".into());
@@ -223,11 +235,26 @@ impl Jobs {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let label = format!("{id} {tool}");
-        let command = std::iter::once(cmd.get_program())
-            .chain(cmd.get_args())
-            .map(|a| format!("{a:?}"))
-            .collect::<Vec<_>>()
-            .join(" ");
+        let command = if tool == "Exec" {
+            format!("{} {}", input["executable"].as_str().unwrap_or_default(), input["args"])
+        } else {
+            input["command"].as_str().unwrap_or_default().to_owned()
+        };
+        let mut line = String::new();
+        for ch in redact::output(&command).chars() {
+            match ch {
+                '\n' | '\r' | '\t' => line.push(' '),
+                '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' => {
+                    line.push_str(&format!("\\u{:04X}", ch as u32))
+                }
+                c if c.is_control() => line.push_str(&format!("\\u{:04X}", c as u32)),
+                c => line.push(c),
+            }
+            if line.len() > 240 {
+                break;
+            }
+        }
+        let command = line;
         let command = if command.len() > 240 {
             format!("{}…", &command[..command.floor_char_boundary(240)])
         } else {
@@ -245,6 +272,7 @@ impl Jobs {
                 drop(lease);
                 let message = format!("Background {label}: {}", status(&result));
                 *active.result.lock().unwrap() = Some((start.elapsed(), result));
+                active.changed.notify_all();
                 notify(message);
             })
             .map_err(io_error)?;
