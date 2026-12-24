@@ -872,6 +872,16 @@ sealed partial class ChatView : Border
         if (view.VerticalOffset < view.ScrollableHeight - 1)
             throw new InvalidOperationException("Cannot reach the last RepoMap entry.");
         DiagCapture.Save(popup, chat, dir, "agent-repomap-last");
+
+        // The chat can outlive its host entry during teardown. Exercise the real local dispatch.
+        var shell = new ShellController();
+        if (!await shell.SendAgentAsync("closed", "/jobs")) throw new InvalidOperationException("Closed chat rejected /jobs");
+        local = shell.AgentPreview("closed");
+        chat.Sent("/jobs", 0);
+        await chat.Dispatcher.InvokeAsync(chat.UpdateLayout, DispatcherPriority.ApplicationIdle);
+        if (chat.pendingView is not null || !chat.preview.IsVisible || chat.preview.Text.Trim() != "No background commands: the chat is not open")
+            throw new InvalidOperationException("Closed chat lost the local job result.");
+        DiagCapture.Save(popup, chat, dir, "agent-jobs-closed");
         chat.timer.Stop();
     }
 
