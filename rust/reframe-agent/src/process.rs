@@ -831,10 +831,6 @@ impl Extensions {
 
     pub fn hook(&mut self, event: &str, payload: &Value, cancel: &AtomicBool) -> Result<HookOutput> {
         let mut output = HookOutput::default();
-        let mut hooks = self.hooks.iter().filter(|h| h.event == event).peekable();
-        if hooks.peek().is_none() {
-            return Ok(output);
-        }
         let discriminator = [
             "tool_name",
             "source",
@@ -845,18 +841,30 @@ impl Extensions {
         ]
         .iter()
         .find_map(|key| payload.get(key).and_then(Value::as_str));
+        let mut hooks = Vec::new();
+        for hook in self.hooks.iter().filter(|h| h.event == event) {
+            if let Some(pattern) = &hook.matcher {
+                let name = discriminator.ok_or("missing event discriminator for scoped hook")?;
+                let matched = if payload.get("tool_name").is_some() {
+                    crate::permissions::matches_tool(pattern, name)
+                } else {
+                    pattern.is_match(name)
+                };
+                if !matched {
+                    continue;
+                }
+            }
+            hooks.push(hook);
+        }
+        if hooks.is_empty() {
+            return Ok(output);
+        }
         let mut input = payload.as_object().cloned().ok_or("expected hook payload object")?;
         input.insert("hook_event_name".into(), json!(event));
         let mut bytes = message_bytes(&Value::Object(input))?;
         bytes.push(b'\n');
         let overall = Instant::now() + Duration::from_secs(60);
         for hook in hooks {
-            if let Some(pattern) = &hook.matcher {
-                let name = discriminator.ok_or("missing event discriminator for scoped hook")?;
-                if !(pattern.is_match(name) || name == "Agent" && pattern.is_match("Task")) {
-                    continue;
-                }
-            }
             let until = overall.min(Instant::now() + hook.timeout);
             let cmd = shell_command(&self.root, "Bash", &hook.command)?;
             let (stdout, _) =

@@ -4,6 +4,9 @@ use crate::{Lifecycle, Provider, Session, Ui};
 struct Review(bool, mpsc::Sender<String>, Option<Arc<AtomicBool>>);
 impl Ui for Review {
     fn status(&mut self, data: Value) -> Result<()> {
+        if matches!(data["kind"].as_str(), Some("task_wait" | "task_wait_end")) {
+            let _ = self.1.send(data["kind"].as_str().unwrap().to_owned());
+        }
         if data["kind"] == "task_wait" {
             if let Some(cancel) = self.2.take() {
                 cancel.store(true, Ordering::Release);
@@ -174,6 +177,115 @@ fn commands_survive_turn_not_owner_and_hold_exclusive_lease() {
 }
 
 #[test]
+fn natural_exit_wins_over_pending_stop() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = root_path(temp.path()).unwrap();
+    for code in [0, 7] {
+        let mut cmd = shell_command(&root, "Bash", &format!("exit {code}")).unwrap();
+        let mut child = OwnedChild::spawn(&mut cmd).unwrap();
+        assert_eq!(child.0.wait().unwrap().code(), Some(code));
+        let state = State::default();
+        state.cancel.store(true, Ordering::Release);
+        let result = monitor(child, &state, None);
+        assert_eq!(state.exit_code.get(), Some(&code));
+        assert_eq!(status(&result), if code == 0 { "completed" } else { "failed" });
+    }
+}
+
+#[test]
+fn utf8_edges_survive_live_and_redacted_tail_cuts() {
+    let state = State::default();
+    for stream in [&state.out, &state.err] {
+        let mut tail = stream.lock().unwrap();
+        let emoji = "😀".as_bytes();
+        tail.append(&emoji[..3]);
+        assert!(tail.text(true).is_empty());
+        assert!(tail.text(false).contains('�'));
+        tail.append(&emoji[3..]);
+        assert_eq!(tail.text(true), "😀");
+        tail.append(b" TOKEN=");
+        for chunk in vec![b'x'; 30710].chunks(8192) {
+            tail.append(chunk);
+        }
+        let raw = tail.text(false);
+        assert!(!raw.contains('�') && raw.starts_with("[earlier bytes omitted]"));
+        let result = redact::tail(&raw, 15950);
+        assert!(result.ends_with("[REDACTED by Reframe]") && !result.contains('�'));
+        let model = redact::tail(&format!("😀{}", "y".repeat(15949)), 15950);
+        assert!(!model.contains('�') && model.ends_with(&"y".repeat(15949)));
+    }
+}
+
+#[test]
+fn legacy_matchers_veto_canonical_and_alias_requests_once() {
+    let temp = tempfile::tempdir().unwrap();
+    let root = temp.path();
+    let mut s = Session::open(
+        root,
+        &root.join(format!("{}.jsonl", uuid::Uuid::new_v4())),
+        false,
+        provider(),
+        Arc::default(),
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let mut ui = Review(true, tx, None);
+    let tools = tools::schemas();
+    for (name, matcher, canonical) in [
+        ("TaskStop", "KillShell", "TaskStop"),
+        ("KillShell", "^KillShell$", "TaskStop"),
+        ("TaskOutput", "AgentOutputTool", "TaskOutput"),
+        ("BashOutputTool", "BashOutputTool|TaskOutput", "TaskOutput"),
+    ] {
+        let command = r#"cat >> observed; printf '%s' '{"hookSpecificOutput":{"permissionDecision":"deny"}}'"#;
+        s.extensions = Extensions::open(
+            root,
+            &json!({"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":[{"type":"command","command":command}]}]}}),
+            &s.cancel,
+        )
+        .unwrap();
+        let input = if name == "KillShell" {
+            json!({"shell_id":"fixture"})
+        } else {
+            json!({"task_id":"fixture"})
+        };
+        let answer = json!({"content":[{"type":"tool_use","name":name,"id":"fixture","input":input}]});
+        let reply = s.results(&answer, &tools, &mut ui, false).unwrap();
+        assert!(reply["content"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("denied by PreToolUse"));
+        let payload: Value = serde_json::from_slice(&std::fs::read(root.join("observed")).unwrap()).unwrap();
+        assert_eq!(payload["tool_name"], canonical);
+        assert_eq!(payload["tool_input"]["task_id"], "fixture");
+        std::fs::remove_file(root.join("observed")).unwrap();
+    }
+}
+
+#[test]
+fn unrelated_hooks_do_not_serialize_oversized_escaped_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let cancel = AtomicBool::new(false);
+    for (name, data) in [("Grep", "\"".repeat(40000)), ("TaskOutput", "\u{1}".repeat(12000))] {
+        let payload = json!({"tool_name":name,"tool_response":data});
+        for matcher in ["Write", name] {
+            let mut ext = Extensions::open(
+                dir.path(),
+                &json!({"hooks":{"PostToolUse":[{"matcher":matcher,"hooks":[{"type":"command","command":"true"}]}]}}),
+                &cancel,
+            )
+            .unwrap();
+            let result = ext.hook("PostToolUse", &payload, &cancel);
+            if matcher == name {
+                assert!(result.err().unwrap().contains("process input exceeded limit"));
+            } else {
+                assert!(result.is_ok());
+            }
+        }
+    }
+}
+
+#[test]
 fn model_controls_are_owner_bound_and_wait_does_not_cancel() {
     let temp = tempfile::tempdir().unwrap();
     let root = temp.path();
@@ -197,6 +309,9 @@ fn model_controls_are_owner_bound_and_wait_does_not_cancel() {
         &json!({"command":"sleep 60 # λ","run_in_background":true}),
     );
     assert!(s.jobs.control("").unwrap().ends_with("sleep 60 # λ"));
+    let (progress_tx, progress) = mpsc::channel();
+    ui.1 = progress_tx;
+    let events = || progress.try_iter().collect::<Vec<_>>();
     let cancel = Arc::new(AtomicBool::new(false));
     ui.2 = Some(cancel.clone());
     let wait = tools::normalize("TaskOutput", &json!({"task_id":id}), true).unwrap();
@@ -204,6 +319,20 @@ fn model_controls_are_owner_bound_and_wait_does_not_cancel() {
         s.jobs.task("TaskOutput", &wait, &cancel, &mut ui).unwrap_err(),
         "Cancelled"
     );
+    assert_eq!(events(), ["task_wait", "task_wait_end"]);
+    let mut immediate = wait.clone();
+    immediate["timeout"] = json!(0);
+    let active = AtomicBool::new(false);
+    assert!(s
+        .jobs
+        .task("TaskOutput", &immediate, &active, &mut ui)
+        .unwrap()
+        .contains("timeout"));
+    assert_eq!(events(), ["task_wait", "task_wait_end"]);
+    assert!(Jobs::default()
+        .task("TaskOutput", &immediate, &active, &mut ui)
+        .is_err());
+    assert!(events().is_empty());
     assert!(tools::normalize("TaskStop", &json!({"task_id":id,"extra":null}), true).is_err());
     let read = json!({"task_id":id,"block":false});
     let stop = json!({"shell_id":id});
@@ -215,6 +344,11 @@ fn model_controls_are_owner_bound_and_wait_does_not_cancel() {
     for (input, expected) in [(read, "not_ready"), (json!({"task_id":id,"timeout":1}), "timeout")] {
         let response = s.call("TaskOutput", &input, "snapshot", &mut ui, false).unwrap();
         assert!(response.as_str().unwrap().contains(expected));
+        if expected == "timeout" {
+            assert_eq!(events(), ["task_wait", "task_wait_end"]);
+        } else {
+            assert!(events().is_empty());
+        }
     }
     let response = s.call("TaskStop", &stop, "stop", &mut ui, false).unwrap();
     assert!(response.as_str().unwrap().contains(&id));
@@ -222,6 +356,7 @@ fn model_controls_are_owner_bound_and_wait_does_not_cancel() {
         .call("TaskOutput", &json!({"task_id":id}), "read", &mut ui, false)
         .unwrap();
     assert!(response.as_str().unwrap().contains("<status>killed</status>"));
+    assert_eq!(events(), ["task_wait", "task_wait_end"]);
     let id = launch(
         &mut s,
         &mut ui,

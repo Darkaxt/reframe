@@ -12,14 +12,6 @@ pub(crate) fn schemas() -> [Value; 2] {
     ]
 }
 
-pub(crate) fn canonical(name: &str) -> &str {
-    match name {
-        "AgentOutputTool" | "BashOutputTool" => "TaskOutput",
-        "KillShell" => "TaskStop",
-        _ => name,
-    }
-}
-
 pub(crate) fn normalize(name: &str, input: &Value, interactive_main: bool) -> Result<Value> {
     if !interactive_main || !enabled() {
         return Err("Background controls require an interactive main session".into());
@@ -87,6 +79,9 @@ impl Jobs {
             }
             job.join();
             let end = job.state.result.lock().unwrap();
+            if job.state.exit_code.get().is_some() {
+                return Err("Task already finished; inspect TaskOutput for its exit code".into());
+            }
             if !matches!(&*end, Some((_,Err(e))) if e=="process cancelled") {
                 return Err("Stop not confirmed; inspect TaskOutput before taking further action".into());
             }
@@ -94,16 +89,19 @@ impl Jobs {
         }
         let block = input["block"] == true;
         let until = Instant::now() + Duration::from_millis(input["timeout"].as_u64().ok_or("Missing timeout")?);
-        let mut heartbeat = None;
+        if block {
+            let _ = ui.status(json!({"kind":"task_wait","task_id":id}));
+        }
+        let mut heartbeat = Instant::now() + Duration::from_secs(30);
         let mut guard = job.state.result.lock().unwrap();
         while block && guard.is_none() && Instant::now() < until {
             if cancel.load(Ordering::Acquire) {
                 break;
             }
-            if heartbeat.is_none_or(|next| Instant::now() >= next) {
+            if Instant::now() >= heartbeat {
                 drop(guard);
                 let _ = ui.status(json!({"kind":"task_wait","task_id":id}));
-                heartbeat = Some(Instant::now() + Duration::from_secs(30));
+                heartbeat = Instant::now() + Duration::from_secs(30);
                 guard = job.state.result.lock().unwrap();
                 continue;
             }
@@ -113,7 +111,7 @@ impl Jobs {
                 .min(Duration::from_millis(100));
             guard = job.state.changed.wait_timeout(guard, slice).unwrap().0;
         }
-        if heartbeat.is_some() {
+        if block {
             drop(guard);
             let _ = ui.status(json!({"kind":"task_wait_end"}));
             guard = job.state.result.lock().unwrap();
@@ -143,9 +141,10 @@ impl Jobs {
                 reply.push_str(&format!("\n\n<error>{error}</error>"));
             }
         }
+        let live = guard.is_none();
         drop(guard);
-        let stdout = job.state.out.lock().unwrap().text();
-        let stderr = job.state.err.lock().unwrap().text();
+        let stdout = job.state.out.lock().unwrap().text(live);
+        let stderr = job.state.err.lock().unwrap().text(live);
         let output = execute::combine((redact::tail(&stdout, 15950), redact::tail(&stderr, 15950)));
         if !output.trim().is_empty() {
             reply.push_str(&format!("\n\n<output>\n{}\n</output>", output.trim_end()));

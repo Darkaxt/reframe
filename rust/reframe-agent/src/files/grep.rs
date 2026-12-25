@@ -30,6 +30,7 @@ struct Page {
     rows: usize,
     total: usize,
     more: bool,
+    previous_group: bool,
     partial: bool,
     text: String,
 }
@@ -43,6 +44,7 @@ impl Page {
             rows: 0,
             total: 0,
             more: false,
+            previous_group: false,
             partial,
             text: String::new(),
         })
@@ -68,6 +70,55 @@ impl Page {
         self.rows += 1;
         self.total += count;
         true
+    }
+    fn content(
+        &mut self,
+        content: &str,
+        hits: &[bool],
+        label: std::path::Display<'_>,
+        (before, after): (usize, usize),
+        numbered: bool,
+        cancel: &AtomicBool,
+    ) -> Result<bool, String> {
+        let mut matches = hits
+            .iter()
+            .enumerate()
+            .filter_map(|(i, hit)| hit.then_some(i))
+            .peekable();
+        let mut until = 0;
+        let mut separated = true;
+        for (i, line) in content.lines().enumerate() {
+            active(cancel)?;
+            if hits[i] {
+                matches.next();
+                until = (i + 1).saturating_add(after);
+            } else if i >= until && matches.peek().is_none_or(|next| *next > i.saturating_add(before)) {
+                separated = true;
+                continue;
+            }
+            if separated && self.previous_group && (before != 0 || after != 0) && !self.emit("--", 0) {
+                return Ok(false);
+            }
+            separated = false;
+            self.previous_group = true;
+            let sep = if hits[i] { ':' } else { '-' };
+            let line = if line.len() <= 500 {
+                line
+            } else if hits[i] {
+                "[Omitted long matching line]"
+            } else {
+                "[Omitted long context line]"
+            };
+            let row = if numbered {
+                format!("{label}{sep}{}{sep}{line}", i + 1)
+            } else {
+                format!("{label}{sep}{line}")
+            };
+            if !self.emit(&row, 0) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
     fn finish(self, mode: &str) -> String {
         let mut info = Vec::new();
@@ -164,14 +215,24 @@ fn type_filter(kind: &str) -> Result<globset::GlobSet, String> {
 }
 
 // Track lines, not copies of their text. A multi-line match marks every line it touches.
+// A line anchor may end a real unterminated record. Spanning searches never
+// get an extra zero-width result after the buffer, including on an empty file.
+fn real_match(content: &str, m: &regex::Match<'_>, spanning: bool) -> bool {
+    m.start() < content.len() || (!spanning && !content.is_empty() && !content.ends_with('\n'))
+}
+
 pub(super) fn matching_lines(
     content: &str,
     regex: &regex::Regex,
     multiline: bool,
+    spanning: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<bool>, String> {
     let mut hits = Vec::new();
-    let mut spans = regex.find_iter(content).peekable();
+    let mut spans = regex
+        .find_iter(content)
+        .take_while(|m| real_match(content, m, spanning))
+        .peekable();
     let mut end = 0;
     for line in content.split_inclusive('\n') {
         active(cancel)?;
@@ -209,13 +270,16 @@ fn count_matches(
 ) -> Result<usize, String> {
     if spans {
         let mut n = 0;
-        for _ in regex.find_iter(content) {
+        for hit in regex.find_iter(content) {
             active(cancel)?;
+            if hit.start() == content.len() {
+                break;
+            }
             n += 1;
         }
         Ok(n)
     } else {
-        Ok(matching_lines(content, regex, multiline, cancel)?
+        Ok(matching_lines(content, regex, multiline, false, cancel)?
             .into_iter()
             .filter(|hit| *hit)
             .count())
@@ -265,7 +329,7 @@ pub(super) fn run(
     }
     let numbered = flag(input, "-n", true)?;
     let mut page = Page::new(input, scan.partial)?;
-    let count_spans = mode == "count" && multiline && can_span(pattern)?;
+    let count_spans = multiline && can_span(pattern)?;
     scan.files.sort_by(|a, b| a.0.cmp(&b.0));
     let mut remaining = MAX_SCAN_BYTES;
 
@@ -309,7 +373,9 @@ pub(super) fn run(
         let label = path.strip_prefix(&workspace.canonical).unwrap_or(&path).display();
         if mode == "files_with_matches" {
             let found = if multiline {
-                regex.is_match(content)
+                regex
+                    .find(content)
+                    .is_some_and(|m| real_match(content, &m, count_spans))
             } else {
                 content
                     .lines()
@@ -328,38 +394,9 @@ pub(super) fn run(
             }
             continue;
         }
-        let hits = matching_lines(content, &regex, multiline, cancel)?;
-        let mut matches = hits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, hit)| hit.then_some(i))
-            .peekable();
-        let mut until = 0;
-        for (i, line) in content.lines().enumerate() {
-            active(cancel)?;
-            if hits[i] {
-                matches.next();
-                until = (i + 1).saturating_add(after);
-            } else if i >= until && matches.peek().is_none_or(|next| *next > i.saturating_add(before)) {
-                continue;
-            }
-            let sep = if hits[i] { ':' } else { '-' };
-            let line = if line.len() <= 500 {
-                line
-            } else if hits[i] {
-                "[Omitted long matching line]"
-            } else {
-                "[Omitted long context line]"
-            };
-            let row = if numbered {
-                format!("{label}{sep}{}{sep}{line}", i + 1)
-            } else {
-                format!("{label}{sep}{line}")
-            };
-            if !page.emit(&row, 0) {
-                active(cancel)?;
-                return Ok(page.finish(mode));
-            }
+        let hits = matching_lines(content, &regex, multiline, count_spans, cancel)?;
+        if !page.content(content, &hits, label, (before, after), numbered, cancel)? {
+            break;
         }
     }
     active(cancel)?;

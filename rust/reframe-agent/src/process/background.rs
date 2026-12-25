@@ -68,9 +68,24 @@ impl Tail {
         }
         self.bytes.extend(data);
     }
-    fn text(&self) -> String {
+    fn text(&self, live: bool) -> String {
         let bytes: Vec<_> = self.bytes.iter().copied().collect();
-        let text = String::from_utf8_lossy(&bytes);
+        let mut raw = bytes.as_slice();
+        if self.truncated {
+            // A valid scalar loses at most three continuation bytes at the front.
+            let skip = raw.iter().take(3).take_while(|&&b| b & 0xc0 == 0x80).count();
+            raw = &raw[skip..];
+        }
+        if live {
+            // Inspect just the final scalar, even if earlier bytes are invalid.
+            let start = raw.len().saturating_sub(3);
+            if let Some(i) = raw[start..].iter().rposition(|b| b & 0xc0 != 0x80) {
+                if std::str::from_utf8(&raw[start + i..]).is_err_and(|e| e.error_len().is_none()) {
+                    raw = &raw[..start + i];
+                }
+            }
+        }
+        let text = String::from_utf8_lossy(raw);
         // Bound the UTF-8 reply even for arbitrary binary output.
         let offset = text.ceil_char_boundary(text.len().saturating_sub(30 * 1024));
         let marker = if self.truncated || offset != 0 {
@@ -97,30 +112,40 @@ fn drain(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<Tail>>) -> Result
         })
         .map_err(io_error)
 }
+fn natural_exit(state: &State, exit: std::process::ExitStatus) -> Result<()> {
+    if let Some(code) = exit.code() {
+        let _ = state.exit_code.set(code);
+    }
+    if exit.success() {
+        Ok(())
+    } else {
+        Err(format!("process exited with {exit}"))
+    }
+}
 fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Result<()> {
     let out = drain(child.0.stdout.take().unwrap(), state.out.clone())?;
     let err = drain(child.0.stderr.take().unwrap(), state.err.clone())?;
+    // A natural exit can win even after the last live poll. Confirm termination
+    // against the root handle and our job exit code, not just an empty tree.
+    const STOP_CODE: u32 = 0xE0520001;
     let result = loop {
+        match child.0.try_wait() {
+            Ok(Some(exit)) => break natural_exit(state, exit),
+            Err(e) => break Err(io_error(e)),
+            Ok(None) => {}
+        }
         if state.cancel.load(Ordering::Acquire) {
-            break Err("process cancelled".into());
+            let terminated = child.terminate_tree(STOP_CODE).map_err(io_error)?;
+            let exit = child.0.wait().map_err(io_error)?;
+            if terminated && exit.code() == Some(STOP_CODE as i32) {
+                break Err("process cancelled".into());
+            }
+            break natural_exit(state, exit);
         }
         if until.is_some_and(|time| Instant::now() >= time) {
             break Err("process deadline exceeded".into());
         }
-        match child.0.try_wait() {
-            Ok(Some(exit)) => {
-                if let Some(code) = exit.code() {
-                    let _ = state.exit_code.set(code);
-                }
-                break if exit.success() {
-                    Ok(())
-                } else {
-                    Err(format!("process exited with {exit}"))
-                };
-            }
-            Err(e) => break Err(io_error(e)),
-            Ok(None) => thread::sleep(TICK),
-        }
+        thread::sleep(TICK);
     };
     // Close all writers, including grandchildren, before waiting for EOF.
     child.settle().map_err(io_error)?;
@@ -169,12 +194,13 @@ impl Job {
             self.command
         );
         if detail {
+            let live = result.is_none();
             if let Some((_, Err(e))) = result {
                 text.push('\n');
                 text.push_str(&e);
             }
-            let out = self.state.out.lock().unwrap().text();
-            let err = self.state.err.lock().unwrap().text();
+            let out = self.state.out.lock().unwrap().text(live);
+            let err = self.state.err.lock().unwrap().text(live);
             if !out.is_empty() {
                 text.push('\n');
                 text.push_str(&redact::tail(&out, 30 * 1024));

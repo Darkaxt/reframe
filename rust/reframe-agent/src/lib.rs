@@ -597,7 +597,7 @@ impl Session {
         let mut text_left = 1024 * 1024usize;
         let initial_mode = self.history.plan.active;
         for call in calls {
-            let name = process::background::tools::canonical(call["name"].as_str().ok_or("Missing tool name")?);
+            let name = permissions::canonical_name(call["name"].as_str().ok_or("Missing tool name")?);
             let result = if self.history.plan.active != initial_mode {
                 Err("Plan mode changed; submit remaining actions separately under the new mode".into())
             } else if tools.iter().any(|s| s["name"] == name) || name == "Exec" && self.direct_refusal(child).is_some()

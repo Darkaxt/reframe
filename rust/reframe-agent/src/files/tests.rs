@@ -355,7 +355,7 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
         "Cancelled"
     );
     assert_eq!(
-        grep::matching_lines("was", &regex::Regex::new("was").unwrap(), false, &cancel).unwrap_err(),
+        grep::matching_lines("was", &regex::Regex::new("was").unwrap(), false, false, &cancel).unwrap_err(),
         "Cancelled"
     );
     assert_eq!(fs::read(&path).unwrap(), b"was changed");
@@ -363,6 +363,42 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
     files.run(root, "Write", &write).unwrap();
     assert!(files.run(root, "Write", &write).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+#[test]
+fn grep_pages_context_separators_and_ignores_synthetic_eof() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let a = root.join("a.txt");
+    fs::write(&a, "hit\na\nb\nc\nhit\n").unwrap();
+    let grep = |input: Value| run(root, "Grep", &input).unwrap();
+    assert_eq!(
+        grep(json!({"pattern":"hit","output_mode":"content","context":1,"offset":2,"head_limit":2})),
+        "--\na.txt-4-c\n\n[Showing results with pagination = limit: 2, offset: 2]"
+    );
+    fs::write(root.join("b.txt"), "hit\n").unwrap();
+    for middle in ["a\n", "a\nb\n"] {
+        fs::write(&a, format!("hit\n{middle}hit\n")).unwrap();
+        let output = grep(json!({"pattern":"hit","output_mode":"content","context":1}));
+        assert_eq!(output.matches("\n--\n").count(), 1);
+        assert!(output.ends_with("\n--\nb.txt:1:hit"));
+    }
+    let search =
+        |pattern: &str, mode: &str| grep(json!({"pattern":pattern,"path":"a.txt","multiline":true,"output_mode":mode}));
+    fs::write(&a, "").unwrap();
+    for pattern in ["^$", "(?s).*?"] {
+        assert_eq!(search(pattern, "files_with_matches"), "No files found");
+        assert_eq!(search(pattern, "content"), "No matches found");
+        assert!(search(pattern, "count").starts_with("No matches found"));
+    }
+    for (text, n) in [("a\nb\n", 4), ("a\nb", 3)] {
+        fs::write(&a, text).unwrap();
+        assert!(search("(?s).*?", "count").starts_with(&format!("a.txt:{n}\n")));
+        assert_eq!(search("^$", "files_with_matches"), "No files found");
+        assert_eq!(search("b$", "content"), "a.txt:2:b");
+    }
+    fs::write(&a, "a\n\n").unwrap();
+    assert_eq!(search("^$", "content"), "a.txt:2:");
 }
 
 #[test]

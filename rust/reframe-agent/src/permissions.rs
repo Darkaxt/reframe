@@ -162,11 +162,24 @@ fn identifier(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
 }
 
-fn canonical_name(name: &str) -> &str {
-    match name {
-        "Task" => "Agent",
-        _ => crate::process::background::tools::canonical(name),
-    }
+const ALIASES: &[(&str, &str)] = &[
+    ("Task", "Agent"),
+    ("KillShell", "TaskStop"),
+    ("AgentOutputTool", "TaskOutput"),
+    ("BashOutputTool", "TaskOutput"),
+];
+pub(crate) fn canonical_name(name: &str) -> &str {
+    ALIASES
+        .iter()
+        .find_map(|&(alias, current)| (alias == name).then_some(current))
+        .unwrap_or(name)
+}
+pub(crate) fn matches_tool(pattern: &regex::Regex, name: &str) -> bool {
+    let name = canonical_name(name);
+    pattern.is_match(name)
+        || ALIASES
+            .iter()
+            .any(|&(alias, current)| current == name && pattern.is_match(alias))
 }
 
 #[cfg(test)]

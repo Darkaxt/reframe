@@ -85,11 +85,14 @@ impl OwnedChild {
     }
 
     pub fn settle(&self) -> io::Result<()> {
+        self.terminate_tree(1).map(|_| ())
+    }
+    pub(crate) fn terminate_tree(&self, code: u32) -> io::Result<bool> {
         if self.active()? == 0 {
-            return Ok(());
+            return Ok(false);
         }
         // SAFETY: only this owner's job, including descendants whose parent has exited.
-        if unsafe { TerminateJobObject(self.1.as_raw_handle(), 1) } == 0 {
+        if unsafe { TerminateJobObject(self.1.as_raw_handle(), code) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -99,7 +102,7 @@ impl OwnedChild {
             }
             std::thread::sleep(Duration::from_millis(10));
         }
-        Ok(())
+        Ok(true)
     }
 }
 impl Drop for OwnedChild {
