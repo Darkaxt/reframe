@@ -355,7 +355,7 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
         "Cancelled"
     );
     assert_eq!(
-        matching_lines("was", &regex::Regex::new("was").unwrap(), false, &cancel).unwrap_err(),
+        grep::matching_lines("was", &regex::Regex::new("was").unwrap(), false, &cancel).unwrap_err(),
         "Cancelled"
     );
     assert_eq!(fs::read(&path).unwrap(), b"was changed");
@@ -363,6 +363,56 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
     files.run(root, "Write", &write).unwrap();
     assert!(files.run(root, "Write", &write).is_err());
     assert_eq!(fs::read(&path).unwrap(), b"new");
+}
+
+#[test]
+fn grep_totals_follow_the_visible_page_not_the_entire_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    fs::write(root.join("a.txt"), "hit hit\nend\nhit\nend\n").unwrap();
+    fs::write(root.join("b.txt"), "hit\n").unwrap();
+    let grep = |input: Value| run(root, "Grep", &input).unwrap();
+    assert_eq!(
+        grep(json!({"pattern":"hit","path":"a.txt","output_mode":"count"})),
+        "a.txt:2\n\nFound 2 total occurrences across 1 file."
+    );
+    assert_eq!(
+        grep(json!({"pattern":"hit","output_mode":"count","head_limit":0})),
+        "a.txt:2\nb.txt:1\n\nFound 3 total occurrences across 2 files."
+    );
+    assert_eq!(
+        grep(json!({"pattern":"hit","output_mode":"count","offset":1,"head_limit":1})),
+        "b.txt:1\n\nFound 1 total occurrence across 1 file. with pagination = offset: 1"
+    );
+    assert_eq!(
+        grep(json!({"pattern":"hit","output_mode":"count","offset":2})),
+        "No matches found\n\nFound 0 total occurrences across 0 files. with pagination = offset: 2"
+    );
+    assert_eq!(
+        grep(json!({"pattern":"hit","head_limit":1})),
+        "Found 1 file limit: 1\na.txt"
+    );
+    assert_eq!(grep(json!({"pattern":"absent"})), "No files found");
+    for (pattern, count) in [("hit", 2), ("hit.*?end", 2), ("hit.*?", 3)] {
+        let result = grep(json!({"path":"a.txt","pattern":pattern,"output_mode":"count","multiline":true}));
+        assert!(result.starts_with(&format!("a.txt:{count}\n")), "{result}");
+    }
+    fs::write(root.join("large.txt"), "x".repeat(MAX_FILE + 1)).unwrap();
+    let partial = grep(json!({"pattern":"hit","output_mode":"count"}));
+    assert!(partial.ends_with(TRUNCATED) && partial.contains("Found 3 total occurrences"));
+    fs::write(
+        root.join("large.txt"),
+        format!("{}\n{}\nhit", "x".repeat(501), "hit".repeat(170)),
+    )
+    .unwrap();
+    let long = grep(json!({"pattern":"hit","path":"large.txt","output_mode":"content","-B":1}));
+    assert_eq!(
+        long,
+        "large.txt-1-[Omitted long context line]\nlarge.txt:2:[Omitted long matching line]\nlarge.txt:3:hit"
+    );
+    fs::write(root.join("large.txt"), "hit\n".repeat(32_000)).unwrap();
+    let bounded = grep(json!({"pattern":"hit","path":"large.txt","output_mode":"content","head_limit":0}));
+    assert!(bounded.len() <= MAX_OUTPUT && bounded.ends_with(TRUNCATED));
 }
 
 #[test]
@@ -375,16 +425,19 @@ fn grep_pages_context_after_filtering_and_multiline_matching() {
     let mut input = json!({"pattern":"start.*end","multiline":true,"type":"rust","glob":"*.rs,*.py !b.rs","context":1,"-C":2,"output_mode":"content"});
     assert_eq!(
         run(root, "Grep", &input).unwrap(),
-        "a.rs-1-before\na.rs:2:start\na.rs:3:end\na.rs-4-after\n"
+        "a.rs-1-before\na.rs:2:start\na.rs:3:end\na.rs-4-after"
     );
     input["offset"] = json!(1);
     input["head_limit"] = json!(2);
     assert_eq!(
         run(root, "Grep", &input).unwrap(),
-        format!("a.rs:2:start\na.rs:3:end\n{TRUNCATED}")
+        "a.rs:2:start\na.rs:3:end\n\n[Showing results with pagination = limit: 2, offset: 1]"
     );
     input["multiline"] = json!(false);
-    assert_eq!(run(root, "Grep", &input).unwrap(), "");
+    assert_eq!(
+        run(root, "Grep", &input).unwrap(),
+        "No matches found\n\n[Showing results with pagination = offset: 1]"
+    );
     let tools = crate::codex_schema::tools(&schemas(true));
     let spec = &tools.iter().find(|t| t["name"] == "Grep").unwrap()["parameters"]["properties"];
     assert_eq!(spec["pattern"]["type"], "string");

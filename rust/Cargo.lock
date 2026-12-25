@@ -660,6 +660,7 @@ dependencies = [
  "globset",
  "jpeg-encoder",
  "regex",
+ "regex-syntax",
  "serde_json",
  "sha2",
  "tempfile",

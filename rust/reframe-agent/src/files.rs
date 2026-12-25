@@ -1,7 +1,7 @@
 // Tool contracts adapted from https://github.com/Twigpine/openclaude at 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use globset::{GlobBuilder, GlobMatcher};
-use regex::RegexBuilder;
+mod grep;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -91,7 +91,7 @@ pub fn schemas(codex: bool) -> Vec<Value> {
         ),
         tool(
             "Grep",
-            "Search workspace UTF-8 files with Rust regex. Default files_with_matches; content supports line numbers (default on), context (-C or context overrides -A/-B), multiline enables dotall. Filter by type (e.g. rust, py, ts) or glob. Default 250 rows, offset skips rows. Hidden paths skipped; scan and output bounded.",
+            "Search workspace UTF-8 files with Rust regex. Default files_with_matches; content supports line numbers (default on), context (-C or context overrides -A/-B), multiline enables dotall. Filter by type (e.g. rust, py, ts) or glob. Counts and totals cover the returned page. Default 250 rows, offset skips rows, 0 head_limit removes pagination up to the 2000-row safety cap. Hidden paths skipped; scan and output bounded.",
             json!({
                 "pattern":string,"path":string,"glob":string,"-i":boolean,"-n":boolean,"head_limit":uint,"offset":uint,
                 "-A":uint,"-B":uint,"-C":uint,"context":uint,"multiline":boolean,"type":string,
@@ -771,80 +771,6 @@ pub(crate) fn repo_walk(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>,
     Ok(paths)
 }
 
-// GrepTool splits whitespace and non-braced comma lists into ordered -g overrides.
-fn grep_filters(input: &Value) -> Result<Vec<(bool, GlobMatcher)>, String> {
-    let mut filters = Vec::new();
-    if input.get("glob").is_some() {
-        let raw = text(input, "glob")?;
-        if raw.len() > 1024 {
-            return Err("Invalid glob length".into());
-        }
-        for group in raw.split_whitespace() {
-            for pat in group
-                .split(|c| c == ',' && !group.contains('{'))
-                .filter(|s| !s.is_empty())
-            {
-                filters.push((!pat.starts_with('!'), glob(pat.strip_prefix('!').unwrap_or(pat))?));
-            }
-        }
-    }
-    Ok(filters)
-}
-
-fn type_filter(kind: &str) -> Result<globset::GlobSet, String> {
-    let mut set = globset::GlobSetBuilder::new();
-    let mut found = false;
-    for &(names, patterns) in crate::default_types::DEFAULT_TYPES {
-        if kind == "all" || names.contains(&kind) {
-            found = true;
-            for pattern in patterns {
-                set.add(globset::Glob::new(pattern).map_err(|e| e.to_string())?);
-            }
-        }
-    }
-    if !found {
-        return Err(format!("Unknown file type: {kind}"));
-    }
-    set.build().map_err(|e| e.to_string())
-}
-
-// Track lines, not copies of their text. A multi-line match marks every line it touches.
-fn matching_lines(
-    content: &str,
-    regex: &regex::Regex,
-    multiline: bool,
-    cancel: &AtomicBool,
-) -> Result<Vec<bool>, String> {
-    let mut hits = Vec::new();
-    let mut spans = regex.find_iter(content).peekable();
-    let mut end = 0;
-    for line in content.split_inclusive('\n') {
-        active(cancel)?;
-        end += line.len();
-        if !multiline {
-            let line = line
-                .strip_suffix('\n')
-                .map_or(line, |s| s.strip_suffix('\r').unwrap_or(s));
-            hits.push(regex.is_match(line));
-            continue;
-        }
-        let mut hit = false;
-        while let Some(m) = spans.peek() {
-            if m.start() > end || (m.start() == end && line.ends_with('\n')) {
-                break;
-            }
-            hit = true;
-            if m.end() > end {
-                break;
-            }
-            spans.next();
-            active(cancel)?;
-        }
-        hits.push(hit);
-    }
-    Ok(hits)
-}
-
 fn search(workspace: &Workspace<'_>, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String, String> {
     let path = workspace.resolve(
         Path::new(if input.get("path").is_some() {
@@ -891,150 +817,7 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value, cancel: &AtomicB
         }
         return Ok(output.finish());
     }
-    if pattern.len() > 4096 {
-        return Err("Regex exceeds the pattern limit".into());
-    }
-    let filters = grep_filters(input)?;
-    let default_include = !filters.iter().any(|(include, _)| *include);
-    let types = input
-        .get("type")
-        .map(|_| type_filter(text(input, "type")?))
-        .transpose()?;
-    let base = path;
-    let multiline = flag(input, "multiline", false)?;
-    let (before, after) = if let Some(key) = ["context", "-C"].into_iter().find(|k| input.get(*k).is_some()) {
-        let both = number(input, key, 0)?;
-        (both, both)
-    } else {
-        (number(input, "-B", 0)?, number(input, "-A", 0)?)
-    };
-    let regex = RegexBuilder::new(pattern)
-        .multi_line(multiline)
-        .dot_matches_new_line(multiline)
-        .crlf(multiline)
-        .case_insensitive(flag(input, "-i", false)?)
-        .size_limit(1024 * 1024)
-        .dfa_size_limit(1024 * 1024)
-        .build()
-        .map_err(|e| e.to_string())?;
-    let mode = if input.get("output_mode").is_some() {
-        text(input, "output_mode")?
-    } else {
-        "files_with_matches"
-    };
-    if !matches!(mode, "files_with_matches" | "content" | "count") {
-        return Err("Invalid output_mode".into());
-    }
-    let numbered = flag(input, "-n", true)?;
-    let limit = match number(input, "head_limit", 250)? {
-        0 => MAX_ROWS,
-        n => n.min(MAX_ROWS),
-    };
-    let mut skip = number(input, "offset", 0)?;
-    let mut emitted = 0;
-    let mut emit = |row: &str| {
-        if skip > 0 {
-            skip -= 1;
-            return true;
-        }
-        if emitted == limit {
-            output.truncated = true;
-            return false;
-        }
-        emitted += 1;
-        output.line(row)
-    };
-    scan.files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut remaining = MAX_SCAN_BYTES;
-    let mut partial = false;
-    for (path, meta) in scan.files {
-        active(cancel)?;
-        let basename = Path::new(path.file_name().ok_or("Missing name")?);
-        let relative = path
-            .strip_prefix(&base)
-            .ok()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(basename);
-        if types.as_ref().is_some_and(|t| !t.is_match(basename))
-            || !filters
-                .iter()
-                .rev()
-                .find(|(_, m)| matches_glob(Some(m), relative))
-                .map_or(default_include, |(include, _)| *include)
-        {
-            continue;
-        }
-        if remaining == 0 {
-            partial = true;
-            break;
-        }
-        if meta.len() > remaining.min(MAX_FILE) as u64 {
-            partial = true;
-            continue;
-        }
-        let Ok(path) = workspace.resolve(&path, false) else {
-            partial = true;
-            continue;
-        };
-        let Ok(data) = bytes(&path, remaining.min(MAX_FILE)) else {
-            partial = true;
-            continue;
-        };
-        remaining -= data.len();
-        let Ok(content) = utf8(&data) else {
-            continue;
-        };
-        let label = path.strip_prefix(&workspace.canonical).unwrap_or(&path).display();
-        if mode == "files_with_matches" {
-            let found = if multiline {
-                regex.is_match(content)
-            } else {
-                content
-                    .lines()
-                    .any(|line| cancel.load(Ordering::Acquire) || regex.is_match(line))
-            };
-            active(cancel)?;
-            if found && !emit(&label.to_string()) {
-                break;
-            }
-            continue;
-        }
-        let hits = matching_lines(content, &regex, multiline, cancel)?;
-        if mode == "count" {
-            let count = hits.iter().filter(|hit| **hit).count();
-            if count > 0 && !emit(&format!("{label}:{count}")) {
-                break;
-            }
-            continue;
-        }
-        let mut matches = hits
-            .iter()
-            .enumerate()
-            .filter_map(|(i, hit)| hit.then_some(i))
-            .peekable();
-        let mut until = 0;
-        for (i, line) in content.lines().enumerate() {
-            active(cancel)?;
-            if hits[i] {
-                matches.next();
-                until = (i + 1).saturating_add(after);
-            } else if i >= until && matches.peek().is_none_or(|next| *next > i.saturating_add(before)) {
-                continue;
-            }
-            let sep = if hits[i] { ':' } else { '-' };
-            let row = if numbered {
-                format!("{label}{sep}{}{sep}{line}", i + 1)
-            } else {
-                format!("{label}{sep}{line}")
-            };
-            if !emit(&row) {
-                return Ok(output.finish());
-            }
-        }
-    }
-    active(cancel)?;
-    output.truncated |= partial;
-    Ok(output.finish())
+    grep::run(workspace, path, scan, input, pattern, cancel)
 }
 
 const MAX_READS: usize = 256;
