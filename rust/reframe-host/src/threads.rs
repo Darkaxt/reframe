@@ -181,6 +181,7 @@ fn answer_with_pending(
                 tools.push(inbox_tool());
                 tools.push(crate::worker::tool());
                 tools.push(crate::audit::tool());
+                tools.push(crate::stage::tool());
                 tools.extend(tasks::tools());
             }
             json!({ "tools": tools })
@@ -234,6 +235,13 @@ fn answer_with_pending(
                 true,
                 "Reframe gave this thread no inbox: read the file the message names.",
             ),
+        },
+        "tools/call" if message["params"]["name"] == "update_stage" => match tasks {
+            Some(tasks) => match crate::stage::call(tasks, &message["params"]["arguments"]) {
+                Ok(text) => text_result(false, &text),
+                Err(text) => text_result(true, &text),
+            },
+            None => text_result(true, "Reframe did not give this thread a stage cache."),
         },
         "tools/call" if message["params"]["name"] == "request_audit" => match tasks {
             Some(tasks) => {

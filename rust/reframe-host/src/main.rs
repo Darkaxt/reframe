@@ -15,6 +15,7 @@ compile_error!("reframe-host runs on Windows (ConPTY); elsewhere reframe uses it
 mod agyhook;
 mod audit;
 mod claude_quota;
+mod cli_request;
 mod cron;
 mod deleteguard;
 mod files;
@@ -30,6 +31,7 @@ mod protocol;
 mod quota;
 mod services;
 mod size_report;
+mod stage;
 mod statusline;
 mod tasks;
 mod threads;
@@ -62,6 +64,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some(reframe_services::spawn_plan::AGY_HOOK_ARG) {
         std::process::exit(agyhook::run(&args[2..]));
+    }
+    if args.get(1).map(String::as_str) == Some(reframe_services::spawn_plan::STAGE_RECALL_ARG) {
+        std::process::exit(statusline::stage_recall(&args[2..]));
     }
     let Some(dir) = std::env::var_os("REFRAME_PTYHOST_DIR").map(PathBuf::from) else {
         std::process::exit(2);
@@ -111,8 +116,18 @@ async fn run(files: Files, mut config: Config) -> i32 {
 
     let (hook_tx, mut hook_rx) = mpsc::unbounded_channel();
     let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let quota = std::sync::Arc::new(hooks::QuotaNotes::new(files.quota_file()));
-    config.hooks_port = match hooks::start(config.hooks_token.clone(), hook_tx, attached.clone(), Some(quota)).await {
+    let quota_file = files.quota_file();
+    let profile = quota_file.parent().unwrap_or(&quota_file).to_path_buf();
+    let quota = std::sync::Arc::new(hooks::QuotaNotes::new(quota_file));
+    config.hooks_port = match hooks::start(
+        config.hooks_token.clone(),
+        hook_tx,
+        attached.clone(),
+        Some(quota),
+        profile,
+    )
+    .await
+    {
         Ok(port) => port,
         Err(error) => {
             files.log("hook endpoint failed", json!({ "error": error.to_string() }));

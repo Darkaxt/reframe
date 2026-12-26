@@ -28,6 +28,23 @@ pub fn relay(args: &[String]) -> i32 {
     run(&command, &input)
 }
 
+pub(crate) fn stage_recall(args: &[String]) -> i32 {
+    if let [url, token] = args {
+        let mut input = Vec::new();
+        if std::io::stdin().take(MAX_INPUT).read_to_end(&mut input).is_ok() {
+            if let Some(answer) = post_for_answer(url, token, &input) {
+                if serde_json::from_str::<serde_json::Value>(&answer)
+                    .ok()
+                    .is_some_and(|json| json["hookSpecificOutput"]["additionalContext"].is_string())
+                {
+                    let _ = writeln!(std::io::stdout().lock(), "{answer}");
+                }
+            }
+        }
+    }
+    0
+}
+
 /// `http://127.0.0.1:<port><path>` only: the host's own hook server.
 fn split_url(url: &str) -> Option<(u16, &str)> {
     let rest = url.strip_prefix("http://127.0.0.1:")?;

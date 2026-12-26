@@ -52,6 +52,7 @@ fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
         "s",
         None,
         None,
+        None,
         provider_settings(None, Some(&tiers), None),
     ))
     .unwrap();
@@ -69,6 +70,7 @@ fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
         "s",
         None,
         None,
+        None,
         provider_settings(None, None, None),
     ))
     .unwrap();
@@ -78,6 +80,7 @@ fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
         4100,
         "tok",
         "s",
+        None,
         None,
         None,
         provider_settings(Some("anthropic"), Some(&tiers), None),
@@ -137,6 +140,32 @@ fn chatgpt_threads_compact_at_their_models_codex_window() {
 }
 
 #[test]
+fn stage_recall_command_hook_only_matches_compaction_and_needs_a_relay() {
+    let relay = "C:/h/reframe-host.exe";
+    let settings = |relay| {
+        serde_json::from_str::<Value>(&hook_settings_json(
+            4100,
+            "tok",
+            "thread",
+            None,
+            None,
+            relay,
+            Map::new(),
+        ))
+        .unwrap()
+    };
+    let configured = settings(Some(relay));
+    let start = &configured["hooks"]["SessionStart"][0];
+    assert_eq!(start["matcher"], "compact");
+    assert_eq!(start["hooks"][0]["type"], "command");
+    assert_eq!(
+        start["hooks"][0]["command"],
+        "\"C:/h/reframe-host.exe\" --stage-recall http://127.0.0.1:4100/hook/thread/SessionStart tok"
+    );
+    assert!(settings(None)["hooks"].get("SessionStart").is_none());
+}
+
+#[test]
 fn messages_to_other_threads_are_tagged_by_the_host() {
     let hook = message_tag_hook("C:/h/reframe-host.exe", None);
     let content: Value = serde_json::from_str(&hook_settings_json(
@@ -145,6 +174,7 @@ fn messages_to_other_threads_are_tagged_by_the_host() {
         "s",
         None,
         Some(hook),
+        None,
         provider_settings(None, None, None),
     ))
     .unwrap();
@@ -164,6 +194,7 @@ fn messages_to_other_threads_are_tagged_by_the_host() {
         4100,
         "tok",
         "s",
+        None,
         None,
         None,
         provider_settings(None, None, None),

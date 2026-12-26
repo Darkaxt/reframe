@@ -422,7 +422,9 @@ fn has_the_task_tools_with_a_tasks_folder() {
     assert_eq!(bare["result"]["instructions"], MESSAGING);
     let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 17);
+    assert_eq!(tools.len(), 18);
+    let stage = tools.iter().find(|tool| tool["name"] == "update_stage").unwrap();
+    assert!(stage["description"].as_str().unwrap().chars().count() <= 1200);
     let open_desc = tools.iter().find(|t| t["name"] == "open_thread").unwrap()["description"]
         .as_str()
         .unwrap();

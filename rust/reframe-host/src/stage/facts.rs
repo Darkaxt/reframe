@@ -1,0 +1,221 @@
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use super::body;
+use super::github::{Gh, Issue};
+use super::record::{Pending, Record};
+use crate::cli_request;
+
+fn git(dir: &Path, args: &[&str], timeout_ms: u64) -> Option<String> {
+    let output = cli_request::run("git", args, Some(dir), Duration::from_millis(timeout_ms), None).ok()?;
+    let result = String::from_utf8(output).ok()?.trim().to_owned();
+    (!result.is_empty()).then_some(result)
+}
+
+pub(super) fn origin(dir: &Path) -> Option<String> {
+    if dir.as_os_str().is_empty() {
+        return None;
+    }
+    let url = git(dir, &["remote", "get-url", "origin"], 500)?;
+    let path = url
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.strip_prefix("git@github.com:"))?;
+    Some(path.strip_suffix(".git").unwrap_or(path).to_owned())
+}
+
+pub(super) fn has_newer_commit(entry: &Record) -> bool {
+    has_newer_commit_within(entry, Duration::from_millis(200))
+}
+
+pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool {
+    if entry.branch.is_empty() || entry.commit.is_empty() || entry.checkout.as_os_str().is_empty() {
+        return false;
+    }
+    let checkout = entry.checkout.clone();
+    let range = format!("{}..refs/heads/{}", entry.commit, entry.branch);
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = git(
+            &checkout,
+            &["rev-list", "--ancestry-path", "--max-count=1", &range],
+            timeout.as_millis() as u64,
+        )
+        .is_some();
+        let _ = tx.send(found);
+    });
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
+
+pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
+    let mut branch = None;
+    let mut short = None;
+    let mut updated_text = None;
+    for line in body::current(&entry.body).lines() {
+        if let Some((key, value)) = body::key(line) {
+            match key {
+                "Branch" if !value.is_empty() => branch = Some(value),
+                "Commit" if !value.is_empty() => short = Some(value),
+                "Updated" if !value.is_empty() => updated_text = Some(value),
+                _ => {}
+            }
+        }
+    }
+    // Another thread may have updated the stage since this record was written: the issue counts.
+    // Only the full commit ID is worth keeping, as the issue has it shortened.
+    let known = std::mem::take(&mut entry.commit);
+    entry.branch.clear();
+    entry.updated_ms = updated_text.and_then(parse_utc_ms).unwrap_or(entry.updated_ms);
+    let Some(short) = short else {
+        return;
+    };
+    if short.len() < 7 || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    if !origin(&entry.checkout).is_some_and(|o| o.eq_ignore_ascii_case(repo)) {
+        return;
+    }
+    let spec = format!("{short}^{{commit}}");
+    let oid = Some(known)
+        .filter(|oid| oid.starts_with(short))
+        .or_else(|| git(&entry.checkout, &["rev-parse", "--verify", &spec], 500))
+        .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()));
+    if let Some(oid) = oid {
+        entry.branch = branch.unwrap_or_default().to_owned();
+        entry.commit = oid;
+    }
+}
+
+pub(super) fn capture(entry: &Record, repo: &str, pending: &mut Pending) {
+    if origin(&entry.checkout).is_some_and(|origin| origin.eq_ignore_ascii_case(repo)) {
+        pending.branch = git(&entry.checkout, &["symbolic-ref", "--short", "-q", "HEAD"], 500).unwrap_or_default();
+        pending.commit = git(&entry.checkout, &["rev-parse", "HEAD"], 500)
+            .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+            .unwrap_or_default();
+        // If the checkout changed under us, do not attach the commit to an unverified branch.
+        if !pending.branch.is_empty() {
+            let branch = format!("refs/heads/{}", pending.branch);
+            if git(&entry.checkout, &["rev-parse", "--verify", &branch], 500).as_deref()
+                != Some(pending.commit.as_str())
+            {
+                pending.branch.clear();
+            }
+        }
+    }
+}
+
+pub(super) fn collect(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    entry: &Record,
+    profile: &Path,
+    thread: &str,
+    pending: &Pending,
+) -> BTreeMap<String, String> {
+    let mut facts = BTreeMap::new();
+    facts.insert("Updated".into(), updated(pending.queued_ms));
+    let (branch, commit, ci_value) = if let Some(short) = pending.commit.get(..12) {
+        (
+            pending.branch.clone(),
+            short.to_owned(),
+            ci(gh, issue, &pending.commit).unwrap_or_default().to_owned(),
+        )
+    } else {
+        (String::new(), String::new(), String::new())
+    };
+    // Generated facts are replaced together; an empty value removes any stale line.
+    facts.insert("Branch".into(), branch);
+    facts.insert("Commit".into(), commit);
+    facts.insert("CI".into(), ci_value);
+    let audit = origin(&entry.checkout)
+        .filter(|o| o.eq_ignore_ascii_case(issue.repo))
+        .and_then(|_| crate::audit::stage_verdict(profile, &entry.checkout))
+        // The folder may have held another repository when that audit ran.
+        .filter(|verdict| {
+            let head = verdict.rsplit(' ').next().unwrap_or_default();
+            let commit = format!("{head}^{{commit}}");
+            head.bytes().all(|b| b.is_ascii_hexdigit())
+                && git(&entry.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some()
+        })
+        .unwrap_or_default();
+    facts.insert("Audit".into(), audit);
+    let task = crate::tasks::stage_task(&profile.join("tasks"), thread, &entry.issue, &entry.url).unwrap_or_default();
+    facts.insert("Scheduled task".into(), task);
+    facts
+}
+
+fn ci(gh: &impl Gh, issue: &Issue<'_>, commit: &str) -> Option<&'static str> {
+    let pages = gh
+        .json(
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                &format!("repos/{}/commits/{commit}/check-runs?per_page=100", issue.repo),
+            ],
+            None,
+        )
+        .ok()?;
+    let runs: Vec<&Value> = pages
+        .as_array()?
+        .iter()
+        .filter_map(|page| page["check_runs"].as_array())
+        .flatten()
+        .collect();
+    if runs.is_empty() {
+        return None;
+    }
+    Some(if runs.iter().any(|run| run["conclusion"] == "failure") {
+        "failure"
+    } else if runs.iter().any(|run| run["status"] != "completed") {
+        "pending"
+    } else if runs
+        .iter()
+        .all(|run| matches!(run["conclusion"].as_str(), Some("success" | "neutral" | "skipped")))
+    {
+        "success"
+    } else {
+        "not successful"
+    })
+}
+
+fn updated(ms: i64) -> String {
+    let iso = crate::audit::utc_stamp(ms as f64 / 1000.0);
+    format!(
+        "{}-{}-{} {}:{} UTC",
+        &iso[..4],
+        &iso[4..6],
+        &iso[6..8],
+        &iso[9..11],
+        &iso[11..13]
+    )
+}
+
+fn parse_utc_ms(text: &str) -> Option<i64> {
+    let text = text.trim().strip_suffix(" UTC")?;
+    let (date, time) = text.split_once(' ')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: i64 = d.next()?.parse().ok()?;
+    let day: i64 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (hour, minute) = time.split_once(':')?;
+    let hour: i64 = hour.parse().ok()?;
+    let minute: i64 = minute.parse().ok()?;
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + hour * 3_600 + minute * 60) * 1_000)
+}
