@@ -7,8 +7,9 @@ public static class LongMessages
     /// <summary>Messages longer than this go through a file.</summary>
     public const int InlineLimit = 1000;
 
-    /// <summary>A header line this long or longer is left out beside the line naming the file.</summary>
-    public const int HeaderLimit = 400;
+    /// <summary>A header line this long or longer is left out beside the line naming the file; the longest Reframe writes
+    /// has three names of 120 characters (<see cref="NewSession.OpenedBy"/>).</summary>
+    const int HeaderLimit = 600;
 
     /// <summary>How long a file is kept while its message is not known to be handled: a thread's first prompt (read
     /// when it starts), a message held for an ended thread, one whose turn has not finished.</summary>

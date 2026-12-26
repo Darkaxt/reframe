@@ -73,10 +73,10 @@ sealed partial class ShellController
         releasingOnSend = true;
         InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            if (Writable) SetPaused(id, false, "the user sent a prompt in it");
+            // One that asks something was answered, not prompted.
+            if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
-        // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it. One that asks
-        // something was answered, not prompted.
+        // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
         InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
             if (!Writable || !Paused(id)) return;
@@ -94,7 +94,9 @@ sealed partial class ShellController
 
     void PauseStatusChanged(string sessionId)
     {
-        if (StatusOf(sessionId) != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
+        var status = StatusOf(sessionId);
+        if (status == "waiting") maybeSentAt.Remove(sessionId);
+        if (status != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
         if (DateTimeOffset.Now - at < TurnStarts) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 

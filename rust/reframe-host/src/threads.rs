@@ -470,11 +470,8 @@ pub(crate) fn open(
     let (Some(name), Some(prompt)) = (text("name"), text("prompt")) else {
         return text_result(true, "Give the thread a name and a prompt.");
     };
-    if !crate::worker::fits(prompt) {
-        return text_result(
-            true,
-            "The prompt is too long or has control characters; put the details in a file and point to it.",
-        );
+    if let Some(refusal) = crate::worker::refusal(name, prompt) {
+        return text_result(true, refusal);
     }
     let provider = match text("provider") {
         Some(p @ ("openai" | "claude" | "gemini")) => p,

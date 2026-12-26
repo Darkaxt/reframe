@@ -234,15 +234,11 @@ public static partial class NewSession
         var defaults = DefaultsFor(preferences, provider);
         var family = StateValues.FamilyOf(opener.Launch.Provider);
         var openerName = (string.IsNullOrWhiteSpace(opener.Name) ? opener.ClaudeName : opener.Name)?.Trim();
-        var you = $"; you are the thread \"{OneLine(name)}\"";
-        var by = string.IsNullOrEmpty(openerName) ? $"[opened by a Reframe thread on {family}{you}]" : "";
-        if (by == "")
-        {
-            // Long names: said once, else the line would be left out of the message that names the prompt's file.
-            var from = $"[opened by the Reframe thread \"{OneLine(openerName!)}\" on {family}; answer it with message_thread";
-            string[] lines = [$"{from} to \"{OneLine(openerName!)}\"{you}]", $"{from}{you}]", $"{from}]"];
-            by = lines.FirstOrDefault(line => line.Length < LongMessages.HeaderLimit) ?? lines[^1];
-        }
+        // The thread tools take an id as a name: for an opener whose name does not fit in the line.
+        if (openerName is { Length: > MaxThreadName } || openerName?.Any(char.IsControl) == true) openerName = opener.Id;
+        var by = string.IsNullOrEmpty(openerName)
+            ? $"[opened by a Reframe thread on {family}; you are the thread \"{name}\"]"
+            : $"[opened by the Reframe thread \"{openerName}\" on {family}; answer it with message_thread to \"{openerName}\"; you are the thread \"{name}\"]";
         var effort = (Text("reasoning_effort") ?? Text("effort")) is { } asked && EffortLevels.Contains(asked) ? asked : null;
         // agy's id with an effort (gemini-4-neon-high): the family, and that effort unless one was given.
         var model = Text("model");
@@ -263,7 +259,8 @@ public static partial class NewSession
             Follows: follows, Role: role, Why: why);
     }
 
-    static string OneLine(string name) => string.Join(' ', name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+    /// <summary>The longest name the thread tools give a new thread (reframe-host's worker.rs refuses a longer one).</summary>
+    const int MaxThreadName = 120;
 
     /// <summary>restartSession: open again; a fresh start is a new, unused conversation, last used now.</summary>
     public static void Restart(SessionRecord record, bool fresh, string freshClaudeSessionId, double now)

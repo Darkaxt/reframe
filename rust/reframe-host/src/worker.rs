@@ -248,9 +248,21 @@ fn exception(
 
 /// Whether the shell takes `prompt` as a first prompt; it drops any other without a word (NewSession.CleanPrompt: UTF-16
 /// length, and control characters such as a console's colours).
-pub(crate) fn fits(prompt: &str) -> bool {
+fn fits(prompt: &str) -> bool {
     let control = |c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r');
     prompt.encode_utf16().count() <= MAX_PROMPT && !prompt.contains(control)
+}
+
+/// A new thread's name stands in lines Reframe writes to other threads (NewSession.OpenedBy, UTF-16 length).
+const MAX_NAME: usize = 120;
+
+/// Why a thread with this name and first prompt is not opened.
+pub(crate) fn refusal(name: &str, prompt: &str) -> Option<&'static str> {
+    if name.encode_utf16().count() > MAX_NAME || name.contains(char::is_control) {
+        return Some("Give the thread a name of at most 120 characters on one line.");
+    }
+    (!fits(prompt))
+        .then_some("The prompt is too long or has control characters; put the details in a file and point to it.")
 }
 
 /// The worker's first prompt: its limits and the brief, or the brief's path when the text does not fit.
