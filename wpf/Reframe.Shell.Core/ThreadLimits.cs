@@ -10,6 +10,7 @@ public static class ThreadLimits
 {
     public const int MaxDepth = 3;
     public const int MaxRunning = 6;
+    public const int MaxWorkers = 3;
 
     /// <summary>How many openers stand above the thread: 0 for one the user started, or one at the sidebar's top level.</summary>
     public static int Depth(string sessionId, IReadOnlyDictionary<string, SessionRecord> sessions)
@@ -31,6 +32,17 @@ public static class ThreadLimits
         if (running >= MaxRunning)
             return $"you already run {running} threads you opened (at most {MaxRunning} at a time). Wait for one to report, or close the ones whose work is done with close_thread";
         return null;
+    }
+
+    /// <summary>Why <paramref name="parentId"/> may not have another worker now (request_worker), or null: at most
+    /// <see cref="MaxWorkers"/> of those listed under it work at a time, with <paramref name="starting"/> still being
+    /// opened. One that has stopped and waits for review does not count.</summary>
+    public static string? WorkerRefusal(string parentId, IReadOnlyDictionary<string, SessionRecord> sessions, Func<SessionRecord, bool> works, int starting)
+    {
+        var working = sessions.Values.Where(r => r.Role == "worker" && SidebarDrop.ShownParent(r, sessions) == parentId && works(r)).ToList();
+        if (working.Count + starting < MaxWorkers) return null;
+        var names = string.Join(", ", working.Select(r => $"\"{StateValues.SessionLabel(r.Name, r.ClaudeName, r.Cwd)}\""));
+        return $"{working.Count + starting} of your workers work already (at most {MaxWorkers} at a time{(names == "" ? "" : ": " + names)}). Wait for one to report";
     }
 }
 

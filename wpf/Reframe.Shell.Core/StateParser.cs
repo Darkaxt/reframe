@@ -94,6 +94,17 @@ public static class StateParser
 
         public string Str(string key) => String(Required(key), At(key));
         public string? OptStr(string key) => Get(key) is { } v ? String(v, At(key)) : null;
+
+        /// <summary>A text the state does not depend on: a value of another kind, or not one of <paramref name="values"/>,
+        /// is another version's and stays an unknown field, kept as it is.</summary>
+        public string? IfText(string key, IReadOnlyList<string>? values = null)
+        {
+            if (!props.TryGetValue(key, out var v) || v.ValueKind != JsonValueKind.String || v.GetString() is not { } text
+                || values?.Contains(text) == false) return null;
+            known.Add(key);
+            return text;
+        }
+
         public double Num(string key) => Number(Required(key), At(key));
         public double? OptNum(string key) => Get(key) is { } v ? Number(v, At(key)) : null;
         public bool Bool(string key) => Boolean(Required(key), At(key));
@@ -209,8 +220,8 @@ public static class StateParser
         s.GoalSent = o.OptStr("goalSent");
         s.Notify = o.OptBool("notify");
         s.PausedAt = o.OptNum("pausedAt");
-        s.Role = o.OptEnum("role", StateValues.ThreadRoles);
-        s.Why = o.OptStr("why");
+        s.Role = o.IfText("role", StateValues.ThreadRoles);
+        s.Why = o.IfText("why");
         o.KeepExtra(s);
         return s;
     }

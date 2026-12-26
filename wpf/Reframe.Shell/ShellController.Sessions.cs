@@ -266,6 +266,39 @@ sealed partial class ShellController
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {limit}.]");
             return;
         }
+        if (request.Role != "worker")
+        {
+            await OpenThreadAsync(hook, opener, request);
+            return;
+        }
+        // Workers are counted here, where they are opened: the tool's own count misses the ones not listed yet.
+        if (ThreadLimits.WorkerRefusal(openerId, State.Sessions, Works, startingWorkers.Count(id => id == openerId)) is { } full)
+        {
+            System.Diagnostics.Trace.WriteLine($"threads: worker \"{request.Name}\" for {openerId} not opened: {full}");
+            if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: request_worker: \"{request.Name}\" was not opened: {full}.]");
+            return;
+        }
+        startingWorkers.Add(openerId);
+        try
+        {
+            await OpenThreadAsync(hook, opener, request);
+        }
+        finally
+        {
+            startingWorkers.Remove(openerId);
+        }
+    }
+
+    /// <summary>The openers of workers being opened: their records are not there yet.</summary>
+    readonly List<string> startingWorkers = [];
+
+    /// <summary>It runs and has work: not stopped, or what it was given has not reached it yet.</summary>
+    bool Works(SessionRecord record) => Runs(record.Id)
+        && (!Stopped(StatusOf(record.Id)) || InStartingTurn(record.Id) || record.ReportWaits?.Any(w => w.To is null && w.Started != true) == true);
+
+    async Task OpenThreadAsync(JsonObject hook, SessionRecord opener, NewSessionRequest request)
+    {
+        var openerId = opener.Id;
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, openerId)) ?? State.Windows.FirstOrDefault();
         if (window is null) return;
         // Another folder only when the new thread's client already trusts it (a thread of that client works or worked

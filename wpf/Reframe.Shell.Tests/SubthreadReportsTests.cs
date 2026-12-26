@@ -51,7 +51,7 @@ public class SubthreadReportsTests
             new ToolCallItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Name = "Edit", Summary = "file.cs" },
             new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "done" },
         };
-        Assert.Equal(PostReportCompaction.WorkedAfterCompaction, SubthreadReports.AfterReportCompaction(workedAfter, messagedAt));
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedAfter, messagedAt));
 
         var workedInGroup = new ChatItem[]
         {
@@ -59,7 +59,25 @@ public class SubthreadReportsTests
             new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
             new ToolGroupItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Calls = [new ToolCallItem { Name = "Read" }] },
         };
-        Assert.Equal(PostReportCompaction.WorkedAfterCompaction, SubthreadReports.AfterReportCompaction(workedInGroup, messagedAt));
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedInGroup, messagedAt));
+
+        // Work between two compactions, or between the message and the only one, is work too.
+        var workedBetween = new ChatItem[]
+        {
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new ToolCallItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Name = "Edit" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(3).ToString("O") },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "done" },
+        };
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedBetween, messagedAt));
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedBetween[1..], messagedAt));
+        // The call that sent the message is not work after it.
+        var onlySent = new ChatItem[]
+        {
+            new ToolCallItem { Timestamp = messagedAt.AddSeconds(-1).ToString("O"), Name = "message_thread" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+        };
+        Assert.Equal(PostReportCompaction.CompactionOnly, SubthreadReports.AfterReportCompaction(onlySent, messagedAt));
 
         // A compaction before the report does not change normal full-digest reporting.
         var beforeOnly = new ChatItem[]

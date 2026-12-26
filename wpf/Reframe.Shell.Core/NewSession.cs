@@ -237,13 +237,21 @@ public static partial class NewSession
             ? $"[opened by a Reframe thread on {family}]"
             : $"[opened by the Reframe thread \"{openerName}\" on {family}; answer it with message_thread to \"{openerName}\"]";
         var effort = (Text("reasoning_effort") ?? Text("effort")) is { } asked && EffortLevels.Contains(asked) ? asked : null;
+        // agy's id with an effort (gemini-4-neon-high): the family, and that effort unless one was given.
+        var model = Text("model");
+        if (provider == "gemini" && model is not null && ModelCatalog.Family(model) is var plain && plain.Length < model.Length)
+        {
+            var carried = model[(plain.Length + 1)..].ToLowerInvariant();
+            effort ??= EffortLevels.Contains(carried) ? carried : null;
+            model = plain;
+        }
         // What the asking thread did not choose is the defaults', and follows them.
         List<string> follows = ["permissionMode"];
-        if (Text("model") is null) follows.Add("model");
+        if (model is null) follows.Add("model");
         if (effort is null) follows.Add("effort");
         var role = Text("role") is { } r && StateValues.ThreadRoles.Contains(r) ? r : null;
         var why = Text("why");
-        return new NewSessionRequest(Text("folder") ?? opener.Cwd, provider, name, Model: Text("model") ?? defaults.Model,
+        return new NewSessionRequest(Text("folder") ?? opener.Cwd, provider, name, Model: model ?? defaults.Model,
             Effort: effort ?? defaults.Effort, PermissionMode: defaults.PermissionMode, InitialPrompt: $"{by}\n{prompt}", OpenedBy: opener.Id,
             Follows: follows, Role: role, Why: why);
     }
