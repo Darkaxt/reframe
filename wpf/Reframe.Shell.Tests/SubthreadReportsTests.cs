@@ -43,16 +43,16 @@ public class SubthreadReportsTests
     }
 
     [Fact]
-    public void The_time_of_a_stage_reminder_is_read_from_the_hosts_record()
+    public void The_time_of_a_stage_reminder_is_read_from_the_hosts_note()
     {
         var profile = Directory.CreateTempSubdirectory("reframe-stage-");
         try
         {
             Assert.Null(SubthreadReports.RemindedAt(profile.FullName, "t-1"));
-            var file = Path.Combine(profile.CreateSubdirectory("stages").FullName, "t-1.json");
-            File.WriteAllText(file, """{"issue":"example/roadmap#7","reminded_for":"x","reminded_ms":1798261616075}""");
+            var file = Path.Combine(profile.CreateSubdirectory("stages/reminded").FullName, "t-1.json");
+            File.WriteAllText(file, """{"commits":{"example/roadmap#7":"x"},"ms":1798261616075}""");
             Assert.Equal(1798261616075, SubthreadReports.RemindedAt(profile.FullName, "t-1"));
-            File.WriteAllText(file, """{"issue":"example/roadmap#7","reminded_ms":0}""");
+            File.WriteAllText(file, """{"commits":{},"ms":0}""");
             Assert.Null(SubthreadReports.RemindedAt(profile.FullName, "t-1"));
             File.WriteAllText(file, "{");
             Assert.Null(SubthreadReports.RemindedAt(profile.FullName, "t-1"));

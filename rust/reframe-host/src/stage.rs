@@ -249,8 +249,6 @@ fn claim_and_sync(
     if !entry.issue.eq_ignore_ascii_case(reference) {
         *entry = Record {
             issue: reference.to_owned(),
-            reminded_for: std::mem::take(&mut entry.reminded_for),
-            reminded_ms: entry.reminded_ms,
             ..Record::default()
         };
     }

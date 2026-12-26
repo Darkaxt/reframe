@@ -214,9 +214,11 @@ public partial class MainWindow
             if (place is null)
             {
                 view.Ring.Visibility = Visibility.Hidden;
+                // Not shown since it was made: without a size it shrank to its header, and its session to two rows.
+                if (view.Ring.Width is double.NaN or <= 2) PutTile(view, area);
                 continue;
             }
-            Put(view.Ring, place.Box with { X = place.Box.X - 1, Y = place.Box.Y - 1, Width = place.Box.Width + 2, Height = place.Box.Height + 2 });
+            PutTile(view, place.Box);
             view.Ring.Visibility = Visibility.Visible;
             RefitSoon(view);
             var filling = view.SessionId == one;
@@ -289,6 +291,10 @@ public partial class MainWindow
         Text = "Choose a session from the list.", Style = S("Text13"), Foreground = B("mutedBrush"),
         HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
     };
+
+    /// <summary>The tile in its place, its focus ring around it.</summary>
+    static void PutTile(TileView view, Box box) =>
+        Put(view.Ring, box with { X = box.X - 1, Y = box.Y - 1, Width = box.Width + 2, Height = box.Height + 2 });
 
     static void Put(FrameworkElement element, Box box)
     {

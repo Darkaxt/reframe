@@ -23,9 +23,6 @@ pub(super) struct Record {
     pub commit: String,
     pub updated_ms: i64,
     pub owner_epoch: u64,
-    /// The commit of the update each stage was last reminded about (reminder.rs), and when the last reminder was given.
-    pub reminded_for: BTreeMap<String, String>,
-    pub reminded_ms: i64,
     pub pending: Vec<Pending>,
     pub last_error: String,
 }
@@ -52,6 +49,46 @@ pub(super) fn has_pending_marker(dir: &Path) -> bool {
 
 pub(super) fn dir(profile: &Path) -> PathBuf {
     profile.join("stages")
+}
+
+/// What a thread was last reminded about (reminder.rs). Beside the records, as only the host writes it: it does not wait
+/// for the writers' lock, which an update of any stage holds while it talks to GitHub.
+#[derive(Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
+pub(super) struct Reminded {
+    /// Per stage, the commit of the update it was reminded about.
+    pub commits: BTreeMap<String, String>,
+    pub ms: i64,
+}
+
+impl Reminded {
+    fn dir(stages: &Path) -> PathBuf {
+        stages.join("reminded")
+    }
+
+    /// Empty when there is none; an unreadable one is an error, so that no thread is asked at every stop.
+    pub fn read(stages: &Path, id: &str) -> io::Result<Self> {
+        match std::fs::read(path(&Self::dir(stages), id)?) {
+            Ok(bytes) => Ok(serde_json::from_slice(&bytes)?),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub fn save(&self, stages: &Path, id: &str) -> io::Result<()> {
+        let dir = Self::dir(stages);
+        std::fs::create_dir_all(&dir)?;
+        replace(&path(&dir, id)?, &serde_json::to_vec(self)?)
+    }
+}
+
+fn replace(target: &Path, bytes: &[u8]) -> io::Result<()> {
+    let scratch = target.with_extension("pending");
+    let mut file = File::create(&scratch)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(scratch, target)
 }
 
 fn path(dir: &Path, id: &str) -> io::Result<PathBuf> {
@@ -146,12 +183,7 @@ impl<'a> Writer<'a> {
         if !record.pending.is_empty() {
             File::create(self.dir.join(PENDING_MARKER))?;
         }
-        let scratch = target.with_extension("pending");
-        let mut file = File::create(&scratch)?;
-        file.write_all(&serde_json::to_vec(record)?)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(scratch, target)
+        replace(&target, &serde_json::to_vec(record)?)
     }
 
     /// Removes the marker when every record could be read and none has a waiting update.
