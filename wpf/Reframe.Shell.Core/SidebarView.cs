@@ -213,7 +213,7 @@ public static class SidebarView
         var hint = managed?.WindowId is not null ? ShowHint : OpenHint;
         var tooltip = string.Join("\n", new[]
         {
-            chat.Label, chat.Cwd, hint, chat.LastActiveAt != 0 ? $"Last used {RelativeTime.Exact(chat.LastActiveAt)}" : "",
+            chat.Label, managed?.Why ?? "", chat.Cwd, hint, chat.LastActiveAt != 0 ? $"Last used {RelativeTime.Exact(chat.LastActiveAt)}" : "",
         }.Where(s => s != ""));
         return new ChatRow(chat.Key, section, chat.Label, chat.Status, item.Kind == ListItemKind.Running, chat.Provider,
             chat.Defaulted, stamp, meta, tooltip, chat.Ref, chat);

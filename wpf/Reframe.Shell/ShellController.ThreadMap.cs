@@ -43,6 +43,8 @@ sealed partial class ShellController
                 ["parent"] = SidebarDrop.ShownParent(r, State.Sessions),
                 // false: "name" is the folder's leaf, the thread has no name of its own.
                 ["named"] = !string.IsNullOrWhiteSpace(r.Name) || !string.IsNullOrWhiteSpace(r.ClaudeName),
+                ["role"] = r.Role,
+                ["why"] = r.Why,
             });
         }
         var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["threads"] = list };

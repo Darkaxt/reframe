@@ -27,6 +27,7 @@ mod monitor;
 mod msgtag;
 mod process;
 mod protocol;
+mod quota;
 mod services;
 mod size_report;
 mod statusline;
@@ -34,6 +35,7 @@ mod tasks;
 mod threads;
 mod transcripts;
 mod warnings;
+mod worker;
 
 use std::path::PathBuf;
 use std::time::Duration;

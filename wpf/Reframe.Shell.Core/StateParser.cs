@@ -209,6 +209,8 @@ public static class StateParser
         s.GoalSent = o.OptStr("goalSent");
         s.Notify = o.OptBool("notify");
         s.PausedAt = o.OptNum("pausedAt");
+        s.Role = o.OptEnum("role", StateValues.ThreadRoles);
+        s.Why = o.OptStr("why");
         o.KeepExtra(s);
         return s;
     }

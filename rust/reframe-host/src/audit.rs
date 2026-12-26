@@ -11,13 +11,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+use crate::quota::{self, SeatStatus};
 use crate::tasks::Tasks;
 
-/// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too. Not
-/// while the provider reports rate-limit reset credits (`resetCredits`, Codex only): the owner can reset the limits
-/// when they run out, so the seat stays eligible. Reframe never spends a credit itself.
-const WEEKLY_FLOOR: f64 = 25.0;
-const SHORT_FLOOR: f64 = 10.0;
 const EFFORT: &str = "high";
 pub const LEDGER: &str = "audits.jsonl";
 /// Characters of a brief sent as the first prompt or a message (threads.rs takes 19000 with its own lines).
@@ -51,24 +47,14 @@ const SEATS: [Seat; 2] = [
     },
 ];
 
-#[derive(Debug, Clone, PartialEq)]
-struct SeatStatus {
-    eligible: bool,
-    weekly: Option<f64>,
-    /// When it becomes eligible (seconds since the epoch), when known.
-    eligible_at: Option<f64>,
-    note: String,
-    /// Eligible only through reset credits (below a floor): a seat that is not wins over it.
-    credited: bool,
-}
-
 pub fn tool() -> Value {
     json!({
         "name": "request_audit",
         "description": "The pre-deployment audit (the auditor skill), done by Reframe: for a manager thread (one the \
-            user opened or moved to the top level) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota or Fable on \
-            Claude's, high effort; whichever has more weekly left, at least 25% weekly and no short window under 10%, \
-            unless its provider reports reset credits the owner can use), \
+            user opened or moved to the top level) it picks the auditor seat from the subscription quota (Astra 6.3 on Codex quota first, else Fable on \
+            Claude's, high effort; at least 25% weekly and no short window under 10%, except in the last 32 hours before \
+            a weekly reset when only a used-up window blocks, or when a seat holds reset credits — a seat above its floors \
+            wins over a credited one), \
             then opens your persistent \"<your name> Auditor\" thread with the brief, or gives it the brief when it \
             exists (an auditor you opened that runs on another model is changed first and you call again once told; \
             on another effort it gets the change and the brief together; one the owner opened is not changed: on \
@@ -97,94 +83,6 @@ pub fn tool() -> Value {
     })
 }
 
-fn seconds(value: &Value) -> Option<f64> {
-    let n = value.as_f64()?;
-    Some(if n > 1e12 { n / 1000.0 } else { n })
-}
-
-/// Whether a quota provider's seat may audit now, and if not, from when.
-fn seat_status(provider: Option<&Value>, now: f64) -> SeatStatus {
-    let unknown = |note: &str| SeatStatus {
-        eligible: false,
-        weekly: None,
-        eligible_at: None,
-        note: note.into(),
-        credited: false,
-    };
-    let Some(provider) = provider.filter(|p| p["state"] == "available") else {
-        return unknown("no current quota reading");
-    };
-    let mut weekly = None;
-    let mut blocked: Vec<Option<f64>> = Vec::new();
-    // Only the provider's main limit: Codex reports further limits (other buckets) with their own windows.
-    let main = provider["id"].as_str().unwrap_or_default();
-    for window in provider["windows"].as_array().into_iter().flatten() {
-        if window["status"] != "current" || window["bucket"].as_str().is_some_and(|bucket| bucket != main) {
-            continue;
-        }
-        let remaining = window["remainingPercent"].as_f64().unwrap_or(0.0);
-        let resets = seconds(&window["resetsAt"]);
-        let minutes = window["windowMinutes"].as_f64().unwrap_or(0.0);
-        if minutes > 10080.0 {
-            continue;
-        }
-        if minutes == 10080.0 {
-            weekly = Some(remaining);
-            if remaining < WEEKLY_FLOOR {
-                blocked.push(resets);
-            }
-        } else if remaining < SHORT_FLOOR {
-            blocked.push(resets);
-        }
-    }
-    let Some(left) = weekly else {
-        return unknown("weekly window not reported");
-    };
-    let credits = provider["resetCredits"].as_u64().unwrap_or(0);
-    if !blocked.is_empty() && credits > 0 {
-        return SeatStatus {
-            eligible: true,
-            weekly: Some(left),
-            eligible_at: Some(now),
-            note: format!(
-                "below the floor, but {credits} reset credit{} held: the owner can reset its limits when they run out",
-                if credits == 1 { "" } else { "s" }
-            ),
-            credited: true,
-        };
-    }
-    if !blocked.is_empty() {
-        let at = blocked.iter().flatten().copied().reduce(f64::max);
-        return SeatStatus {
-            eligible: false,
-            weekly: Some(left),
-            eligible_at: at,
-            note: "below the floor".into(),
-            credited: false,
-        };
-    }
-    SeatStatus {
-        eligible: true,
-        weekly: Some(left),
-        eligible_at: Some(now),
-        note: "ok".into(),
-        credited: false,
-    }
-}
-
-/// The seat that audits: an eligible one, a seat above its floors before one eligible only through reset credits,
-/// then the one with more weekly left.
-fn choose_seat(statuses: &[SeatStatus]) -> Option<usize> {
-    (0..statuses.len()).filter(|&i| statuses[i].eligible).max_by(|&a, &b| {
-        statuses[b].credited.cmp(&statuses[a].credited).then(
-            statuses[a]
-                .weekly
-                .partial_cmp(&statuses[b].weekly)
-                .unwrap_or(std::cmp::Ordering::Equal),
-        )
-    })
-}
-
 fn squash(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -196,7 +94,7 @@ fn profile(tasks: &Tasks) -> PathBuf {
     tasks.dir.parent().unwrap_or(&tasks.dir).to_path_buf()
 }
 
-fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
+pub(crate) fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
     let file = dir.join("threads.json");
     let text = std::fs::read_to_string(&file)
         .map_err(|e| format!("Reframe's thread list {} could not be read ({e}).", file.display()))?;
@@ -213,7 +111,7 @@ fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
     })
 }
 
-fn field<'a>(thread: &'a Value, key: &str) -> &'a str {
+pub(crate) fn field<'a>(thread: &'a Value, key: &str) -> &'a str {
     thread[key].as_str().unwrap_or("")
 }
 
@@ -756,16 +654,11 @@ pub fn request(
             "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit again; if it keeps failing, check that the Codex CLI is installed and signed in."
         )
     })?;
-    let root = if reading.get("quota").is_some() {
-        &reading["quota"]
-    } else {
-        &reading
-    };
-    let providers: Vec<Value> = root["providers"].as_array().cloned().unwrap_or_default();
+    let providers = quota::providers(&reading);
     let statuses: Vec<SeatStatus> = SEATS
         .iter()
         .map(|seat| {
-            let mut status = seat_status(providers.iter().find(|p| p["id"] == seat.quota), now);
+            let mut status = quota::seat_status(quota::find_provider(providers, seat.quota), seat.quota, now);
             if seat.provider == "openai"
                 && openai_models.is_some_and(|m| !m.is_empty() && !m.iter().any(|id| id == seat.model))
             {
@@ -803,7 +696,7 @@ pub fn request(
         })
     };
     let task_name = format!("Audit {project}");
-    let Some(choice) = choose_seat(&statuses) else {
+    let Some(choice) = quota::choose_seat(&statuses) else {
         if tasks.has_pending(&task_name) {
             record("pending", None, None)?;
             return Ok(format!(

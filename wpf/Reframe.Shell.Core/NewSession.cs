@@ -19,7 +19,11 @@ public sealed record NewSessionRequest(
     /// <summary>The id of the thread that opened it (open_thread), recorded as its owner.</summary>
     string? OpenedBy = null,
     /// <summary>The choices taken from the provider's defaults (<see cref="NewSession.FollowFields"/>): they follow the defaults.</summary>
-    IReadOnlyList<string>? Follows = null);
+    IReadOnlyList<string>? Follows = null,
+    /// <summary>The thread's role when opened by another thread ("worker", "service", "reviewer"), or null.</summary>
+    string? Role = null,
+    /// <summary>Why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
+    string? Why = null);
 
 /// <summary>The dialog's starting values for a provider (defaultsFor).</summary>
 public sealed record DialogDefaults(string? Model, string? Effort, string? PermissionMode, IReadOnlyList<string> AddDirs);
@@ -129,6 +133,8 @@ public static partial class NewSession
             Cwd = request.Cwd.Trim(),
             Name = string.IsNullOrWhiteSpace(request.Name) ? null : request.Name.Trim(),
             OpenedBy = request.OpenedBy,
+            Role = request.Role is { } role && StateValues.ThreadRoles.Contains(role) ? role : null,
+            Why = string.IsNullOrWhiteSpace(request.Why) ? null : request.Why.Trim(),
             Launch = new LaunchOptions
             {
                 Provider = StateValues.Providers.Contains(request.Provider) ? request.Provider : "chatgpt",
@@ -235,9 +241,11 @@ public static partial class NewSession
         List<string> follows = ["permissionMode"];
         if (Text("model") is null) follows.Add("model");
         if (effort is null) follows.Add("effort");
+        var role = Text("role") is { } r && StateValues.ThreadRoles.Contains(r) ? r : null;
+        var why = Text("why");
         return new NewSessionRequest(Text("folder") ?? opener.Cwd, provider, name, Model: Text("model") ?? defaults.Model,
             Effort: effort ?? defaults.Effort, PermissionMode: defaults.PermissionMode, InitialPrompt: $"{by}\n{prompt}", OpenedBy: opener.Id,
-            Follows: follows);
+            Follows: follows, Role: role, Why: why);
     }
 
     /// <summary>restartSession: open again; a fresh start is a new, unused conversation, last used now.</summary>
