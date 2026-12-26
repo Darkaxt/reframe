@@ -20,6 +20,8 @@ public class StageBoardTests
             File.WriteAllText(Path.Combine(root, "thread-broken.json"), """{"issue":"acme/gamma#3","owner_ep""");
             File.WriteAllText(Path.Combine(root, "thread-bad-repo.json"), """{"issue":"bad repo/name#1","owner_epoch":1}""");
             File.WriteAllText(Path.Combine(root, "notes.txt"), "not a json record");
+            var reminded = Directory.CreateDirectory(Path.Combine(root, "reminded")).FullName;
+            File.WriteAllText(Path.Combine(reminded, "thread-rem.json"), """{"issue":"acme/delta#9","owner_epoch":1}""");
 
             var records = StageBoard.ScanRecords(root);
 
@@ -200,6 +202,30 @@ public class StageBoardTests
         Assert.True(StageBoard.CanRefresh(readAt, readAt.AddMinutes(5)));
         Assert.Equal(readAt.AddMinutes(5), StageBoard.NextRefreshAt(readAt));
         Assert.Null(StageBoard.NextRefreshAt(null));
+
+        Assert.Equal("Read 2 min ago", StageBoard.HeaderStatus(false, readAt, allFailed: false, readAt.AddMinutes(2)));
+        Assert.Equal("Tried 2 min ago", StageBoard.HeaderStatus(false, readAt, allFailed: true, readAt.AddMinutes(2)));
+        Assert.Equal("Reading GitHub…", StageBoard.HeaderStatus(true, null, allFailed: false, readAt));
+    }
+
+    [Fact]
+    public void GhProblem_strips_duplicate_gh_prefix()
+    {
+        Assert.Equal("gh: Could not resolve to a Repository", StageBoard.GhProblem(1, "gh: Could not resolve to a Repository\nmore"));
+        Assert.Equal("gh: network down", StageBoard.GhProblem(1, "network down"));
+        Assert.Equal("Not logged in to GitHub (run gh auth login)", StageBoard.GhProblem(4, "To get started with GitHub CLI, please run: gh auth login"));
+        Assert.Equal("gh is not installed or not on PATH", StageBoard.GhProblem(null, ""));
+        Assert.Equal("GitHub did not answer within 20 s", StageBoard.GhProblem(null, "", timedOut: true));
+    }
+
+    [Fact]
+    public void Stages_icon_is_shell_only_and_valid_wpf_geometry()
+    {
+        var icon = Icons.Find("stages");
+        Assert.NotNull(icon);
+        Assert.DoesNotContain(Icons.All, i => i.Name == "stages");
+        foreach (var part in icon!.Parts.OfType<IconPath>())
+            Assert.NotNull(System.Windows.Media.Geometry.Parse(SvgPath.ToWpf(part.D)));
     }
 
     [Fact]
@@ -217,11 +243,12 @@ public class StageBoardTests
     [Fact]
     public async Task ReadAll_keeps_last_good_data_on_error_and_caps_concurrency()
     {
+        var earlier = new DateTimeOffset(2026, 12, 26, 11, 48, 0, TimeSpan.Zero);
         var now = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
-        var good = new StageRepoData("Acme/Alpha", [new StageItem(1, "S1", "https://github.com/Acme/Alpha/issues/1", null, "Do X", null, now, null)], [], 0, 0, []);
+        var good = new StageRepoData("Acme/Alpha", [new StageItem(1, "S1", "https://github.com/Acme/Alpha/issues/1", null, "Do X", null, earlier, null)], [], 0, 0, []);
         var previous = new Dictionary<string, StageRepoSnapshot>(StringComparer.OrdinalIgnoreCase)
         {
-            ["acme/alpha"] = new StageRepoSnapshot("acme/alpha", good, null),
+            ["acme/alpha"] = new StageRepoSnapshot("acme/alpha", good, earlier, null),
         };
         var repos = new[] { "acme/alpha", "acme/beta", "acme/gamma", "acme/delta", "acme/epsilon" };
         var activeCount = 0;
@@ -239,13 +266,16 @@ public class StageBoardTests
             Interlocked.Decrement(ref activeCount);
             if (repo == "acme/alpha") return new StageRepoResult(null, "Offline");
             return new StageRepoResult(new StageRepoData(repo, [], [], 2, 0, []), null);
-        });
+        }, readAt: now);
 
         Assert.InRange(maxObserved, 1, StageBoard.MaxConcurrency);
         Assert.Equal(5, snapshots.Count);
         Assert.Equal("Offline", snapshots[0].Error);
         Assert.Same(good, snapshots[0].Data);
+        Assert.Equal(earlier, snapshots[0].ReadAt);
+        Assert.Equal("⚠ Offline — showing what was read 12 min ago", StageBoard.RepoErrorLine(snapshots[0], now));
         Assert.Null(snapshots[1].Error);
+        Assert.Equal(now, snapshots[1].ReadAt);
         Assert.Equal(2, snapshots[1].Data!.NotStartedCount);
     }
 
@@ -309,6 +339,17 @@ public class StageBoardTests
                 pane.Measure(new Size(1280, 760));
                 pane.Arrange(new Rect(0, 0, 1280, 760));
                 Assert.True(pane.Page.ActualHeight > 100);
+
+                // Also verify the visual capture fixture parses and draws cleanly.
+                var fixturePath = Path.Combine(TokenTestsRoot.Root, "tools", "visual", "fixtures", "stages.json");
+                var fixtureNode = System.Text.Json.Nodes.JsonNode.Parse(File.ReadAllText(fixturePath))!["stages"]!.AsObject();
+                var (fixtureSnapshots, fixtureThreads, attemptMinutesAgo) = MainWindow.ParseStagesFixture(fixtureNode, now);
+                pane.ThreadName = id => fixtureThreads.GetValueOrDefault(id);
+                pane.CanShow = id => fixtureThreads.ContainsKey(id);
+                pane.SetFixtureData(fixtureSnapshots, now.AddMinutes(-attemptMinutesAgo), now);
+                pane.Measure(new Size(1280, 760));
+                pane.Arrange(new Rect(0, 0, 1280, 760));
+                Assert.True(pane.Page.ActualHeight > 200);
                 pane.StopTimers();
             }
             catch (Exception e)

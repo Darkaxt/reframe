@@ -766,7 +766,7 @@ public partial class MainWindow : Window
                 state = fixture.State;
                 shell.CaptureWindow = this;
             }
-            if (name is not ("empty" or "overview")) await shell.AttachAsync();
+            if (name is not ("empty" or "overview" or "stages")) await shell.AttachAsync();
             await RefreshAsync();
             await DiagCapture.SettleAsync(Dispatcher, 800);
             selected = fixture?.Selected;
@@ -839,6 +839,9 @@ public partial class MainWindow : Window
                     break;
                 case "overview":
                     await CaptureOverviewAsync(popup, dir, fixtureFile!);
+                    break;
+                case "stages":
+                    await CaptureStagesAsync(popup, dir, fixtureFile!);
                     break;
                 case "history":
                     await CaptureHistoryAsync(popup, dir);

@@ -24,11 +24,13 @@ public sealed class StagesPane : Border
     static readonly TimeSpan HeaderTick = TimeSpan.FromSeconds(15);
 
     readonly StackPanel body = new() { MaxWidth = 980, Margin = new Thickness(24, 20, 24, 24) };
+    readonly ScrollViewer scroll;
     readonly DispatcherTimer timer = new() { Interval = HeaderTick };
     readonly Dictionary<string, StageRepoSnapshot> snapshots = new(StringComparer.OrdinalIgnoreCase);
+    readonly List<(TextBlock Text, StageRepoSnapshot Snap)> errorLines = [];
     IReadOnlyList<string> trackedRepos = [];
-    DateTimeOffset? lastReadAt;
-    bool loading;
+    DateTimeOffset? lastAttemptAt;
+    bool loading, fixtureMode;
     CancellationTokenSource? readCts;
     Button? refreshButton;
     TextBlock? statusText;
@@ -53,16 +55,26 @@ public sealed class StagesPane : Border
     public StagesPane()
     {
         Background = B("bgBrush");
-        Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body, Focusable = false };
+        // Focusable (not a tab stop) so refresh can hand focus here when the Refresh button is disabled.
+        scroll = new ScrollViewer
+        {
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Content = body,
+            Focusable = true,
+            IsTabStop = false,
+            FocusVisualStyle = null,
+        };
+        Child = scroll;
         AutomationProperties.SetName(this, "Stages");
         timer.Tick += async (_, _) => await OnTickAsync();
         IsVisibleChanged += async (_, _) =>
         {
+            if (fixtureMode) return;
             if (IsVisible)
             {
                 timer.Start();
                 UpdateHeader();
-                if (StageBoard.CanRefresh(lastReadAt, Now())) await RefreshAsync();
+                if (StageBoard.CanRefresh(lastAttemptAt, Now())) await RefreshAsync();
             }
             else
             {
@@ -70,6 +82,20 @@ public sealed class StagesPane : Border
             }
         };
         Unloaded += (_, _) => StopTimers();
+        Render();
+    }
+
+    /// <summary>Loads synthetic data for diagnostic visual capture without calling GitHub.</summary>
+    public void SetFixtureData(IReadOnlyList<StageRepoSnapshot> data, DateTimeOffset attemptAt, DateTimeOffset now)
+    {
+        StopTimers();
+        fixtureMode = true;
+        Now = () => now;
+        trackedRepos = data.Select(s => s.Repo).ToList();
+        snapshots.Clear();
+        foreach (var snap in data) snapshots[snap.Repo] = snap;
+        lastAttemptAt = attemptAt;
+        loading = false;
         Render();
     }
 
@@ -83,19 +109,19 @@ public sealed class StagesPane : Border
 
     async Task OnTickAsync()
     {
-        if (!IsVisible)
+        if (!IsVisible || fixtureMode)
         {
             timer.Stop();
             return;
         }
         UpdateHeader();
-        if (!loading && StageBoard.CanRefresh(lastReadAt, Now())) await RefreshAsync();
+        if (!loading && StageBoard.CanRefresh(lastAttemptAt, Now())) await RefreshAsync();
     }
 
     public async Task RefreshAsync()
     {
-        if (loading || StagesDir is null) return;
-        if (!StageBoard.CanRefresh(lastReadAt, Now()))
+        if (loading || fixtureMode || StagesDir is null) return;
+        if (!StageBoard.CanRefresh(lastAttemptAt, Now()))
         {
             UpdateHeader();
             return;
@@ -111,11 +137,12 @@ public sealed class StagesPane : Border
             var dir = StagesDir();
             var records = await Task.Run(() => StageBoard.ScanRecords(dir), cts.Token);
             var previous = new Dictionary<string, StageRepoSnapshot>(snapshots, StringComparer.OrdinalIgnoreCase);
-            var updated = await StageBoard.ReadAllAsync(records.Repositories, records.Owners, previous, FetchRepo, cts.Token);
+            var readAt = Now();
+            var updated = await StageBoard.ReadAllAsync(records.Repositories, records.Owners, previous, FetchRepo, readAt, cts.Token);
             trackedRepos = records.Repositories;
             snapshots.Clear();
             foreach (var snap in updated) snapshots[snap.Repo] = snap;
-            lastReadAt = Now();
+            lastAttemptAt = readAt;
         }
         catch (OperationCanceledException)
         {
@@ -133,50 +160,56 @@ public sealed class StagesPane : Border
         }
     }
 
+    bool AllFailed => trackedRepos.Count > 0 && trackedRepos.All(r => snapshots.TryGetValue(r, out var s) && s.Error is not null);
+
     void UpdateHeader()
     {
         var now = Now();
-        if (statusText is not null) statusText.Text = StatusLine(now);
+        if (statusText is not null) statusText.Text = StageBoard.HeaderStatus(loading, lastAttemptAt, AllFailed, now);
+        foreach (var (text, snap) in errorLines) text.Text = StageBoard.RepoErrorLine(snap, now);
         if (refreshButton is null) return;
-        var canRefresh = !loading && StageBoard.CanRefresh(lastReadAt, now);
+        var canRefresh = !loading && StageBoard.CanRefresh(lastAttemptAt, now);
         refreshButton.IsEnabled = canRefresh;
         refreshButton.ToolTip = RefreshTooltip(now, canRefresh);
-    }
-
-    string StatusLine(DateTimeOffset now)
-    {
-        if (loading) return lastReadAt is null ? "Reading GitHub…" : $"Refreshing… (read {StageBoard.FormatAge(lastReadAt.Value, now)})";
-        return lastReadAt is { } at ? $"Read {StageBoard.FormatAge(at, now)}" : "";
     }
 
     string RefreshTooltip(DateTimeOffset now, bool canRefresh)
     {
         if (loading) return "Reading stages from GitHub";
-        if (canRefresh || StageBoard.NextRefreshAt(lastReadAt) is not { } next) return "Read stages from GitHub";
+        if (canRefresh || StageBoard.NextRefreshAt(lastAttemptAt) is not { } next) return "Read stages from GitHub";
         var remaining = Math.Max(1, (int)Math.Ceiling((next - now).TotalMinutes));
         return $"Refresh available at {next.ToLocalTime():HH:mm} (in {remaining} min)";
     }
 
     void Render()
     {
+        var hadFocus = IsKeyboardFocusWithin;
         body.Children.Clear();
+        errorLines.Clear();
         var now = Now();
         body.Children.Add(Header(now));
 
         if (trackedRepos.Count == 0)
         {
-            if (lastReadAt is not null)
+            if (lastAttemptAt is not null)
             {
                 var empty = OverviewPane.Muted("A stage appears here once a thread names it with update_stage.", 13);
                 empty.TextWrapping = TextWrapping.Wrap;
                 body.Children.Add(empty);
             }
-            return;
+        }
+        else
+        {
+            foreach (var repo in trackedRepos)
+            {
+                if (snapshots.TryGetValue(repo, out var snap)) body.Children.Add(RepoSection(snap, now));
+            }
         }
 
-        foreach (var repo in trackedRepos)
+        if (hadFocus)
         {
-            if (snapshots.TryGetValue(repo, out var snap)) body.Children.Add(RepoSection(snap, now));
+            if (refreshButton is { IsEnabled: true }) refreshButton.Focus();
+            else scroll.Focus();
         }
     }
 
@@ -187,7 +220,7 @@ public sealed class StagesPane : Border
         DockPanel.SetDock(title, Dock.Left);
         head.Children.Add(title);
 
-        var canRefresh = !loading && StageBoard.CanRefresh(lastReadAt, now);
+        var canRefresh = !loading && StageBoard.CanRefresh(lastAttemptAt, now);
         var refresh = new Button
         {
             Style = S("ToolbarButton"),
@@ -208,7 +241,7 @@ public sealed class StagesPane : Border
             VerticalAlignment = VerticalAlignment.Bottom,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = B("mutedBrush"),
-            Text = StatusLine(now),
+            Text = StageBoard.HeaderStatus(loading, lastAttemptAt, AllFailed, now),
         };
         head.Children.Add(status);
         statusText = status;
@@ -220,17 +253,19 @@ public sealed class StagesPane : Border
         var section = new StackPanel { Margin = new Thickness(0, 0, 0, 20) };
         section.Children.Add(RepoHeader(snap));
 
-        if (snap.Error is { } err)
+        if (snap.Error is not null)
         {
+            var line = StageBoard.RepoErrorLine(snap, now);
             var errText = new TextBlock
             {
-                Text = "⚠ " + err,
+                Text = line,
                 FontSize = 12,
                 Foreground = B("dangerBrush"),
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 8),
             };
-            AutomationProperties.SetName(errText, "Error: " + err);
+            AutomationProperties.SetName(errText, "Error: " + line);
+            errorLines.Add((errText, snap));
             section.Children.Add(errText);
         }
 

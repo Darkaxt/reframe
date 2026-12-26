@@ -37,6 +37,8 @@ function Fixture([string] $name) { "`"$(Join-Path $fixtures "$name.json")`"" }
 Invoke-Capture @('--profile', "`"$(Join-Path $Scratch 'empty')`"", '--diag-capture', "`"$Out`"", '--diag-fixture', (Fixture 'empty'))
 # WPF only: the Overview pane from its fixture's answers (overview, overview-indexing), without a host.
 Invoke-Capture @('--profile', "`"$(Join-Path $Scratch 'overview')`"", '--diag-capture', "`"$Out`"", '--diag-fixture', (Fixture 'overview'))
+# WPF only: the Stages pane from its fixture's synthetic data (stages), without a host.
+Invoke-Capture @('--profile', "`"$(Join-Path $Scratch 'stages')`"", '--diag-capture', "`"$Out`"", '--diag-fixture', (Fixture 'stages'))
 
 # The sessions the fixtures host (their tiles show terminals), by session id, with the name demo-claude draws and the project folder.
 $open = foreach ($name in 'sessions', 'tabs') {

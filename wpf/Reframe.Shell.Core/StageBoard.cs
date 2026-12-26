@@ -39,8 +39,8 @@ public sealed record StageRepoData(
 /// <summary>The outcome of reading one repository from GitHub.</summary>
 public sealed record StageRepoResult(StageRepoData? Data, string? Error);
 
-/// <summary>A repository's displayed state: its last good data (if any) and the latest read error (if any).</summary>
-public sealed record StageRepoSnapshot(string Repo, StageRepoData? Data, string? Error)
+/// <summary>A repository's displayed state: its last good data and read time (if any), and the latest error (if any).</summary>
+public sealed record StageRepoSnapshot(string Repo, StageRepoData? Data, DateTimeOffset? ReadAt, string? Error)
 {
     public string DisplayName => Data?.NameWithOwner ?? Repo;
 }
@@ -119,7 +119,8 @@ public static partial class StageBoard
         try
         {
             if (!Directory.Exists(stagesDir)) return new StageRecords([], new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase));
-            files = Directory.EnumerateFiles(stagesDir, "*.json");
+            // Top directory only: subfolders like stages/reminded/ hold non-stage files.
+            files = Directory.EnumerateFiles(stagesDir, "*.json", SearchOption.TopDirectoryOnly);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -403,6 +404,28 @@ public static partial class StageBoard
         return $"No update for {days} days";
     }
 
+    /// <summary>Header status line: never claims "Read" when every repository failed.</summary>
+    public static string HeaderStatus(bool loading, DateTimeOffset? lastAttemptAt, bool allFailed, DateTimeOffset now)
+    {
+        if (loading)
+        {
+            if (lastAttemptAt is null) return "Reading GitHub…";
+            var verb = allFailed ? "tried" : "read";
+            return $"Refreshing… ({verb} {FormatAge(lastAttemptAt.Value, now)})";
+        }
+        if (lastAttemptAt is null) return "";
+        return (allFailed ? "Tried " : "Read ") + FormatAge(lastAttemptAt.Value, now);
+    }
+
+    /// <summary>Single-line error for a repository section, noting the age of cached data when shown.</summary>
+    public static string RepoErrorLine(StageRepoSnapshot snap, DateTimeOffset now)
+    {
+        var err = snap.Error ?? "";
+        if (snap.Data is not null && snap.ReadAt is { } readAt)
+            return $"⚠ {err} — showing what was read {FormatAge(readAt, now)}";
+        return "⚠ " + err;
+    }
+
     /// <summary>Short single-line reason for a <c>gh</c> process failure.</summary>
     public static string GhProblem(int? exit, string stderr, bool timedOut = false)
     {
@@ -412,7 +435,9 @@ public static partial class StageBoard
             || stderr.Contains("not logged", StringComparison.OrdinalIgnoreCase))
             return "Not logged in to GitHub (run gh auth login)";
         var first = FirstLine(stderr);
-        return first is not null ? $"gh: {first}" : $"gh failed (exit {exit})";
+        if (first is null) return $"gh failed (exit {exit})";
+        if (first.StartsWith("gh:", StringComparison.OrdinalIgnoreCase)) first = first[3..].TrimStart();
+        return first.Length > 0 ? $"gh: {first}" : $"gh failed (exit {exit})";
     }
 
     static string? FirstLine(string text)
@@ -481,15 +506,17 @@ public static partial class StageBoard
     }
 
     /// <summary>Reads all tracked repositories (at most <see cref="MaxConcurrency"/> at once), keeping each
-    /// repository's last good data when its read fails.</summary>
+    /// repository's last good data and read time when its read fails.</summary>
     public static async Task<IReadOnlyList<StageRepoSnapshot>> ReadAllAsync(
         IReadOnlyList<string> repositories,
         IReadOnlyDictionary<string, string> owners,
         IReadOnlyDictionary<string, StageRepoSnapshot> previous,
         Func<string, IReadOnlyDictionary<string, string>, CancellationToken, Task<StageRepoResult>>? fetch = null,
+        DateTimeOffset? readAt = null,
         CancellationToken ct = default)
     {
         if (repositories.Count == 0) return [];
+        var at = readAt ?? DateTimeOffset.UtcNow;
         var reader = fetch ?? ReadRepositoryAsync;
         var results = new StageRepoSnapshot[repositories.Count];
         using var gate = new SemaphoreSlim(MaxConcurrency, MaxConcurrency);
@@ -505,9 +532,12 @@ public static partial class StageBoard
                 {
                     var result = await reader(repo, owners, ct);
                     if (result.Error is null && result.Data is not null)
-                        results[index] = new StageRepoSnapshot(repo, result.Data, null);
+                        results[index] = new StageRepoSnapshot(repo, result.Data, at, null);
                     else
-                        results[index] = new StageRepoSnapshot(repo, previous.GetValueOrDefault(repo)?.Data, result.Error ?? "Could not read repository");
+                    {
+                        var prev = previous.GetValueOrDefault(repo);
+                        results[index] = new StageRepoSnapshot(repo, prev?.Data, prev?.ReadAt, result.Error ?? "Could not read repository");
+                    }
                 }
                 catch (OperationCanceledException)
                 {
@@ -515,7 +545,8 @@ public static partial class StageBoard
                 }
                 catch (Exception e)
                 {
-                    results[index] = new StageRepoSnapshot(repo, previous.GetValueOrDefault(repo)?.Data, FirstLine(e.Message) ?? "Could not read repository");
+                    var prev = previous.GetValueOrDefault(repo);
+                    results[index] = new StageRepoSnapshot(repo, prev?.Data, prev?.ReadAt, FirstLine(e.Message) ?? "Could not read repository");
                 }
                 finally
                 {
