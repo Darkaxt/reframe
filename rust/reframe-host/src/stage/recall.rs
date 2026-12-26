@@ -10,8 +10,10 @@ use super::{body, checkpoint, record};
 const LIMIT: usize = 2000;
 
 pub(crate) struct Recall {
-    profile: PathBuf,
+    pub(super) profile: PathBuf,
     agy: Mutex<HashMap<String, Option<u64>>>,
+    /// The commands that commit each thread ran (reminder.rs).
+    pub(super) commands: Mutex<HashMap<String, Vec<super::reminder::Run>>>,
 }
 
 impl Recall {
@@ -19,6 +21,7 @@ impl Recall {
         Self {
             profile,
             agy: Mutex::default(),
+            commands: Mutex::default(),
         }
     }
 

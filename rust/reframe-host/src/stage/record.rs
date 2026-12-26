@@ -23,7 +23,9 @@ pub(super) struct Record {
     pub commit: String,
     pub updated_ms: i64,
     pub owner_epoch: u64,
-    pub reminded: bool,
+    /// The commit of the update each stage was last reminded about (reminder.rs), and when the last reminder was given.
+    pub reminded_for: BTreeMap<String, String>,
+    pub reminded_ms: i64,
     pub pending: Vec<Pending>,
     pub last_error: String,
 }

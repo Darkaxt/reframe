@@ -213,7 +213,6 @@ pub(super) fn apply(
         entry.branch.clone_from(&pending.branch);
         entry.commit.clone_from(&pending.commit);
         entry.updated_ms = pending.queued_ms;
-        entry.reminded = false;
         record_written(&mut written, &mut planned, "body");
     }
     let sent = match refusal {

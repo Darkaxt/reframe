@@ -223,8 +223,9 @@ sealed partial class ShellController
         SaveWaits(child);
         // Those that got no report: a message to them shortly before the stop was one (or any answer for a peer),
         // unless a newer message was written in between (its work is what the stop ends).
+        var reminded = SubthreadReports.RemindedAt(App.ProfileDir, childId);
         due.RemoveAll(w => SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
-            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now, isPeer: w.To is not null)
+            DateTimeOffset.FromUnixTimeMilliseconds((long)SubthreadReports.DecidingStop(w.MessagedAt, w.StoppedAt ?? now.ToUnixTimeMilliseconds(), reminded)), isPeer: w.To is not null)
             && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())));
         if (due.Count == 0) return;
         var name = StateValues.SessionLabel(child.Name, child.ClaudeName, child.Cwd);

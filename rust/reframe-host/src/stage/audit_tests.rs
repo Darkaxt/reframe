@@ -12,7 +12,7 @@ use super::*;
 const ISSUE8: &str = "example/roadmap#8";
 const URL8: &str = "https://github.com/example/roadmap/issues/8";
 
-struct ScriptedGh {
+pub(super) struct ScriptedGh {
     edits: RefCell<Vec<String>>,
     comments: RefCell<Vec<Value>>,
     labels: RefCell<Vec<String>>,
@@ -199,7 +199,7 @@ impl Gh for ScriptedGh {
     }
 }
 
-fn init_git_repo(dir: &Path, origin_url: &str) -> String {
+pub(super) fn init_git_repo(dir: &Path, origin_url: &str) -> String {
     std::fs::create_dir_all(dir).unwrap();
     let run = |args: &[&str]| {
         let status = Command::new("git")

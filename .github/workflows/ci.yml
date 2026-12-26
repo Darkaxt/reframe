@@ -9,6 +9,7 @@ jobs:
   # The Rust PTY host (rust/): format, lints, tests and the release build the packaged app ships.
   rust:
     runs-on: windows-latest
+    timeout-minutes: 20
     defaults:
       run:
         working-directory: rust

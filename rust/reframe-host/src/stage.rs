@@ -10,6 +10,7 @@ mod github;
 mod guard;
 mod recall;
 mod record;
+mod reminder;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -248,6 +249,8 @@ fn claim_and_sync(
     if !entry.issue.eq_ignore_ascii_case(reference) {
         *entry = Record {
             issue: reference.to_owned(),
+            reminded_for: std::mem::take(&mut entry.reminded_for),
+            reminded_ms: entry.reminded_ms,
             ..Record::default()
         };
     }
@@ -481,7 +484,6 @@ fn copy_cache(entry: &mut Record, refreshed: Record) {
     entry.branch = refreshed.branch;
     entry.commit = refreshed.commit;
     entry.updated_ms = refreshed.updated_ms;
-    entry.reminded = refreshed.reminded;
 }
 
 fn send_pending(

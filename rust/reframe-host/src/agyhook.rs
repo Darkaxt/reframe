@@ -3,7 +3,8 @@
 //! agy gives it the hook's input (JSON on standard input: conversationId, transcriptPath, cwd, ...). The events the
 //! session's status follows are posted to the host's hook server as Claude Code's hooks post them (`session_id`,
 //! `transcript_path`, `cwd`): SessionStart names the conversation, PreInvocation (a model call) is a turn going on,
-//! Stop its end. agy is answered with an empty object (nothing to change) and exit 0, whatever happened: the relay
+//! Stop its end, which the host may answer with one stage reminder: agy's `continue`, with the reason. Otherwise agy is
+//! answered with an empty object (nothing to change) and exit 0, whatever happened: the relay
 //! never holds agy up (the post takes two seconds at most). PreToolUse (run_command, delete_directory and the file
 //! tools) is put to the host's delete guard (deleteguard.rs) as Claude Code's, and its deny is agy's `deny`. agy
 //! requires a decision from a PreToolUse hook and takes an answer without one for a deny, so anything else is `allow`
@@ -41,6 +42,10 @@ pub fn translate(event: &str, input: &Value) -> Option<(&'static str, Value)> {
     // A turn that ended in an error (a model call Google's server refused): the shell has the thread go on, or tells
     // whoever waits for it.
     if host_event == "Stop" {
+        // Why it ended: only a turn that came to its own end gets a stage reminder (stage/reminder.rs).
+        if !text("terminationReason").is_empty() {
+            body["termination"] = json!(text("terminationReason"));
+        }
         let error = match input.get("error") {
             Some(Value::String(text)) => text.trim().to_string(),
             Some(Value::Null) | None => String::new(),
@@ -96,7 +101,7 @@ pub fn guard_payload(input: &Value) -> Option<Value> {
         }
         _ => ("Write", json!({ "file_path": text("TargetFile")? })),
     };
-    Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd }))
+    Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd, "reframe_agy": true }))
 }
 
 /// agy's PreToolUse answer for the host's: a deny is agy's `deny`; anything else is `fallback` (allow or ask).
@@ -108,11 +113,13 @@ pub fn guard_answer(host: &Value, fallback: &str) -> Value {
     json!({ "decision": fallback })
 }
 
-fn recall_answer(reply: &Value) -> Value {
+/// The host's note as agy takes it: put before the model call, or the reason to go on instead of stopping.
+fn recall_answer(event: &str, reply: &Value) -> Value {
     match reply
         .pointer("/hookSpecificOutput/additionalContext")
         .and_then(Value::as_str)
     {
+        Some(note) if event == "Stop" => json!({"decision": "continue", "reason": note}),
         Some(note) => json!({"injectSteps": [{"ephemeralMessage": note}]}),
         None => json!({}),
     }
@@ -140,9 +147,9 @@ pub fn run(args: &[String]) -> i32 {
             }
         } else if let Some((host_event, body)) = translate(event, &parsed).filter(|_| !is_subagent(&parsed)) {
             let url = format!("{base}{host_event}");
-            if event == "PreInvocation" {
+            if matches!(event.as_str(), "PreInvocation" | "Stop") {
                 if let Some(reply) = crate::statusline::post_for_answer(&url, token, body.to_string().as_bytes()) {
-                    answer = recall_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null));
+                    answer = recall_answer(event, &serde_json::from_str(&reply).unwrap_or(Value::Null));
                 }
             } else {
                 let _ = crate::statusline::post(&url, token, body.to_string().as_bytes());
@@ -163,10 +170,18 @@ mod tests {
     fn gemini_recall_translates_only_the_stage_note() {
         let payload = json!({"hookSpecificOutput":{"additionalContext":"Stage: synthetic"}});
         assert_eq!(
-            recall_answer(&payload),
+            recall_answer("PreInvocation", &payload),
             json!({"injectSteps":[{"ephemeralMessage":"Stage: synthetic"}]})
         );
-        assert_eq!(recall_answer(&json!({})), json!({}));
+        assert_eq!(
+            recall_answer("Stop", &payload),
+            json!({"decision":"continue","reason":"Stage: synthetic"})
+        );
+        for event in ["PreInvocation", "Stop"] {
+            assert_eq!(recall_answer(event, &json!({})), json!({}));
+        }
+        let ended = json!({"fullyIdle":true,"terminationReason":"USER_CANCELED"});
+        assert_eq!(translate("Stop", &ended).unwrap().1["termination"], "USER_CANCELED");
     }
 
     const AGY_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/formats/agy");
@@ -246,7 +261,7 @@ mod tests {
     fn agy_pre_tool_use_fixture_translates_the_tool_command_and_cwd() {
         assert_eq!(
             guard_payload(&fixture_hook("PreToolUse.json")).unwrap(),
-            json!({ "tool_name": "Bash", "tool_input": { "command": "echo sample" }, "cwd": "C:/Users/user/project/examples" })
+            json!({ "tool_name": "Bash", "tool_input": { "command": "echo sample" }, "cwd": "C:/Users/user/project/examples", "reframe_agy": true })
         );
     }
 
@@ -323,7 +338,7 @@ mod tests {
         let run = json!({ "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf x", "Cwd": "D:/p" } }, "cwd": "D:/q" });
         assert_eq!(
             guard_payload(&run).unwrap(),
-            json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf x" }, "cwd": "D:/p" })
+            json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf x" }, "cwd": "D:/p", "reframe_agy": true })
         );
         let delete = json!({ "toolCall": { "name": "delete_directory", "args": { "DirectoryPath": r"D:\Tools\x" } }, "cwd": "D:/q" });
         assert_eq!(
