@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "dec49629b72e8f0325a69bc9d0310870a6419125",
-  "scope": "Reframe picks a worker's provider; terminal look, report and state fixes",
+  "sourceBase": "94c8de168c26cdfa164c0beb65f3c6b127c79d58",
+  "scope": "Stage tracking and the delete guard fix",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.255.md",
-      "sha256": "4a566b2134f7b70f20fefa00b3870cf14ac0da6a9d5ba9c1b071ec6cc6d325cc"
+      "file": "docs/releases/v0.11.0-claudegpt.256.md",
+      "sha256": "69c9eae6e0e9977ce3c79658b352b2e9e2c2284db35a300839aeff28ef55dc10"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,155 +18,103 @@
     },
     {
       "file": "package.json",
-      "sha256": "9d1af0d5e620b2ec2a7bfbf7b146177695ab65b9b1f7aba114db378657a46fa0"
+      "sha256": "09a58a48813a224ecc195de0d8209cb262d83a08f1007e47a1d89fe002aa7090"
+    },
+    {
+      "file": "rust/reframe-host/src/agyhook.rs",
+      "sha256": "440bca9d5390fa0d69c67ae318a13506cc6dee787173230e5549b6bf77d9afc5"
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "29fc4a5859bcff24b94b74caf4e1660a390be4bf65f11847b4df298fd1eb1535"
+      "sha256": "251aee8a819f7650db13599aa243c81d6c927f043e75c7622a50aff01f01949e"
     },
     {
-      "file": "rust/reframe-host/src/audit/tests.rs",
-      "sha256": "d727aeb2cf3289f54e1bd06b34c41edafad8a894f805d1ef35a3d55d0c16a02c"
+      "file": "rust/reframe-host/src/cli_request.rs",
+      "sha256": "f7203a0018f8d6bd158c228b651869c36cb8c62b9257a0a359732fb5485f10fb"
+    },
+    {
+      "file": "rust/reframe-host/src/deleteguard.rs",
+      "sha256": "fe1a71d531232dba7acc9d1a245b4b39b6f7d9e93a68699a6c1b1bd16d9602a5"
+    },
+    {
+      "file": "rust/reframe-host/src/hooks.rs",
+      "sha256": "f7c5b3ea32420a98f6b5354f276ab2444095cec4e06fa0ae6efc4e9cd5916cf9"
     },
     {
       "file": "rust/reframe-host/src/main.rs",
-      "sha256": "20a9aa67610bad828825a21da46bb5a7b110dcce34dbe8a3d5d3053076e46553"
+      "sha256": "4ed9c4dcd52fbd731650fb246d6d48c7e79593f0eaee466209aa1af2c66e4e13"
     },
     {
-      "file": "rust/reframe-host/src/quota.rs",
-      "sha256": "4a2f670bfe352344cf906f7e703085eff4d368362e8d3bed2b7b9cb25817c78f"
+      "file": "rust/reframe-host/src/stage.rs",
+      "sha256": "a07ba256827af4acec6d0496d29422aff456e5ca6d7e6737b0696bf24feac297"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/args.rs",
+      "sha256": "a2acde98d85ab93539eef3a0e510d520a4ccb2b8d55476fbab051ecfd09b8309"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/audit_tests.rs",
+      "sha256": "311e0536010b53471a15009ea69e9301f7b82dba97da3d4602dc6b2972ca1e5f"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/body.rs",
+      "sha256": "41a04548a4852bae4bbdcd0a0c2feae864e850d9195481ef20b6c2c88d0331d0"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/checkpoint.rs",
+      "sha256": "d4f31bc686a06319631455d0cd300cc2c7ebdbfcb9efb3a8a7c2d74af376b128"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/facts.rs",
+      "sha256": "e7f38e868bee5bfdd2f563258ae3bd2871098fce9698341a6765805383c2fd00"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/github.rs",
+      "sha256": "9caeb2ee68916a35c360fef2269f9a1cc0c9d6e118209ef30a2969e3091323ab"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/guard.rs",
+      "sha256": "0469009a6a89500b4e82047e780cc1ecf112144295f1a7a3066841bd610d746b"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/recall.rs",
+      "sha256": "51be3ffe946bc9e3a728b9c7db9392bdd612d83fdb003763d8eb072e00d3c86e"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/record.rs",
+      "sha256": "aaae4a097ef88c624b4f5b2150478ddf7f7157735c7ed377ac7fc1c448b3a6c6"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/tests.rs",
+      "sha256": "c58ef7d54467f266f280b534ca6d8c453ddfee5c427f3bb90d041b58c35c8bd3"
+    },
+    {
+      "file": "rust/reframe-host/src/stage/update.rs",
+      "sha256": "c6c2a95f67f42804ea45f7007528b6406866d3e7f70de4614ea2f72f1f4a8043"
+    },
+    {
+      "file": "rust/reframe-host/src/statusline.rs",
+      "sha256": "3e11a87c235d91a93595c696d305605aecb5a393201a3c1a6e020e607cf3aa0a"
+    },
+    {
+      "file": "rust/reframe-host/src/tasks.rs",
+      "sha256": "0bd1e1f1e0758f9e8c9d3fd3c5624d1ffa5cc2571c60d0d3629f92a48a433912"
     },
     {
       "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "577861d96a6a5a1dc408f28d4854b69db0aba0d4d8899c6ec76677e03c489856"
-    },
-    {
-      "file": "rust/reframe-host/src/threads/inbox.rs",
-      "sha256": "cc0349f43ab0bc5623a307f0f21f8e6e54a10ccff6881313392a3e60af505483"
+      "sha256": "68a71492fc149249e79f2ec3de8e96a5d9217220a3a2eb7c104dc9ccbd2502ce"
     },
     {
       "file": "rust/reframe-host/src/threads/tests.rs",
-      "sha256": "1b67c64b31485dafac8dcd8ec44a32041bfa043361ae63b85a14f2489087329c"
+      "sha256": "08c7219fe2a0ad99c3cb0d818723f1c7adb8b3a7c7d5841a7f13a21e2af01c8f"
     },
     {
-      "file": "rust/reframe-host/src/worker.rs",
-      "sha256": "f23d4b6229559dc68b711bdb6066dbc869ead45342bf6acdfe364d5b2a5161c8"
+      "file": "rust/reframe-services/src/spawn_plan.rs",
+      "sha256": "84b446da8283a366341212857896b71c8cbf9cf5993dc203ed473a1581381c65"
     },
     {
-      "file": "rust/reframe-host/src/worker/tests.rs",
-      "sha256": "985fa7b96d2fa736415a86b8c1558c2f5ae00b64c0d09a5185710b158e936cc7"
-    },
-    {
-      "file": "rust/reframe-services/src/usage.rs",
-      "sha256": "17f83f1aa7784803e028907ff9c8cc854ea32e22b79e4f11a522c59f1f653ead"
-    },
-    {
-      "file": "rust/reframe-services/src/usage/tests.rs",
-      "sha256": "f5d27bb5f6957d6bf65fe647cd68835baf2c19b2afcaff807e75062e809137b4"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/AppState.cs",
-      "sha256": "4f5f45af9e87161252ba6c800260219bbe32a3b2890346c16ef0f7da3ac59394"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/NewSession.cs",
-      "sha256": "7f5890010bae01ac93c1a2cec2a0bc77cb76ec70108bdb43449830de764494be"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/SessionListBuilder.cs",
-      "sha256": "8050b6b508e0556dcf43fa489544df3f26c32cee29a836e61e1afcb61fceb6c4"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/Sidebar.cs",
-      "sha256": "443e3b6095970255ebc3ccbaa9de619d1d8851486bf6014bf5bf60cb3db5c357"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/SidebarView.cs",
-      "sha256": "2a3de98aa9c6da0dc049e29843b0fd8bd6e6a7194d24d0709f6d3dac8bfc6d43"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateJson.cs",
-      "sha256": "d7f1d68e106e0cb2841ece0fe8596efdc8fc9c78a0841d774ee58c15936e23e2"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateLoader.cs",
-      "sha256": "f448e58850b115767a3f7e716e53c68561976e6ed032dfaa5e8053b640ba8ba7"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/StateParser.cs",
-      "sha256": "4b9308986a7acf86cf39ae15a616ae1890d6d4d46858f3c317c8cac8e6b49c25"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/SubthreadReports.cs",
-      "sha256": "bf9059925803e8e853dca60197e25b3c263ab531ca857a7fa5a1f79add3c6d0d"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Core/ThreadLimits.cs",
-      "sha256": "25ccd52c0cd9a6aa402a93b99ce3d96aabd0e8f106bec862e3523b4e38d947ef"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/NewSessionTests.cs",
-      "sha256": "d6e7230d76e65ca5cb3673a4d764a3905b601a2fde1ace2281bb3fa8241ea163"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/StateModelTests.cs",
-      "sha256": "0786c89762cdedc45025a7147615681e1958dff7567ca1ba0c7a31e42340259f"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/SubthreadReportsTests.cs",
-      "sha256": "06293911ec76b202431a75f1e06b72469992d9b2372e8b51d2a263975515e647"
-    },
-    {
-      "file": "wpf/Reframe.Shell.Tests/ThreadLimitsTests.cs",
-      "sha256": "7f83ed4595483fe8a36acc0b4f6bb902ab3681bff1a9b329b9bae6b2dde60bcd"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ChatView.Composer.cs",
-      "sha256": "53d638a51cf6c72d6ed4c835e60b68c82167c90c4d08ff00e48c653a579817e3"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ChatView.cs",
-      "sha256": "5f9837cee95cc2578db64feb94670ae7a846fc187eeb1e3bd7177ef284b188f6"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.Layout.Drag.cs",
-      "sha256": "ab176ed2ada8ac7fb7125ef8384432ef3ece771beeedf497794885242d7ba588"
-    },
-    {
-      "file": "wpf/Reframe.Shell/MainWindow.Layout.cs",
-      "sha256": "0b5d59268ea9072ea3a963db7b58f21ef0ba1f86424026d68bcf04d53fb231b5"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.ReadThread.cs",
-      "sha256": "8b29444b49221c2814db2034ab31593c8dcd8e90f98b39de008c8308a543abe8"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Reports.cs",
-      "sha256": "0843b0ded2bd67f3d374b6e02b4dba724f995da523265ad5b9d1092901ebfa87"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "a62e2f6110c941cfde291e48e5a78a165df32bb7a369ad4745414d1c2e58d068"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.NewChat.cs",
-      "sha256": "e5f56a02368c1a0a8b1c1bda56a6c167e4ea495ca7ebbee40edd2a7f91845dc3"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "314035e6b3e619658ec5018ca3eea0227ce871acfabbeffb69d4a70296b2a933"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.ThreadMap.cs",
-      "sha256": "9640cc813e7ede3c0b7ba553e04842a5dc85fd5a650218d46ac8d2f9a1d8b30d"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.cs",
-      "sha256": "07f5717252511d2ff32c57c6c24af4960900d91dde4fde85ac41ae443b455a22"
-    },
-    {
-      "file": "wpf/Reframe.Shell/TerminalBehaviour.cs",
-      "sha256": "2e79979c859689e416c83c064a2b41216abb4544009f4027688979cc3062140e"
+      "file": "rust/reframe-services/src/spawn_plan/tests.rs",
+      "sha256": "e2c8867bcdd228aeb76b554067453dcdb6d1c954ac5db4ef4f63306933754b48"
     }
   ],
   "checksNotYetRun": [
