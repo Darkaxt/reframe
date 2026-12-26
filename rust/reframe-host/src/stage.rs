@@ -322,7 +322,11 @@ fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: 
     let empty_facts = BTreeMap::new();
     for old in &queue {
         if let Ok(old_args) = serde_json::from_value::<Args>(old.arguments.clone()) {
-            projected_body = old_args.update_body(&projected_body, &empty_facts, projected_blocked, &old.captions)?;
+            // One that no longer applies is reported when it is sent; it does not hold up this one.
+            let Ok(body) = old_args.update_body(&projected_body, &empty_facts, projected_blocked, &old.captions) else {
+                continue;
+            };
+            projected_body = body;
             if let Some(status) = old_args.status {
                 projected_blocked = status == Status::Blocked;
             }

@@ -29,6 +29,7 @@ struct ScriptedGh {
     move_after_reads: Cell<usize>,
     read_count: Cell<usize>,
     not_found: Cell<bool>,
+    signed_out: Cell<bool>,
     active_milestones: RefCell<Vec<u64>>,
     move_milestone_on_patch: Cell<Option<u64>>,
     ci_pages: RefCell<Vec<Value>>,
@@ -53,6 +54,7 @@ impl Default for ScriptedGh {
             move_after_reads: Cell::new(0),
             read_count: Cell::new(0),
             not_found: Cell::new(false),
+            signed_out: Cell::new(false),
             active_milestones: RefCell::default(),
             move_milestone_on_patch: Cell::new(None),
             ci_pages: RefCell::new(vec![
@@ -143,6 +145,9 @@ impl Gh for ScriptedGh {
                 self.closed.set(true);
             }
             return Ok(json!({}));
+        }
+        if self.signed_out.get() {
+            return Err(Error::Refused("gh: Bad credentials (HTTP 401)".into()));
         }
         if self.not_found.get() {
             return Err(Error::Refused("gh: Not Found (HTTP 404)".into()));
@@ -595,6 +600,44 @@ fn moved_issue_before_body_write_and_deleted_issue_on_flush_are_invalidated() {
     assert!(recall
         .answer("first", "SessionStart", &json!({"source":"compact"}))
         .is_none());
+}
+
+#[test]
+fn an_expired_login_keeps_the_note_after_a_compaction() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    gh.signed_out.set(true);
+    assert!(handle(&profile.0, "first", &json!({}), &gh).is_err());
+    assert!(Recall::new(profile.0.clone())
+        .answer("first", "SessionStart", &json!({"source":"compact"}))
+        .is_some());
+}
+
+#[test]
+fn a_waiting_update_that_no_longer_applies_does_not_hold_up_a_new_one() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"met":{"R1":"ev"}}), &gh).unwrap();
+    gh.offline.set(false);
+    gh.edits.borrow_mut().push(BODY.replace("R1", "R5"));
+    let reply = handle(&profile.0, "first", &json!({"next":"Go on"}), &gh).unwrap();
+    assert!(reply.contains("R1"), "{reply}");
+    assert!(gh.edits.borrow().last().unwrap().contains("**Next:** Go on"));
+}
+
+#[test]
+fn an_edit_after_an_unconfirmed_write_is_never_dropped() {
+    let gh = ScriptedGh::default();
+    let ours = format!("{BODY}<!-- reframe-stage:op:update:0 -->\n");
+    let later = format!("{ours}Later text\n");
+    *gh.edits.borrow_mut() = vec![BODY.into(), BODY.replace("Original", "Outside"), ours, later.clone()];
+    let issue = Issue::parse(ISSUE).unwrap();
+    let result = issue.write_body(&gh, "op", |old, _| Ok(old.to_owned()));
+    assert!(matches!(result, Err(Error::Refused(text)) if text.contains("edit history")));
+    assert_eq!(gh.edits.borrow().last(), Some(&later));
 }
 
 // #615

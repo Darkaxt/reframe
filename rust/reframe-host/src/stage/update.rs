@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use serde_json::Value;
 
 use super::args::{Args, Status};
-use super::github::{Gh, Issue};
+use super::github::{is_gone, Gh, Issue};
 use super::guard;
 use super::record::{Pending, Record};
 use crate::cli_request::Error;
@@ -15,11 +15,13 @@ pub(super) fn load_issue(
     perms: &mut HashMap<String, bool>,
 ) -> Result<Value, Error> {
     let metadata = match issue.read(gh) {
-        Err(Error::Refused(text)) => {
-            entry.open = false;
-            return Err(Error::Refused(text));
+        Err(error) => {
+            if is_gone(&error) {
+                entry.open = false;
+            }
+            return Err(error);
         }
-        other => other?,
+        Ok(metadata) => metadata,
     };
     if let Err(error) = validate_stage_metadata(&metadata) {
         entry.open = false;
@@ -164,11 +166,28 @@ pub(super) fn apply(
         if args.status == Some(Status::Active) {
             verify_active(gh, issue, &metadata)?;
         }
-        entry.body = issue.write_body(gh, &pending.id, |old, receipt| {
+        let blocked = entry.blocked;
+        let body = issue.write_body(gh, &pending.id, |old, receipt| {
             let mut edits = facts.clone();
             edits.insert("Update receipt".into(), receipt.to_owned());
-            args.update_body(old, &edits, entry.blocked, &pending.captions)
-        })?;
+            args.update_body(old, &edits, blocked, &pending.captions)
+        });
+        entry.body = match body {
+            Ok(body) => body,
+            Err(error) => {
+                if is_gone(&error) {
+                    entry.open = false;
+                }
+                return Err(match error {
+                    Error::Refused(text) if planned.len() > 1 => Error::Refused(format!(
+                        "{} Not written: {}.",
+                        text.trim_end_matches('.').to_owned() + ".",
+                        planned[1..].join(", ")
+                    )),
+                    error => error,
+                });
+            }
+        };
         entry.branch.clone_from(&pending.branch);
         entry.commit.clone_from(&pending.commit);
         entry.updated_ms = pending.queued_ms;

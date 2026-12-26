@@ -66,17 +66,10 @@ fn private_link(link: &str) -> bool {
     if secret_token(&lower) {
         return true;
     }
-    if let Some((_, query)) = rest.split_once('?') {
-        let query = query.split('#').next().unwrap_or_default();
-        for pair in query.split('&') {
-            if let Some((key, value)) = pair.split_once('=') {
-                if !value.trim().is_empty() && is_secret_key(key) {
-                    return true;
-                }
-            }
-        }
-    }
-    false
+    rest.split(['?', '#', '&'])
+        .skip(1)
+        .filter_map(|pair| pair.split_once('='))
+        .any(|(key, value)| !value.trim().is_empty() && is_secret_key(key))
 }
 
 fn has_local_path(decoded: &str) -> bool {
@@ -210,14 +203,9 @@ fn secret_assignment(text: &str) -> bool {
             rest = after_quote;
         }
         rest = rest.trim_start_matches([' ', '\t']);
-        let after_sep = if let Some(after) = rest.strip_prefix('=') {
-            after
-        } else if quoted_key {
-            let Some(after) = rest.strip_prefix(':') else {
-                continue;
-            };
-            after
-        } else {
+        // "token: ..." is prose too: without quotes a colon counts only before an opaque value.
+        let colon = rest.starts_with(':');
+        let Some(after_sep) = rest.strip_prefix(['=', ':']) else {
             continue;
         };
         let value = after_sep.trim_start_matches([' ', '\t']);
@@ -228,7 +216,8 @@ fn secret_assignment(text: &str) -> bool {
         } else {
             value.split_whitespace().next().unwrap_or_default()
         };
-        if !value.trim().is_empty() {
+        let value = value.trim_end_matches([',', ';', '.', ')']);
+        if !value.trim().is_empty() && (!colon || quoted_key || is_opaque_credential(value)) {
             return true;
         }
     }
@@ -245,6 +234,9 @@ fn auth_header(text: &str) -> bool {
                     .next_back()
                     .is_some_and(|c| c.is_alphanumeric() || c == '_')
             {
+                continue;
+            }
+            if scheme == "basic" && !lower[..at].contains("authorization") {
                 continue;
             }
             let after = &text[at + scheme.len()..];
@@ -266,18 +258,14 @@ fn auth_header(text: &str) -> bool {
 }
 
 fn is_opaque_credential(token: &str) -> bool {
-    if token.len() < 6
+    if token.len() < 8
         || !token
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'='))
     {
         return false;
     }
-    let has_digit_or_sym = token
-        .bytes()
-        .any(|b| b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'+' | b'/' | b'='));
-    let has_internal_upper = token.bytes().skip(1).any(|b| b.is_ascii_uppercase());
-    has_digit_or_sym || (token.len() >= 8 && has_internal_upper)
+    token.bytes().any(|b| b.is_ascii_digit() || b == b'=') || token.bytes().skip(1).any(|b| b.is_ascii_uppercase())
 }
 
 pub(super) fn mentions(text: &str, name: &str) -> bool {
@@ -313,6 +301,8 @@ mod tests {
             "Authorization: Basic dXNlcjpwYXNz",
             "https://user:pass@example.invalid/repo",
             "https://example.invalid/api?token=abc12345",
+            "https://example.invalid/callback#access_token=abc12345",
+            "api_key: abc12345, then retry",
             "Atlas Review",
         ] {
             let err = check("next", value, &["Atlas Review"]).unwrap_err();
@@ -324,6 +314,7 @@ mod tests {
             "See https://api.github.com/users/example for details.",
             "Document bearer authentication and basic auth flow.",
             "Note that the token expires after one hour.",
+            "Check basic read/write access and the bearer file.rs; token: required, signature: unchanged.",
         ] {
             assert!(
                 check("next", safe, &["Atlas Review"]).is_ok(),

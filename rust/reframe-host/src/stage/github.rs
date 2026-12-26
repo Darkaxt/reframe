@@ -44,6 +44,14 @@ pub(super) struct Issue<'a> {
     pub number: &'a str,
 }
 
+const GONE: &str = "Stage issue no longer exists or is inaccessible.";
+const MOVED: &str = "Stage issue moved or no longer identifies a GitHub issue; give the new issue reference";
+
+/// The named issue is gone for good, unlike a refusal such as an expired login.
+pub(super) fn is_gone(error: &Error) -> bool {
+    matches!(error, Error::Refused(text) if text == GONE || text == MOVED)
+}
+
 impl<'a> Issue<'a> {
     pub fn parse(reference: &'a str) -> Option<Self> {
         let (repo, number) = reference.split_once('#')?;
@@ -78,9 +86,7 @@ impl<'a> Issue<'a> {
     pub fn read(&self, gh: &impl Gh) -> Result<Value, Error> {
         let metadata = match gh.json(&["api", &self.endpoint()], None) {
             Err(Error::Refused(text)) if text.contains("HTTP 404") || text.contains("HTTP 410") => {
-                return Err(Error::Refused(
-                    "Stage issue no longer exists or is inaccessible.".into(),
-                ));
+                return Err(Error::Refused(GONE.into()));
             }
             other => other?,
         };
@@ -95,9 +101,7 @@ impl<'a> Issue<'a> {
                 .as_str()
                 .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
         {
-            return Err(Error::Refused(
-                "Stage issue moved or no longer identifies a GitHub issue; give the new issue reference".into(),
-            ));
+            return Err(Error::Refused(MOVED.into()));
         }
         Ok(())
     }
@@ -223,6 +227,12 @@ impl<'a> Issue<'a> {
                         };
                         if digest(previous) == expected {
                             return Ok(current.into());
+                        }
+                        if written != Some(0) {
+                            return Err(Error::Refused(
+                                "The issue was edited after this update overwrote another edit; inspect its edit history"
+                                    .into(),
+                            ));
                         }
                         (previous.to_owned(), Some(previous.to_owned()))
                     } else {
