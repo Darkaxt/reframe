@@ -68,7 +68,11 @@ public partial class MainWindow
 
     void ShowDisk(bool show)
     {
-        if (show) overview.Visibility = Visibility.Collapsed;
+        if (show)
+        {
+            overview.Visibility = Visibility.Collapsed;
+            stages.Visibility = Visibility.Collapsed;
+        }
         disk.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         PanesChanged();
     }

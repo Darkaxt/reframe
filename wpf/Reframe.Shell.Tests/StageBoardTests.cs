@@ -1,0 +1,328 @@
+using System.Windows;
+using Reframe.Shell;
+using Reframe.Shell.Core;
+using Xunit;
+
+namespace Reframe.Shell.Tests;
+
+public class StageBoardTests
+{
+    [Fact]
+    public void Scans_records_for_owners_epoch_zero_broken_files_and_shared_repos()
+    {
+        var root = Directory.CreateTempSubdirectory("reframe-stages-").FullName;
+        try
+        {
+            File.WriteAllText(Path.Combine(root, "thread-a.json"), """{"issue":"acme/alpha#12","owner_epoch":2}""");
+            File.WriteAllText(Path.Combine(root, "thread-b.json"), """{"issue":"acme/alpha#15","owner_epoch":1}""");
+            File.WriteAllText(Path.Combine(root, "thread-old.json"), """{"issue":"acme/alpha#12","owner_epoch":1}""");
+            File.WriteAllText(Path.Combine(root, "thread-zero.json"), """{"issue":"acme/beta#7","owner_epoch":0}""");
+            File.WriteAllText(Path.Combine(root, "thread-broken.json"), """{"issue":"acme/gamma#3","owner_ep""");
+            File.WriteAllText(Path.Combine(root, "thread-bad-repo.json"), """{"issue":"bad repo/name#1","owner_epoch":1}""");
+            File.WriteAllText(Path.Combine(root, "notes.txt"), "not a json record");
+
+            var records = StageBoard.ScanRecords(root);
+
+            Assert.Equal(["acme/alpha", "acme/beta"], records.Repositories);
+            Assert.Equal("thread-a", records.Owners["acme/alpha#12"]);
+            Assert.Equal("thread-b", records.Owners["acme/alpha#15"]);
+            Assert.False(records.Owners.ContainsKey("acme/beta#7"));
+            Assert.Equal(2, records.Owners.Count);
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+
+    [Fact]
+    public void Missing_stages_directory_returns_empty()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), $"reframe-stages-missing-{Guid.NewGuid():N}");
+        var records = StageBoard.ScanRecords(missing);
+        Assert.Empty(records.Repositories);
+        Assert.Empty(records.Owners);
+    }
+
+    [Fact]
+    public void Parses_graphql_active_blocked_not_started_no_milestone_and_bugs()
+    {
+        const string json = """
+            {
+              "data": {
+                "repository": {
+                  "nameWithOwner": "Acme/Alpha",
+                  "stages": {
+                    "nodes": [
+                      {
+                        "number": 12,
+                        "title": "Stage 1: Core",
+                        "url": "https://github.com/Acme/Alpha/issues/12",
+                        "body": "## Current state\n\n**Next:** Finish parser\n**Updated:** 2026-12-20 10:30 UTC\n\n## Criteria\n- [ ] R1\n",
+                        "updatedAt": "2026-12-22T08:00:00Z",
+                        "labels": { "nodes": [ { "name": "stage" }, { "name": "stage:active" } ] },
+                        "milestone": { "title": "Milestone One" }
+                      },
+                      {
+                        "number": 13,
+                        "title": "Stage 2: Integration",
+                        "url": "https://github.com/Acme/Alpha/issues/13",
+                        "body": "## Current state\n\n**Waiting for:** Upstream schema\n",
+                        "updatedAt": "2026-12-21T09:15:00Z",
+                        "labels": { "nodes": [ { "name": "stage" }, { "name": "stage:blocked" } ] },
+                        "milestone": null
+                      },
+                      {
+                        "number": 14,
+                        "title": "Stage 3: Polish",
+                        "url": "https://github.com/Acme/Alpha/issues/14",
+                        "body": "## Objective\nLater\n",
+                        "updatedAt": "2026-12-19T00:00:00Z",
+                        "labels": { "nodes": [ { "name": "stage" } ] },
+                        "milestone": null
+                      }
+                    ]
+                  },
+                  "bugs": {
+                    "totalCount": 7,
+                    "nodes": [
+                      { "number": 40, "title": "Crash on empty input", "url": "https://github.com/Acme/Alpha/issues/40" },
+                      { "number": 41, "title": "Slow refresh", "url": "https://github.com/Acme/Alpha/issues/41" }
+                    ]
+                  }
+                }
+              }
+            }
+            """;
+        var owners = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase) { ["acme/alpha#12"] = "thread-a" };
+
+        var result = StageBoard.ParseGraphQl("acme/alpha", json, owners);
+
+        Assert.Null(result.Error);
+        Assert.NotNull(result.Data);
+        var data = result.Data!;
+        Assert.Equal("Acme/Alpha", data.NameWithOwner);
+        Assert.Equal(1, data.NotStartedCount);
+        Assert.Equal(7, data.OpenBugCount);
+        Assert.Equal(2, data.Bugs.Count);
+        Assert.Equal(40, data.Bugs[0].Number);
+
+        var active = Assert.Single(data.Active);
+        Assert.Equal(12, active.Number);
+        Assert.Equal("Milestone One", active.Milestone);
+        Assert.Equal("Finish parser", active.Next);
+        Assert.Equal("thread-a", active.OwnerThreadId);
+        Assert.Equal(new DateTimeOffset(2026, 12, 20, 10, 30, 0, TimeSpan.Zero), active.LastUpdated);
+
+        var blocked = Assert.Single(data.Blocked);
+        Assert.Equal(13, blocked.Number);
+        Assert.Null(blocked.Milestone);
+        Assert.Equal("Upstream schema", blocked.WaitingFor);
+        Assert.Null(blocked.OwnerThreadId);
+        Assert.Equal(new DateTimeOffset(2026, 12, 21, 9, 15, 0, TimeSpan.Zero), blocked.LastUpdated);
+    }
+
+    [Fact]
+    public void Parses_graphql_error_and_invalid_json()
+    {
+        const string errorJson = """
+            {
+              "data": { "repository": null },
+              "errors": [ { "message": "Could not resolve to a Repository with the name 'acme/private'." } ]
+            }
+            """;
+        var err = StageBoard.ParseGraphQl("acme/private", errorJson, new Dictionary<string, string>());
+        Assert.Null(err.Data);
+        Assert.Contains("Could not resolve", err.Error);
+
+        var broken = StageBoard.ParseGraphQl("acme/private", "{not json", new Dictionary<string, string>());
+        Assert.Null(broken.Data);
+        Assert.NotNull(broken.Error);
+    }
+
+    [Fact]
+    public void Parses_state_with_crlf_fences_missing_section_and_missing_updated()
+    {
+        const string crlfWithFence =
+            "## Objective\r\n" +
+            "```md\r\n" +
+            "## Current state\r\n" +
+            "**Next:** Ignored inside fence\r\n" +
+            "```\r\n" +
+            "## Current state\r\n\r\n" +
+            "**Next:** Ship the panel\r\n" +
+            "~~~\r\n" +
+            "## Not a real heading\r\n" +
+            "**Next:** Also ignored\r\n" +
+            "~~~\r\n" +
+            "**Waiting for:** Review\r\n" +
+            "**Updated:** 2026-12-25 14:05 UTC\r\n" +
+            "## Criteria\r\n" +
+            "**Next:** Outside section\r\n";
+
+        var parsed = StageBoard.ParseState(crlfWithFence);
+        Assert.Equal("Ship the panel", parsed.Next);
+        Assert.Equal("Review", parsed.WaitingFor);
+        Assert.Equal(new DateTimeOffset(2026, 12, 25, 14, 5, 0, TimeSpan.Zero), parsed.Updated);
+
+        var missing = StageBoard.ParseState("## Objective\nNo state section here.\n");
+        Assert.Null(missing.Next);
+        Assert.Null(missing.WaitingFor);
+        Assert.Null(missing.Updated);
+
+        var noUpdated = StageBoard.ParseState("## Current state\n**Next:** Keep going\n");
+        Assert.Equal("Keep going", noUpdated.Next);
+        Assert.Null(noUpdated.Updated);
+    }
+
+    [Fact]
+    public void Stale_boundary_is_exact_three_days()
+    {
+        var now = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var justUnder = now.AddDays(-3).AddSeconds(1);
+        var exact = now.AddDays(-3);
+        var fourDays = now.AddDays(-4).AddHours(-2);
+
+        Assert.False(StageBoard.IsStale(justUnder, now));
+        Assert.True(StageBoard.IsStale(exact, now));
+        Assert.Equal("No update for 3 days", StageBoard.FormatStale(exact, now));
+        Assert.Equal("No update for 4 days", StageBoard.FormatStale(fourDays, now));
+    }
+
+    [Fact]
+    public void Refresh_window_is_five_minutes()
+    {
+        var readAt = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+
+        Assert.True(StageBoard.CanRefresh(null, readAt));
+        Assert.False(StageBoard.CanRefresh(readAt, readAt));
+        Assert.False(StageBoard.CanRefresh(readAt, readAt.AddMinutes(4).AddSeconds(59)));
+        Assert.True(StageBoard.CanRefresh(readAt, readAt.AddMinutes(5)));
+        Assert.Equal(readAt.AddMinutes(5), StageBoard.NextRefreshAt(readAt));
+        Assert.Null(StageBoard.NextRefreshAt(null));
+    }
+
+    [Fact]
+    public void Only_https_github_urls_are_accepted()
+    {
+        Assert.True(StageBoard.IsGitHubUrl("https://github.com/acme/alpha/issues/12"));
+        Assert.False(StageBoard.IsGitHubUrl("http://github.com/acme/alpha/issues/12"));
+        Assert.False(StageBoard.IsGitHubUrl("https://evil.example/github.com/acme/alpha/issues/12"));
+        Assert.False(StageBoard.IsGitHubUrl("https://user@github.com/acme/alpha/issues/12"));
+        Assert.False(StageBoard.IsGitHubUrl("https://github.com:8443/acme/alpha/issues/12"));
+        Assert.False(StageBoard.IsGitHubUrl("file:///C:/Windows/notepad.exe"));
+        Assert.False(StageBoard.IsGitHubUrl(""));
+    }
+
+    [Fact]
+    public async Task ReadAll_keeps_last_good_data_on_error_and_caps_concurrency()
+    {
+        var now = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+        var good = new StageRepoData("Acme/Alpha", [new StageItem(1, "S1", "https://github.com/Acme/Alpha/issues/1", null, "Do X", null, now, null)], [], 0, 0, []);
+        var previous = new Dictionary<string, StageRepoSnapshot>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["acme/alpha"] = new StageRepoSnapshot("acme/alpha", good, null),
+        };
+        var repos = new[] { "acme/alpha", "acme/beta", "acme/gamma", "acme/delta", "acme/epsilon" };
+        var activeCount = 0;
+        var maxObserved = 0;
+
+        var snapshots = await StageBoard.ReadAllAsync(repos, new Dictionary<string, string>(), previous, async (repo, _, ct) =>
+        {
+            var current = Interlocked.Increment(ref activeCount);
+            int prevMax;
+            do
+            {
+                prevMax = maxObserved;
+            } while (current > prevMax && Interlocked.CompareExchange(ref maxObserved, current, prevMax) != prevMax);
+            await Task.Delay(30, ct);
+            Interlocked.Decrement(ref activeCount);
+            if (repo == "acme/alpha") return new StageRepoResult(null, "Offline");
+            return new StageRepoResult(new StageRepoData(repo, [], [], 2, 0, []), null);
+        });
+
+        Assert.InRange(maxObserved, 1, StageBoard.MaxConcurrency);
+        Assert.Equal(5, snapshots.Count);
+        Assert.Equal("Offline", snapshots[0].Error);
+        Assert.Same(good, snapshots[0].Data);
+        Assert.Null(snapshots[1].Error);
+        Assert.Equal(2, snapshots[1].Data!.NotStartedCount);
+    }
+
+    [Fact]
+    public void Stages_pane_draws_empty_and_populated_states_with_theme()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var root = Directory.CreateTempSubdirectory("reframe-stages-ui-").FullName;
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    foreach (var part in new[] { "Tokens", "Controls", "Forms" })
+                        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                        {
+                            Source = new Uri($"pack://application:,,,/Reframe.Shell;component/Theme/{part}.xaml"),
+                        });
+                }
+
+                var now = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+                var pane = new StagesPane
+                {
+                    StagesDir = () => root,
+                    Now = () => now,
+                    ThreadName = id => id == "thread-1" ? "Worker One" : null,
+                    CanShow = id => id == "thread-1",
+                    FetchRepo = (repo, _, _) => Task.FromResult(new StageRepoResult(
+                        new StageRepoData(
+                            "Acme/Alpha",
+                            [
+                                new StageItem(10, "Active stage", "https://github.com/Acme/Alpha/issues/10", "M1", "Finish tests", null, now.AddDays(-4), "thread-1"),
+                                new StageItem(11, "Orphan stage", "https://github.com/Acme/Alpha/issues/11", null, null, null, now.AddHours(-2), "gone-thread"),
+                            ],
+                            [new StageItem(12, "Blocked stage", "https://github.com/Acme/Alpha/issues/12", null, null, "CI", now.AddHours(-1), null)],
+                            3,
+                            2,
+                            [new StageBug(99, "Example bug", "https://github.com/Acme/Alpha/issues/99")]),
+                        null)),
+                };
+
+                var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+                SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+                static void RunOnDispatcher(Task task)
+                {
+                    var frame = new System.Windows.Threading.DispatcherFrame();
+                    task.ContinueWith(_ => frame.Continue = false, TaskScheduler.Default);
+                    System.Windows.Threading.Dispatcher.PushFrame(frame);
+                    task.GetAwaiter().GetResult();
+                }
+
+                RunOnDispatcher(pane.RefreshAsync());
+                pane.Measure(new Size(1280, 760));
+                pane.Arrange(new Rect(0, 0, 1280, 760));
+
+                File.WriteAllText(Path.Combine(root, "thread-1.json"), """{"issue":"acme/alpha#10","owner_epoch":1}""");
+                now = now.AddMinutes(6);
+                RunOnDispatcher(pane.RefreshAsync());
+                pane.Measure(new Size(1280, 760));
+                pane.Arrange(new Rect(0, 0, 1280, 760));
+                Assert.True(pane.Page.ActualHeight > 100);
+                pane.StopTimers();
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+            finally
+            {
+                Directory.Delete(root, true);
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+}
