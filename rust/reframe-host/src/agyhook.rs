@@ -268,7 +268,7 @@ mod tests {
         assert_eq!(
             body,
             json!({ "session_id": "c1", "transcript_path": "C:/b/c1/t.jsonl", "cwd": "D:/p",
-                "model": "gemini-4-neon-high", "hook_event_name": "SessionStart" })
+                "model": "gemini-4-neon-high", "hook_event_name": "SessionStart", "reframe_agy": true })
         );
         assert_eq!(translate("PreInvocation", &input).unwrap().0, "UserPromptSubmit");
         assert_eq!(translate("Stop", &json!({ "fullyIdle": true })).unwrap().0, "Stop");
