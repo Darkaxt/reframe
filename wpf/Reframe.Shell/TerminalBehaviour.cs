@@ -142,14 +142,19 @@ sealed class TerminalBehaviour
         control.SetPainting(on);
     }
 
-    /// <summary>The font size and display scale the native terminal was given last.</summary>
-    (int Px, double Dpi)? applied;
+    /// <summary>The font size and display scale the native terminal was given last, and which one that was (its window).</summary>
+    (int Px, double Dpi, IntPtr Native)? applied;
+
+    /// <summary>The native terminal's window; zero while there is none that would take the look (not made yet, or the
+    /// control is out of its window for the moment: SetTheme and SetFont then do nothing and say nothing).</summary>
+    IntPtr Native => PresentationSource.FromVisual(control) is null ? IntPtr.Zero : (host ?? FindHost(control))?.Handle ?? IntPtr.Zero;
 
     /// <summary>The font set anew when its size or the tile's display scale (the window moved to another monitor) is not
-    /// the one applied; a terminal that is not shown gets it when it is.</summary>
+    /// the one applied, or the native terminal never took it (it then draws in its own defaults, Consolas on black); a
+    /// terminal that is not shown gets it when it is.</summary>
     public void RefreshFont()
     {
-        if (control.IsLoaded && control.IsVisible && applied != (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX)) terminal.FitSoon(ApplyFont);
+        if (control.IsLoaded && control.IsVisible && applied != (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX, Native)) terminal.FitSoon(ApplyFont);
     }
 
     /// <summary>The find bar (.tile-find), above the terminal while it is open.</summary>
@@ -172,7 +177,9 @@ sealed class TerminalBehaviour
     {
         // TerminalSetFont passes the control's display scale (VisualTreeHelper.GetDpi) to the native terminal too.
         var (pt, cellHeight) = Shortcuts.TerminalFont(fontPx);
-        applied = (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX);
+        // Without a native terminal nothing is taken: not noted as applied, so the next time it is shown sets it.
+        var native = Native;
+        applied = native == IntPtr.Zero ? null : (fontPx, VisualTreeHelper.GetDpi(control).PixelsPerInchX, native);
         control.SetTheme(Theme, FontFamilyName, (short)Math.Max(1, Math.Round(pt)), Background);
         control.SetFont(FontFamilyName, pt, "", $"{cellHeight}px");
     }
