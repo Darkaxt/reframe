@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "dd1d47ec067f28e18c93203ea02e66912c5d911a",
+  "sourceBase": "dec49629b72e8f0325a69bc9d0310870a6419125",
   "scope": "Reframe picks a worker's provider; terminal look, report and state fixes",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0-claudegpt.255.md",
-      "sha256": "d2106d60353ab7f3a15ba29689935454576c7921512110645e36aaced987df9b"
+      "sha256": "4a566b2134f7b70f20fefa00b3870cf14ac0da6a9d5ba9c1b071ec6cc6d325cc"
     },
     {
       "file": "docs/wpf-cutover.md",
