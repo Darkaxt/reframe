@@ -101,7 +101,7 @@ pub fn guard_payload(input: &Value) -> Option<Value> {
         }
         _ => ("Write", json!({ "file_path": text("TargetFile")? })),
     };
-    Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd }))
+    Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd, "reframe_agy": true }))
 }
 
 /// agy's PreToolUse answer for the host's: a deny is agy's `deny`; anything else is `fallback` (allow or ask).
@@ -261,7 +261,7 @@ mod tests {
     fn agy_pre_tool_use_fixture_translates_the_tool_command_and_cwd() {
         assert_eq!(
             guard_payload(&fixture_hook("PreToolUse.json")).unwrap(),
-            json!({ "tool_name": "Bash", "tool_input": { "command": "echo sample" }, "cwd": "C:/Users/user/project/examples" })
+            json!({ "tool_name": "Bash", "tool_input": { "command": "echo sample" }, "cwd": "C:/Users/user/project/examples", "reframe_agy": true })
         );
     }
 
@@ -338,7 +338,7 @@ mod tests {
         let run = json!({ "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf x", "Cwd": "D:/p" } }, "cwd": "D:/q" });
         assert_eq!(
             guard_payload(&run).unwrap(),
-            json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf x" }, "cwd": "D:/p" })
+            json!({ "tool_name": "Bash", "tool_input": { "command": "rm -rf x" }, "cwd": "D:/p", "reframe_agy": true })
         );
         let delete = json!({ "toolCall": { "name": "delete_directory", "args": { "DirectoryPath": r"D:\Tools\x" } }, "cwd": "D:/q" });
         assert_eq!(

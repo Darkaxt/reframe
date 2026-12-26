@@ -10,6 +10,8 @@ use super::{facts, Recall};
 
 /// How long after a commit command was started its commit may be made: the longest a client lets a command run.
 const COMMAND_SECONDS: i64 = 600;
+/// Claude Code moves a command that runs this long to the background.
+const BACKGROUND_SECONDS: i64 = 100;
 /// Commands are kept this long, as another thread's stop may ask who made a commit.
 const KEPT_SECONDS: i64 = 86_400;
 
@@ -18,6 +20,8 @@ const KEPT_SECONDS: i64 = 86_400;
 pub(super) struct Run {
     start: i64,
     end: Option<i64>,
+    /// Goes on beside the thread's next commands.
+    background: bool,
     /// Looked at by a stop of its thread: it never causes a reminder again.
     spent: bool,
 }
@@ -26,6 +30,12 @@ impl Run {
     fn covers(&self, made: i64) -> bool {
         let last = self.start + COMMAND_SECONDS;
         (self.start..=self.end.map_or(last, |end| end.min(last))).contains(&made)
+    }
+
+    /// Whether the commit may be this command's although another thread claims it.
+    fn may_have_made(&self, made: i64) -> bool {
+        let on = self.background || self.end.is_some_and(|end| end - self.start >= BACKGROUND_SECONDS);
+        self.covers(made) || on && (self.start..=self.start + COMMAND_SECONDS).contains(&made)
     }
 }
 
@@ -52,6 +62,8 @@ impl Recall {
             commands.entry(id.to_owned()).or_default().push(Run {
                 start: now,
                 end: None,
+                // agy may let any command go on in the background.
+                background: payload["reframe_agy"] == true || payload["tool_input"]["run_in_background"] == true,
                 spent: false,
             });
         }
@@ -113,7 +125,7 @@ impl Recall {
                 .any(|made| {
                     own.iter()
                         .any(|run| run.covers(made) && run.start * 1_000 + 999 >= seen.updated_ms)
-                        && !others.iter().any(|run| run.covers(made))
+                        && !others.iter().any(|run| run.may_have_made(made))
                 });
         if !made_one {
             self.spend(id);
@@ -122,10 +134,15 @@ impl Recall {
         // Written down before it is given: without that it could be given at every stop.
         let writer = Writer::open(&dir).ok()?;
         let mut entry = record::read(&dir, id).ok()?;
-        if !due(&entry) || !entry.pending.is_empty() || about(&entry) != about(&seen) || Instant::now() >= until {
+        if !due(&entry)
+            || !entry.pending.is_empty()
+            || entry.issue != seen.issue
+            || entry.commit != seen.commit
+            || Instant::now() >= until
+        {
             return None;
         }
-        entry.reminded_for = about(&entry);
+        entry.reminded_for.insert(entry.issue.clone(), entry.commit.clone());
         entry.reminded_ms = crate::tasks::now_ms();
         writer.save(id, &entry).ok()?;
         self.spend(id);
@@ -151,13 +168,9 @@ fn now() -> i64 {
     crate::tasks::now_ms() / 1_000
 }
 
-/// The stage and its last update: one reminder is given for each.
-fn about(entry: &Record) -> String {
-    format!("{}@{}", entry.issue, entry.commit)
-}
-
+/// One reminder is given for each update of a stage.
 fn due(entry: &Record) -> bool {
-    entry.open && entry.owner_epoch != 0 && entry.reminded_for != about(entry)
+    entry.open && entry.owner_epoch != 0 && entry.reminded_for.get(&entry.issue) != Some(&entry.commit)
 }
 
 /// Whether a shell command makes commits. A false hit costs nothing: a commit must be there too.
@@ -272,6 +285,16 @@ mod tests {
         own_commit(&[]);
         assert_eq!(stop(&recall, "first", json!({})), None, "handed back");
 
+        // Nor when another stage was reminded about in between.
+        let dir = record::dir(&profile.0);
+        let mut entry = record::read(&dir, "first").unwrap();
+        entry
+            .reminded_for
+            .insert("example/roadmap#8".into(), entry.commit.clone());
+        Writer::wait(&dir).unwrap().save("first", &entry).unwrap();
+        own_commit(&[]);
+        assert_eq!(stop(&recall, "first", json!({})), None, "another stage since");
+
         handle(&profile.0, "first", &json!({"next":"Later"}), &gh).unwrap();
         own_commit(&[]);
         assert!(
@@ -298,6 +321,14 @@ mod tests {
         // Both ran a commit command when it was made.
         recall.note_command("first", &mine);
         recall.note_command("second", &mine);
+        commit(&repo, &[]);
+        assert_eq!(stop(&recall, "first", json!({})), None);
+        // The other thread's went on in the background while it ran the next command.
+        let mut background = mine.clone();
+        background["tool_input"]["run_in_background"] = json!(true);
+        recall.note_command_at("second", &background, now() - 60);
+        recall.note_command_at("second", &ran("git status"), now() - 50);
+        recall.note_command("first", &mine);
         commit(&repo, &[]);
         assert_eq!(stop(&recall, "first", json!({})), None);
         // Updated through its own commit; the other one comes before its stop.
