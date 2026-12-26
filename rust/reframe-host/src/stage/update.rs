@@ -393,16 +393,14 @@ fn post_comments(
     if let Some(decision) = &args.decision {
         let text = format!("{} — {}", decision.text, decision.reason);
         let receipt = format!("{marker}decision -->");
-        if let Err(error) = comment(
+        comment(
             gh,
             issue,
             comments,
             &format!("**Stage decision:** {text}\n\n{receipt}"),
             &receipt,
             perms,
-        ) {
-            return Err(error);
-        }
+        )?;
         record_written(written, planned, "decision");
         if !entry.decisions.last().is_some_and(|last| last == &text) {
             entry.decisions.push(text);
@@ -410,16 +408,14 @@ fn post_comments(
     }
     for (criterion, evidence) in &args.met {
         let receipt = format!("{marker}{criterion} -->");
-        if let Err(error) = comment(
+        comment(
             gh,
             issue,
             comments,
             &format!("**Stage evidence ({criterion}):** {evidence}\n\n{receipt}"),
             &receipt,
             perms,
-        ) {
-            return Err(error);
-        }
+        )?;
         record_written(written, planned, &format!("evidence ({criterion})"));
     }
     Ok(())
