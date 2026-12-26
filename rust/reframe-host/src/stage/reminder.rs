@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::record::{self, Record, Writer};
+use super::record::{self, Record, Reminded};
 use super::{facts, Recall};
 
 /// How long after a commit command was started its commit may be made: the longest a client lets a command run.
@@ -118,8 +118,9 @@ impl Recall {
         if !seen.pending.is_empty() {
             return None;
         }
+        let mut reminded = Reminded::read(&dir, id).ok()?;
         // One that another thread may have made as well is nobody's.
-        let made_one = due(&seen)
+        let made_one = due(&seen, &reminded)
             && facts::newer_commit_times(&seen, Duration::from_millis(500))
                 .into_iter()
                 .any(|made| {
@@ -131,10 +132,9 @@ impl Recall {
             self.spend(id);
             return None;
         }
-        // Written down before it is given: without that it could be given at every stop.
-        let writer = Writer::open(&dir).ok()?;
-        let mut entry = record::read(&dir, id).ok()?;
-        if !due(&entry)
+        // Another thread may have taken the stage over meanwhile.
+        let entry = record::read(&dir, id).ok()?;
+        if !due(&entry, &reminded)
             || !entry.pending.is_empty()
             || entry.issue != seen.issue
             || entry.commit != seen.commit
@@ -142,9 +142,10 @@ impl Recall {
         {
             return None;
         }
-        entry.reminded_for.insert(entry.issue.clone(), entry.commit.clone());
-        entry.reminded_ms = crate::tasks::now_ms();
-        writer.save(id, &entry).ok()?;
+        // Written down before it is given: without that it could be given at every stop.
+        reminded.commits.insert(entry.issue.clone(), entry.commit.clone());
+        reminded.ms = crate::tasks::now_ms();
+        reminded.save(&dir, id).ok()?;
         self.spend(id);
         let text = format!(
             "You committed to {} after the last update of your stage {}. Call update_stage once now with what changed \
@@ -169,8 +170,8 @@ fn now() -> i64 {
 }
 
 /// One reminder is given for each update of a stage.
-fn due(entry: &Record) -> bool {
-    entry.open && entry.owner_epoch != 0 && entry.reminded_for.get(&entry.issue) != Some(&entry.commit)
+fn due(entry: &Record, reminded: &Reminded) -> bool {
+    entry.open && entry.owner_epoch != 0 && reminded.commits.get(&entry.issue) != Some(&entry.commit)
 }
 
 /// Whether a shell command makes commits. A false hit costs nothing: a commit must be there too.
@@ -287,20 +288,21 @@ mod tests {
 
         // Nor when another stage was reminded about in between.
         let dir = record::dir(&profile.0);
-        let mut entry = record::read(&dir, "first").unwrap();
-        entry
-            .reminded_for
-            .insert("example/roadmap#8".into(), entry.commit.clone());
-        Writer::wait(&dir).unwrap().save("first", &entry).unwrap();
+        let mut reminded = Reminded::read(&dir, "first").unwrap();
+        reminded.commits.insert("example/roadmap#8".into(), "a".repeat(40));
+        reminded.save(&dir, "first").unwrap();
         own_commit(&[]);
         assert_eq!(stop(&recall, "first", json!({})), None, "another stage since");
 
         handle(&profile.0, "first", &json!({"next":"Later"}), &gh).unwrap();
         own_commit(&[]);
+        // Another thread's update holds the writers' lock while it talks to GitHub.
+        let updating = record::Writer::wait(&dir).unwrap();
         assert!(
             stop(&recall, "first", json!({})).is_some(),
             "updated and committed again"
         );
+        drop(updating);
 
         // The rewritten commit is not newer than the one of the update.
         handle(&profile.0, "first", &json!({"next":"Later still"}), &gh).unwrap();
