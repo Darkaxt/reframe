@@ -26,7 +26,7 @@ pub(super) struct Run {
     /// Looked at by a stop of its thread: it never causes a reminder again.
     spent: bool,
     /// The folder it ran in and its text, as [`plain`] writes them; None when the folder is not known.
-    place: Option<String>,
+    place: Option<(String, String)>,
 }
 
 impl Run {
@@ -43,7 +43,7 @@ impl Run {
 
     /// Whether it may have run in the checkout: its folder or its text names it, or a folder in it.
     fn may_be_in(&self, checkout: &Path) -> bool {
-        let Some(place) = &self.place else {
+        let Some((cwd, text)) = &self.place else {
             return true;
         };
         let checkout = plain(&checkout.to_string_lossy());
@@ -52,15 +52,26 @@ impl Run {
         let unix = checkout
             .split_once(":/")
             .map(|(drive, rest)| format!("/{drive}/{rest}"));
-        names(place, checkout) || unix.is_some_and(|checkout| names(place, &checkout))
+        [Some(checkout), unix.as_deref()].into_iter().flatten().any(|checkout| {
+            cwd.strip_prefix(checkout)
+                .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+                || names(text, checkout)
+        })
     }
 }
 
 /// Whether the text has the folder in it, not only one whose name begins the same.
 fn names(text: &str, folder: &str) -> bool {
-    let apart = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "/'\"`=;&|(){}<>,".contains(c));
-    text.match_indices(folder)
-        .any(|(at, _)| apart(text[..at].chars().next_back()) && apart(text[at + folder.len()..].chars().next()))
+    text.match_indices(folder).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + folder.len()..].chars().next();
+        let apart = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "/'\"`=;&|(){}<>,".contains(c));
+        match before {
+            // Within quotes a name goes on after a space.
+            Some('\'' | '"') => after.is_none() || after == before || after == Some('/'),
+            _ => apart(before) && apart(after),
+        }
+    })
 }
 
 impl Recall {
@@ -91,7 +102,7 @@ impl Recall {
                 spent: false,
                 place: payload["cwd"].as_str().filter(|cwd| !cwd.is_empty()).map(|cwd| {
                     let command = payload["tool_input"]["command"].as_str().unwrap_or_default();
-                    plain(&format!("{cwd}\n{command}"))
+                    (plain(cwd), plain(command))
                 }),
             });
         }
@@ -381,6 +392,7 @@ mod tests {
         for (cwd, named) in [
             (profile.0.to_string_lossy().into_owned(), false),
             (format!("{path}-fix"), false),
+            (format!("{path} fixed"), false),
             (path.replace('/', "\\"), true),
             (format!("{path}/docs"), true),
         ] {
@@ -397,6 +409,16 @@ mod tests {
         recall.note_command("first", &mine);
         commit(&repo, &[]);
         assert_eq!(stop(&recall, "first", json!({})), None, "its text names the checkout");
+        for (text, named) in [
+            ("cd 'e:/x/app' && git commit", true),
+            ("git -C e:/x/app commit", true),
+            ("cd \"e:/x/app/src\" && git commit", true),
+            ("cd 'e:/x/app fix' && git commit", false),
+            ("cd e:/x/app-fix && git commit", false),
+            ("cd e:/x/my/e:/x/apps", false),
+        ] {
+            assert_eq!(names(text, "e:/x/app"), named, "{text}");
+        }
         // Updated through its own commit; the other one comes before its stop.
         let recall = Recall::new(profile.0.clone());
         recall.note_command_at("first", &mine, now() - 60);

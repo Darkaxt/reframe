@@ -115,7 +115,7 @@ public sealed class StageReads
         try
         {
             var (fetch, tracked) = (Fetch, owners);
-            result = await Task.Run(() => fetch(repo, tracked, ended.Token));
+            result = await Task.Run(() => fetch(repo, tracked, ended.Token), ended.Token);
         }
         catch (OperationCanceledException) when (ended.IsCancellationRequested)
         {

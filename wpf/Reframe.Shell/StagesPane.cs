@@ -271,7 +271,7 @@ public sealed class StagesPane : Border
 
         if (data.NotShownCount > 0)
         {
-            var rest = OverviewPane.Muted($"{data.NotShownCount} more active or blocked not shown", 12);
+            var rest = OverviewPane.Muted(data.NotShownCount == 1 ? "1 more stage not shown" : $"{data.NotShownCount} more stages not shown", 12);
             rest.Margin = new Thickness(0, 2, 0, 8);
             section.Children.Add(rest);
         }

@@ -57,7 +57,7 @@ public class StageBoardTests
                   "nameWithOwner": "Acme/Alpha",
                   "stages": { "totalCount": 4 },
                   "active": {
-                    "totalCount": 3,
+                    "totalCount": 2,
                     "nodes": [
                       {
                         "number": 12,
@@ -73,23 +73,12 @@ public class StageBoardTests
                         "url": "https://github.com/Acme/Alpha/issues/13",
                         "body": "## Current state\n\n**Waiting for:** Upstream schema\n",
                         "updatedAt": "2026-12-21T09:15:00Z",
+                        "labels": { "nodes": [ { "name": "stage:active" }, { "name": "stage:blocked" } ] },
                         "milestone": null
                       }
                     ]
                   },
-                  "blocked": {
-                    "totalCount": 1,
-                    "nodes": [
-                      {
-                        "number": 13,
-                        "title": "Stage 2: Integration",
-                        "url": "https://github.com/Acme/Alpha/issues/13",
-                        "body": "## Current state\n\n**Waiting for:** Upstream schema\n",
-                        "updatedAt": "2026-12-21T09:15:00Z",
-                        "milestone": null
-                      }
-                    ]
-                  },
+                  "blocked": { "totalCount": 1, "nodes": [] },
                   "bugs": {
                     "totalCount": 7,
                     "nodes": [
@@ -109,9 +98,11 @@ public class StageBoardTests
         Assert.NotNull(result.Data);
         var data = result.Data!;
         Assert.Equal("Acme/Alpha", data.NameWithOwner);
-        // Four stages: three active (one of them blocked too, one beyond what was fetched), so one is not started.
-        Assert.Equal(1, data.NotStartedCount);
-        Assert.Equal(1, data.NotShownCount);
+        // Four stages, two of them active and one of these blocked too, which the blocked ones that were fetched lack.
+        Assert.Equal(2, data.NotStartedCount);
+        Assert.Equal(0, data.NotShownCount);
+        var more = StageBoard.ParseGraphQl("acme/alpha", json.Replace("\"totalCount\": 2,", "\"totalCount\": 3,"), owners).Data!;
+        Assert.Equal((0, 2), (more.NotStartedCount, more.NotShownCount));
         Assert.Equal(7, data.OpenBugCount);
         Assert.Equal(2, data.Bugs.Count);
         Assert.Equal(40, data.Bugs[0].Number);

@@ -68,7 +68,7 @@ public static partial class StageBoard
             stages: issues(states: OPEN, labels: ["stage"]) { totalCount }
             active: issues(states: OPEN, labels: ["stage:active"], first: 50, orderBy: {field: UPDATED_AT, direction: ASC}) {
               totalCount
-              nodes { ...stage }
+              nodes { ...stage labels(first: 100) { nodes { name } } }
             }
             blocked: issues(states: OPEN, labels: ["stage:blocked"], first: 50, orderBy: {field: UPDATED_AT, direction: ASC}) {
               totalCount
@@ -270,6 +270,8 @@ public static partial class StageBoard
             var nameWithOwner = Str(repoEl, "nameWithOwner");
             if (string.IsNullOrEmpty(nameWithOwner)) nameWithOwner = repo;
 
+            // Those with the blocked label too, by number.
+            var alsoBlocked = new HashSet<int>();
             List<StageItem> Stages(string set, out int total)
             {
                 total = 0;
@@ -283,20 +285,27 @@ public static partial class StageBoard
                     if (!node.TryGetProperty("number", out var numEl) || !numEl.TryGetInt32(out var number)) continue;
                     var milestone = node.TryGetProperty("milestone", out var msEl) && msEl.ValueKind == JsonValueKind.Object
                         ? NullIfEmpty(Str(msEl, "title")) : null;
+                    if (HasLabel(node, "stage:blocked")) alsoBlocked.Add(number);
                     var state = ParseState(Str(node, "body"));
                     items.Add(new StageItem(number, Str(node, "title"), Str(node, "url"), milestone, state.Next, state.WaitingFor,
                         state.Updated ?? ParseIso(Str(node, "updatedAt")), FindOwner(owners, nameWithOwner, repo, number)));
                 }
-                return [.. items.OrderByDescending(i => i.LastUpdated)];
+                return items;
             }
 
             var blocked = Stages("blocked", out var blockedTotal);
             var active = Stages("active", out var activeTotal);
-            var notShown = Math.Max(0, blockedTotal - blocked.Count) + Math.Max(0, activeTotal - active.Count);
-            // One with both labels is blocked.
-            var both = active.RemoveAll(a => blocked.Any(b => b.Number == a.Number));
+            var complete = active.Count >= activeTotal;
+            // One with both labels is blocked, also when the blocked ones that were fetched end before it.
+            blocked.AddRange(active.Where(a => alsoBlocked.Contains(a.Number) && blocked.All(b => b.Number != a.Number)));
+            active.RemoveAll(a => blocked.Any(b => b.Number == a.Number));
+            complete &= blocked.Count >= blockedTotal;
+            active = [.. active.OrderByDescending(i => i.LastUpdated)];
+            blocked = [.. blocked.OrderByDescending(i => i.LastUpdated)];
             var stagesTotal = repoEl.TryGetProperty("stages", out var stagesEl) && stagesEl.ValueKind == JsonValueKind.Object ? Total(stagesEl) : 0;
-            var notStarted = Math.Max(0, stagesTotal - activeTotal - blockedTotal + both);
+            var rest = Math.Max(0, stagesTotal - active.Count - blocked.Count);
+            // Beyond what was fetched it is not known how many are active: they are only counted.
+            var (notStarted, notShown) = complete ? (rest, 0) : (0, Math.Max(1, rest));
 
             var bugCount = 0;
             var bugs = new List<StageBug>();
@@ -329,6 +338,11 @@ public static partial class StageBoard
         if (owners.TryGetValue($"{repo}#{number}", out tid)) return tid;
         return null;
     }
+
+    static bool HasLabel(JsonElement node, string label) =>
+        node.TryGetProperty("labels", out var labels) && labels.ValueKind == JsonValueKind.Object
+        && labels.TryGetProperty("nodes", out var names) && names.ValueKind == JsonValueKind.Array
+        && names.EnumerateArray().Any(l => l.ValueKind == JsonValueKind.Object && Str(l, "name").Equals(label, StringComparison.OrdinalIgnoreCase));
 
     static int Total(JsonElement issues) => issues.TryGetProperty("totalCount", out var total) && total.TryGetInt32(out var count) ? count : 0;
 
@@ -463,6 +477,7 @@ public static partial class StageBoard
         };
         foreach (var arg in GraphQlArgs(owner, name)) info.ArgumentList.Add(arg);
 
+        ct.ThrowIfCancellationRequested();
         Process? process;
         try
         {
