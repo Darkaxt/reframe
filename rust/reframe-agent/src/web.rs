@@ -45,7 +45,9 @@ fn target(raw: &str, upgrade: bool) -> Result<String> {
     if raw.len() > 2000 || raw.contains(['\\', '\r', '\n', '\t']) {
         return Err("Invalid or oversized WebFetch URL".into());
     }
-    let raw = raw.split('#').next().unwrap_or_default();
+    if raw.contains('#') {
+        return Err("WebFetch does not support URL fragments or hash routes; use a standalone article URL".into());
+    }
     let url = URI::try_from(raw).map_err(|_| "Invalid WebFetch URL")?;
     let host = url
         .host()
@@ -87,7 +89,12 @@ pub(super) fn prepare(input: &Value) -> Result<Value> {
         return Err("WebFetch requires url and prompt (up to 16 KiB)".into());
     }
     let url = target(input["url"].as_str().ok_or("Missing URL")?, true)?;
-    Ok(json!({"url":url,"prompt":input["prompt"]}))
+    let mode = match input["mode"].as_str() {
+        Some(value @ ("direct" | "byparr" | "auto")) => value,
+        None if input["mode"].is_null() => "auto",
+        _ => return Err("Invalid WebFetch mode".into()),
+    };
+    Ok(json!({"url":url,"prompt":input["prompt"],"mode":mode}))
 }
 
 pub(super) fn host(url: &str) -> &str {
@@ -138,9 +145,45 @@ fn bounded_text(mut s: String) -> String {
     s
 }
 
-struct Extract;
+// Reserve the complete serialized post-hook envelope, not just the unescaped page bytes.
+pub(super) fn run(session: &Session, input: &Value, route: &Route, payload: &Value) -> Result<String> {
+    let mut output = fetch(session, input, route)?;
+    const MARK: &str = "\n[WebFetch result truncated]";
+    let mut envelope = session.hook_payload(payload.clone());
+    envelope["hook_event_name"] = json!("PostToolUse");
+    envelope["tool_response"] = json!("");
+    let available = process::INPUT.saturating_sub(envelope.to_string().len());
+    let mut used = 0;
+    let mut cut = 0;
+    for (at, c) in output.char_indices() {
+        used += match c {
+            '"' | '\\' | '\n' | '\r' | '\t' | '\u{8}' | '\u{c}' => 2,
+            '\0'..='\u{1f}' => 6,
+            _ => c.len_utf8(),
+        };
+        if used > available {
+            if available <= MARK.len() {
+                return Err("WebFetch metadata exceeds hook budget".into());
+            }
+            output.truncate(cut);
+            output.push_str(MARK);
+            break;
+        }
+        if used + MARK.len() < available {
+            cut = at + c.len_utf8();
+        }
+    }
+    Ok(output)
+}
+
+#[derive(Default)]
+struct Extract(usize);
 impl Ui for Extract {
-    fn delta(&mut self, _: &str) -> Result<()> {
+    fn delta(&mut self, chunk: &str) -> Result<()> {
+        self.0 += chunk.len();
+        if self.0 > 16 * 1024 {
+            return Err("WebFetch extraction output limit".into());
+        }
         Ok(())
     }
     fn approve(&mut self, _: &str, _: &Value) -> bool {
@@ -154,7 +197,7 @@ fn apply(session: &Session, prompt: &str, page: &str) -> Result<String> {
         "messages":[{"role":"user","content":json!({"prompt":prompt,"untrusted_page":page}).to_string()}]});
     let answer = session
         .provider
-        .query_with_limit(body, &mut Extract, Duration::from_secs(45));
+        .query_with_limit(body, &mut Extract::default(), Duration::from_secs(45));
     session.active()?;
     let result = answer
         .ok()
@@ -168,7 +211,7 @@ fn apply(session: &Session, prompt: &str, page: &str) -> Result<String> {
     }
 }
 
-pub(super) fn run(session: &Session, input: &Value, route: &scraper::Route) -> Result<String> {
+fn fetch(session: &Session, input: &Value, route: &Route) -> Result<String> {
     let url = input["url"].as_str().ok_or("Missing URL")?;
     let prompt = input["prompt"].as_str().ok_or("Missing prompt")?;
     let client = http::Client::new(session.cancel.clone());

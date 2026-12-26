@@ -9,6 +9,10 @@ pub(super) fn trusted(url: &str) -> bool {
         .split('?')
         .next()
         .unwrap_or_default();
+    // Ambiguous encoded paths and parent segments must go through extraction.
+    if path.contains('%') || path.split('/').any(|s| matches!(s, "." | "..")) {
+        return false;
+    }
     include_str!("documentation.txt").lines().any(|prefix| {
         path.strip_prefix(prefix)
             .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('/'))
@@ -39,7 +43,7 @@ pub(super) fn convert(html: &str, cancel: &AtomicBool) -> Result<String> {
         }
         match token {
             Token::StartTag(tag) => match tag.name.0.as_slice() {
-                b"head" | b"script" | b"style" | b"template" | b"noscript" | b"svg" => {
+                b"title" | b"script" | b"style" | b"template" | b"noscript" | b"svg" => {
                     if !tag.self_closing {
                         skip = Some(tag.name)
                     }

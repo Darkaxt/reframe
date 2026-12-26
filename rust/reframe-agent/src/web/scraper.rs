@@ -18,7 +18,6 @@ impl Route {
             Some("direct") => return Ok(Self::Direct),
             Some("byparr") => return browser::endpoint(&env("BYPARR_URL")).map(Self::Browser),
             Some("auto") => {}
-            None if mode.is_null() => {}
             _ => return Err("Invalid WebFetch mode".into()),
         }
         if env("WEB_FETCH_PROVIDER").eq_ignore_ascii_case("aimlapi") {
@@ -82,7 +81,7 @@ fn wait(client: &http::Client, until: Instant, ms: u64) -> Result<()> {
 }
 fn toolbox(
     url: &str,
-    mut request: impl FnMut(&str, Option<&str>) -> Result<(u16, Value)>,
+    mut request: impl FnMut(&str, Option<&str>) -> Result<(u16, Value, Option<u64>)>,
     mut pause: impl FnMut(u64) -> Result<()>,
 ) -> Result<String> {
     let body=json!({"tool":"search1api/crawl","input":{"url":url},"max_cost_usd":0.005,"wait_ms":30000,"idempotency_key":uuid::Uuid::new_v4().to_string()}).to_string();
@@ -90,14 +89,15 @@ fn toolbox(
     let mut post = Some(body.as_str());
     let mut retries = 0;
     loop {
-        let (status, run) = request(&endpoint, post)?;
+        let (status, run, retry) = request(&endpoint, post)?;
         if matches!(status, 429 | 502..=504) && (post.is_none() || retries < 2) {
-            pause(if post.is_some() {
+            let fallback = if post.is_some() {
                 retries += 1;
                 500 * retries
             } else {
                 1000
-            })?;
+            };
+            pause(retry.unwrap_or(fallback))?;
             continue;
         }
         if !(200..300).contains(&status) {
@@ -129,6 +129,7 @@ fn toolbox(
     }
 }
 pub(super) fn fetch(client: &http::Client, route: &Route, url: &str) -> Result<String> {
+    client.check_public(url)?;
     let until = Instant::now() + Duration::from_secs(120);
     let (page, key) = match route {
         Route::Direct | Route::Auto(_) | Route::Browser(_) => return Err("Expected a scraper".into()),
@@ -141,7 +142,7 @@ pub(super) fn fetch(client: &http::Client, route: &Route, url: &str) -> Result<S
                 return Err("Refusing to send a cloud key to a custom Firecrawl endpoint".into());
             }
             let body = json!({"url":url,"formats":["markdown"]}).to_string();
-            let (code, result) = client.service(&format!("{base}/v2/scrape"), &key, Some(&body), until)?;
+            let (code, result, _) = client.service(&format!("{base}/v2/scrape"), &key, Some(&body), until)?;
             if result["success"] != true {
                 return Err(format!("Firecrawl scrape failed (HTTP {code})"));
             }
@@ -183,6 +184,7 @@ fn toolbox_retry_is_idempotent_and_poll_stays_at_service() {
     );
     let mut calls = 0;
     let mut original = String::new();
+    let mut delays = Vec::new();
     let page = toolbox(
         "https://example.org/",
         |endpoint, body| {
@@ -191,11 +193,11 @@ fn toolbox_retry_is_idempotent_and_poll_stays_at_service() {
                 1 => {
                     original = body.unwrap().into();
                     assert_eq!(serde_json::from_str::<Value>(&original).unwrap()["max_cost_usd"], 0.005);
-                    Ok((429, Value::Null))
+                    Ok((429, Value::Null, http::retry_ms("5")))
                 }
                 2 => {
                     assert_eq!(body, Some(original.as_str()));
-                    Ok((202, json!({"status":"queued","id":"test-1"})))
+                    Ok((202, json!({"status":"queued","id":"test-1"}), None))
                 }
                 3 => {
                     assert_eq!(endpoint, "https://tools.aimlapi.com/v1/tools/runs/test-1");
@@ -203,18 +205,24 @@ fn toolbox_retry_is_idempotent_and_poll_stays_at_service() {
                     Ok((
                         200,
                         json!({"status":"completed","output":{"results":{"content":"fixture"}}}),
+                        None,
                     ))
                 }
                 _ => unreachable!(),
             }
         },
-        |_| Ok(()),
+        |ms| {
+            delays.push(ms);
+            Ok(())
+        },
     )
     .unwrap();
     assert_eq!(page, "fixture");
+    assert_eq!(delays, [5000, 1000]);
+    assert_eq!(http::retry_ms("30"), Some(10000));
     assert!(toolbox(
         "https://example.org/",
-        |_, _| Ok((302, Value::Null)),
+        |_, _| Ok((302, Value::Null, None)),
         |_| unreachable!()
     )
     .is_err());

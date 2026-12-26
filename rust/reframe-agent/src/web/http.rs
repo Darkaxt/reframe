@@ -48,7 +48,7 @@ impl Resolver for Public {
         timeout: NextTimeout,
     ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
         let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
-        if addresses.iter().any(|a| !public(a.ip())) {
+        if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
             return Err(ureq::Error::HostNotFound);
         }
         Ok(addresses)
@@ -84,18 +84,22 @@ impl Client {
     // Only the operator's endpoint may be internal; this client never takes a page URL as a request target.
     pub(super) fn renderer(cancel: Arc<AtomicBool>, url: &str) -> Result<Self> {
         let client = Self::with_resolver(cancel, DefaultResolver::default());
-        let uri = url.parse::<Uri>().map_err(|_| "Invalid renderer target")?;
+        client.check_public(url)?;
+        Ok(client)
+    }
+    pub(super) fn check_public(&self, url: &str) -> Result<()> {
+        let uri = url.parse::<Uri>().map_err(|_| "Invalid public target")?;
         Public
             .resolve(
                 &uri,
-                client.agent.config(),
+                self.agent.config(),
                 NextTimeout {
                     after: Duration::from_secs(10).into(),
                     ..Default::default()
                 },
             )
-            .map_err(|_| "Renderer requires a verifiably public target")?;
-        Ok(client)
+            .map_err(|_| "WebFetch requires a verifiably public target")?;
+        Ok(())
     }
     pub(super) fn remaining(&self, until: Instant) -> Result<Duration> {
         if self.cancel.load(Ordering::Acquire) {
@@ -135,7 +139,13 @@ impl Client {
         }
         Ok(())
     }
-    pub(super) fn service(&self, url: &str, key: &str, body: Option<&str>, until: Instant) -> Result<(u16, Value)> {
+    pub(super) fn service(
+        &self,
+        url: &str,
+        key: &str,
+        body: Option<&str>,
+        until: Instant,
+    ) -> Result<(u16, Value, Option<u64>)> {
         let timeout = self.remaining(until)?;
         let response = if let Some(body) = body {
             let mut post = self.agent.post(url).header("content-type", "application/json");
@@ -156,11 +166,20 @@ impl Client {
         let response = response.map_err(|_| "Scraper connection failed; not replayed")?;
         let status = response.status();
         if !status.is_success() {
-            return Ok((status.as_u16(), Value::Null));
+            let retry = response
+                .headers()
+                .get("retry-after")
+                .and_then(|v| v.to_str().ok())
+                .and_then(retry_ms);
+            return Ok((status.as_u16(), Value::Null, retry));
         }
         let data = serde_json::from_slice(&read(response, MAX_BYTES)?).map_err(|_| "Invalid scraper response")?;
-        Ok((status.as_u16(), data))
+        Ok((status.as_u16(), data, None))
     }
+}
+pub(super) fn retry_ms(value: &str) -> Option<u64> {
+    let seconds = value.trim().parse::<f64>().ok()?;
+    (seconds.is_finite() && seconds > 0.0).then(|| (seconds.min(10.0) * 1000.0).ceil() as u64)
 }
 fn read(mut response: Response<Body>, max: usize) -> Result<Vec<u8>> {
     if response
@@ -199,6 +218,12 @@ pub(super) fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Response<B
         let response = get(&url)?;
         let status = response.status();
         let headers = response.headers();
+        if headers.contains_key("x-proxy-error")
+            || headers.contains_key("www-authenticate")
+            || headers.contains_key("retry-after")
+        {
+            return Err(format!("WebFetch blocked or retry requested (HTTP {status})"));
+        }
         cacheable &= !headers.contains_key("set-cookie")
             && headers.get_all("cache-control").iter().all(|v| {
                 v.to_str().is_ok_and(|s| {
@@ -225,10 +250,8 @@ pub(super) fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Response<B
             url = next;
             continue;
         }
-        let interstitial = matches!(status.as_u16(), 403 | 503)
-            && !headers.contains_key("www-authenticate")
-            && !headers.contains_key("retry-after");
-        if !status.is_success() && !interstitial {
+        let challenged = headers.get("cf-mitigated").is_some_and(|s| s == "challenge");
+        if !(status.is_success() || challenged && matches!(status.as_u16(), 403 | 503)) {
             return Err(format!("WebFetch HTTP {status}"));
         }
         let kind = headers
@@ -251,16 +274,15 @@ pub(super) fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Response<B
         {
             return Err("Binary WebFetch response not saved; use an approved download tool".into());
         }
-        let challenged = headers.get("cf-mitigated").is_some_and(|s| s == "challenge");
         let bytes = read(response, MAX_BYTES)?;
-        if challenged
-            || ((kind == "text/html" || kind.is_empty())
-                && browser::challenge(&String::from_utf8_lossy(&bytes[..bytes.len().min(32768)])))
+        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(32768)]);
+        if (challenged || matches!(kind.as_str(), "text/html" | "application/xhtml+xml" | ""))
+            && browser::denied(&prefix)
         {
-            return Ok(Page::Challenge);
+            return Err("WebFetch access denied".into());
         }
-        if interstitial {
-            return Err(format!("WebFetch HTTP {status}"));
+        if challenged || ((kind == "text/html" || kind.is_empty()) && browser::challenge(&prefix)) {
+            return Ok(Page::Challenge);
         }
         if bytes.contains(&0) {
             return Err("Binary WebFetch response".into());

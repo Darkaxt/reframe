@@ -384,8 +384,8 @@ impl Session {
             if child || !ui.interactive() {
                 return Err("WebFetch requires interactive approval".into());
             }
-            let backend = web::Route::select(&input["mode"])?;
             let mut action = web::prepare(input)?;
+            let backend = web::Route::select(&action["mode"])?;
             action["destination"] = json!(backend.description());
             if self.provider.name == "anthropic"
                 && !self.skip_preflight
@@ -431,7 +431,7 @@ impl Session {
         self.authorize(name, input, &mut payload, refusal, ui)?;
         let mut launched = None;
         let result = if let Some(backend) = route {
-            web::run(self, input, &backend).map(Value::String)
+            web::run(self, input, &backend, &payload).map(Value::String)
         } else if transition {
             Ok(Value::String(self.history.plan.notice(name == "EnterPlanMode")))
         } else if document {

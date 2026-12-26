@@ -18,12 +18,18 @@ pub(super) fn endpoint(value: &str) -> Result<String> {
     Ok(format!("{value}/v1"))
 }
 
+pub(super) fn denied(html: &str) -> bool {
+    let prefix = html[..html.floor_char_boundary(32768.min(html.len()))].to_ascii_lowercase();
+    prefix.contains("attention required! | cloudflare")
+        || prefix.contains("sorry, you have been blocked")
+        || prefix.contains("<title>access denied")
+}
+
 pub(super) fn challenge(html: &str) -> bool {
     let prefix = html[..html.floor_char_boundary(32768.min(html.len()))].to_ascii_lowercase();
     prefix.contains("<title>just a moment")
         || prefix.contains("<title>checking your browser")
         || prefix.contains("<title>verify you are human")
-        || prefix.contains("<title>attention required! | cloudflare")
         || prefix.contains("/cdn-cgi/challenge-platform/") && prefix.contains("_cf_chl_opt")
 }
 
@@ -46,7 +52,7 @@ fn unpack(url: &str, data: &Value) -> Result<String> {
         return Err("Byparr changed origin; page withheld. Use direct mode to review redirects".into());
     }
     let html = solution["response"].as_str().ok_or("Missing Byparr page")?;
-    if challenge(html) || html.trim().is_empty() {
+    if denied(html) || challenge(html) || html.trim().is_empty() {
         return Err("Byparr returned no usable page".into());
     }
     Ok(html.to_owned())
@@ -56,7 +62,7 @@ pub(super) fn render(session: &Session, endpoint: &str, url: &str, prompt: &str)
     session.active()?;
     let client = http::Client::renderer(session.cancel.clone(), url)?;
     let body = json!({"cmd":"request.get","url":url,"maxTimeout":60000}).to_string();
-    let (status, data) = client.service(endpoint, "", Some(&body), Instant::now() + Duration::from_secs(90))?;
+    let (status, data, _) = client.service(endpoint, "", Some(&body), Instant::now() + Duration::from_secs(90))?;
     if !(200..300).contains(&status) {
         return Err(format!("Byparr HTTP {status}"));
     }
