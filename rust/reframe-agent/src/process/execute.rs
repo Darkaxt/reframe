@@ -128,7 +128,8 @@ pub(crate) fn run(
     launched: &mut Option<String>,
 ) -> Result<String> {
     let background = background::requested(input)?;
-    let (cmd, duration) = build(&session.root, name, input)?;
+    let monitor = name == "Monitor";
+    let (cmd, duration) = build(&session.root, if monitor { "Bash" } else { name }, input)?;
     if !background {
         return one_shot(cmd, None, Instant::now() + duration, &session.cancel)
             .map(|streams| redact::output(&combine(streams)))
@@ -137,7 +138,11 @@ pub(crate) fn run(
     if !ui.interactive() {
         return Err("Background commands require an interactive owner".into());
     }
-    let limit = (!input["timeout"].is_null()).then_some(duration);
+    let limit = if monitor {
+        Some(Duration::from_secs(1800))
+    } else {
+        (!input["timeout"].is_null()).then_some(duration)
+    };
     let id = session.jobs.launch(
         cmd,
         name,
@@ -146,6 +151,11 @@ pub(crate) fn run(
         session.history.lease.clone(),
         ui.job_notice(),
     )?;
+    if monitor {
+        let receipt=format!("Monitor task started with ID: {id} (30 minute limit). Bounded stdout notifications arrive on subsequent requests. Use TaskStop to end monitoring or TaskOutput for tails. No disk spool. Do not repeat.");
+        *launched = Some(id);
+        return Ok(receipt);
+    }
     let receipt=format!("Background job {id} started; {}. Ends when the chat closes or host restarts. Not a completion result. Use TaskOutput or TaskStop with task_id {id}. User controls: /jobs {id} or /jobs stop {id}. Do not repeat.",background::deadline(limit));
     *launched = Some(id);
     Ok(receipt)

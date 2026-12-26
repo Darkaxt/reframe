@@ -12,7 +12,8 @@ The table below is historical. For current behavior and test boundaries see [the
 - `Grep` (#550) uses the same native page formatter for interactive host, recovery CLI and Explore. File lists, counts and content retain separate result shapes and page metadata. No extra process or permission.
 - `TaskOutput` and `TaskStop` (#396) operate on this interactive main session's background command IDs only. `AgentOutputTool`/`BashOutputTool` and `KillShell` normalize to those canonical names before policy, hooks and approval. Stop accepts legacy `shell_id` instead of `task_id`. No PID, file path, checklist, detached or remote task lookup.
 - Bash, PowerShell and direct `Exec` share optional `timeout` and interactive `run_in_background` (#526, #395); `/jobs` is a local user control, not a model tool.
-- `snip` projects out complete stale tool interactions only. It never deletes transcript rows. `Monitor` remains missing.
+- `snip` projects out complete stale tool interactions only. It never deletes transcript rows.
+- `Monitor` (#397) shares the interactive job owner, Bash enforcement and TaskStop. Output notifications are bounded, not disk-backed or replayed.
 
 ## OpenClaude: how registration works
 

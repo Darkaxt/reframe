@@ -26,9 +26,9 @@ impl Ui for Review {
     fn delta(&mut self, _: &str) -> Result<()> {
         unreachable!()
     }
-    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
+    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
         let tx = self.1.clone();
-        Box::new(move |text| {
+        Arc::new(move |text| {
             let _ = tx.send(text);
         })
     }
@@ -40,7 +40,11 @@ fn launch(s: &mut Session, ui: &mut Review, name: &str, input: &Value) -> String
     let receipt = s.call(name, input, "fixture", ui, false).unwrap();
     let text = receipt.as_str().unwrap();
     let id = text
-        .split_once("Background job ")
+        .split_once(if name == "Monitor" {
+            "Monitor task started with ID: "
+        } else {
+            "Background job "
+        })
         .unwrap()
         .1
         .split_whitespace()
@@ -48,6 +52,65 @@ fn launch(s: &mut Session, ui: &mut Review, name: &str, input: &Value) -> String
         .unwrap();
     uuid::Uuid::parse_str(id).unwrap().to_string()
 }
+#[test]
+fn monitor_requires_bash_authority_and_delivers_each_batch_once() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = Session::open(
+        root,
+        &root.join(format!("{}.jsonl", uuid::Uuid::new_v4())),
+        false,
+        provider(),
+        Arc::default(),
+    )
+    .unwrap();
+    let (tx, rx) = mpsc::channel();
+    let mut ui = Review(true, tx, None);
+    let input = json!({"command":"printf 'live\\r\\nTOKEN=fixture\\npartial'; printf private >&2; sleep 60","description":"Watch fixture"});
+    assert!(stream::prepare(&input, false).is_err());
+    assert!(stream::prepare(&json!({"command":"true","description":"ok","timeout":1}), true).is_err());
+    s.policy = crate::permissions::Policy::parse(&json!({"permissions":{"deny":["Bash"]}})).unwrap();
+    assert!(!s.visible(&stream::schema()));
+    assert!(s.call("Monitor", &input, "policy", &mut ui, false).is_err());
+    s.policy = Default::default();
+    for matcher in ["^Bash$", "^Monitor$"] {
+        s.extensions=Extensions::open(root,&json!({"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":[{"type":"command","command":"cat > observed; exit 1"}]}]}}),&s.cancel).unwrap();
+        assert!(s
+            .call("Monitor", &input, "hook", &mut ui, false)
+            .unwrap_err()
+            .contains("PreToolUse"));
+        let hook: Value = serde_json::from_slice(&std::fs::read(root.join("observed")).unwrap()).unwrap();
+        assert_eq!(hook["tool_name"], matcher.trim_matches(['^', '$']));
+        assert_eq!(hook["tool_input"]["run_in_background"], true);
+    }
+    s.extensions = Default::default();
+    ui.0 = false;
+    assert!(s.call("Monitor", &input, "deny", &mut ui, false).is_err());
+    assert!(!s.jobs.occupied());
+    ui.0 = true;
+    let id = launch(&mut s, &mut ui, "Monitor", &input);
+    let receive = || rx.recv_timeout(Duration::from_secs(15)).unwrap();
+    let first = receive();
+    assert!(first.contains(&id) && first.contains("live") && first.contains("[REDACTED by Reframe]"));
+    assert!(!first.contains("partial") && !first.contains("fixture") && !first.contains("private"));
+    assert!(s.jobs.control("").unwrap().contains("limit 1800000 ms) Watch fixture"));
+    let take = || json!({"messages":[{"role":"user","content":"hello"}]});
+    let mut body = take();
+    s.jobs.attach_streams(&mut body);
+    assert!(body.to_string().contains("live"));
+    let mut empty = take();
+    s.jobs.attach_streams(&mut empty);
+    assert_eq!(empty, take());
+    s.call("TaskStop", &json!({"task_id":id}), "stop", &mut ui, false)
+        .unwrap();
+    assert!(receive().contains("partial"));
+    assert!(receive().contains("stopped"));
+    s.jobs.close();
+    s.jobs.attach_streams(&mut empty);
+    assert_eq!(empty, take());
+    assert!(rx.try_recv().is_err());
+}
+
 #[test]
 fn background_approval_hooks_and_bounded_completion() {
     let temp = tempfile::tempdir().unwrap();

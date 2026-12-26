@@ -1,6 +1,7 @@
 //! Explicit background launches, adapted from Twigpine/OpenClaude 2fb88b8
 //! src/tasks/LocalShellTask/LocalShellTask.tsx. One registry per open instance.
 use super::*;
+pub(crate) mod stream;
 pub(crate) mod tools;
 use std::{
     collections::VecDeque,
@@ -47,6 +48,7 @@ struct Job {
 }
 #[derive(Default)]
 struct State {
+    stream: Option<Arc<stream::Stream>>,
     cancel: AtomicBool,
     result: Mutex<Option<(Duration, Result<()>)>>,
     changed: std::sync::Condvar,
@@ -96,7 +98,11 @@ impl Tail {
         format!("{marker}{}", &text[offset..])
     }
 }
-fn drain(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<Tail>>) -> Result<thread::JoinHandle<Result<()>>> {
+fn drain(
+    mut pipe: impl Read + Send + 'static,
+    tail: Arc<Mutex<Tail>>,
+    stream: Option<Arc<stream::Stream>>,
+) -> Result<thread::JoinHandle<Result<()>>> {
     thread::Builder::new()
         .name("agent-tail".into())
         .spawn(move || {
@@ -104,7 +110,12 @@ fn drain(mut pipe: impl Read + Send + 'static, tail: Arc<Mutex<Tail>>) -> Result
             loop {
                 match pipe.read(&mut buf) {
                     Ok(0) => return Ok(()),
-                    Ok(n) => tail.lock().unwrap().append(&buf[..n]),
+                    Ok(n) => {
+                        tail.lock().unwrap().append(&buf[..n]);
+                        if let Some(stream) = &stream {
+                            stream.push(&buf[..n]);
+                        }
+                    }
                     Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
                     Err(e) => return Err(io_error(e)),
                 }
@@ -123,8 +134,9 @@ fn natural_exit(state: &State, exit: std::process::ExitStatus) -> Result<()> {
     }
 }
 fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Result<()> {
-    let out = drain(child.0.stdout.take().unwrap(), state.out.clone())?;
-    let err = drain(child.0.stderr.take().unwrap(), state.err.clone())?;
+    let out = drain(child.0.stdout.take().unwrap(), state.out.clone(), state.stream.clone())?;
+    let err = drain(child.0.stderr.take().unwrap(), state.err.clone(), None)?;
+    let mut next = Instant::now() + Duration::from_secs(1);
     // A natural exit can win even after the last live poll. Confirm termination
     // against the root handle and our job exit code, not just an empty tree.
     const STOP_CODE: u32 = 0xE0520001;
@@ -148,6 +160,13 @@ fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Resu
                 break Err(reason.into());
             }
             break natural_exit(state, exit);
+        }
+        if let Some(stream) = &state.stream {
+            if Instant::now() >= next {
+                stream.publish(false, None);
+                next = Instant::now() + Duration::from_secs(1);
+                continue;
+            }
         }
         thread::sleep(TICK.min(remaining));
     };
@@ -252,7 +271,7 @@ impl Jobs {
         request: (&Value, Option<Duration>),
         turn: &AtomicBool,
         lease: Arc<File>,
-        notify: Box<dyn FnOnce(String) + Send>,
+        notify: Arc<dyn Fn(String) + Send + Sync>,
     ) -> Result<String> {
         let (input, limit) = request;
         let mut registry = self.lock();
@@ -265,7 +284,9 @@ impl Jobs {
         }
         let id = uuid::Uuid::new_v4().to_string();
         let label = format!("{id} {tool}");
-        let command = if tool == "Exec" {
+        let command = if tool == "Monitor" && !input["description"].as_str().unwrap_or_default().is_empty() {
+            input["description"].as_str().unwrap_or_default().to_owned()
+        } else if tool == "Exec" {
             format!("{} {}", input["executable"].as_str().unwrap_or_default(), input["args"])
         } else {
             input["command"].as_str().unwrap_or_default().to_owned()
@@ -290,7 +311,11 @@ impl Jobs {
         } else {
             command
         };
-        let state = Arc::new(State::default());
+        let stream = (tool == "Monitor").then(|| Arc::new(stream::Stream::new(id.clone(), notify.clone())));
+        let state = Arc::new(State {
+            stream,
+            ..State::default()
+        });
         let active = state.clone();
         let start = Instant::now();
         let (tx, rx) = mpsc::sync_channel::<OwnedChild>(1);
@@ -300,10 +325,27 @@ impl Jobs {
                 let Ok(child) = rx.recv() else { return };
                 let result = monitor(child, &active, limit.map(|d| start + d));
                 drop(lease);
-                let message = format!("Background {label}: {}", status(&result));
+                let message = if active.stream.is_some() {
+                    let outcome = match status(&result) {
+                        "completed" => "stream ended".to_owned(),
+                        "cancelled" => "stopped".to_owned(),
+                        "timed out" => "timed out".to_owned(),
+                        _ => active.exit_code.get().map_or_else(
+                            || "script failed".to_owned(),
+                            |code| format!("script failed (exit {code})"),
+                        ),
+                    };
+                    format!("{label}: {outcome}")
+                } else {
+                    format!("Background {label}: {}", status(&result))
+                };
                 *active.result.lock().unwrap() = Some((start.elapsed(), result));
                 active.changed.notify_all();
-                notify(message);
+                if let Some(stream) = &active.stream {
+                    stream.publish(false, Some(message));
+                } else {
+                    notify(message);
+                }
             })
             .map_err(io_error)?;
         cmd.stdin(Stdio::null());

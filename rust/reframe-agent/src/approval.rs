@@ -18,7 +18,10 @@ impl Session {
             && !(document || matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"))
         {
             Some("Plan mode forbids this operation")
-        } else if policy == permissions::Decision::Deny || name == "RepoMap" && !self.can_map() {
+        } else if policy == permissions::Decision::Deny
+            || name == "Monitor" && self.policy.decide("Bash", input) == permissions::Decision::Deny
+            || name == "RepoMap" && !self.can_map()
+        {
             Some("Tool denied by permission policy")
         } else {
             // OpenClaude hooks.ts: PreToolUse can require a prompt even for

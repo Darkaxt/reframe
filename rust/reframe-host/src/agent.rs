@@ -59,6 +59,7 @@ impl Drop for Turn {
         self.stop();
     }
 }
+#[derive(Clone)]
 pub struct Event {
     turn: Arc<AtomicBool>,
     conn: u64,
@@ -395,16 +396,17 @@ impl Bridge {
     }
 }
 impl Ui for Bridge {
-    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
+    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
         let inputs = self.inputs.downgrade();
-        let mut event = Event {
+        let event = Event {
             turn: self.generation.clone(),
             conn: self.conn,
             id: self.tasks.session_id.clone(),
             instance: self.instance,
             data: Value::Null,
         };
-        Box::new(move |text| {
+        Arc::new(move |text| {
+            let mut event = event.clone();
             event.data = json!({"kind":"job","text":text});
             if let Some(tx) = inputs.upgrade() {
                 let _ = tx.send(Input::Agent(event));

@@ -843,6 +843,9 @@ impl Extensions {
         .find_map(|key| payload.get(key).and_then(Value::as_str));
         let mut hooks = Vec::new();
         for hook in self.hooks.iter().filter(|h| h.event == event) {
+            // A wildcard or Bash enforcement hook must see a real background
+            // Bash payload, not a new spelling that a watchdog may ignore.
+            let bash = payload["tool_name"] == "Monitor" && hook.matcher.as_ref().is_none_or(|m| m.is_match("Bash"));
             if let Some(pattern) = &hook.matcher {
                 let name = discriminator.ok_or("missing event discriminator for scoped hook")?;
                 let matched = if payload.get("tool_name").is_some() {
@@ -850,21 +853,28 @@ impl Extensions {
                 } else {
                     pattern.is_match(name)
                 };
-                if !matched {
+                if !matched && !bash {
                     continue;
                 }
             }
-            hooks.push(hook);
+            hooks.push((hook, bash));
         }
         if hooks.is_empty() {
             return Ok(output);
         }
         let mut input = payload.as_object().cloned().ok_or("expected hook payload object")?;
         input.insert("hook_event_name".into(), json!(event));
-        let mut bytes = message_bytes(&Value::Object(input))?;
+        let mut bytes = message_bytes(&Value::Object(input.clone()))?;
         bytes.push(b'\n');
+        let mut bash_bytes = Vec::new();
+        if hooks.iter().any(|(_, bash)| *bash) {
+            input.insert("tool_name".into(), json!("Bash"));
+            bash_bytes = message_bytes(&Value::Object(input))?;
+            bash_bytes.push(b'\n');
+        }
         let overall = Instant::now() + Duration::from_secs(60);
-        for hook in hooks {
+        for (hook, bash) in hooks {
+            let bytes = if bash { &bash_bytes } else { &bytes };
             let until = overall.min(Instant::now() + hook.timeout);
             let cmd = shell_command(&self.root, "Bash", &hook.command)?;
             let (stdout, _) =

@@ -27,8 +27,8 @@ impl Ui for Console {
         }
         Ok(())
     }
-    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
-        Box::new(|notice| eprintln!("\n{notice}. Use /jobs ID for output."))
+    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+        Arc::new(|notice| eprintln!("\n{notice}. Use /jobs ID for output."))
     }
     fn interactive(&self) -> bool {
         self.interactive
@@ -102,6 +102,9 @@ impl Ui for Console {
                 .collect();
             eprintln!("\nProposed plan:\n{safe}\n\nApprove this plan and leave plan mode? Tool permissions remain unchanged. Type yes:");
         } else {
+            if name == "Monitor" {
+                eprintln!("Run background Bash for up to 30 minutes and share stdout with the model?");
+            }
             eprintln!("\nTool: {name:?}\nArguments: {input}\nAllow once? Type yes to proceed:");
         }
         let mut reply = String::new();

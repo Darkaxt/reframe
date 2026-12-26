@@ -71,8 +71,8 @@ pub trait Ui {
         Err("Questions unavailable".into())
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool;
-    fn job_notice(&self) -> Box<dyn FnOnce(String) + Send> {
-        Box::new(|_| {})
+    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+        Arc::new(|_| {})
     }
     fn schemas(&self) -> Vec<Value> {
         Vec::new()
@@ -286,6 +286,9 @@ impl Session {
         if !tools.is_empty() {
             body["tools"] = json!(tools);
         }
+        if tools.iter().any(|tool| tool["name"] == "Monitor") {
+            self.jobs.attach_streams(&mut body);
+        }
         self.provider.query(body, ui)
     }
     fn compact(&mut self, ui: &mut dyn Ui, trigger: &str) -> Result<(), String> {
@@ -371,6 +374,9 @@ impl Session {
         let input = if name == "Exec" && refusal.is_none() {
             normalized = process::execute::prepare(&self.root, input)?;
             &normalized
+        } else if name == "Monitor" {
+            normalized = process::background::stream::prepare(input, !child && ui.interactive())?;
+            &normalized
         } else if matches!(name, "TaskOutput" | "TaskStop") {
             normalized = process::background::tools::normalize(name, input, !child && ui.interactive())?;
             &normalized
@@ -418,7 +424,9 @@ impl Session {
                     question::result(qs, reply)
                 }),
                 "TaskOutput" | "TaskStop" => self.jobs.task(name, input, &self.cancel, ui),
-                "Bash" | "PowerShell" | "Exec" => process::execute::run(self, name, input, ui, &mut launched),
+                "Bash" | "PowerShell" | "Exec" | "Monitor" => {
+                    process::execute::run(self, name, input, ui, &mut launched)
+                }
                 "Write" | "Edit" | "NotebookEdit" | "Glob" | "Grep" => {
                     self.files.run_cancellable(&self.root, name, input, &self.cancel)
                 }
@@ -461,6 +469,24 @@ impl Session {
             }
             .map(Value::String)
         };
+        let result = self.after_tool(name, payload, result, launched);
+        if name == "Exec" {
+            return process::execute::record(input, result);
+        }
+        let result = result?;
+        if transition {
+            self.active()?;
+            self.history.plan.transition(name == "EnterPlanMode");
+        }
+        Ok(result)
+    }
+    fn after_tool(
+        &mut self,
+        name: &str,
+        mut payload: Value,
+        result: Result<Value, String>,
+        launched: Option<String>,
+    ) -> Result<Value, String> {
         let event = match &result {
             Ok(value) => {
                 payload["tool_response"] = if value.is_string() {
@@ -476,7 +502,7 @@ impl Session {
                 "PostToolUseFailure"
             }
         };
-        let result = if let Err(e) = self.hook(event, payload) {
+        if let Err(e) = self.hook(event, payload) {
             if let Some(id) = launched {
                 let _ = self.jobs.control(&format!("stop {id}"));
             }
@@ -488,19 +514,16 @@ impl Session {
                 "Post hook failed; operation already attempted, do not repeat: {e}"
             ))
         } else {
+            if let Some(id) = launched {
+                self.jobs.accept_stream(&id);
+            }
             result
-        };
-        if name == "Exec" {
-            return process::execute::record(input, result);
         }
-        let result = result?;
-        if transition {
-            self.active()?;
-            self.history.plan.transition(name == "EnterPlanMode");
-        }
-        Ok(result)
     }
     fn visible(&self, schema: &Value) -> bool {
+        if schema["name"] == "Monitor" && self.policy.decide("Bash", &json!({})) == permissions::Decision::Deny {
+            return false;
+        }
         if schema["name"] == "Exec" && self.direct_refusal(false).is_some() {
             return false;
         }
@@ -798,6 +821,7 @@ impl Session {
         tools.extend(process::execute::schemas(ui.interactive()));
         if ui.interactive() && process::background::enabled() {
             tools.extend(process::background::tools::schemas());
+            tools.push(process::background::stream::schema());
         }
         tools.push(schema(
             "Agent",
