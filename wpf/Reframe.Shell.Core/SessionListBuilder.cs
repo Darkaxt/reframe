@@ -110,6 +110,7 @@ public static class SessionListBuilder
                     Elsewhere = elsewhere,
                     OpenedBy = record.OpenedBy,
                     SidebarParent = record.SidebarParent,
+                    Why = record.Why,
                 };
             })
             .Where(item => Matches(item.Label, item.Cwd) && InFolder(item.Cwd))

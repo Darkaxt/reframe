@@ -295,4 +295,36 @@ public class NewSessionTests
         Assert.Equal(["lost", "docked-lost"], resume);
         Assert.Equal(["windowless"], ended);
     }
+
+    [Fact]
+    public void Opened_thread_role_and_why_round_trip_through_state_and_show_in_sidebar_tooltip()
+    {
+        var preferences = new Preferences();
+        var opener = new SessionRecord { Id = "m1", Cwd = @"D:\p", Name = "Reframe", Launch = new LaunchOptions { Provider = "anthropic" } };
+        var request = NewSession.OpenedBy(JsonNode.Parse("""{ "name": "W", "prompt": "do it", "provider": "gemini", "role": "worker", "why": "Gemini: 95% left, resets in 19 h" }"""), opener, preferences)!;
+        Assert.Equal(("worker", "Gemini: 95% left, resets in 19 h"), (request.Role, request.Why));
+
+        var record = NewSession.CreateRecord(request, preferences, "w1", "cw1", 100);
+        Assert.Equal(("worker", "Gemini: 95% left, resets in 19 h"), (record.Role, record.Why));
+
+        // Round-trips through StateJson / StateParser; a state file without role/why still loads cleanly.
+        var state = AppState.CreateDefault();
+        state.Sessions[record.Id] = record;
+        state.Sessions["plain"] = new SessionRecord { Id = "plain", ClaudeSessionId = "cp", Cwd = @"D:\p", Launch = new LaunchOptions { Provider = "anthropic" } };
+        var text = StateJson.ToText(state);
+        Assert.Contains("\"role\": \"worker\"", text);
+        Assert.Contains("\"why\": \"Gemini: 95% left, resets in 19 h\"", text);
+        var parsed = StateParser.Parse(text);
+        Assert.Equal(StateParseKind.State, parsed.Kind);
+        Assert.Equal(("worker", "Gemini: 95% left, resets in 19 h"), (parsed.State!.Sessions["w1"].Role, parsed.State.Sessions["w1"].Why));
+        Assert.Equal((null, null), (parsed.State.Sessions["plain"].Role, parsed.State.Sessions["plain"].Why));
+
+        // Sidebar tooltip includes Why when set, and omits it when null.
+        var withWhy = SidebarView.Row(new SidebarChat("k1", new ListItemRef(ListItemKind.App, "w1"), "W", @"D:\p", "gemini", false, 0, "busy",
+            new ListItem { Kind = ListItemKind.App, Id = "w1", ClaudeSessionId = "cw1", Cwd = @"D:\p", Why = record.Why }), "recents", 100);
+        Assert.Contains("Gemini: 95% left, resets in 19 h", withWhy.Tooltip);
+        var withoutWhy = SidebarView.Row(new SidebarChat("k2", new ListItemRef(ListItemKind.App, "plain"), "Plain", @"D:\p", "anthropic", false, 0, "idle",
+            new ListItem { Kind = ListItemKind.App, Id = "plain", ClaudeSessionId = "cp", Cwd = @"D:\p" }), "recents", 100);
+        Assert.DoesNotContain("\n\n", withoutWhy.Tooltip);
+    }
 }

@@ -232,7 +232,7 @@ sealed partial class ShellController
                 if (loaded.Rejected is not null) SetStatus(Status + $" (state.json set aside: {loaded.Rejected})");
             }
         }
-        catch (Exception e) when (e is HostServiceException or IOException)
+        catch (Exception e) when (e is HostServiceException or IOException or UnauthorizedAccessException)
         {
             SetStatus(Status + $" (your threads could not be read, so nothing is saved until Reframe is restarted: {e.Message})");
             Log($"state not read; nothing is saved in this run: {e.Message}");

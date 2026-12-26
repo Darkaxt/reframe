@@ -42,6 +42,18 @@ sealed partial class ShellController
     string? TranscriptOf(SessionRecord target) =>
         ToolProvider(target) == "gemini" ? Antigravity.TranscriptFile(target.ClaudeSessionId) : FindTranscript(target.ClaudeSessionId);
 
+    async Task<IReadOnlyList<ChatItem>?> TranscriptItemsAsync(SessionRecord target)
+    {
+        var file = TranscriptOf(target);
+        if (file is null || !File.Exists(file)) return null;
+        return await System.Threading.Tasks.Task.Run(() =>
+        {
+            var model = new TranscriptModel();
+            model.Append(TranscriptReader.Read(file, 0).Lines);
+            return model.Items;
+        });
+    }
+
     async Task<(string? File, string Digest)> DigestAsync(SessionRecord target, int turns)
     {
         var file = TranscriptOf(target);

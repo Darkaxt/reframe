@@ -33,6 +33,7 @@ public static class StateValues
         "anthropic" => "Claude (Anthropic)", "gemini" => "Gemini (Google)", _ => "OpenAI",
     };
     public static readonly IReadOnlyList<string> EffortLevels = ["low", "medium", "high", "xhigh", "max"];
+    public static readonly IReadOnlyList<string> ThreadRoles = ["worker", "service", "reviewer"];
     /// <summary>What a permission mode is called where it is shown (the stored values are Claude Code's own words).</summary>
     public static string PermissionLabel(string? mode) => mode switch
     {
@@ -138,6 +139,10 @@ public sealed class SessionRecord : StateObject
     /// <summary>When the top bar's Pause paused it (ms since the epoch), until Continue or the user's own prompt: the
     /// messages and task runs for it wait meanwhile. Kept here so a restart keeps the pause.</summary>
     public double? PausedAt { get; set; }
+    /// <summary>The thread's role when opened by another thread ("worker", "service", "reviewer"), or null.</summary>
+    public string? Role { get; set; }
+    /// <summary>Why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
+    public string? Why { get; set; }
 }
 
 public sealed class LaunchOptions : StateObject

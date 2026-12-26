@@ -51,7 +51,7 @@ public static class StateLoader
         {
             return (new UTF8Encoding(false).GetString(await File.ReadAllBytesAsync(file)), null);
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        catch (Exception error) when (error is FileNotFoundException or DirectoryNotFoundException)
         {
             return (null, null);
         }

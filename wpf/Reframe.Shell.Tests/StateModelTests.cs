@@ -161,6 +161,36 @@ public class StateModelTests
             Assert.Equal(StateSource.Newer, newerBackup.Source);
             Assert.NotNull(newerBackup.Rejected);
             Assert.Equal(new[] { "state.json", "state.json.bak" }, Directory.GetFiles(dir).Select(f => Path.GetFileName(f)).Order());
+
+            // A missing folder still counts as no saved state.
+            var missingDir = await StateLoader.LoadFileAsync(Path.Combine(dir, "missing", "state.json"));
+            Assert.Equal(StateSource.Default, missingDir.Source);
+        }
+        finally
+        {
+            Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public async Task A_locked_state_file_fails_the_read_and_makes_the_store_read_only()
+    {
+        var dir = TempDir();
+        try
+        {
+            var file = Path.Combine(dir, "state.json");
+            var original = ReadInput("full-current.json");
+            File.WriteAllText(file, original);
+            var store = new StateStore(file, (IStateFiles?)null);
+            using (new FileStream(file, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+            {
+                await Assert.ThrowsAsync<IOException>(() => StateLoader.LoadFileAsync(file));
+                await Assert.ThrowsAsync<IOException>(() => store.LoadAsync());
+            }
+            Assert.True(store.ReadOnly);
+            store.Save(AppState.CreateDefault());
+            await store.Settle();
+            Assert.Equal(original, File.ReadAllText(file));
         }
         finally
         {

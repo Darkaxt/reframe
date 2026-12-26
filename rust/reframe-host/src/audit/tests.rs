@@ -15,71 +15,108 @@ fn window(minutes: f64, remaining: f64, resets: f64) -> Value {
 }
 
 fn quota(codex: (f64, f64), claude: (f64, f64)) -> Value {
+    // Weekly resets are > 32 hours after test `now` so auditor floors apply unless a test sets a nearer reset.
     json!({ "ok": true, "quota": { "providers": [
-        { "id": "codex", "state": "available", "windows": [window(300.0, codex.0, 2000.0), window(10080.0, codex.1, 9000.0)] },
-        { "id": "claude", "state": "available", "windows": [window(300.0, claude.0, 3000.0), window(10080.0, claude.1, 8000.0)] },
+        { "id": "codex", "state": "available", "windows": [window(300.0, codex.0, 2000.0), window(10080.0, codex.1, 200_000.0)] },
+        { "id": "claude", "state": "available", "windows": [window(300.0, claude.0, 3000.0), window(10080.0, claude.1, 190_000.0)] },
     ] } })
 }
 
 #[test]
 fn seats_follow_the_floors() {
+    let far = 200_000.0;
     let q = quota((50.0, 75.0), (50.0, 56.0));
-    let codex = seat_status(q["quota"]["providers"].get(0), 100.0);
+    let codex = quota::seat_status(q["quota"]["providers"].get(0), "codex", 100.0);
     assert!(codex.eligible);
     assert_eq!(codex.weekly, Some(75.0));
-    let low = seat_status(
-        Some(&json!({ "state": "available", "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+    let low = quota::seat_status(
+        Some(&json!({ "state": "available", "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, far)] })),
+        "codex",
         100.0,
     );
-    assert_eq!((low.eligible, low.eligible_at), (false, Some(9000.0)));
+    assert_eq!((low.eligible, low.eligible_at), (false, Some(far)));
     // Reset credits keep a seat under the floors eligible; none (or null) does not.
-    let credited = seat_status(
+    let credited = quota::seat_status(
         Some(&json!({ "state": "available", "resetCredits": 1,
-            "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+            "windows": [window(300.0, 5.0, 2000.0), window(10080.0, 20.0, far)] })),
+        "codex",
         100.0,
     );
     assert_eq!((credited.eligible, credited.weekly), (true, Some(20.0)));
     assert!(credited.note.contains("1 reset credit held"));
-    let spent = seat_status(
+    let spent = quota::seat_status(
         Some(&json!({ "state": "available", "resetCredits": 0,
-            "windows": [window(300.0, 50.0, 2000.0), window(10080.0, 20.0, 9000.0)] })),
+            "windows": [window(300.0, 50.0, 2000.0), window(10080.0, 20.0, far)] })),
+        "codex",
         100.0,
     );
     assert!(!spent.eligible);
-    let monthly = seat_status(
+    // Within 32 hours of a weekly reset, floors are lifted (a few percent is eligible); at 33 hours, floors apply.
+    let now = 1_000.0;
+    let at_31h = quota::seat_status(
         Some(&json!({ "state": "available",
-            "windows": [window(10080.0, 99.0, 9000.0), window(43200.0, 5.0, 99000.0)] })),
+            "windows": [window(300.0, 5.0, now + 1800.0), window(10080.0, 4.0, now + 31.0 * 3600.0)] })),
+        "codex",
+        now,
+    );
+    assert!(at_31h.eligible && !at_31h.credited, "{at_31h:?}");
+    let at_33h = quota::seat_status(
+        Some(&json!({ "state": "available",
+            "windows": [window(300.0, 50.0, now + 1800.0), window(10080.0, 4.0, now + 33.0 * 3600.0)] })),
+        "codex",
+        now,
+    );
+    assert!(!at_33h.eligible, "{at_33h:?}");
+    // A used-up window (< 0.5%) always blocks, even within 32 hours of a reset.
+    let used_up_31h = quota::seat_status(
+        Some(&json!({ "state": "available",
+            "windows": [window(300.0, 0.2, now + 1800.0), window(10080.0, 4.0, now + 31.0 * 3600.0)] })),
+        "codex",
+        now,
+    );
+    assert!(!used_up_31h.eligible, "{used_up_31h:?}");
+    let monthly = quota::seat_status(
+        Some(&json!({ "state": "available",
+            "windows": [window(10080.0, 99.0, far), window(43200.0, 5.0, 990_000.0)] })),
+        "codex",
         100.0,
     );
     assert_eq!((monthly.eligible, monthly.weekly), (true, Some(99.0)));
     // Only the main limit counts: a further Codex limit (another bucket) neither replaces nor blocks it.
-    let mut other = window(10080.0, 1.0, 9500.0);
+    let mut other = window(10080.0, 1.0, far + 500.0);
     other["bucket"] = json!("codex_other");
-    let mut main = window(10080.0, 70.0, 9000.0);
+    let mut main = window(10080.0, 70.0, far);
     main["bucket"] = json!("codex");
-    let buckets = seat_status(
+    let buckets = quota::seat_status(
         Some(&json!({ "id": "codex", "state": "available", "windows": [main, other] })),
+        "codex",
         100.0,
     );
     assert_eq!((buckets.eligible, buckets.weekly), (true, Some(70.0)));
+    // Astra (seat 0) wins over Fable (seat 1) even when Fable has more weekly left.
+    let astra_ok = quota::seat_status(
+        Some(&json!({ "state": "available", "windows": [window(10080.0, 35.0, far)] })),
+        "codex",
+        100.0,
+    );
+    let fable_high = quota::seat_status(
+        Some(&json!({ "state": "available", "windows": [window(10080.0, 90.0, far)] })),
+        "claude",
+        100.0,
+    );
+    assert_eq!(quota::choose_seat(&[astra_ok, fable_high.clone()]), Some(0));
     // A seat above its floors wins over a credited one with more weekly left (its short window is spent).
-    let healthy = SeatStatus {
-        weekly: Some(40.0),
-        ..seat_status(
-            Some(&json!({ "state": "available", "windows": [window(10080.0, 40.0, 9000.0)] })),
-            100.0,
-        )
-    };
-    let short_spent = seat_status(
+    let short_spent = quota::seat_status(
         Some(&json!({ "state": "available", "resetCredits": 1,
-            "windows": [window(300.0, 3.0, 2000.0), window(10080.0, 60.0, 9000.0)] })),
+            "windows": [window(300.0, 3.0, 2000.0), window(10080.0, 60.0, far)] })),
+        "codex",
         100.0,
     );
     assert!(short_spent.credited);
-    assert_eq!(choose_seat(&[short_spent.clone(), healthy.clone()]), Some(1));
-    assert_eq!(choose_seat(&[short_spent, low.clone()]), Some(0));
-    assert!(!seat_status(Some(&json!({ "state": "stale", "windows": [] })), 100.0).eligible);
-    assert!(!seat_status(None, 100.0).eligible);
+    assert_eq!(quota::choose_seat(&[short_spent.clone(), fable_high]), Some(1));
+    assert_eq!(quota::choose_seat(&[short_spent, low.clone()]), Some(0));
+    assert!(!quota::seat_status(Some(&json!({ "state": "stale", "windows": [] })), "codex", 100.0).eligible);
+    assert!(!quota::seat_status(None, "codex", 100.0).eligible);
     assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
     assert_eq!(
         parse_verdict("VERDICT: AUTHORIZE at 183d359889923630976c3198aa5e4d9704ac1911 for reframe-1."),
