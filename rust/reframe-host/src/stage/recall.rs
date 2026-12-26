@@ -56,7 +56,7 @@ impl Recall {
         }
         let note = render(
             &entry,
-            super::facts::has_newer_commit_within(&entry, Duration::from_millis(150)),
+            super::facts::has_newer_commit_within(&entry, Duration::from_millis(220)),
         );
         Some(json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":note}}))
     }
@@ -120,7 +120,12 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
             } else {
                 text.to_owned()
             };
-            Some(format!("- {id}: {caption}"))
+            // A caption starts with its own id; only a criterion without one is known by its position.
+            Some(if id.starts_with('#') {
+                format!("- {id}: {caption}")
+            } else {
+                format!("- {caption}")
+            })
         })
         .collect::<Vec<_>>();
     let criteria = if criteria.is_empty() {

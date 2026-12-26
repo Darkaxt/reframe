@@ -171,8 +171,8 @@ sealed class TerminalBehaviour
     }
 
     /// <summary>Theme and font: the patched control's TerminalSetFont takes fractional points and xterm's row height
-    /// (Shortcuts.TerminalFont); SetTheme's whole points are replaced by it at once. Both size the control without its
-    /// scrollbar's columns on the way: run through the connection's FitSoon or Quietly, which hold those sizes.</summary>
+    /// (Shortcuts.TerminalFont); SetTheme's whole points are replaced by it at once. Both size the control on the
+    /// way: run through the connection's FitSoon or Quietly, which hold those sizes.</summary>
     void ApplyFont()
     {
         // TerminalSetFont passes the control's display scale (VisualTreeHelper.GetDpi) to the native terminal too.

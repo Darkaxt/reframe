@@ -998,6 +998,44 @@ fn recall_handles_only_relevant_events_and_bounds_git_wait() {
     assert!(!facts::has_newer_commit_within(&entry, Duration::from_millis(50)));
 }
 
+#[test]
+fn a_branch_that_moved_counts_as_newer_when_git_is_late() {
+    let profile = Profile::new();
+    let late = |checkout: &std::path::Path| {
+        let entry = Record {
+            branch: "main".into(),
+            commit: "a".repeat(40),
+            checkout: checkout.to_owned(),
+            ..Default::default()
+        };
+        facts::has_newer_commit_within(&entry, Duration::ZERO)
+    };
+    let main = profile.0.join("main");
+    let heads = main.join(".git/refs/heads");
+    std::fs::create_dir_all(&heads).unwrap();
+    std::fs::write(heads.join("main"), format!("{}\n", "a".repeat(40))).unwrap();
+    assert!(!late(&main));
+    std::fs::write(heads.join("main"), format!("{}\n", "b".repeat(40))).unwrap();
+    assert!(late(&main));
+
+    // A linked worktree of the same repository, whose branches are packed.
+    std::fs::remove_file(heads.join("main")).unwrap();
+    let packed = |oid: &str| {
+        let text = format!("# pack-refs with: peeled\n{oid} refs/heads/main\n");
+        std::fs::write(main.join(".git/packed-refs"), text).unwrap();
+    };
+    let own = main.join(".git/worktrees/linked");
+    std::fs::create_dir_all(&own).unwrap();
+    std::fs::write(own.join("commondir"), "../..\n").unwrap();
+    let linked = profile.0.join("linked");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
+    packed(&"b".repeat(40));
+    assert!(late(&linked));
+    packed(&"a".repeat(40));
+    assert!(!late(&linked));
+}
+
 // #617
 #[test]
 fn absent_facts_are_cleared_ci_reads_all_pages_and_task_matches_complete_ref() {
@@ -1070,8 +1108,8 @@ fn long_criterion_caption_ends_with_ellipsis_while_short_stays_intact() {
     };
     let note = recall::render(&record, false);
     assert!(note.contains("…"));
-    assert!(note.contains("- R2: R2 Short caption"));
-    assert!(!note.contains("- R2: R2 Short caption…"));
+    assert!(note.contains("- R2 Short caption"));
+    assert!(!note.contains("- R2 Short caption…"));
     assert!(note.chars().count() <= 2000);
 }
 
