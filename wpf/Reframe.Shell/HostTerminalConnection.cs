@@ -33,6 +33,7 @@ sealed class HostTerminalConnection : ITerminalConnection
         };
         async Task ApplySnapshotAsync(string data, int cols, int rows)
         {
+            size.Known((uint)rows, (uint)cols);
             if (Gone()) return;
             // As reframe's renderer does: a terminal of the snapshot's size, reset, then the repaint. The session is not
             // told that size: it has it, or was fitted to the tile since. All of it at once: output that waits behind the

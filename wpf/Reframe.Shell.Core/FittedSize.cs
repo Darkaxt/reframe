@@ -22,6 +22,9 @@ public sealed class FittedSize
         return sent = (rows, columns);
     }
 
+    /// <summary>The size the session has, from its host: one sent before may never have reached it (#658).</summary>
+    public void Known(uint rows, uint columns) => sent = (rows, columns);
+
     public void Hold()
     {
         held = true;
