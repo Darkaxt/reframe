@@ -180,8 +180,8 @@ pub(super) fn apply(
                 }
                 return Err(match error {
                     Error::Refused(text) if planned.len() > 1 => Error::Refused(format!(
-                        "{} Not written: {}.",
-                        text.trim_end_matches('.').to_owned() + ".",
+                        "{}. Not written: {}.",
+                        text.trim_end_matches('.'),
                         planned[1..].join(", ")
                     )),
                     error => error,
