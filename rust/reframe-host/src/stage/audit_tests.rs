@@ -26,6 +26,7 @@ struct ScriptedGh {
     collide_body: RefCell<Option<String>>,
     fail_comment_at: Cell<usize>,
     comment_posts: Cell<usize>,
+    lose_comment_reply: Cell<bool>,
     move_after_reads: Cell<usize>,
     read_count: Cell<usize>,
     not_found: Cell<bool>,
@@ -54,6 +55,7 @@ impl Default for ScriptedGh {
             collide_body: RefCell::default(),
             fail_comment_at: Cell::new(0),
             comment_posts: Cell::new(0),
+            lose_comment_reply: Cell::new(false),
             move_after_reads: Cell::new(0),
             read_count: Cell::new(0),
             not_found: Cell::new(false),
@@ -123,6 +125,10 @@ impl Gh for ScriptedGh {
                 "author_association": "OWNER",
                 "user": {"login": "example"}
             }));
+            if self.lose_comment_reply.replace(false) {
+                self.offline.set(true);
+                return Err(Error::Offline);
+            }
             return Ok(json!({}));
         }
         if args.iter().any(|arg| arg.contains("/check-runs?")) {
@@ -725,7 +731,63 @@ fn a_body_that_could_not_be_verified_is_named_and_cached() {
     assert!(entry.body.contains("**Next:** Go on"));
 }
 
+#[test]
+fn a_decision_whose_reply_was_lost_is_not_reported_as_missing() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    gh.lose_comment_reply.set(true);
+    let update = json!({"issue":ISSUE,"decision":{"text":"Ship","reason":"Verified"},"met":{"R1":"ev"}});
+    handle(&profile.0, "first", &update, &gh).unwrap();
+    gh.offline.set(false);
+    gh.fail_history.set(true);
+    let reply = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    assert!(
+        reply.contains("Written: decision. Written but not verified: body. Not written: evidence (R1)."),
+        "{reply}"
+    );
+    assert_eq!(gh.comments.borrow().len(), 1);
+}
+
 // #610
+#[test]
+fn a_refused_update_that_had_landed_gives_back_the_edit_it_overwrote() {
+    for after in ["nothing", "another edit", "closed"] {
+        let profile = Profile::new();
+        let gh = ScriptedGh::default();
+        handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+        *gh.collide_body.borrow_mut() = Some(BODY.replace("Original", "Outside"));
+        gh.lose_body_reply.set(true);
+        handle(&profile.0, "first", &json!({"next":"first","status":"active"}), &gh).unwrap();
+        gh.offline.set(false);
+        gh.active_milestones.borrow_mut().push(5);
+        let landed = gh.edits.borrow().last().unwrap().clone();
+        assert!(landed.contains("**Next:** first") && landed.contains("Original"));
+        let later = format!("{landed}Later text\n");
+        match after {
+            "another edit" => gh.edits.borrow_mut().push(later.clone()),
+            "closed" => gh.closed.set(true),
+            _ => {}
+        }
+        let reply = if after == "nothing" {
+            handle(&profile.0, "first", &json!({"next":"second"}), &gh).unwrap()
+        } else {
+            handle(&profile.0, "first", &json!({}), &gh).unwrap()
+        };
+        let body = gh.edits.borrow().last().unwrap().clone();
+        match after {
+            "nothing" => assert!(
+                body.contains("Outside text") && body.contains("**Next:** second") && !body.contains("first"),
+                "{body}"
+            ),
+            "another edit" => assert_eq!(body, later),
+            _ => assert_eq!(body, landed),
+        }
+        assert_eq!(reply.contains("/issues/9"), after != "closed", "{reply}");
+        assert_eq!(reply.contains("edit history"), after != "nothing", "{reply}");
+        assert!(!gh.labels.borrow().iter().any(|label| label == "stage:active"));
+    }
+}
+
 #[test]
 fn an_update_already_begun_is_reconciled_before_a_newer_one() {
     let profile = Profile::new();
@@ -776,6 +838,38 @@ fn a_stage_handed_over_and_back_takes_the_last_published_commit() {
     let back = json!({"issue":ISSUE,"repository":repo.to_string_lossy(),"take_over":true});
     let note = handle(&profile.0, "first", &back, &gh).unwrap();
     assert!(!note.contains("Commits newer"), "{note}");
+}
+
+#[test]
+fn a_stage_handed_back_at_the_same_commit_follows_the_branch_of_the_issue() {
+    let profile = Profile::new();
+    let repo = profile.0.join("roadmap-repo");
+    init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    let git = |args: &[&str]| {
+        let mut command = Command::new("git");
+        command
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args(args)
+            .current_dir(&repo);
+        assert!(command.status().unwrap().success(), "git {args:?} failed");
+    };
+    let gh = ScriptedGh::default();
+    let take = json!({"issue":ISSUE,"repository":repo.to_string_lossy(),"take_over":true,"next":"Go on"});
+    handle(&profile.0, "first", &take, &gh).unwrap();
+    git(&["checkout", "-q", "-b", "work"]);
+    handle(&profile.0, "second", &take, &gh).unwrap();
+    git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    git(&["checkout", "-q", "main"]);
+    let back = json!({"issue":ISSUE,"repository":repo.to_string_lossy(),"take_over":true});
+    let note = handle(&profile.0, "first", &back, &gh).unwrap();
+    assert!(note.contains("Commits newer"), "{note}");
+
+    let body = gh.edits.borrow().last().unwrap().replace("**Branch:** work\n", "");
+    gh.edits.borrow_mut().push(body);
+    let note = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    assert!(!note.contains("Commits newer"), "{note}");
+    let entry = record::read(&record::dir(&profile.0), "first").unwrap();
+    assert!(entry.branch.is_empty() && !entry.commit.is_empty());
 }
 
 // #614

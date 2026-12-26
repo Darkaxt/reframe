@@ -142,64 +142,87 @@ pub(super) fn apply(
     let body_already = entry.body.contains(&format!("{marker}update:"));
     let mut written = Vec::new();
     let mut planned = planned_steps(args);
+    // Before anything can refuse the update, so that a refusal names what is already there.
+    find_posted(gh, issue, &comments, &marker, &mut perms, &mut written, &mut planned)?;
     if !entry.open {
-        if !(args.status == Some(Status::Done) && body_already) {
-            return Err(closed_refusal(
-                gh,
-                issue,
-                &comments,
-                &marker,
-                body_already,
-                &planned,
-                &mut perms,
-            )?);
+        if body_already {
+            record_written(&mut written, &mut planned, "body");
+            match issue.overwrote(gh, &entry.body, &pending.id) {
+                Err(Error::Offline) => return Err(Error::Offline),
+                Ok(true) => {
+                    let text =
+                        "Stage issue was closed after this update overwrote another edit; inspect its edit history";
+                    return Err(wrap_partial(Error::Refused(text.into()), &written, &planned));
+                }
+                _ => {}
+            }
         }
-        record_written(&mut written, &mut planned, "body");
+        if !(args.status == Some(Status::Done) && body_already) {
+            return Err(if written.is_empty() {
+                Error::Refused("Stage issue was closed; no update written".into())
+            } else {
+                wrap_partial(Error::Refused("Stage issue was closed".into()), &written, &planned)
+            });
+        }
     }
     let mut facts = facts.clone();
+    let mut refusal = None;
     if is_public {
         let mut combined: Vec<&str> = names.to_vec();
         combined.extend(pending.mentioned_threads.iter().map(String::as_str));
-        let private_names = check_privacy(issue, entry, args, &combined)?;
-        let refs: Vec<&str> = private_names.iter().map(String::as_str).collect();
-        for (field, value) in &mut facts {
-            if !value.is_empty() && guard::check(field, value, &refs).is_err() {
-                value.clear();
+        match check_privacy(issue, entry, args, &combined) {
+            Err(error) => refusal = Some(refused(error)?),
+            Ok(private_names) => {
+                let refs: Vec<&str> = private_names.iter().map(String::as_str).collect();
+                for (field, value) in &mut facts {
+                    if !value.is_empty() && guard::check(field, value, &refs).is_err() {
+                        value.clear();
+                    }
+                }
             }
         }
     }
     if entry.open {
-        args.update_body(&entry.body, &facts, entry.blocked, &pending.captions)?;
-        if args.status == Some(Status::Active) {
-            verify_active(gh, issue, &metadata)?;
+        if refusal.is_none() {
+            let mut checked = args
+                .update_body(&entry.body, &facts, entry.blocked, &pending.captions)
+                .map(|_| ());
+            if checked.is_ok() && args.status == Some(Status::Active) {
+                checked = verify_active(gh, issue, &metadata);
+            }
+            refusal = checked.err().map(refused).transpose()?;
+        }
+        // An earlier try may have reached GitHub and overwritten an outside edit: a refusal
+        // then still goes through `write_body`, which puts that edit back.
+        if let Some(text) = refusal.as_ref().filter(|_| !body_already) {
+            return Err(wrap_partial(Error::Refused(text.clone()), &written, &planned));
         }
         let blocked = entry.blocked;
         begin()?;
         let landed = Cell::new(false);
         let body = issue.write_body(gh, &pending.id, &landed, |old, receipt| {
+            if let Some(text) = &refusal {
+                return Err(Error::Refused(text.clone()));
+            }
             let mut edits = facts.clone();
             edits.insert("Update receipt".into(), receipt.to_owned());
             args.update_body(old, &edits, blocked, &pending.captions)
         });
         entry.body = match body {
             Ok(body) => body,
-            Err(Error::Offline) => return Err(Error::Offline),
-            Err(Error::Refused(text)) => {
+            Err(error) => {
+                let mut text = refused(error)?;
                 // What is on GitHub now, whichever step failed.
                 if let Ok(now) = load_issue(gh, issue, entry, &mut perms) {
                     cache_issue(entry, &now);
                 }
-                let text = text.trim_end_matches('.');
-                return Err(Error::Refused(if landed.get() {
-                    let rest = if planned.len() > 1 {
-                        planned[1..].join(", ")
-                    } else {
-                        "nothing".into()
-                    };
-                    format!("{text}. Written but not verified: body. Not written: {rest}.")
-                } else {
-                    format!("{text}. Not written: {}.", planned.join(", "))
-                }));
+                if let Some(reason) = refusal.filter(|reason| !text.contains(reason.trim_end_matches('.'))) {
+                    text = format!("{}. {text}", reason.trim_end_matches('.'));
+                }
+                if landed.get() {
+                    planned.retain(|step| step != "body");
+                }
+                return Err(outcome(&text, &written, landed.get(), &planned));
             }
         };
         entry.branch.clone_from(&pending.branch);
@@ -207,6 +230,9 @@ pub(super) fn apply(
         entry.updated_ms = pending.queued_ms;
         entry.reminded = false;
         record_written(&mut written, &mut planned, "body");
+    }
+    if let Some(text) = refusal {
+        return Err(wrap_partial(Error::Refused(text), &written, &planned));
     }
     post_comments(
         gh,
@@ -250,61 +276,65 @@ fn planned_steps(args: &Args) -> Vec<String> {
 
 fn record_written(written: &mut Vec<String>, planned: &mut Vec<String>, step: &str) {
     if let Some(index) = planned.iter().position(|item| item == step) {
-        written.push(planned.remove(index));
+        let step = planned.remove(index);
+        let at = if step == "body" { 0 } else { written.len() };
+        written.insert(at, step);
     }
 }
 
-fn wrap_partial(error: Error, written: &[String], remaining: &[String]) -> Error {
-    match error {
-        Error::Offline => Error::Offline,
-        Error::Refused(text) if !written.is_empty() => Error::Refused(format!(
-            "{text}. Written: {}. Not written: {}.",
-            written.join(", "),
-            remaining.join(", ")
-        )),
-        Error::Refused(text) => Error::Refused(text),
-    }
-}
-
-fn closed_refusal(
+/// Moves the comments of this update that are on the issue already from `planned` to `written`.
+fn find_posted(
     gh: &impl Gh,
     issue: &Issue<'_>,
     comments: &[Value],
     marker: &str,
-    body_already: bool,
-    planned: &[String],
     perms: &mut HashMap<String, bool>,
-) -> Result<Error, Error> {
-    let mut written = Vec::new();
-    let mut remaining = planned.to_vec();
-    if body_already {
-        record_written(&mut written, &mut remaining, "body");
-    }
-    let decision_receipt = format!("{marker}decision -->");
-    if remaining.iter().any(|s| s == "decision") && has_trusted_receipt(gh, issue, comments, &decision_receipt, perms)?
-    {
-        record_written(&mut written, &mut remaining, "decision");
-    }
-    let met_steps: Vec<String> = remaining
-        .iter()
-        .filter(|s| s.starts_with("evidence (") && s.ends_with(')'))
-        .cloned()
-        .collect();
-    for step in met_steps {
-        let criterion = &step["evidence (".len()..step.len() - 1];
-        let receipt = format!("{marker}{criterion} -->");
-        if has_trusted_receipt(gh, issue, comments, &receipt, perms)? {
-            record_written(&mut written, &mut remaining, &step);
+    written: &mut Vec<String>,
+    planned: &mut Vec<String>,
+) -> Result<(), Error> {
+    for step in planned.clone() {
+        let criterion = step
+            .strip_prefix("evidence (")
+            .and_then(|rest| rest.strip_suffix(')'))
+            .or((step == "decision").then_some("decision"));
+        let Some(criterion) = criterion else {
+            continue;
+        };
+        if has_trusted_receipt(gh, issue, comments, &format!("{marker}{criterion} -->"), perms)? {
+            record_written(written, planned, &step);
         }
     }
-    if written.is_empty() {
-        Ok(Error::Refused("Stage issue was closed; no update written".into()))
+    Ok(())
+}
+
+/// The reason of a refusal; being offline ends the attempt instead.
+fn refused(error: Error) -> Result<String, Error> {
+    match error {
+        Error::Offline => Err(Error::Offline),
+        Error::Refused(text) => Ok(text),
+    }
+}
+
+fn outcome(text: &str, written: &[String], body_unverified: bool, remaining: &[String]) -> Error {
+    let mut text = text.trim_end_matches('.').to_owned();
+    if !written.is_empty() {
+        text.push_str(&format!(". Written: {}", written.join(", ")));
+    }
+    if body_unverified {
+        text.push_str(". Written but not verified: body");
+    }
+    let remaining = if remaining.is_empty() {
+        "nothing".to_owned()
     } else {
-        Ok(Error::Refused(format!(
-            "Stage issue was closed. Written: {}. Not written: {}.",
-            written.join(", "),
-            remaining.join(", ")
-        )))
+        remaining.join(", ")
+    };
+    Error::Refused(format!("{text}. Not written: {remaining}."))
+}
+
+fn wrap_partial(error: Error, written: &[String], remaining: &[String]) -> Error {
+    match error {
+        Error::Refused(text) if !written.is_empty() => outcome(&text, written, false, remaining),
+        other => other,
     }
 }
 

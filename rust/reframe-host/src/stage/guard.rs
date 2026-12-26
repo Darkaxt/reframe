@@ -1,24 +1,27 @@
 //! Public issue writes fail closed on recognizable private data. Never echo a match.
 
 pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<(), String> {
-    let (outside_raw, links) = split_web_links(text);
-    let raw = decode(&outside_raw);
-    let decoded = raw.to_ascii_lowercase();
-    let private = links.iter().any(|link| private_link(link))
-        || has_local_path(&decoded)
-        || has_address(&decoded)
-        || secret_token(&decoded)
-        || secret_assignment(&raw)
-        || auth_header(&outside_raw)
-        || decoded.contains("private key-----")
-        || thread_names
-            .iter()
-            .filter(|name| !name.trim().is_empty())
-            .any(|name| mentions(text, name));
-    if private {
+    if is_private(text, thread_names) {
         return Err(format!("Public issue write refused: {field} contains private text."));
     }
     Ok(())
+}
+
+fn is_private(text: &str, thread_names: &[&str]) -> bool {
+    let (outside, links) = split_web_links(text);
+    let outside = decode(&outside);
+    let lower = outside.to_ascii_lowercase();
+    links.iter().any(|link| private_link(link, thread_names))
+        || has_local_path(&lower)
+        || has_address(&lower)
+        || secret_token(&lower)
+        || secret_assignment(&outside)
+        || auth_header(&outside)
+        || lower.contains("private key-----")
+        || thread_names
+            .iter()
+            .filter(|name| !name.trim().is_empty())
+            .any(|name| mentions(text, name) || mentions(&outside, name))
 }
 
 /// `%2F` and the like as the characters they stand for (printable ASCII only).
@@ -72,23 +75,22 @@ fn split_web_links(text: &str) -> (String, Vec<&str>) {
     (outside, links)
 }
 
-fn private_link(link: &str) -> bool {
-    let lower = link.to_ascii_lowercase();
-    let Some((_, rest)) = lower.split_once("://") else {
+fn private_link(link: &str, thread_names: &[&str]) -> bool {
+    let Some((_, rest)) = link.split_once("://") else {
         return false;
     };
     let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
-    if authority.contains('@') || authority.contains("%40") {
+    if decode(authority).contains('@') || secret_token(&decode(link).to_ascii_lowercase()) {
         return true;
     }
-    if secret_token(&lower) {
-        return true;
-    }
-    // The route is public; what is handed to it may not be.
+    // The route is public; what is handed to it is checked like any other text, once it is
+    // split where the link itself splits it and decoded. It may be a link again.
     rest.split(['?', '#', '&']).skip(1).any(|part| {
-        let part = decode(part);
-        let (key, value) = part.split_once('=').unwrap_or(("", part.as_str()));
-        has_local_path(value) || has_address(value) || (!value.trim().is_empty() && is_secret_key(key))
+        let (key, value) = part.split_once('=').unwrap_or(("", part));
+        let (key, value) = (decode(&key.replace('+', " ")), decode(&value.replace('+', " ")));
+        (!value.trim().is_empty() && is_secret_key(&key.to_ascii_lowercase()))
+            || is_private(&key, thread_names)
+            || is_private(&value, thread_names)
     })
 }
 
@@ -326,6 +328,12 @@ mod tests {
             "token: AbcDefGhijk",
             "https://example.invalid/open?path=%2Fhome%2Fexample%2Fnotes",
             "https://example.invalid/open?to=dev%40example.invalid",
+            "https://example.invalid/open?Api%5FKey=abc12345",
+            "https://example.invalid/login?next=%2Fdone%3Faccess_token%3Dabc12345",
+            "https://example.invalid/login?next=https%3A%2F%2Fexample.invalid%2Fdone%3Ftoken%3Dabc12345",
+            "https://example.invalid/search?q=Atlas%20Review",
+            "https://example.invalid/search?q=Atlas+Review",
+            "https://example.invalid/notes#Atlas%20Review",
             "Atlas Review",
         ] {
             let err = check("next", value, &["Atlas Review"]).unwrap_err();
@@ -336,6 +344,8 @@ mod tests {
             "Read https://example.invalid/roadmap; profile: test, file: read, task-based, disk-usage, risk-free.",
             "See https://api.github.com/users/example for details.",
             "See https://example.invalid/home/start?tab=stages#criteria, 100% done.",
+            "See https://example.invalid/login?next=https%3A%2F%2Fexample.invalid%2Fhome%2Fstart%3Ftab%3Dstages.",
+            "See https://github.com/example/roadmap/issues?q=is%3Aopen+label%3Astage for the list.",
             "Document bearer authentication and basic auth flow.",
             "Note that the token expires after one hour.",
             "Check basic read/write access and the bearer file.rs; token: required, signature: unchanged.",

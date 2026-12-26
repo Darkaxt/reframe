@@ -47,6 +47,8 @@ pub(super) struct Issue<'a> {
 
 const GONE: &str = "Stage issue no longer exists or is inaccessible.";
 const MOVED: &str = "Stage issue moved or no longer identifies a GitHub issue; give the new issue reference";
+const RESTORE_CONFLICT: &str =
+    "Another edit landed while restoring an overwritten outside edit; inspect its edit history";
 
 /// The named issue is gone for good, unlike a refusal such as an expired login.
 pub(super) fn is_gone(error: &Error) -> bool {
@@ -186,6 +188,38 @@ impl<'a> Issue<'a> {
             .ok_or_else(|| Error::Refused("GitHub issue edit history could not be read".into()))
     }
 
+    /// Whether this update's own write is in `current` and replaced an edit it had not seen.
+    pub fn overwrote(&self, gh: &impl Gh, current: &str, receipt: &str) -> Result<bool, Error> {
+        match receipt_digest(current, &update_prefix(receipt)) {
+            Some(expected) => Ok(self.replaced(gh, receipt, expected)?.is_some()),
+            None => Ok(false),
+        }
+    }
+
+    /// The outside edit that the write marked with `expected` replaced, and whether nothing came after it.
+    fn replaced(&self, gh: &impl Gh, receipt: &str, expected: &str) -> Result<Option<(String, bool)>, Error> {
+        let revisions = self.revisions(gh)?;
+        let marker = format!("{}{expected} -->", update_prefix(receipt));
+        let written = revisions.iter().rposition(|revision| revision.contains(&marker));
+        let Some(previous) = written.and_then(|index| revisions.get(index + 1)) else {
+            return Err(Error::Refused(
+                "Cannot verify the predecessor of the queued issue edit".into(),
+            ));
+        };
+        Ok((digest(previous) != expected).then(|| (previous.to_owned(), written == Some(0))))
+    }
+
+    /// Puts back the outside edit that our `written` body replaced.
+    fn restore(&self, gh: &impl Gh, written: &str, overwritten: &str, landed: &Cell<bool>) -> Result<(), Error> {
+        gh.body("PATCH", &self.endpoint(), overwritten)?;
+        landed.set(false);
+        let revisions = self.revisions(gh)?;
+        if predecessor(&revisions, overwritten) == Some(normalize(written).as_str()) {
+            return Ok(());
+        }
+        Err(Error::Refused(RESTORE_CONFLICT.into()))
+    }
+
     /// The body with the edit. `landed` says, for a refusal too, whether the edit is on GitHub.
     pub fn write_body(
         &self,
@@ -194,7 +228,7 @@ impl<'a> Issue<'a> {
         landed: &Cell<bool>,
         edit: impl Fn(&str, &str) -> Result<String, Error>,
     ) -> Result<String, Error> {
-        let prefix = format!("<!-- reframe-stage:{receipt}:update:");
+        let prefix = update_prefix(receipt);
         let mut restore: Option<(String, String)> = None;
         for _ in 0..3 {
             let current = self.read(gh)?;
@@ -208,37 +242,23 @@ impl<'a> Issue<'a> {
                     if normalize(current) == previous {
                         (overwritten.clone(), Some(overwritten))
                     } else {
-                        return Err(Error::Refused(
-                            "Another edit landed while restoring an overwritten outside edit; inspect its edit history"
-                                .into(),
-                        ));
+                        return Err(Error::Refused(RESTORE_CONFLICT.into()));
                     }
                 }
                 None => {
-                    if let Some(expected) = current
-                        .split_once(&prefix)
-                        .and_then(|(_, suffix)| suffix.split_once(" -->").map(|(digest, _)| digest))
-                    {
+                    if let Some(expected) = receipt_digest(current, &prefix) {
                         // The previous process might have lost the response after GitHub applied its PATCH.
                         landed.set(true);
-                        let revisions = self.revisions(gh)?;
-                        let marker = format!("{prefix}{expected} -->");
-                        let written = revisions.iter().rposition(|revision| revision.contains(&marker));
-                        let Some(previous) = written.and_then(|index| revisions.get(index + 1)) else {
-                            return Err(Error::Refused(
-                                "Cannot verify the predecessor of the queued issue edit".into(),
-                            ));
-                        };
-                        if digest(previous) == expected {
+                        let Some((previous, latest)) = self.replaced(gh, receipt, expected)? else {
                             return Ok(current.into());
-                        }
-                        if written != Some(0) {
+                        };
+                        if !latest {
                             return Err(Error::Refused(
                                 "The issue was edited after this update overwrote another edit; inspect its edit history"
                                     .into(),
                             ));
                         }
-                        (previous.to_owned(), Some(previous.to_owned()))
+                        (previous.clone(), Some(previous))
                     } else {
                         (current.to_owned(), None)
                     }
@@ -249,8 +269,13 @@ impl<'a> Issue<'a> {
                 Ok(body) => body,
                 Err(err) => {
                     if let Some(overwritten) = to_restore {
-                        gh.body("PATCH", &self.endpoint(), &overwritten)?;
-                        landed.set(false);
+                        return Err(match (err, self.restore(gh, current, &overwritten, landed)) {
+                            (err, Ok(())) => err,
+                            (Error::Refused(first), Err(Error::Refused(then))) => {
+                                Error::Refused(format!("{}. {then}", first.trim_end_matches('.')))
+                            }
+                            _ => Error::Offline,
+                        });
                     }
                     return Err(err);
                 }
@@ -274,7 +299,7 @@ impl<'a> Issue<'a> {
         if let Some((written, overwritten)) = restore {
             if let Ok(current) = self.read(gh) {
                 if normalize(current["body"].as_str().unwrap_or_default()) == written {
-                    landed.set(gh.body("PATCH", &self.endpoint(), &overwritten).is_err());
+                    let _ = self.restore(gh, &written, &overwritten, landed);
                 }
             }
         }
@@ -282,6 +307,15 @@ impl<'a> Issue<'a> {
             "Issue body changed concurrently through three attempts; inspect its edit history before retrying".into(),
         ))
     }
+}
+
+fn update_prefix(receipt: &str) -> String {
+    format!("<!-- reframe-stage:{receipt}:update:")
+}
+
+fn receipt_digest<'a>(body: &'a str, prefix: &str) -> Option<&'a str> {
+    let (_, suffix) = body.split_once(prefix)?;
+    suffix.split_once(" -->").map(|(digest, _)| digest)
 }
 
 fn predecessor<'a>(revisions: &'a [String], written: &str) -> Option<&'a str> {

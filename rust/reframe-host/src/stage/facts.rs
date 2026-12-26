@@ -64,13 +64,11 @@ pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
         }
     }
     // Another thread may have updated the stage since this record was written: the issue counts.
-    if short.is_some_and(|short| entry.commit.starts_with(short)) {
-        return;
-    }
-    entry.commit.clear();
+    // Only the full commit ID is worth keeping, as the issue has it shortened.
+    let known = std::mem::take(&mut entry.commit);
     entry.branch.clear();
     entry.updated_ms = updated_text.and_then(parse_utc_ms).unwrap_or(entry.updated_ms);
-    let (Some(branch), Some(short)) = (branch, short) else {
+    let Some(short) = short else {
         return;
     };
     if short.len() < 7 || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -80,10 +78,12 @@ pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
         return;
     }
     let spec = format!("{short}^{{commit}}");
-    if let Some(oid) = git(&entry.checkout, &["rev-parse", "--verify", &spec], 500)
-        .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
-    {
-        entry.branch = branch.to_owned();
+    let oid = Some(known)
+        .filter(|oid| oid.starts_with(short))
+        .or_else(|| git(&entry.checkout, &["rev-parse", "--verify", &spec], 500))
+        .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()));
+    if let Some(oid) = oid {
+        entry.branch = branch.unwrap_or_default().to_owned();
         entry.commit = oid;
     }
 }
