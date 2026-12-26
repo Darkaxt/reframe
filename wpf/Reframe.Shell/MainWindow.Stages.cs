@@ -11,7 +11,7 @@ namespace Reframe.Shell;
 /// diagnostic visual capture from <c>tools/visual/fixtures/stages.json</c>.</summary>
 public partial class MainWindow
 {
-    readonly StagesPane stages = new() { Visibility = Visibility.Collapsed };
+    readonly StagesPane stages = new(StageReads.Shared) { Visibility = Visibility.Collapsed };
     Button? stagesButton;
 
     Button StagesButton()
@@ -36,7 +36,7 @@ public partial class MainWindow
             ShowStages(false);
             ShowSession(id);
         };
-        Closed += (_, _) => stages.StopTimers();
+        Closed += (_, _) => stages.Close();
     }
 
     void ShowStages(bool show)

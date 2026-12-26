@@ -1,7 +1,7 @@
 //! One reminder when a thread stops with commits its stage does not know.
 
 use std::io::ErrorKind;
-use std::path::{Component, Path};
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -41,17 +41,26 @@ impl Run {
         self.covers(made) || on && (self.start..=self.start + COMMAND_SECONDS).contains(&made)
     }
 
-    /// Whether it may have run in the checkout: its folder or its text names it.
+    /// Whether it may have run in the checkout: its folder or its text names it, or a folder in it.
     fn may_be_in(&self, checkout: &Path) -> bool {
-        // The last two folders are enough, as a drive is written in several ways (`E:/`, `/e/`).
-        let mut names: Vec<_> = checkout
-            .components()
-            .filter(|part| matches!(part, Component::Normal(_)))
-            .map(|part| plain(&part.as_os_str().to_string_lossy()))
-            .collect();
-        let checkout = names.split_off(names.len().saturating_sub(2)).join("/");
-        self.place.as_ref().is_none_or(|place| place.contains(&checkout))
+        let Some(place) = &self.place else {
+            return true;
+        };
+        let checkout = plain(&checkout.to_string_lossy());
+        let checkout = checkout.trim_end_matches('/');
+        // Git Bash writes `E:/` as `/e/`.
+        let unix = checkout
+            .split_once(":/")
+            .map(|(drive, rest)| format!("/{drive}/{rest}"));
+        names(place, checkout) || unix.is_some_and(|checkout| names(place, &checkout))
     }
+}
+
+/// Whether the text has the folder in it, not only one whose name begins the same.
+fn names(text: &str, folder: &str) -> bool {
+    let apart = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "/'\"`=;&|(){}<>,".contains(c));
+    text.match_indices(folder)
+        .any(|(at, _)| apart(text[..at].chars().next_back()) && apart(text[at + folder.len()..].chars().next()))
 }
 
 impl Recall {
@@ -137,7 +146,8 @@ impl Recall {
         if !seen.pending.is_empty() {
             return None;
         }
-        others.retain(|run| run.may_be_in(&seen.checkout));
+        let checkout = facts::root(&seen.checkout).unwrap_or(&seen.checkout);
+        others.retain(|run| run.may_be_in(checkout));
         let mut reminded = Reminded::read(&dir, id).ok()?;
         // One that another thread may have made as well is nobody's.
         let made_one = due(&seen, &reminded)
@@ -186,7 +196,10 @@ impl Recall {
 }
 
 fn plain(path: &str) -> String {
-    path.replace('\\', "/").replace("//", "/").to_lowercase()
+    path.replace('\\', "/")
+        .replace("//?/", "")
+        .replace("//", "/")
+        .to_lowercase()
 }
 
 fn now() -> i64 {
@@ -360,15 +373,21 @@ mod tests {
         let recall = Recall::new(profile.0.clone());
         let mut elsewhere = mine.clone();
         elsewhere["reframe_agy"] = json!(true);
-        for cwd in [
-            profile.0.to_string_lossy().into_owned(),
-            repo.to_string_lossy().replace('/', "\\"),
+        // Updated from a folder of the checkout: the whole checkout counts.
+        std::fs::create_dir(repo.join("src")).unwrap();
+        let folder = json!({"next":"Below","repository":repo.join("src").to_string_lossy()});
+        handle(&profile.0, "first", &folder, &gh).unwrap();
+        let path = repo.to_string_lossy().into_owned();
+        for (cwd, named) in [
+            (profile.0.to_string_lossy().into_owned(), false),
+            (format!("{path}-fix"), false),
+            (path.replace('/', "\\"), true),
+            (format!("{path}/docs"), true),
         ] {
             elsewhere["cwd"] = json!(cwd);
             recall.note_command_at("second", &elsewhere, now() - 60);
             recall.note_command("first", &mine);
             commit(&repo, &[]);
-            let named = cwd.ends_with("roadmap-repo");
             assert_eq!(stop(&recall, "first", json!({})).is_none(), named, "{cwd}");
             handle(&profile.0, "first", &json!({"next":cwd.len().to_string()}), &gh).unwrap();
         }

@@ -34,7 +34,8 @@ public sealed record StageRepoData(
     IReadOnlyList<StageItem> Blocked,
     int NotStartedCount,
     int OpenBugCount,
-    IReadOnlyList<StageBug> Bugs);
+    IReadOnlyList<StageBug> Bugs,
+    int NotShownCount = 0);
 
 /// <summary>The outcome of reading one repository from GitHub.</summary>
 public sealed record StageRepoResult(StageRepoData? Data, string? Error);
@@ -47,9 +48,9 @@ public sealed record StageRepoSnapshot(string Repo, StageRepoData? Data, DateTim
 
 /// <summary>
 /// Pure data and GitHub reader for the Stages pane (R9): scans <c>&lt;profile&gt;/stages/*.json</c> read-only for
-/// tracked repositories and owner threads, reads open stage and bug issues through <c>gh api graphql</c> (at most 3
-/// repositories at a time, 20 s limit), parses <c>## Current state</c>, and evaluates staleness and the 5-minute
-/// refresh window.
+/// tracked repositories and owner threads, reads a repository's open stage and bug issues through <c>gh api graphql</c>
+/// (20 s limit), parses <c>## Current state</c>, and evaluates staleness and the 5-minute refresh window.
+/// <see cref="StageReads"/> decides when a repository is read.
 /// </summary>
 public static partial class StageBoard
 {
@@ -64,16 +65,14 @@ public static partial class StageBoard
         query($owner: String!, $name: String!) {
           repository(owner: $owner, name: $name) {
             nameWithOwner
-            stages: issues(states: OPEN, labels: ["stage"], first: 100, orderBy: {field: UPDATED_AT, direction: DESC}) {
-              nodes {
-                number
-                title
-                url
-                body
-                updatedAt
-                labels(first: 20) { nodes { name } }
-                milestone { title }
-              }
+            stages: issues(states: OPEN, labels: ["stage"]) { totalCount }
+            active: issues(states: OPEN, labels: ["stage:active"], first: 50, orderBy: {field: UPDATED_AT, direction: ASC}) {
+              totalCount
+              nodes { ...stage }
+            }
+            blocked: issues(states: OPEN, labels: ["stage:blocked"], first: 50, orderBy: {field: UPDATED_AT, direction: ASC}) {
+              totalCount
+              nodes { ...stage }
             }
             bugs: issues(states: OPEN, labels: ["bug"], first: 5, orderBy: {field: UPDATED_AT, direction: DESC}) {
               totalCount
@@ -84,6 +83,14 @@ public static partial class StageBoard
               }
             }
           }
+        }
+        fragment stage on Issue {
+          number
+          title
+          url
+          body
+          updatedAt
+          milestone { title }
         }
         """;
 
@@ -133,7 +140,7 @@ public static partial class StageBoard
             if (string.IsNullOrWhiteSpace(threadId)) continue;
             try
             {
-                using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                using var doc = JsonDocument.Parse(ReadShared(file));
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object) continue;
                 if (!root.TryGetProperty("issue", out var issueEl) || issueEl.ValueKind != JsonValueKind.String) continue;
@@ -257,44 +264,39 @@ public static partial class StageBoard
                 return new StageRepoResult(null, GraphQlError(root) ?? "Repository not found or access refused");
             }
 
+            // An answer with an error in it may lack issues: what was read before is better.
+            if (GraphQlError(root) is { } partial) return new StageRepoResult(null, partial);
+
             var nameWithOwner = Str(repoEl, "nameWithOwner");
             if (string.IsNullOrEmpty(nameWithOwner)) nameWithOwner = repo;
 
-            var active = new List<StageItem>();
-            var blocked = new List<StageItem>();
-            var notStarted = 0;
-
-            if (repoEl.TryGetProperty("stages", out var stagesEl)
-                && stagesEl.ValueKind == JsonValueKind.Object
-                && stagesEl.TryGetProperty("nodes", out var stageNodes)
-                && stageNodes.ValueKind == JsonValueKind.Array)
+            List<StageItem> Stages(string set, out int total)
             {
-                foreach (var node in stageNodes.EnumerateArray())
+                total = 0;
+                var items = new List<StageItem>();
+                if (!repoEl.TryGetProperty(set, out var issues) || issues.ValueKind != JsonValueKind.Object) return items;
+                total = Total(issues);
+                if (!issues.TryGetProperty("nodes", out var nodes) || nodes.ValueKind != JsonValueKind.Array) return items;
+                foreach (var node in nodes.EnumerateArray())
                 {
                     if (node.ValueKind != JsonValueKind.Object) continue;
                     if (!node.TryGetProperty("number", out var numEl) || !numEl.TryGetInt32(out var number)) continue;
-                    var labels = LabelNames(node);
-                    var isBlocked = labels.Any(l => l.Equals("stage:blocked", StringComparison.OrdinalIgnoreCase));
-                    var isActive = labels.Any(l => l.Equals("stage:active", StringComparison.OrdinalIgnoreCase));
-                    if (!isBlocked && !isActive)
-                    {
-                        notStarted++;
-                        continue;
-                    }
-                    var title = Str(node, "title");
-                    var url = Str(node, "url");
-                    var body = node.TryGetProperty("body", out var bodyEl) && bodyEl.ValueKind == JsonValueKind.String ? bodyEl.GetString() : null;
-                    var updatedAt = ParseIso(Str(node, "updatedAt"));
                     var milestone = node.TryGetProperty("milestone", out var msEl) && msEl.ValueKind == JsonValueKind.Object
                         ? NullIfEmpty(Str(msEl, "title")) : null;
-                    var state = ParseState(body);
-                    var lastUpdated = state.Updated ?? updatedAt;
-                    var ownerId = FindOwner(owners, nameWithOwner, repo, number);
-                    var item = new StageItem(number, title, url, milestone, state.Next, state.WaitingFor, lastUpdated, ownerId);
-                    if (isBlocked) blocked.Add(item);
-                    else active.Add(item);
+                    var state = ParseState(Str(node, "body"));
+                    items.Add(new StageItem(number, Str(node, "title"), Str(node, "url"), milestone, state.Next, state.WaitingFor,
+                        state.Updated ?? ParseIso(Str(node, "updatedAt")), FindOwner(owners, nameWithOwner, repo, number)));
                 }
+                return [.. items.OrderByDescending(i => i.LastUpdated)];
             }
+
+            var blocked = Stages("blocked", out var blockedTotal);
+            var active = Stages("active", out var activeTotal);
+            var notShown = Math.Max(0, blockedTotal - blocked.Count) + Math.Max(0, activeTotal - active.Count);
+            // One with both labels is blocked.
+            var both = active.RemoveAll(a => blocked.Any(b => b.Number == a.Number));
+            var stagesTotal = repoEl.TryGetProperty("stages", out var stagesEl) && stagesEl.ValueKind == JsonValueKind.Object ? Total(stagesEl) : 0;
+            var notStarted = Math.Max(0, stagesTotal - activeTotal - blockedTotal + both);
 
             var bugCount = 0;
             var bugs = new List<StageBug>();
@@ -313,7 +315,7 @@ public static partial class StageBoard
                 }
             }
 
-            return new StageRepoResult(new StageRepoData(nameWithOwner, active, blocked, notStarted, bugCount, bugs), null);
+            return new StageRepoResult(new StageRepoData(nameWithOwner, active, blocked, notStarted, bugCount, bugs, notShown), null);
         }
         catch (JsonException)
         {
@@ -328,16 +330,7 @@ public static partial class StageBoard
         return null;
     }
 
-    static List<string> LabelNames(JsonElement node)
-    {
-        var result = new List<string>();
-        if (!node.TryGetProperty("labels", out var labels) || labels.ValueKind != JsonValueKind.Object) return result;
-        if (!labels.TryGetProperty("nodes", out var nodes) || nodes.ValueKind != JsonValueKind.Array) return result;
-        foreach (var label in nodes.EnumerateArray())
-            if (label.ValueKind == JsonValueKind.Object && label.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String)
-                result.Add(n.GetString()!);
-        return result;
-    }
+    static int Total(JsonElement issues) => issues.TryGetProperty("totalCount", out var total) && total.TryGetInt32(out var count) ? count : 0;
 
     static string? GraphQlError(JsonElement root)
     {
@@ -440,7 +433,7 @@ public static partial class StageBoard
         return first.Length > 0 ? $"gh: {first}" : $"gh failed (exit {exit})";
     }
 
-    static string? FirstLine(string text)
+    internal static string? FirstLine(string text)
     {
         var first = text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
         if (string.IsNullOrEmpty(first)) return null;
@@ -483,10 +476,12 @@ public static partial class StageBoard
 
         using (process)
         {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            // Stopped where the cancellation is asked for, as nothing goes on after it when reframe quits.
+            using var stop = timeout.Token.Register(() => Stop(process));
             process.StandardInput.Close();
             var stdoutTask = ReadCappedAsync(process.StandardOutput, StdoutCap);
             var stderrTask = ReadCappedAsync(process.StandardError, StderrCap);
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             timeout.CancelAfter(GhTimeout);
             try
             {
@@ -494,7 +489,6 @@ public static partial class StageBoard
             }
             catch (OperationCanceledException)
             {
-                try { process.Kill(entireProcessTree: true); } catch (Exception e) when (e is InvalidOperationException or Win32Exception) { }
                 if (ct.IsCancellationRequested) throw;
                 return new StageRepoResult(null, GhProblem(null, "", timedOut: true));
             }
@@ -505,57 +499,24 @@ public static partial class StageBoard
         }
     }
 
-    /// <summary>Reads all tracked repositories (at most <see cref="MaxConcurrency"/> at once), keeping each
-    /// repository's last good data and read time when its read fails.</summary>
-    public static async Task<IReadOnlyList<StageRepoSnapshot>> ReadAllAsync(
-        IReadOnlyList<string> repositories,
-        IReadOnlyDictionary<string, string> owners,
-        IReadOnlyDictionary<string, StageRepoSnapshot> previous,
-        Func<string, IReadOnlyDictionary<string, string>, CancellationToken, Task<StageRepoResult>>? fetch = null,
-        DateTimeOffset? readAt = null,
-        CancellationToken ct = default)
+    static void Stop(Process process)
     {
-        if (repositories.Count == 0) return [];
-        var at = readAt ?? DateTimeOffset.UtcNow;
-        var reader = fetch ?? ReadRepositoryAsync;
-        var results = new StageRepoSnapshot[repositories.Count];
-        using var gate = new SemaphoreSlim(MaxConcurrency, MaxConcurrency);
-        var tasks = new Task[repositories.Count];
-        for (var i = 0; i < repositories.Count; i++)
+        try
         {
-            var index = i;
-            var repo = repositories[i];
-            tasks[i] = Task.Run(async () =>
-            {
-                await gate.WaitAsync(ct);
-                try
-                {
-                    var result = await reader(repo, owners, ct);
-                    if (result.Error is null && result.Data is not null)
-                        results[index] = new StageRepoSnapshot(repo, result.Data, at, null);
-                    else
-                    {
-                        var prev = previous.GetValueOrDefault(repo);
-                        results[index] = new StageRepoSnapshot(repo, prev?.Data, prev?.ReadAt, result.Error ?? "Could not read repository");
-                    }
-                }
-                catch (OperationCanceledException)
-                {
-                    throw;
-                }
-                catch (Exception e)
-                {
-                    var prev = previous.GetValueOrDefault(repo);
-                    results[index] = new StageRepoSnapshot(repo, prev?.Data, prev?.ReadAt, FirstLine(e.Message) ?? "Could not read repository");
-                }
-                finally
-                {
-                    gate.Release();
-                }
-            }, ct);
+            process.Kill(entireProcessTree: true);
         }
-        await Task.WhenAll(tasks);
-        return results;
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception or AggregateException)
+        {
+            // It ended by itself.
+        }
+    }
+
+    /// <summary>A file the host may replace meanwhile: reading it must not make that fail.</summary>
+    internal static string ReadShared(string file)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        using var reader = new StreamReader(stream);
+        return reader.ReadToEnd();
     }
 
     static async Task<string> ReadCappedAsync(StreamReader reader, int cap)

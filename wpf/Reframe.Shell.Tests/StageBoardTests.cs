@@ -55,7 +55,9 @@ public class StageBoardTests
               "data": {
                 "repository": {
                   "nameWithOwner": "Acme/Alpha",
-                  "stages": {
+                  "stages": { "totalCount": 4 },
+                  "active": {
+                    "totalCount": 3,
                     "nodes": [
                       {
                         "number": 12,
@@ -63,7 +65,6 @@ public class StageBoardTests
                         "url": "https://github.com/Acme/Alpha/issues/12",
                         "body": "## Current state\n\n**Next:** Finish parser\n**Updated:** 2026-12-20 10:30 UTC\n\n## Criteria\n- [ ] R1\n",
                         "updatedAt": "2026-12-22T08:00:00Z",
-                        "labels": { "nodes": [ { "name": "stage" }, { "name": "stage:active" } ] },
                         "milestone": { "title": "Milestone One" }
                       },
                       {
@@ -72,16 +73,19 @@ public class StageBoardTests
                         "url": "https://github.com/Acme/Alpha/issues/13",
                         "body": "## Current state\n\n**Waiting for:** Upstream schema\n",
                         "updatedAt": "2026-12-21T09:15:00Z",
-                        "labels": { "nodes": [ { "name": "stage" }, { "name": "stage:blocked" } ] },
                         "milestone": null
-                      },
+                      }
+                    ]
+                  },
+                  "blocked": {
+                    "totalCount": 1,
+                    "nodes": [
                       {
-                        "number": 14,
-                        "title": "Stage 3: Polish",
-                        "url": "https://github.com/Acme/Alpha/issues/14",
-                        "body": "## Objective\nLater\n",
-                        "updatedAt": "2026-12-19T00:00:00Z",
-                        "labels": { "nodes": [ { "name": "stage" } ] },
+                        "number": 13,
+                        "title": "Stage 2: Integration",
+                        "url": "https://github.com/Acme/Alpha/issues/13",
+                        "body": "## Current state\n\n**Waiting for:** Upstream schema\n",
+                        "updatedAt": "2026-12-21T09:15:00Z",
                         "milestone": null
                       }
                     ]
@@ -105,7 +109,9 @@ public class StageBoardTests
         Assert.NotNull(result.Data);
         var data = result.Data!;
         Assert.Equal("Acme/Alpha", data.NameWithOwner);
+        // Four stages: three active (one of them blocked too, one beyond what was fetched), so one is not started.
         Assert.Equal(1, data.NotStartedCount);
+        Assert.Equal(1, data.NotShownCount);
         Assert.Equal(7, data.OpenBugCount);
         Assert.Equal(2, data.Bugs.Count);
         Assert.Equal(40, data.Bugs[0].Number);
@@ -137,6 +143,8 @@ public class StageBoardTests
         var err = StageBoard.ParseGraphQl("acme/private", errorJson, new Dictionary<string, string>());
         Assert.Null(err.Data);
         Assert.Contains("Could not resolve", err.Error);
+        var partial = StageBoard.ParseGraphQl("acme/alpha", """{"data":{"repository":{"nameWithOwner":"Acme/Alpha","active":null}},"errors":[{"message":"Timed out"}]}""", new Dictionary<string, string>());
+        Assert.Equal("Timed out", partial.Error);
 
         var broken = StageBoard.ParseGraphQl("acme/private", "{not json", new Dictionary<string, string>());
         Assert.Null(broken.Data);
@@ -242,42 +250,117 @@ public class StageBoardTests
     }
 
     [Fact]
-    public async Task ReadAll_keeps_last_good_data_on_error_and_caps_concurrency()
+    public void Reads_each_repository_once_in_five_minutes_and_only_for_a_pane_on_screen()
     {
-        var earlier = new DateTimeOffset(2026, 12, 26, 11, 48, 0, TimeSpan.Zero);
-        var now = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
-        var good = new StageRepoData("Acme/Alpha", [new StageItem(1, "S1", "https://github.com/Acme/Alpha/issues/1", null, "Do X", null, earlier, null)], [], 0, 0, []);
-        var previous = new Dictionary<string, StageRepoSnapshot>(StringComparer.OrdinalIgnoreCase)
+        var root = Directory.CreateTempSubdirectory("reframe-stages-").FullName;
+        try
         {
-            ["acme/alpha"] = new StageRepoSnapshot("acme/alpha", good, earlier, null),
-        };
-        var repos = new[] { "acme/alpha", "acme/beta", "acme/gamma", "acme/delta", "acme/epsilon" };
-        var activeCount = 0;
-        var maxObserved = 0;
-
-        var snapshots = await StageBoard.ReadAllAsync(repos, new Dictionary<string, string>(), previous, async (repo, _, ct) =>
-        {
-            var current = Interlocked.Increment(ref activeCount);
-            int prevMax;
-            do
+            foreach (var name in new[] { "alpha", "beta", "gamma", "delta", "epsilon" })
+                File.WriteAllText(Path.Combine(root, name + ".json"), $$"""{"issue":"acme/{{name}}#1","owner_epoch":1}""");
+            var start = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
+            var now = start;
+            var begun = new List<string>();
+            var answers = new Dictionary<string, TaskCompletionSource<StageRepoResult>>();
+            var reads = new StageReads
             {
-                prevMax = maxObserved;
-            } while (current > prevMax && Interlocked.CompareExchange(ref maxObserved, current, prevMax) != prevMax);
-            await Task.Delay(30, ct);
-            Interlocked.Decrement(ref activeCount);
-            if (repo == "acme/alpha") return new StageRepoResult(null, "Offline");
-            return new StageRepoResult(new StageRepoData(repo, [], [], 2, 0, []), null);
-        }, readAt: now);
+                Now = () => now,
+                Fetch = (repo, _, _) =>
+                {
+                    lock (begun)
+                    {
+                        begun.Add(repo);
+                        return (answers[repo] = new(TaskCreationOptions.RunContinuationsAsynchronously)).Task;
+                    }
+                },
+            };
+            var (first, second) = (true, false);
+            reads.Add(() => first);
+            reads.Add(() => second);
+            int Begun() { lock (begun) return begun.Count; }
+            void Answer(string repo, StageRepoResult result) { lock (begun) answers[repo].SetResult(result); }
+            StageRepoResult Good(string repo) => new(new StageRepoData(repo, [], [], 2, 0, []), null);
 
-        Assert.InRange(maxObserved, 1, StageBoard.MaxConcurrency);
-        Assert.Equal(5, snapshots.Count);
-        Assert.Equal("Offline", snapshots[0].Error);
-        Assert.Same(good, snapshots[0].Data);
-        Assert.Equal(earlier, snapshots[0].ReadAt);
-        Assert.Equal("⚠ Offline — showing what was read 12 min ago", StageBoard.RepoErrorLine(snapshots[0], now));
-        Assert.Null(snapshots[1].Error);
-        Assert.Equal(now, snapshots[1].ReadAt);
-        Assert.Equal(2, snapshots[1].Data!.NotStartedCount);
+            OnDispatcher(async () =>
+            {
+                async Task Until(Func<bool> done)
+                {
+                    for (var i = 0; i < 500 && !done(); i++) await Task.Delay(10);
+                    Assert.True(done());
+                }
+
+                var refresh = reads.RefreshAsync(root);
+                await Until(() => Begun() == StageBoard.MaxConcurrency);
+                // Hidden: what was begun is finished, nothing else is begun.
+                first = false;
+                foreach (var repo in begun.ToList()) Answer(repo, Good(repo));
+                await refresh;
+                Assert.Equal(3, Begun());
+                Assert.Equal(3, reads.Snapshots.Count);
+                Assert.Null(reads.NextAt);
+
+                // Another window's pane: only the two that are left.
+                now = start.AddMinutes(1);
+                second = first = true;
+                refresh = reads.RefreshAsync(root);
+                await Until(() => Begun() == 5);
+                foreach (var repo in begun.Skip(3).ToList()) Answer(repo, Good(repo));
+                await refresh;
+                Assert.Equal(5, begun.Distinct().Count());
+                Assert.Equal(start, reads.LastAttemptAt);
+                Assert.Equal(start.AddMinutes(5), reads.NextAt);
+                now = start.AddMinutes(4);
+                await reads.RefreshAsync(root);
+                Assert.Equal(5, Begun());
+
+                // A failed read keeps what was read before, with its age.
+                now = start.AddMinutes(5);
+                refresh = reads.RefreshAsync(root);
+                await Until(() => Begun() == 8);
+                foreach (var repo in begun.Skip(5).ToList()) Answer(repo, new StageRepoResult(null, "Offline"));
+                await refresh;
+                var failed = reads.Snapshots.First(s => s.Error is not null);
+                Assert.Equal(2, failed.Data!.NotStartedCount);
+                Assert.Equal(start, failed.ReadAt);
+                Assert.Equal("⚠ Offline — showing what was read 5 min ago", StageBoard.RepoErrorLine(failed, now));
+
+                reads.End();
+                now = start.AddMinutes(20);
+                await reads.RefreshAsync(root);
+                Assert.Equal(8, Begun());
+            });
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
+    /// <summary>Runs <paramref name="work"/> on a thread with a dispatcher, as the windows do.</summary>
+    static void OnDispatcher(Func<Task> work)
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
+            SynchronizationContext.SetSynchronizationContext(new System.Windows.Threading.DispatcherSynchronizationContext(dispatcher));
+            dispatcher.InvokeAsync(async () =>
+            {
+                try
+                {
+                    await work();
+                }
+                catch (Exception e)
+                {
+                    failure = e;
+                }
+                dispatcher.InvokeShutdown();
+            });
+            System.Windows.Threading.Dispatcher.Run();
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
     }
 
     [Fact]
@@ -300,13 +383,10 @@ public class StageBoardTests
                 }
 
                 var now = new DateTimeOffset(2026, 12, 26, 12, 0, 0, TimeSpan.Zero);
-                var pane = new StagesPane
+                var reads = new StageReads
                 {
-                    StagesDir = () => root,
                     Now = () => now,
-                    ThreadName = id => id == "thread-1" ? "Worker One" : null,
-                    CanShow = id => id == "thread-1",
-                    FetchRepo = (repo, _, _) => Task.FromResult(new StageRepoResult(
+                    Fetch = (repo, _, _) => Task.FromResult(new StageRepoResult(
                         new StageRepoData(
                             "Acme/Alpha",
                             [
@@ -318,6 +398,13 @@ public class StageBoardTests
                             2,
                             [new StageBug(99, "Example bug", "https://github.com/Acme/Alpha/issues/99")]),
                         null)),
+                };
+                var pane = new StagesPane(reads)
+                {
+                    StagesDir = () => root,
+                    OnScreen = () => true,
+                    ThreadName = id => id == "thread-1" ? "Worker One" : null,
+                    CanShow = id => id == "thread-1",
                 };
 
                 var dispatcher = System.Windows.Threading.Dispatcher.CurrentDispatcher;
@@ -351,7 +438,7 @@ public class StageBoardTests
                 pane.Measure(new Size(1280, 760));
                 pane.Arrange(new Rect(0, 0, 1280, 760));
                 Assert.True(pane.Page.ActualHeight > 200);
-                pane.StopTimers();
+                pane.Close();
             }
             catch (Exception e)
             {

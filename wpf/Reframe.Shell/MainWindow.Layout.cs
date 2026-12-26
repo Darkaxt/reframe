@@ -737,6 +737,8 @@ public partial class MainWindow
     void SelectTile(string sessionId)
     {
         selected = sessionId;
+        // Another tile that fills the window would hide it.
+        if (zoom is { } filling && filling.SessionId != sessionId) zoom = null;
         Relayout();
         if (tiles.TryGetValue(sessionId, out var view) && view.Control is { } control && FindHost(control) is { } host) FocusTerminal(host);
     }

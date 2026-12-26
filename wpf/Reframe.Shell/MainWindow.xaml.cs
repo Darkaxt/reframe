@@ -571,7 +571,9 @@ public partial class MainWindow : Window
         }
         else if (LayoutActions.IsCollapsed(win, id))
         {
-            if (Writable) Act(new LayoutAction.TileExpand(id));
+            if (!Writable) return;
+            Act(new LayoutAction.TileExpand(id));
+            SelectTile(id);
         }
         else if (CanShow(id) && Writable)
         {

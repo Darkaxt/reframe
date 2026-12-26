@@ -32,7 +32,7 @@ public static class SubthreadReports
         try
         {
             var file = Path.Combine(profileDir, "stages", "reminded", threadId + ".json");
-            return File.Exists(file) && (double?)JsonNode.Parse(File.ReadAllText(file))?["ms"] is > 0 and var at ? at : null;
+            return File.Exists(file) && (double?)JsonNode.Parse(StageBoard.ReadShared(file))?["ms"] is > 0 and var at ? at : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
         {

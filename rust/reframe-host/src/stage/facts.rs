@@ -27,6 +27,11 @@ pub(super) fn origin(dir: &Path) -> Option<String> {
     Some(path.strip_suffix(".git").unwrap_or(path).to_owned())
 }
 
+/// The checkout a folder is in: a thread may work in a folder of it.
+pub(super) fn root(folder: &Path) -> Option<&Path> {
+    folder.ancestors().find(|dir| dir.join(".git").exists())
+}
+
 pub(super) fn has_newer_commit(entry: &Record) -> bool {
     has_newer_commit_within(entry, Duration::from_millis(200))
 }
@@ -62,8 +67,7 @@ pub(super) fn branch_tip(entry: &Record) -> Option<String> {
     {
         return None;
     }
-    // The thread may work in a folder of the checkout.
-    let root = entry.checkout.ancestors().find(|dir| dir.join(".git").exists())?;
+    let root = root(&entry.checkout)?;
     let dot_git = root.join(".git");
     let own = if dot_git.is_dir() {
         dot_git
