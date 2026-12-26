@@ -1,5 +1,6 @@
 //! GitHub is authoritative; snapshots are only for recall and queued writes.
 
+use std::cell::Cell;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
@@ -185,10 +186,12 @@ impl<'a> Issue<'a> {
             .ok_or_else(|| Error::Refused("GitHub issue edit history could not be read".into()))
     }
 
+    /// The body with the edit. `landed` says, for a refusal too, whether the edit is on GitHub.
     pub fn write_body(
         &self,
         gh: &impl Gh,
         receipt: &str,
+        landed: &Cell<bool>,
         edit: impl Fn(&str, &str) -> Result<String, Error>,
     ) -> Result<String, Error> {
         let prefix = format!("<!-- reframe-stage:{receipt}:update:");
@@ -217,6 +220,7 @@ impl<'a> Issue<'a> {
                         .and_then(|(_, suffix)| suffix.split_once(" -->").map(|(digest, _)| digest))
                     {
                         // The previous process might have lost the response after GitHub applied its PATCH.
+                        landed.set(true);
                         let revisions = self.revisions(gh)?;
                         let marker = format!("{prefix}{expected} -->");
                         let written = revisions.iter().rposition(|revision| revision.contains(&marker));
@@ -246,6 +250,7 @@ impl<'a> Issue<'a> {
                 Err(err) => {
                     if let Some(overwritten) = to_restore {
                         gh.body("PATCH", &self.endpoint(), &overwritten)?;
+                        landed.set(false);
                     }
                     return Err(err);
                 }
@@ -254,6 +259,7 @@ impl<'a> Issue<'a> {
                 return Ok(body);
             }
             gh.body("PATCH", &self.endpoint(), &body)?;
+            landed.set(true);
             let revisions = self.revisions(gh)?;
             let Some(previous) = predecessor(&revisions, &body) else {
                 return Err(Error::Refused(
@@ -268,7 +274,7 @@ impl<'a> Issue<'a> {
         if let Some((written, overwritten)) = restore {
             if let Ok(current) = self.read(gh) {
                 if normalize(current["body"].as_str().unwrap_or_default()) == written {
-                    let _ = gh.body("PATCH", &self.endpoint(), &overwritten);
+                    landed.set(gh.body("PATCH", &self.endpoint(), &overwritten).is_err());
                 }
             }
         }

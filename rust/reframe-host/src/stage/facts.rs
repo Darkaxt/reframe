@@ -50,9 +50,6 @@ pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool
 }
 
 pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
-    if !entry.commit.is_empty() {
-        return;
-    }
     let mut branch = None;
     let mut short = None;
     let mut updated_text = None;
@@ -66,11 +63,13 @@ pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
             }
         }
     }
-    if entry.updated_ms == 0 {
-        if let Some(ms) = updated_text.and_then(parse_utc_ms) {
-            entry.updated_ms = ms;
-        }
+    // Another thread may have updated the stage since this record was written: the issue counts.
+    if short.is_some_and(|short| entry.commit.starts_with(short)) {
+        return;
     }
+    entry.commit.clear();
+    entry.branch.clear();
+    entry.updated_ms = updated_text.and_then(parse_utc_ms).unwrap_or(entry.updated_ms);
     let (Some(branch), Some(short)) = (branch, short) else {
         return;
     };
@@ -133,6 +132,13 @@ pub(super) fn collect(
     let audit = origin(&entry.checkout)
         .filter(|o| o.eq_ignore_ascii_case(issue.repo))
         .and_then(|_| crate::audit::stage_verdict(profile, &entry.checkout))
+        // The folder may have held another repository when that audit ran.
+        .filter(|verdict| {
+            let head = verdict.rsplit(' ').next().unwrap_or_default();
+            let commit = format!("{head}^{{commit}}");
+            head.bytes().all(|b| b.is_ascii_hexdigit())
+                && git(&entry.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some()
+        })
         .unwrap_or_default();
     facts.insert("Audit".into(), audit);
     let task = crate::tasks::stage_task(&profile.join("tasks"), thread, &entry.issue, &entry.url).unwrap_or_default();

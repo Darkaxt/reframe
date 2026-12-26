@@ -38,6 +38,8 @@ pub(super) struct Pending {
     pub commit: String,
     pub captions: BTreeMap<String, String>,
     pub mentioned_threads: Vec<String>,
+    /// Its body write was begun: it is sent as it is, never replaced by a later update.
+    pub started: bool,
 }
 
 const PENDING_MARKER: &str = "pending.flag";
@@ -138,24 +140,30 @@ impl<'a> Writer<'a> {
 
     pub fn save(&self, id: &str, record: &Record) -> io::Result<()> {
         let target = path(self.dir, id)?;
+        // First, so that no crash leaves an update waiting unseen.
+        if !record.pending.is_empty() {
+            File::create(self.dir.join(PENDING_MARKER))?;
+        }
         let scratch = target.with_extension("pending");
         let mut file = File::create(&scratch)?;
         file.write_all(&serde_json::to_vec(record)?)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(scratch, target)?;
-        if !record.pending.is_empty() {
-            self.sync_pending_marker(true);
-        }
-        Ok(())
+        std::fs::rename(scratch, target)
     }
 
-    pub fn sync_pending_marker(&self, any_pending: bool) {
-        let marker = self.dir.join(PENDING_MARKER);
-        if any_pending {
-            let _ = File::create(marker);
-        } else {
-            let _ = std::fs::remove_file(marker);
+    /// Removes the marker when every record could be read and none has a waiting update.
+    pub fn clear_pending_marker(&self) -> io::Result<()> {
+        for entry in std::fs::read_dir(self.dir)? {
+            let path = entry?.path();
+            if path.extension().and_then(|s| s.to_str()) != Some("json") {
+                continue;
+            }
+            let record: Record = serde_json::from_slice(&std::fs::read(&path)?)?;
+            if !record.pending.is_empty() {
+                return Ok(());
+            }
         }
+        std::fs::remove_file(self.dir.join(PENDING_MARKER))
     }
 }

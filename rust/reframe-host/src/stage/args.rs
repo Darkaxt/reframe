@@ -39,6 +39,18 @@ pub(super) enum Status {
     Done,
 }
 
+/// Room for what is added when an update is sent: the facts and the receipt.
+pub(super) const ADDED_WHEN_SENT: usize = 2_000;
+
+pub(super) fn fits(body: &str, added: usize) -> Result<(), Error> {
+    if body.chars().count() + added > MAX_BODY {
+        return Err(Error::Refused(format!(
+            "The stage issue would exceed the {MAX_BODY}-character limit"
+        )));
+    }
+    Ok(())
+}
+
 impl Args {
     pub fn fields(&self) -> impl Iterator<Item = (&'static str, &str)> {
         [
@@ -161,11 +173,7 @@ impl Args {
             }
         }
         let updated = body::replace(markdown, &edits, &ticks);
-        if updated.chars().count() > MAX_BODY {
-            return Err(Error::Refused(format!(
-                "Resulting stage issue body exceeds the {MAX_BODY}-character limit"
-            )));
-        }
+        fits(&updated, 0)?;
         Ok(updated)
     }
 }

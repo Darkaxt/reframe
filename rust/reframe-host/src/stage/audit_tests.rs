@@ -30,6 +30,9 @@ struct ScriptedGh {
     read_count: Cell<usize>,
     not_found: Cell<bool>,
     signed_out: Cell<bool>,
+    fail_history: Cell<bool>,
+    lose_body_reply: Cell<bool>,
+    close_on_body: Cell<bool>,
     active_milestones: RefCell<Vec<u64>>,
     move_milestone_on_patch: Cell<Option<u64>>,
     ci_pages: RefCell<Vec<Value>>,
@@ -55,6 +58,9 @@ impl Default for ScriptedGh {
             read_count: Cell::new(0),
             not_found: Cell::new(false),
             signed_out: Cell::new(false),
+            fail_history: Cell::new(false),
+            lose_body_reply: Cell::new(false),
+            close_on_body: Cell::new(false),
             active_milestones: RefCell::default(),
             move_milestone_on_patch: Cell::new(None),
             ci_pages: RefCell::new(vec![
@@ -70,6 +76,9 @@ impl Gh for ScriptedGh {
             return Err(Error::Offline);
         }
         if args[1] == "graphql" {
+            if self.fail_history.get() {
+                return Err(Error::Refused("history unavailable".into()));
+            }
             let nodes = self
                 .edits
                 .borrow()
@@ -131,6 +140,13 @@ impl Gh for ScriptedGh {
                 edits.push(new.into());
                 if let Some(ms) = self.move_milestone_on_patch.take() {
                     self.milestone.set(ms);
+                }
+                if self.close_on_body.replace(false) {
+                    self.closed.set(true);
+                }
+                if self.lose_body_reply.replace(false) {
+                    self.offline.set(true);
+                    return Err(Error::Offline);
                 }
             } else {
                 let next_labels: Vec<String> = args
@@ -225,6 +241,7 @@ fn done_collision_restores_outside_criterion_and_keeps_issue_open() {
         &pending,
         &BTreeMap::new(),
         &[],
+        &|| Ok(()),
     )
     .unwrap_err();
     assert!(matches!(err, Error::Refused(text) if text.contains("R2")));
@@ -302,6 +319,7 @@ fn untrusted_author_read_only_member_and_untrusted_receipt_are_rejected() {
         &pending,
         &BTreeMap::new(),
         &[],
+        &|| Ok(()),
     )
     .unwrap();
     assert_eq!(entry.decisions, ["Trusted"]);
@@ -334,6 +352,7 @@ fn public_guard_rejects_new_credential_and_path_shapes_and_allows_safe_prose() {
             &pending,
             &BTreeMap::new(),
             &[],
+            &|| Ok(()),
         )
         .unwrap_err();
         assert!(matches!(err, Error::Refused(text) if text.contains("Next") && !text.contains(bad)));
@@ -344,7 +363,7 @@ fn public_guard_rejects_new_credential_and_path_shapes_and_allows_safe_prose() {
     .unwrap();
     let facts = BTreeMap::from([("Branch".into(), "/c/Users/demo/branch".into())]);
     let mut entry = Record::default();
-    update::apply(&gh, &issue, &mut entry, &safe_args, &pending, &facts, &[]).unwrap();
+    update::apply(&gh, &issue, &mut entry, &safe_args, &pending, &facts, &[], &|| Ok(())).unwrap();
     assert!(!entry.body.contains("**Branch:**"));
 }
 
@@ -435,6 +454,7 @@ fn closed_issue_with_body_marker_completes_missing_comments_and_labels() {
         &pending,
         &BTreeMap::new(),
         &[],
+        &|| Ok(()),
     )
     .unwrap();
     assert_eq!(gh.comments.borrow().len(), 2);
@@ -635,9 +655,179 @@ fn an_edit_after_an_unconfirmed_write_is_never_dropped() {
     let later = format!("{ours}Later text\n");
     *gh.edits.borrow_mut() = vec![BODY.into(), BODY.replace("Original", "Outside"), ours, later.clone()];
     let issue = Issue::parse(ISSUE).unwrap();
-    let result = issue.write_body(&gh, "op", |old, _| Ok(old.to_owned()));
+    let result = issue.write_body(&gh, "op", &Default::default(), |old, _| Ok(old.to_owned()));
     assert!(matches!(result, Err(Error::Refused(text)) if text.contains("edit history")));
     assert_eq!(gh.edits.borrow().last(), Some(&later));
+}
+
+// #606
+#[test]
+fn a_thread_name_in_the_branch_is_left_out_after_the_thread_is_gone() {
+    let profile = Profile::new();
+    let repo = profile.0.join("roadmap-repo");
+    init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    assert!(Command::new("git")
+        .args(["checkout", "-q", "-b", "fix-map"])
+        .current_dir(&repo)
+        .status()
+        .unwrap()
+        .success());
+    let gh = ScriptedGh::default();
+    let select = json!({"issue":ISSUE,"repository":repo.to_string_lossy()});
+    handle(&profile.0, "first", &select, &gh).unwrap();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"next":"Later"}), &gh).unwrap();
+    gh.offline.set(false);
+    let threads = json!({"threads":[{"id":"first","name":"Atlas"}]});
+    std::fs::write(profile.0.join("threads.json"), threads.to_string()).unwrap();
+    handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    let body = gh.edits.borrow().last().unwrap().clone();
+    assert!(
+        body.contains("**Next:** Later") && body.contains("**Commit:**"),
+        "{body}"
+    );
+    assert!(!body.contains("fix-map"), "{body}");
+}
+
+// #607
+#[test]
+fn a_verdict_counts_only_for_a_commit_of_this_repository() {
+    let profile = Profile::new();
+    let repo = profile.0.join("roadmap-repo");
+    let head = init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    let request = json!({"kind":"request","id":"r1","decision":"wake","auditorId":"aud1","checkout":repo.to_string_lossy(),"project":"p"});
+    let gh = ScriptedGh::default();
+    for (sha, shown) in [("b".repeat(40), false), (head, true)] {
+        let verdict =
+            json!({"kind":"verdict","request":"r1","auditor":"aud1","verdict":"AUTHORIZE","head":sha,"at":100});
+        std::fs::write(profile.0.join("audits.jsonl"), format!("{request}\n{verdict}\n")).unwrap();
+        let update = json!({"issue":ISSUE,"repository":repo.to_string_lossy(),"next":"Check"});
+        handle(&profile.0, "first", &update, &gh).unwrap();
+        assert_eq!(gh.edits.borrow().last().unwrap().contains("**Audit:**"), shown);
+    }
+}
+
+// #609
+#[test]
+fn a_body_that_could_not_be_verified_is_named_and_cached() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    gh.fail_history.set(true);
+    let update = json!({"issue":ISSUE,"next":"Go on","met":{"R1":"ev"}});
+    let Err(Error::Refused(text)) = handle(&profile.0, "first", &update, &gh) else {
+        panic!("expected a refusal");
+    };
+    assert!(
+        text.contains("Written but not verified: body. Not written: evidence (R1)"),
+        "{text}"
+    );
+    let entry = record::read(&record::dir(&profile.0), "first").unwrap();
+    assert!(entry.body.contains("**Next:** Go on"));
+}
+
+// #610
+#[test]
+fn an_update_already_begun_is_reconciled_before_a_newer_one() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    *gh.collide_body.borrow_mut() = Some(BODY.replace("Original", "Outside"));
+    gh.lose_body_reply.set(true);
+    handle(&profile.0, "first", &json!({"next":"first"}), &gh).unwrap();
+    gh.offline.set(false);
+    handle(&profile.0, "first", &json!({"next":"second"}), &gh).unwrap();
+    let body = gh.edits.borrow().last().unwrap().clone();
+    assert!(
+        body.contains("Outside text") && body.contains("**Next:** second"),
+        "{body}"
+    );
+}
+
+#[test]
+fn an_update_without_room_for_the_facts_is_refused_before_it_replaces_one() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    gh.edits.borrow_mut().push(format!("{BODY}{}", "x".repeat(54_000)));
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"next":"short"}), &gh).unwrap();
+    let result = handle(&profile.0, "first", &json!({"next":"y".repeat(5_000)}), &gh);
+    assert!(matches!(result, Err(Error::Refused(text)) if text.contains("limit")));
+    let entry = record::read(&record::dir(&profile.0), "first").unwrap();
+    assert_eq!(entry.pending[0].arguments["next"], "short");
+}
+
+// #611
+#[test]
+fn a_stage_handed_over_and_back_takes_the_last_published_commit() {
+    let profile = Profile::new();
+    let repo = profile.0.join("roadmap-repo");
+    init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    let gh = ScriptedGh::default();
+    let take = json!({"issue":ISSUE,"repository":repo.to_string_lossy(),"take_over":true,"next":"Go on"});
+    handle(&profile.0, "first", &take, &gh).unwrap();
+    let mut commit = Command::new("git");
+    commit
+        .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+        .args(["commit", "-q", "--allow-empty", "-m", "second"])
+        .current_dir(&repo);
+    assert!(commit.status().unwrap().success());
+    handle(&profile.0, "second", &take, &gh).unwrap();
+    let back = json!({"issue":ISSUE,"repository":repo.to_string_lossy(),"take_over":true});
+    let note = handle(&profile.0, "first", &back, &gh).unwrap();
+    assert!(!note.contains("Commits newer"), "{note}");
+}
+
+// #614
+#[test]
+fn an_issue_closed_before_its_status_is_written_stays_closed() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    gh.close_on_body.set(true);
+    let update = json!({"issue":ISSUE,"next":"Go on","status":"active"});
+    let result = handle(&profile.0, "first", &update, &gh);
+    assert!(matches!(result, Err(Error::Refused(text)) if text.contains("closed") && text.contains("Written: body")));
+    assert!(!gh.labels.borrow().iter().any(|label| label == "stage:active"));
+    assert!(!record::read(&record::dir(&profile.0), "first").unwrap().open);
+}
+
+// #624
+#[test]
+fn the_marker_is_there_before_the_record_and_until_every_record_is_read() {
+    let profile = Profile::new();
+    let dir = record::dir(&profile.0);
+    let writer = Writer::open(&dir).unwrap();
+    let waiting = Record {
+        pending: vec![Pending::default()],
+        ..Default::default()
+    };
+    std::fs::create_dir(dir.join("first.json")).unwrap();
+    assert!(writer.save("first", &waiting).is_err());
+    assert!(record::has_pending_marker(&dir));
+    std::fs::remove_dir(dir.join("first.json")).unwrap();
+    std::fs::write(dir.join("second.json"), "{").unwrap();
+    assert!(writer.clear_pending_marker().is_err());
+    assert!(record::has_pending_marker(&dir));
+    std::fs::remove_file(dir.join("second.json")).unwrap();
+    writer.clear_pending_marker().unwrap();
+    assert!(!record::has_pending_marker(&dir));
+}
+
+// #625
+#[test]
+fn a_refusal_also_reports_the_earlier_one_of_the_same_round() {
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"met":{"R1":"ev"}}), &gh).unwrap();
+    gh.offline.set(false);
+    gh.edits.borrow_mut().push(BODY.replace("R1", "R5"));
+    gh.active_milestones.borrow_mut().push(5);
+    let Err(Error::Refused(text)) = handle(&profile.0, "first", &json!({"status":"active"}), &gh) else {
+        panic!("expected a refusal");
+    };
+    assert!(text.contains("/issues/9") && text.contains("R1"), "{text}");
 }
 
 // #615

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::Value;
@@ -51,6 +52,16 @@ fn validate_stage_metadata(metadata: &Value) -> Result<(), Error> {
     Ok(())
 }
 
+fn cache_issue(entry: &mut Record, metadata: &Value) {
+    entry.title = metadata["title"].as_str().unwrap_or_default().into();
+    entry.url = metadata["html_url"].as_str().unwrap_or_default().into();
+    entry.open = metadata["state"] == "open";
+    entry.blocked = metadata["labels"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(|label| label["name"] == "stage:blocked"));
+    entry.body = metadata["body"].as_str().unwrap_or_default().into();
+}
+
 pub(super) fn refresh(
     gh: &impl Gh,
     issue: &Issue<'_>,
@@ -59,13 +70,7 @@ pub(super) fn refresh(
     comments: &[Value],
     perms: &mut HashMap<String, bool>,
 ) -> Result<(), Error> {
-    entry.title = metadata["title"].as_str().unwrap_or_default().into();
-    entry.url = metadata["html_url"].as_str().unwrap_or_default().into();
-    entry.open = metadata["state"] == "open";
-    entry.blocked = metadata["labels"]
-        .as_array()
-        .is_some_and(|labels| labels.iter().any(|label| label["name"] == "stage:blocked"));
-    entry.body = metadata["body"].as_str().unwrap_or_default().into();
+    cache_issue(entry, metadata);
     let mut decisions = Vec::new();
     for item in comments {
         let Some(text) = item["body"]
@@ -116,6 +121,7 @@ pub(super) fn check_privacy(
     Ok(private_names)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(super) fn apply(
     gh: &impl Gh,
     issue: &Issue<'_>,
@@ -124,6 +130,7 @@ pub(super) fn apply(
     pending: &Pending,
     facts: &BTreeMap<String, String>,
     names: &[&str],
+    begin: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let mut perms = HashMap::new();
     let metadata = load_issue(gh, issue, entry, &mut perms)?;
@@ -167,25 +174,32 @@ pub(super) fn apply(
             verify_active(gh, issue, &metadata)?;
         }
         let blocked = entry.blocked;
-        let body = issue.write_body(gh, &pending.id, |old, receipt| {
+        begin()?;
+        let landed = Cell::new(false);
+        let body = issue.write_body(gh, &pending.id, &landed, |old, receipt| {
             let mut edits = facts.clone();
             edits.insert("Update receipt".into(), receipt.to_owned());
             args.update_body(old, &edits, blocked, &pending.captions)
         });
         entry.body = match body {
             Ok(body) => body,
-            Err(error) => {
-                if is_gone(&error) {
-                    entry.open = false;
+            Err(Error::Offline) => return Err(Error::Offline),
+            Err(Error::Refused(text)) => {
+                // What is on GitHub now, whichever step failed.
+                if let Ok(now) = load_issue(gh, issue, entry, &mut perms) {
+                    cache_issue(entry, &now);
                 }
-                return Err(match error {
-                    Error::Refused(text) if planned.len() > 1 => Error::Refused(format!(
-                        "{}. Not written: {}.",
-                        text.trim_end_matches('.'),
+                let text = text.trim_end_matches('.');
+                return Err(Error::Refused(if landed.get() {
+                    let rest = if planned.len() > 1 {
                         planned[1..].join(", ")
-                    )),
-                    error => error,
-                });
+                    } else {
+                        "nothing".into()
+                    };
+                    format!("{text}. Written but not verified: body. Not written: {rest}.")
+                } else {
+                    format!("{text}. Not written: {}.", planned.join(", "))
+                }));
             }
         };
         entry.branch.clone_from(&pending.branch);
@@ -206,7 +220,7 @@ pub(super) fn apply(
         &mut planned,
     )?;
     if let Some(status) = args.status {
-        if let Err(error) = set_status(gh, issue, status) {
+        if let Err(error) = set_status(gh, issue, entry, status, &mut perms) {
             return Err(wrap_partial(error, &written, &planned));
         }
         entry.open = status != Status::Done;
@@ -401,14 +415,24 @@ fn verify_active(gh: &impl Gh, issue: &Issue<'_>, metadata: &Value) -> Result<()
     Ok(())
 }
 
-fn set_status(gh: &impl Gh, issue: &Issue<'_>, status: Status) -> Result<(), Error> {
+fn set_status(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    entry: &mut Record,
+    status: Status,
+    perms: &mut HashMap<String, bool>,
+) -> Result<(), Error> {
     let label = match status {
         Status::Active => Some("stage:active"),
         Status::Blocked => Some("stage:blocked"),
         Status::Done => None,
     };
-    let metadata = issue.read(gh)?;
-    validate_stage_metadata(&metadata)?;
+    let metadata = load_issue(gh, issue, entry, perms)?;
+    cache_issue(entry, &metadata);
+    // Only a repeated `done` goes on with an issue that is closed by now.
+    if !entry.open && status != Status::Done {
+        return Err(Error::Refused("Stage issue was closed".into()));
+    }
     if status == Status::Active {
         verify_active(gh, issue, &metadata)?;
     }

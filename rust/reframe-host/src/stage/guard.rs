@@ -2,14 +2,13 @@
 
 pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<(), String> {
     let (outside_raw, links) = split_web_links(text);
-    let decoded = decode(&outside_raw);
+    let raw = decode(&outside_raw);
+    let decoded = raw.to_ascii_lowercase();
     let private = links.iter().any(|link| private_link(link))
         || has_local_path(&decoded)
-        || decoded
-            .split(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c))
-            .any(is_address)
+        || has_address(&decoded)
         || secret_token(&decoded)
-        || secret_assignment(&decoded)
+        || secret_assignment(&raw)
         || auth_header(&outside_raw)
         || decoded.contains("private key-----")
         || thread_names
@@ -22,11 +21,30 @@ pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<()
     Ok(())
 }
 
+/// `%2F` and the like as the characters they stand for (printable ASCII only).
 fn decode(text: &str) -> String {
-    text.to_ascii_lowercase()
-        .replace("%3a", ":")
-        .replace("%5c", "\\")
-        .replace("%2f", "/")
+    let mut output = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('%') {
+        output.push_str(&rest[..at]);
+        let code = rest
+            .get(at + 1..at + 3)
+            .and_then(|hex| u8::from_str_radix(hex, 16).ok());
+        if let Some(byte) = code.filter(|byte| (b' '..=b'~').contains(byte)) {
+            output.push(byte as char);
+            rest = &rest[at + 3..];
+        } else {
+            output.push('%');
+            rest = &rest[at + 1..];
+        }
+    }
+    output.push_str(rest);
+    output
+}
+
+fn has_address(text: &str) -> bool {
+    text.split(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c))
+        .any(is_address)
 }
 
 fn split_web_links(text: &str) -> (String, Vec<&str>) {
@@ -66,10 +84,12 @@ fn private_link(link: &str) -> bool {
     if secret_token(&lower) {
         return true;
     }
-    rest.split(['?', '#', '&'])
-        .skip(1)
-        .filter_map(|pair| pair.split_once('='))
-        .any(|(key, value)| !value.trim().is_empty() && is_secret_key(key))
+    // The route is public; what is handed to it may not be.
+    rest.split(['?', '#', '&']).skip(1).any(|part| {
+        let part = decode(part);
+        let (key, value) = part.split_once('=').unwrap_or(("", part.as_str()));
+        has_local_path(value) || has_address(value) || (!value.trim().is_empty() && is_secret_key(key))
+    })
 }
 
 fn has_local_path(decoded: &str) -> bool {
@@ -191,7 +211,7 @@ fn secret_assignment(text: &str) -> bool {
             i += 1;
         }
         let key = &text[start..i];
-        if !is_secret_key(key) {
+        if !is_secret_key(&key.to_ascii_lowercase()) {
             continue;
         }
         let quoted_key = start > 0 && matches!(bytes[start - 1], b'"' | b'\'');
@@ -303,6 +323,9 @@ mod tests {
             "https://example.invalid/api?token=abc12345",
             "https://example.invalid/callback#access_token=abc12345",
             "api_key: abc12345, then retry",
+            "token: AbcDefGhijk",
+            "https://example.invalid/open?path=%2Fhome%2Fexample%2Fnotes",
+            "https://example.invalid/open?to=dev%40example.invalid",
             "Atlas Review",
         ] {
             let err = check("next", value, &["Atlas Review"]).unwrap_err();
@@ -312,6 +335,7 @@ mod tests {
         for safe in [
             "Read https://example.invalid/roadmap; profile: test, file: read, task-based, disk-usage, risk-free.",
             "See https://api.github.com/users/example for details.",
+            "See https://example.invalid/home/start?tab=stages#criteria, 100% done.",
             "Document bearer authentication and basic auth flow.",
             "Note that the token expires after one hour.",
             "Check basic read/write access and the bearer file.rs; token: required, signature: unchanged.",

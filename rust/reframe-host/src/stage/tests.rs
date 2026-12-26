@@ -119,7 +119,7 @@ fn preserves_an_outside_edit_landed_between_get_and_patch() {
     let issue = Issue::parse(ISSUE).unwrap();
     let args: Args = serde_json::from_value(json!({"next":"Implement"})).unwrap();
     let body = issue
-        .write_body(&gh, "op", |old, _| {
+        .write_body(&gh, "op", &Default::default(), |old, _| {
             args.update_body(old, &Default::default(), false, &Default::default())
         })
         .unwrap();
@@ -149,6 +149,7 @@ fn refuses_leaks_active_conflicts_and_unmet_criteria_before_writing() {
             },
             &Default::default(),
             &[],
+            &|| Ok(()),
         )
         .unwrap_err();
         assert!(matches!(error, Error::Refused(text) if text.contains(message)));
@@ -168,11 +169,30 @@ fn retry_does_not_duplicate_a_comment_whose_reply_was_lost() {
         ..Default::default()
     };
     assert!(matches!(
-        update::apply(&gh, &issue, &mut entry, &args, &pending, &Default::default(), &[]),
+        update::apply(
+            &gh,
+            &issue,
+            &mut entry,
+            &args,
+            &pending,
+            &Default::default(),
+            &[],
+            &|| Ok(())
+        ),
         Err(Error::Offline)
     ));
     gh.offline.set(false);
-    update::apply(&gh, &issue, &mut entry, &args, &pending, &Default::default(), &[]).unwrap();
+    update::apply(
+        &gh,
+        &issue,
+        &mut entry,
+        &args,
+        &pending,
+        &Default::default(),
+        &[],
+        &|| Ok(()),
+    )
+    .unwrap();
     assert!(gh.closed.get());
     assert_eq!(gh.comments.borrow().len(), 2);
     assert_eq!(gh.edits.borrow().len(), 2);
@@ -318,6 +338,7 @@ fn public_names_do_not_block_updates_and_private_facts_are_omitted() {
         },
         &facts,
         &["Roadmap", "Milestone"],
+        &|| Ok(()),
     )
     .unwrap();
     assert!(!entry.body.contains("**Branch:**"));

@@ -138,8 +138,17 @@ fn handle_locked(
     let errors = drain_except(&dir, lock, gh, profile, &names, None)?;
     let result = record::read(&dir, id).map_err(storage)?;
     let notice = take_notice(&dir, lock, id)?.map_or_else(String::new, |text| format!("\n{text}"));
-    if let Some((_, error)) = errors.into_iter().find(|(receipt, _)| *receipt == id_of_update) {
-        return Err(Error::Refused(format!("{error}{branch_notice}")));
+    if let Some(current) = errors.iter().find(|refusal| refusal.update == id_of_update) {
+        let earlier: Vec<_> = errors
+            .iter()
+            .filter(|refusal| refusal.thread == id && refusal.update != id_of_update)
+            .map(|refusal| format!("\nEarlier queued update refused: {}", refusal.reason))
+            .collect();
+        return Err(Error::Refused(format!(
+            "{}{branch_notice}{}",
+            current.reason,
+            earlier.concat()
+        )));
     }
     if result.pending.iter().any(|request| request.id == id_of_update) {
         Ok(format!(
@@ -333,30 +342,30 @@ fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: 
         }
     }
     let captions = positional_captions(&projected_body, &args);
-    args.update_body(&projected_body, &empty_facts, projected_blocked, &captions)?;
+    let body = args.update_body(&projected_body, &empty_facts, projected_blocked, &captions)?;
+    args::fits(&body, args::ADDED_WHEN_SENT)?;
     if entry.private != Some(true) {
         update::check_privacy(issue, entry, &args, names)?;
     }
-    let mentioned_threads = mentioned_in_args(&args, names);
     let mut entropy = [0u8; 16];
     getrandom::fill(&mut entropy).map_err(|_| Error::Refused("Could not generate an update receipt.".into()))?;
     let id: String = entropy.iter().map(|b| format!("{b:02x}")).collect();
     let mut pending = Pending {
         id: id.clone(),
         queued_ms: now_ms(),
-        arguments: serde_json::to_value(args).map_err(|_| Error::Refused("Cannot encode stage update.".into()))?,
+        arguments: serde_json::to_value(&args).map_err(|_| Error::Refused("Cannot encode stage update.".into()))?,
         captions,
-        mentioned_threads,
         ..Default::default()
     };
     facts::capture(entry, issue.repo, &mut pending);
+    pending.mentioned_threads = mentioned(&args, &pending.branch, names);
     queue.push(pending);
     entry.pending = queue;
     Ok(id)
 }
 
 fn coalesce(queue: &mut Vec<Pending>, args: &Args) {
-    for old in queue.iter_mut() {
+    for old in queue.iter_mut().filter(|old| !old.started) {
         if args.status.is_some() {
             if let Some(value) = old.arguments.get_mut("status") {
                 *value = Value::Null;
@@ -391,8 +400,9 @@ fn positional_captions(markdown: &str, args: &Args) -> BTreeMap<String, String> 
     captions
 }
 
-fn mentioned_in_args(args: &Args, names: &[&str]) -> Vec<String> {
+fn mentioned(args: &Args, branch: &str, names: &[&str]) -> Vec<String> {
     let mut texts: Vec<&str> = args.fields().map(|(_, v)| v).collect();
+    texts.push(branch);
     if let Some(decision) = &args.decision {
         texts.push(&decision.text);
         texts.push(&decision.reason);
@@ -406,6 +416,12 @@ fn mentioned_in_args(args: &Args, names: &[&str]) -> Vec<String> {
         .collect()
 }
 
+struct Refusal {
+    thread: String,
+    update: String,
+    reason: String,
+}
+
 fn drain_except(
     dir: &Path,
     writer: &Writer<'_>,
@@ -413,7 +429,7 @@ fn drain_except(
     profile: &Path,
     names: &[&str],
     skip_thread: Option<&str>,
-) -> Result<Vec<(String, String)>, Error> {
+) -> Result<Vec<Refusal>, Error> {
     let mut records = record::all(dir).map_err(storage)?;
     let mut refused = Vec::new();
     while let Some((thread, entry)) = records
@@ -421,9 +437,13 @@ fn drain_except(
         .filter(|(t, e)| skip_thread != Some(t.as_str()) && !e.pending.is_empty())
         .min_by_key(|(_, e)| e.pending[0].queued_ms)
     {
+        let thread = thread.as_str();
         let pending = entry.pending[0].clone();
         let mut next = entry.clone();
-        let result = send_pending(gh, &mut next, &pending, profile, thread, names);
+        let mut started = entry.clone();
+        started.pending[0].started = true;
+        let begin = || writer.save(thread, &started).map_err(storage);
+        let result = send_pending(gh, &mut next, &pending, profile, thread, names, &begin);
         match result {
             Ok(()) => *entry = next,
             Err(Error::Offline) => break,
@@ -433,13 +453,20 @@ fn drain_except(
                     entry.last_error.push_str("; ");
                 }
                 entry.last_error.push_str(&text);
-                refused.push((pending.id.clone(), text));
+                refused.push(Refusal {
+                    thread: thread.to_owned(),
+                    update: pending.id.clone(),
+                    reason: text,
+                });
             }
         }
         entry.pending.remove(0);
         writer.save(thread, entry).map_err(storage)?;
     }
-    writer.sync_pending_marker(records.iter().any(|(_, e)| !e.pending.is_empty()));
+    if records.iter().all(|(_, e)| e.pending.is_empty()) {
+        // Left in place when a record cannot be read; the next flush looks again.
+        let _ = writer.clear_pending_marker();
+    }
     Ok(refused)
 }
 
@@ -464,6 +491,7 @@ fn send_pending(
     profile: &Path,
     thread: &str,
     names: &[&str],
+    begin: &dyn Fn() -> Result<(), Error>,
 ) -> Result<(), Error> {
     let args: Args = serde_json::from_value(pending.arguments.clone())
         .map_err(|_| Error::Refused("Malformed queued stage update".into()))?;
@@ -473,7 +501,7 @@ fn send_pending(
     let reference = next.issue.clone();
     let issue = Issue::parse(&reference).ok_or_else(|| Error::Refused("Malformed queued stage issue".into()))?;
     let facts = facts::collect(gh, &issue, next, profile, thread, pending);
-    update::apply(gh, &issue, next, &args, pending, &facts, names)
+    update::apply(gh, &issue, next, &args, pending, &facts, names, begin)
 }
 
 pub(crate) fn flush(profile: &Path) {
