@@ -41,7 +41,8 @@ that cannot be read is left out, never guessed. Reading them never fails the upd
 
 **R4. A compaction gives the stage back.**
 - R4.1 Before its first model call after a compaction, a thread with an open stage gets a note with the issue's link and
-  title, the current state, the unticked criteria and the last three decisions.
+  title, the current state, the unticked criteria and the last three decisions. In a Gemini thread the note
+  comes with the second call: agy runs its hook before it compacts, and none between that and the first call.
 - R4.2 The note is at most 2,000 characters. What is cut is said to be cut, with the link. The next action, the unticked
   criteria and the decisions each keep their room: a long field never pushes out the others.
 - R4.3 It says that commits newer than the update exist, when they do.
