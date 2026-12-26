@@ -39,6 +39,8 @@ public sealed record ListItem
     /// <summary>App: the thread it is listed under instead (<see cref="SessionRecord.SidebarParent"/>): null follows
     /// <see cref="OpenedBy"/>, "" none.</summary>
     public string? SidebarParent { get; init; }
+    /// <summary>App: why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
+    public string? Why { get; init; }
     /// <summary>Running: its process id.</summary>
     public int Pid { get; init; }
     /// <summary>Running: its name in Claude Code's registry.</summary>

@@ -22,6 +22,83 @@ public class SubthreadReportsTests
     }
 
     [Fact]
+    public void A_peers_answer_settles_its_wait_however_long_the_thread_works_on()
+    {
+        Assert.True(SubthreadReports.Reported(Stop.AddMinutes(-10), Stop, isPeer: true));
+        Assert.False(SubthreadReports.Reported(null, Stop, isPeer: true));
+    }
+
+    [Fact]
+    public void Post_report_compaction_distinguishes_closing_text_from_continued_work()
+    {
+        var messagedAt = Stop.AddMinutes(-7);
+        // Report, compaction, one line of text, stop -> drop the wait.
+        var closingText = new ChatItem[]
+        {
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(-5).ToString("O"), Text = "do the task" },
+            new AssistantTextItem { Timestamp = messagedAt.ToString("O"), Text = "sent report" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "summary" },
+        };
+        Assert.Equal(PostReportCompaction.CompactionOnly, SubthreadReports.AfterReportCompaction(closingText, messagedAt));
+
+        // Progress note, compaction, tool work, stop -> short notice without digest.
+        var workedAfter = new ChatItem[]
+        {
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(-5).ToString("O"), Text = "do the task" },
+            new AssistantTextItem { Timestamp = messagedAt.ToString("O"), Text = "progress note" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new ToolCallItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Name = "Edit", Summary = "file.cs" },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "done" },
+        };
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedAfter, messagedAt));
+
+        var workedInGroup = new ChatItem[]
+        {
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(-5).ToString("O"), Text = "do the task" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new ToolGroupItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Calls = [new ToolCallItem { Name = "Read" }] },
+        };
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedInGroup, messagedAt));
+
+        // Work between two compactions, or between the message and the only one, is work too.
+        var workedBetween = new ChatItem[]
+        {
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new ToolCallItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Name = "Edit" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(3).ToString("O") },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "done" },
+        };
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedBetween, messagedAt));
+        Assert.Equal(PostReportCompaction.Worked, SubthreadReports.AfterReportCompaction(workedBetween[1..], messagedAt));
+        // The call that sent the message is not work after it.
+        var onlySent = new ChatItem[]
+        {
+            new ToolCallItem { Timestamp = messagedAt.AddSeconds(-1).ToString("O"), Name = "message_thread" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+        };
+        Assert.Equal(PostReportCompaction.CompactionOnly, SubthreadReports.AfterReportCompaction(onlySent, messagedAt));
+
+        // A compaction before the report does not change normal full-digest reporting.
+        var beforeOnly = new ChatItem[]
+        {
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(-2).ToString("O") },
+            new AssistantTextItem { Timestamp = messagedAt.ToString("O"), Text = "progress note" },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "more work" },
+        };
+        Assert.Equal(PostReportCompaction.None, SubthreadReports.AfterReportCompaction(beforeOnly, messagedAt));
+
+        // A new user turn after the compaction is new work and keeps full-digest reporting.
+        var newTurn = new ChatItem[]
+        {
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(-5).ToString("O"), Text = "do the task" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Text = "follow-up" },
+        };
+        Assert.Equal(PostReportCompaction.None, SubthreadReports.AfterReportCompaction(newTurn, messagedAt));
+    }
+
+    [Fact]
     public void Restores_only_awaited_subthreads_whose_opener_exists()
     {
         var state = AppState.CreateDefault();

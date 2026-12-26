@@ -148,7 +148,8 @@ sealed partial class ShellController
     int Stop(string childId) => reportStops[childId] = reportStops.GetValueOrDefault(childId) + 1;
 
     /// <summary>The thread messaged <paramref name="targets"/>: to a thread awaiting its report, that may be the report.
-    /// Sent while it is stopped, it is; sent while it works, its stop decides (<see cref="SubthreadReports.Reported"/>).</summary>
+    /// Sent while it is stopped, or to a peer (<see cref="ReportWait.To"/>), it settles the wait at once; sent to its
+    /// working parent while it still works, its stop decides (<see cref="SubthreadReports.Reported"/>).</summary>
     void ReportSent(string childId, IEnumerable<string> targets)
     {
         if (!Writable || !State.Sessions.TryGetValue(childId, out var record) || record.ReportWaits is not { } waits) return;
@@ -157,7 +158,11 @@ sealed partial class ShellController
         bool For(ReportWait w) => (w.To ?? parent) is { } awaiting && to.Contains(awaiting);
         if (!waits.Any(For)) return;
         if (Stopped(Runs(childId) ? StatusOf(childId) : "ended")) waits.RemoveAll(For);
-        else foreach (var wait in waits.Where(For)) wait.MessagedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        else
+        {
+            waits.RemoveAll(w => w.To is not null && For(w));
+            foreach (var wait in waits.Where(For)) wait.MessagedAt = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        }
         SaveWaits(record);
     }
 
@@ -216,24 +221,61 @@ sealed partial class ShellController
             if (!restored || Runs(childId))
                 waits.Add(new ReportWait { To = wait.To, ArmedAt = wait.ArmedAt, Started = Runs(childId) && StatusOf(childId) is "busy" or "background" ? true : null });
         SaveWaits(child);
-        // Those that got no report: a message to them shortly before the stop was one, unless a newer message was
-        // written in between (its work is what the stop ends).
+        // Those that got no report: a message to them shortly before the stop was one (or any answer for a peer),
+        // unless a newer message was written in between (its work is what the stop ends).
         due.RemoveAll(w => SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
-            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now)
+            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now, isPeer: w.To is not null)
             && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())));
         if (due.Count == 0) return;
         var name = StateValues.SessionLabel(child.Name, child.ClaudeName, child.Cwd);
         // Read before deciding who is told (read now, before a resumed thread's starting turn writes to it).
-        var digest = due.Any(w => w.To is null || w.To == SidebarDrop.ShownParent(child, State.Sessions)) ? (await DigestAsync(child, 1)).Item2 : null;
-        // Who is told: the working parent as it is now (the user may have dragged the thread meanwhile), each once.
         var parent = SidebarDrop.ShownParent(child, State.Sessions);
+        var needsTranscript = due.Any(w => w.To is null || w.To == parent);
+        IReadOnlyList<ChatItem>? items = null;
+        var unreadable = false;
+        try
+        {
+            if (needsTranscript) items = await TranscriptItemsAsync(child);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // The waits are settled already: they are told without the turn.
+            unreadable = true;
+            TaskLog($"report: the transcript of {childId} could not be read: {e.Message}");
+        }
+        var compactionByWait = new Dictionary<ReportWait, PostReportCompaction>();
+        if (items is not null)
+        {
+            foreach (var w in due)
+            {
+                if (w.MessagedAt is { } ms && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())))
+                    compactionByWait[w] = SubthreadReports.AfterReportCompaction(items, DateTimeOffset.FromUnixTimeMilliseconds((long)ms));
+            }
+            due.RemoveAll(w => compactionByWait.GetValueOrDefault(w) == PostReportCompaction.CompactionOnly);
+        }
+        if (due.Count == 0) return;
+        var needsDigest = due.Any(w => (w.To is null || w.To == parent) && compactionByWait.GetValueOrDefault(w) == PostReportCompaction.None);
+        var digest = !needsDigest ? null
+            : unreadable ? "Its transcript could not be read just now; read_thread shows it later."
+            : items is null ? "Its transcript was not found (it may not have started yet)."
+            : ThreadDigest.Render(items, 1) is { Length: > 0 } rendered ? rendered : "(nothing said yet)";
+        // Who is told: the working parent as it is now (the user may have dragged the thread meanwhile), each once.
+        parent = SidebarDrop.ShownParent(child, State.Sessions);
         var told = new HashSet<string>();
         foreach (var wait in due.OrderBy(w => w.To is null ? 0 : 1))
         {
             if ((wait.To ?? parent) is not { } to || !told.Add(to) || !State.Sessions.TryGetValue(to, out var asker)) continue;
             string text;
-            var isParent = to == parent && digest is not null;
-            if (isParent)
+            var compaction = compactionByWait.GetValueOrDefault(wait);
+            var isParent = to == parent && (compaction == PostReportCompaction.Worked || digest is not null);
+            if (isParent && compaction == PostReportCompaction.Worked)
+            {
+                var whose = child.OpenedBy == to ? "you opened" : "listed under you";
+                text = $"[Reframe: the thread \"{name}\" {whose} worked on after its last message to you, was compacted on the way and has now stopped. "
+                    + $"That message may have been its report; read_thread shows the rest. Answer it with message_thread to \"{name}\".]";
+                TaskLog($"report: {childId} worked on after its last message and was compacted; short notice goes to {to}");
+            }
+            else if (isParent)
             {
                 var why = wait.MessagedAt is null
                     ? "stopped without sending you a report with message_thread"

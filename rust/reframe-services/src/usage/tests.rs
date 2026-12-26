@@ -81,6 +81,13 @@ fn a_failure_is_reported_until_a_read_works() {
     let works = quota(&file, None, &|| NOW + 70.0, || Ok(codex_answer(5.0, NOW + 9000.0)));
     assert!(works.get("codexError").is_none());
     assert!(require_codex(works).is_ok());
+    // A later read fails: the last weekly figure, not reset yet, still serves.
+    let stale = quota(&file, None, &|| NOW + 7200.0, || Err("offline".into()));
+    assert_eq!(stale["codexError"], "offline");
+    assert_ne!(find(&stale, "codex")["state"], "available");
+    assert!(require_codex(stale).is_ok());
+    let reset = quota(&file, None, &|| NOW + 9100.0, || Err("offline".into()));
+    assert_eq!(require_codex(reset).unwrap_err(), "offline");
 }
 
 #[test]

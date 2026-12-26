@@ -564,14 +564,24 @@ pub fn quota(
     answer
 }
 
-/// request_audit's reading: an error while no available Codex reading is left and the last Codex read failed, could
-/// not start, or the store could not be read or saved (none of those is low quota). With an available Codex reading, a
-/// store error is only a warning.
+/// request_audit's reading: an error while no current weekly Codex figure is left and the last Codex read failed, could
+/// not start, or the store could not be read or saved (none of those is low quota). With one (its
+/// provider may be stale: the reset time still holds), either error is only a warning.
 pub fn require_codex(answer: Value) -> Result<Value, String> {
     let codex = answer["providers"]
         .as_array()
         .and_then(|p| p.iter().find(|p| p["id"] == "codex"));
-    if codex.is_some_and(|codex| codex["state"] == "available") {
+    let current = |codex: &Value| {
+        codex["windows"].as_array().is_some_and(|windows| {
+            windows.iter().any(|w| {
+                w["bucket"] == "codex"
+                    && w["status"] == "current"
+                    && w["windowMinutes"] == 10080
+                    && w["remainingPercent"].is_number()
+            })
+        })
+    };
+    if codex.is_some_and(|codex| codex["state"] == "available" || current(codex)) {
         return Ok(answer);
     }
     match answer["codexError"].as_str().or(answer["storeError"].as_str()) {
