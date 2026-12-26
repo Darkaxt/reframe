@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "6a2d6f2b2a5304593ccedc76f3f46b43e23d0505",
-  "scope": "One reminder for a thread that committed without updating its stage",
+  "sourceBase": "bb7f9e8db1dc07fb93b1467ec62eaec710521d2f",
+  "scope": "Pause ends on a sent prompt, visible terminal columns, a new thread's own name, stage note reliability",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "a7f7f2d02da118c58e81452d00bfb61147dd4b1cc0ea1b965bd7d7c92caac6e5"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.257.md",
-      "sha256": "3690500662c8950a40b4936e559dd32c0417fbde58350274eb34c358b2b6d526"
+      "file": "docs/releases/v0.11.0-claudegpt.258.md",
+      "sha256": "4caca2bb10bc985043fdf7539e1727ae74ccafaf5f8f820fe15ef7974d4f3d15"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,55 +18,67 @@
     },
     {
       "file": "package.json",
-      "sha256": "5c7596d998cb8552d07e4cfedc4e88e37e6370ea6fee51fe64244ec5ac5ac82c"
-    },
-    {
-      "file": "rust/reframe-host/src/agyhook.rs",
-      "sha256": "d056589aa1039f2d1a018c506a80da9b8a857ce43faf569efeb2626bfad5670b"
-    },
-    {
-      "file": "rust/reframe-host/src/hooks.rs",
-      "sha256": "902d1c24a48ed9edebc5a96146c198e456c6fc31f37444b063e8fddd7e8e4405"
-    },
-    {
-      "file": "rust/reframe-host/src/stage.rs",
-      "sha256": "562eed5281e370ccae023db0c7fbefb22936c606c5052cc00b13d48f4c3d3d53"
+      "sha256": "b511079e07cc3d3f16080168853982dc406b82069938a6e0a310e0ec0a1bd7c6"
     },
     {
       "file": "rust/reframe-host/src/stage/audit_tests.rs",
-      "sha256": "03935b0b17303aa4119da65463da16a2994a22ae17982fd38e180834f154d0c5"
+      "sha256": "84078f076afaaecacab52a81de8b53f32dc3063a9cdf8aaa44038a471563dd99"
     },
     {
       "file": "rust/reframe-host/src/stage/facts.rs",
-      "sha256": "2a8ab1159a7979c3ad1ba42a15750026afb60d096c2f8dee6fd4fab903abbbb5"
+      "sha256": "c44defe8e29b05a62df92220465d92bcf43aa17d9bacaeeb2d125ddaa07836f4"
     },
     {
       "file": "rust/reframe-host/src/stage/recall.rs",
-      "sha256": "1860fb3968d924a56adfc9c21e6eb827cc38b5cce2bf41b18afc0e31fa0a00fd"
+      "sha256": "ae0a2ee59fa40d69d453994633af0d88f83fbadb89d91a8ce7ecf5b4be61aa6f"
     },
     {
-      "file": "rust/reframe-host/src/stage/record.rs",
-      "sha256": "63752d5bbd3881cdf802923b9b9f285a749e042f328e09c8e9fe5628b22fc295"
+      "file": "rust/reframe-host/src/threads.rs",
+      "sha256": "f7a31fa335107c2646fafbe847c71dc5407dd4d78a4ab56b9f6c639470e60ffd"
     },
     {
-      "file": "rust/reframe-host/src/stage/reminder.rs",
-      "sha256": "710ae5537e1daa26e799f31c3dfbad4782e5f92ff160c5784d5ca65ea78c5bb6"
+      "file": "rust/reframe-host/src/worker.rs",
+      "sha256": "ef7d3d17028cecd75637403cefb75237ae8170d9824e781c76a9807d5faed2be"
     },
     {
-      "file": "rust/reframe-host/src/stage/update.rs",
-      "sha256": "51f613614b0735016ccdfd60e4b75c447a5c73419d6fae5c38bca338966bd8f5"
+      "file": "rust/reframe-host/src/worker/tests.rs",
+      "sha256": "fc03606d53b59e6a1cdc9179e32c565b12b1ec69080b261e4e2ad96a75653308"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/SubthreadReports.cs",
-      "sha256": "f87c76e232d105a2f70f0070e029294186e7bf9eaaf9f7795ff5456105800450"
+      "file": "wpf/Reframe.Shell.Core/InputGuard.cs",
+      "sha256": "d176901bf028c267d1aca2d1f6f22eda6d2c855d82a12ffef1efad26768ab659"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/SubthreadReportsTests.cs",
-      "sha256": "2082e529408cbcd02a35f3df7c46cd06c1fd38469f4f70f426930ba746918c8b"
+      "file": "wpf/Reframe.Shell.Core/LongMessages.cs",
+      "sha256": "477971841d47a5bb64e4da0d43423d6ab60a228860e2ed76ca4dc2905fe6e5c6"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Reports.cs",
-      "sha256": "bae056243b9e4fa0e42d15c0472ddfc7bc4d9d6c3d4ca2e711d176aece733757"
+      "file": "wpf/Reframe.Shell.Core/NewSession.cs",
+      "sha256": "7992c0a2814aef7fab83cb71a454f8efdfe4c18eeaffbdba7bcc289a85836d5d"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/InputGuardTests.cs",
+      "sha256": "5db7e5bb2be4d30986a7ace64498fab8fae3b27d6e2cd413ae2205bdb34d4005"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Tests/NewSessionTests.cs",
+      "sha256": "e40a46f0fdc15b5227fedf9b0202bd0eecc47fe1735641a90a49239e9350be4f"
+    },
+    {
+      "file": "wpf/Reframe.Shell/HostTerminalConnection.cs",
+      "sha256": "d33a354dcf409fd48a9b2b3e7265c237aed6ab652ece3f4bab7338d09e1a212e"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Broadcast.cs",
+      "sha256": "96331a8d10dc73384c77734172e09d3c4d564895e1f7b8d1e7dc08059d476825"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.cs",
+      "sha256": "f4464f7855fd10e6944bf8aed19924f8d0802510d60cdc6a7cda017be415526f"
+    },
+    {
+      "file": "wpf/Reframe.Shell/TerminalBehaviour.cs",
+      "sha256": "fbbbfdc2d78f68665eef14b12e473eae821fd0ddd00e6176ae4bb999642e8778"
     }
   ],
   "checksNotYetRun": [

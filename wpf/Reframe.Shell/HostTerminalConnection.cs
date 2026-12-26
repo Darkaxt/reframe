@@ -208,12 +208,14 @@ sealed class HostTerminalConnection : ITerminalConnection
     /// <summary>Changes the control without its session hearing of the sizes it passes through.</summary>
     public void Quietly(Action change) => size.Ignore(change);
 
-    /// <summary>Fits the control to its tile, when it is shown there.</summary>
+    /// <summary>Fits the control to its tile beside its scrollbar, when it is shown there.</summary>
     bool Fit()
     {
         if (!control.IsVisible || control.RenderSize.Width < 1 || control.RenderSize.Height < 1) return false;
         Unpin(control);
-        control.TriggerResize(control.RenderSize);
+        // The scrollbar's columns are not the terminal's: what the session writes there would be hidden under it.
+        var bar = control.FindName("scrollbar") is System.Windows.FrameworkElement { ActualWidth: var taken } ? taken : 0;
+        control.TriggerResize(new System.Windows.Size(Math.Max(1, control.RenderSize.Width - bar), control.RenderSize.Height));
         return true;
     }
 

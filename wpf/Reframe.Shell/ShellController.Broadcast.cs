@@ -15,6 +15,7 @@ sealed partial class ShellController
     /// Continue still waiting for it: a new Pause, or the user's own prompt, supersedes it.</summary>
     void SetPaused(string sessionId, bool paused, string why, bool continued = false)
     {
+        maybeSentAt.Remove(sessionId);
         if (!continued) DropContinue(sessionId, why);
         if (!State.Sessions.TryGetValue(sessionId, out var record) || (record.PausedAt is not null) == paused) return;
         record.PausedAt = paused ? DateTimeOffset.Now.ToUnixTimeMilliseconds() : null;
@@ -72,8 +73,31 @@ sealed partial class ShellController
         releasingOnSend = true;
         InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            if (Writable) SetPaused(id, false, "the user sent a prompt in it");
+            // One that asks something was answered, not prompted.
+            if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
+        // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
+        InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
+        {
+            if (!Writable || !Paused(id)) return;
+            var status = StatusOf(id);
+            if (status == "busy") SetPaused(id, false, "the user sent a prompt in it");
+            else if (status != "waiting") maybeSentAt[id] = DateTimeOffset.Now;
+        });
+    }
+
+    /// <summary>When the user pressed Enter in each paused thread that was not at work, after keys that do not tell whether
+    /// something was sent: a turn that starts within <see cref="TurnStarts"/> does.</summary>
+    readonly Dictionary<string, DateTimeOffset> maybeSentAt = [];
+
+    static readonly TimeSpan TurnStarts = TimeSpan.FromSeconds(10);
+
+    void PauseStatusChanged(string sessionId)
+    {
+        var status = StatusOf(sessionId);
+        if (status == "waiting") maybeSentAt.Remove(sessionId);
+        if (status != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
+        if (DateTimeOffset.Now - at < TurnStarts) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 
     /// <summary>The threads the message would go to: those of <paramref name="scope"/> (null: every session).</summary>

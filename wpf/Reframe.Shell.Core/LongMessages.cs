@@ -7,6 +7,10 @@ public static class LongMessages
     /// <summary>Messages longer than this go through a file.</summary>
     public const int InlineLimit = 1000;
 
+    /// <summary>A header line this long or longer is left out beside the line naming the file; the longest Reframe writes
+    /// has three names of 120 characters (<see cref="NewSession.OpenedBy"/>).</summary>
+    const int HeaderLimit = 600;
+
     /// <summary>How long a file is kept while its message is not known to be handled: a thread's first prompt (read
     /// when it starts), a message held for an ended thread, one whose turn has not finished.</summary>
     public static readonly TimeSpan KeepFor = TimeSpan.FromDays(14);
@@ -40,7 +44,7 @@ public static class LongMessages
         written?.Invoke(path);
         var shown = readerPath?.Invoke(path) ?? path;
         var firstLine = text.Split('\n', 2)[0].TrimEnd('\r');
-        var header = firstLine.StartsWith('[') && firstLine.EndsWith(']') && firstLine.Length < 400 ? firstLine + "\n" : "";
+        var header = firstLine.StartsWith('[') && firstLine.EndsWith(']') && firstLine.Length < HeaderLimit ? firstLine + "\n" : "";
         return inbox is null
             ? $"{header}[Reframe: the message ({text.Length} characters) is in the file {shown}. Read all of it and act on it as if it had been typed here.]"
             : $"{header}[Reframe: the message ({text.Length} characters) waits for you: call the read_message tool with id \"{id}\" (without that tool, read the file {shown}). Act on all of it as if it had been typed here.]";

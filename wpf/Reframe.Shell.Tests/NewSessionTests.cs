@@ -20,13 +20,33 @@ public class NewSessionTests
         var opener = new SessionRecord { Id = "s1", Cwd = @"D:\Projects\app", Name = "Lead", Launch = new LaunchOptions { Provider = "anthropic" } };
         var request = NewSession.OpenedBy(JsonNode.Parse("""{ "name": " Docs ", "prompt": "Review the API", "provider": "openai" }"""), opener, preferences);
         Assert.Equal(new NewSessionRequest(@"D:\Projects\app", "chatgpt", "Docs", Model: "gpt-6.1-sol", PermissionMode: "auto",
-            InitialPrompt: "[opened by the Reframe thread \"Lead\" on Claude (Anthropic); answer it with message_thread to \"Lead\"]\nReview the API", OpenedBy: "s1"),
+            InitialPrompt: "[opened by the Reframe thread \"Lead\" on Claude (Anthropic); answer it with message_thread to \"Lead\"; you are the thread \"Docs\"]\nReview the API", OpenedBy: "s1"),
             request! with { Follows = null });
         Assert.Equal(new[] { "permissionMode", "model", "effort" }, request.Follows!);
         var claude = NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B", "prompt": "x", "provider": "claude", "folder": "E:\\w", "model": "opus" }"""),
             new SessionRecord { Cwd = @"D:\a" }, preferences)!;
         Assert.Equal(("anthropic", @"E:\w", "opus", "high"), (claude.Provider, claude.Cwd, claude.Model, claude.Effort));
-        Assert.StartsWith("[opened by a Reframe thread on OpenAI]", claude.InitialPrompt);
+        Assert.StartsWith("[opened by a Reframe thread on OpenAI; you are the thread \"B\"]", claude.InitialPrompt);
+        // The line stands beside the one naming the prompt's file with the longest names too, each as it is: an answer goes
+        // to that very name. An opener whose name does not fit is named by its id.
+        var folder = Directory.CreateTempSubdirectory("opened-by-").FullName;
+        try
+        {
+            string Line(string openerName, string name)
+            {
+                var from = new SessionRecord { Id = "opener-id", Cwd = @"D:\a", Name = openerName, Launch = new LaunchOptions { Provider = "anthropic" } };
+                var asked = new JsonObject { ["name"] = name, ["prompt"] = "x", ["provider"] = "claude" };
+                return LongMessages.Prepare(NewSession.OpenedBy(asked, from, preferences)!.InitialPrompt!, folder, DateTimeOffset.Now, inlineLimit: 0)!.Split('\n')[0];
+            }
+            var (longest, child) = ("Build  " + new string('o', 113), new string('n', 120));
+            Assert.Equal($"[opened by the Reframe thread \"{longest}\" on Claude (Anthropic); answer it with message_thread to \"{longest}\"; you are the thread \"{child}\"]", Line(longest, child));
+            Assert.Contains("answer it with message_thread to \"opener-id\"", Line(longest + "o", child));
+            Assert.Contains("answer it with message_thread to \"opener-id\"", Line("two\nlines", child));
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
         Assert.Equal("low", NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B", "prompt": "x", "provider": "openai", "reasoning_effort": "low" }"""), opener, preferences)!.Effort);
         Assert.NotEqual("bogus", NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B", "prompt": "x", "provider": "openai", "effort": "bogus" }"""), opener, preferences)!.Effort);
         Assert.Null(NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B" }"""), opener, preferences));

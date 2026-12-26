@@ -220,8 +220,9 @@ public static partial class NewSession
 
     /// <summary>A thread another thread asked for (its thread tools' <c>open_thread</c>, which the host tells as that
     /// session's <c>OpenThread</c> hook): what the New session dialog would ask with the provider's defaults, in the
-    /// opener's folder unless another is given, its first prompt after a line saying which thread opened it and how to
-    /// answer. Null when the request lacks a name, a prompt or the provider (openai or claude).</summary>
+    /// opener's folder unless another is given, its first prompt after a line saying which thread opened it, how to
+    /// answer and what it is called (a message file names the thread it is for). Null when the request lacks a name, a
+    /// prompt or the provider (openai or claude).</summary>
     public static NewSessionRequest? OpenedBy(JsonNode? payload, SessionRecord opener, Preferences preferences)
     {
         string? Text(string key) =>
@@ -233,9 +234,11 @@ public static partial class NewSession
         var defaults = DefaultsFor(preferences, provider);
         var family = StateValues.FamilyOf(opener.Launch.Provider);
         var openerName = (string.IsNullOrWhiteSpace(opener.Name) ? opener.ClaudeName : opener.Name)?.Trim();
+        // The thread tools take an id as a name: for an opener whose name does not fit in the line.
+        if (openerName is { Length: > MaxThreadName } || openerName?.Any(char.IsControl) == true) openerName = opener.Id;
         var by = string.IsNullOrEmpty(openerName)
-            ? $"[opened by a Reframe thread on {family}]"
-            : $"[opened by the Reframe thread \"{openerName}\" on {family}; answer it with message_thread to \"{openerName}\"]";
+            ? $"[opened by a Reframe thread on {family}; you are the thread \"{name}\"]"
+            : $"[opened by the Reframe thread \"{openerName}\" on {family}; answer it with message_thread to \"{openerName}\"; you are the thread \"{name}\"]";
         var effort = (Text("reasoning_effort") ?? Text("effort")) is { } asked && EffortLevels.Contains(asked) ? asked : null;
         // agy's id with an effort (gemini-4-neon-high): the family, and that effort unless one was given.
         var model = Text("model");
@@ -255,6 +258,9 @@ public static partial class NewSession
             Effort: effort ?? defaults.Effort, PermissionMode: defaults.PermissionMode, InitialPrompt: $"{by}\n{prompt}", OpenedBy: opener.Id,
             Follows: follows, Role: role, Why: why);
     }
+
+    /// <summary>The longest name the thread tools give a new thread (reframe-host's worker.rs refuses a longer one).</summary>
+    const int MaxThreadName = 120;
 
     /// <summary>restartSession: open again; a fresh start is a new, unused conversation, last used now.</summary>
     public static void Restart(SessionRecord record, bool fresh, string freshClaudeSessionId, double now)

@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
@@ -30,8 +31,58 @@ pub(super) fn has_newer_commit(entry: &Record) -> bool {
     has_newer_commit_within(entry, Duration::from_millis(200))
 }
 
+/// Starting git alone can take 200 ms, too long for a hook: the branch's own file tells at once whether it moved (a branch
+/// that was set back counts too). Git is asked only where that file cannot be read. Both share `timeout`, as the checkout's
+/// drive can be slow too; without an answer by then: no.
 pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool {
-    !newer_commit_times(entry, timeout).is_empty()
+    let deadline = Instant::now() + timeout;
+    let entry = entry.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let newer = if let Some(tip) = branch_tip(&entry) {
+            tip != entry.commit
+        } else {
+            let left = deadline.saturating_duration_since(Instant::now());
+            !left.is_zero() && !newer_commit_times(&entry, left).is_empty()
+        };
+        let _ = tx.send(newer);
+    });
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
+
+/// The commit the stage's branch is at, read from the repository's files (none: a layout only git can read).
+pub(super) fn branch_tip(entry: &Record) -> Option<String> {
+    // The branch can come from the issue's text: a name git would not take is no path to read.
+    if entry.commit.is_empty()
+        || !entry.checkout.is_absolute()
+        || entry
+            .branch
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.') || part.contains(['\\', ':']))
+    {
+        return None;
+    }
+    // The thread may work in a folder of the checkout.
+    let root = entry.checkout.ancestors().find(|dir| dir.join(".git").exists())?;
+    let dot_git = root.join(".git");
+    let own = if dot_git.is_dir() {
+        dot_git
+    } else {
+        let link = std::fs::read_to_string(&dot_git).ok()?;
+        root.join(link.trim().strip_prefix("gitdir: ")?)
+    };
+    let common =
+        std::fs::read_to_string(own.join("commondir")).map_or_else(|_| own.clone(), |folder| own.join(folder.trim()));
+    let name = format!("refs/heads/{}", entry.branch);
+    let oid = if let Ok(text) = std::fs::read_to_string(common.join(&name)) {
+        text.trim().to_owned()
+    } else {
+        BufReader::new(std::fs::File::open(common.join("packed-refs")).ok()?)
+            .lines()
+            .map_while(Result::ok)
+            .find_map(|line| Some(line.strip_suffix(&name)?.strip_suffix(' ')?.to_owned()))?
+    };
+    (matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit())).then_some(oid)
 }
 
 /// When the latest commits after the last update were made (seconds since 1970), at most 50.

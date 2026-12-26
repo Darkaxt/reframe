@@ -443,3 +443,11 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
 
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn a_name_that_does_not_fit_on_a_line_is_refused() {
+    assert_eq!(refusal(&"n".repeat(120), "Do it"), None);
+    assert!(refusal(&"n".repeat(121), "Do it").is_some_and(|why| why.contains("120")));
+    assert!(refusal("two\nlines", "Do it").is_some());
+    assert!(refusal("Docs", "\u{1b}[31m").is_some_and(|why| why.contains("prompt")));
+}
