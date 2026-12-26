@@ -26,9 +26,9 @@ impl Ui for Review {
     fn delta(&mut self, _: &str) -> Result<()> {
         unreachable!()
     }
-    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+    fn job_notice(&self) -> crate::JobNotice {
         let tx = self.1.clone();
-        Arc::new(move |text| {
+        Arc::new(move |text, _| {
             let _ = tx.send(text);
         })
     }
@@ -52,6 +52,108 @@ fn launch(s: &mut Session, ui: &mut Review, name: &str, input: &Value) -> String
         .unwrap();
     uuid::Uuid::parse_str(id).unwrap().to_string()
 }
+#[test]
+fn monitor_wait_exposes_final_batch_before_eviction_and_retry() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let mut s = Session::open(
+        root,
+        &root.join(format!("{}.jsonl", uuid::Uuid::new_v4())),
+        false,
+        provider(),
+        Arc::default(),
+    )
+    .unwrap();
+    let (tx, _rx) = mpsc::channel();
+    let mut ui = Review(true, tx, None);
+    let id = launch(
+        &mut s,
+        &mut ui,
+        "Monitor",
+        &json!({"command":"printf last-fragment","description":"fixture"}),
+    );
+    let wait = |s: &mut Session, ui: &mut Review, id: &str| {
+        let output = s.call("TaskOutput", &json!({"task_id":id}), "wait", ui, false).unwrap();
+        assert!(output.as_str().unwrap().contains("<status>completed</status>"));
+    };
+    wait(&mut s, &mut ui, &id);
+    let body = || json!({"messages":[{"role":"user","content":"prompt"}]});
+    let rejected = s.jobs.with_streams(body(), Err::<(), _>).unwrap_err();
+    let text = rejected.to_string();
+    assert!(text.find("last-fragment").unwrap() < text.find("stream ended").unwrap());
+    for _ in 0..16 {
+        let other = launch(
+            &mut s,
+            &mut ui,
+            "Exec",
+            &json!({"executable":"git","args":["--version"],"run_in_background":true}),
+        );
+        wait(&mut s, &mut ui, &other);
+    }
+    assert!(s.jobs.control(&id).is_err());
+    assert_eq!(s.jobs.with_streams(body(), Ok::<_, ()>).unwrap(), rejected);
+    assert_eq!(s.jobs.with_streams(body(), Ok::<_, ()>).unwrap(), body());
+}
+
+#[test]
+fn stalled_console_does_not_hold_monitor_deadline_or_stop() {
+    struct Paused(mpsc::Sender<()>, mpsc::Receiver<()>);
+    impl Write for Paused {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            let _ = self.0.send(());
+            let _ = self.1.recv_timeout(Duration::from_secs(30));
+            Err(std::io::ErrorKind::BrokenPipe.into())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let (tx, started) = mpsc::channel();
+    let (release, rx) = mpsc::channel();
+    let notify = crate::console_notices(Paused(tx, rx)).unwrap();
+    notify("stall".into(), false);
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    for i in 0..20 {
+        notify(i.to_string(), false);
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let root = root_path(tmp.path()).unwrap();
+    let jobs = Jobs::default();
+    let cancel = AtomicBool::new(false);
+    let lease = Arc::new(File::create(tmp.path().join("lease")).unwrap());
+    let launch = |limit| {
+        let cmd = shell_command(&root, "Bash", "printf 'fixture\\n'; sleep 60").unwrap();
+        let id = jobs
+            .launch(
+                cmd,
+                "Monitor",
+                (&json!({"description":"test"}), limit),
+                &cancel,
+                lease.clone(),
+                notify.clone(),
+            )
+            .unwrap();
+        jobs.accept_stream(&id);
+        id
+    };
+    let deadline = launch(Some(Duration::from_millis(1800)));
+    let stop = launch(None);
+    let (tx, _rx) = mpsc::channel();
+    let mut ui = Review(true, tx, None);
+    let report = jobs
+        .task(
+            "TaskOutput",
+            &json!({"task_id":deadline,"block":true,"timeout":10000}),
+            &cancel,
+            &mut ui,
+        )
+        .unwrap();
+    assert!(report.contains("process deadline exceeded"));
+    assert!(jobs.control(&format!("stop {stop}")).unwrap().contains("cancelled"));
+    jobs.close();
+    drop(release);
+}
+
 #[test]
 fn monitor_requires_bash_authority_and_delivers_each_batch_once() {
     let tmp = tempfile::tempdir().unwrap();
@@ -95,19 +197,16 @@ fn monitor_requires_bash_authority_and_delivers_each_batch_once() {
     assert!(!first.contains("partial") && !first.contains("fixture") && !first.contains("private"));
     assert!(s.jobs.control("").unwrap().contains("limit 1800000 ms) Watch fixture"));
     let take = || json!({"messages":[{"role":"user","content":"hello"}]});
-    let mut body = take();
-    s.jobs.attach_streams(&mut body);
-    assert!(body.to_string().contains("live"));
-    let mut empty = take();
-    s.jobs.attach_streams(&mut empty);
-    assert_eq!(empty, take());
+    let jobs = s.jobs.clone();
+    let query = || jobs.with_streams(take(), Ok::<_, ()>).unwrap();
+    assert!(query().to_string().contains("live"));
+    assert_eq!(query(), take());
     s.call("TaskStop", &json!({"task_id":id}), "stop", &mut ui, false)
         .unwrap();
     assert!(receive().contains("partial"));
     assert!(receive().contains("stopped"));
     s.jobs.close();
-    s.jobs.attach_streams(&mut empty);
-    assert_eq!(empty, take());
+    assert_eq!(query(), take());
     assert!(rx.try_recv().is_err());
 }
 

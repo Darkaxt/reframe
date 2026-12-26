@@ -8,6 +8,15 @@ namespace Reframe.Shell.Tests;
 /// notify()'s and updateAttention's rules.</summary>
 public class NotificationsTests
 {
+    [Fact]
+    public void Only_terminal_job_events_notify_an_idle_chat()
+    {
+        Assert.False(Notifications.JobDone("idle", false));
+        Assert.True(Notifications.JobDone("idle", true));
+        Assert.True(Notifications.JobDone("idle", null));
+        Assert.False(Notifications.JobDone("busy", true));
+    }
+
     const string Exe = @"D:\Tools\Reframe\releases\0.10.1-claudegpt.14\reframe.exe";
 
     [Fact]

@@ -31,7 +31,7 @@ pub(crate) fn requested(input: &Value) -> Result<bool> {
 }
 
 #[derive(Clone, Default)]
-pub struct Jobs(Arc<Mutex<Registry>>);
+pub struct Jobs(Arc<Mutex<Registry>>, stream::Queue);
 #[derive(Default)]
 struct Registry {
     closed: bool,
@@ -163,7 +163,7 @@ fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Resu
         }
         if let Some(stream) = &state.stream {
             if Instant::now() >= next {
-                stream.publish(false, None);
+                stream.send(stream.stage(false, None));
                 next = Instant::now() + Duration::from_secs(1);
                 continue;
             }
@@ -260,6 +260,7 @@ impl Jobs {
             std::mem::take(&mut registry.jobs)
         };
         stop_all(jobs);
+        self.1.close();
     }
     pub(crate) fn occupied(&self) -> bool {
         !self.lock().jobs.is_empty()
@@ -271,7 +272,7 @@ impl Jobs {
         request: (&Value, Option<Duration>),
         turn: &AtomicBool,
         lease: Arc<File>,
-        notify: Arc<dyn Fn(String) + Send + Sync>,
+        notify: crate::JobNotice,
     ) -> Result<String> {
         let (input, limit) = request;
         let mut registry = self.lock();
@@ -311,7 +312,8 @@ impl Jobs {
         } else {
             command
         };
-        let stream = (tool == "Monitor").then(|| Arc::new(stream::Stream::new(id.clone(), notify.clone())));
+        let stream =
+            (tool == "Monitor").then(|| Arc::new(stream::Stream::new(id.clone(), notify.clone(), self.1.clone())));
         let state = Arc::new(State {
             stream,
             ..State::default()
@@ -339,12 +341,15 @@ impl Jobs {
                 } else {
                     format!("Background {label}: {}", status(&result))
                 };
+                // A woken TaskOutput request must see the final data and end together.
+                let batch = match &active.stream {
+                    Some(stream) => stream.stage(false, Some(message)),
+                    None => vec![(message, true)],
+                };
                 *active.result.lock().unwrap() = Some((start.elapsed(), result));
                 active.changed.notify_all();
-                if let Some(stream) = &active.stream {
-                    stream.publish(false, Some(message));
-                } else {
-                    notify(message);
+                for (text, terminal) in batch {
+                    notify(text, terminal);
                 }
             })
             .map_err(io_error)?;

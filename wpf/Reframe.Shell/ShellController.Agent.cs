@@ -225,7 +225,7 @@ sealed partial class ShellController
                 {
                     var lines = jobNotices.GetValueOrDefault(id, "").Split('\n', StringSplitOptions.RemoveEmptyEntries);
                     jobNotices[id] = string.Join("\n", lines.TakeLast(15).Append(notice + ". Use /jobs ID for output."));
-                    if (StatusOf(id) == "idle") Notify(id, "done");
+                    if (Notifications.JobDone(StatusOf(id), (bool?)data["terminal"])) Notify(id, "done");
                 }
                 break;
             case "delta":

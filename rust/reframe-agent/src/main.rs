@@ -19,6 +19,7 @@ Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's comm
 Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
     interactive: bool,
+    notices: reframe_agent::JobNotice,
 }
 impl Ui for Console {
     fn status(&mut self, data: Value) -> Result<(), String> {
@@ -27,8 +28,8 @@ impl Ui for Console {
         }
         Ok(())
     }
-    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
-        Arc::new(|notice| eprintln!("\n{notice}. Use /jobs ID for output."))
+    fn job_notice(&self) -> reframe_agent::JobNotice {
+        self.notices.clone()
     }
     fn interactive(&self) -> bool {
         self.interactive
@@ -164,7 +165,12 @@ fn run() -> Result<(), String> {
     }
     let provider = Provider::new(&provider.ok_or(HELP)?, &model.ok_or(HELP)?, effort)?;
     let interactive = prompt.is_none() && io::stdin().is_terminal() && io::stderr().is_terminal();
-    let mut ui = Console { interactive };
+    let notices: reframe_agent::JobNotice = if interactive {
+        reframe_agent::console_notices(io::stderr()).map_err(|e| e.to_string())?
+    } else {
+        Arc::new(|_, _| {})
+    };
+    let mut ui = Console { interactive, notices };
     if let Some(path) = &config {
         config = Some(path.canonicalize().map_err(|e| e.to_string())?);
     }

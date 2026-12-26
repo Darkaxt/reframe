@@ -25,6 +25,8 @@ pub use lifecycle::Lifecycle;
 pub use process::background::Jobs;
 mod approval;
 mod native_branch;
+mod notices;
+pub use notices::{console_notices, JobNotice};
 mod permissions;
 mod plan;
 mod settings;
@@ -71,8 +73,8 @@ pub trait Ui {
         Err("Questions unavailable".into())
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool;
-    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
-        Arc::new(|_| {})
+    fn job_notice(&self) -> JobNotice {
+        Arc::new(|_, _| {})
     }
     fn schemas(&self) -> Vec<Value> {
         Vec::new()
@@ -287,7 +289,7 @@ impl Session {
             body["tools"] = json!(tools);
         }
         if tools.iter().any(|tool| tool["name"] == "Monitor") {
-            self.jobs.attach_streams(&mut body);
+            return self.jobs.with_streams(body, |request| self.provider.query(request, ui));
         }
         self.provider.query(body, ui)
     }

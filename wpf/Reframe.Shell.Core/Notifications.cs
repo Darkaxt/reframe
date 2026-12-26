@@ -11,6 +11,9 @@ namespace Reframe.Shell.Core;
 /// </summary>
 public static class Notifications
 {
+    // Older hosts sent only completions and had no terminal flag.
+    public static bool JobDone(string? status, bool? terminal) => status == "idle" && terminal != false;
+
     /// <summary>REFRAME_DISABLE_NOTIFICATIONS: set (to anything), no toast and no flashing.</summary>
     public const string DisableVariable = "REFRAME_DISABLE_NOTIFICATIONS";
 

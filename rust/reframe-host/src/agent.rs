@@ -396,7 +396,7 @@ impl Bridge {
     }
 }
 impl Ui for Bridge {
-    fn job_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+    fn job_notice(&self) -> reframe_agent::JobNotice {
         let inputs = self.inputs.downgrade();
         let event = Event {
             turn: self.generation.clone(),
@@ -405,9 +405,9 @@ impl Ui for Bridge {
             instance: self.instance,
             data: Value::Null,
         };
-        Arc::new(move |text| {
+        Arc::new(move |text, terminal| {
             let mut event = event.clone();
-            event.data = json!({"kind":"job","text":text});
+            event.data = json!({"kind":"job","text":text,"terminal":terminal});
             if let Some(tx) = inputs.upgrade() {
                 let _ = tx.send(Input::Agent(event));
             }
