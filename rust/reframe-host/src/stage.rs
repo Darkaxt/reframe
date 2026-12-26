@@ -274,8 +274,8 @@ fn enqueue(entry: &mut Record, args: Args) -> Result<String, Error> {
                 args.waiting_for.is_some() && old.arguments["status"] != "blocked",
             ),
         ] {
-            if present {
-                old.arguments[field] = Value::Null;
+            if let Some(value) = old.arguments.get_mut(field).filter(|_| present) {
+                *value = Value::Null;
             }
         }
     }
