@@ -93,6 +93,9 @@ public static class LayoutActions
             case LayoutAction.TileExpand e:
             {
                 var entry = win.Dock.OfType<DockTile>().FirstOrDefault(d => d.SessionId == e.SessionId);
+                // Collapsed with its group, it comes back with it.
+                if (entry is null && win.Dock.OfType<DockGroup>().FirstOrDefault(d => DockSessions(d).Contains(e.SessionId)) is { } within)
+                    return Apply(win, new LayoutAction.GroupExpand(within.Node.Id));
                 if (entry is null) return win;
                 return Copy(win, Layout.RestoreNode(win.Layout, Layout.Tile(e.SessionId), entry.Hint), win.Dock.Where(d => d != entry).ToList());
             }

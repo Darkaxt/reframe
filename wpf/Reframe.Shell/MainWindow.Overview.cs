@@ -67,17 +67,22 @@ public partial class MainWindow
     {
         // The host's index (a capture sets its fixture's instead).
         if (show && fixture is null) overview.SetSource(services?.Overview);
-        if (show) disk.Visibility = Visibility.Collapsed;
+        if (show)
+        {
+            disk.Visibility = Visibility.Collapsed;
+            stages.Visibility = Visibility.Collapsed;
+        }
         overview.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         PanesChanged();
     }
 
-    /// <summary>The Overview or the Disk pane shown (one at a time): the layout hidden under it, its button lit.</summary>
+    /// <summary>The Overview, Disk or Stages pane shown (one at a time): the layout hidden under it, its button lit.</summary>
     void PanesChanged()
     {
         if (overviewButton is not null) overviewButton.BorderBrush = overview.Visibility == Visibility.Visible ? B("accentBrush") : B("border-strongBrush");
         if (diskButton is not null) diskButton.BorderBrush = disk.Visibility == Visibility.Visible ? B("accentBrush") : B("border-strongBrush");
-        var covered = overview.Visibility == Visibility.Visible || disk.Visibility == Visibility.Visible;
+        if (stagesButton is not null) stagesButton.BorderBrush = stages.Visibility == Visibility.Visible ? B("accentBrush") : B("border-strongBrush");
+        var covered = overview.Visibility == Visibility.Visible || disk.Visibility == Visibility.Visible || stages.Visibility == Visibility.Visible;
         // Hidden, not collapsed: the tiles keep their size. Shown again, they are fitted (a snapshot that came while
         // hidden kept its own size).
         if (overviewCovers is null || overviewCovers.Visibility == (covered ? Visibility.Hidden : Visibility.Visible)) return;

@@ -8,6 +8,7 @@ namespace Reframe.Shell.Tests;
 
 /// <summary>The Overview pane built and drawn again and again from the capture fixture, never shown (the CI capture
 /// crashed on the pane's second drawing: its status line still belonged to the first header).</summary>
+[Collection("theme")] // One Application per process: the classes that load the theme into it take turns.
 public class OverviewPaneTests
 {
     [Fact]

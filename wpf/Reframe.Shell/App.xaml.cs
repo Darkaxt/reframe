@@ -287,6 +287,7 @@ public partial class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Core.StageReads.Shared.End();
         if (instance is not null) System.Diagnostics.Trace.WriteLine($"reframe stopped (exit {e.ApplicationExitCode})");
         instance?.Dispose();
         System.Diagnostics.Trace.Flush();

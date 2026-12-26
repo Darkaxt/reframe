@@ -1,11 +1,12 @@
 //! One reminder when a thread stops with commits its stage does not know.
 
 use std::io::ErrorKind;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
-use super::record::{self, Record, Writer};
+use super::record::{self, Record, Reminded};
 use super::{facts, Recall};
 
 /// How long after a commit command was started its commit may be made: the longest a client lets a command run.
@@ -24,6 +25,8 @@ pub(super) struct Run {
     background: bool,
     /// Looked at by a stop of its thread: it never causes a reminder again.
     spent: bool,
+    /// The folder it ran in and its text, as [`plain`] writes them; None when the folder is not known.
+    place: Option<(String, String)>,
 }
 
 impl Run {
@@ -37,6 +40,39 @@ impl Run {
         let on = self.background || self.end.is_some_and(|end| end - self.start >= BACKGROUND_SECONDS);
         self.covers(made) || on && (self.start..=self.start + COMMAND_SECONDS).contains(&made)
     }
+
+    /// Whether it may have run in the checkout: its folder or its text names it, or a folder in it.
+    fn may_be_in(&self, checkout: &Path) -> bool {
+        let Some((cwd, text)) = &self.place else {
+            return true;
+        };
+        let checkout = plain(&checkout.to_string_lossy());
+        let checkout = checkout.trim_end_matches('/');
+        let named = |folder: &str| {
+            cwd.strip_prefix(folder)
+                .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+                || names(text, folder)
+        };
+        // Git Bash writes `E:/` as `/e/`.
+        let unix = checkout
+            .split_once(":/")
+            .map(|(drive, rest)| format!("/{drive}/{rest}"));
+        named(checkout) || unix.is_some_and(|folder| named(&folder))
+    }
+}
+
+/// Whether the text has the folder in it, not only one whose name begins the same.
+fn names(text: &str, folder: &str) -> bool {
+    text.match_indices(folder).any(|(at, _)| {
+        let before = text[..at].chars().next_back();
+        let after = text[at + folder.len()..].chars().next();
+        let apart = |c: Option<char>| c.is_none_or(|c| c.is_whitespace() || "/'\"`=;&|(){}<>,".contains(c));
+        match before {
+            // Within quotes a name goes on after a space.
+            Some('\'' | '"') => after.is_none() || after == before || after == Some('/'),
+            _ => apart(before) && apart(after),
+        }
+    })
 }
 
 impl Recall {
@@ -65,6 +101,10 @@ impl Recall {
                 // agy may let any command go on in the background.
                 background: payload["reframe_agy"] == true || payload["tool_input"]["run_in_background"] == true,
                 spent: false,
+                place: payload["cwd"].as_str().filter(|cwd| !cwd.is_empty()).map(|cwd| {
+                    let command = payload["tool_input"]["command"].as_str().unwrap_or_default();
+                    (plain(cwd), plain(command))
+                }),
             });
         }
     }
@@ -118,8 +158,11 @@ impl Recall {
         if !seen.pending.is_empty() {
             return None;
         }
+        let checkout = facts::root(&seen.checkout).unwrap_or(&seen.checkout);
+        others.retain(|run| run.may_be_in(checkout));
+        let mut reminded = Reminded::read(&dir, id).ok()?;
         // One that another thread may have made as well is nobody's.
-        let made_one = due(&seen)
+        let made_one = due(&seen, &reminded)
             && facts::newer_commit_times(&seen, Duration::from_millis(500))
                 .into_iter()
                 .any(|made| {
@@ -131,10 +174,9 @@ impl Recall {
             self.spend(id);
             return None;
         }
-        // Written down before it is given: without that it could be given at every stop.
-        let writer = Writer::open(&dir).ok()?;
-        let mut entry = record::read(&dir, id).ok()?;
-        if !due(&entry)
+        // Another thread may have taken the stage over meanwhile.
+        let entry = record::read(&dir, id).ok()?;
+        if !due(&entry, &reminded)
             || !entry.pending.is_empty()
             || entry.issue != seen.issue
             || entry.commit != seen.commit
@@ -142,9 +184,10 @@ impl Recall {
         {
             return None;
         }
-        entry.reminded_for.insert(entry.issue.clone(), entry.commit.clone());
-        entry.reminded_ms = crate::tasks::now_ms();
-        writer.save(id, &entry).ok()?;
+        // Written down before it is given: without that it could be given at every stop.
+        reminded.commits.insert(entry.issue.clone(), entry.commit.clone());
+        reminded.ms = crate::tasks::now_ms();
+        reminded.save(&dir, id).ok()?;
         self.spend(id);
         let text = format!(
             "You committed to {} after the last update of your stage {}. Call update_stage once now with what changed \
@@ -164,13 +207,20 @@ impl Recall {
     }
 }
 
+fn plain(path: &str) -> String {
+    path.replace('\\', "/")
+        .replace("//?/", "")
+        .replace("//", "/")
+        .to_lowercase()
+}
+
 fn now() -> i64 {
     crate::tasks::now_ms() / 1_000
 }
 
 /// One reminder is given for each update of a stage.
-fn due(entry: &Record) -> bool {
-    entry.open && entry.owner_epoch != 0 && entry.reminded_for.get(&entry.issue) != Some(&entry.commit)
+fn due(entry: &Record, reminded: &Reminded) -> bool {
+    entry.open && entry.owner_epoch != 0 && reminded.commits.get(&entry.issue) != Some(&entry.commit)
 }
 
 /// Whether a shell command makes commits. A false hit costs nothing: a commit must be there too.
@@ -187,7 +237,6 @@ fn commits(command: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::process::Command;
 
     use super::super::audit_tests::{init_git_repo, ScriptedGh};
@@ -287,20 +336,21 @@ mod tests {
 
         // Nor when another stage was reminded about in between.
         let dir = record::dir(&profile.0);
-        let mut entry = record::read(&dir, "first").unwrap();
-        entry
-            .reminded_for
-            .insert("example/roadmap#8".into(), entry.commit.clone());
-        Writer::wait(&dir).unwrap().save("first", &entry).unwrap();
+        let mut reminded = Reminded::read(&dir, "first").unwrap();
+        reminded.commits.insert("example/roadmap#8".into(), "a".repeat(40));
+        reminded.save(&dir, "first").unwrap();
         own_commit(&[]);
         assert_eq!(stop(&recall, "first", json!({})), None, "another stage since");
 
         handle(&profile.0, "first", &json!({"next":"Later"}), &gh).unwrap();
         own_commit(&[]);
+        // Another thread's update holds the writers' lock while it talks to GitHub.
+        let updating = record::Writer::wait(&dir).unwrap();
         assert!(
             stop(&recall, "first", json!({})).is_some(),
             "updated and committed again"
         );
+        drop(updating);
 
         // The rewritten commit is not newer than the one of the update.
         handle(&profile.0, "first", &json!({"next":"Later still"}), &gh).unwrap();
@@ -331,6 +381,45 @@ mod tests {
         recall.note_command("first", &mine);
         commit(&repo, &[]);
         assert_eq!(stop(&recall, "first", json!({})), None);
+        // One that ran in another checkout has nothing to do with it, even if it may still go on (agy).
+        let recall = Recall::new(profile.0.clone());
+        let mut elsewhere = mine.clone();
+        elsewhere["reframe_agy"] = json!(true);
+        // Updated from a folder of the checkout: the whole checkout counts.
+        std::fs::create_dir(repo.join("src")).unwrap();
+        let folder = json!({"next":"Below","repository":repo.join("src").to_string_lossy()});
+        handle(&profile.0, "first", &folder, &gh).unwrap();
+        let path = repo.to_string_lossy().into_owned();
+        for (cwd, named) in [
+            (profile.0.to_string_lossy().into_owned(), false),
+            (format!("{path}-fix"), false),
+            (format!("{path} fixed"), false),
+            (path.replace('/', "\\"), true),
+            (format!("{path}/docs"), true),
+        ] {
+            elsewhere["cwd"] = json!(cwd);
+            recall.note_command_at("second", &elsewhere, now() - 60);
+            recall.note_command("first", &mine);
+            commit(&repo, &[]);
+            assert_eq!(stop(&recall, "first", json!({})).is_none(), named, "{cwd}");
+            handle(&profile.0, "first", &json!({"next":cwd.len().to_string()}), &gh).unwrap();
+        }
+        elsewhere["cwd"] = json!("C:/Users/user");
+        elsewhere["tool_input"]["command"] = json!(format!("cd '{}' && git commit -m next", repo.display()));
+        recall.note_command_at("second", &elsewhere, now() - 60);
+        recall.note_command("first", &mine);
+        commit(&repo, &[]);
+        assert_eq!(stop(&recall, "first", json!({})), None, "its text names the checkout");
+        for (text, named) in [
+            ("cd 'e:/x/app' && git commit", true),
+            ("git -C e:/x/app commit", true),
+            ("cd \"e:/x/app/src\" && git commit", true),
+            ("cd 'e:/x/app fix' && git commit", false),
+            ("cd e:/x/app-fix && git commit", false),
+            ("cd e:/x/my/e:/x/apps", false),
+        ] {
+            assert_eq!(names(text, "e:/x/app"), named, "{text}");
+        }
         // Updated through its own commit; the other one comes before its stop.
         let recall = Recall::new(profile.0.clone());
         recall.note_command_at("first", &mine, now() - 60);

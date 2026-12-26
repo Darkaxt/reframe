@@ -25,14 +25,14 @@ public static class SubthreadReports
     public static double DecidingStop(double? lastMessageAt, double stoppedAt, double? remindedAt) =>
         remindedAt is { } at && at >= lastMessageAt && at < stoppedAt ? at : stoppedAt;
 
-    /// <summary>When the thread was last asked to update its stage (unix ms), from the record the host keeps in
+    /// <summary>When the thread was last asked to update its stage (unix ms), from the note the host keeps in
     /// <paramref name="profileDir"/>; null without one.</summary>
     public static double? RemindedAt(string profileDir, string threadId)
     {
         try
         {
-            var file = Path.Combine(profileDir, "stages", threadId + ".json");
-            return File.Exists(file) && (double?)JsonNode.Parse(File.ReadAllText(file))?["reminded_ms"] is > 0 and var at ? at : null;
+            var file = Path.Combine(profileDir, "stages", "reminded", threadId + ".json");
+            return File.Exists(file) && (double?)JsonNode.Parse(StageBoard.ReadShared(file))?["ms"] is > 0 and var at ? at : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
         {

@@ -104,6 +104,7 @@ public partial class MainWindow : Window
         left.Children.Add(sessionsButton);
         left.Children.Add(OverviewButton());
         left.Children.Add(DiskButton());
+        left.Children.Add(StagesButton());
         var newWindowButton = ToolbarButton("window", "New window", "New window (Ctrl+Shift+N)");
         newWindowButton.Click += (_, _) => NewWindow();
         left.Children.Add(newWindowButton);
@@ -174,6 +175,7 @@ public partial class MainWindow : Window
         workspace.Children.Add(layoutColumn);
         AddOverview(workspace, layoutColumn);
         AddDisk(workspace);
+        AddStages(workspace);
         root.Children.Add(workspace);
         PreviewKeyDown += (_, e) => LayoutKeys(e);
         PreviewKeyDown += (_, e) => SettingsKeys(e);
@@ -569,7 +571,9 @@ public partial class MainWindow : Window
         }
         else if (LayoutActions.IsCollapsed(win, id))
         {
-            if (Writable) Act(new LayoutAction.TileExpand(id));
+            if (!Writable) return;
+            Act(new LayoutAction.TileExpand(id));
+            SelectTile(id);
         }
         else if (CanShow(id) && Writable)
         {
@@ -764,7 +768,7 @@ public partial class MainWindow : Window
                 state = fixture.State;
                 shell.CaptureWindow = this;
             }
-            if (name is not ("empty" or "overview")) await shell.AttachAsync();
+            if (name is not ("empty" or "overview" or "stages")) await shell.AttachAsync();
             await RefreshAsync();
             await DiagCapture.SettleAsync(Dispatcher, 800);
             selected = fixture?.Selected;
@@ -837,6 +841,9 @@ public partial class MainWindow : Window
                     break;
                 case "overview":
                     await CaptureOverviewAsync(popup, dir, fixtureFile!);
+                    break;
+                case "stages":
+                    await CaptureStagesAsync(popup, dir, fixtureFile!);
                     break;
                 case "history":
                     await CaptureHistoryAsync(popup, dir);

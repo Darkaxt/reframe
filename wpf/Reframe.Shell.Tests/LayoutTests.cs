@@ -392,6 +392,7 @@ public class LayoutTests
         Assert.Equal(["a", "b", "c"], Leaves(expanded.Layout));
         Assert.Equal("g", GroupOf(expanded.Layout, TileKey("b"))?.Id);
         Assert.Empty(expanded.Dock);
+        Assert.Equal(["a", "b", "c"], Leaves(Do(collapsed, new LayoutAction.TileExpand("b")).Layout));
 
         var two = WithTiles("a", "b");
         two = LayoutActions.Copy(two, GroupTile(two.Layout, "a", "G", "#f00", "g"), two.Dock);
