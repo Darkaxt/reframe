@@ -4,6 +4,8 @@ Static comparison: [OpenClaude `2fb88b8`](https://github.com/Twigpine/openclaude
 
 ## Changes since the registration baseline
 
+`WebFetch` (#398) is an interactive main-session tool, subject to plan mode, exact domain or whole-tool policy, hooks and one-use consent. See [network and extraction boundaries](agent-client.md#webfetch).
+
 The table below is historical. For current behavior and test boundaries see [the implementation ledger](agent-client.md#parity-ledger). Since `cebe563`:
 
 - `NotebookEdit` and model-callable `Skill` joined the main inventory. Interactive threads also have questions, plan transitions and four checklist tools; noninteractive uses `TodoWrite` unless V2 is forced.

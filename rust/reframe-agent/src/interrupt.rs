@@ -24,8 +24,18 @@ impl Stop {
         self.0.store(true, Ordering::Release);
     }
     pub fn agent(&self, config: ureq::config::Config) -> ureq::Agent {
+        self.with_resolver(config, DefaultResolver::default())
+    }
+    pub(crate) fn from_flag(cancel: Arc<AtomicBool>) -> Self {
+        Self(cancel)
+    }
+    pub(crate) fn with_resolver(
+        &self,
+        config: ureq::config::Config,
+        resolver: impl ureq::unversioned::resolver::Resolver,
+    ) -> ureq::Agent {
         let chain = ().chain(TcpConnector::default()).chain(self.clone()).chain(NativeTlsConnector::default());
-        ureq::Agent::with_parts(config, chain, DefaultResolver::default())
+        ureq::Agent::with_parts(config, chain, resolver)
     }
 }
 #[derive(Debug)]

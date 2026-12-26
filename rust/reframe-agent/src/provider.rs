@@ -191,7 +191,15 @@ impl Provider {
         crate::usage::usage(&self.agent, &key, &account)
     }
 
-    pub(crate) fn query(&self, mut request: Value, ui: &mut dyn Ui) -> Result<Value, QueryError> {
+    pub(crate) fn query(&self, request: Value, ui: &mut dyn Ui) -> Result<Value, QueryError> {
+        self.query_with_limit(request, ui, Duration::from_secs(600))
+    }
+    pub(crate) fn query_with_limit(
+        &self,
+        mut request: Value,
+        ui: &mut dyn Ui,
+        limit: Duration,
+    ) -> Result<Value, QueryError> {
         use std::io::Read;
         #[cfg(test)]
         if let Some((code, body)) = &self.test_error {
@@ -241,6 +249,7 @@ impl Provider {
             .header("accept", "text/event-stream")
             .config()
             .http_status_as_error(false)
+            .timeout_global(Some(limit))
             .build()
             .send(body.as_slice())
             .map_err(|_| "Connection failed; outcome uncertain, not replayed".to_string())?;

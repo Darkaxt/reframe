@@ -26,6 +26,7 @@ enum Mode {
 enum Rule {
     Tool(String),
     McpServer(String),
+    Domain(String),
 }
 
 #[derive(Debug, Default)]
@@ -43,6 +44,12 @@ impl Policy {
             .any(|rule| matches!(rule, Rule::McpServer(server) if server == name))
     }
 
+    pub(crate) fn web_visible(&self) -> bool {
+        !matches!(self.mode, Mode::Plan)
+            && !self.deny.iter().any(|r| matches!(r,Rule::Tool(t) if t=="WebFetch"))
+            && (self.decide("WebFetch", &serde_json::json!({})) != Decision::Deny
+                || self.allow.iter().chain(&self.ask).any(|r| matches!(r, Rule::Domain(_))))
+    }
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::Default => "default",
@@ -100,7 +107,7 @@ impl Policy {
             return Decision::Deny;
         }
         let name = canonical_name(name);
-        let matches = |rules: &[Rule]| rules.iter().any(|rule| rule.matches(name));
+        let matches = |rules: &[Rule]| rules.iter().any(|rule| rule.matches(name, input));
         // Unlike upstream, this pure policy cannot prove shell, wrapper or
         // external-tool calls read-only, or resolve an active plan file.
         if matches(&self.deny)
@@ -133,6 +140,9 @@ impl Rule {
             .strip_suffix("(*)")
             .or_else(|| rule.strip_suffix("()"))
             .unwrap_or(rule);
+        if let Some(domain) = rule.strip_prefix("WebFetch(domain:").and_then(|s| s.strip_suffix(')')) {
+            return crate::web::domain(domain).then(|| Self::Domain(domain.to_ascii_lowercase()));
+        }
         if let Some(qualified) = name.strip_prefix("mcp__") {
             return match qualified.split_once("__") {
                 None if identifier(qualified) => Some(Self::McpServer(qualified.into())),
@@ -144,9 +154,12 @@ impl Rule {
         identifier(name).then(|| Self::Tool(canonical_name(name).into()))
     }
 
-    fn matches(&self, name: &str) -> bool {
+    fn matches(&self, name: &str, input: &Value) -> bool {
         match self {
             Self::Tool(tool) => tool == name,
+            Self::Domain(domain) => {
+                name == "WebFetch" && input["url"].as_str().is_some_and(|url| crate::web::host(url) == domain)
+            }
             Self::McpServer(server) => name
                 .strip_prefix("mcp__")
                 .and_then(|qualified| qualified.split_once("__"))

@@ -103,6 +103,11 @@ impl Ui for Console {
                 .collect();
             eprintln!("\nProposed plan:\n{safe}\n\nApprove this plan and leave plan mode? Tool permissions remain unchanged. Type yes:");
         } else {
+            if name == "WebFetch" {
+                eprintln!(
+                    "Fetch this URL and share page content with the current model for a separate extraction request?"
+                );
+            }
             if name == "Monitor" {
                 eprintln!("Run background Bash for up to 30 minutes and share stdout with the model?");
             }

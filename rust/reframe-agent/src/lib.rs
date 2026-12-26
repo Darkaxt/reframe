@@ -41,6 +41,7 @@ mod repomap;
 mod stream;
 mod task_list;
 mod todo;
+mod web;
 use history::History;
 pub use provider::Provider;
 use serde_json::{json, Value};
@@ -91,6 +92,8 @@ pub struct Session {
     history: History,
     files: files::Files,
     maps: repomap::Cache,
+    web: web::Cache,
+    skip_preflight: bool,
     jobs: process::background::Jobs,
     writer: Arc<()>,
     extensions: process::Extensions,
@@ -179,6 +182,8 @@ impl Session {
             history,
             files: Default::default(),
             maps: Default::default(),
+            web: Default::default(),
+            skip_preflight: false,
             jobs: Default::default(),
             writer: Arc::new(()),
             extensions: Default::default(),
@@ -205,6 +210,7 @@ impl Session {
     fn apply_snapshot(&mut self, snapshot: settings::Snapshot, ui: &mut dyn Ui) -> Result<(), String> {
         let mut config = snapshot.config;
         self.policy = permissions::Policy::parse(&config)?;
+        self.skip_preflight = config["skipWebFetchPreflight"] == true;
         if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
             servers.retain(|name, _| !self.policy.server_denied(name));
         }
@@ -373,7 +379,21 @@ impl Session {
         } else {
             None
         };
-        let input = if name == "Exec" && refusal.is_none() {
+        let mut route = None;
+        let input = if name == "WebFetch" {
+            if child || !ui.interactive() {
+                return Err("WebFetch requires interactive approval".into());
+            }
+            let backend = web::Route::select()?;
+            let mut action = web::prepare(input)?;
+            action["destination"] = json!(backend.description());
+            if self.provider.name == "anthropic" && !self.skip_preflight && matches!(backend, web::Route::Direct) {
+                action["preflight"] = json!("Send domain to api.anthropic.com");
+            }
+            route = Some(backend);
+            normalized = action;
+            &normalized
+        } else if name == "Exec" && refusal.is_none() {
             normalized = process::execute::prepare(&self.root, input)?;
             &normalized
         } else if name == "Monitor" {
@@ -404,7 +424,9 @@ impl Session {
         let document = plan::document(name, input);
         self.authorize(name, input, &mut payload, refusal, ui)?;
         let mut launched = None;
-        let result = if transition {
+        let result = if let Some(backend) = route {
+            web::run(self, input, &backend).map(Value::String)
+        } else if transition {
             Ok(Value::String(self.history.plan.notice(name == "EnterPlanMode")))
         } else if document {
             self.history.plan.access(name, input).map(Value::String)
@@ -548,6 +570,9 @@ impl Session {
                     || self.policy.decide("Write", &json!({})) == permissions::Decision::Deny)
         {
             return false;
+        }
+        if name == "WebFetch" {
+            return self.policy.web_visible();
         }
         self.policy.decide(name, &json!({})) != permissions::Decision::Deny
     }
@@ -846,6 +871,7 @@ impl Session {
             tools.push(json!({"name":"TodoWrite","description":"Replace the conversation todo list. Include all tasks, their status, and a present continuous activeForm. Keep the list current as work proceeds.","input_schema":todo::schema()}));
         }
         if ui.interactive() {
+            tools.push(web::schema());
             tools.push(question::schema());
             tools.extend(plan::schemas());
         }

@@ -4,6 +4,7 @@ use super::*;
 
 pub struct Lifecycle {
     maps: repomap::Cache,
+    web: web::Cache,
     jobs: process::background::Jobs,
     transcript: Option<PathBuf>,
     lease: std::sync::Weak<fs::File>,
@@ -17,6 +18,7 @@ impl Lifecycle {
     pub fn new(resume: bool) -> Self {
         Self {
             maps: Default::default(),
+            web: Default::default(),
             jobs: Default::default(),
             transcript: None,
             lease: Default::default(),
@@ -67,6 +69,7 @@ impl Lifecycle {
         self.writer = Arc::downgrade(&session.writer);
         session.jobs = self.jobs.clone();
         session.maps = self.maps.clone();
+        session.web = self.web.clone();
         self.end = session
             .extensions
             .end_hooks()

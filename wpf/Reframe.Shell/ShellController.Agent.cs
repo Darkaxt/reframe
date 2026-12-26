@@ -266,6 +266,7 @@ sealed partial class ShellController
             && data["input"] is JsonObject input && input["run_in_background"] is JsonValue flag && flag.TryGetValue<bool>(out var requested) && requested;
         var title = (string?)data["name"] switch
         {
+            "WebFetch" => "Fetch this URL and share content with the current model for extraction?",
             "Monitor" => "Run background Bash for up to 30 minutes and share stdout with the model?",
             "TaskStop" => "Stop this background command and its descendants?",
             "TaskOutput" => "Share background output with the model?",

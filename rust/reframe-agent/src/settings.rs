@@ -57,6 +57,11 @@ impl Snapshot {
         if layer.get("disableAllHooks").is_some_and(|v| v != false) {
             return Err("Hook execution disabled in settings; cannot enable enforcement hooks".into());
         }
+        if explicit && layer.get("skipWebFetchPreflight").is_some() {
+            self.config["skipWebFetchPreflight"] = json!(layer["skipWebFetchPreflight"]
+                .as_bool()
+                .ok_or("Expected boolean skipWebFetchPreflight")?);
+        }
         if let Some(permissions) = layer.get("permissions") {
             for key in ["deny", "ask", "allow"] {
                 if let Some(rules) = permissions.get(key).and_then(Value::as_array) {
