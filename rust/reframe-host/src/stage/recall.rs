@@ -25,7 +25,7 @@ impl Recall {
         }
     }
 
-    pub(crate) fn handles(&self, id: &str, event: &str, payload: &Value) -> bool {
+    pub(crate) fn handles(&self, event: &str, payload: &Value) -> bool {
         let agy = payload["reframe_agy"] == true;
         (event == "SessionStart" && (agy || payload["source"] == "compact")) || (event == "UserPromptSubmit" && agy)
     }
