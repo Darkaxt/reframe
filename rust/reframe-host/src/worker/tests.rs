@@ -106,13 +106,13 @@ fn quota_ranking_and_fallbacks() {
     let (p, _) = choose_provider(&q_few, &none_working, now).unwrap();
     assert_eq!(p, "gemini");
 
-    // 4. One used up (< 0.5%): picks the other.
+    // 4. One used up: picks the other.
     let q_one_used = make_quota(
         Some(prov(
             "antigravity",
             "available",
             vec![
-                win("gemini", 300.0, 0.2, now + 2.0 * h),
+                win("gemini", 300.0, 0.0, now + 2.0 * h),
                 win("gemini", 10080.0, 50.0, now + 10.0 * h),
             ],
         )),
@@ -136,7 +136,7 @@ fn quota_ranking_and_fallbacks() {
         Some(prov(
             "claude",
             "available",
-            vec![win("claude", 300.0, 0.1, now + 2.0 * h)],
+            vec![win("claude", 300.0, 0.0, now + 2.0 * h)],
         )),
         Some(prov(
             "codex",
@@ -150,6 +150,19 @@ fn quota_ranking_and_fallbacks() {
         why.contains("OpenAI") && why.contains("Gemini and Claude used up"),
         "{why}"
     );
+
+    // A fraction of a percent is still something, and a window without a figure says nothing: neither spends OpenAI.
+    let mut q_fraction = q_both_used.clone();
+    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 0.1, now + 2.0 * h)]);
+    let (p, why) = choose_provider(&q_fraction, &none_working, now).unwrap();
+    assert_eq!((p, why.as_str()), ("claude", "Claude: under 1% left, resets in 2 h"));
+    let mut q_no_figure = q_both_used.clone();
+    q_no_figure["providers"][1]["windows"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("remainingPercent");
+    let err = choose_provider(&q_no_figure, &none_working, now).unwrap_err();
+    assert!(err.contains("Claude has no current quota reading"), "{err}");
 
     // 6. All three used up -> error naming the first reset.
     let q_all_used = make_quota(
@@ -361,7 +374,13 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     assert!(reply3.contains("Gemini"), "{reply3}");
     assert_eq!(posts[1]["effort"], "low");
 
-    // A 4th working worker is refused, naming the 3 working ones!
+    // A 4th is refused, naming the 3 working ones; those only asked for a moment ago are the shell's to count.
+    write_threads(json!([
+        { "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null, "status": "busy" },
+        { "id": "w_self", "name": "ChildWorker", "provider": "claude", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "busy" },
+        { "id": "w2", "name": "W2", "provider": "gemini", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "background" },
+        { "id": "w3", "name": "W3", "provider": "gemini", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "starting" },
+    ]));
     let err4 = request(
         &manager,
         &json!({ "name": "W4", "brief_file": brief.to_str().unwrap() }),
@@ -377,7 +396,13 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
         "{err4}"
     );
 
-    // Explicit provider + reason works when under the cap (after pending entries expire > 60s).
+    // Explicit provider + reason works when under the cap.
+    write_threads(json!([
+        { "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null, "status": "busy" },
+        { "id": "w_self", "name": "ChildWorker", "provider": "claude", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "busy" },
+    ]));
+    // Colours pasted from a console would make the shell drop the whole prompt: the worker gets the file instead.
+    std::fs::write(&brief, "Fix this: \u{1b}[31merror\u{1b}[0m").unwrap();
     let reply_img = request(
         &manager,
         &json!({ "name": "Img", "brief_file": brief.to_str().unwrap(), "provider": "openai", "reason": "image" }),
@@ -395,6 +420,11 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     assert_eq!(posts[2]["provider"], "openai");
     assert_eq!(posts[2]["model"], "gpt-6.2-sol");
     assert_eq!(posts[2]["why"], "OpenAI: image");
+    let prompt = posts[2]["prompt"].as_str().unwrap();
+    assert!(
+        prompt.contains(brief.to_str().unwrap()) && !prompt.contains('\u{1b}'),
+        "{prompt}"
+    );
 
     // A worker the user moved to the top level is a manager: it may open workers.
     write_threads(json!([

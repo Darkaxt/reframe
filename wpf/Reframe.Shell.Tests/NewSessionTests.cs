@@ -319,6 +319,20 @@ public class NewSessionTests
         Assert.Equal(("worker", "Gemini: 95% left, resets in 19 h"), (parsed.State!.Sessions["w1"].Role, parsed.State.Sessions["w1"].Why));
         Assert.Equal((null, null), (parsed.State.Sessions["plain"].Role, parsed.State.Sessions["plain"].Why));
 
+        // Another version's role and why are kept as they are, and the rest of the file loads.
+        var newer = text.Replace("\"role\": \"worker\"", "\"role\": \"future\"").Replace("\"why\": \"Gemini: 95% left, resets in 19 h\"", "\"why\": { \"left\": 95 }");
+        var kept = StateParser.Parse(newer);
+        Assert.Equal(StateParseKind.State, kept.Kind);
+        Assert.Null(kept.State!.Sessions["w1"].Role);
+        Assert.Contains("\"future\"", StateJson.ToText(kept.State));
+        Assert.Contains("\"left\": 95", StateJson.ToText(kept.State));
+
+        // agy's id with an effort: a given effort wins, else the id's.
+        var given = NewSession.OpenedBy(JsonNode.Parse("""{ "name": "W", "prompt": "p", "provider": "gemini", "model": "gemini-4-neon-high", "effort": "low" }"""), opener, preferences)!;
+        Assert.Equal(("gemini-4-neon", "low"), (given.Model, given.Effort));
+        var carried = NewSession.OpenedBy(JsonNode.Parse("""{ "name": "W", "prompt": "p", "provider": "gemini", "model": "gemini-4-neon-high" }"""), opener, preferences)!;
+        Assert.Equal(("gemini-4-neon", "high"), (carried.Model, carried.Effort));
+
         // Sidebar tooltip includes Why when set, and omits it when null.
         var withWhy = SidebarView.Row(new SidebarChat("k1", new ListItemRef(ListItemKind.App, "w1"), "W", @"D:\p", "gemini", false, 0, "busy",
             new ListItem { Kind = ListItemKind.App, Id = "w1", ClaudeSessionId = "cw1", Cwd = @"D:\p", Why = record.Why }), "recents", 100);

@@ -23,7 +23,8 @@ const MAX_WORKING_WORKERS: usize = 3;
 const PENDING_WINDOW_MS: i64 = 60_000;
 const SOON_RESET_HOURS: f64 = 48.0;
 
-/// A worker recently requested by this thread tool server that may not appear in `threads.json` yet.
+/// A worker this thread tool server asked for a moment ago, maybe not in `threads.json` yet: it counts for spreading
+/// workers over the providers only. The limit is the shell's (ThreadLimits.WorkerRefusal), which knows what it opened.
 #[derive(Debug, Clone)]
 pub struct PendingWorker {
     pub name: String,
@@ -113,14 +114,17 @@ fn format_why(label: &str, reading: &Reading, now: f64, suffix: Option<&str>) ->
     let base = match reading.weekly {
         Some(w) => match w.resets_at.filter(|&r| r > now) {
             Some(r) => format!(
-                "{label}: {:.0}% left, resets in {}",
-                w.remaining,
+                "{label}: {} left, resets in {}",
+                quota::format_left(w.remaining),
                 quota::format_duration(r - now)
             ),
-            None => format!("{label}: {:.0}% left", w.remaining),
+            None => format!("{label}: {} left", quota::format_left(w.remaining)),
         },
         None => match reading.shorts.first() {
-            Some(s) => format!("{label}: {:.0}% short window left (no weekly reading)", s.remaining),
+            Some(s) => format!(
+                "{label}: {} short window left (no weekly reading)",
+                quota::format_left(s.remaining)
+            ),
             None => format!("{label}: no weekly reading"),
         },
     };
@@ -208,6 +212,62 @@ fn choose_provider(
     ))
 }
 
+/// The provider, model and why of a named exception: a provider (or model) is named only with a valid reason.
+fn exception(
+    provider: Option<&str>,
+    model: Option<&str>,
+    reason: Option<&str>,
+) -> Result<Option<(&'static str, String, String)>, String> {
+    let (provider, reason) = match (provider, model, reason) {
+        (None, None, None) => return Ok(None),
+        (Some(provider), _, Some(reason)) => (provider, reason),
+        (Some(_), _, None) => {
+            return Err(
+                "Naming a provider requires reason (owner, image, browser or refusal); leave provider out to let \
+                 Reframe pick by quota."
+                    .into(),
+            )
+        }
+        (None, Some(_), _) => {
+            return Err("Naming a model requires provider and reason (owner, image, browser or refusal).".into())
+        }
+        (None, None, Some(_)) => return Err("Give provider (openai, claude or gemini) with reason.".into()),
+    };
+    let Some(&(provider, top)) = DEFAULT_MODELS.iter().find(|(p, _)| *p == provider) else {
+        return Err("Choose the provider: openai, claude or gemini.".into());
+    };
+    if !matches!(reason, "owner" | "image" | "browser" | "refusal") {
+        return Err(
+            "reason must be one of owner, image, browser or refusal; leave provider out to let Reframe pick by quota."
+                .into(),
+        );
+    }
+    let why = format!("{}: {reason}", threads::family_of(provider));
+    Ok(Some((provider, model.unwrap_or(top).to_owned(), why)))
+}
+
+/// Whether the shell takes `prompt` as a first prompt; it drops any other without a word (NewSession.CleanPrompt: UTF-16
+/// length, and control characters such as a console's colours).
+pub(crate) fn fits(prompt: &str) -> bool {
+    let control = |c: char| c.is_ascii_control() && !matches!(c, '\t' | '\n' | '\r');
+    prompt.encode_utf16().count() <= MAX_PROMPT && !prompt.contains(control)
+}
+
+/// The worker's first prompt: its limits and the brief, or the brief's path when the text does not fit.
+fn first_prompt(my_name: &str, brief_file: &str, brief: &str) -> String {
+    let prefix = format!(
+        "You are a Reframe thread opened by the thread \"{my_name}\" as its worker. Workers open nothing: no threads, \
+         no agents. When done or blocked, send your report to \"{my_name}\" with the message_thread tool; writing it \
+         as your final answer does not send it."
+    );
+    let prompt = format!("{prefix}\n\n{}", brief.trim());
+    if fits(&prompt) {
+        prompt
+    } else {
+        format!("{prefix}\n\nYour brief is in {brief_file}: read it in full first and follow it.")
+    }
+}
+
 /// Handles a `request_worker` tool call.
 pub fn request(
     tasks: &Tasks,
@@ -235,41 +295,7 @@ pub fn request(
     };
     let goal = text("goal");
 
-    let asked_provider = text("provider");
-    let asked_model = text("model");
-    let asked_reason = text("reason");
-
-    // R2: a provider (or model) is named only with a valid reason.
-    let explicit: Option<(&str, &str, String)> = match (asked_provider, asked_model, asked_reason) {
-        (Some(p), model, Some(reason)) => {
-            let p = match p {
-                "openai" | "claude" | "gemini" => p,
-                _ => return Err("Choose the provider: openai, claude or gemini.".into()),
-            };
-            if !matches!(reason, "owner" | "image" | "browser" | "refusal") {
-                return Err(
-                    "reason must be one of owner, image, browser or refusal; leave provider out to let Reframe pick by quota."
-                        .into(),
-                );
-            }
-            let model = model.unwrap_or_else(|| default_model(p));
-            Some((p, model, format!("{}: {reason}", threads::family_of(p))))
-        }
-        (Some(_), _, None) => {
-            return Err(
-                "Naming a provider requires reason (owner, image, browser or refusal); leave provider out to let \
-                 Reframe pick by quota."
-                    .into(),
-            );
-        }
-        (None, Some(_), _) => {
-            return Err("Naming a model requires provider and reason (owner, image, browser or refusal).".into());
-        }
-        (None, None, Some(_)) => {
-            return Err("Give provider (openai, claude or gemini) with reason.".into());
-        }
-        (None, None, None) => None,
-    };
+    let explicit = exception(text("provider"), text("model"), text("reason"))?;
 
     let dir = profile(tasks);
     let threads = read_threads(&dir)?;
@@ -282,45 +308,25 @@ pub fn request(
         return Err("A worker thread cannot open workers.".into());
     }
 
-    // Prune stale pending requests older than 60 seconds.
-    pending.retain(|p| now_ms.saturating_sub(p.at_ms) <= PENDING_WINDOW_MS);
-
-    let my_workers: Vec<&Value> = threads
+    let working: Vec<&Value> = threads
         .iter()
         .filter(|t| {
             field(t, "role") == "worker"
                 && t.get("parent").unwrap_or(&t["openedBy"]).as_str() == Some(tasks.session_id.as_str())
+                && !matches!(field(t, "status"), "idle" | "ended" | "error" | "done")
         })
         .collect();
-
-    let mut working_names: Vec<String> = Vec::new();
-    let mut working_providers: Vec<String> = Vec::new();
-    for w in &my_workers {
-        if matches!(field(w, "status"), "busy" | "waiting") {
-            working_names.push(field(w, "name").to_string());
-            working_providers.push(field(w, "provider").to_string());
-        }
-    }
-    for p in pending.iter() {
-        let already_listed = my_workers
-            .iter()
-            .any(|w| field(w, "name").eq_ignore_ascii_case(&p.name));
-        if !already_listed {
-            working_names.push(p.name.clone());
-            working_providers.push(p.provider.clone());
-        }
-    }
-    if working_names.len() >= MAX_WORKING_WORKERS {
-        let listed = working_names
-            .iter()
-            .map(|n| format!("\"{n}\""))
-            .collect::<Vec<_>>()
-            .join(", ");
+    if working.len() >= MAX_WORKING_WORKERS {
+        let listed: Vec<String> = working.iter().map(|w| format!("\"{}\"", field(w, "name"))).collect();
         return Err(format!(
-            "At most {MAX_WORKING_WORKERS} workers may work at the same time; already working: {listed}. Wait for \
-             one to finish."
+            "At most {MAX_WORKING_WORKERS} workers may work at the same time; already working: {}. Wait for one to \
+             finish.",
+            listed.join(", ")
         ));
     }
+    pending.retain(|p| {
+        now_ms.saturating_sub(p.at_ms) <= PENDING_WINDOW_MS && !threads.iter().any(|t| field(t, "name") == p.name)
+    });
 
     let brief =
         std::fs::read_to_string(brief_file).map_err(|e| format!("The brief {brief_file} could not be read ({e})."))?;
@@ -334,23 +340,16 @@ pub fn request(
                      claude or gemini) with reason (owner, image, browser or refusal) to open the worker anyway."
                 )
             })?;
-            let count = |p: &str| working_providers.iter().filter(|wp| wp.as_str() == p).count();
+            let count = |p: &str| {
+                working.iter().filter(|w| field(w, "provider") == p).count()
+                    + pending.iter().filter(|w| w.provider == p).count()
+            };
             let (p, why) = choose_provider(&reading, &count, now_ms as f64 / 1000.0)?;
-            (p, default_model(p), why)
+            (p, default_model(p).to_owned(), why)
         }
     };
 
-    let my_name = field(me, "name");
-    let prefix = format!(
-        "You are a Reframe thread opened by the thread \"{my_name}\" as its worker. Workers open nothing: no threads, \
-         no agents. When done or blocked, send your report to \"{my_name}\" with the message_thread tool; writing it \
-         as your final answer does not send it."
-    );
-    let mut prompt = format!("{prefix}\n\n{}", brief.trim());
-    if prompt.chars().count() > MAX_PROMPT {
-        prompt = format!("{prefix}\n\nYour brief is in {brief_file}: read it in full first and follow it.");
-    }
-
+    let prompt = first_prompt(field(me, "name"), brief_file, &brief);
     let open_args = json!({
         "name": name,
         "prompt": prompt,

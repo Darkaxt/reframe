@@ -36,6 +36,20 @@ public class ThreadLimitsTests
     }
 
     [Fact]
+    public void At_most_three_workers_of_a_thread_work_at_a_time()
+    {
+        var sessions = Sessions(("lead", null), ("a", "lead"), ("b", "lead"), ("c", "lead"), ("service", "lead"));
+        foreach (var id in new[] { "a", "b", "c" }) sessions[id].Role = "worker";
+        Assert.Contains("at most 3", ThreadLimits.WorkerRefusal("lead", sessions, _ => true, 0));
+        // One that stopped leaves its place, which one being opened takes; the service thread never counts.
+        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", 0));
+        Assert.Contains("at most 3", ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", 1));
+        // Moved to the top level it is no longer this thread's.
+        sessions["a"].SidebarParent = "";
+        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, _ => true, 0));
+    }
+
+    [Fact]
     public void Names_the_busy_threads_editing_a_repository_the_prompt_names()
     {
         static string? Root(string path) =>

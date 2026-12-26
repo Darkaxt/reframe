@@ -1,12 +1,10 @@
 //! Shared subscription quota reading for both `request_worker` and `request_audit`: parses `usage quota`'s
 //! `providers` into one provider+bucket's figures (weekly window, short windows, reset credits, used-up state) and
 //! evaluates auditor seats (Astra first, then Fable; floors apply to the auditor only, and are lifted in the last 32
-//! hours before a weekly reset; a used-up window under 0.5% always blocks).
+//! hours before a weekly reset; a used-up window always blocks).
 
 use serde_json::Value;
 
-/// A window with less than this percent left is treated as used up (blocks both workers and the auditor).
-pub const USED_UP: f64 = 0.5;
 /// Auditor floors: under 25% weekly or under 10% on a short window blocks an auditor seat, except within
 /// [`NO_FLOOR_HOURS`] of the weekly reset or when the seat holds reset credits.
 pub const WEEKLY_FLOOR: f64 = 25.0;
@@ -26,7 +24,7 @@ pub struct Reading {
     pub weekly: Option<Window>,
     pub shorts: Vec<Window>,
     pub credits: u64,
-    /// Whether any current window (weekly or short) is under [`USED_UP`].
+    /// Whether any current window (weekly or short) has nothing left (a fraction of a percent is something).
     pub used_up: bool,
     /// When the used-up windows will all have reset (seconds since the epoch), when known.
     pub used_up_until: Option<f64>,
@@ -101,7 +99,7 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
             continue;
         }
         let w = Window { remaining, resets_at };
-        if remaining < USED_UP {
+        if remaining <= 0.0 {
             used_up = true;
             used_up_resets.push(resets_at);
         }
@@ -211,6 +209,15 @@ pub fn choose_seat(statuses: &[SeatStatus]) -> Option<usize> {
         .iter()
         .position(|s| s.eligible && !s.credited)
         .or_else(|| statuses.iter().position(|s| s.eligible))
+}
+
+/// A percentage for a quota reason: a fraction left is not shown as nothing.
+pub fn format_left(percent: f64) -> String {
+    if percent > 0.0 && percent < 1.0 {
+        "under 1%".into()
+    } else {
+        format!("{percent:.0}%")
+    }
 }
 
 /// Formats a positive duration in seconds concisely for quota reasons (e.g. `"45 m"`, `"19 h"`, `"3 d"`).

@@ -67,14 +67,20 @@ fn seats_follow_the_floors() {
         now,
     );
     assert!(!at_33h.eligible, "{at_33h:?}");
-    // A used-up window (< 0.5%) always blocks, even within 32 hours of a reset.
+    // A used-up window always blocks, even within 32 hours of a reset; a fraction left does not.
     let used_up_31h = quota::seat_status(
         Some(&json!({ "state": "available",
-            "windows": [window(300.0, 0.2, now + 1800.0), window(10080.0, 4.0, now + 31.0 * 3600.0)] })),
+            "windows": [window(300.0, 0.0, now + 1800.0), window(10080.0, 4.0, now + 31.0 * 3600.0)] })),
         "codex",
         now,
     );
     assert!(!used_up_31h.eligible, "{used_up_31h:?}");
+    let fraction_31h = quota::seat_status(
+        Some(&json!({ "state": "available", "windows": [window(10080.0, 0.2, now + 31.0 * 3600.0)] })),
+        "codex",
+        now,
+    );
+    assert!(fraction_31h.eligible, "{fraction_31h:?}");
     let monthly = quota::seat_status(
         Some(&json!({ "state": "available",
             "windows": [window(10080.0, 99.0, far), window(43200.0, 5.0, 990_000.0)] })),
