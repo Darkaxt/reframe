@@ -4,6 +4,8 @@ const FIRE: &str = "https://api.firecrawl.dev";
 const TOOLBOX: &str = "https://tools.aimlapi.com/v1/tools";
 pub(crate) enum Route {
     Direct,
+    Auto(String),
+    Browser(String),
     Fire(String),
     Toolbox,
 }
@@ -11,7 +13,14 @@ fn env(name: &str) -> String {
     std::env::var(name).unwrap_or_default().trim().to_owned()
 }
 impl Route {
-    pub(crate) fn select() -> Result<Self> {
+    pub(crate) fn select(mode: &Value) -> Result<Self> {
+        match mode.as_str() {
+            Some("direct") => return Ok(Self::Direct),
+            Some("byparr") => return browser::endpoint(&env("BYPARR_URL")).map(Self::Browser),
+            Some("auto") => {}
+            None if mode.is_null() => {}
+            _ => return Err("Invalid WebFetch mode".into()),
+        }
         if env("WEB_FETCH_PROVIDER").eq_ignore_ascii_case("aimlapi") {
             return Ok(Self::Toolbox);
         }
@@ -21,7 +30,12 @@ impl Route {
                 if std::env::var_os("FIRECRAWL_API_KEY").is_some_and(|s| !s.is_empty()) {
                     Self::Fire(FIRE.into())
                 } else {
-                    Self::Direct
+                    let endpoint = env("BYPARR_URL");
+                    if endpoint.is_empty() {
+                        Self::Direct
+                    } else {
+                        Self::Auto(browser::endpoint(&endpoint)?)
+                    }
                 },
             );
         }
@@ -32,6 +46,8 @@ impl Route {
     }
     pub(crate) fn description(&self) -> String {
         match self {
+            Self::Auto(_)=>"Direct public HTTPS GET; if rendering is required, send URL once to configured Byparr (browser handles redirects)".into(),
+            Self::Browser(_)=>"Send public URL to configured Byparr (browser handles redirects)".into(),
             Self::Direct => "Direct public HTTPS GET; follow same-origin redirects only".into(),
             Self::Fire(base) => {
                 format!("Send URL to Firecrawl at {base}/v2/scrape (may incur charges; service handles redirects)")
@@ -115,7 +131,7 @@ fn toolbox(
 pub(super) fn fetch(client: &http::Client, route: &Route, url: &str) -> Result<String> {
     let until = Instant::now() + Duration::from_secs(120);
     let (page, key) = match route {
-        Route::Direct => return Err("Expected a scraper".into()),
+        Route::Direct | Route::Auto(_) | Route::Browser(_) => return Err("Expected a scraper".into()),
         Route::Fire(base) => {
             let key = env("FIRECRAWL_API_KEY");
             if base == FIRE && key.is_empty() {

@@ -67,6 +67,10 @@ Approved stdio MCP servers start alongside inference when `ToolSearch` is permit
 
 Text only, up to 10 MiB. HTML becomes Markdown without loading scripts or assets. Eight bounded pages per open chat expire after 15 minutes. Extraction uses a separate tool-free request to the current model (may count toward usage), without session history. Short Markdown on listed documentation paths passes through. Extraction errors return marked raw text, not a second attempt. Treat all output as untrusted. Input to extraction is capped at 100,000 characters; normal 64 KiB result limits apply.
 
+Optional `mode`: `auto` (default), `direct` or `byparr`. Direct never uses a scraper. Byparr renders a public page through the operator's `BYPARR_URL`; it receives only the normalized URL and a deadline. Use a trusted service with isolated browser networking: its own DNS, subresources and redirects run there, not in the agent. A different final origin is withheld. No service cookies or headers are returned, no browser sessions requested. The endpoint must be configured outside the workspace. Direct requests keep the HTTP library User-Agent; the browser controls its own. The result names the backend.
+
+Auto uses an explicitly configured scraper first. Otherwise try direct and, if Byparr is configured, render once for a recognized browser interstitial or empty JavaScript shell. No automatic fallback for plain access denial, rate limiting, login, network errors, provider preflight failures or cross-origin redirects. Only direct text is cached. Both clients show the potential service handoff before approval.
+
 `WEB_FETCH_PROVIDER=aimlapi` selects paid Toolbox over Firecrawl; an AI/ML key alone does not. Otherwise `FIRECRAWL_API_KEY` or `FIRECRAWL_API_URL` selects Firecrawl. These services receive the URL and control their own page fetch and redirects. A custom Firecrawl base must be public HTTPS and keyless. Scraper requests do not follow redirects or switch backends on failure.
 
 ### Three-way feature comparison

@@ -384,10 +384,16 @@ impl Session {
             if child || !ui.interactive() {
                 return Err("WebFetch requires interactive approval".into());
             }
-            let backend = web::Route::select()?;
+            let backend = web::Route::select(&input["mode"])?;
             let mut action = web::prepare(input)?;
             action["destination"] = json!(backend.description());
-            if self.provider.name == "anthropic" && !self.skip_preflight && matches!(backend, web::Route::Direct) {
+            if self.provider.name == "anthropic"
+                && !self.skip_preflight
+                && matches!(
+                    backend,
+                    web::Route::Direct | web::Route::Browser(_) | web::Route::Auto(_)
+                )
+            {
                 action["preflight"] = json!("Send domain to api.anthropic.com");
             }
             route = Some(backend);

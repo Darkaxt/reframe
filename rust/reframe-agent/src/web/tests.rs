@@ -69,6 +69,19 @@ fn bounded_page_errors_html_and_markdown() {
     assert!(fetch(200, "application/octet-stream", 1).is_err());
     assert!(fetch(200, "text/plain", MAX_BYTES as u64 + 1).is_err());
     assert!(matches!(fetch(200,"text/plain",2),Ok(http::Page::Content{body,cacheable:false,..}) if body=="aa"));
+    for status in [200, 403, 503, 429, 401] {
+        let result = http::follow(url, |_| {
+            Ok(Response::builder()
+                .status(status)
+                .header("content-type", "text/html")
+                .body(Body::builder().data("<title>Just a moment...</title>"))
+                .unwrap())
+        });
+        assert_eq!(
+            matches!(result, Ok(http::Page::Challenge)),
+            matches!(status, 200 | 403 | 503)
+        );
+    }
     let converted=markdown::convert("<head><title>hidden</title></head><h2>A &amp; B</h2><script>hidden</script><p><a href='/x'>link</a></p><pre> a\n b</pre>",&AtomicBool::new(false)).unwrap();
     assert!(
         converted.contains("## A & B")
@@ -101,7 +114,7 @@ fn policy_and_approval_precede_cache_and_extraction() {
     provider.test_error = Some((503, "fixture".into()));
     let mut s = Session::open(dir.path(), &path, false, provider, Arc::default()).unwrap();
     let mut ui = Review(false, 0);
-    let input = json!({"url":"http://EXAMPLE.org","prompt":"extract"});
+    let input = json!({"url":"http://EXAMPLE.org","prompt":"extract","mode":"direct"});
     s.web.put("https://example.org/", "synthetic page".into(), false);
     s.policy = permissions::Policy::parse(
         &json!({"permissions":{"deny":["WebFetch(domain:example.org)"],"allow":["WebFetch"]}}),

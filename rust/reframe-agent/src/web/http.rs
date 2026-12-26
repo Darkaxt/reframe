@@ -81,6 +81,22 @@ impl Client {
         let agent = interrupt::Stop::from_flag(cancel.clone()).with_resolver(config, resolver);
         Self { agent, cancel }
     }
+    // Only the operator's endpoint may be internal; this client never takes a page URL as a request target.
+    pub(super) fn renderer(cancel: Arc<AtomicBool>, url: &str) -> Result<Self> {
+        let client = Self::with_resolver(cancel, DefaultResolver::default());
+        let uri = url.parse::<Uri>().map_err(|_| "Invalid renderer target")?;
+        Public
+            .resolve(
+                &uri,
+                client.agent.config(),
+                NextTimeout {
+                    after: Duration::from_secs(10).into(),
+                    ..Default::default()
+                },
+            )
+            .map_err(|_| "Renderer requires a verifiably public target")?;
+        Ok(client)
+    }
     pub(super) fn remaining(&self, until: Instant) -> Result<Duration> {
         if self.cancel.load(Ordering::Acquire) {
             return Err("Cancelled".into());
@@ -167,6 +183,7 @@ fn read(mut response: Response<Body>, max: usize) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 pub(super) enum Page {
+    Challenge,
     Redirect(u16, String),
     Content {
         body: String,
@@ -208,7 +225,10 @@ pub(super) fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Response<B
             url = next;
             continue;
         }
-        if !status.is_success() {
+        let interstitial = matches!(status.as_u16(), 403 | 503)
+            && !headers.contains_key("www-authenticate")
+            && !headers.contains_key("retry-after");
+        if !status.is_success() && !interstitial {
             return Err(format!("WebFetch HTTP {status}"));
         }
         let kind = headers
@@ -231,7 +251,17 @@ pub(super) fn follow(start: &str, mut get: impl FnMut(&str) -> Result<Response<B
         {
             return Err("Binary WebFetch response not saved; use an approved download tool".into());
         }
+        let challenged = headers.get("cf-mitigated").is_some_and(|s| s == "challenge");
         let bytes = read(response, MAX_BYTES)?;
+        if challenged
+            || ((kind == "text/html" || kind.is_empty())
+                && browser::challenge(&String::from_utf8_lossy(&bytes[..bytes.len().min(32768)])))
+        {
+            return Ok(Page::Challenge);
+        }
+        if interstitial {
+            return Err(format!("WebFetch HTTP {status}"));
+        }
         if bytes.contains(&0) {
             return Err("Binary WebFetch response".into());
         }
