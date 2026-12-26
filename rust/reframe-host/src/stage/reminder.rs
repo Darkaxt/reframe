@@ -94,7 +94,7 @@ fn commits(command: &str) -> bool {
             word.trim_matches(['"', '\'', '(', ')', '$', '{', '}', '`'])
                 .to_ascii_lowercase()
         });
-        words.any(|word| matches!(word.rsplit(['/', '\\']).next(), Some("git" | "git.exe")))
+        words.any(|word| matches!(word.rsplit(['/', '\\', '(', '`', '=']).next(), Some("git" | "git.exe")))
             && words.any(|word| matches!(word.as_str(), "commit" | "merge" | "cherry-pick" | "revert" | "am"))
     })
 }
@@ -230,12 +230,15 @@ mod tests {
             answer
         };
         let ran = json!({"tool_name":"Bash","tool_input":{"command":"git commit -m next"}});
+        // Answered, never passed on.
         post("PreToolUse", ran).await;
-        assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
         commit(&repo, &[]);
         assert!(post("Stop", json!({})).await.contains("update_stage"));
-        assert_eq!(rx.recv().await.unwrap().event, crate::hooks::STAGE_REMINDER_EVENT);
+        let wait = std::time::Duration::from_secs(10);
+        let passed_on = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();
+        assert_eq!(passed_on.event, crate::hooks::STAGE_REMINDER_EVENT);
         assert!(post("Stop", json!({"stop_hook_active":true})).await.ends_with("{}"));
-        assert_eq!(rx.recv().await.unwrap().event, "Stop");
+        let passed_on = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();
+        assert_eq!(passed_on.event, "Stop");
     }
 }
