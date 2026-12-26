@@ -1,5 +1,8 @@
 namespace Reframe.Shell.Core;
 
+/// <summary>What happened in the transcript after a child's last message to its parent when a compaction followed.</summary>
+public enum PostReportCompaction { None, CompactionOnly, WorkedAfterCompaction }
+
 /// <summary>When a subthread's work counts as reported to the thread that opened it (see ShellController.Reports).</summary>
 public static class SubthreadReports
 {
@@ -13,21 +16,27 @@ public static class SubthreadReports
     public static bool Reported(DateTimeOffset? lastMessageAt, DateTimeOffset stoppedAt, bool isPeer = false) =>
         lastMessageAt is { } at && (isPeer || stoppedAt - at <= FinalWindow);
 
-    /// <summary>True when <paramref name="items"/> shows a compaction at or after <paramref name="messagedAt"/> and no
-    /// new user turn after it: a compaction alone after the report was delivered is not a new work turn.</summary>
-    public static bool CompactedAfterReport(IReadOnlyList<ChatItem> items, DateTimeOffset messagedAt)
+    /// <summary>Checks whether <paramref name="items"/> shows a compaction at or after <paramref name="messagedAt"/>
+    /// (with no new user turn after it), and whether tool work followed that compaction.</summary>
+    public static PostReportCompaction AfterReportCompaction(IReadOnlyList<ChatItem> items, DateTimeOffset messagedAt)
     {
-        var compacted = false;
+        var lastCompaction = -1;
         var seenAfter = false;
-        foreach (var item in items)
+        for (var i = 0; i < items.Count; i++)
         {
+            var item = items[i];
             var at = DateTimeOffset.TryParse(item.Timestamp, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsed)
                 ? parsed : (DateTimeOffset?)null;
             if (at >= messagedAt) seenAfter = true;
-            if (item is UserMessageItem && (at is null ? seenAfter : at > messagedAt)) return false;
-            if (item is CompactionItem && (at is null ? seenAfter : at >= messagedAt)) compacted = true;
+            if (item is UserMessageItem && (at is null ? seenAfter : at > messagedAt)) return PostReportCompaction.None;
+            if (item is CompactionItem && (at is null ? seenAfter : at >= messagedAt)) lastCompaction = i;
         }
-        return compacted;
+        if (lastCompaction < 0) return PostReportCompaction.None;
+        for (var i = lastCompaction + 1; i < items.Count; i++)
+        {
+            if (items[i] is ToolCallItem or ToolGroupItem) return PostReportCompaction.WorkedAfterCompaction;
+        }
+        return PostReportCompaction.CompactionOnly;
     }
 
     /// <summary>A thread's report waits as restored when reframe starts: its <see cref="SessionRecord.ReportWaits"/>, or for

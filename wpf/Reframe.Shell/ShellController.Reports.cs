@@ -232,12 +232,19 @@ sealed partial class ShellController
         var parent = SidebarDrop.ShownParent(child, State.Sessions);
         var needsTranscript = due.Any(w => w.To is null || w.To == parent);
         var items = needsTranscript ? await TranscriptItemsAsync(child) : null;
+        var compactionByWait = new Dictionary<ReportWait, PostReportCompaction>();
         if (items is not null)
-            due.RemoveAll(w => w.MessagedAt is { } ms
-                && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds()))
-                && SubthreadReports.CompactedAfterReport(items, DateTimeOffset.FromUnixTimeMilliseconds((long)ms)));
+        {
+            foreach (var w in due)
+            {
+                if (w.MessagedAt is { } ms && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())))
+                    compactionByWait[w] = SubthreadReports.AfterReportCompaction(items, DateTimeOffset.FromUnixTimeMilliseconds((long)ms));
+            }
+            due.RemoveAll(w => compactionByWait.GetValueOrDefault(w) == PostReportCompaction.CompactionOnly);
+        }
         if (due.Count == 0) return;
-        var digest = !needsTranscript ? null
+        var needsDigest = due.Any(w => (w.To is null || w.To == parent) && compactionByWait.GetValueOrDefault(w) == PostReportCompaction.None);
+        var digest = !needsDigest ? null
             : items is null ? "Its transcript was not found (it may not have started yet)."
             : ThreadDigest.Render(items, 1) is { Length: > 0 } rendered ? rendered : "(nothing said yet)";
         // Who is told: the working parent as it is now (the user may have dragged the thread meanwhile), each once.
@@ -247,8 +254,16 @@ sealed partial class ShellController
         {
             if ((wait.To ?? parent) is not { } to || !told.Add(to) || !State.Sessions.TryGetValue(to, out var asker)) continue;
             string text;
-            var isParent = to == parent && digest is not null;
-            if (isParent)
+            var compaction = compactionByWait.GetValueOrDefault(wait);
+            var isParent = to == parent && (compaction == PostReportCompaction.WorkedAfterCompaction || digest is not null);
+            if (isParent && compaction == PostReportCompaction.WorkedAfterCompaction)
+            {
+                var whose = child.OpenedBy == to ? "you opened" : "listed under you";
+                text = $"[Reframe: the thread \"{name}\" {whose} was compacted after its last message to you, worked on and has now stopped. "
+                    + $"That message may have been its report; read_thread shows the rest. Answer it with message_thread to \"{name}\".]";
+                TaskLog($"report: {childId} worked on after a compaction following its last message; short notice goes to {to}");
+            }
+            else if (isParent)
             {
                 var why = wait.MessagedAt is null
                     ? "stopped without sending you a report with message_thread"
