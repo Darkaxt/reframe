@@ -7,6 +7,9 @@ namespace Reframe.Shell;
 /// Feeds a TerminalControl from a host view. The control never spawns anything: its input and resizes go to the
 /// session in the host, and the host's snapshot and output come back. Close only detaches the view. The output also
 /// goes through <see cref="Modes"/>, which the control does not report (bracketed paste, mouse tracking).
+/// Only a terminal that is shown sizes its session. A hidden one keeps the session's size, whatever its tile does
+/// meanwhile, and is fitted when it is shown: a client draws for its session's size, and in a terminal of another size
+/// its lines land on the wrong rows and stay there. (A resize that reaches both heals: the client then draws all anew.)
 /// </summary>
 sealed class HostTerminalConnection : ITerminalConnection
 {
@@ -15,10 +18,20 @@ sealed class HostTerminalConnection : ITerminalConnection
     /// <summary>Set by <see cref="Close"/>: the tile is going, and its native terminal may already be destroyed.</summary>
     volatile bool closed;
 
-    public HostTerminalConnection(HostView view, TerminalControl control)
+    /// <param name="fitted">Told the size a shown terminal was fitted to.</param>
+    public HostTerminalConnection(HostView view, TerminalControl control, Action<TerminalSize> fitted)
     {
         this.view = view;
         this.control = control;
+        this.fitted = fitted;
+        void FollowTile()
+        {
+            control.AutoResize = control.IsVisible;
+            // Off, the control pins its terminal window as it goes; shown, it fills the tile again at once, in one step.
+            if (control.IsVisible) Unpin(control);
+        }
+        FollowTile();
+        control.IsVisibleChanged += (_, _) => FollowTile();
         // A snapshot or output queued on the dispatcher can run after the tile was disposed (many threads opening and
         // closing at once): calling into a destroyed native terminal is an access violation that ends the process, so a
         // closed or unloaded control is left alone, and so is one whose terminal window is not built yet or was destroyed
@@ -41,15 +54,8 @@ sealed class HostTerminalConnection : ITerminalConnection
             var pinned = Task.CompletedTask;
             Quietly(() => pinned = control.ResizeAsync((uint)rows, (uint)cols, CancellationToken.None));
             using (UiWatchdog.Enter("a terminal's snapshot")) Output("\u001bc" + data);
-            // Back to the control's own size; that resize goes to the host. A hidden one (a single window's other
-            // threads) keeps the snapshot's size: its stale size would shrink the session; it is fitted when shown. Only the
-            // size it asked for before the host could take one goes out now, and the control takes it as well.
-            if (size.Missed(Fit()) is { } missed)
-            {
-                var before = pinned;
-                Quietly(() => pinned = Task.WhenAll(before, control.ResizeAsync(missed.Rows, missed.Columns, CancellationToken.None)));
-                Send(missed);
-            }
+            // Back to the control's own size; that resize goes to the host. A hidden one keeps the snapshot's.
+            Fit();
             // ResizeAsync sets its margin later.
             await pinned;
             if (!Gone()) Unpin(control);
@@ -166,9 +172,14 @@ sealed class HostTerminalConnection : ITerminalConnection
     }
 
     readonly FittedSize size = new();
+    readonly Action<TerminalSize> fitted;
 
-    /// <summary>The size to the session, unless it is the one sent last (a refit of an unchanged tile).</summary>
-    public void Resize(uint rows, uint columns) => Send(size.Offer(rows, columns));
+    /// <summary>The size to the session, unless it is the one sent last (a refit of an unchanged tile) or the terminal is
+    /// not shown.</summary>
+    public void Resize(uint rows, uint columns)
+    {
+        if (control.IsVisible) Send(size.Offer(rows, columns));
+    }
 
     void Send((uint Rows, uint Columns)? changed)
     {
@@ -199,15 +210,15 @@ sealed class HostTerminalConnection : ITerminalConnection
             fitQueued = false;
             var before = beforeFit;
             beforeFit = null;
-            var fitted = false;
+            var fits = false;
             try
             {
                 if (control.IsVisible) before?.Invoke();
-                fitted = Fit();
+                fits = Fit();
             }
             finally
             {
-                if (before is not null) Send(size.Release(fitted));
+                if (before is not null) Send(size.Release(fits));
             }
         }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
@@ -222,7 +233,8 @@ sealed class HostTerminalConnection : ITerminalConnection
         Unpin(control);
         // The scrollbar's columns are not the terminal's: what the session writes there would be hidden under it.
         var bar = control.FindName("scrollbar") is System.Windows.FrameworkElement { ActualWidth: var taken } ? taken : 0;
-        control.TriggerResize(new System.Windows.Size(Math.Max(1, control.RenderSize.Width - bar), control.RenderSize.Height));
+        var (rows, columns) = control.TriggerResize(new System.Windows.Size(Math.Max(1, control.RenderSize.Width - bar), control.RenderSize.Height));
+        fitted(new TerminalSize(columns, rows));
         return true;
     }
 

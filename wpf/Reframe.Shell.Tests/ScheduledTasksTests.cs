@@ -104,12 +104,15 @@ public class ScheduledTasksTests
         var task = new ScheduledTask("sync", "new_chat", "Upstream watch", "p", "ACTIVE", "FREQ=DAILY", "parent", "important", 0, 0, new Dictionary<string, object>());
         var name = ScheduledTasks.RunThreadName(task, new DateTimeOffset(2026, 12, 6, 10, 1, 0, TimeSpan.Zero));
         Assert.Equal("Upstream watch 12-06 10:01", name);
-        Assert.True(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task]));
+        Assert.True(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent", RunOf = "sync" }, [task]));
+        // Its name alone does not make it one (it would be deleted): another thread named alike, or one the user wrote in.
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent", RunOf = "other" }, [task]));
         // Renamed by the user, opened by another thread, or its task runs in its own thread: not a run's thread.
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = "Upstream watch keep", OpenedBy = "parent" }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "other" }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task with { Kind = "heartbeat" }]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = "Upstream watch keep", OpenedBy = "parent", RunOf = "sync" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "other", RunOf = "sync" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, RunOf = "sync" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent", RunOf = "sync" }, [task with { Kind = "heartbeat" }]));
     }
 
     [Fact]

@@ -73,12 +73,14 @@ sealed partial class ShellController
         releasingOnSend = true;
         InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
+            TakenOver(id);
             // One that asks something was answered, not prompted.
             if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
         // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
         InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
+            TakenOver(id);
             if (!Writable || !Paused(id)) return;
             var status = StatusOf(id);
             if (status == "busy") SetPaused(id, false, "the user sent a prompt in it");

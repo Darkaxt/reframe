@@ -123,6 +123,7 @@ sealed partial class ShellController
     {
         endedAt[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // A new process starts with an empty prompt, and with its launch model and effort until it reports.
+        if (InputGuard.LastUserKey(id) is not null) TakenOver(id);
         InputGuard.Forget(id);
         modelsInUse.Remove(id);
         HostSessions.Remove(id);
@@ -696,7 +697,8 @@ sealed partial class ShellController
         HostStatus.Remove(record.Id);
         Synthetic.Remove(record.Id);
         Log($"session start: {record.Id} {plan.Mode} in {plan.Cwd}");
-        await connection.SpawnAsync(SpawnPlans.Spawn(record.Id, instance, plan));
+        idleClock.Used(record.Id, DateTimeOffset.Now);
+        await connection.SpawnAsync(SpawnPlans.Spawn(record.Id, instance, plan, State.Preferences.Terminal));
         AwaitToolsForFirstPrompt(record, requested);
         SessionChanged(record.Id);
     }

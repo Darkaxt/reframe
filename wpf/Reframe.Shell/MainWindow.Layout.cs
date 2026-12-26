@@ -214,7 +214,7 @@ public partial class MainWindow
             if (place is null)
             {
                 view.Ring.Visibility = Visibility.Hidden;
-                // Not shown since it was made: without a size it shrank to its header, and its session to two rows.
+                // Not shown since it was made: it gets the window's size, not its header's.
                 if (view.Ring.Width is double.NaN or <= 2) PutTile(view, area);
                 continue;
             }
@@ -340,7 +340,7 @@ public partial class MainWindow
         if (shell.ConnectionOf(sessionId) is { IsOpen: true } host && hostSessions.ContainsKey(sessionId) && shell.ErrorOf(sessionId) is null)
         {
             control = new TerminalControl { AutoResize = true };
-            terminal = new HostTerminalConnection(host.CreateView(sessionId), control);
+            terminal = new HostTerminalConnection(host.CreateView(sessionId), control, shell.TerminalFitted);
             behaviour = new TerminalBehaviour(control, terminal, fontSize.Size, () => WslOf(sessionId), ShowNotice);
             var connected = false;
             var c = control;

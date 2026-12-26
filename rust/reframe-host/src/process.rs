@@ -40,8 +40,9 @@ impl Process {
         let _ = self.input.send(data);
     }
 
-    pub fn resize(&self, cols: u16, rows: u16) {
-        let _ = self.pty.resize(cols, rows);
+    /// Whether the pseudoconsole took the size.
+    pub fn resize(&self, cols: u16, rows: u16) -> bool {
+        self.pty.resize(cols, rows).is_ok()
     }
 
     /// Ends the process and its pseudoconsole; its exit is still reported.

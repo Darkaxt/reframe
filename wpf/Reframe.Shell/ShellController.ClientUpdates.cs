@@ -194,15 +194,11 @@ sealed partial class ShellController
 
     /// <summary>What keeps restarting the thread from going unnoticed now (see the class summary); null when nothing.</summary>
     string? ClientMoveWaitsFor(string id, SessionRecord record, DateTimeOffset now) =>
-        StatusOf(id) is var status && status != "idle" ? status
+        InUse(id, record) is { } use ? use
         : WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake ? "its wake-up is due"
-        : startsPending.Contains(id) || AwaitsFirstPrompt(id) ? "starting"
-        : InputGuard.UserOwns(id) || InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys
+        : InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys
             || chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys ? "the user writes in it"
-        : typedInto.ContainsKey(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
-        : taskActive.ContainsKey(id) || endAfterRun.ContainsKey(id) || ScheduledTasks.IsRunThread(record, tasks) ? "a task run"
-        : HistoryBusy.Contains(record.ClaudeSessionId) ? "its history is being moved"
-        : windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
+        : taskActive.ContainsKey(id) || ScheduledTasks.IsRunThread(record, tasks) ? "a task run"
         : null;
 
     async Task MoveClientAsync(string id, string target)

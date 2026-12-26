@@ -79,39 +79,4 @@ public class FittedSizeTests
         size.Known(69, 207);
         Assert.Null(size.Offer(69, 207));
     }
-
-    [Fact]
-    public void A_hidden_terminals_early_size_is_sent_once_when_the_session_is_known()
-    {
-        var size = new FittedSize();
-        size.Offer(69, 207);
-        size.Known(2, 55);
-        Assert.Equal((69u, 207u), size.Missed(false));
-        // A later snapshot (another window sized the session) does not bring it back.
-        size.Known(40, 100);
-        Assert.Null(size.Missed(false));
-    }
-
-    [Theory]
-    [InlineData(69, 207, false)] // the session has it
-    [InlineData(2, 55, true)] // just fitted to its tile
-    public void An_early_size_is_not_sent_again(uint rows, uint columns, bool fitted)
-    {
-        var size = new FittedSize();
-        size.Offer(69, 207);
-        size.Known(rows, columns);
-        Assert.Null(size.Missed(fitted));
-    }
-
-    [Fact]
-    public void A_tile_without_its_place_does_not_shrink_the_session()
-    {
-        var size = new FittedSize();
-        size.Known(69, 207);
-        Assert.Null(size.Missed(false));
-        size = new FittedSize();
-        size.Offer(2, 55);
-        size.Known(69, 207);
-        Assert.Null(size.Missed(false));
-    }
 }

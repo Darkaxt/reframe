@@ -278,6 +278,7 @@ sealed partial class ShellController
                 if (HostSessions.TryGetValue(changed.SessionId, out var hosted)) HostSessions[changed.SessionId] = hosted with { ClaudeSessionId = conversation };
                 Save();
             }
+            if (changed.Status != "idle") idleClock.Used(changed.SessionId, DateTimeOffset.Now);
             TaskActivityChanged(changed.SessionId);
             ReportStatusChanged(changed.SessionId);
             SyncGoals();

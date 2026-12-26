@@ -998,8 +998,10 @@ impl Host {
                     cols.min(f64::from(u16::MAX)) as u16,
                     rows.min(f64::from(u16::MAX)) as u16,
                 );
-                process.resize(cols, rows);
-                self.with_mirror(index, |mirror| mirror.resize(cols, rows));
+                // The mirror is what the next view is shown: it keeps the size the process really has.
+                if process.resize(cols, rows) {
+                    self.with_mirror(index, |mirror| mirror.resize(cols, rows));
+                }
             }
             ViewMessage::Resize { .. } | ViewMessage::Unknown => {}
         }

@@ -32,8 +32,8 @@ sealed partial class ShellController
             Model: task.Model ?? (follows.Contains("model") ? defaults.Model : record.Launch.Model),
             Effort: task.Effort ?? (follows.Contains("effort") ? defaults.Effort : record.Launch.Effort),
             PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
-            InitialPrompt: text, Follows: follows, OpenedBy: record.Id);
-        var before = State.Sessions.Keys.ToHashSet();
+            InitialPrompt: text, Follows: follows, OpenedBy: record.Id, RunOf: task.Id);
+        var made = Guid.NewGuid().ToString();
         // Until the new thread is made (its spawn plan comes first), a quit keeps the run for the next start; once
         // it is, the run is given.
         run.Typing = true;
@@ -42,15 +42,14 @@ sealed partial class ShellController
             if (Quitting) return false;
             run.Writing = true;
             return true;
-        });
+        }, sessionId: made);
         // The shell stops and the thread was not made: the run stays as it is (Typing) for KeepPendingMessages,
         // or was kept already; it is not accounted here.
         if (Quitting && !run.Writing) return;
         run.Typing = false;
         if (error == "quitting") return;
         Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
-        // The new thread's run: it ends, as a run in the task's own thread does, once it is done and idle.
-        if (error is null && State.Sessions.Keys.FirstOrDefault(k => !before.Contains(k)) is { } made)
-            taskActive[made] = new TaskActivity(DateTimeOffset.Now);
+        // The new thread's run (its clock pulses until it is done).
+        if (error is null && State.Sessions.ContainsKey(made)) taskActive[made] = new TaskActivity(DateTimeOffset.Now);
     }
 }

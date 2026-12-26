@@ -383,4 +383,17 @@ public class SettingsFixtureTests
         Assert.True(Settings.Apply(state.Preferences, new PreferencesPatch { EndAfterRunMinutes = 30 }));
         Assert.Equal(30, StateParser.Parse(StateJson.ToText(state)).State!.Preferences.EndAfterRun);
     }
+
+    [Fact]
+    public void ThreadsStartAtTheSizeOfTheTerminalShownLast()
+    {
+        var state = AppState.CreateDefault();
+        Assert.Equal(new TerminalSize(120, 32), state.Preferences.Terminal);
+        Assert.DoesNotContain("terminalColumns", StateJson.ToText(state));
+        state.Preferences.Terminal = new TerminalSize(205, 71);
+        var text = StateJson.ToText(state);
+        Assert.Equal(new TerminalSize(205, 71), StateParser.Parse(text).State!.Preferences.Terminal);
+        // A damaged value is not started at.
+        Assert.Equal(TerminalSize.Default, StateParser.Parse(text.Replace("205", "2")).State!.Preferences.Terminal);
+    }
 }

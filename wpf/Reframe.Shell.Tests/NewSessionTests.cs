@@ -294,8 +294,8 @@ public class NewSessionTests
         Assert.True(plan.Ok);
         Assert.Equal("new", plan.Mode);
         Assert.EndsWith(@"hook-settings\s-1.json", plan.SettingsFile);
-        var spawn = SpawnPlans.Spawn("s-1", 3, plan);
-        Assert.Equal(("spawn", "s-1", 3, 120, 32), ((string?)spawn["type"], (string?)spawn["sessionId"], (int)spawn["instance"]!, (int)spawn["cols"]!, (int)spawn["rows"]!));
+        var spawn = SpawnPlans.Spawn("s-1", 3, plan, new TerminalSize(205, 71));
+        Assert.Equal(("spawn", "s-1", 3, 205, 71), ((string?)spawn["type"], (string?)spawn["sessionId"], (int)spawn["instance"]!, (int)spawn["cols"]!, (int)spawn["rows"]!));
         Assert.True(JsonNode.DeepEquals(expected!["args"], spawn["args"]));
         Assert.True(JsonNode.DeepEquals(expected["env"], spawn["env"]));
         Assert.True(JsonNode.DeepEquals(expected["meta"], spawn["meta"]));

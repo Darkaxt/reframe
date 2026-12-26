@@ -72,6 +72,7 @@ public static class StateJson
             Opt(o, "linuxPid", s.LinuxPid);
             Opt(o, "used", s.Used);
             Opt(o, "openedBy", s.OpenedBy);
+            Opt(o, "runOf", s.RunOf);
             Opt(o, "sidebarParent", s.SidebarParent);
             Opt(o, "awaitsReport", s.AwaitsReport);
             if (s.ReportWaits is { Count: > 0 } waits) o["reportWaits"] = new JsonArray(waits.Select(ReportWait).ToArray());
@@ -201,6 +202,7 @@ public static class StateJson
             Opt(o, "managerThread", p.ManagerThread);
             if (p.CloseEndedAfterHours > 0) o["closeEndedAfterHours"] = p.CloseEndedAfterHours;
             if (p.EndAfterRunMinutes is { } endAfterRun) o["endAfterRunMinutes"] = endAfterRun;
+            if (p.Terminal != TerminalSize.Default) (o["terminalColumns"], o["terminalRows"]) = (p.Terminal.Columns, p.Terminal.Rows);
             if (p.Profiles is { Count: > 0 } profiles) o["profiles"] = new JsonArray(profiles.Select(Profile).ToArray());
             if (p.ProviderDefaults is { } set)
             {
