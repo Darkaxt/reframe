@@ -15,8 +15,9 @@ Requirements are in [the specification](stage-tracking-spec.md). Status is in th
 - `threads.rs` lists and calls the tool. It is 77 bytes under the size limit, so move the inbox tool (`inbox_tool`,
   `read_message`) to a module first, as a commit of its own.
 - GitHub through `gh`, with the bounded runner in `audit.rs` (`open_issues`, `drain`) moved to a shared module.
-- Claude and GPT threads: `spawn_plan.rs` adds an HTTP `SessionStart` hook with matcher `compact`; `hooks.rs` answers it
-  with `additionalContext`. The event must not reach the shell as agy's `SessionStart` does.
+- Claude and GPT threads: `spawn_plan.rs` adds a `SessionStart` hook with matcher `compact`. Claude Code runs only
+  `command` and `mcp_tool` hooks on that event and skips an `http` one, so it is a command: the host's executable posts
+  the event to the hook server and prints the answer, `additionalContext`. The event must not reach the shell as agy's `SessionStart` does.
 - Gemini threads: `agyhook.rs` passes the host's answer to `PreInvocation` on as an `injectSteps` message. agy reports no
   compaction in its hooks, but its transcript (`transcriptPath`) gets a line with `type` `CHECKPOINT` and `source`
   `SYSTEM` at each one: in a real conversation all 39 cut the context from about 510,000 tokens to 21,000-43,000. At a

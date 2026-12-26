@@ -7,7 +7,9 @@ project stands. Status and progress live in the milestone "Stage tracking", not 
 ## Terms
 
 - **Stage issue:** a GitHub issue labelled `stage`, in the milestone of its plan. Its body holds the objective and one
-  checkbox per acceptance criterion, each with an id (`R4.2`).
+  checkbox per acceptance criterion.
+- **Criterion:** every checkbox of the body, under any heading. Its id is the one it starts with (`R4.2`, `AC-3`); one
+  without gets its position (`#2`).
 - **Current state:** the `## Current state` section of that body.
 - **Owner thread:** the one thread that updates a stage issue.
 - **Stage record:** Reframe's local copy, one file per thread in the profile.
@@ -40,7 +42,8 @@ that cannot be read is left out, never guessed. Reading them never fails the upd
 **R4. A compaction gives the stage back.**
 - R4.1 Before its first model call after a compaction, a thread with an open stage gets a note with the issue's link and
   title, the current state, the unticked criteria and the last three decisions.
-- R4.2 The note is at most 2,000 characters. What is cut is said to be cut, with the link.
+- R4.2 The note is at most 2,000 characters. What is cut is said to be cut, with the link. The next action, the unticked
+  criteria and the decisions each keep their room: a long field never pushes out the others.
 - R4.3 It says that commits newer than the update exist, when they do.
 - R4.4 It is made from local data only, so a slow or missing network never delays a thread. Hook time under 300 ms.
 - R4.5 A thread without a stage gets nothing.
@@ -57,15 +60,18 @@ reported as finished until it stops for good. Nothing else blocks a thread.
 at the next chance, in order and once, without the thread. A later update of the same field replaces the waiting one.
 
 **R8. Public repositories.** Before writing to a public repository the text is checked for local paths, e-mail
-addresses, credentials and names of other threads. A hit refuses the update and names the field, not the value. In a
-public repository the owner thread's name is never written.
+addresses, credentials and names of other threads. A name the issue or the repository already shows is not private. A
+hit refuses the update and names the field, not the value; a fact Reframe adds is left out instead. In a public
+repository the owner thread's name is never written. Decisions are read back only from people who can write to the
+repository, as the note goes into a thread's context.
 
 **R9. Panel.** Per project: the active stage with its next action and owner thread, what is blocked and on what, open
 bugs, and active stages without an update for 3 days. A row opens the issue or the thread. It reads GitHub only while it
 is shown, at most every 5 minutes, and says how old its data is.
 
 **R10. Cost.** No model turn is started, except the continuation in R6. The tool's description is at most 1,200
-characters, as every thread carries it. No new process or service runs, and a thread that tracks nothing costs nothing.
+characters, as every thread carries it. No new process or service stays running, and a thread that tracks nothing
+costs nothing beyond one short hook call at a compaction.
 
 ## Not included
 
