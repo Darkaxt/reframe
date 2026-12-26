@@ -22,6 +22,45 @@ public class SubthreadReportsTests
     }
 
     [Fact]
+    public void A_peers_answer_settles_its_wait_however_long_the_thread_works_on()
+    {
+        Assert.True(SubthreadReports.Reported(Stop.AddMinutes(-10), Stop, isPeer: true));
+        Assert.False(SubthreadReports.Reported(null, Stop, isPeer: true));
+    }
+
+    [Fact]
+    public void A_compaction_alone_after_the_report_is_not_a_new_work_turn()
+    {
+        var messagedAt = Stop.AddMinutes(-7);
+        var items = new ChatItem[]
+        {
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(-5).ToString("O"), Text = "do the task" },
+            new AssistantTextItem { Timestamp = messagedAt.ToString("O"), Text = "sent report" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "summary" },
+        };
+        Assert.True(SubthreadReports.CompactedAfterReport(items, messagedAt));
+
+        // A compaction before the report does not excuse working on after it.
+        var beforeOnly = new ChatItem[]
+        {
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(-2).ToString("O") },
+            new AssistantTextItem { Timestamp = messagedAt.ToString("O"), Text = "progress note" },
+            new AssistantTextItem { Timestamp = Stop.ToString("O"), Text = "more work" },
+        };
+        Assert.False(SubthreadReports.CompactedAfterReport(beforeOnly, messagedAt));
+
+        // A new user turn after the compaction is new work and still needs a report.
+        var newTurn = new ChatItem[]
+        {
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(-5).ToString("O"), Text = "do the task" },
+            new CompactionItem { Timestamp = messagedAt.AddMinutes(1).ToString("O") },
+            new UserMessageItem { Timestamp = messagedAt.AddMinutes(2).ToString("O"), Text = "follow-up" },
+        };
+        Assert.False(SubthreadReports.CompactedAfterReport(newTurn, messagedAt));
+    }
+
+    [Fact]
     public void Restores_only_awaited_subthreads_whose_opener_exists()
     {
         var state = AppState.CreateDefault();
