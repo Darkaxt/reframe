@@ -1180,7 +1180,7 @@ sealed partial class ShellController
     /// same process) stay theirs until they send or clear them.</summary>
     void RestoreUnsentDrafts()
     {
-        if (Fixture is not null || !Writable) return;
+        if (Fixture is not null || Connection is not { IsObserver: false }) return;
         foreach (var entry in UnsentDrafts.Read(UnsentDraftsFile))
             if (HostSessions.TryGetValue(entry.SessionId, out var hosted) && hosted.Pid == entry.Pid && hosted.ExitCode is null)
             {
