@@ -68,4 +68,15 @@ public class FittedSizeTests
         Assert.Null(size.Release(false));
         Assert.Null(size.Offer(71, 207));
     }
+
+    [Fact]
+    public void A_size_the_session_never_got_is_sent_again()
+    {
+        var size = new FittedSize();
+        Assert.Equal((69u, 207u), size.Offer(69, 207));
+        size.Known(2, 55);
+        Assert.Equal((69u, 207u), size.Offer(69, 207));
+        size.Known(69, 207);
+        Assert.Null(size.Offer(69, 207));
+    }
 }
