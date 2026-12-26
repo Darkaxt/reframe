@@ -680,8 +680,8 @@ fn absent_facts_are_cleared_ci_reads_all_pages_and_task_matches_complete_ref() {
         let dir = tasks_dir.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
-            dir.join("TASK.md"),
-            format!("---\ntarget_thread_id: first\nstatus: ACTIVE\nprompt: {prompt}\n---\n"),
+            dir.join("automation.toml"),
+            format!("target_thread_id = \"first\"\nstatus = \"ACTIVE\"\nprompt = \"{prompt}\"\n"),
         )
         .unwrap();
     };
@@ -706,8 +706,8 @@ fn long_criterion_caption_ends_with_ellipsis_while_short_stays_intact() {
     };
     let note = recall::render(&record, false);
     assert!(note.contains("…"));
-    assert!(note.contains("- R2: Short caption"));
-    assert!(!note.contains("- R2: Short caption…"));
+    assert!(note.contains("- R2: R2 Short caption"));
+    assert!(!note.contains("- R2: R2 Short caption…"));
     assert!(note.chars().count() <= 2000);
 }
 
