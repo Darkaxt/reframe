@@ -1,5 +1,6 @@
 # Publishes the website (site/) on GitHub Pages: on changes to it on main, and when a release is published, so the
 # download buttons point at the new version's files (scripts/site.mjs asks GitHub for the latest release).
+# Only in the upstream repository: a fork has no Pages site, so every release would leave a failed run on main.
 name: Pages
 
 on:
@@ -27,7 +28,7 @@ jobs:
   # A release event runs on its tag, and the github-pages environment only deploys from main: start this workflow
   # again on main.
   on-main:
-    if: github.event_name == 'release'
+    if: github.repository == 'TheyCallMeJuzou/reframe' && github.event_name == 'release'
     runs-on: ubuntu-latest
     permissions:
       actions: write
@@ -37,7 +38,7 @@ jobs:
       - run: gh workflow run pages.yml --ref main --repo "$GITHUB_REPOSITORY"
 
   deploy:
-    if: github.event_name != 'release'
+    if: github.repository == 'TheyCallMeJuzou/reframe' && github.event_name != 'release'
     runs-on: ubuntu-latest
     permissions:
       contents: read
