@@ -47,6 +47,20 @@ const DELETE_CALLS: [&str; 15] = [
     "fs.rm(",
 ];
 
+/// Those that delete one file and fail on a folder.
+const FILE_CALLS: [&str; 5] = ["os.remove", "os.unlink", ".unlink(", "unlinksync", "file.delete"];
+/// Code that goes through a folder: what it deletes is not named.
+const LISTINGS: [&str; 8] = [
+    "walk",
+    "listdir",
+    "scandir",
+    "iterdir",
+    "glob",
+    "readdir",
+    "getfiles",
+    "enumerate",
+];
+
 static GUARD: OnceLock<Guard> = OnceLock::new();
 
 /// Sets the host's guard up: ownership kept in `dir`, denials logged to host.log.
@@ -615,6 +629,8 @@ impl Guard {
 
     /// The paths interpreter code deletes: the path literals on its lines that make a delete call, or, when those
     /// lines name none (the path is in a variable), every path literal in it. Code without a delete call deletes nothing.
+    /// Code that deletes single files and lists no folder leaves alone a folder above the protected ones (`~`, joined
+    /// with a name elsewhere).
     fn code_deletes(&self, text: &str, cwd: Option<&str>) -> Vec<String> {
         let calls = |line: &str| {
             let lower = line.to_lowercase();
@@ -635,7 +651,17 @@ impl Guard {
         if found.is_empty() {
             found = paths(text);
         }
-        found.iter().filter_map(|l| self.resolve(l, cwd)).collect()
+        let lower = text.to_lowercase();
+        let files_only = !LISTINGS.iter().any(|word| lower.contains(word))
+            && !DELETE_CALLS
+                .iter()
+                .any(|call| !FILE_CALLS.contains(call) && lower.contains(call));
+        let above = |path: &str| {
+            let mut roots = self.roots.protected.iter().chain(&self.roots.temp);
+            !has_glob(path) && (is_drive(path) || roots.any(|root| inside(root, path)))
+        };
+        let targets = found.iter().filter_map(|l| self.resolve(l, cwd));
+        targets.filter(|path| !(files_only && above(path))).collect()
     }
 
     fn scan_git(&self, args: &[String], cwd: Option<&str>, scan: &mut Scan, deletes: &mut Vec<String>) {
@@ -1138,6 +1164,8 @@ mod tests {
             // A heredoc's code still counts, the commands after it too.
             "python - <<'EOF'\nimport shutil\nshutil.rmtree(r'D:\\Tools\\Reframe')\nEOF".into(),
             "python - <<'EOF'\nimport shutil\np = 'D:/Tools/Reframe'\nshutil.rmtree(p)\nEOF".into(),
+            "python - <<'EOF'\nimport os\nr = os.path.expanduser('~')\nfor d, _, n in os.walk(r):\n  for f in n: os.remove(os.path.join(d, f))\nEOF".into(),
+            "python - <<'EOF'\nimport os\np = 'D:/Tools/Reframe/x.json'\nos.remove(p)\nEOF".into(),
             "cat <<'EOF' > x.txt\nhello\nEOF\nrm -rf D:/Tools/Reframe".into(),
             "bash <<'EOF'\nrm -rf D:/Tools/Reframe\nEOF".into(),
         ] {
@@ -1184,6 +1212,8 @@ mod tests {
             format!("rmdir {}/other-thread/a {}/other-thread", f.dtemp, f.dtemp),
             "cat > notes.md <<'EOF'\nrm -rf D:/Tools/Reframe\nEOF\nls".into(),
             "cd C:/work && python - <<'EOF'\ns = s.replace('Remove-Item -LiteralPath $x', 'Remove-Item $y')\nEOF\nC=\"$LOCALAPPDATA/Tools/llm-coordinator/bin/coordinator-client.exe\"; \"$C\" gate status".into(),
+            // One file below a folder named elsewhere in the code.
+            "python - <<'EOF'\nimport os\nh = os.path.expanduser('~')\nm = h + '/notes/'\nos.remove(m + 'old.md')\nEOF".into(),
             // Escape-sequence literals in code that only writes a delete call as text are not drive roots.
             r#"cd C:/work && python - <<'EOF'
 nl = "\r\n" if x else "\n"
