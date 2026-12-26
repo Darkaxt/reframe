@@ -73,6 +73,8 @@ pub fn tool() -> Value {
                 "project": { "type": "string", "description": "The project being deployed, e.g. Reframe." },
                 "head": { "type": "string", "description": "The commit (or worktree) to ship." },
                 "brief_file": { "type": "string", "description": "Absolute path of the brief (the auditor skill's brief): sent as it is." },
+                "request": { "type": "string", "description": "Required for an audit: what the owner asked for, quoted in his own words (one quote per change in the range); for work he did not ask for, say so, e.g. \"own fix: ...\". The auditor checks this before the specification." },
+                "reference": { "type": "string", "description": "Required for an audit: the original the work ports, replaces, integrates or is inspired by (name, version, where its source is and where it runs, and the path of the list of what it offers), or \"none\"." },
                 "base": { "type": "string", "description": "The last audited deployment's commit. Default: the last commit an auditor authorized for this project." },
                 "repo_dir": { "type": "string", "description": "The repository's folder: its open GitHub issues labelled audit (through gh) are appended to the brief, so the auditor rechecks them, and the size report (the auditor skill's size ratchet, measured at base and head through git)." },
                 "status": { "type": "boolean", "description": "Only report the project's last audit request and verdict (with its whole report)." },
@@ -81,6 +83,33 @@ pub fn tool() -> Value {
             "required": ["project"],
         },
     })
+}
+
+/// What every brief says about the owner's request and the original the work is based on, so that no brief can leave it
+/// out: a specification narrower than the request passes all of its own criteria (auditor skill, "Work based on an
+/// original").
+fn intent(asked: &str, reference: &str) -> String {
+    let start = format!(
+        "\n\nWhat the owner asked for, as the manager quotes it: {asked}\nCheck the change and the specification against \
+         this first. A specification narrower than the request is a blocker, whatever its rulings say."
+    );
+    if reference.trim_end_matches('.').eq_ignore_ascii_case("none") {
+        return format!(
+            "{start}\nOriginal: none, says the manager. If the request, the specification or the code shows that the work \
+             ports, replaces or is inspired by another program, that is a blocker: ask for the original and the list of \
+             what it offers."
+        );
+    }
+    format!(
+        "{start}\nOriginal it is based on: {reference}\nOpen the original yourself and list what a user can do, set and \
+         see there (functions, values, ranges, states, commands) before you read the manager's list; then compare both \
+         with the change. Reuse your list on later audits. Layout and style may differ. Something may be missing only \
+         when a better feature for the same job is already in place here and the manager's list names it and says why it \
+         is better (judge that), or when the owner's own quoted words leave it out. Anything else missing is a blocker, \
+         and so is having no list. If the brief calls this deployment partial and lists what is missing, only what it \
+         does not list blocks. Say in the verdict, on a line after the first, how many rows you compared, which were left \
+         out for a better feature, and which are missing."
+    )
 }
 
 fn squash(text: &str) -> String {
@@ -621,6 +650,13 @@ pub fn request(
     let brief =
         std::fs::read_to_string(brief_file).map_err(|e| format!("The brief {brief_file} could not be read ({e})."))?;
     let brief = brief.trim();
+    let asked = text("request").ok_or(
+        "Give request: what the owner asked for, in his own words (for work he did not ask for, say so). The auditor checks it before the specification.",
+    )?;
+    let reference = text("reference").ok_or(
+        "Give reference: the original this work ports, replaces or is inspired by, with its version, where its source is and where it runs, and the path of the list of what it offers; or \"none\".",
+    )?;
+    let intent = intent(asked, reference);
     let Some(base) = text("base").map(str::to_owned).or_else(|| last_authorized(&past)) else {
         return Err(format!(
             "No authorized audit of {project} is recorded yet: give base, the last deployed commit."
@@ -691,7 +727,8 @@ pub fn request(
         let prompt = format!(
             "Run the auditor skill for {project}: audit everything deployed since the last audited deployment {base} with \
              request_audit (project {project}, the current head, a brief whose acceptance criteria cover every deployment \
-             since {base}). Fix and ship what it finds in the next deployment, audited normally."
+             since {base}, and the request and reference of each; for this one, request: {asked}; reference: \
+             {reference}). Fix and ship what it finds in the next deployment, audited normally."
         );
         tasks.call(
             "schedule_task",
@@ -788,7 +825,7 @@ pub fn request(
          (follow-up rounds too) with `VERDICT: AUTHORIZE at <commit> for {id}` or `VERDICT: BLOCK at <commit> for {id}`, \
          naming the exact commit you reviewed: Reframe records it."
     );
-    let mut body = format!("{brief}{issues}{sizes}{ask}");
+    let mut body = format!("{brief}{intent}{issues}{sizes}{ask}");
     if body.chars().count() > MAX_BRIEF {
         let folder = dir.join("audits");
         let file = folder.join(format!("{id}.md"));
