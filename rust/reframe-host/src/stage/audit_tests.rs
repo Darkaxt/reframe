@@ -984,11 +984,11 @@ fn clearing_waiting_for_on_blocked_stage_and_milestone_move_conflict_are_refused
 fn recall_handles_only_relevant_events_and_bounds_git_wait() {
     let profile = Profile::new();
     let recall = Recall::new(profile.0.clone());
-    assert!(!recall.handles("first", "Stop", &json!({})));
-    assert!(!recall.handles("first", "PreToolUse", &json!({})));
-    assert!(!recall.handles("first", "UserPromptSubmit", &json!({})));
-    assert!(recall.handles("first", "SessionStart", &json!({"source":"compact"})));
-    assert!(recall.handles("first", "UserPromptSubmit", &json!({"reframe_agy":true})));
+    assert!(!recall.handles("Stop", &json!({})));
+    assert!(!recall.handles("PreToolUse", &json!({})));
+    assert!(!recall.handles("UserPromptSubmit", &json!({})));
+    assert!(recall.handles("SessionStart", &json!({"source":"compact"})));
+    assert!(recall.handles("UserPromptSubmit", &json!({"reframe_agy":true})));
     let entry = Record {
         branch: "main".into(),
         commit: "a".repeat(40),

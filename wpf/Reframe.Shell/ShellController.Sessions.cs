@@ -73,11 +73,6 @@ sealed partial class ShellController
                 GeminiStopped(stopped);
                 return;
             }
-            if (message["message"] is JsonObject reminded && (string?)reminded["event"] == "StageReminder")
-            {
-                if ((string?)reminded["sessionId"] is { } remindedId) StageReminded(remindedId);
-                return;
-            }
             // The status line input of reframe's Claude Code sessions: its rate_limits are the Claude quota, and its
             // model and effort what the thread's tile header shows.
             if (message["message"] is JsonObject hook && (string?)hook["event"] == "StatusLine")

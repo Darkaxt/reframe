@@ -90,6 +90,9 @@ impl QuotaNotes {
     }
 }
 
+/// How long a Stop may wait for the stage reminder: less than the two seconds agy's relay waits (statusline.rs).
+const REMINDER_DEADLINE: Duration = Duration::from_millis(1_500);
+
 /// Listens on 127.0.0.1 (a free port); hooks go to `sink`.
 /// `attached`: whether a reframe is attached now. An `OpenThread` asked for while none is gets 503, so the
 /// open_thread tool says it was not taken instead of that it was asked (the host does not keep it for later).
@@ -186,6 +189,29 @@ async fn serve(
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
+    if event == "Stop" && recall.may_remind(&session_id) {
+        let until = Instant::now() + REMINDER_DEADLINE;
+        let (asked, sid, pl) = (Arc::clone(recall), session_id.clone(), payload.clone());
+        let decided = tokio::task::spawn_blocking(move || asked.remind(&sid, &pl, until));
+        // Late, failed or for a client that is gone: an ordinary stop.
+        let answer = tokio::time::timeout_at(until.into(), decided).await;
+        if let Ok(Ok(Some(answer))) = answer {
+            if !hung_up(&stream).await && reply_with(&mut stream, 200, &answer.to_string()).await {
+                return Some(HookMessage {
+                    session_id,
+                    event: STAGE_REMINDER_EVENT.into(),
+                    payload,
+                });
+            }
+        } else {
+            reply(&mut stream, 200).await;
+        }
+        return Some(HookMessage {
+            session_id,
+            event,
+            payload,
+        });
+    }
     // The delete guard (deleteguard.rs) refuses a delete of a protected path or another thread's scratch.
     if event == PRE_TOOL_USE_EVENT {
         if let Some(answer) = deleteguard::check(&session_id, &payload) {
@@ -214,7 +240,7 @@ async fn serve(
             })
         }
         None => {
-            let answer = if recall.handles(&session_id, &event, &payload) {
+            let answer = if recall.handles(&event, &payload) {
                 let recall = Arc::clone(recall);
                 let sid = session_id.clone();
                 let ev = event.clone();
@@ -231,9 +257,10 @@ async fn serve(
                     .filter(|_| event == "UserPromptSubmit" && payload["reframe_agy"] != true)
                     .and_then(|q| q.answer(&session_id))
             });
-            let reminded = event == "Stop" && answer.is_some();
             match answer {
-                Some(answer) => reply_with(&mut stream, 200, &answer.to_string()).await,
+                Some(answer) => {
+                    reply_with(&mut stream, 200, &answer.to_string()).await;
+                }
                 None => reply(&mut stream, 200).await,
             }
             if event == "SessionStart" && payload["reframe_agy"] != true {
@@ -241,7 +268,7 @@ async fn serve(
             }
             Some(HookMessage {
                 session_id,
-                event: if reminded { STAGE_REMINDER_EVENT.into() } else { event },
+                event,
                 payload,
             })
         }
@@ -292,7 +319,14 @@ async fn reply(stream: &mut TcpStream, status: u16) {
     reply_with(stream, status, "{}").await;
 }
 
-async fn reply_with(stream: &mut TcpStream, status: u16, body: &str) {
+/// Whether the client closed its end already: it waited no longer for the answer.
+async fn hung_up(stream: &TcpStream) -> bool {
+    let read = tokio::time::timeout(Duration::from_millis(20), stream.peek(&mut [0u8; 1])).await;
+    matches!(read, Ok(Ok(0) | Err(_)))
+}
+
+/// Whether the answer could be written.
+async fn reply_with(stream: &mut TcpStream, status: u16, body: &str) -> bool {
     let reason = match status {
         200 => "OK",
         400 => "Bad Request",
@@ -304,8 +338,9 @@ async fn reply_with(stream: &mut TcpStream, status: u16, body: &str) {
     let response = format!(
         "HTTP/1.1 {status} {reason}\r\ncontent-type: application/json\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n{body}"
     );
-    let _ = stream.write_all(response.as_bytes()).await;
+    let written = stream.write_all(response.as_bytes()).await.is_ok();
     let _ = stream.shutdown().await;
+    written
 }
 
 fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {

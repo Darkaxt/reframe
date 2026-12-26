@@ -12,8 +12,8 @@ const LIMIT: usize = 2000;
 pub(crate) struct Recall {
     pub(super) profile: PathBuf,
     agy: Mutex<HashMap<String, Option<u64>>>,
-    /// When each thread ran commands that commit, in seconds (reminder.rs).
-    pub(super) commands: Mutex<HashMap<String, Vec<i64>>>,
+    /// The commands that commit each thread ran (reminder.rs).
+    pub(super) commands: Mutex<HashMap<String, Vec<super::reminder::Run>>>,
 }
 
 impl Recall {
@@ -27,15 +27,10 @@ impl Recall {
 
     pub(crate) fn handles(&self, id: &str, event: &str, payload: &Value) -> bool {
         let agy = payload["reframe_agy"] == true;
-        (event == "SessionStart" && (agy || payload["source"] == "compact"))
-            || (event == "UserPromptSubmit" && agy)
-            || (event == "Stop" && self.has_commit_commands(id))
+        (event == "SessionStart" && (agy || payload["source"] == "compact")) || (event == "UserPromptSubmit" && agy)
     }
 
     pub(crate) fn answer(&self, id: &str, event: &str, payload: &Value) -> Option<Value> {
-        if event == "Stop" {
-            return self.remind(id, payload).map(|text| super::reminder::answer(&text));
-        }
         let agy_start = event == "SessionStart" && payload["reframe_agy"] == true;
         let agy_pre = event == "UserPromptSubmit" && payload["reframe_agy"] == true;
         let compact = event == "SessionStart" && payload["source"] == "compact" && !agy_start;

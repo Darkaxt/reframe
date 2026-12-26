@@ -166,13 +166,6 @@ sealed partial class ShellController
         SaveWaits(record);
     }
 
-    /// <summary>A stop the host answered with the stage reminder ("StageReminder"): the thread goes on for its stage only.</summary>
-    void StageReminded(string sessionId)
-    {
-        if (Writable && State.Sessions.TryGetValue(sessionId, out var record) && record.ReportWaits is { } waits
-            && SubthreadReports.SettleReported(waits, DateTimeOffset.Now)) SaveWaits(record);
-    }
-
     static bool Stopped(string status) => status is "idle" or "ended" or "error" or "done";
 
     /// <summary>A Gemini thread's starting turn (before its first prompt or Reframe's messages go in): not its work.</summary>
@@ -230,8 +223,9 @@ sealed partial class ShellController
         SaveWaits(child);
         // Those that got no report: a message to them shortly before the stop was one (or any answer for a peer),
         // unless a newer message was written in between (its work is what the stop ends).
+        var reminded = SubthreadReports.RemindedAt(App.ProfileDir, childId);
         due.RemoveAll(w => SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
-            w.StoppedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at) : now, isPeer: w.To is not null)
+            DateTimeOffset.FromUnixTimeMilliseconds((long)SubthreadReports.DecidingStop(w.MessagedAt, w.StoppedAt ?? now.ToUnixTimeMilliseconds(), reminded)), isPeer: w.To is not null)
             && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())));
         if (due.Count == 0) return;
         var name = StateValues.SessionLabel(child.Name, child.ClaudeName, child.Cwd);

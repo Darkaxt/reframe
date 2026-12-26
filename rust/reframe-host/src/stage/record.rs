@@ -23,7 +23,9 @@ pub(super) struct Record {
     pub commit: String,
     pub updated_ms: i64,
     pub owner_epoch: u64,
-    pub reminded: bool,
+    /// The stage and update the last reminder was about (reminder.rs), and when it was given.
+    pub reminded_for: String,
+    pub reminded_ms: i64,
     pub pending: Vec<Pending>,
     pub last_error: String,
 }

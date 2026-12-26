@@ -1,3 +1,6 @@
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
 namespace Reframe.Shell.Core;
 
 /// <summary>What happened in the transcript after a child's last message to its parent when a compaction followed.</summary>
@@ -16,12 +19,26 @@ public static class SubthreadReports
     public static bool Reported(DateTimeOffset? lastMessageAt, DateTimeOffset stoppedAt, bool isPeer = false) =>
         lastMessageAt is { } at && (isPeer || stoppedAt - at <= FinalWindow);
 
-    /// <summary>The thread wanted to stop at <paramref name="stoppedAt"/> and was asked to update its stage first: a report
-    /// it had sent by then counts as at any stop, so what it does for the stage is not reported on again. True when a wait
-    /// was settled.</summary>
-    public static bool SettleReported(List<ReportWait> waits, DateTimeOffset stoppedAt) =>
-        waits.RemoveAll(w => w.Started == true && !(w.ArmedAt > w.MessagedAt)
-            && Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null, stoppedAt, isPeer: w.To is not null)) > 0;
+    /// <summary>The stop that decides whether the message sent at <paramref name="lastMessageAt"/> was the report: when the
+    /// thread wanted to stop after it but was first asked to update its stage (<paramref name="remindedAt"/>, unix ms), that
+    /// one, so what it did for the stage is not reported on again.</summary>
+    public static double DecidingStop(double? lastMessageAt, double stoppedAt, double? remindedAt) =>
+        remindedAt is { } at && at >= lastMessageAt && at < stoppedAt ? at : stoppedAt;
+
+    /// <summary>When the thread was last asked to update its stage (unix ms), from the record the host keeps in
+    /// <paramref name="profileDir"/>; null without one.</summary>
+    public static double? RemindedAt(string profileDir, string threadId)
+    {
+        try
+        {
+            var file = Path.Combine(profileDir, "stages", threadId + ".json");
+            return File.Exists(file) && (double?)JsonNode.Parse(File.ReadAllText(file))?["reminded_ms"] is > 0 and var at ? at : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException)
+        {
+            return null;
+        }
+    }
 
     /// <summary>Checks whether <paramref name="items"/> shows a compaction at or after <paramref name="messagedAt"/>
     /// (with no new user turn after it), and whether the thread used tools after that message, before or after a compaction.</summary>

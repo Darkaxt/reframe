@@ -1,3 +1,4 @@
+using System.IO;
 using Reframe.Shell.Core;
 using Xunit;
 
@@ -29,17 +30,37 @@ public class SubthreadReportsTests
     }
 
     [Fact]
-    public void A_stage_reminder_settles_only_a_report_already_sent()
+    public void A_report_before_a_stage_reminder_is_judged_by_the_stop_it_answered()
     {
-        static double Ms(DateTimeOffset at) => at.ToUnixTimeMilliseconds();
-        var reported = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddMinutes(-9)), MessagedAt = Ms(Stop.AddSeconds(-5)) };
-        var silent = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddMinutes(-9)) };
-        var note = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddMinutes(-9)), MessagedAt = Ms(Stop.AddMinutes(-8)) };
-        var askedAgain = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddSeconds(-2)), MessagedAt = Ms(Stop.AddSeconds(-5)) };
-        List<ReportWait> waits = [reported, silent, note, askedAgain];
-        Assert.True(SubthreadReports.SettleReported(waits, Stop));
-        Assert.Equal([silent, note, askedAgain], waits);
-        Assert.False(SubthreadReports.SettleReported(waits, Stop));
+        static DateTimeOffset At(double ms) => DateTimeOffset.FromUnixTimeMilliseconds((long)ms);
+        double stop = Stop.ToUnixTimeMilliseconds(), reminded = stop - 5 * 60_000, report = reminded - 5_000, note = reminded - 8 * 60_000, late = reminded + 1_000;
+        Assert.True(SubthreadReports.Reported(At(report), At(SubthreadReports.DecidingStop(report, stop, reminded))));
+        Assert.False(SubthreadReports.Reported(At(note), At(SubthreadReports.DecidingStop(note, stop, reminded))));
+        Assert.Equal(stop, SubthreadReports.DecidingStop(late, stop, reminded));
+        Assert.Equal(stop, SubthreadReports.DecidingStop(report, stop, null));
+        Assert.Equal(stop, SubthreadReports.DecidingStop(null, stop, reminded));
+        Assert.Equal(reminded - 1, SubthreadReports.DecidingStop(report, reminded - 1, reminded));
+    }
+
+    [Fact]
+    public void The_time_of_a_stage_reminder_is_read_from_the_hosts_record()
+    {
+        var profile = Directory.CreateTempSubdirectory("reframe-stage-");
+        try
+        {
+            Assert.Null(SubthreadReports.RemindedAt(profile.FullName, "t-1"));
+            var file = Path.Combine(profile.CreateSubdirectory("stages").FullName, "t-1.json");
+            File.WriteAllText(file, """{"issue":"example/roadmap#7","reminded_for":"x","reminded_ms":1798261616075}""");
+            Assert.Equal(1798261616075, SubthreadReports.RemindedAt(profile.FullName, "t-1"));
+            File.WriteAllText(file, """{"issue":"example/roadmap#7","reminded_ms":0}""");
+            Assert.Null(SubthreadReports.RemindedAt(profile.FullName, "t-1"));
+            File.WriteAllText(file, "{");
+            Assert.Null(SubthreadReports.RemindedAt(profile.FullName, "t-1"));
+        }
+        finally
+        {
+            profile.Delete(true);
+        }
     }
 
     [Fact]
