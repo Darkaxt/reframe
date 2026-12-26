@@ -54,7 +54,7 @@ public sealed class StagesPane : Border
     {
         this.reads = reads;
         viewer = () => OnScreen();
-        OnScreen = () => IsVisible && Window.GetWindow(this) is { WindowState: not WindowState.Minimized };
+        OnScreen = () => IsVisible && Window.GetWindow(this) is { WindowState: not System.Windows.WindowState.Minimized };
         reads.Add(viewer);
         reads.Changed += ReadsChanged;
         Background = B("bgBrush");
