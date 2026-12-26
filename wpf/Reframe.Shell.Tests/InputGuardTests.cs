@@ -47,6 +47,40 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void Only_an_enter_with_something_to_send_is_a_sent_prompt()
+    {
+        var id = "sends-" + Guid.NewGuid().ToString("N");
+        var sent = 0;
+        void Count(string session)
+        {
+            if (session == id) sent++;
+        }
+        InputGuard.Sent += Count;
+        try
+        {
+            InputGuard.NoteUser(id, "\r");
+            InputGuard.NoteUser(id, "x\u007f");
+            InputGuard.NoteUser(id, "\r");
+            Assert.Equal(0, sent);
+            InputGuard.NoteUser(id, "go on\r");
+            Assert.Equal(1, sent);
+            InputGuard.NoteUser(id, "\r");
+            Assert.Equal(1, sent);
+            // A prompt from the history, and one that is only an image.
+            InputGuard.NoteUser(id, "\u001b[A");
+            InputGuard.NoteUser(id, "\r");
+            InputGuard.NoteUser(id, PasteText.ImagePasteKey(windows: true));
+            InputGuard.NoteUser(id, "\r");
+            Assert.Equal(3, sent);
+        }
+        finally
+        {
+            InputGuard.Sent -= Count;
+            InputGuard.Forget(id);
+        }
+    }
+
+    [Fact]
     public void The_terminals_answers_to_the_programs_queries_are_not_the_user_writing()
     {
         var t = DateTimeOffset.Now;

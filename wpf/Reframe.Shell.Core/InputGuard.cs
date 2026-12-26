@@ -42,7 +42,8 @@ public static class InputGuard
     /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.</summary>
     public static void NoteUser(string sessionId, string data) => NoteUser(sessionId, data, DateTimeOffset.Now);
 
-    /// <summary>The user sent something (Enter) in a session: raised on the thread that noted it, after the note.</summary>
+    /// <summary>The user sent a prompt (Enter with something in it) in a session: raised on the thread that noted it, after
+    /// the note. Enter on an empty prompt sends nothing.</summary>
     public static event Action<string>? Sent;
 
     public static void NoteUser(string sessionId, string data, DateTimeOffset now)
@@ -112,6 +113,8 @@ public static class InputGuard
                     }
                     // Alt+key; Alt+Enter is a new line in the prompt.
                     if (next == '\r') draft.Chars++;
+                    // Alt+V pastes an image (PasteText.ImagePasteKey): a prompt of its own.
+                    else if (next is 'v' or 'V') draft.Unknown = true;
                     i++;
                     continue;
                 }
@@ -121,7 +124,7 @@ public static class InputGuard
                     case '\r':
                         // Sent: the prompt is empty again.
                         SentAt[sessionId] = now;
-                        sent = true;
+                        sent |= draft.Chars > 0 || draft.Unknown;
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
@@ -133,7 +136,7 @@ public static class InputGuard
                     case '\u007f' or '\b':
                         draft.Chars = Math.Max(0, draft.Chars - 1);
                         break;
-                    case '\u0017':
+                    case '\u0017' or '\u0016':
                         draft.Unknown = true;
                         break;
                     case '\n':
