@@ -48,15 +48,16 @@ impl Run {
         };
         let checkout = plain(&checkout.to_string_lossy());
         let checkout = checkout.trim_end_matches('/');
+        let named = |folder: &str| {
+            cwd.strip_prefix(folder)
+                .is_some_and(|below| below.is_empty() || below.starts_with('/'))
+                || names(text, folder)
+        };
         // Git Bash writes `E:/` as `/e/`.
         let unix = checkout
             .split_once(":/")
             .map(|(drive, rest)| format!("/{drive}/{rest}"));
-        [Some(checkout), unix.as_deref()].into_iter().flatten().any(|checkout| {
-            cwd.strip_prefix(checkout)
-                .is_some_and(|below| below.is_empty() || below.starts_with('/'))
-                || names(text, checkout)
-        })
+        named(checkout) || unix.is_some_and(|folder| named(&folder))
     }
 }
 
