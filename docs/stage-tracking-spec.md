@@ -19,6 +19,7 @@ project stands. Status and progress live in the milestone "Stage tracking", not 
   cache and an outbox, and can be rebuilt from the issue.
 - R1.2 The format is plain Markdown that a person or an agent outside Reframe can read and edit with `gh`. An edit made
   outside Reframe is kept: Reframe replaces only the `## Current state` section and the checkboxes it is told to tick.
+  An edit that lands while Reframe writes may be overwritten for a moment, but is found and put back by the same call.
 
 **R2. One tool, `update_stage`, for every thread Reframe starts (Claude, GPT, Gemini).**
 - R2.1 It takes a stage issue (`owner/repo#number`, or a number with the repository's folder) once; later calls use the

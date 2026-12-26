@@ -18,8 +18,13 @@ Requirements are in [the specification](stage-tracking-spec.md). Status is in th
 - Claude and GPT threads: `spawn_plan.rs` adds an HTTP `SessionStart` hook with matcher `compact`; `hooks.rs` answers it
   with `additionalContext`. The event must not reach the shell as agy's `SessionStart` does.
 - Gemini threads: `agyhook.rs` passes the host's answer to `PreInvocation` on as an `injectSteps` message. agy reports no
-  compaction, so first find a sign of it (its transcript, or `initialNumSteps` falling). Without one, give the note at the
-  first model call after a start and then every 3 hours, as the quota line does.
+  compaction in its hooks, but its transcript (`transcriptPath`) gets a line with `type` `CHECKPOINT` and `source`
+  `SYSTEM` at each one: in a real conversation all 39 cut the context from about 510,000 tokens to 21,000-43,000. At a
+  `PreInvocation`, look for one with a newer `step_index` than the last handled, in the end of the file only (it can be
+  over 50 MB). Give the note also at the first model call after a start, which covers a line that is written late.
+- An edit made during a write: GitHub has no conditional update for issues, but GraphQL `userContentEdits` lists each
+  revision with its time, and `diff` holds its whole body. After writing, the revision before ours must be the body that
+  was read. If it is not, apply our change to that revision and write again (at most 3 times, then say so).
 - The outbox is sent at the next `update_stage` of any thread and when the host handles a `Stop`, off the hook's answer.
 
 Produces for S2: the stage record with branch, commit and time of the last update, and `reminded`. For S3: the list of
