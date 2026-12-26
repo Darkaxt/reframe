@@ -420,7 +420,7 @@ fn hook_settings_json(
         hooks.insert(
             "SessionStart".into(),
             json!([{ "matcher": "compact", "hooks": [{
-            "type": "command", "command": format!("\"{relay}\" {STAGE_RECALL_ARG} {url} {token}"), "timeout": 1,
+            "type": "command", "command": format!("\"{relay}\" {STAGE_RECALL_ARG} {url} {token}"), "timeout": 5,
         }] }]),
         );
     }

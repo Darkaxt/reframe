@@ -97,7 +97,11 @@ pub(super) fn apply(
         for evidence in args.met.values() {
             guard::check("met", evidence, names).map_err(Error::Refused)?;
         }
-        facts.retain(|field, value| guard::check(field, value, names).is_ok());
+        for (field, value) in &mut facts {
+            if guard::check(field, value, names).is_err() {
+                value.clear();
+            }
+        }
     }
     entry.body = issue.write_body(gh, id, |old, receipt| {
         let mut edits = facts.clone();

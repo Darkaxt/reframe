@@ -68,14 +68,11 @@ pub(super) fn collect(
     entry.updated_ms = pending.queued_ms;
     entry.reminded = false;
     facts.insert("Updated".into(), updated(pending.queued_ms));
-    if !entry.branch.is_empty() {
-        facts.insert("Branch".into(), entry.branch.clone());
-    }
+    // The three belong together: an empty value removes the line an earlier commit left.
     if let Some(short) = entry.commit.get(..12) {
+        facts.insert("Branch".into(), entry.branch.clone());
         facts.insert("Commit".into(), short.to_owned());
-        if let Some(ci) = ci(gh, issue, &entry.commit) {
-            facts.insert("CI".into(), ci.into());
-        }
+        facts.insert("CI".into(), ci(gh, issue, &entry.commit).unwrap_or_default().into());
     }
     if let Some(verdict) = crate::audit::stage_verdict(profile, &entry.checkout) {
         facts.insert("Audit".into(), verdict);

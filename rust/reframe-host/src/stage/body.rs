@@ -126,7 +126,7 @@ fn criterion(line: &str) -> Option<(usize, &str)> {
 }
 
 fn id(caption: &str) -> Option<&str> {
-    let token = caption.split_whitespace().next()?.trim_matches('`');
+    let token = caption.split_whitespace().next()?.trim_matches(['`', '*', ':']);
     let letters = token.bytes().take_while(u8::is_ascii_alphabetic).count();
     let rest = &token[letters..];
     let digits = rest.strip_prefix('-').unwrap_or(rest);
@@ -187,7 +187,7 @@ mod tests {
 
     #[test]
     fn recognizes_nested_and_positional_criteria_except_in_state_and_fences() {
-        let body = "- [x] `AC-3` ordered\n## Objective\n    + [ ] no explicit identifier\n## Current state\n- [ ] ignored\n## Other\n```\n- [ ] ignored\n```\n1. [ ] XY22.4 ordered\n";
+        let body = "- [x] `AC-3` ordered\n## Objective\n    + [ ] no explicit identifier\n## Current state\n- [ ] ignored\n## Other\n```\n- [ ] ignored\n```\n1. [ ] **XY22.4:** ordered\n";
         let criteria = criteria(body).map(|(id, _, open)| (id, open)).collect::<Vec<_>>();
         assert_eq!(
             criteria,

@@ -82,6 +82,19 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
     }
     push(&mut output, &mut cut, &next.join("\n"), 225);
     push(&mut output, &mut cut, &waiting.join("\n"), 155);
+    let mut tail = String::new();
+    for decision in entry.decisions.iter().rev().take(3) {
+        push(&mut tail, &mut cut, &format!("Decision: {decision}"), 140);
+    }
+    if newer {
+        push(
+            &mut tail,
+            &mut cut,
+            "Commits newer than the last stage update exist.",
+            50,
+        );
+    }
+    push(&mut tail, &mut cut, state.join("\n").trim(), 160);
     let criteria = body::criteria(&entry.body)
         .filter_map(|(id, text, open)| {
             if !open {
@@ -99,19 +112,13 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
     } else {
         format!("Unticked:\n{}", criteria.join("\n"))
     };
-    push(&mut output, &mut cut, &criteria, 375);
-    for decision in entry.decisions.iter().rev().take(3) {
-        push(&mut output, &mut cut, &format!("Decision: {decision}"), 140);
+    // The criteria get what the other parts leave, so a stage with many of them still names most.
+    let budget = LIMIT - 60 - output.chars().count() - tail.chars().count();
+    push(&mut output, &mut cut, &criteria, budget);
+    if !tail.is_empty() {
+        output.push('\n');
+        output.push_str(&tail);
     }
-    if newer {
-        push(
-            &mut output,
-            &mut cut,
-            "Commits newer than the last stage update exist.",
-            50,
-        );
-    }
-    push(&mut output, &mut cut, state.join("\n").trim(), 160);
     if cut {
         output.push_str("\n[Stage note cut; see issue link above.]");
     }
