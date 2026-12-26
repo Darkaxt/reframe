@@ -396,5 +396,20 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     assert_eq!(posts[2]["model"], "gpt-6.2-sol");
     assert_eq!(posts[2]["why"], "OpenAI: image");
 
+    // A worker the user moved to the top level is a manager: it may open workers.
+    write_threads(json!([
+        { "id": "w_self", "name": "Promoted", "provider": "claude", "openedBy": "m1", "parent": null, "role": "worker", "status": "busy" },
+    ]));
+    request(
+        &worker_caller,
+        &json!({ "name": "Own", "brief_file": brief.to_str().unwrap() }),
+        None,
+        &mut Vec::new(),
+        &mut healthy_quota.clone(),
+        &mut |_| true,
+        now_ms,
+    )
+    .unwrap();
+
     std::fs::remove_dir_all(&dir).unwrap();
 }

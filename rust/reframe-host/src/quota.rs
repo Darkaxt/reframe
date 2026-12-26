@@ -91,7 +91,10 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
         if window["status"] != "current" || window["bucket"].as_str().is_some_and(|b| b != bucket) {
             continue;
         }
-        let remaining = window["remainingPercent"].as_f64().unwrap_or(0.0);
+        // A window without a figure is no reading: neither full nor used up.
+        let Some(remaining) = window["remainingPercent"].as_f64() else {
+            continue;
+        };
         let resets_at = seconds(&window["resetsAt"]);
         let minutes = window["windowMinutes"].as_f64().unwrap_or(0.0);
         if minutes > WEEKLY_MINUTES {

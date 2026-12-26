@@ -39,14 +39,6 @@ pub fn default_model(provider: &str) -> &'static str {
         .unwrap_or("opus")
 }
 
-fn family_label(provider: &str) -> &'static str {
-    match provider {
-        "claude" => "Claude",
-        "gemini" => "Gemini",
-        _ => "OpenAI",
-    }
-}
-
 pub fn tool() -> Value {
     json!({
         "name": "request_worker",
@@ -261,7 +253,7 @@ pub fn request(
                 );
             }
             let model = model.unwrap_or_else(|| default_model(p));
-            Some((p, model, format!("{}: {reason}", family_label(p))))
+            Some((p, model, format!("{}: {reason}", threads::family_of(p))))
         }
         (Some(_), _, None) => {
             return Err(
@@ -285,7 +277,8 @@ pub fn request(
         .iter()
         .find(|t| field(t, "id") == tasks.session_id)
         .ok_or("This thread is not in Reframe's thread list yet; try again in a moment.")?;
-    if field(me, "role") == "worker" {
+    // One the user moved to the top level is a manager, as for request_audit.
+    if field(me, "role") == "worker" && me.get("parent").is_none_or(Value::is_string) {
         return Err("A worker thread cannot open workers.".into());
     }
 

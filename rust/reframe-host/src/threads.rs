@@ -437,7 +437,7 @@ fn tool(catalog: Option<&Catalog>) -> Value {
     })
 }
 
-fn family_of(provider: &str) -> &'static str {
+pub(crate) fn family_of(provider: &str) -> &'static str {
     match provider {
         "claude" => "Claude",
         "gemini" => "Gemini",
@@ -472,12 +472,16 @@ pub(crate) fn open(
         Some(p @ ("openai" | "claude" | "gemini")) => p,
         _ => return text_result(true, "Choose the provider: openai, claude or gemini."),
     };
+    // Another folder is taken only when the new thread's client already trusts it (the shell checks): any other would
+    // stop at Claude Code's or agy's workspace prompt, so the shell opens it in this thread's folder then and says so.
     let folder = text("folder");
+    // Advertised as reasoning_effort: Claude Code does not show an MCP tool a parameter called effort.
     let effort = match text("reasoning_effort").or_else(|| text("effort")) {
         None => None,
         Some(e @ ("low" | "medium" | "high" | "xhigh" | "max")) => Some(e),
         Some(_) => return text_result(true, "effort is one of low, medium, high, xhigh or max."),
     };
+    // Refused here, where the caller sees it at once: agy would run its default in place of a model it does not have.
     if let Some(why) = refusal(catalog, provider, text("model")) {
         return text_result(true, &format!("The thread \"{name}\" was not opened: {why}"));
     }
@@ -548,9 +552,9 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
 const MESSAGING: &str = "To give another Reframe thread a message (Claude, ChatGPT or Gemini, running or ended), use \
     message_thread with its name; an ended thread gets it when it next starts, or now with wake: true. A message \
     starting with \"[message from the Reframe thread ...]\" came that way: answer with message_thread to that name \
-    when an answer is wanted. To see what another thread has been doing, use read_thread. To hand work to another \
-    model (GPT, Gemini or another Claude), open a thread with open_thread: its tool description says how. In a Claude \
-    or ChatGPT thread, the conversation before its last compaction is moved out of the transcript into \
+    when an answer is wanted. To see what another thread has been doing, use read_thread. To hand bounded \
+    work to a worker, use request_worker: Reframe picks the provider by quota. Any other thread (one the user asked \
+    for, a service thread, a reviewer) is opened with open_thread. In a Claude or ChatGPT thread, the conversation before its last compaction is moved out of the transcript into \
     <projects folder>/<project>/<session id>/history/history.jsonl (the session id is $CLAUDE_CODE_SESSION_ID), the \
     lines as they were; index.md beside it lists each earlier turn with its time and line there. Grep or read it when \
     you need something from before the compaction.";
