@@ -137,6 +137,19 @@ fn chatgpt_threads_compact_at_their_models_codex_window() {
 }
 
 #[test]
+fn stage_recall_http_hook_only_matches_compaction() {
+    let settings: Value =
+        serde_json::from_str(&hook_settings_json(4100, "tok", "thread", None, None, Map::new())).unwrap();
+    let start = &settings["hooks"]["SessionStart"][0];
+    assert_eq!(start["matcher"], "compact");
+    assert_eq!(start["hooks"][0]["type"], "http");
+    assert_eq!(
+        start["hooks"][0]["url"],
+        "http://127.0.0.1:4100/hook/thread/SessionStart"
+    );
+}
+
+#[test]
 fn messages_to_other_threads_are_tagged_by_the_host() {
     let hook = message_tag_hook("C:/h/reframe-host.exe", None);
     let content: Value = serde_json::from_str(&hook_settings_json(

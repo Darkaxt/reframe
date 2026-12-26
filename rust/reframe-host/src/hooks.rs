@@ -96,7 +96,9 @@ pub async fn start(
     sink: UnboundedSender<HookMessage>,
     attached: Arc<AtomicBool>,
     quota: Option<Arc<QuotaNotes>>,
+    profile: PathBuf,
 ) -> std::io::Result<u16> {
+    let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
@@ -105,8 +107,13 @@ pub async fn start(
                 continue;
             };
             let (token, sink, attached, quota) = (token.clone(), sink.clone(), attached.clone(), quota.clone());
+            let (recall, profile) = (recall.clone(), profile.clone());
             tokio::spawn(async move {
-                if let Some(message) = serve(stream, &token, &attached, quota.as_deref()).await {
+                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall).await {
+                    if message.event == "Stop" {
+                        // The reply is already on the wire. GitHub never gates a client hook.
+                        tokio::task::spawn_blocking(move || crate::stage::flush(&profile));
+                    }
                     let _ = sink.send(message);
                 }
             });
@@ -121,6 +128,7 @@ async fn serve(
     token: &str,
     attached: &AtomicBool,
     quota: Option<&QuotaNotes>,
+    recall: &crate::stage::Recall,
 ) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -203,12 +211,17 @@ async fn serve(
             })
         }
         None => {
-            match quota
-                .filter(|_| event == "UserPromptSubmit")
-                .and_then(|q| q.answer(&session_id))
-            {
+            let answer = recall.answer(&session_id, &event, &payload).or_else(|| {
+                quota
+                    .filter(|_| event == "UserPromptSubmit" && payload["reframe_agy"] != true)
+                    .and_then(|q| q.answer(&session_id))
+            });
+            match answer {
                 Some(answer) => reply_with(&mut stream, 200, &answer.to_string()).await,
                 None => reply(&mut stream, 200).await,
+            }
+            if event == "SessionStart" && payload["reframe_agy"] != true {
+                return None;
             }
             Some(HookMessage {
                 session_id,

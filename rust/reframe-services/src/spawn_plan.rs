@@ -414,6 +414,14 @@ fn hook_settings_json(
             }] }]),
         );
     }
+    hooks.insert(
+        "SessionStart".into(),
+        json!([{ "matcher": "compact", "hooks": [{
+        "type": "http",
+        "url": format!("http://127.0.0.1:{port}/hook/{id}/SessionStart"),
+        "headers": { HOOK_TOKEN_HEADER: token },
+    }] }]),
+    );
     // CronCreate: the host tags each job with this thread, and hands one fired in another thread to its own
     // (reframe-host's cron.rs).
     let mut pre = match message_tag {

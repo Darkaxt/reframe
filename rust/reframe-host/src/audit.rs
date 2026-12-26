@@ -196,7 +196,7 @@ fn profile(tasks: &Tasks) -> PathBuf {
     tasks.dir.parent().unwrap_or(&tasks.dir).to_path_buf()
 }
 
-fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
+pub(crate) fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
     let file = dir.join("threads.json");
     let text = std::fs::read_to_string(&file)
         .map_err(|e| format!("Reframe's thread list {} could not be read ({e}).", file.display()))?;
@@ -582,9 +582,10 @@ fn last_authorized(history: &[(Value, Option<Value>)]) -> Option<String> {
 
 /// The repository's open `audit` issues as brief lines (the auditor rechecks them), or why they could not be read.
 fn open_issues(repo_dir: &str) -> Result<String, String> {
-    let mut command = std::process::Command::new("gh");
-    command
-        .args([
+    use crate::cli_request::{self, Error};
+    let out = cli_request::run(
+        "gh",
+        &[
             "issue",
             "list",
             "--label",
@@ -595,52 +596,16 @@ fn open_issues(repo_dir: &str) -> Result<String, String> {
             "200",
             "--json",
             "number,title,labels",
-        ])
-        .current_dir(repo_dir)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-    }
-    let mut child = command.spawn().map_err(|e| format!("gh unavailable: {e}"))?;
-    // Read on threads, so a full pipe cannot stall gh while it is waited for.
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let deadline = std::time::Instant::now() + GH_TIMEOUT;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(std::time::Duration::from_millis(100))
-            }
-            Ok(None) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(format!("gh did not answer within {} seconds", GH_TIMEOUT.as_secs()));
-            }
-            Err(e) => return Err(format!("gh could not be waited for: {e}")),
-        }
-    };
-    let out = stdout.join().unwrap_or_default();
-    if !status.success() {
-        let err = String::from_utf8_lossy(&stderr.join().unwrap_or_default()).to_string();
-        return Err(err.trim().lines().last().unwrap_or("gh failed").to_string());
-    }
+        ],
+        Some(Path::new(repo_dir)),
+        GH_TIMEOUT,
+    )
+    .map_err(|error| match error {
+        Error::Offline => "Could not reach GitHub".into(),
+        Error::Refused(text) => text,
+    })?;
     let issues: Vec<Value> = serde_json::from_slice(&out).map_err(|e| format!("gh answered no JSON ({e})"))?;
     Ok(issues_text(&issues))
-}
-
-fn drain<R: std::io::Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<Vec<u8>> {
-    std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_end(&mut bytes);
-        }
-        bytes
-    })
 }
 
 /// Sends a request to the shell as the thread tools do.
@@ -675,7 +640,21 @@ fn issues_text(issues: &[Value]) -> String {
 }
 
 /// A UTC time (seconds) as RFC 5545's `YYYYMMDDTHHMMSSZ`.
-fn utc_stamp(seconds: f64) -> String {
+pub(crate) fn stage_verdict(profile: &Path, checkout: &Path) -> Option<String> {
+    let folder = checkout.to_str()?;
+    if folder.is_empty() {
+        return None;
+    }
+    let entries = ledger_entries(profile);
+    entries
+        .iter()
+        .filter(|e| e["kind"] == "request" && field(e, "checkout") == folder)
+        .filter_map(|request| answer(&entries, request))
+        .max_by_key(|verdict| verdict["at"].as_i64().unwrap_or(0))
+        .map(|verdict| format!("{} at {}", field(verdict, "verdict"), field(verdict, "head")))
+}
+
+pub(crate) fn utc_stamp(seconds: f64) -> String {
     let total = seconds.max(0.0) as i64;
     let (days, rest) = (total.div_euclid(86_400), total.rem_euclid(86_400));
     // Howard Hinnant's civil_from_days.
@@ -791,7 +770,7 @@ pub fn request(
     let record = |decision: &str, seat: Option<&Seat>, auditor: Option<&Value>| {
         let entry = json!({
             "kind": "request", "id": id, "at": now_ms, "manager": tasks.session_id, "managerName": field(me, "name"),
-            "project": project, "head": head, "base": base, "decision": decision,
+            "project": project, "head": head, "base": base, "decision": decision, "checkout": text("repo_dir"),
             "auditor": auditor.map(|a| field(a, "name")), "auditorId": auditor.map(|a| field(a, "id")),
             "provider": seat.map(|s| s.provider), "model": seat.map(|s| s.model),
         });

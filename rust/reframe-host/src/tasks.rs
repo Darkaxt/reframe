@@ -290,6 +290,27 @@ fn load(dir: &Path) -> Option<Fields> {
     parse(&std::fs::read_to_string(dir.join(FILE)).ok()?)
 }
 
+pub(crate) fn stage_task(dir: &Path, owner: &str, issue: &str, url: &str) -> Option<String> {
+    let mut tasks: Vec<_> = std::fs::read_dir(dir).ok()?.filter_map(Result::ok).collect();
+    tasks.sort_by_key(|entry| entry.file_name());
+    tasks.into_iter().find_map(|entry| {
+        let fields = load(&entry.path())?;
+        let get = |key| fields.get(key).and_then(Field::text).unwrap_or_default();
+        let prompt = get("prompt");
+        let names = |needle: &str| {
+            !needle.is_empty()
+                && prompt
+                    .match_indices(needle)
+                    .any(|(start, hit)| !prompt[start + hit.len()..].starts_with(|c: char| c.is_ascii_digit()))
+        };
+        if get("target_thread_id") == owner && get("status") == "ACTIVE" && (names(issue) || names(url)) {
+            entry.file_name().into_string().ok()
+        } else {
+            None
+        }
+    })
+}
+
 /// The tools: `schedule_task`, `list_tasks`, `update_task`, `delete_task`.
 pub struct Tasks {
     pub dir: PathBuf,

@@ -1,0 +1,195 @@
+//! GitHub is authoritative; snapshots are only for recall and queued writes.
+
+use std::path::Path;
+use std::time::Duration;
+
+use serde_json::Value;
+
+use crate::cli_request::{self, Error};
+
+pub(super) trait Gh {
+    fn json(&self, args: &[&str], checkout: Option<&Path>) -> Result<Value, Error>;
+}
+
+pub(super) struct Cli;
+impl Gh for Cli {
+    fn json(&self, args: &[&str], checkout: Option<&Path>) -> Result<Value, Error> {
+        let bytes = cli_request::run("gh", args, checkout, Duration::from_secs(12))?;
+        if bytes.is_empty() {
+            return Ok(Value::Null);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| Error::Refused("GitHub CLI returned invalid JSON".into()))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub(super) struct Issue<'a> {
+    pub repo: &'a str,
+    pub owner: &'a str,
+    pub name: &'a str,
+    pub number: &'a str,
+}
+
+impl<'a> Issue<'a> {
+    pub fn parse(reference: &'a str) -> Option<Self> {
+        let (repo, number) = reference.split_once('#')?;
+        let (owner, name) = repo.split_once('/')?;
+        let good = |part: &str| {
+            !part.is_empty()
+                && part != "."
+                && part != ".."
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+        };
+        if !good(owner)
+            || !good(name)
+            || !number.bytes().all(|b| b.is_ascii_digit())
+            || number.parse::<u64>().ok()? == 0
+        {
+            return None;
+        }
+        Some(Self {
+            repo,
+            owner,
+            name,
+            number,
+        })
+    }
+
+    pub fn endpoint(&self) -> String {
+        format!("repos/{}/issues/{}", self.repo, self.number)
+    }
+
+    pub fn read(&self, gh: &impl Gh) -> Result<Value, Error> {
+        gh.json(&["api", &self.endpoint()], None)
+    }
+
+    pub fn public(&self, gh: &impl Gh) -> Result<bool, Error> {
+        let repo = gh.json(&["api", &format!("repos/{}", self.repo)], None)?;
+        match repo["visibility"].as_str() {
+            Some("private" | "internal") => Ok(false),
+            Some("public") => Ok(true),
+            _ => Err(Error::Refused("Repository visibility could not be verified".into())),
+        }
+    }
+
+    pub fn comments(&self, gh: &impl Gh) -> Result<Vec<Value>, Error> {
+        let reply = gh.json(
+            &[
+                "api",
+                "--paginate",
+                "--slurp",
+                &format!("{}/comments?per_page=100", self.endpoint()),
+            ],
+            None,
+        )?;
+        reply
+            .as_array()
+            .map(|pages| pages.iter().filter_map(Value::as_array).flatten().cloned().collect())
+            .ok_or_else(|| Error::Refused("GitHub returned no comment list".into()))
+    }
+
+    fn revisions(&self, gh: &impl Gh) -> Result<Vec<String>, Error> {
+        const QUERY: &str = "query($owner:String!,$repo:String!,$id:Int!) { repository(owner:$owner,name:$repo) { issue(number:$id) { userContentEdits(first:12) { nodes { diff } } } } }";
+        let reply = gh.json(
+            &[
+                "api",
+                "graphql",
+                "-f",
+                &format!("query={QUERY}"),
+                "-f",
+                &format!("owner={}", self.owner),
+                "-f",
+                &format!("repo={}", self.name),
+                "-F",
+                &format!("id={}", self.number),
+            ],
+            None,
+        )?;
+        reply["data"]["repository"]["issue"]["userContentEdits"]["nodes"]
+            .as_array()
+            .and_then(|nodes| nodes.iter().map(|node| node["diff"].as_str().map(normalize)).collect())
+            .ok_or_else(|| Error::Refused("GitHub issue edit history could not be read".into()))
+    }
+
+    pub fn write_body(
+        &self,
+        gh: &impl Gh,
+        receipt: &str,
+        edit: impl Fn(&str, &str) -> Result<String, Error>,
+    ) -> Result<String, Error> {
+        let prefix = format!("<!-- reframe-stage:{receipt}:update:");
+        let mut restore = None;
+        for _ in 0..3 {
+            let current = self.read(gh)?;
+            if current["state"] != "open" {
+                return Err(Error::Refused("Issue closed while updating".into()));
+            }
+            let current = current["body"].as_str().unwrap_or_default();
+            let preimage = digest(current);
+            let base = match restore.take() {
+                Some((previous, overwritten)) if normalize(current) == previous => overwritten,
+                _ => {
+                    if let Some(expected) = current
+                        .split_once(&prefix)
+                        .and_then(|(_, suffix)| suffix.split_once(" -->").map(|(digest, _)| digest))
+                    {
+                        // The previous process might have lost the response after GitHub applied its PATCH.
+                        let revisions = self.revisions(gh)?;
+                        let marker = format!("{prefix}{expected} -->");
+                        let written = revisions.iter().rposition(|revision| revision.contains(&marker));
+                        let Some(previous) = written.and_then(|index| revisions.get(index + 1)) else {
+                            return Err(Error::Refused(
+                                "Cannot verify the predecessor of the queued issue edit".into(),
+                            ));
+                        };
+                        if digest(previous) == expected {
+                            return Ok(current.into());
+                        }
+                        previous.to_owned()
+                    } else {
+                        current.to_owned()
+                    }
+                }
+            };
+            let marker = format!("{prefix}{preimage} -->");
+            let body = edit(&base, &marker)?;
+            if normalize(&body) == normalize(current) {
+                return Ok(body);
+            }
+            gh.json(
+                &["api", "-X", "PATCH", &self.endpoint(), "-f", &format!("body={body}")],
+                None,
+            )?;
+            let revisions = self.revisions(gh)?;
+            let Some(previous) = predecessor(&revisions, &body) else {
+                return Err(Error::Refused(
+                    "Body was written but its predecessor could not be verified".into(),
+                ));
+            };
+            if previous == normalize(current) {
+                return Ok(body);
+            }
+            restore = Some((normalize(&body), previous.to_owned()));
+        }
+        Err(Error::Refused(
+            "Issue body changed concurrently through three attempts; inspect its edit history before retrying".into(),
+        ))
+    }
+}
+
+fn predecessor<'a>(revisions: &'a [String], written: &str) -> Option<&'a str> {
+    let written = normalize(written);
+    let index = revisions.iter().position(|revision| *revision == written)?;
+    revisions.get(index + 1).map(String::as_str)
+}
+
+fn digest(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(normalize(text).as_bytes()))
+}
+
+fn normalize(text: &str) -> String {
+    text.replace("\r\n", "\n")
+}

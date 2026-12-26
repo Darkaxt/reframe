@@ -31,6 +31,7 @@ pub fn translate(event: &str, input: &Value) -> Option<(&'static str, Value)> {
         "cwd": text("cwd"),
         "model": text("modelName"),
         "hook_event_name": host_event,
+        "reframe_agy": true,
     });
     // A Stop while agy's background tasks go on (not fully idle): its turn ended at its prompt, which takes a message,
     // but the work is not done yet (reframe-sessions: idle with background work, no `done`).
@@ -107,6 +108,16 @@ pub fn guard_answer(host: &Value, fallback: &str) -> Value {
     json!({ "decision": fallback })
 }
 
+fn recall_answer(reply: &Value) -> Value {
+    match reply
+        .pointer("/hookSpecificOutput/additionalContext")
+        .and_then(Value::as_str)
+    {
+        Some(note) => json!({"injectSteps": [{"ephemeralMessage": note}]}),
+        None => json!({}),
+    }
+}
+
 pub fn run(args: &[String]) -> i32 {
     let mut input = Vec::new();
     let _ = std::io::stdin().take(MAX_INPUT).read_to_end(&mut input);
@@ -128,7 +139,14 @@ pub fn run(args: &[String]) -> i32 {
                 }
             }
         } else if let Some((host_event, body)) = translate(event, &parsed).filter(|_| !is_subagent(&parsed)) {
-            let _ = crate::statusline::post(&format!("{base}{host_event}"), token, body.to_string().as_bytes());
+            let url = format!("{base}{host_event}");
+            if event == "PreInvocation" {
+                if let Some(reply) = crate::statusline::post_for_answer(&url, token, body.to_string().as_bytes()) {
+                    answer = recall_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null));
+                }
+            } else {
+                let _ = crate::statusline::post(&url, token, body.to_string().as_bytes());
+            }
         }
     }
     println!("{answer}");
@@ -140,6 +158,16 @@ mod tests {
     use super::*;
     use reframe_sessions::{Lookup, Notify, Status, Tracker};
     use std::path::Path;
+
+    #[test]
+    fn gemini_recall_translates_only_the_stage_note() {
+        let payload = json!({"hookSpecificOutput":{"additionalContext":"Stage: synthetic"}});
+        assert_eq!(
+            recall_answer(&payload),
+            json!({"injectSteps":[{"ephemeralMessage":"Stage: synthetic"}]})
+        );
+        assert_eq!(recall_answer(&json!({})), json!({}));
+    }
 
     const AGY_FIXTURES: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/formats/agy");
     const CONVERSATION: &str = "33333333-3333-4333-8333-333333333333";
