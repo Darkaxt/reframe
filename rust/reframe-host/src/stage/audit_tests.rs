@@ -466,6 +466,41 @@ fn closed_issue_with_body_marker_completes_missing_comments_and_labels() {
     }
 }
 
+// #610
+#[test]
+fn a_comment_refused_on_a_closed_unverified_done_names_every_step() {
+    for (refused, outcome) in [
+        (
+            1,
+            "Written but not verified: body. Not written: decision, evidence (R1), status (done).",
+        ),
+        (
+            2,
+            "Written: decision. Written but not verified: body. Not written: evidence (R1), status (done).",
+        ),
+    ] {
+        let profile = Profile::new();
+        let gh = ScriptedGh::default();
+        gh.lose_body_reply.set(true);
+        let update = json!({
+            "issue":ISSUE,
+            "decision":{"text":"Ship","reason":"Verified"},
+            "met":{"R1":"passed"},
+            "status":"done"
+        });
+        handle(&profile.0, "first", &update, &gh).unwrap();
+        gh.offline.set(false);
+        gh.closed.set(true);
+        gh.fail_history.set(true);
+        gh.fail_comment_at.set(refused);
+        let reply = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+        assert!(
+            reply.contains("edit history") && reply.contains(&format!("comment rejected. {outcome}")),
+            "{reply}"
+        );
+    }
+}
+
 // #609
 #[test]
 fn partial_write_refusal_keeps_cache_and_reports_written_and_remaining() {

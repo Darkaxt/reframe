@@ -217,7 +217,7 @@ pub(super) fn apply(
         record_written(&mut written, &mut planned, "body");
     }
     let sent = match refusal {
-        Some(text) => Err(wrap_partial(Error::Refused(text), &written, &planned)),
+        Some(text) => Err(Error::Refused(text)),
         None => post_comments(
             gh,
             issue,
@@ -233,8 +233,7 @@ pub(super) fn apply(
             let Some(status) = args.status else {
                 return Ok(());
             };
-            set_status(gh, issue, entry, status, &mut perms)
-                .map_err(|error| wrap_partial(error, &written, &planned))?;
+            set_status(gh, issue, entry, status, &mut perms)?;
             entry.open = status != Status::Done;
             entry.blocked = status == Status::Blocked;
             written.append(&mut planned);
@@ -243,8 +242,10 @@ pub(super) fn apply(
     };
     match (sent, unverified) {
         (Ok(()), Some(warning)) => Err(outcome(&warning, &written, true, &planned)),
-        (Err(Error::Refused(text)), Some(warning)) => Err(Error::Refused(format!("{warning}. {text}"))),
-        (sent, _) => sent,
+        (Err(Error::Refused(text)), Some(warning)) => {
+            Err(outcome(&format!("{warning}. {text}"), &written, true, &planned))
+        }
+        (sent, _) => sent.map_err(|error| wrap_partial(error, &written, &planned)),
     }
 }
 
@@ -400,7 +401,7 @@ fn post_comments(
             &receipt,
             perms,
         ) {
-            return Err(wrap_partial(error, written, planned));
+            return Err(error);
         }
         record_written(written, planned, "decision");
         if !entry.decisions.last().is_some_and(|last| last == &text) {
@@ -417,7 +418,7 @@ fn post_comments(
             &receipt,
             perms,
         ) {
-            return Err(wrap_partial(error, written, planned));
+            return Err(error);
         }
         record_written(written, planned, &format!("evidence ({criterion})"));
     }
