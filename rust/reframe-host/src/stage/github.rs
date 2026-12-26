@@ -8,13 +8,26 @@ use serde_json::Value;
 use crate::cli_request::{self, Error};
 
 pub(super) trait Gh {
-    fn json(&self, args: &[&str], checkout: Option<&Path>) -> Result<Value, Error>;
+    fn request(&self, args: &[&str], checkout: Option<&Path>, input: Option<&Value>) -> Result<Value, Error>;
+
+    fn json(&self, args: &[&str], checkout: Option<&Path>) -> Result<Value, Error> {
+        self.request(args, checkout, None)
+    }
+
+    fn body(&self, method: &str, endpoint: &str, body: &str) -> Result<Value, Error> {
+        self.request(
+            &["api", "-X", method, endpoint, "--input", "-"],
+            None,
+            Some(&serde_json::json!({"body": body})),
+        )
+    }
 }
 
 pub(super) struct Cli;
 impl Gh for Cli {
-    fn json(&self, args: &[&str], checkout: Option<&Path>) -> Result<Value, Error> {
-        let bytes = cli_request::run("gh", args, checkout, Duration::from_secs(12))?;
+    fn request(&self, args: &[&str], checkout: Option<&Path>, input: Option<&Value>) -> Result<Value, Error> {
+        let input = input.map(|value| value.to_string().into_bytes());
+        let bytes = cli_request::run("gh", args, checkout, Duration::from_secs(12), input)?;
         if bytes.is_empty() {
             return Ok(Value::Null);
         }
@@ -158,10 +171,7 @@ impl<'a> Issue<'a> {
             if normalize(&body) == normalize(current) {
                 return Ok(body);
             }
-            gh.json(
-                &["api", "-X", "PATCH", &self.endpoint(), "-f", &format!("body={body}")],
-                None,
-            )?;
+            gh.body("PATCH", &self.endpoint(), &body)?;
             let revisions = self.revisions(gh)?;
             let Some(previous) = predecessor(&revisions, &body) else {
                 return Err(Error::Refused(

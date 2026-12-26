@@ -296,11 +296,11 @@ pub(crate) fn stage_task(dir: &Path, owner: &str, issue: &str, url: &str) -> Opt
     tasks.into_iter().find_map(|entry| {
         let fields = load(&entry.path())?;
         let get = |key| fields.get(key).and_then(Field::text).unwrap_or_default();
-        let prompt = get("prompt");
+        let prompt = get("prompt").to_ascii_lowercase();
         let names = |needle: &str| {
             !needle.is_empty()
                 && prompt
-                    .match_indices(needle)
+                    .match_indices(needle.to_ascii_lowercase().as_str())
                     .any(|(start, hit)| !prompt[start + hit.len()..].starts_with(|c: char| c.is_ascii_digit()))
         };
         if get("target_thread_id") == owner && get("status") == "ACTIVE" && (names(issue) || names(url)) {

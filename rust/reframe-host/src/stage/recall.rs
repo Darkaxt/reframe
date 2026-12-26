@@ -51,38 +51,88 @@ impl Recall {
 }
 
 pub(super) fn render(entry: &record::Record, newer: bool) -> String {
-    let header = format!("Stage: {}", entry.url);
-    let open = body::criteria(&entry.body)
-        .filter_map(|(id, open)| open.then_some(id))
-        .collect::<Vec<_>>();
-    let state = body::current(&entry.body)
-        .lines()
-        .filter(|line| !line.starts_with("**Update receipt:** "))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let mut content = format!(
-        "{}\n{}\nUnticked: {}",
-        entry.title,
-        state,
-        if open.is_empty() {
-            "none".into()
-        } else {
-            open.join(", ")
-        }
+    let mut output = String::new();
+    let mut cut = false;
+    push(
+        &mut output,
+        &mut cut,
+        "This is your GitHub stage. Call update_stage without fields to read the current stage.",
+        100,
     );
-    if newer {
-        content.insert_str(0, "Commits newer than the last stage update exist.\n");
+    push(&mut output, &mut cut, &entry.url, 300);
+    push(&mut output, &mut cut, &entry.title, 150);
+    let (mut next, mut waiting, mut state) = (Vec::new(), Vec::new(), Vec::new());
+    let mut field = "";
+    for line in body::current(&entry.body)
+        .lines()
+        .filter(|line| !body::is_receipt(line))
+    {
+        if let Some((key, _)) = body::key(line) {
+            field = key;
+        }
+        if line.trim().is_empty() {
+            field = "";
+        }
+        match field {
+            "Next" => &mut next,
+            "Waiting for" => &mut waiting,
+            _ => &mut state,
+        }
+        .push(line);
     }
+    push(&mut output, &mut cut, &next.join("\n"), 225);
+    push(&mut output, &mut cut, &waiting.join("\n"), 155);
+    let criteria = body::criteria(&entry.body)
+        .filter_map(|(id, text, open)| {
+            if !open {
+                return None;
+            }
+            let caption = text.chars().take(80).collect::<String>();
+            if caption.len() < text.len() {
+                cut = true;
+            }
+            Some(format!("- {id}: {caption}"))
+        })
+        .collect::<Vec<_>>();
+    let criteria = if criteria.is_empty() {
+        "Unticked: none".into()
+    } else {
+        format!("Unticked:\n{}", criteria.join("\n"))
+    };
+    push(&mut output, &mut cut, &criteria, 375);
     for decision in entry.decisions.iter().rev().take(3) {
-        content.push_str("\nDecision: ");
-        content.push_str(decision);
+        push(&mut output, &mut cut, &format!("Decision: {decision}"), 140);
     }
-    let full = format!("{header}\n{content}");
-    if full.chars().count() <= LIMIT {
-        return full;
+    if newer {
+        push(
+            &mut output,
+            &mut cut,
+            "Commits newer than the last stage update exist.",
+            50,
+        );
     }
-    let tail = "\n[Stage note cut; see issue link above.]";
-    full.chars().take(LIMIT - tail.chars().count()).collect::<String>() + tail
+    push(&mut output, &mut cut, state.join("\n").trim(), 160);
+    if cut {
+        output.push_str("\n[Stage note cut; see issue link above.]");
+    }
+    debug_assert!(output.chars().count() <= LIMIT);
+    output
+}
+
+fn push(output: &mut String, cut: &mut bool, part: &str, budget: usize) {
+    if part.is_empty() {
+        return;
+    }
+    if !output.is_empty() {
+        output.push('\n');
+    }
+    if part.chars().count() > budget {
+        *cut = true;
+        output.extend(part.chars().take(budget - 1));
+        output.push('…');
+    } else {
+        output.push_str(part);
+    }
 }
 
 #[cfg(test)]
@@ -94,10 +144,26 @@ mod tests {
         let record = record::Record {
             url: "https://example.invalid/org/repo/issues/42".into(),
             title: "é".repeat(3000),
+            body: format!(
+                "## Current state\n**Next:** {}\n**Waiting for:** wait\n\n## Checks\n- [ ] AC-1 run the check\n",
+                "é".repeat(3000)
+            ),
+            decisions: vec!["first".into(), "second".into(), format!("third {}", "é".repeat(3000))],
             ..Default::default()
         };
         let note = render(&record, true);
-        assert_eq!(note.chars().count(), LIMIT);
+        assert!(note.chars().count() <= LIMIT);
+        for part in [
+            "**Next:**",
+            "**Waiting for:** wait",
+            "AC-1",
+            "run the check",
+            "Decision: first",
+            "Decision: second",
+            "Decision: third",
+        ] {
+            assert!(note.contains(part), "missing {part}");
+        }
         assert!(note.contains(&record.url));
         assert!(note.contains("Commits newer"));
         assert!(note.contains("note cut"));

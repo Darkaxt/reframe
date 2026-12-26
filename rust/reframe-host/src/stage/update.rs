@@ -15,6 +15,12 @@ pub(super) fn refresh(entry: &mut Record, metadata: &Value, comments: &[Value]) 
     entry.body = metadata["body"].as_str().unwrap_or_default().into();
     entry.decisions = comments
         .iter()
+        .filter(|item| {
+            matches!(
+                item["author_association"].as_str(),
+                Some("OWNER" | "MEMBER" | "COLLABORATOR")
+            )
+        })
         .filter_map(|item| {
             let text = item["body"].as_str()?.strip_prefix("**Stage decision:** ")?;
             Some(text.split("\n\n<!-- reframe-stage:").next()?.to_owned())
@@ -69,7 +75,18 @@ pub(super) fn apply(
     if args.status == Some(Status::Active) {
         verify_active(gh, issue, &metadata)?;
     }
+    let mut facts = facts.clone();
     if issue.public(gh)? {
+        let public_names: Vec<_> = names
+            .iter()
+            .copied()
+            .filter(|name| {
+                ![issue.name, entry.title.as_str(), entry.body.as_str()]
+                    .iter()
+                    .any(|text| guard::mentions(text, name))
+            })
+            .collect();
+        let names = &public_names;
         for (field, text) in args.fields() {
             guard::check(field, text, names).map_err(Error::Refused)?;
         }
@@ -80,9 +97,7 @@ pub(super) fn apply(
         for evidence in args.met.values() {
             guard::check("met", evidence, names).map_err(Error::Refused)?;
         }
-        for (field, value) in facts {
-            guard::check(field, value, names).map_err(Error::Refused)?;
-        }
+        facts.retain(|field, value| guard::check(field, value, names).is_ok());
     }
     entry.body = issue.write_body(gh, id, |old, receipt| {
         let mut edits = facts.clone();
@@ -126,17 +141,7 @@ fn comment(gh: &impl Gh, issue: &Issue<'_>, comments: &[Value], body: &str, rece
     {
         return Ok(());
     }
-    gh.json(
-        &[
-            "api",
-            "-X",
-            "POST",
-            &format!("{}/comments", issue.endpoint()),
-            "-f",
-            &format!("body={body}"),
-        ],
-        None,
-    )?;
+    gh.body("POST", &format!("{}/comments", issue.endpoint()), body)?;
     Ok(())
 }
 
@@ -191,7 +196,7 @@ fn set_status(gh: &impl Gh, issue: &Issue<'_>, status: Status) -> Result<(), Err
     }
     if status == Status::Done {
         let unchecked: Vec<_> = super::body::criteria(metadata["body"].as_str().unwrap_or_default())
-            .filter_map(|(id, open)| open.then_some(id))
+            .filter_map(|(id, _, open)| open.then_some(id))
             .collect();
         if !unchecked.is_empty() {
             return Err(Error::Refused(format!(

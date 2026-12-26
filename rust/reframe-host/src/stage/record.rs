@@ -25,11 +25,14 @@ pub(super) struct Record {
     pub last_error: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(default)]
 pub(super) struct Pending {
     pub id: String,
     pub arguments: serde_json::Value,
     pub queued_ms: i64,
+    pub branch: String,
+    pub commit: String,
 }
 
 pub(super) fn dir(profile: &Path) -> PathBuf {
@@ -53,17 +56,31 @@ pub(super) fn read(dir: &Path, id: &str) -> io::Result<Record> {
 
 pub(super) fn all(dir: &Path) -> io::Result<Vec<(String, Record)>> {
     let mut records = Vec::new();
-    for entry in std::fs::read_dir(dir)? {
-        let entry = entry?;
+    for entry in std::fs::read_dir(dir)?.filter_map(Result::ok) {
         let path = entry.path();
         if path.extension().and_then(|s| s.to_str()) != Some("json") {
             continue;
         }
-        if let Some(id) = path.file_stem().and_then(|s| s.to_str()) {
-            records.push((id.to_owned(), read(dir, id)?));
+        if let Some((id, record)) = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|id| Some((id, read(dir, id).ok()?)))
+        {
+            records.push((id.to_owned(), record));
         }
     }
     Ok(records)
+}
+
+fn busy(error: &io::Error) -> bool {
+    #[cfg(windows)]
+    {
+        matches!(error.raw_os_error(), Some(32 | 33))
+    }
+    #[cfg(not(windows))]
+    {
+        error.kind() == io::ErrorKind::WouldBlock
+    }
 }
 
 pub(super) struct Writer<'a> {
@@ -72,6 +89,18 @@ pub(super) struct Writer<'a> {
 }
 
 impl<'a> Writer<'a> {
+    pub fn wait(dir: &'a Path) -> io::Result<Self> {
+        let stop = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            match Self::open(dir) {
+                Err(error) if busy(&error) && std::time::Instant::now() < stop => {
+                    std::thread::sleep(std::time::Duration::from_millis(100))
+                }
+                result => return result,
+            }
+        }
+    }
+
     pub fn open(dir: &'a Path) -> io::Result<Self> {
         std::fs::create_dir_all(dir)?;
         let mut options = OpenOptions::new();

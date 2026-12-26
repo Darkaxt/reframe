@@ -86,9 +86,9 @@ impl Args {
         }
         let ticks: BTreeSet<_> = self.met.keys().cloned().collect();
         let mut missing = Vec::new();
-        let criteria: BTreeMap<_, _> = body::criteria(markdown).collect();
+        let criteria: Vec<_> = body::criteria(markdown).collect();
         for tick in &ticks {
-            if !criteria.contains_key(tick.as_str()) {
+            if !criteria.iter().any(|(id, _, _)| id == tick) {
                 return Err(Error::Refused(format!("Unknown acceptance criterion: {tick}")));
             }
         }
@@ -96,8 +96,8 @@ impl Args {
             missing.extend(
                 criteria
                     .into_iter()
-                    .filter(|(id, open)| *open && !ticks.contains(*id))
-                    .map(|(id, _)| id),
+                    .filter(|(id, _, open)| *open && !ticks.contains(id))
+                    .map(|(id, _, _)| id),
             );
             if !missing.is_empty() {
                 return Err(Error::Refused(format!(
@@ -113,7 +113,7 @@ impl Args {
 pub(super) fn schema() -> Value {
     json!({
         "name": "update_stage",
-        "description": "Read or update your GitHub stage issue. Name owner/repo#number once (or give the issue number and repository folder). Omit update fields to read the current stage. Given fields replace prior values; omit fields to leave them unchanged. Decisions and acceptance evidence become issue comments. Use take_over to claim another thread’s stage.",
+        "description": "Read or update your GitHub stage issue. Update it at checkpoints and before pausing or handing over. Name owner/repo#number once (or give the issue number and repository folder). Give repository if the thread’s folder is not the checkout. Omit update fields to read the current stage. Each current-state field is one line; given values replace old values, an empty string removes a field, and omitted fields stay unchanged. Decisions and acceptance evidence become issue comments. Use take_over to claim another thread’s stage.",
         "inputSchema": {
             "type": "object", "additionalProperties": false,
             "properties": {

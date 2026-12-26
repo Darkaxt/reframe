@@ -400,6 +400,7 @@ fn hook_settings_json(
     session_id: &str,
     status_line: Option<Value>,
     message_tag: Option<Value>,
+    relay: Option<&str>,
     provider_settings: Map<String, Value>,
 ) -> String {
     let id = encode_uri_component(session_id);
@@ -414,14 +415,15 @@ fn hook_settings_json(
             }] }]),
         );
     }
-    hooks.insert(
-        "SessionStart".into(),
-        json!([{ "matcher": "compact", "hooks": [{
-        "type": "http",
-        "url": format!("http://127.0.0.1:{port}/hook/{id}/SessionStart"),
-        "headers": { HOOK_TOKEN_HEADER: token },
-    }] }]),
-    );
+    if let Some(relay) = relay {
+        let url = format!("http://127.0.0.1:{port}/hook/{id}/SessionStart");
+        hooks.insert(
+            "SessionStart".into(),
+            json!([{ "matcher": "compact", "hooks": [{
+            "type": "command", "command": format!("\"{relay}\" {STAGE_RECALL_ARG} {url} {token}"), "timeout": 1,
+        }] }]),
+        );
+    }
     // CronCreate: the host tags each job with this thread, and hands one fired in another thread to its own
     // (reframe-host's cron.rs).
     let mut pre = match message_tag {
@@ -536,6 +538,7 @@ pub const MESSAGE_TAG_ARG: &str = "--tag-message";
 
 /// The host executable's argument that makes it the status line relay (reframe-host's statusline.rs).
 pub const STATUS_LINE_RELAY_ARG: &str = "--status-line-relay";
+pub const STAGE_RECALL_ARG: &str = "--stage-recall";
 
 // ----- finding claude (resolve.ts, app.ts findClaude) -----
 
@@ -1096,6 +1099,7 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         &id,
         status_line,
         relay.map(|relay| message_tag_hook(relay, provider)),
+        relay,
         provider_settings(provider, input.get("tierModels"), window),
     );
     let args = match &claude.via_cmd {

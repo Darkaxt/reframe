@@ -13,7 +13,7 @@ pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<()
             && matches!(w[2], b'/' | b'\\')
     }) || decoded.contains("\\\\")
         || [
-            "file:",
+            "file://",
             "/users/",
             "/home/",
             "/root/",
@@ -27,26 +27,8 @@ pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<()
         || decoded
             .split(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c))
             .any(is_address)
-        || [
-            "github_pat_",
-            "ghp_",
-            "gho_",
-            "ghu_",
-            "ghs_",
-            "ghr_",
-            "sk-",
-            "akia",
-            "xoxb-",
-            "xoxp-",
-            "private key-----",
-            "bearer ",
-            "password=",
-            "secret=",
-            "api_key=",
-            "token=",
-        ]
-        .iter()
-        .any(|p| decoded.contains(p))
+        || secret_token(&decoded)
+        || decoded.contains("private key-----")
         || decoded.split_whitespace().any(|word| {
             word.split_once("://")
                 .is_some_and(|(_, url)| url.split('/').next().is_some_and(|authority| authority.contains('@')))
@@ -71,7 +53,44 @@ fn is_address(word: &str) -> bool {
         })
 }
 
-fn mentions(text: &str, name: &str) -> bool {
+fn secret_token(text: &str) -> bool {
+    let boundary = |at: usize| {
+        !text[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_alphanumeric() || c == '_')
+    };
+    let count = |rest: &str| {
+        rest.bytes()
+            .take_while(|b| b.is_ascii_alphanumeric() || matches!(*b, b'_' | b'-'))
+            .count()
+    };
+    [
+        "github_pat_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "sk-",
+        "akia",
+        "asia",
+        "xoxb-",
+        "xoxp-",
+    ]
+    .iter()
+    .any(|&prefix| {
+        text.match_indices(prefix)
+            .any(|(at, _)| boundary(at) && count(&text[at + prefix.len()..]) >= 12)
+    }) || ["bearer ", "password=", "secret=", "api_key=", "token="]
+        .iter()
+        .any(|&prefix| {
+            text.match_indices(prefix)
+                .any(|(at, _)| boundary(at) && !text[at + prefix.len()..].trim_start().is_empty())
+        })
+}
+
+pub(super) fn mentions(text: &str, name: &str) -> bool {
     let text = text.to_lowercase();
     text.match_indices(&name.to_lowercase()).any(|(start, hit)| {
         !text[..start].chars().next_back().is_some_and(char::is_alphanumeric)
@@ -92,7 +111,7 @@ mod tests {
             r"C:\Example\repo",
             "/home/example/repo",
             "dev@example.invalid",
-            "ghp_example",
+            "ghp_example1234567890",
             "Atlas Review",
         ] {
             let err = check("next", value, &["Atlas Review"]).unwrap_err();
@@ -101,7 +120,7 @@ mod tests {
         }
         assert!(check(
             "next",
-            "Read https://example.invalid/roadmap and run tests.",
+            "Read https://example.invalid/roadmap; profile: test, file: read, task-based, disk-usage, risk-free.",
             &["Atlas Review"]
         )
         .is_ok());

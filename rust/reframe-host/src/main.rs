@@ -63,6 +63,9 @@ fn main() {
     if args.get(1).map(String::as_str) == Some(reframe_services::spawn_plan::AGY_HOOK_ARG) {
         std::process::exit(agyhook::run(&args[2..]));
     }
+    if args.get(1).map(String::as_str) == Some(reframe_services::spawn_plan::STAGE_RECALL_ARG) {
+        std::process::exit(statusline::stage_recall(&args[2..]));
+    }
     let Some(dir) = std::env::var_os("REFRAME_PTYHOST_DIR").map(PathBuf::from) else {
         std::process::exit(2);
     };

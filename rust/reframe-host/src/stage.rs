@@ -44,6 +44,44 @@ fn storage(error: io::Error) -> Error {
 }
 
 fn handle(profile: &Path, id: &str, raw: &Value, gh: &impl Gh) -> Result<String, Error> {
+    let dir = record::dir(profile);
+    let lock = Writer::wait(&dir).map_err(storage)?;
+    let threads = crate::audit::read_threads(profile).map_err(Error::Refused)?;
+    let names = named(&threads);
+    let _ = drain(&dir, &lock, gh, profile, &names);
+    let notice = take_notice(&dir, &lock, id)?;
+    let result = handle_locked(profile, id, raw, gh, &lock, &threads);
+    match (notice, result) {
+        (None, result) => result,
+        (Some(notice), Ok(reply)) => Ok(format!("{notice}\n{reply}")),
+        (Some(notice), Err(Error::Refused(reply))) => Err(Error::Refused(format!("{notice}\n{reply}"))),
+        (Some(notice), Err(Error::Offline)) => Err(Error::Refused(format!(
+            "{notice}\nCould not reach GitHub; no update written or queued."
+        ))),
+    }
+}
+
+fn take_notice(dir: &Path, lock: &Writer<'_>, id: &str) -> Result<Option<String>, Error> {
+    let Ok(mut entry) = record::read(dir, id) else {
+        return Ok(None);
+    };
+    if entry.last_error.is_empty() {
+        return Ok(None);
+    }
+    let text = std::mem::take(&mut entry.last_error);
+    lock.save(id, &entry).map_err(storage)?;
+    Ok(Some(format!("Earlier queued update refused: {text}")))
+}
+
+fn handle_locked(
+    profile: &Path,
+    id: &str,
+    raw: &Value,
+    gh: &impl Gh,
+    lock: &Writer<'_>,
+    threads: &[Value],
+) -> Result<String, Error> {
+    let dir = record::dir(profile);
     let args: Args = if raw.is_null() {
         Args::default()
     } else {
@@ -51,11 +89,7 @@ fn handle(profile: &Path, id: &str, raw: &Value, gh: &impl Gh) -> Result<String,
             .map_err(|_| Error::Refused("Invalid update_stage fields; check the tool schema.".into()))?
     };
     args.validate()?;
-    let threads = crate::audit::read_threads(profile).map_err(Error::Refused)?;
-    let names = named(&threads);
-    let dir = record::dir(profile);
-    let lock = Writer::open(&dir).map_err(storage)?;
-    let _ = drain(&dir, &lock, gh, profile, &names);
+    let names = named(threads);
     let mut entry = match record::read(&dir, id) {
         Ok(entry) => entry,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Record::default(),
@@ -78,7 +112,7 @@ fn handle(profile: &Path, id: &str, raw: &Value, gh: &impl Gh) -> Result<String,
     let issue = Issue::parse(&reference).ok_or_else(|| {
         Error::Refused("Name the stage as owner/repo#number or give a number and repository checkout.".into())
     })?;
-    if entry.issue != reference && !entry.pending.is_empty() {
+    if !entry.issue.eq_ignore_ascii_case(&reference) && !entry.pending.is_empty() {
         return Err(Error::Refused(
             "The current stage has pending updates; send them before selecting another stage.".into(),
         ));
@@ -91,7 +125,7 @@ fn handle(profile: &Path, id: &str, raw: &Value, gh: &impl Gh) -> Result<String,
             let name = alive.and_then(|thread| thread["name"].as_str()).unwrap_or(other);
             let mut view = Record::default();
             sync(&mut view, &issue, gh)?;
-            if entry.issue == reference {
+            if entry.issue.eq_ignore_ascii_case(&reference) {
                 entry.open = false;
                 lock.save(id, &entry).map_err(storage)?;
             }
@@ -107,12 +141,13 @@ fn handle(profile: &Path, id: &str, raw: &Value, gh: &impl Gh) -> Result<String,
             ));
         }
     }
-    if entry.issue != reference {
+    if !entry.issue.eq_ignore_ascii_case(&reference) {
         entry = Record {
             issue: reference.clone(),
             ..Record::default()
         };
     }
+    entry.issue.clone_from(&reference);
     entry.checkout = folder;
     let epoch = owner.map_or(0, |(_, rec)| rec.owner_epoch);
     if let Some((_, rec)) = owner.filter(|(other, _)| other != id) {
@@ -145,46 +180,55 @@ fn handle(profile: &Path, id: &str, raw: &Value, gh: &impl Gh) -> Result<String,
     if !args.updating() {
         let note = recall::render(&entry, facts::has_newer_commit(&entry));
         let status = if entry.open { "" } else { "Stage issue is closed.\n" };
-        let refused = if entry.last_error.is_empty() {
-            String::new()
-        } else {
-            format!("Last queued update was refused: {}\n", entry.last_error)
-        };
-        return Ok(format!("{status}{refused}{note}"));
+        return Ok(format!("{status}{note}"));
     }
     let id_of_update = enqueue(&mut entry, args)?;
+    let branch_notice = entry
+        .pending
+        .last()
+        .filter(|item| item.branch.is_empty())
+        .map_or("", |_| {
+            "\nCould not read the branch; give repository with the checkout folder."
+        });
     lock.save(id, &entry).map_err(storage)?;
-    let errors = drain(&dir, &lock, gh, profile, &names)?;
+    let errors = drain(&dir, lock, gh, profile, &names)?;
     let result = record::read(&dir, id).map_err(storage)?;
+    let notice = take_notice(&dir, lock, id)?.map_or_else(String::new, |text| format!("\n{text}"));
     if let Some((_, error)) = errors.into_iter().find(|(receipt, _)| *receipt == id_of_update) {
-        return Err(Error::Refused(error));
+        return Err(Error::Refused(format!("{error}{branch_notice}")));
     }
     if result.pending.iter().any(|request| request.id == id_of_update) {
-        Ok(format!("GitHub is offline; update queued for {reference}."))
+        Ok(format!(
+            "GitHub is offline; update queued for {reference}.{branch_notice}{notice}"
+        ))
     } else {
-        Ok(format!("Updated {reference}.\n{}", recall::render(&result, false)))
+        Ok(format!(
+            "Updated {reference}.{branch_notice}{notice}\n{}",
+            recall::render(&result, false)
+        ))
     }
 }
 
 fn reference(args: &Args, entry: &Record, folder: &Path) -> Result<String, Error> {
-    match args.issue.as_deref() {
+    let result = match args.issue.as_deref().map(str::trim) {
         Some(text) if text.bytes().all(|b| b.is_ascii_digit()) => facts::origin(folder)
             .map(|origin| format!("{origin}#{text}"))
             .ok_or_else(|| {
                 Error::Refused("Give a GitHub repository checkout or a full owner/repo#number reference".into())
             }),
-        Some(text) => Ok(text.trim().to_ascii_lowercase()),
+        Some(text) => Ok(text.to_owned()),
         None if !entry.issue.is_empty() => Ok(entry.issue.clone()),
         None => Err(Error::Refused(
             "No stage is selected; give the stage issue first.".into(),
         )),
-    }
+    }?;
+    Ok(result.to_ascii_lowercase())
 }
 
 fn owner<'a>(records: &'a [(String, Record)], issue: &str) -> Option<&'a (String, Record)> {
     records
         .iter()
-        .filter(|(_, rec)| rec.issue == issue && rec.owner_epoch != 0)
+        .filter(|(_, rec)| rec.issue.eq_ignore_ascii_case(issue) && rec.owner_epoch != 0)
         .max_by_key(|(_, rec)| rec.owner_epoch)
 }
 
@@ -238,11 +282,16 @@ fn enqueue(entry: &mut Record, args: Args) -> Result<String, Error> {
     entry.pending.retain(|pending| {
         serde_json::from_value::<Args>(pending.arguments.clone()).map_or(true, |args| args.updating())
     });
-    entry.pending.push(Pending {
+    let mut pending = Pending {
         id: id.clone(),
         queued_ms: now_ms(),
         arguments: serde_json::to_value(args).map_err(|_| Error::Refused("Cannot encode stage update.".into()))?,
-    });
+        ..Default::default()
+    };
+    if let Some(issue) = Issue::parse(&entry.issue) {
+        facts::capture(entry, issue.repo, &mut pending);
+    }
+    entry.pending.push(pending);
     Ok(id)
 }
 
@@ -261,21 +310,17 @@ fn drain(
         .min_by_key(|(_, e)| e.pending[0].queued_ms)
     {
         let pending = entry.pending[0].clone();
-        let args: Args = serde_json::from_value(pending.arguments)
-            .map_err(|_| Error::Refused("Malformed queued stage update".into()))?;
-        let reference = entry.issue.clone();
-        let issue = Issue::parse(&reference).ok_or_else(|| Error::Refused("Malformed queued stage issue".into()))?;
         let mut next = entry.clone();
-        let facts = facts::collect(gh, &issue, &mut next, profile, thread, pending.queued_ms);
-        match update::apply(gh, &issue, &mut next, &args, &pending.id, &facts, names) {
-            Ok(()) => {
-                next.last_error.clear();
-                *entry = next;
-            }
+        let result = send_pending(gh, &mut next, &pending, profile, thread, names);
+        match result {
+            Ok(()) => *entry = next,
             Err(Error::Offline) => break,
             Err(Error::Refused(text)) => {
                 entry.open = next.open;
-                entry.last_error = text.clone();
+                if !entry.last_error.is_empty() {
+                    entry.last_error.push_str("; ");
+                }
+                entry.last_error.push_str(&text);
                 refused.push((pending.id.clone(), text));
             }
         }
@@ -283,6 +328,25 @@ fn drain(
         writer.save(thread, entry).map_err(storage)?;
     }
     Ok(refused)
+}
+
+fn send_pending(
+    gh: &impl Gh,
+    next: &mut Record,
+    pending: &Pending,
+    profile: &Path,
+    thread: &str,
+    names: &[&str],
+) -> Result<(), Error> {
+    let args: Args = serde_json::from_value(pending.arguments.clone())
+        .map_err(|_| Error::Refused("Malformed queued stage update".into()))?;
+    if pending.id.is_empty() || !args.updating() {
+        return Err(Error::Refused("Malformed queued stage update".into()));
+    }
+    let reference = next.issue.clone();
+    let issue = Issue::parse(&reference).ok_or_else(|| Error::Refused("Malformed queued stage issue".into()))?;
+    let facts = facts::collect(gh, &issue, next, profile, thread, pending);
+    update::apply(gh, &issue, next, &args, &pending.id, &facts, names)
 }
 
 pub(crate) fn flush(profile: &Path) {

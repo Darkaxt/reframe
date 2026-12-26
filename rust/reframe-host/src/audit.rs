@@ -599,6 +599,7 @@ fn open_issues(repo_dir: &str) -> Result<String, String> {
         ],
         Some(Path::new(repo_dir)),
         GH_TIMEOUT,
+        None,
     )
     .map_err(|error| match error {
         Error::Offline => "Could not reach GitHub".into(),
@@ -639,21 +640,22 @@ fn issues_text(issues: &[Value]) -> String {
     lines.join("\n")
 }
 
-/// A UTC time (seconds) as RFC 5545's `YYYYMMDDTHHMMSSZ`.
 pub(crate) fn stage_verdict(profile: &Path, checkout: &Path) -> Option<String> {
-    let folder = checkout.to_str()?;
+    let normalized = |path: &str| path.trim_end_matches(['/', '\\']).replace('\\', "/").to_lowercase();
+    let folder = normalized(checkout.to_str()?);
     if folder.is_empty() {
         return None;
     }
     let entries = ledger_entries(profile);
     entries
         .iter()
-        .filter(|e| e["kind"] == "request" && field(e, "checkout") == folder)
+        .filter(|e| e["kind"] == "request" && normalized(field(e, "checkout")) == folder)
         .filter_map(|request| answer(&entries, request))
         .max_by_key(|verdict| verdict["at"].as_i64().unwrap_or(0))
         .map(|verdict| format!("{} at {}", field(verdict, "verdict"), field(verdict, "head")))
 }
 
+/// A UTC time (seconds) as RFC 5545's `YYYYMMDDTHHMMSSZ`.
 pub(crate) fn utc_stamp(seconds: f64) -> String {
     let total = seconds.max(0.0) as i64;
     let (days, rest) = (total.div_euclid(86_400), total.rem_euclid(86_400));

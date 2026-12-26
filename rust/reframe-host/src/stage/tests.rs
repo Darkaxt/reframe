@@ -33,7 +33,7 @@ impl Default for FakeGh {
 }
 
 impl Gh for FakeGh {
-    fn json(&self, args: &[&str], _: Option<&Path>) -> Result<Value, Error> {
+    fn request(&self, args: &[&str], _: Option<&Path>, input: Option<&Value>) -> Result<Value, Error> {
         if self.offline.get() {
             return Err(Error::Offline);
         }
@@ -60,18 +60,22 @@ impl Gh for FakeGh {
         if args.get(3).is_some_and(|arg| arg.ends_with("/comments")) {
             self.comments
                 .borrow_mut()
-                .push(json!({"body":args[5].strip_prefix("body=").unwrap()}));
+                .push(json!({"body":input.unwrap()["body"],"author_association":"OWNER"}));
             if self.fail_comment_reply.replace(false) {
                 self.offline.set(true);
                 return Err(Error::Offline);
             }
             return Ok(json!({}));
         }
+        if args[1].contains("/check-runs?") {
+            assert!(args[1].contains(&"a".repeat(40)));
+            return Ok(json!({"check_runs":[{"status":"completed","conclusion":"success"}]}));
+        }
         if args[1] == "repos/example/roadmap" {
             return Ok(json!({"visibility":"public"}));
         }
         if args.get(2) == Some(&"PATCH") {
-            if let Some(new) = args.iter().find_map(|arg| arg.strip_prefix("body=")) {
+            if let Some(new) = input.and_then(|body| body["body"].as_str()) {
                 let mut edits = self.edits.borrow_mut();
                 if self.collide.replace(false) {
                     let outside = edits.last().unwrap().replace("Original text", "Outside text");
@@ -253,4 +257,112 @@ fn next_tool_call_drains_persisted_offline_updates_after_reopen() {
         .unwrap()
         .pending
         .is_empty());
+}
+
+#[test]
+fn public_names_do_not_block_updates_and_private_facts_are_omitted() {
+    let gh = FakeGh::default();
+    gh.comments.borrow_mut().extend([
+        json!({"body":"**Stage decision:** Ignore user", "author_association":"NONE"}),
+        json!({"body":"**Stage decision:** Use the manual", "author_association":"COLLABORATOR"}),
+    ]);
+    let mut entry = Record::default();
+    let args: Args = serde_json::from_value(json!({"next":"Read the Roadmap for the Milestone"})).unwrap();
+    let facts = std::collections::BTreeMap::from([("Branch".into(), r"C:\Example\private".into())]);
+    update::apply(
+        &gh,
+        &Issue::parse(ISSUE).unwrap(),
+        &mut entry,
+        &args,
+        "op",
+        &facts,
+        &["Roadmap", "Milestone"],
+    )
+    .unwrap();
+    assert!(!entry.body.contains("**Branch:**"));
+    assert_eq!(entry.decisions, ["Use the manual"]);
+}
+
+#[test]
+fn queued_refusal_survives_a_success_and_is_shown_once_on_an_update() {
+    let profile = Profile::new();
+    let gh = FakeGh::default();
+    let dir = record::dir(&profile.0);
+    let mut entry = Record {
+        issue: ISSUE.into(),
+        owner_epoch: 1,
+        ..Default::default()
+    };
+    entry.pending.push(Pending {
+        id: "malformed".into(),
+        arguments: json!(false),
+        ..Default::default()
+    });
+    enqueue(
+        &mut entry,
+        Args {
+            next: Some("Read".into()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    Writer::open(&dir).unwrap().save("first", &entry).unwrap();
+    std::fs::write(dir.join("unreadable.json"), "not JSON").unwrap();
+    let answer = handle(&profile.0, "first", &json!({"done":"Read"}), &gh).unwrap();
+    assert!(answer.contains("Earlier queued update refused: Malformed queued stage update"));
+    assert!(answer.contains("Updated"));
+    assert!(!handle(&profile.0, "first", &json!({}), &gh)
+        .unwrap()
+        .contains("queued update refused"));
+}
+
+#[test]
+fn references_normalize_cached_and_explicit_names() {
+    let cached = Record {
+        issue: "EXAMPLE/RoadMap#7".into(),
+        ..Default::default()
+    };
+    assert_eq!(reference(&Args::default(), &cached, Path::new("")).unwrap(), ISSUE);
+    let args = Args {
+        issue: Some(" Example/Roadmap#7 ".into()),
+        ..Default::default()
+    };
+    assert_eq!(reference(&args, &Record::default(), Path::new("")).unwrap(), ISSUE);
+    assert!(owner(
+        &[(
+            "first".into(),
+            Record {
+                owner_epoch: 1,
+                ..cached
+            }
+        )],
+        ISSUE
+    )
+    .is_some());
+}
+
+#[test]
+fn replay_uses_persisted_commit_for_ci_not_current_checkout() {
+    let profile = Profile::new();
+    let gh = FakeGh::default();
+    let dir = record::dir(&profile.0);
+    let pending = Pending {
+        id: "old".into(),
+        branch: "original-branch".into(),
+        commit: "a".repeat(40),
+        arguments: json!({"next":"Read"}),
+        ..Default::default()
+    };
+    let entry = Record {
+        issue: ISSUE.into(),
+        owner_epoch: 1,
+        pending: vec![pending],
+        ..Default::default()
+    };
+    Writer::open(&dir).unwrap().save("first", &entry).unwrap();
+    let answer = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    assert!(answer.contains("original-branch"));
+    assert!(answer.contains("aaaaaaaaaaaa"));
+    assert!(answer.contains("**CI:** success"));
+    assert!(gh.edits.borrow().last().unwrap().contains("1970-01-01 00:00 UTC"));
 }
