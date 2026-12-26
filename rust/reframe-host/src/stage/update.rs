@@ -144,26 +144,11 @@ pub(super) fn apply(
     let mut planned = planned_steps(args);
     // Before anything can refuse the update, so that a refusal names what is already there.
     find_posted(gh, issue, &comments, &marker, &mut perms, &mut written, &mut planned)?;
+    let mut unverified = None;
     if !entry.open {
-        if body_already {
-            record_written(&mut written, &mut planned, "body");
-            match issue.overwrote(gh, &entry.body, &pending.id) {
-                Err(Error::Offline) => return Err(Error::Offline),
-                Ok(true) => {
-                    let text =
-                        "Stage issue was closed after this update overwrote another edit; inspect its edit history";
-                    return Err(wrap_partial(Error::Refused(text.into()), &written, &planned));
-                }
-                _ => {}
-            }
-        }
-        if !(args.status == Some(Status::Done) && body_already) {
-            return Err(if written.is_empty() {
-                Error::Refused("Stage issue was closed; no update written".into())
-            } else {
-                wrap_partial(Error::Refused("Stage issue was closed".into()), &written, &planned)
-            });
-        }
+        let resume = args.status == Some(Status::Done);
+        let receipt = body_already.then_some(pending.id.as_str());
+        unverified = closed_body(gh, issue, &entry.body, receipt, resume, &mut written, &mut planned)?;
     }
     let mut facts = facts.clone();
     let mut refusal = None;
@@ -231,28 +216,82 @@ pub(super) fn apply(
         entry.reminded = false;
         record_written(&mut written, &mut planned, "body");
     }
-    if let Some(text) = refusal {
-        return Err(wrap_partial(Error::Refused(text), &written, &planned));
+    let sent = match refusal {
+        Some(text) => Err(wrap_partial(Error::Refused(text), &written, &planned)),
+        None => post_comments(
+            gh,
+            issue,
+            entry,
+            args,
+            &comments,
+            &marker,
+            &mut perms,
+            &mut written,
+            &mut planned,
+        )
+        .and_then(|()| {
+            let Some(status) = args.status else {
+                return Ok(());
+            };
+            set_status(gh, issue, entry, status, &mut perms)
+                .map_err(|error| wrap_partial(error, &written, &planned))?;
+            entry.open = status != Status::Done;
+            entry.blocked = status == Status::Blocked;
+            written.append(&mut planned);
+            Ok(())
+        }),
+    };
+    match (sent, unverified) {
+        (Ok(()), Some(warning)) => Err(outcome(&warning, &written, true, &planned)),
+        (Err(Error::Refused(text)), Some(warning)) => Err(Error::Refused(format!("{warning}. {text}"))),
+        (sent, _) => sent,
     }
-    post_comments(
-        gh,
-        issue,
-        entry,
-        args,
-        &comments,
-        &marker,
-        &mut perms,
-        &mut written,
-        &mut planned,
-    )?;
-    if let Some(status) = args.status {
-        if let Err(error) = set_status(gh, issue, entry, status, &mut perms) {
-            return Err(wrap_partial(error, &written, &planned));
+}
+
+/// What a closed issue has of this update, whose `receipt` is given when its body is there.
+/// Only a `done` that got that far goes on; the text is a warning to end it with.
+fn closed_body(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    body: &str,
+    receipt: Option<&str>,
+    resume: bool,
+    written: &mut Vec<String>,
+    planned: &mut Vec<String>,
+) -> Result<Option<String>, Error> {
+    let Some(receipt) = receipt else {
+        return Err(if written.is_empty() {
+            Error::Refused("Stage issue was closed; no update written".into())
+        } else {
+            wrap_partial(Error::Refused("Stage issue was closed".into()), written, planned)
+        });
+    };
+    match issue.overwrote(gh, body, receipt) {
+        Err(Error::Offline) => Err(Error::Offline),
+        Err(Error::Refused(reason)) => {
+            let warning = format!(
+                "Stage issue was closed and this update may have overwritten another edit; inspect its edit history ({})",
+                reason.trim_end_matches('.')
+            );
+            planned.retain(|step| step != "body");
+            if resume {
+                Ok(Some(warning))
+            } else {
+                Err(outcome(&warning, written, true, planned))
+            }
         }
-        entry.open = status != Status::Done;
-        entry.blocked = status == Status::Blocked;
+        Ok(overwrote) => {
+            record_written(written, planned, "body");
+            let text = if overwrote {
+                "Stage issue was closed after this update overwrote another edit; inspect its edit history"
+            } else if resume {
+                return Ok(None);
+            } else {
+                "Stage issue was closed"
+            };
+            Err(wrap_partial(Error::Refused(text.into()), written, planned))
+        }
     }
-    Ok(())
 }
 
 fn planned_steps(args: &Args) -> Vec<String> {

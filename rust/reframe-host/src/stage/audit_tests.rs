@@ -437,34 +437,33 @@ fn unrelated_checkout_audit_verdict_is_not_published_on_other_repo() {
 // #608
 #[test]
 fn closed_issue_with_body_marker_completes_missing_comments_and_labels() {
-    let gh = ScriptedGh::default();
-    *gh.labels.borrow_mut() = vec!["stage".into(), "stage:active".into()];
-    *gh.edits.borrow_mut() =
-        vec!["## Current state\n\n<!-- reframe-stage:op:update:deadbeef -->\n\n## Criteria\n- [x] R1 Done\n".into()];
-    gh.closed.set(true);
-    let args: Args = serde_json::from_value(json!({
-        "decision":{"text":"Ship","reason":"Verified"},
-        "met":{"R1":"passed"},
-        "status":"done"
-    }))
-    .unwrap();
-    let pending = Pending {
-        id: "op".into(),
-        ..Default::default()
-    };
-    update::apply(
-        &gh,
-        &Issue::parse(ISSUE).unwrap(),
-        &mut Record::default(),
-        &args,
-        &pending,
-        &BTreeMap::new(),
-        &[],
-        &|| Ok(()),
-    )
-    .unwrap();
-    assert_eq!(gh.comments.borrow().len(), 2);
-    assert!(!gh.labels.borrow().iter().any(|l| l == "stage:active"));
+    for unreadable in [false, true] {
+        let profile = Profile::new();
+        let gh = ScriptedGh::default();
+        *gh.labels.borrow_mut() = vec!["stage".into(), "stage:active".into()];
+        gh.lose_comment_reply.set(true);
+        let update = json!({
+            "issue":ISSUE,
+            "decision":{"text":"Ship","reason":"Verified"},
+            "met":{"R1":"passed"},
+            "status":"done"
+        });
+        handle(&profile.0, "first", &update, &gh).unwrap();
+        gh.offline.set(false);
+        gh.closed.set(true);
+        gh.fail_history.set(unreadable);
+        let reply = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+        assert_eq!(gh.comments.borrow().len(), 2);
+        assert!(!gh.labels.borrow().iter().any(|l| l == "stage:active"));
+        assert_eq!(reply.contains("edit history"), unreadable, "{reply}");
+        assert_eq!(
+            reply.contains(
+                "Written: decision, evidence (R1), status (done). Written but not verified: body. Not written: nothing."
+            ),
+            unreadable,
+            "{reply}"
+        );
+    }
 }
 
 // #609
@@ -751,7 +750,7 @@ fn a_decision_whose_reply_was_lost_is_not_reported_as_missing() {
 // #610
 #[test]
 fn a_refused_update_that_had_landed_gives_back_the_edit_it_overwrote() {
-    for after in ["nothing", "another edit", "closed"] {
+    for after in ["nothing", "another edit", "closed", "closed, history unreadable"] {
         let profile = Profile::new();
         let gh = ScriptedGh::default();
         handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
@@ -765,8 +764,11 @@ fn a_refused_update_that_had_landed_gives_back_the_edit_it_overwrote() {
         let later = format!("{landed}Later text\n");
         match after {
             "another edit" => gh.edits.borrow_mut().push(later.clone()),
-            "closed" => gh.closed.set(true),
-            _ => {}
+            "nothing" => {}
+            _ => {
+                gh.closed.set(true);
+                gh.fail_history.set(after != "closed");
+            }
         }
         let reply = if after == "nothing" {
             handle(&profile.0, "first", &json!({"next":"second"}), &gh).unwrap()
@@ -782,7 +784,7 @@ fn a_refused_update_that_had_landed_gives_back_the_edit_it_overwrote() {
             "another edit" => assert_eq!(body, later),
             _ => assert_eq!(body, landed),
         }
-        assert_eq!(reply.contains("/issues/9"), after != "closed", "{reply}");
+        assert_eq!(reply.contains("/issues/9"), !after.starts_with("closed"), "{reply}");
         assert_eq!(reply.contains("edit history"), after != "nothing", "{reply}");
         assert!(!gh.labels.borrow().iter().any(|label| label == "stage:active"));
     }
