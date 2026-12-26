@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "cf31d255772f187e288a62a595a3cf7310e72a0a",
+  "sourceBase": "dd1d47ec067f28e18c93203ea02e66912c5d911a",
   "scope": "Reframe picks a worker's provider; terminal look, report and state fixes",
   "inputHashes": [
     {
@@ -22,7 +22,7 @@
     },
     {
       "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "1493e26c4fd5b640e3d2cbe760eaea29db9602ddba2e58836958df27bb31e1a1"
+      "sha256": "29fc4a5859bcff24b94b74caf4e1660a390be4bf65f11847b4df298fd1eb1535"
     },
     {
       "file": "rust/reframe-host/src/audit/tests.rs",
@@ -102,7 +102,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Core/ThreadLimits.cs",
-      "sha256": "1971b439d0c6bc0ed14015b4043f3891d58b016de5cea4c2370d1f42f7a09794"
+      "sha256": "25ccd52c0cd9a6aa402a93b99ce3d96aabd0e8f106bec862e3523b4e38d947ef"
     },
     {
       "file": "wpf/Reframe.Shell.Tests/NewSessionTests.cs",
@@ -118,7 +118,7 @@
     },
     {
       "file": "wpf/Reframe.Shell.Tests/ThreadLimitsTests.cs",
-      "sha256": "5b3654c427ffb6460302ffb9307b8bf5d6394c1181363819fec32d9a0015a2c1"
+      "sha256": "7f83ed4595483fe8a36acc0b4f6bb902ab3681bff1a9b329b9bae6b2dde60bcd"
     },
     {
       "file": "wpf/Reframe.Shell/ChatView.Composer.cs",
@@ -146,7 +146,7 @@
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Sessions.cs",
-      "sha256": "6ad21b60215b82f11fbdad6a3a65ffd2b02ba3a269f7e8b87c96bd5b0a86f43f"
+      "sha256": "a62e2f6110c941cfde291e48e5a78a165df32bb7a369ad4745414d1c2e58d068"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.NewChat.cs",

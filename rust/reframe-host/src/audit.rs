@@ -657,7 +657,7 @@ pub fn request(
         .iter()
         .zip(&statuses)
         .map(|(seat, s)| match s.weekly {
-            Some(w) => format!("{} {w:.0}% weekly ({})", seat.label, s.note),
+            Some(w) => format!("{} {} weekly ({})", seat.label, quota::format_left(w), s.note),
             None => format!("{} ({})", seat.label, s.note),
         })
         .collect::<Vec<_>>()
@@ -706,9 +706,9 @@ pub fn request(
     let seat = &SEATS[choice];
     let my_name = field(me, "name");
     let mut reason = format!(
-        "{} has {:.0}% weekly left",
+        "{} has {} weekly left",
         seat.label,
-        statuses[choice].weekly.unwrap_or(0.0)
+        quota::format_left(statuses[choice].weekly.unwrap_or(0.0))
     );
     if statuses[choice].credited {
         reason.push_str(

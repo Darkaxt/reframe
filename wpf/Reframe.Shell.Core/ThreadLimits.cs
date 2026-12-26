@@ -35,14 +35,15 @@ public static class ThreadLimits
     }
 
     /// <summary>Why <paramref name="parentId"/> may not have another worker now (request_worker), or null: at most
-    /// <see cref="MaxWorkers"/> of those listed under it work at a time, with <paramref name="starting"/> still being
-    /// opened. One that has stopped and waits for review does not count.</summary>
-    public static string? WorkerRefusal(string parentId, IReadOnlyDictionary<string, SessionRecord> sessions, Func<SessionRecord, bool> works, int starting)
+    /// <see cref="MaxWorkers"/> of those listed under it work at a time, with <paramref name="starting"/> (ids) still being
+    /// opened, each counted once also when it runs already. One that has stopped and waits for review does not count.</summary>
+    public static string? WorkerRefusal(string parentId, IReadOnlyDictionary<string, SessionRecord> sessions, Func<SessionRecord, bool> works, IReadOnlyCollection<string> starting)
     {
-        var working = sessions.Values.Where(r => r.Role == "worker" && SidebarDrop.ShownParent(r, sessions) == parentId && works(r)).ToList();
-        if (working.Count + starting < MaxWorkers) return null;
+        var working = sessions.Values.Where(r => r.Role == "worker" && SidebarDrop.ShownParent(r, sessions) == parentId && !starting.Contains(r.Id) && works(r)).ToList();
+        var count = working.Count + starting.Count;
+        if (count < MaxWorkers) return null;
         var names = string.Join(", ", working.Select(r => $"\"{StateValues.SessionLabel(r.Name, r.ClaudeName, r.Cwd)}\""));
-        return $"{working.Count + starting} of your workers work already (at most {MaxWorkers} at a time{(names == "" ? "" : ": " + names)}). Wait for one to report";
+        return $"{count} of your workers work already (at most {MaxWorkers} at a time{(names == "" ? "" : ": " + names)}). Wait for one to report";
     }
 }
 
