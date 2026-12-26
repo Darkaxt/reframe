@@ -32,7 +32,7 @@ fn posts_the_request_to_reframe() {
     let mut posted = Vec::new();
     let call = rpc(
         "tools/call",
-        json!({ "name": "open_thread", "arguments": { "name": " Docs ", "prompt": "Review it", "provider": "openai", "folder": "D:\\P" } }),
+        json!({ "name": "open_thread", "arguments": { "name": " Docs ", "prompt": "Review it", "provider": "openai", "reason": "reviewer", "folder": "D:\\P" } }),
     );
     let result = answer(&call, None, &mut |body| {
         posted.push(serde_json::from_slice::<Value>(body).unwrap());
@@ -43,14 +43,29 @@ fn posts_the_request_to_reframe() {
     // The reply points to the tools that reach every provider, not SendMessage.
     let reply = result["result"]["content"][0]["text"].as_str().unwrap();
     assert!(reply.contains("message_thread to \"Docs\"") && !reply.contains("message it with SendMessage"));
+    assert!(reply.contains("OpenAI: reviewer"));
     // The folder goes to the shell, which takes it only when the client trusts it.
     assert!(reply.contains("in D:\\P if its client trusts"));
     assert_eq!(
         posted,
         [
-            json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null, "goal": null })
+            json!({ "name": "Docs", "prompt": "Review it", "provider": "openai", "folder": "D:\\P", "model": null, "effort": null, "goal": null, "role": "reviewer", "why": "OpenAI: reviewer" })
         ]
     );
+    // owner reason omits role.
+    let owner_call = rpc(
+        "tools/call",
+        json!({ "name": "open_thread", "arguments": { "name": "Owner", "prompt": "Hi", "provider": "claude", "reason": "owner" } }),
+    );
+    let mut owner_posted = Vec::new();
+    let owner_res = answer(&owner_call, None, &mut |body| {
+        owner_posted.push(serde_json::from_slice::<Value>(body).unwrap());
+        true
+    })
+    .unwrap();
+    assert_eq!(owner_res["result"]["isError"], false);
+    assert!(owner_posted[0].get("role").is_none());
+    assert_eq!(owner_posted[0]["why"], "Claude: owner");
     let refused = answer(&call, None, &mut |_| false).unwrap();
     assert_eq!(refused["result"]["isError"], true);
 }
@@ -171,7 +186,7 @@ fn sets_and_clears_a_goal() {
     );
     let open = rpc(
         "tools/call",
-        json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "gemini", "goal": long } }),
+        json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "gemini", "reason": "owner", "goal": long } }),
     );
     assert_eq!(
         answer(&open, None, &mut |_| panic!("nothing is posted")).unwrap()["result"]["isError"],
@@ -221,7 +236,7 @@ fn takes_the_reasoning_effort() {
     let call = |effort: &str| {
         rpc(
             "tools/call",
-            json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "openai", "reasoning_effort": effort } }),
+            json!({ "name": "open_thread", "arguments": { "name": "W", "prompt": "p", "provider": "openai", "reason": "reviewer", "reasoning_effort": effort } }),
         )
     };
     let mut posted = Vec::new();
@@ -406,7 +421,24 @@ fn has_the_task_tools_with_a_tasks_folder() {
     let bare = answer(&rpc("initialize", json!({})), None, &mut never).unwrap();
     assert_eq!(bare["result"]["instructions"], MESSAGING);
     let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
-    assert_eq!(list["result"]["tools"].as_array().unwrap().len(), 16);
+    let tools = list["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 17);
+    let open_desc = tools.iter().find(|t| t["name"] == "open_thread").unwrap()["description"]
+        .as_str()
+        .unwrap();
+    let worker_desc = tools.iter().find(|t| t["name"] == "request_worker").unwrap()["description"]
+        .as_str()
+        .unwrap();
+    assert!(
+        worker_desc.chars().count() <= 900,
+        "request_worker description too long: {}",
+        worker_desc.chars().count()
+    );
+    assert!(
+        open_desc.chars().count() + worker_desc.chars().count() <= 1655,
+        "combined descriptions too long: {}",
+        open_desc.chars().count() + worker_desc.chars().count()
+    );
     let call = rpc(
         "tools/call",
         json!({ "name": "schedule_task", "arguments": { "name": "Daily", "prompt": "p", "rrule": "FREQ=DAILY" } }),
@@ -424,14 +456,30 @@ fn has_the_task_tools_with_a_tasks_folder() {
 fn refuses_what_reframe_could_not_open() {
     let mut never = |_: &[u8]| panic!("nothing is posted");
     for arguments in [
-        json!({ "prompt": "x", "provider": "openai" }),
-        json!({ "name": "a", "prompt": " ", "provider": "openai" }),
-        json!({ "name": "a", "prompt": "x" }),
-        json!({ "name": "a", "prompt": "x", "provider": "mistral" }),
+        json!({ "prompt": "x", "provider": "openai", "reason": "owner" }),
+        json!({ "name": "a", "prompt": " ", "provider": "openai", "reason": "owner" }),
+        json!({ "name": "a", "prompt": "x", "reason": "owner" }),
+        json!({ "name": "a", "prompt": "x", "provider": "mistral", "reason": "owner" }),
+        json!({ "name": "a", "prompt": "x", "provider": "openai" }),
+        json!({ "name": "a", "prompt": "x", "provider": "openai", "reason": "worker" }),
     ] {
         let call = rpc("tools/call", json!({ "name": "open_thread", "arguments": arguments }));
-        assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
+        let res = answer(&call, None, &mut never).unwrap();
+        assert_eq!(res["result"]["isError"], true);
     }
+    let no_reason = answer(
+        &rpc(
+            "tools/call",
+            json!({ "name": "open_thread", "arguments": { "name": "a", "prompt": "x", "provider": "openai" } }),
+        ),
+        None,
+        &mut never,
+    )
+    .unwrap();
+    assert!(no_reason["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("request_worker"));
 }
 
 #[test]
@@ -478,7 +526,7 @@ fn names_and_checks_the_models_of_models_json() {
     let mut never = |_: &[u8]| panic!("nothing is posted");
     let call = rpc(
         "tools/call",
-        json!({ "name": "open_thread", "arguments": { "name": "G", "prompt": "x", "provider": "gemini", "model": "gemini-3.8-flash" } }),
+        json!({ "name": "open_thread", "arguments": { "name": "G", "prompt": "x", "provider": "gemini", "reason": "owner", "model": "gemini-3.8-flash" } }),
     );
     let result = answer(&call, Some(&tasks), &mut never).unwrap();
     assert_eq!(result["result"]["isError"], true);

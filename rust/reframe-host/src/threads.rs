@@ -21,7 +21,7 @@ mod inbox;
 use inbox::{inbox_tool, read_message};
 
 /// Characters: reframe takes a first prompt of up to 20000 (NewSession.MaxPrompt), with the line saying who opened it.
-const MAX_PROMPT: usize = 19_000;
+pub(crate) const MAX_PROMPT: usize = 19_000;
 /// Claude Code's /goal takes a condition of at most 4000 characters.
 const MAX_GOAL: usize = 4_000;
 
@@ -46,6 +46,7 @@ pub fn run(args: &[String]) -> i32 {
     };
     // request_audit's waits, by request id: a cancel from the client ends one.
     let waiting: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> = Arc::default();
+    let mut pending_workers: Vec<crate::worker::PendingWorker> = Vec::new();
     let mut listed = false;
     for line in stdin.lock().lines() {
         let Ok(line) = line else {
@@ -110,7 +111,7 @@ pub fn run(args: &[String]) -> i32 {
             });
             continue;
         }
-        if let Some(answer) = answer(&message, tasks.as_ref(), &mut |body| {
+        if let Some(answer) = answer_with_pending(&message, tasks.as_ref(), &mut pending_workers, &mut |body| {
             statusline::post(url, token, body).unwrap_or(false)
         }) {
             if !write(&stdout, &answer) {
@@ -136,6 +137,15 @@ fn session_of(url: &str) -> Option<String> {
 }
 
 fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) -> bool) -> Option<Value> {
+    answer_with_pending(message, tasks, &mut Vec::new(), post)
+}
+
+fn answer_with_pending(
+    message: &Value,
+    tasks: Option<&Tasks>,
+    pending_workers: &mut Vec<crate::worker::PendingWorker>,
+    post: &mut dyn FnMut(&[u8]) -> bool,
+) -> Option<Value> {
     let id = message.get("id")?.clone();
     let method = message.get("method").and_then(Value::as_str).unwrap_or("");
     let result = match method {
@@ -168,6 +178,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
             if tasks.is_some() {
                 tools.push(list_tool());
                 tools.push(inbox_tool());
+                tools.push(crate::worker::tool());
                 tools.push(crate::audit::tool());
                 tools.extend(tasks::tools());
             }
@@ -176,6 +187,19 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
         "tools/call" if message["params"]["name"] == "open_thread" => {
             call(&message["params"]["arguments"], catalog(tasks).as_ref(), post)
         }
+        "tools/call" if message["params"]["name"] == "request_worker" => match tasks {
+            Some(tasks) => match crate::worker::call(
+                tasks,
+                &message["params"]["arguments"],
+                catalog(Some(tasks)).as_ref(),
+                pending_workers,
+                post,
+            ) {
+                Ok(text) => text_result(false, &text),
+                Err(text) => text_result(true, &text),
+            },
+            None => text_result(true, "Reframe gave this thread no thread list."),
+        },
         "tools/call" if message["params"]["name"] == "message_thread" => {
             let arguments = &message["params"]["arguments"];
             let mut result = wake(arguments, arguments["wake"].as_bool().unwrap_or(false), post);
@@ -261,7 +285,7 @@ fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) ->
 
 /// The models the subscriptions offer, as the shell last found them (ModelCatalog.cs writes `models.json` beside the
 /// tasks folder): Gemini families and the proxy's ids. Read at each use, since the shell refreshes it.
-struct Catalog {
+pub(crate) struct Catalog {
     gemini: Vec<String>,
     openai: Vec<String>,
 }
@@ -388,39 +412,45 @@ fn model_description(catalog: Option<&Catalog>) -> String {
 fn tool(catalog: Option<&Catalog>) -> Value {
     json!({
         "name": "open_thread",
-        "description": "Open another Reframe thread: an agent of its own, in a tile the user sees and can take over, \
-            running on the provider you choose: OpenAI (GPT, in Claude Code through the local proxy), Claude (Claude Code) \
-            or Gemini (Google's, in the Antigravity CLI). Use it to hand work to another thread or model, or to get a \
-            second opinion; the delegation standard, where installed, decides when, to whom and at what effort (e.g. \
-            \"Gemini Neon\" is provider gemini, model gemini-4-neon). It \
-            starts in this thread's folder, or in folder when its work belongs to another project and that thread's \
-            client already trusts it (a thread of that client works or worked there; any other folder would stop at the \
-            trust prompt, so Reframe opens it in yours then and tells you), with your prompt, told which thread opened it, and knows nothing else: say the task, the absolute paths it works on, what \
-            not to touch, and to send its report to your thread with message_thread when done or blocked. Its report \
-            comes to you as a message; do not poll or sleep for it. read_thread shows its work, message_thread talks to \
-            it (whatever its provider; SendMessage and ListAgents reach only Claude sessions). Ask it to list the \
-            temporary files it makes. Once its delivery is checked, its lessons kept and its temporary files, branches \
-            and scratch cleaned up, delete it with close_thread (action delete); a persistent service thread is kept. Threads opening threads stop 3 levels \
-            below the user's thread, and a thread runs at most 6 threads it opened at a time; Reframe tells you when \
-            the new thread's prompt names a repository another busy thread is editing. The reframe-threads skill, where \
-            installed, has the full procedure.",
+        "description": "Open a non-worker Reframe thread (Claude, OpenAI or Gemini) in a tile the user sees: always \
+            give reason (owner, service or reviewer); for workers use request_worker instead. Starts in this thread's \
+            folder, or folder when its client already trusts it (else yours, and Reframe tells you). Include the task, \
+            absolute paths, what not to touch, and to report back with message_thread; do not poll. Talk to it with \
+            message_thread and inspect with read_thread (SendMessage reaches only Claude). Delete finished threads \
+            with close_thread (action delete); keep persistent service threads. Depth limit: 3 levels; at most 6 open \
+            subthreads at a time.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "name": { "type": "string", "description": "The new thread's name, which message_thread reaches it by." },
                 "prompt": { "type": "string", "description": "Its first prompt: the task, with what it needs to know." },
-                "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Which models the new thread runs on: openai, claude or gemini (Google's, through the Antigravity CLI). Always chosen, never assumed." },
+                "provider": { "type": "string", "enum": ["openai", "claude", "gemini"], "description": "Which models the new thread runs on: openai, claude or gemini." },
+                "reason": { "type": "string", "enum": ["owner", "service", "reviewer"], "description": "Why this thread is opened: owner (user asked), service (persistent service thread) or reviewer (review pair). For workers use request_worker." },
                 "model": { "type": "string", "description": model_description(catalog) },
                 "reasoning_effort": { "type": "string", "enum": ["low", "medium", "high", "xhigh", "max"], "description": "The reasoning effort; the user's default for the provider if left out." },
                 "folder": { "type": "string", "description": "The absolute folder it works in, when its work belongs to another project: only a folder its client already trusts. This thread's folder if left out." },
                 "goal": { "type": "string", "description": GOAL_DESCRIPTION },
             },
-            "required": ["name", "prompt", "provider"],
+            "required": ["name", "prompt", "provider", "reason"],
         },
     })
 }
 
-fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+fn family_of(provider: &str) -> &'static str {
+    match provider {
+        "claude" => "Claude",
+        "gemini" => "Gemini",
+        _ => "OpenAI",
+    }
+}
+
+pub(crate) fn open(
+    arguments: &Value,
+    catalog: Option<&Catalog>,
+    role: Option<&str>,
+    why: Option<&str>,
+    post: &mut dyn FnMut(&[u8]) -> bool,
+) -> Value {
     let text = |key: &str| {
         arguments
             .get(key)
@@ -438,21 +468,15 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
         );
     }
     let provider = match text("provider") {
-        Some("openai") => "openai",
-        Some("claude") => "claude",
-        Some("gemini") => "gemini",
+        Some(p @ ("openai" | "claude" | "gemini")) => p,
         _ => return text_result(true, "Choose the provider: openai, claude or gemini."),
     };
-    // Another folder is taken only when the new thread's client already trusts it (the shell checks): any other would
-    // stop at Claude Code's or agy's workspace prompt, so the shell opens it in this thread's folder then and says so.
     let folder = text("folder");
-    // Advertised as reasoning_effort: Claude Code does not show an MCP tool a parameter called effort.
     let effort = match text("reasoning_effort").or_else(|| text("effort")) {
         None => None,
         Some(e @ ("low" | "medium" | "high" | "xhigh" | "max")) => Some(e),
         Some(_) => return text_result(true, "effort is one of low, medium, high, xhigh or max."),
     };
-    // Refused here, where the caller sees it at once: agy would run its default in place of a model it does not have.
     if let Some(why) = refusal(catalog, provider, text("model")) {
         return text_result(true, &format!("The thread \"{name}\" was not opened: {why}"));
     }
@@ -460,31 +484,62 @@ fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]
     if goal.is_some_and(|g| g.chars().count() > MAX_GOAL) {
         return text_result(true, &format!("The goal is longer than {MAX_GOAL} characters; state the condition briefly and point to a file for the details."));
     }
-    let request = json!({ "name": name, "prompt": prompt, "provider": provider, "folder": folder, "model": text("model"), "effort": effort, "goal": goal });
+    let mut request = json!({
+        "name": name, "prompt": prompt, "provider": provider,
+        "folder": folder, "model": text("model"), "effort": effort, "goal": goal,
+    });
+    if let Some(role) = role {
+        request["role"] = json!(role);
+    }
+    if let Some(why) = why {
+        request["why"] = json!(why);
+    }
     if !post(request.to_string().as_bytes()) {
         return text_result(true, "Reframe did not take the request: no Reframe window is attached to this thread's host (or it is not running), so nothing was opened. Try again once Reframe is open.");
     }
-    let family = match provider {
-        "claude" => "Claude",
-        "gemini" => "Gemini",
-        _ => "OpenAI",
-    };
+    let family = family_of(provider);
+    let why_note = why.map(|w| format!(" ({w})")).unwrap_or_default();
     text_result(
         false,
         &format!(
-            "Reframe was asked to open the thread \"{name}\" on {family} in {}. It opens in a tile beside this one if \
+            "Reframe was asked to open the thread \"{name}\" on {family}{why_note} in {}. It opens in a tile beside this one if \
              Reframe's window is open, and starts with your prompt. Talk to it with message_thread to \"{name}\" and see \
              its work with read_thread (not SendMessage or ListAgents, which reach only Claude sessions). Its replies come \
              to you as messages; do not poll for them. Once its delivery is checked, its lessons kept and its temporary \
              files cleaned up, delete it with close_thread (action delete), unless it is a persistent service thread.",
             match folder {
-                Some(f) => format!(
-                    "{f} if its client trusts that folder already (otherwise in this thread's folder, and a message tells you)"
-                ),
+                Some(f) => format!("{f} if its client trusts that folder already (otherwise in this thread's folder, and a message tells you)"),
                 None => "this thread's folder".to_owned(),
             }
         ),
     )
+}
+
+fn call(arguments: &Value, catalog: Option<&Catalog>, post: &mut dyn FnMut(&[u8]) -> bool) -> Value {
+    let text = |key: &str| {
+        arguments
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+    };
+    let (Some(_), Some(_)) = (text("name"), text("prompt")) else {
+        return text_result(true, "Give the thread a name and a prompt.");
+    };
+    let Some(provider @ ("openai" | "claude" | "gemini")) = text("provider") else {
+        return text_result(true, "Choose the provider: openai, claude or gemini.");
+    };
+    let (role, reason) = match text("reason") {
+        Some("owner") => (None, "owner"),
+        Some("service") => (Some("service"), "service"),
+        Some("reviewer") => (Some("reviewer"), "reviewer"),
+        _ => return text_result(
+            true,
+            "Give reason: owner (the user asked for this thread), service (a persistent service thread) or reviewer (a review pair). To open a worker, use request_worker instead.",
+        ),
+    };
+    let why = format!("{}: {reason}", family_of(provider));
+    open(arguments, catalog, role, Some(&why), post)
 }
 
 /// Part of the server's guide: messaging other threads. Without it threads told the user they could not reach a

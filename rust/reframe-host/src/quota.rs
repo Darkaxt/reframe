@@ -1,0 +1,223 @@
+//! Shared subscription quota reading for both `request_worker` and `request_audit`: parses `usage quota`'s
+//! `providers` into one provider+bucket's figures (weekly window, short windows, reset credits, used-up state) and
+//! evaluates auditor seats (Astra first, then Fable; floors apply to the auditor only, and are lifted in the last 32
+//! hours before a weekly reset; a used-up window under 0.5% always blocks).
+
+use serde_json::Value;
+
+/// A window with less than this percent left is treated as used up (blocks both workers and the auditor).
+pub const USED_UP: f64 = 0.5;
+/// Auditor floors: under 25% weekly or under 10% on a short window blocks an auditor seat, except within
+/// [`NO_FLOOR_HOURS`] of the weekly reset or when the seat holds reset credits.
+pub const WEEKLY_FLOOR: f64 = 25.0;
+pub const SHORT_FLOOR: f64 = 10.0;
+pub const NO_FLOOR_HOURS: f64 = 32.0;
+const WEEKLY_MINUTES: f64 = 10_080.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Window {
+    pub remaining: f64,
+    pub resets_at: Option<f64>,
+}
+
+/// One quota provider + bucket's current figures.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Reading {
+    pub weekly: Option<Window>,
+    pub shorts: Vec<Window>,
+    pub credits: u64,
+    /// Whether any current window (weekly or short) is under [`USED_UP`].
+    pub used_up: bool,
+    /// When the used-up windows will all have reset (seconds since the epoch), when known.
+    pub used_up_until: Option<f64>,
+}
+
+impl Reading {
+    pub fn has_reading(&self) -> bool {
+        self.weekly.is_some() || !self.shorts.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct SeatStatus {
+    pub eligible: bool,
+    pub weekly: Option<f64>,
+    /// When it becomes eligible (seconds since the epoch), when known.
+    pub eligible_at: Option<f64>,
+    pub note: String,
+    /// Eligible only through reset credits (below a floor): a seat that is not wins over it.
+    pub credited: bool,
+}
+
+fn seconds(value: &Value) -> Option<f64> {
+    let n = value.as_f64().filter(|n| n.is_finite())?;
+    Some(if n > 1e12 { n / 1000.0 } else { n })
+}
+
+/// The `providers` list of a `usage quota` answer (either top-level or under `quota`).
+pub fn providers(reading: &Value) -> &[Value] {
+    let root = if reading.get("quota").is_some() {
+        &reading["quota"]
+    } else {
+        reading
+    };
+    root["providers"].as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+
+/// Finds a provider object by its `id` in `providers`.
+pub fn find_provider<'a>(providers: &'a [Value], id: &str) -> Option<&'a Value> {
+    providers.iter().find(|p| p["id"] == id)
+}
+
+/// Reads one provider's figures for `bucket` (e.g. `"codex"`, `"claude"`, `"gemini"`). A provider whose `state` is
+/// `stale` still counts when its windows have `status: "current"`. Windows longer than a week (e.g. monthly) are
+/// ignored.
+pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
+    let empty = Reading {
+        weekly: None,
+        shorts: Vec::new(),
+        credits: 0,
+        used_up: false,
+        used_up_until: None,
+    };
+    let Some(provider) = provider else {
+        return empty;
+    };
+    let mut weekly = None;
+    let mut shorts = Vec::new();
+    let mut used_up = false;
+    let mut used_up_resets: Vec<Option<f64>> = Vec::new();
+    for window in provider["windows"].as_array().into_iter().flatten() {
+        if window["status"] != "current" || window["bucket"].as_str().is_some_and(|b| b != bucket) {
+            continue;
+        }
+        let remaining = window["remainingPercent"].as_f64().unwrap_or(0.0);
+        let resets_at = seconds(&window["resetsAt"]);
+        let minutes = window["windowMinutes"].as_f64().unwrap_or(0.0);
+        if minutes > WEEKLY_MINUTES {
+            continue;
+        }
+        let w = Window { remaining, resets_at };
+        if remaining < USED_UP {
+            used_up = true;
+            used_up_resets.push(resets_at);
+        }
+        if minutes == WEEKLY_MINUTES {
+            weekly = Some(w);
+        } else {
+            shorts.push(w);
+        }
+    }
+    let credits = provider["resetCredits"].as_u64().unwrap_or(0);
+    let used_up_until = if used_up {
+        used_up_resets.into_iter().flatten().reduce(f64::max)
+    } else {
+        None
+    };
+    Reading {
+        weekly,
+        shorts,
+        credits,
+        used_up,
+        used_up_until,
+    }
+}
+
+/// Whether an auditor seat may audit now, and if not, from when.
+pub fn seat_status(provider: Option<&Value>, bucket: &str, now: f64) -> SeatStatus {
+    let unknown = |note: &str| SeatStatus {
+        eligible: false,
+        weekly: None,
+        eligible_at: None,
+        note: note.into(),
+        credited: false,
+    };
+    if provider.is_none() {
+        return unknown("no current quota reading");
+    }
+    let reading = read(provider, bucket);
+    let Some(weekly) = reading.weekly else {
+        return unknown("weekly window not reported");
+    };
+    // A used-up window always blocks, even within 32 hours of a reset.
+    if reading.used_up {
+        return SeatStatus {
+            eligible: false,
+            weekly: Some(weekly.remaining),
+            eligible_at: reading.used_up_until,
+            note: "used up".into(),
+            credited: false,
+        };
+    }
+    let no_floor = weekly
+        .resets_at
+        .is_some_and(|r| r > now && r - now <= NO_FLOOR_HOURS * 3600.0);
+    let mut blocked: Vec<Option<f64>> = Vec::new();
+    if !no_floor {
+        if weekly.remaining < WEEKLY_FLOOR {
+            blocked.push(weekly.resets_at);
+        }
+        for short in &reading.shorts {
+            if short.remaining < SHORT_FLOOR {
+                blocked.push(short.resets_at);
+            }
+        }
+    }
+    if !blocked.is_empty() && reading.credits > 0 {
+        return SeatStatus {
+            eligible: true,
+            weekly: Some(weekly.remaining),
+            eligible_at: Some(now),
+            note: format!(
+                "below the floor, but {} reset credit{} held: the owner can reset its limits when they run out",
+                reading.credits,
+                if reading.credits == 1 { "" } else { "s" }
+            ),
+            credited: true,
+        };
+    }
+    if !blocked.is_empty() {
+        let at = blocked.iter().flatten().copied().reduce(f64::max);
+        return SeatStatus {
+            eligible: false,
+            weekly: Some(weekly.remaining),
+            eligible_at: at,
+            note: "below the floor".into(),
+            credited: false,
+        };
+    }
+    let note =
+        if no_floor && (weekly.remaining < WEEKLY_FLOOR || reading.shorts.iter().any(|s| s.remaining < SHORT_FLOOR)) {
+            "resets within 32 h"
+        } else {
+            "ok"
+        };
+    SeatStatus {
+        eligible: true,
+        weekly: Some(weekly.remaining),
+        eligible_at: Some(now),
+        note: note.into(),
+        credited: false,
+    }
+}
+
+/// The seat that audits: seats in order of preference (Astra first, then Fable), a seat above its floors before one
+/// eligible only through reset credits.
+pub fn choose_seat(statuses: &[SeatStatus]) -> Option<usize> {
+    statuses
+        .iter()
+        .position(|s| s.eligible && !s.credited)
+        .or_else(|| statuses.iter().position(|s| s.eligible))
+}
+
+/// Formats a positive duration in seconds concisely for quota reasons (e.g. `"45 m"`, `"19 h"`, `"3 d"`).
+pub fn format_duration(seconds: f64) -> String {
+    let secs = seconds.max(0.0);
+    if secs < 3600.0 {
+        format!("{} m", ((secs / 60.0).round() as i64).max(1))
+    } else if secs <= 48.0 * 3600.0 {
+        format!("{} h", (secs / 3600.0).round() as i64)
+    } else {
+        format!("{} d", (secs / 86_400.0).round() as i64)
+    }
+}
