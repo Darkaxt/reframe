@@ -22,7 +22,7 @@ public static class InputGuard
     static readonly Dictionary<string, (int Holds, List<Func<Task>> Waiting)> Sessions = new();
     static readonly Dictionary<string, Draft> Drafts = new();
 
-    /// <summary>When the user last sent something (Enter) in each session, until <see cref="SentSince"/> forgets it.</summary>
+    /// <summary>When the user last sent something, or may have, in each session, until <see cref="SentSince"/> forgets it.</summary>
     static readonly Dictionary<string, DateTimeOffset> SentAt = new();
     static readonly Dictionary<string, SemaphoreSlim> Turns = new();
 
@@ -31,6 +31,9 @@ public static class InputGuard
         /// <summary>About how many characters the user's prompt holds; Unknown when a key's effect is not known.</summary>
         public int Chars;
         public bool Unknown;
+        /// <summary>A key other than text since the last Enter (an arrow, a deletion, Ctrl or Alt with a key): what Enter
+        /// then sends, if anything, is not known from the keys.</summary>
+        public bool Edited;
         public DateTimeOffset LastKey;
         /// <summary>The user let Reframe's messages in (<see cref="ReleaseDraft"/>): free without the quiet time, until
         /// their next key.</summary>
@@ -42,14 +45,18 @@ public static class InputGuard
     /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.</summary>
     public static void NoteUser(string sessionId, string data) => NoteUser(sessionId, data, DateTimeOffset.Now);
 
-    /// <summary>The user sent a prompt (Enter with something in it) in a session: raised on the thread that noted it, after
+    /// <summary>The user sent a prompt in a session (typed or pasted, then Enter): raised on the thread that noted it, after
     /// the note. Enter on an empty prompt sends nothing.</summary>
     public static event Action<string>? Sent;
+
+    /// <summary>Enter after other keys (the history, a deletion, the cursor): it may have sent a prompt or nothing, which
+    /// only the thread's next turn tells. Raised as <see cref="Sent"/> is.</summary>
+    public static event Action<string>? MaybeSent;
 
     public static void NoteUser(string sessionId, string data, DateTimeOffset now)
     {
         TaskCompletionSource? changed = null;
-        var sent = false;
+        bool sent = false, maybe = false;
         lock (Gate)
         {
             if (!Drafts.TryGetValue(sessionId, out var draft)) Drafts[sessionId] = draft = new Draft();
@@ -86,6 +93,7 @@ public static class InputGuard
                             continue;
                         }
                         keyed = true;
+                        draft.Edited = true;
                         if (sequence is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
                         else if (sequence == "3~") draft.Chars = Math.Max(0, draft.Chars - 1);
                         i = end;
@@ -105,6 +113,7 @@ public static class InputGuard
                         }
                     }
                     keyed = true;
+                    draft.Edited |= next != '\r';
                     if (next == 'O')
                     {
                         if (i + 2 < data.Length && data[i + 2] is 'A' or 'B') draft.Unknown = true;
@@ -119,14 +128,18 @@ public static class InputGuard
                     continue;
                 }
                 keyed = true;
+                draft.Edited |= c < ' ' && c is not ('\r' or '\n') || c == '\u007f';
                 switch (c)
                 {
                     case '\r':
                         // Sent: the prompt is empty again.
-                        SentAt[sessionId] = now;
-                        sent |= draft.Chars > 0 || draft.Unknown;
+                        var unsure = draft.Edited || draft.Unknown;
+                        if (unsure || draft.Chars > 0) SentAt[sessionId] = now;
+                        sent |= !unsure && draft.Chars > 0;
+                        maybe |= unsure;
                         draft.Chars = 0;
                         draft.Unknown = false;
+                        draft.Edited = false;
                         break;
                     case '\u0003' or '\u0015':
                         // Ctrl+C clears Claude Code's prompt, Ctrl+U what is before the cursor.
@@ -155,6 +168,7 @@ public static class InputGuard
         }
         changed.TrySetResult();
         if (sent) Sent?.Invoke(sessionId);
+        else if (maybe) MaybeSent?.Invoke(sessionId);
     }
 
     /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);

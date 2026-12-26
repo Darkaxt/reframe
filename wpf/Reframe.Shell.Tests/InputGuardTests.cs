@@ -38,7 +38,7 @@ public class InputGuardTests
         Assert.DoesNotContain(id, InputGuard.SentSince(t + TimeSpan.FromSeconds(1)));
         Assert.DoesNotContain(id, InputGuard.SentSince(t - TimeSpan.FromMinutes(1)));
         // A rename made in Reframe after the Enter: that Enter is no longer checked (it would read the old title).
-        InputGuard.NoteUser(id, "\r", t);
+        InputGuard.NoteUser(id, "/rename y\r", t);
         var state = new AppState();
         state.Sessions[id] = new SessionRecord { Id = id, Name = "A" };
         ShellActions.Rename(state, id, "B");
@@ -50,32 +50,42 @@ public class InputGuardTests
     public void Only_an_enter_with_something_to_send_is_a_sent_prompt()
     {
         var id = "sends-" + Guid.NewGuid().ToString("N");
-        var sent = 0;
+        int sent = 0, maybe = 0;
         void Count(string session)
         {
             if (session == id) sent++;
         }
+        void Unsure(string session)
+        {
+            if (session == id) maybe++;
+        }
         InputGuard.Sent += Count;
+        InputGuard.MaybeSent += Unsure;
         try
         {
-            InputGuard.NoteUser(id, "\r");
-            InputGuard.NoteUser(id, "x\u007f");
-            InputGuard.NoteUser(id, "\r");
-            Assert.Equal(0, sent);
-            InputGuard.NoteUser(id, "go on\r");
-            Assert.Equal(1, sent);
-            InputGuard.NoteUser(id, "\r");
-            Assert.Equal(1, sent);
-            // A prompt from the history, and one that is only an image.
-            InputGuard.NoteUser(id, "\u001b[A");
-            InputGuard.NoteUser(id, "\r");
-            InputGuard.NoteUser(id, PasteText.ImagePasteKey(windows: true));
-            InputGuard.NoteUser(id, "\r");
-            Assert.Equal(3, sent);
+            var t = DateTimeOffset.Now;
+            InputGuard.NoteUser(id, "\r", t);
+            Assert.DoesNotContain(id, InputGuard.SentSince(t));
+            InputGuard.NoteUser(id, "go on\r", t);
+            InputGuard.NoteUser(id, "\u001b[200~pasted\u001b[201~\r", t);
+            Assert.Equal((2, 0), (sent, maybe));
+            InputGuard.NoteUser(id, "\r", t + TimeSpan.FromSeconds(5));
+            Assert.Equal((2, 0), (sent, maybe));
+            Assert.DoesNotContain(id, InputGuard.SentSince(t + TimeSpan.FromSeconds(1)));
+            // What these keys leave in the prompt is not known: the history (Up; Up and Down), a deletion of all, of nothing
+            // or of what is before the cursor, an image, and a prompt from before the shell's restart.
+            string[] keys = ["\u001b[A", "\u001b[A\u001b[B", "x\u007f", "x\u001b[3~", "go\u001b[D\u0015", PasteText.ImagePasteKey(windows: true)];
+            foreach (var key in keys) InputGuard.NoteUser(id, key + "\r", t);
+            Assert.Equal((2, keys.Length), (sent, maybe));
+            Assert.Contains(id, InputGuard.SentSince(t));
+            InputGuard.Restore(id);
+            InputGuard.NoteUser(id, "\r", t);
+            Assert.Equal((2, keys.Length + 1), (sent, maybe));
         }
         finally
         {
             InputGuard.Sent -= Count;
+            InputGuard.MaybeSent -= Unsure;
             InputGuard.Forget(id);
         }
     }

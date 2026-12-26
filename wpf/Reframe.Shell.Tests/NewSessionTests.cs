@@ -27,6 +27,20 @@ public class NewSessionTests
             new SessionRecord { Cwd = @"D:\a" }, preferences)!;
         Assert.Equal(("anthropic", @"E:\w", "opus", "high"), (claude.Provider, claude.Cwd, claude.Model, claude.Effort));
         Assert.StartsWith("[opened by a Reframe thread on OpenAI; you are the thread \"B\"]", claude.InitialPrompt);
+        // The line stays beside the one naming the prompt's file, with long names and a line break in one too.
+        var longNames = NewSession.OpenedBy(new JsonObject { ["name"] = "a\n" + new string('n', 98), ["prompt"] = "x", ["provider"] = "claude" },
+            new SessionRecord { Cwd = @"D:\a", Name = new string('o', 100), Launch = new LaunchOptions { Provider = "anthropic" } }, preferences)!;
+        var folder = Directory.CreateTempSubdirectory("opened-by-").FullName;
+        try
+        {
+            var pointer = LongMessages.Prepare(longNames.InitialPrompt!, folder, DateTimeOffset.Now, inlineLimit: 0)!;
+            Assert.StartsWith($"[opened by the Reframe thread \"{new string('o', 100)}\" on ", pointer);
+            Assert.EndsWith($"you are the thread \"a {new string('n', 98)}\"]", pointer.Split('\n')[0]);
+        }
+        finally
+        {
+            Directory.Delete(folder, recursive: true);
+        }
         Assert.Equal("low", NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B", "prompt": "x", "provider": "openai", "reasoning_effort": "low" }"""), opener, preferences)!.Effort);
         Assert.NotEqual("bogus", NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B", "prompt": "x", "provider": "openai", "effort": "bogus" }"""), opener, preferences)!.Effort);
         Assert.Null(NewSession.OpenedBy(JsonNode.Parse("""{ "name": "B" }"""), opener, preferences));
