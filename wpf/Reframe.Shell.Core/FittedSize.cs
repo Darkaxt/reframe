@@ -7,8 +7,8 @@ namespace Reframe.Shell.Core;
 /// </summary>
 public sealed class FittedSize
 {
-    (uint Rows, uint Columns)? sent, step;
-    bool held;
+    (uint Rows, uint Columns)? sent, step, early;
+    bool held, known;
 
     /// <summary>The size to send now, or null: it is the one sent last, or it is a step (<see cref="Hold"/>).</summary>
     public (uint Rows, uint Columns)? Offer(uint rows, uint columns)
@@ -18,12 +18,30 @@ public sealed class FittedSize
             step = (rows, columns);
             return null;
         }
+        if (!known) early = (rows, columns);
         if (sent == (rows, columns)) return null;
         return sent = (rows, columns);
     }
 
     /// <summary>The size the session has, from its host: one sent before may never have reached it (#658).</summary>
-    public void Known(uint rows, uint columns) => sent = (rows, columns);
+    public void Known(uint rows, uint columns)
+    {
+        sent = (rows, columns);
+        known = true;
+    }
+
+    /// <summary>
+    /// Once, after the first <see cref="Known"/>: the size offered before the host could take one, when the session does
+    /// not have it. A terminal that is not shown gets no other occasion to say it. <paramref name="fitted"/>: the
+    /// terminal has just been fitted to its tile, and that size counts. One or two rows are a tile without its place yet.
+    /// </summary>
+    public (uint Rows, uint Columns)? Missed(bool fitted)
+    {
+        var size = early;
+        early = null;
+        if (fitted || size is not { Rows: > 2, Columns: > 2 } || size == sent) return null;
+        return sent = size;
+    }
 
     public void Hold()
     {

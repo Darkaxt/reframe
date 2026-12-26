@@ -42,8 +42,14 @@ sealed class HostTerminalConnection : ITerminalConnection
             Quietly(() => pinned = control.ResizeAsync((uint)rows, (uint)cols, CancellationToken.None));
             using (UiWatchdog.Enter("a terminal's snapshot")) Output("\u001bc" + data);
             // Back to the control's own size; that resize goes to the host. A hidden one (a single window's other
-            // threads) keeps the snapshot's size: its stale size would shrink the session; it is fitted when shown.
-            Fit();
+            // threads) keeps the snapshot's size: its stale size would shrink the session; it is fitted when shown. Only the
+            // size it asked for before the host could take one goes out now, and the control takes it as well.
+            if (size.Missed(Fit()) is { } missed)
+            {
+                var before = pinned;
+                Quietly(() => pinned = Task.WhenAll(before, control.ResizeAsync(missed.Rows, missed.Columns, CancellationToken.None)));
+                Send(missed);
+            }
             // ResizeAsync sets its margin later.
             await pinned;
             if (!Gone()) Unpin(control);

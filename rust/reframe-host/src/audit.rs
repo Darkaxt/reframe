@@ -96,19 +96,54 @@ fn intent(asked: &str, reference: &str) -> String {
     if reference.trim_end_matches('.').eq_ignore_ascii_case("none") {
         return format!(
             "{start}\nOriginal: none, says the manager. If the request, the specification or the code shows that the work \
-             ports, replaces or is inspired by another program, that is a blocker: ask for the original and the list of \
-             what it offers."
+             ports, replaces, integrates or is inspired by another program, that is a blocker: ask \
+             for the original and the list of what it offers."
         );
     }
     format!(
-        "{start}\nOriginal it is based on: {reference}\nOpen the original yourself and list what a user can do, set and \
-         see there (functions, values, ranges, states, commands) before you read the manager's list; then compare both \
-         with the change. Reuse your list on later audits. Layout and style may differ. Something may be missing only \
-         when a better feature for the same job is already in place here and the manager's list names it and says why it \
-         is better (judge that), or when the owner's own quoted words leave it out. Anything else missing is a blocker, \
-         and so is having no list. If the brief calls this deployment partial and lists what is missing, only what it \
-         does not list blocks. Say in the verdict, on a line after the first, how many rows you compared, which were left \
-         out for a better feature, and which are missing."
+        "{start}\nOriginal it is based on: {reference}\nFor each change that has one: open the original yourself and \
+         list what a user can do, set and see there (functions, values, ranges, states, commands) before you read the \
+         manager's list; reuse your list on later audits and recheck only the rows a change touches. In an approach \
+         audit compare the manager's list with the original and the plan with the list: nothing is built yet. For a \
+         deployment compare the program with the list too. Layout and style may differ. A row may be left out only when \
+         a better feature for the same job is already in place here and the list names it and says why it is better \
+         (judge that), or when the owner's own quoted words leave it out. Any other missing row is a blocker, and so is \
+         having no list. Rows a deployment lacks do not block when the brief, the release notes and the message to the \
+         owner all call it partial and list them, and nothing offers to retire the original; an incomplete list or a \
+         narrower specification still blocks. Say in the verdict, on a line after the first, how many rows you \
+         compared, which were left out for a better feature, and which are missing."
+    )
+}
+
+/// The requests that went to no auditor (deferred, or pending behind a deferral) since the last authorized one: the
+/// audit that covers their range is told what each was for and based on.
+fn waiting(past: &[(Value, Option<Value>)]) -> String {
+    let authorized = past
+        .iter()
+        .filter(|(_, v)| v.as_ref().is_some_and(|v| v["verdict"] == "AUTHORIZE"))
+        .filter_map(|(request, _)| request["at"].as_i64())
+        .max();
+    let lines: Vec<String> = past
+        .iter()
+        .map(|(request, _)| request)
+        .filter(|r| matches!(field(r, "decision"), "defer" | "pending") && r["at"].as_i64() > authorized)
+        .filter(|r| !field(r, "request").is_empty())
+        .map(|r| {
+            format!(
+                "- at {}: {}\n  Original: {}",
+                field(r, "head"),
+                field(r, "request"),
+                field(r, "reference")
+            )
+        })
+        .collect();
+    if lines.is_empty() {
+        return String::new();
+    }
+    format!(
+        "\n\nDeferred requests since the last authorized audit. This audit covers them too, by the same rules, each with \
+         its own original; one that is a plan only is an approach audit:\n{}",
+        lines.join("\n")
     )
 }
 
@@ -656,7 +691,7 @@ pub fn request(
     let reference = text("reference").ok_or(
         "Give reference: the original this work ports, replaces or is inspired by, with its version, where its source is and where it runs, and the path of the list of what it offers; or \"none\".",
     )?;
-    let intent = intent(asked, reference);
+    let intent = format!("{}{}", intent(asked, reference), waiting(&past));
     let Some(base) = text("base").map(str::to_owned).or_else(|| last_authorized(&past)) else {
         return Err(format!(
             "No authorized audit of {project} is recorded yet: give base, the last deployed commit."
@@ -701,7 +736,7 @@ pub fn request(
     let record = |decision: &str, seat: Option<&Seat>, auditor: Option<&Value>| {
         let entry = json!({
             "kind": "request", "id": id, "at": now_ms, "manager": tasks.session_id, "managerName": field(me, "name"),
-            "project": project, "head": head, "base": base, "decision": decision, "checkout": text("repo_dir"),
+            "project": project, "head": head, "base": base, "request": asked, "reference": reference, "decision": decision, "checkout": text("repo_dir"),
             "auditor": auditor.map(|a| field(a, "name")), "auditorId": auditor.map(|a| field(a, "id")),
             "provider": seat.map(|s| s.provider), "model": seat.map(|s| s.model),
         });
@@ -718,7 +753,8 @@ pub fn request(
             record("pending", None, None)?;
             return Ok(format!(
                 "pending: a deferred audit of {project} is already scheduled (task \"{task_name}\") and covers everything \
-                 since the last audited deployment. The deployment goes ahead. Seats: {seats_text}."
+                 since the last audited deployment. The deployment goes ahead; pages and controls based on an original \
+                 wait until their list is audited. Seats: {seats_text}."
             ));
         }
         let times: Vec<f64> = statuses.iter().filter_map(|s| s.eligible_at).collect();
@@ -727,8 +763,9 @@ pub fn request(
         let prompt = format!(
             "Run the auditor skill for {project}: audit everything deployed since the last audited deployment {base} with \
              request_audit (project {project}, the current head, a brief whose acceptance criteria cover every deployment \
-             since {base}, and the request and reference of each; for this one, request: {asked}; reference: \
-             {reference}). Fix and ship what it finds in the next deployment, audited normally."
+             since {base}, with every list and plan that waits for its approach audit; request and reference for the whole \
+             range: Reframe adds those of the deferred requests to the brief itself). \
+             Fix and ship what it finds in the next deployment, audited normally."
         );
         tasks.call(
             "schedule_task",
@@ -737,7 +774,8 @@ pub fn request(
         record("defer", None, None)?;
         return Ok(format!(
             "defer: no seat may audit now ({seats_text}); the audit is scheduled once at {stamp} (UTC) as the task \
-             \"{task_name}\". The deployment goes ahead: record `Audit deferred to {stamp}: quota` in its release notes."
+             \"{task_name}\". The deployment goes ahead: record `Audit deferred to {stamp}: quota` in its release notes. Pages \
+             and controls based on an original wait until their list is audited."
         ));
     };
     let seat = &SEATS[choice];

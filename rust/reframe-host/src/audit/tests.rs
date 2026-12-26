@@ -412,9 +412,36 @@ fn launches_wakes_defers_and_records_verdicts() {
     let low = || Ok(quota((50.0, 20.0), (50.0, 10.0)));
     let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 4000).unwrap();
     assert!(out.starts_with("defer"), "{out}");
-    let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 5000).unwrap();
+    let mut second = next.clone();
+    second["head"] = json!("fed9999");
+    second["request"] = json!("Bring the lamp panel over");
+    second["reference"] = json!("Lamp 1.2, list in lamp.md");
+    let out = request(&manager, &second, Some(&models), &mut low.clone(), &mut |_| true, 5000).unwrap();
     assert!(out.starts_with("pending"), "{out}");
     assert_eq!(ledger_entries(&dir).last().unwrap()["decision"], "pending");
+    // The audit that runs at last is told of both, each with its own original; after its AUTHORIZE they are settled.
+    let past = history(&ledger_entries(&dir), "Reframe", "m1");
+    let told = waiting(&past);
+    assert!(
+        told.contains("- at def5678: own fix: a crash\n  Original: None.")
+            && told.contains("- at fed9999: Bring the lamp panel over\n  Original: Lamp 1.2, list in lamp.md"),
+        "{told}"
+    );
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 6000).unwrap();
+    assert!(posts
+        .iter()
+        .any(|p| p.to_string().contains("Bring the lamp panel over")));
+    let mut settled = past;
+    settled.push((
+        json!({ "at": 6000, "decision": "wake" }),
+        Some(json!({ "verdict": "AUTHORIZE" })),
+    ));
+    assert_eq!(waiting(&settled), "");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
