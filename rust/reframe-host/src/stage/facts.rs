@@ -7,7 +7,7 @@ use serde_json::Value;
 use super::body;
 use super::github::{Gh, Issue};
 use super::record::{Pending, Record};
-use crate::cli_request::{self, Error};
+use crate::cli_request;
 
 fn git(dir: &Path, args: &[&str], timeout_ms: u64) -> Option<String> {
     let output = cli_request::run("git", args, Some(dir), Duration::from_millis(timeout_ms), None).ok()?;
@@ -27,21 +27,16 @@ pub(super) fn origin(dir: &Path) -> Option<String> {
 }
 
 pub(super) fn has_newer_commit(entry: &Record) -> bool {
-    has_newer_commit_within(entry, Duration::from_millis(1000))
+    has_newer_commit_within(entry, Duration::from_millis(200))
 }
 
-/// Starting git alone can take 200 ms. The branch's own file answers at once when it did not move, and when git is late,
-/// a branch that moved counts as newer.
+/// Starting git alone can take 200 ms, too long for a hook: the branch's own file tells at once whether it moved (a branch
+/// that was set back counts too). Git is asked, for at most `timeout`, only where that file cannot be read.
 pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool {
-    let tip = branch_tip(entry);
-    if tip.as_deref() == Some(entry.commit.as_str()) {
-        return false;
-    }
-    match newer_commits(entry, timeout) {
-        Ok(times) => !times.is_empty(),
-        Err(Error::Offline) => tip.is_some(),
-        Err(Error::Refused(_)) => false,
-    }
+    branch_tip(entry).map_or_else(
+        || !newer_commit_times(entry, timeout).is_empty(),
+        |tip| tip != entry.commit,
+    )
 }
 
 /// The commit the stage's branch is at, read from the repository's files (none: a layout only git can read).
@@ -74,32 +69,25 @@ fn branch_tip(entry: &Record) -> Option<String> {
 
 /// When the latest commits after the last update were made (seconds since 1970), at most 50.
 pub(super) fn newer_commit_times(entry: &Record, timeout: Duration) -> Vec<i64> {
-    newer_commits(entry, timeout).unwrap_or_default()
-}
-
-/// `Error::Offline`: git did not answer in time.
-fn newer_commits(entry: &Record, timeout: Duration) -> Result<Vec<i64>, Error> {
     if entry.branch.is_empty() || entry.commit.is_empty() || entry.checkout.as_os_str().is_empty() {
-        return Ok(Vec::new());
+        return Vec::new();
     }
     let checkout = entry.checkout.clone();
     let range = format!("{}..refs/heads/{}", entry.commit, entry.branch);
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
-        let found = cli_request::run(
-            "git",
+        let found = git(
+            &checkout,
             &["rev-list", "--ancestry-path", "--timestamp", "--max-count=50", &range],
-            Some(&checkout),
-            timeout,
-            None,
+            timeout.as_millis() as u64,
         );
         let _ = tx.send(found);
     });
-    let found = rx.recv_timeout(timeout).map_err(|_| Error::Offline)??;
-    Ok(String::from_utf8_lossy(&found)
+    let found = rx.recv_timeout(timeout).ok().flatten().unwrap_or_default();
+    found
         .lines()
         .filter_map(|line| line.split(' ').next()?.parse().ok())
-        .collect())
+        .collect()
 }
 
 pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {

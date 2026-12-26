@@ -999,9 +999,9 @@ fn recall_handles_only_relevant_events_and_bounds_git_wait() {
 }
 
 #[test]
-fn a_branch_that_moved_counts_as_newer_when_git_is_late() {
+fn the_branch_file_tells_newer_commits_without_git() {
     let profile = Profile::new();
-    let late = |checkout: &std::path::Path| {
+    let newer = |checkout: &std::path::Path| {
         let entry = Record {
             branch: "main".into(),
             commit: "a".repeat(40),
@@ -1014,9 +1014,9 @@ fn a_branch_that_moved_counts_as_newer_when_git_is_late() {
     let heads = main.join(".git/refs/heads");
     std::fs::create_dir_all(&heads).unwrap();
     std::fs::write(heads.join("main"), format!("{}\n", "a".repeat(40))).unwrap();
-    assert!(!late(&main));
+    assert!(!newer(&main));
     std::fs::write(heads.join("main"), format!("{}\n", "b".repeat(40))).unwrap();
-    assert!(late(&main));
+    assert!(newer(&main));
 
     // A linked worktree of the same repository, whose branches are packed.
     std::fs::remove_file(heads.join("main")).unwrap();
@@ -1031,9 +1031,9 @@ fn a_branch_that_moved_counts_as_newer_when_git_is_late() {
     std::fs::create_dir_all(&linked).unwrap();
     std::fs::write(linked.join(".git"), format!("gitdir: {}\n", own.display())).unwrap();
     packed(&"b".repeat(40));
-    assert!(late(&linked));
+    assert!(newer(&linked));
     packed(&"a".repeat(40));
-    assert!(!late(&linked));
+    assert!(!newer(&linked));
 }
 
 // #617

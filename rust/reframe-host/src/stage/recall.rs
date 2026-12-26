@@ -56,7 +56,7 @@ impl Recall {
         }
         let note = render(
             &entry,
-            super::facts::has_newer_commit_within(&entry, Duration::from_millis(220)),
+            super::facts::has_newer_commit_within(&entry, Duration::from_millis(150)),
         );
         Some(json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":note}}))
     }
