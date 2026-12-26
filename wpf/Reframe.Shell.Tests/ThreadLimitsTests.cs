@@ -40,13 +40,15 @@ public class ThreadLimitsTests
     {
         var sessions = Sessions(("lead", null), ("a", "lead"), ("b", "lead"), ("c", "lead"), ("service", "lead"));
         foreach (var id in new[] { "a", "b", "c" }) sessions[id].Role = "worker";
-        Assert.Contains("at most 3", ThreadLimits.WorkerRefusal("lead", sessions, _ => true, 0));
+        Assert.Contains("at most 3", ThreadLimits.WorkerRefusal("lead", sessions, _ => true, []));
         // One that stopped leaves its place, which one being opened takes; the service thread never counts.
-        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", 0));
-        Assert.Contains("at most 3", ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", 1));
+        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", []));
+        Assert.Contains("at most 3", ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", ["d"]));
+        // One that runs before its opening has finished counts once.
+        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, r => r.Id != "c", ["b"]));
         // Moved to the top level it is no longer this thread's.
         sessions["a"].SidebarParent = "";
-        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, _ => true, 0));
+        Assert.Null(ThreadLimits.WorkerRefusal("lead", sessions, _ => true, []));
     }
 
     [Fact]

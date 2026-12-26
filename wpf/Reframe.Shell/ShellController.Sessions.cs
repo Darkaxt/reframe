@@ -204,16 +204,17 @@ sealed partial class ShellController
 
     /// <summary>createSession: checks the folder (offering to create it) and claude, then the session is added to
     /// the window and started. The error the dialog shows (and the WSL distribution without claude), or null.</summary>
+    /// <param name="sessionId">The new thread's id, when the caller has to know it beforehand.</param>
     /// <param name="commit">Asked once the plan is there, before the thread is made: false makes nothing ("quitting").</param>
     public async Task<(string? Error, string? Distro)> CreateSessionAsync(string windowId, NewSessionRequest request, Func<string, bool> offerToCreate, bool quiet = false,
-        Func<bool>? commit = null)
+        Func<bool>? commit = null, string? sessionId = null)
     {
         var cwd = request.Cwd.Trim();
         var wsl = WslPaths.Parse(cwd, WslShare);
         if (!FolderThere(cwd) && (Fixture is not null || !Path.IsPathFullyQualified(cwd) || !offerToCreate(cwd) || !CreateFolder(cwd)))
             return ("folderMissing", null);
         if (Fixture is not null || !Writable) return (null, null);
-        var record = NewSession.CreateRecord(request, State.Preferences, Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Now());
+        var record = NewSession.CreateRecord(request, State.Preferences, sessionId ?? Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Now());
         FirstPromptThroughFile(record);
         SpawnPlans.Plan plan;
         try
@@ -272,31 +273,33 @@ sealed partial class ShellController
             return;
         }
         // Workers are counted here, where they are opened: the tool's own count misses the ones not listed yet.
-        if (ThreadLimits.WorkerRefusal(openerId, State.Sessions, Works, startingWorkers.Count(id => id == openerId)) is { } full)
+        if (ThreadLimits.WorkerRefusal(openerId, State.Sessions, Works,
+                [.. startingWorkers.Where(s => s.Value == openerId).Select(s => s.Key)]) is { } full)
         {
             System.Diagnostics.Trace.WriteLine($"threads: worker \"{request.Name}\" for {openerId} not opened: {full}");
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: request_worker: \"{request.Name}\" was not opened: {full}.]");
             return;
         }
-        startingWorkers.Add(openerId);
+        var workerId = Guid.NewGuid().ToString();
+        startingWorkers[workerId] = openerId;
         try
         {
-            await OpenThreadAsync(hook, opener, request);
+            await OpenThreadAsync(hook, opener, request, workerId);
         }
         finally
         {
-            startingWorkers.Remove(openerId);
+            startingWorkers.Remove(workerId);
         }
     }
 
-    /// <summary>The openers of workers being opened: their records are not there yet.</summary>
-    readonly List<string> startingWorkers = [];
+    /// <summary>The workers being opened (id, opener): they count as working before their records are there.</summary>
+    readonly Dictionary<string, string> startingWorkers = new(StringComparer.Ordinal);
 
     /// <summary>It runs and has work: not stopped, or what it was given has not reached it yet.</summary>
     bool Works(SessionRecord record) => Runs(record.Id)
         && (!Stopped(StatusOf(record.Id)) || InStartingTurn(record.Id) || record.ReportWaits?.Any(w => w.To is null && w.Started != true) == true);
 
-    async Task OpenThreadAsync(JsonObject hook, SessionRecord opener, NewSessionRequest request)
+    async Task OpenThreadAsync(JsonObject hook, SessionRecord opener, NewSessionRequest request, string? sessionId = null)
     {
         var openerId = opener.Id;
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, openerId)) ?? State.Windows.FirstOrDefault();
@@ -320,7 +323,7 @@ sealed partial class ShellController
         }
         try
         {
-            var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true);
+            var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, sessionId: sessionId);
             System.Diagnostics.Trace.WriteLine(error is null
                 ? $"threads: opened \"{request.Name}\" ({request.Provider}) for {openerId}"
                 : $"threads: \"{request.Name}\" for {openerId} could not open: {error}");
