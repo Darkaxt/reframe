@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "94c8de168c26cdfa164c0beb65f3c6b127c79d58",
-  "scope": "Stage tracking and the delete guard fix",
+  "sourceBase": "6a2d6f2b2a5304593ccedc76f3f46b43e23d0505",
+  "scope": "One reminder for a thread that committed without updating its stage",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
-      "sha256": "6eb539baa44d706ce0f10fe51befcb90a45373293b55bf0569289b1f0303a96c"
+      "sha256": "a7f7f2d02da118c58e81452d00bfb61147dd4b1cc0ea1b965bd7d7c92caac6e5"
     },
     {
-      "file": "docs/releases/v0.11.0-claudegpt.256.md",
-      "sha256": "69c9eae6e0e9977ce3c79658b352b2e9e2c2284db35a300839aeff28ef55dc10"
+      "file": "docs/releases/v0.11.0-claudegpt.257.md",
+      "sha256": "3690500662c8950a40b4936e559dd32c0417fbde58350274eb34c358b2b6d526"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,103 +18,55 @@
     },
     {
       "file": "package.json",
-      "sha256": "09a58a48813a224ecc195de0d8209cb262d83a08f1007e47a1d89fe002aa7090"
+      "sha256": "5c7596d998cb8552d07e4cfedc4e88e37e6370ea6fee51fe64244ec5ac5ac82c"
     },
     {
       "file": "rust/reframe-host/src/agyhook.rs",
-      "sha256": "440bca9d5390fa0d69c67ae318a13506cc6dee787173230e5549b6bf77d9afc5"
-    },
-    {
-      "file": "rust/reframe-host/src/audit.rs",
-      "sha256": "251aee8a819f7650db13599aa243c81d6c927f043e75c7622a50aff01f01949e"
-    },
-    {
-      "file": "rust/reframe-host/src/cli_request.rs",
-      "sha256": "f7203a0018f8d6bd158c228b651869c36cb8c62b9257a0a359732fb5485f10fb"
-    },
-    {
-      "file": "rust/reframe-host/src/deleteguard.rs",
-      "sha256": "fe1a71d531232dba7acc9d1a245b4b39b6f7d9e93a68699a6c1b1bd16d9602a5"
+      "sha256": "d056589aa1039f2d1a018c506a80da9b8a857ce43faf569efeb2626bfad5670b"
     },
     {
       "file": "rust/reframe-host/src/hooks.rs",
-      "sha256": "f7c5b3ea32420a98f6b5354f276ab2444095cec4e06fa0ae6efc4e9cd5916cf9"
-    },
-    {
-      "file": "rust/reframe-host/src/main.rs",
-      "sha256": "4ed9c4dcd52fbd731650fb246d6d48c7e79593f0eaee466209aa1af2c66e4e13"
+      "sha256": "902d1c24a48ed9edebc5a96146c198e456c6fc31f37444b063e8fddd7e8e4405"
     },
     {
       "file": "rust/reframe-host/src/stage.rs",
-      "sha256": "a07ba256827af4acec6d0496d29422aff456e5ca6d7e6737b0696bf24feac297"
-    },
-    {
-      "file": "rust/reframe-host/src/stage/args.rs",
-      "sha256": "a2acde98d85ab93539eef3a0e510d520a4ccb2b8d55476fbab051ecfd09b8309"
+      "sha256": "562eed5281e370ccae023db0c7fbefb22936c606c5052cc00b13d48f4c3d3d53"
     },
     {
       "file": "rust/reframe-host/src/stage/audit_tests.rs",
-      "sha256": "311e0536010b53471a15009ea69e9301f7b82dba97da3d4602dc6b2972ca1e5f"
-    },
-    {
-      "file": "rust/reframe-host/src/stage/body.rs",
-      "sha256": "41a04548a4852bae4bbdcd0a0c2feae864e850d9195481ef20b6c2c88d0331d0"
-    },
-    {
-      "file": "rust/reframe-host/src/stage/checkpoint.rs",
-      "sha256": "d4f31bc686a06319631455d0cd300cc2c7ebdbfcb9efb3a8a7c2d74af376b128"
+      "sha256": "03935b0b17303aa4119da65463da16a2994a22ae17982fd38e180834f154d0c5"
     },
     {
       "file": "rust/reframe-host/src/stage/facts.rs",
-      "sha256": "e7f38e868bee5bfdd2f563258ae3bd2871098fce9698341a6765805383c2fd00"
-    },
-    {
-      "file": "rust/reframe-host/src/stage/github.rs",
-      "sha256": "9caeb2ee68916a35c360fef2269f9a1cc0c9d6e118209ef30a2969e3091323ab"
-    },
-    {
-      "file": "rust/reframe-host/src/stage/guard.rs",
-      "sha256": "0469009a6a89500b4e82047e780cc1ecf112144295f1a7a3066841bd610d746b"
+      "sha256": "2a8ab1159a7979c3ad1ba42a15750026afb60d096c2f8dee6fd4fab903abbbb5"
     },
     {
       "file": "rust/reframe-host/src/stage/recall.rs",
-      "sha256": "51be3ffe946bc9e3a728b9c7db9392bdd612d83fdb003763d8eb072e00d3c86e"
+      "sha256": "1860fb3968d924a56adfc9c21e6eb827cc38b5cce2bf41b18afc0e31fa0a00fd"
     },
     {
       "file": "rust/reframe-host/src/stage/record.rs",
-      "sha256": "aaae4a097ef88c624b4f5b2150478ddf7f7157735c7ed377ac7fc1c448b3a6c6"
+      "sha256": "63752d5bbd3881cdf802923b9b9f285a749e042f328e09c8e9fe5628b22fc295"
     },
     {
-      "file": "rust/reframe-host/src/stage/tests.rs",
-      "sha256": "c58ef7d54467f266f280b534ca6d8c453ddfee5c427f3bb90d041b58c35c8bd3"
+      "file": "rust/reframe-host/src/stage/reminder.rs",
+      "sha256": "710ae5537e1daa26e799f31c3dfbad4782e5f92ff160c5784d5ca65ea78c5bb6"
     },
     {
       "file": "rust/reframe-host/src/stage/update.rs",
-      "sha256": "c6c2a95f67f42804ea45f7007528b6406866d3e7f70de4614ea2f72f1f4a8043"
+      "sha256": "51f613614b0735016ccdfd60e4b75c447a5c73419d6fae5c38bca338966bd8f5"
     },
     {
-      "file": "rust/reframe-host/src/statusline.rs",
-      "sha256": "3e11a87c235d91a93595c696d305605aecb5a393201a3c1a6e020e607cf3aa0a"
+      "file": "wpf/Reframe.Shell.Core/SubthreadReports.cs",
+      "sha256": "f87c76e232d105a2f70f0070e029294186e7bf9eaaf9f7795ff5456105800450"
     },
     {
-      "file": "rust/reframe-host/src/tasks.rs",
-      "sha256": "0bd1e1f1e0758f9e8c9d3fd3c5624d1ffa5cc2571c60d0d3629f92a48a433912"
+      "file": "wpf/Reframe.Shell.Tests/SubthreadReportsTests.cs",
+      "sha256": "2082e529408cbcd02a35f3df7c46cd06c1fd38469f4f70f426930ba746918c8b"
     },
     {
-      "file": "rust/reframe-host/src/threads.rs",
-      "sha256": "68a71492fc149249e79f2ec3de8e96a5d9217220a3a2eb7c104dc9ccbd2502ce"
-    },
-    {
-      "file": "rust/reframe-host/src/threads/tests.rs",
-      "sha256": "08c7219fe2a0ad99c3cb0d818723f1c7adb8b3a7c7d5841a7f13a21e2af01c8f"
-    },
-    {
-      "file": "rust/reframe-services/src/spawn_plan.rs",
-      "sha256": "84b446da8283a366341212857896b71c8cbf9cf5993dc203ed473a1581381c65"
-    },
-    {
-      "file": "rust/reframe-services/src/spawn_plan/tests.rs",
-      "sha256": "e2c8867bcdd228aeb76b554067453dcdb6d1c954ac5db4ef4f63306933754b48"
+      "file": "wpf/Reframe.Shell/ShellController.Reports.cs",
+      "sha256": "bae056243b9e4fa0e42d15c0472ddfc7bc4d9d6c3d4ca2e711d176aece733757"
     }
   ],
   "checksNotYetRun": [
