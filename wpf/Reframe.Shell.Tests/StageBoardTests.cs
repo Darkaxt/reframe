@@ -5,6 +5,7 @@ using Xunit;
 
 namespace Reframe.Shell.Tests;
 
+[Collection("theme")] // Shares the Application with OverviewPaneTests.
 public class StageBoardTests
 {
     [Fact]
