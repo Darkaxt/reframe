@@ -134,18 +134,22 @@ fn monitor(mut child: OwnedChild, state: &State, until: Option<Instant>) -> Resu
             Err(e) => break Err(io_error(e)),
             Ok(None) => {}
         }
-        if state.cancel.load(Ordering::Acquire) {
+        let remaining = until.map_or(TICK, |time| time.saturating_duration_since(Instant::now()));
+        let cancelled = state.cancel.load(Ordering::Acquire);
+        if cancelled || remaining.is_zero() {
             let terminated = child.terminate_tree(STOP_CODE).map_err(io_error)?;
             let exit = child.0.wait().map_err(io_error)?;
             if terminated && exit.code() == Some(STOP_CODE as i32) {
-                break Err("process cancelled".into());
+                let reason = if cancelled {
+                    "process cancelled"
+                } else {
+                    "process deadline exceeded"
+                };
+                break Err(reason.into());
             }
             break natural_exit(state, exit);
         }
-        if until.is_some_and(|time| Instant::now() >= time) {
-            break Err("process deadline exceeded".into());
-        }
-        thread::sleep(TICK);
+        thread::sleep(TICK.min(remaining));
     };
     // Close all writers, including grandchildren, before waiting for EOF.
     child.settle().map_err(io_error)?;

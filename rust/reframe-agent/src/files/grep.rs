@@ -1,6 +1,6 @@
 //! GrepTool result mapping and page semantics: Twigpine/OpenClaude 2fb88b8, plus #2760.
 use super::*;
-use regex::RegexBuilder;
+use regex::bytes::{Regex, RegexBuilder};
 
 // Like rg -U -c, count matches rather than lines only if the pattern can consume LF.
 fn can_span(pattern: &str) -> Result<bool, String> {
@@ -214,25 +214,33 @@ fn type_filter(kind: &str) -> Result<globset::GlobSet, String> {
     set.build().map_err(|e| e.to_string())
 }
 
-// Track lines, not copies of their text. A multi-line match marks every line it touches.
-// A line anchor may end a real unterminated record. Spanning searches never
-// get an extra zero-width result after the buffer, including on an empty file.
-fn real_match(content: &str, m: &regex::Match<'_>, spanning: bool) -> bool {
-    m.start() < content.len() || (!spanning && !content.is_empty() && !content.ends_with('\n'))
+// Adapted from https://github.com/BurntSushi/ripgrep 669cb4c, searcher/glue.rs
+// and printer/{summary,util}. Search remaining bytes, never an empty suffix.
+// A search started earlier can still reach the end of an unterminated record.
+fn spans<'a>(content: &'a [u8], regex: &'a Regex) -> impl Iterator<Item = std::ops::Range<usize>> + 'a {
+    let mut at = 0;
+    std::iter::from_fn(move || {
+        if at >= content.len() {
+            return None;
+        }
+        let m = regex.find(&content[at..])?;
+        let range = at + m.start()..at + m.end();
+        at = range.end + usize::from(range.is_empty());
+        Some(range)
+    })
 }
 
 pub(super) fn matching_lines(
     content: &str,
-    regex: &regex::Regex,
+    regex: &Regex,
     multiline: bool,
     spanning: bool,
     cancel: &AtomicBool,
 ) -> Result<Vec<bool>, String> {
     let mut hits = Vec::new();
-    let mut spans = regex
-        .find_iter(content)
-        .take_while(|m| real_match(content, m, spanning))
-        .peekable();
+    let mut across = spans(content.as_bytes(), regex);
+    let mut regular = regex.find_iter(content.as_bytes()).map(|m| m.range());
+    let mut matches = std::iter::from_fn(|| if spanning { across.next() } else { regular.next() }).peekable();
     let mut end = 0;
     for line in content.split_inclusive('\n') {
         active(cancel)?;
@@ -241,19 +249,19 @@ pub(super) fn matching_lines(
             let line = line
                 .strip_suffix('\n')
                 .map_or(line, |s| s.strip_suffix('\r').unwrap_or(s));
-            hits.push(regex.is_match(line));
+            hits.push(regex.is_match(line.as_bytes()));
             continue;
         }
         let mut hit = false;
-        while let Some(m) = spans.peek() {
-            if m.start() > end || (m.start() == end && line.ends_with('\n')) {
+        while let Some(m) = matches.peek() {
+            if m.start > end || (m.start == end && line.ends_with('\n')) {
                 break;
             }
             hit = true;
-            if m.end() > end {
+            if m.end > end {
                 break;
             }
-            spans.next();
+            matches.next();
             active(cancel)?;
         }
         hits.push(hit);
@@ -261,29 +269,61 @@ pub(super) fn matching_lines(
     Ok(hits)
 }
 
+// The summary printer recounts each contiguous block of matching lines in
+// context. It excludes matches starting at the block end, but a block found
+// by the searcher always contributes at least one, even for an EOF-only hit.
+fn block_count(bytes: &[u8], regex: &Regex, start: usize, end: usize, cancel: &AtomicBool) -> Result<usize, String> {
+    let cap = bytes.len().min(end + 128);
+    for limit in [cap, bytes.len()] {
+        let mut at = start;
+        let mut previous_end = None;
+        let mut count = 0;
+        while at < end {
+            active(cancel)?;
+            let Some(m) = regex.find_at(&bytes[..limit], at) else {
+                break;
+            };
+            if m.start() >= end {
+                break;
+            }
+            at = m.end() + usize::from(m.is_empty());
+            if m.is_empty() && previous_end == Some(m.end()) {
+                continue;
+            }
+            previous_end = Some(m.end());
+            count += 1;
+        }
+        if count > 0 || limit == bytes.len() {
+            return Ok(count.max(1));
+        }
+    }
+    unreachable!()
+}
+
 fn count_matches(
     content: &str,
-    regex: &regex::Regex,
-    spans: bool,
+    regex: &Regex,
+    spanning: bool,
     multiline: bool,
     cancel: &AtomicBool,
 ) -> Result<usize, String> {
-    if spans {
-        let mut n = 0;
-        for hit in regex.find_iter(content) {
-            active(cancel)?;
-            if hit.start() == content.len() {
-                break;
-            }
-            n += 1;
-        }
-        Ok(n)
-    } else {
-        Ok(matching_lines(content, regex, multiline, false, cancel)?
-            .into_iter()
-            .filter(|hit| *hit)
-            .count())
+    let hits = matching_lines(content, regex, multiline, spanning, cancel)?;
+    if !spanning {
+        return Ok(hits.into_iter().filter(|hit| *hit).count());
     }
+    let mut count = 0;
+    let mut end = 0;
+    let mut start = 0;
+    for (i, line) in content.split_inclusive('\n').enumerate() {
+        active(cancel)?;
+        end += line.len();
+        if !hits[i] {
+            start = end;
+        } else if hits.get(i + 1) != Some(&true) {
+            count += block_count(content.as_bytes(), regex, start, end, cancel)?;
+        }
+    }
+    Ok(count)
 }
 
 pub(super) fn run(
@@ -373,13 +413,14 @@ pub(super) fn run(
         let label = path.strip_prefix(&workspace.canonical).unwrap_or(&path).display();
         if mode == "files_with_matches" {
             let found = if multiline {
-                regex
-                    .find(content)
-                    .is_some_and(|m| real_match(content, &m, count_spans))
+                !content.is_empty()
+                    && regex
+                        .find(content.as_bytes())
+                        .is_some_and(|m| m.start() < content.len() || !content.ends_with('\n'))
             } else {
                 content
                     .lines()
-                    .any(|line| cancel.load(Ordering::Acquire) || regex.is_match(line))
+                    .any(|line| cancel.load(Ordering::Acquire) || regex.is_match(line.as_bytes()))
             };
             active(cancel)?;
             if found && !page.emit(&label.to_string(), 0) {

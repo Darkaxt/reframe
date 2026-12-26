@@ -125,6 +125,9 @@ fn background_approval_hooks_and_bounded_completion() {
             .unwrap();
         let report = report.as_str().unwrap();
         assert!(report.contains("<retrieval_status>success</retrieval_status>"));
+        if expected == "timed out" {
+            assert!(report.contains("<error>process deadline exceeded</error>") && !report.contains("<exit_code>"));
+        }
         if expected.starts_with("end-tail") {
             assert!(
                 report.contains("<exit_code>7</exit_code>")
@@ -177,16 +180,17 @@ fn commands_survive_turn_not_owner_and_hold_exclusive_lease() {
 }
 
 #[test]
-fn natural_exit_wins_over_pending_stop() {
+fn natural_exit_wins_over_pending_stop_or_expired_deadline() {
     let temp = tempfile::tempdir().unwrap();
     let root = root_path(temp.path()).unwrap();
-    for code in [0, 7] {
+    for (code, stop) in [(0, true), (7, true), (0, false), (7, false)] {
+        let until = (!stop).then(Instant::now);
         let mut cmd = shell_command(&root, "Bash", &format!("exit {code}")).unwrap();
         let mut child = OwnedChild::spawn(&mut cmd).unwrap();
         assert_eq!(child.0.wait().unwrap().code(), Some(code));
         let state = State::default();
-        state.cancel.store(true, Ordering::Release);
-        let result = monitor(child, &state, None);
+        state.cancel.store(stop, Ordering::Release);
+        let result = monitor(child, &state, until);
         assert_eq!(state.exit_code.get(), Some(&code));
         assert_eq!(status(&result), if code == 0 { "completed" } else { "failed" });
     }

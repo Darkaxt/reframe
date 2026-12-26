@@ -355,7 +355,7 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
         "Cancelled"
     );
     assert_eq!(
-        grep::matching_lines("was", &regex::Regex::new("was").unwrap(), false, false, &cancel).unwrap_err(),
+        grep::matching_lines("was", &regex::bytes::Regex::new("was").unwrap(), false, false, &cancel).unwrap_err(),
         "Cancelled"
     );
     assert_eq!(fs::read(&path).unwrap(), b"was changed");
@@ -399,6 +399,85 @@ fn grep_pages_context_separators_and_ignores_synthetic_eof() {
     }
     fs::write(&a, "a\n\n").unwrap();
     assert_eq!(search("^$", "content"), "a.txt:2:");
+}
+
+#[test]
+fn grep_multiline_matches_rg16_in_all_modes() {
+    // rg 16.0.0 -U --multiline-dotall (-c, -n, -l). Each cell is count:line_numbers;
+    // -l agreed with the presence of a nonzero count for every file.
+    let texts = [
+        "",
+        "abc",
+        "abc\n",
+        "a\nb",
+        "a\nb\n",
+        "\n",
+        "a\n\n",
+        "a\ngap\nb",
+        "a\ngap\nb\n",
+        "é",
+    ];
+    let dir = tempfile::tempdir().unwrap();
+    for (i, text) in texts.iter().enumerate() {
+        fs::write(dir.path().join(format!("{i}.txt")), text).unwrap();
+    }
+    for (pattern, cells) in [
+        (r"\n?\z", "0: 1:1 1:1 1:2 1:2 1:1 1:2 1:3 1:3 1:1"),
+        (r"\s*$", "0: 1:1 1:1 1:12 2:12 1:1 1:12 2:123 3:123 1:1"),
+        (r"(\n\n)?\z", "0: 1:1 0: 1:2 0: 0: 1:12 1:3 0: 1:1"),
+        (r"(?s).*?", "0: 3:1 4:1 3:12 4:12 1:1 3:12 7:123 8:123 2:1"),
+        (r"^$", "0: 0: 0: 0: 0: 1:1 1:2 0: 0: 0:"),
+        (r"b$", "0: 0: 0: 1:2 1:2 0: 0: 1:3 1:3 0:"),
+        (r"a|\n?\z", "0: 1:1 2:1 1:12 2:12 1:1 2:12 2:123 3:123 1:1"),
+        (r"a\n|\n?\z", "0: 1:1 1:1 1:12 2:12 1:1 2:12 2:13 2:13 1:1"),
+        (r"\z", "0: 1:1 0: 1:2 0: 0: 0: 1:3 0: 1:1"),
+        (r"^a|\n?\z", "0: 1:1 2:1 1:12 2:12 1:1 2:12 2:13 2:13 1:1"),
+        (r"\n?", "0: 3:1 4:1 2:12 3:12 1:1 3:12 5:123 6:123 2:1"),
+        (r"\n|b", "0: 1:1 2:1 2:12 3:12 1:1 2:12 3:123 4:123 0:"),
+        (r"a.*?b", "0: 1:1 1:1 1:12 1:12 0: 0: 1:123 1:123 0:"),
+    ] {
+        let mut names = Vec::new();
+        let mut counts = Vec::new();
+        let mut rows = Vec::new();
+        let mut total = 0;
+        assert_eq!(cells.split_whitespace().count(), texts.len());
+        for (i, cell) in cells.split_whitespace().enumerate() {
+            let (count, lines) = cell.split_once(':').unwrap();
+            if count == "0" {
+                continue;
+            }
+            names.push(format!("{i}.txt"));
+            counts.push(format!("{i}.txt:{count}"));
+            total += count.parse::<usize>().unwrap();
+            for n in lines.bytes().map(|b| usize::from(b - b'0')) {
+                let line = texts[i].lines().nth(n - 1).unwrap();
+                rows.push(format!("{i}.txt:{n}:{line}"));
+            }
+        }
+        let files = names.len();
+        let grep = |mode: &str| {
+            run(
+                dir.path(),
+                "Grep",
+                &json!({"pattern":pattern,"multiline":true,"output_mode":mode}),
+            )
+            .unwrap()
+        };
+        assert_eq!(
+            grep("files_with_matches"),
+            format!("Found {files} files\n{}", names.join("\n")),
+            "{pattern}"
+        );
+        assert_eq!(grep("content"), rows.join("\n"), "{pattern}");
+        assert_eq!(
+            grep("count"),
+            format!(
+                "{}\n\nFound {total} total occurrences across {files} files.",
+                counts.join("\n")
+            ),
+            "{pattern}"
+        );
+    }
 }
 
 #[test]
