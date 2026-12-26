@@ -1,6 +1,7 @@
 //! One reminder when a thread stops with commits its stage does not know.
 
 use std::io::ErrorKind;
+use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -24,6 +25,8 @@ pub(super) struct Run {
     background: bool,
     /// Looked at by a stop of its thread: it never causes a reminder again.
     spent: bool,
+    /// The folder it ran in and its text, as [`plain`] writes them; None when the folder is not known.
+    place: Option<String>,
 }
 
 impl Run {
@@ -36,6 +39,18 @@ impl Run {
     fn may_have_made(&self, made: i64) -> bool {
         let on = self.background || self.end.is_some_and(|end| end - self.start >= BACKGROUND_SECONDS);
         self.covers(made) || on && (self.start..=self.start + COMMAND_SECONDS).contains(&made)
+    }
+
+    /// Whether it may have run in the checkout: its folder or its text names it.
+    fn may_be_in(&self, checkout: &Path) -> bool {
+        // The last two folders are enough, as a drive is written in several ways (`E:/`, `/e/`).
+        let mut names: Vec<_> = checkout
+            .components()
+            .filter(|part| matches!(part, Component::Normal(_)))
+            .map(|part| plain(&part.as_os_str().to_string_lossy()))
+            .collect();
+        let checkout = names.split_off(names.len().saturating_sub(2)).join("/");
+        self.place.as_ref().is_none_or(|place| place.contains(&checkout))
     }
 }
 
@@ -65,6 +80,10 @@ impl Recall {
                 // agy may let any command go on in the background.
                 background: payload["reframe_agy"] == true || payload["tool_input"]["run_in_background"] == true,
                 spent: false,
+                place: payload["cwd"].as_str().filter(|cwd| !cwd.is_empty()).map(|cwd| {
+                    let command = payload["tool_input"]["command"].as_str().unwrap_or_default();
+                    plain(&format!("{cwd}\n{command}"))
+                }),
             });
         }
     }
@@ -118,6 +137,7 @@ impl Recall {
         if !seen.pending.is_empty() {
             return None;
         }
+        others.retain(|run| run.may_be_in(&seen.checkout));
         let mut reminded = Reminded::read(&dir, id).ok()?;
         // One that another thread may have made as well is nobody's.
         let made_one = due(&seen, &reminded)
@@ -165,6 +185,10 @@ impl Recall {
     }
 }
 
+fn plain(path: &str) -> String {
+    path.replace('\\', "/").replace("//", "/").to_lowercase()
+}
+
 fn now() -> i64 {
     crate::tasks::now_ms() / 1_000
 }
@@ -188,7 +212,6 @@ fn commits(command: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
     use std::process::Command;
 
     use super::super::audit_tests::{init_git_repo, ScriptedGh};
@@ -333,6 +356,28 @@ mod tests {
         recall.note_command("first", &mine);
         commit(&repo, &[]);
         assert_eq!(stop(&recall, "first", json!({})), None);
+        // One that ran in another checkout has nothing to do with it, even if it may still go on (agy).
+        let recall = Recall::new(profile.0.clone());
+        let mut elsewhere = mine.clone();
+        elsewhere["reframe_agy"] = json!(true);
+        for cwd in [
+            profile.0.to_string_lossy().into_owned(),
+            repo.to_string_lossy().replace('/', "\\"),
+        ] {
+            elsewhere["cwd"] = json!(cwd);
+            recall.note_command_at("second", &elsewhere, now() - 60);
+            recall.note_command("first", &mine);
+            commit(&repo, &[]);
+            let named = cwd.ends_with("roadmap-repo");
+            assert_eq!(stop(&recall, "first", json!({})).is_none(), named, "{cwd}");
+            handle(&profile.0, "first", &json!({"next":cwd.len().to_string()}), &gh).unwrap();
+        }
+        elsewhere["cwd"] = json!("C:/Users/user");
+        elsewhere["tool_input"]["command"] = json!(format!("cd '{}' && git commit -m next", repo.display()));
+        recall.note_command_at("second", &elsewhere, now() - 60);
+        recall.note_command("first", &mine);
+        commit(&repo, &[]);
+        assert_eq!(stop(&recall, "first", json!({})), None, "its text names the checkout");
         // Updated through its own commit; the other one comes before its stop.
         let recall = Recall::new(profile.0.clone());
         recall.note_command_at("first", &mine, now() - 60);
