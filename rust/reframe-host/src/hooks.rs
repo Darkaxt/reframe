@@ -485,7 +485,9 @@ mod tests {
     async fn serves_hooks_over_http() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let attached = Arc::new(AtomicBool::new(false));
-        let port = start("tok".into(), tx, attached.clone(), None).await.unwrap();
+        let port = start("tok".into(), tx, attached.clone(), None, PathBuf::from("unused"))
+            .await
+            .unwrap();
         let send = |request: String| async move {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
