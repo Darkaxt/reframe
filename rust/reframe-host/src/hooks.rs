@@ -128,7 +128,7 @@ async fn serve(
     token: &str,
     attached: &AtomicBool,
     quota: Option<&QuotaNotes>,
-    recall: &crate::stage::Recall,
+    recall: &Arc<crate::stage::Recall>,
 ) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -211,7 +211,19 @@ async fn serve(
             })
         }
         None => {
-            let answer = recall.answer(&session_id, &event, &payload).or_else(|| {
+            let answer = if recall.handles(&event, &payload) {
+                let recall = Arc::clone(recall);
+                let sid = session_id.clone();
+                let ev = event.clone();
+                let pl = payload.clone();
+                tokio::task::spawn_blocking(move || recall.answer(&sid, &ev, &pl))
+                    .await
+                    .ok()
+                    .flatten()
+            } else {
+                None
+            }
+            .or_else(|| {
                 quota
                     .filter(|_| event == "UserPromptSubmit" && payload["reframe_agy"] != true)
                     .and_then(|q| q.answer(&session_id))

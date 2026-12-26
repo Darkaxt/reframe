@@ -1,5 +1,6 @@
 //! Atomic per-thread stage snapshots; serialize writers across host and MCP processes.
 
+use std::collections::BTreeMap;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -13,6 +14,8 @@ pub(super) struct Record {
     pub title: String,
     pub url: String,
     pub open: bool,
+    pub blocked: bool,
+    pub private: Option<bool>,
     pub body: String,
     pub decisions: Vec<String>,
     pub checkout: PathBuf,
@@ -33,6 +36,14 @@ pub(super) struct Pending {
     pub queued_ms: i64,
     pub branch: String,
     pub commit: String,
+    pub captions: BTreeMap<String, String>,
+    pub mentioned_threads: Vec<String>,
+}
+
+const PENDING_MARKER: &str = "pending.flag";
+
+pub(super) fn has_pending_marker(dir: &Path) -> bool {
+    dir.join(PENDING_MARKER).exists()
 }
 
 pub(super) fn dir(profile: &Path) -> PathBuf {
@@ -132,6 +143,19 @@ impl<'a> Writer<'a> {
         file.write_all(&serde_json::to_vec(record)?)?;
         file.sync_all()?;
         drop(file);
-        std::fs::rename(scratch, target)
+        std::fs::rename(scratch, target)?;
+        if !record.pending.is_empty() {
+            self.sync_pending_marker(true);
+        }
+        Ok(())
+    }
+
+    pub fn sync_pending_marker(&self, any_pending: bool) {
+        let marker = self.dir.join(PENDING_MARKER);
+        if any_pending {
+            let _ = File::create(marker);
+        } else {
+            let _ = std::fs::remove_file(marker);
+        }
     }
 }

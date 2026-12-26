@@ -1,17 +1,110 @@
 //! Public issue writes fail closed on recognizable private data. Never echo a match.
 
 pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<(), String> {
-    let decoded = text
-        .to_ascii_lowercase()
+    let (outside_raw, links) = split_web_links(text);
+    let decoded = decode(&outside_raw);
+    let private = links.iter().any(|link| private_link(link))
+        || has_local_path(&decoded)
+        || decoded
+            .split(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c))
+            .any(is_address)
+        || secret_token(&decoded)
+        || secret_assignment(&decoded)
+        || auth_header(&outside_raw)
+        || decoded.contains("private key-----")
+        || thread_names
+            .iter()
+            .filter(|name| !name.trim().is_empty())
+            .any(|name| mentions(text, name));
+    if private {
+        return Err(format!("Public issue write refused: {field} contains private text."));
+    }
+    Ok(())
+}
+
+fn decode(text: &str) -> String {
+    text.to_ascii_lowercase()
         .replace("%3a", ":")
         .replace("%5c", "\\")
-        .replace("%2f", "/");
-    let private = decoded.as_bytes().windows(3).enumerate().any(|(i, w)| {
-        (i == 0 || !decoded.as_bytes()[i - 1].is_ascii_alphanumeric())
+        .replace("%2f", "/")
+}
+
+fn split_web_links(text: &str) -> (String, Vec<&str>) {
+    let lower = text.to_ascii_lowercase();
+    let mut outside = String::with_capacity(text.len());
+    let mut links = Vec::new();
+    let mut cursor = 0;
+    while cursor < text.len() {
+        let rest = &lower[cursor..];
+        let next = rest.find("https://").into_iter().chain(rest.find("http://")).min();
+        let Some(rel) = next else {
+            outside.push_str(&text[cursor..]);
+            break;
+        };
+        let start = cursor + rel;
+        outside.push_str(&text[cursor..start]);
+        let end = text[start..]
+            .find(|c: char| c.is_whitespace() || matches!(c, ')' | ']' | '>' | '"' | '\''))
+            .map_or(text.len(), |len| start + len);
+        let link = text[start..end].trim_end_matches([',', ';', '.']);
+        links.push(link);
+        outside.push(' ');
+        cursor = start + link.len();
+    }
+    (outside, links)
+}
+
+fn private_link(link: &str) -> bool {
+    let lower = link.to_ascii_lowercase();
+    let Some((_, rest)) = lower.split_once("://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or_default();
+    if authority.contains('@') || authority.contains("%40") {
+        return true;
+    }
+    if secret_token(&lower) {
+        return true;
+    }
+    if let Some((_, query)) = rest.split_once('?') {
+        let query = query.split('#').next().unwrap_or_default();
+        for pair in query.split('&') {
+            if let Some((key, value)) = pair.split_once('=') {
+                if !value.trim().is_empty() && is_secret_key(key) {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn has_local_path(decoded: &str) -> bool {
+    let bytes = decoded.as_bytes();
+    let windows_drive = bytes.windows(3).enumerate().any(|(i, w)| {
+        (i == 0 || !bytes[i - 1].is_ascii_alphanumeric())
             && w[0].is_ascii_alphabetic()
             && w[1] == b':'
             && matches!(w[2], b'/' | b'\\')
-    }) || decoded.contains("\\\\")
+    });
+    let git_bash_drive = bytes.windows(3).enumerate().any(|(i, w)| {
+        (i == 0 || (!bytes[i - 1].is_ascii_alphanumeric() && !matches!(bytes[i - 1], b'/' | b'.')))
+            && w[0] == b'/'
+            && w[1].is_ascii_alphabetic()
+            && w[2] == b'/'
+    });
+    let env_home = decoded.contains("%userprofile%")
+        || decoded.contains("$env:")
+        || decoded.match_indices("$home").any(|(at, _)| {
+            !decoded[at + "$home".len()..]
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+        });
+    windows_drive
+        || git_bash_drive
+        || env_home
+        || decoded.contains("\\\\")
         || [
             "file://",
             "/users/",
@@ -24,23 +117,6 @@ pub(super) fn check(field: &str, text: &str, thread_names: &[&str]) -> Result<()
         ]
         .iter()
         .any(|p| decoded.contains(p))
-        || decoded
-            .split(|c: char| !c.is_ascii_alphanumeric() && !"@._%+-".contains(c))
-            .any(is_address)
-        || secret_token(&decoded)
-        || decoded.contains("private key-----")
-        || decoded.split_whitespace().any(|word| {
-            word.split_once("://")
-                .is_some_and(|(_, url)| url.split('/').next().is_some_and(|authority| authority.contains('@')))
-        })
-        || thread_names
-            .iter()
-            .filter(|name| !name.trim().is_empty())
-            .any(|name| mentions(text, name));
-    if private {
-        return Err(format!("Public issue write refused: {field} contains private text."));
-    }
-    Ok(())
 }
 
 fn is_address(word: &str) -> bool {
@@ -51,6 +127,29 @@ fn is_address(word: &str) -> bool {
         && domain.trim_matches('.').rsplit_once('.').is_some_and(|(host, tld)| {
             !host.is_empty() && tld.bytes().all(|c| c.is_ascii_alphabetic()) && tld.len() >= 2
         })
+}
+
+fn is_secret_key(key: &str) -> bool {
+    const NAMES: [&str; 12] = [
+        "password",
+        "passwd",
+        "pwd",
+        "secret",
+        "api_key",
+        "apikey",
+        "token",
+        "access_key",
+        "private_key",
+        "client_secret",
+        "signature",
+        "sig",
+    ];
+    NAMES.iter().any(|&name| {
+        key == name
+            || key
+                .strip_suffix(name)
+                .is_some_and(|prefix| prefix.ends_with('_') || prefix.ends_with('-'))
+    })
 }
 
 fn secret_token(text: &str) -> bool {
@@ -82,12 +181,103 @@ fn secret_token(text: &str) -> bool {
     .any(|&prefix| {
         text.match_indices(prefix)
             .any(|(at, _)| boundary(at) && count(&text[at + prefix.len()..]) >= 12)
-    }) || ["bearer ", "password=", "secret=", "api_key=", "token="]
-        .iter()
-        .any(|&prefix| {
-            text.match_indices(prefix)
-                .any(|(at, _)| boundary(at) && !text[at + prefix.len()..].trim_start().is_empty())
-        })
+    })
+}
+
+fn secret_assignment(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-');
+        if !is_ident(bytes[i]) {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < bytes.len() && is_ident(bytes[i]) {
+            i += 1;
+        }
+        let key = &text[start..i];
+        if !is_secret_key(key) {
+            continue;
+        }
+        let quoted_key = start > 0 && matches!(bytes[start - 1], b'"' | b'\'');
+        let mut rest = &text[i..];
+        if quoted_key {
+            let Some(after_quote) = rest.strip_prefix(bytes[start - 1] as char) else {
+                continue;
+            };
+            rest = after_quote;
+        }
+        rest = rest.trim_start_matches([' ', '\t']);
+        let after_sep = if let Some(after) = rest.strip_prefix('=') {
+            after
+        } else if quoted_key {
+            let Some(after) = rest.strip_prefix(':') else {
+                continue;
+            };
+            after
+        } else {
+            continue;
+        };
+        let value = after_sep.trim_start_matches([' ', '\t']);
+        let value = if let Some(inner) = value.strip_prefix('"') {
+            inner.split('"').next().unwrap_or_default()
+        } else if let Some(inner) = value.strip_prefix('\'') {
+            inner.split('\'').next().unwrap_or_default()
+        } else {
+            value.split_whitespace().next().unwrap_or_default()
+        };
+        if !value.trim().is_empty() {
+            return true;
+        }
+    }
+    false
+}
+
+fn auth_header(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    for scheme in ["bearer", "basic"] {
+        for (at, _) in lower.match_indices(scheme) {
+            if at > 0
+                && text[..at]
+                    .chars()
+                    .next_back()
+                    .is_some_and(|c| c.is_alphanumeric() || c == '_')
+            {
+                continue;
+            }
+            let after = &text[at + scheme.len()..];
+            if !after.starts_with([' ', '\t']) {
+                continue;
+            }
+            let token = after
+                .trim_start_matches([' ', '\t'])
+                .split_whitespace()
+                .next()
+                .unwrap_or_default()
+                .trim_matches(['"', '\'', ',', ';', ')', ']', '.']);
+            if is_opaque_credential(token) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_opaque_credential(token: &str) -> bool {
+    if token.len() < 6
+        || !token
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'+' | b'/' | b'='))
+    {
+        return false;
+    }
+    let has_digit_or_sym = token
+        .bytes()
+        .any(|b| b.is_ascii_digit() || matches!(b, b'_' | b'.' | b'+' | b'/' | b'='));
+    let has_internal_upper = token.bytes().skip(1).any(|b| b.is_ascii_uppercase());
+    has_digit_or_sym || (token.len() >= 8 && has_internal_upper)
 }
 
 pub(super) fn mentions(text: &str, name: &str) -> bool {
@@ -110,19 +300,35 @@ mod tests {
         for value in [
             r"C:\Example\repo",
             "/home/example/repo",
+            "/c/Users/example/repo",
+            "%USERPROFILE%\\file",
+            "$HOME/file",
+            "$env:TEMP",
             "dev@example.invalid",
             "ghp_example1234567890",
+            "password = supersecret",
+            r#"{"api_key": "abc12345"}"#,
+            "X_TOKEN = tok12345",
+            "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc.def",
+            "Authorization: Basic dXNlcjpwYXNz",
+            "https://user:pass@example.invalid/repo",
+            "https://example.invalid/api?token=abc12345",
             "Atlas Review",
         ] {
             let err = check("next", value, &["Atlas Review"]).unwrap_err();
-            assert!(err.contains("next"));
-            assert!(!err.contains(value));
+            assert!(err.contains("next"), "missing field for {value}");
+            assert!(!err.contains(value), "echoed value for {value}");
         }
-        assert!(check(
-            "next",
+        for safe in [
             "Read https://example.invalid/roadmap; profile: test, file: read, task-based, disk-usage, risk-free.",
-            &["Atlas Review"]
-        )
-        .is_ok());
+            "See https://api.github.com/users/example for details.",
+            "Document bearer authentication and basic auth flow.",
+            "Note that the token expires after one hour.",
+        ] {
+            assert!(
+                check("next", safe, &["Atlas Review"]).is_ok(),
+                "rejected safe text: {safe}"
+            );
+        }
     }
 }

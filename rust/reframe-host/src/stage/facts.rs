@@ -2,6 +2,9 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
+use serde_json::Value;
+
+use super::body;
 use super::github::{Gh, Issue};
 use super::record::{Pending, Record};
 use crate::cli_request;
@@ -24,16 +27,66 @@ pub(super) fn origin(dir: &Path) -> Option<String> {
 }
 
 pub(super) fn has_newer_commit(entry: &Record) -> bool {
-    if entry.branch.is_empty() || entry.commit.is_empty() {
+    has_newer_commit_within(entry, Duration::from_millis(200))
+}
+
+pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool {
+    if entry.branch.is_empty() || entry.commit.is_empty() || entry.checkout.as_os_str().is_empty() {
         return false;
     }
+    let checkout = entry.checkout.clone();
     let range = format!("{}..refs/heads/{}", entry.commit, entry.branch);
-    git(
-        &entry.checkout,
-        &["rev-list", "--ancestry-path", "--max-count=1", &range],
-        200,
-    )
-    .is_some()
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let found = git(
+            &checkout,
+            &["rev-list", "--ancestry-path", "--max-count=1", &range],
+            timeout.as_millis() as u64,
+        )
+        .is_some();
+        let _ = tx.send(found);
+    });
+    rx.recv_timeout(timeout).unwrap_or(false)
+}
+
+pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
+    if !entry.commit.is_empty() {
+        return;
+    }
+    let mut branch = None;
+    let mut short = None;
+    let mut updated_text = None;
+    for line in body::current(&entry.body).lines() {
+        if let Some((key, value)) = body::key(line) {
+            match key {
+                "Branch" if !value.is_empty() => branch = Some(value),
+                "Commit" if !value.is_empty() => short = Some(value),
+                "Updated" if !value.is_empty() => updated_text = Some(value),
+                _ => {}
+            }
+        }
+    }
+    if entry.updated_ms == 0 {
+        if let Some(ms) = updated_text.and_then(parse_utc_ms) {
+            entry.updated_ms = ms;
+        }
+    }
+    let (Some(branch), Some(short)) = (branch, short) else {
+        return;
+    };
+    if short.len() < 7 || !short.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return;
+    }
+    if !origin(&entry.checkout).is_some_and(|o| o.eq_ignore_ascii_case(repo)) {
+        return;
+    }
+    let spec = format!("{short}^{{commit}}");
+    if let Some(oid) = git(&entry.checkout, &["rev-parse", "--verify", &spec], 500)
+        .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        entry.branch = branch.to_owned();
+        entry.commit = oid;
+    }
 }
 
 pub(super) fn capture(entry: &Record, repo: &str, pending: &mut Pending) {
@@ -57,43 +110,57 @@ pub(super) fn capture(entry: &Record, repo: &str, pending: &mut Pending) {
 pub(super) fn collect(
     gh: &impl Gh,
     issue: &Issue<'_>,
-    entry: &mut Record,
+    entry: &Record,
     profile: &Path,
     thread: &str,
     pending: &Pending,
 ) -> BTreeMap<String, String> {
     let mut facts = BTreeMap::new();
-    entry.branch.clone_from(&pending.branch);
-    entry.commit.clone_from(&pending.commit);
-    entry.updated_ms = pending.queued_ms;
-    entry.reminded = false;
     facts.insert("Updated".into(), updated(pending.queued_ms));
-    // The three belong together: an empty value removes the line an earlier commit left.
-    if let Some(short) = entry.commit.get(..12) {
-        facts.insert("Branch".into(), entry.branch.clone());
-        facts.insert("Commit".into(), short.to_owned());
-        facts.insert("CI".into(), ci(gh, issue, &entry.commit).unwrap_or_default().into());
-    }
-    if let Some(verdict) = crate::audit::stage_verdict(profile, &entry.checkout) {
-        facts.insert("Audit".into(), verdict);
-    }
-    if let Some(task) = crate::tasks::stage_task(&profile.join("tasks"), thread, &entry.issue, &entry.url) {
-        facts.insert("Scheduled task".into(), task);
-    }
+    let (branch, commit, ci_value) = if let Some(short) = pending.commit.get(..12) {
+        (
+            pending.branch.clone(),
+            short.to_owned(),
+            ci(gh, issue, &pending.commit).unwrap_or_default().to_owned(),
+        )
+    } else {
+        (String::new(), String::new(), String::new())
+    };
+    // Generated facts are replaced together; an empty value removes any stale line.
+    facts.insert("Branch".into(), branch);
+    facts.insert("Commit".into(), commit);
+    facts.insert("CI".into(), ci_value);
+    let audit = origin(&entry.checkout)
+        .filter(|o| o.eq_ignore_ascii_case(issue.repo))
+        .and_then(|_| crate::audit::stage_verdict(profile, &entry.checkout))
+        .unwrap_or_default();
+    facts.insert("Audit".into(), audit);
+    let task = crate::tasks::stage_task(&profile.join("tasks"), thread, &entry.issue, &entry.url).unwrap_or_default();
+    facts.insert("Scheduled task".into(), task);
     facts
 }
 
 fn ci(gh: &impl Gh, issue: &Issue<'_>, commit: &str) -> Option<&'static str> {
-    let check = gh
+    let pages = gh
         .json(
             &[
                 "api",
+                "--paginate",
+                "--slurp",
                 &format!("repos/{}/commits/{commit}/check-runs?per_page=100", issue.repo),
             ],
             None,
         )
         .ok()?;
-    let runs = check["check_runs"].as_array().filter(|runs| !runs.is_empty())?;
+    let runs: Vec<&Value> = pages
+        .as_array()?
+        .iter()
+        .filter_map(|page| page["check_runs"].as_array())
+        .flatten()
+        .collect();
+    if runs.is_empty() {
+        return None;
+    }
     Some(if runs.iter().any(|run| run["conclusion"] == "failure") {
         "failure"
     } else if runs.iter().any(|run| run["status"] != "completed") {
@@ -118,4 +185,31 @@ fn updated(ms: i64) -> String {
         &iso[9..11],
         &iso[11..13]
     )
+}
+
+fn parse_utc_ms(text: &str) -> Option<i64> {
+    let text = text.trim().strip_suffix(" UTC")?;
+    let (date, time) = text.split_once(' ')?;
+    let mut d = date.split('-');
+    let year: i64 = d.next()?.parse().ok()?;
+    let month: i64 = d.next()?.parse().ok()?;
+    let day: i64 = d.next()?.parse().ok()?;
+    if d.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let (hour, minute) = time.split_once(':')?;
+    let hour: i64 = hour.parse().ok()?;
+    let minute: i64 = minute.parse().ok()?;
+    if !(0..=23).contains(&hour) || !(0..=59).contains(&minute) {
+        return None;
+    }
+    // Howard Hinnant's days_from_civil.
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let mp = month + if month > 2 { -3 } else { 9 };
+    let doy = (153 * mp + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe - 719_468;
+    Some((days * 86_400 + hour * 3_600 + minute * 60) * 1_000)
 }

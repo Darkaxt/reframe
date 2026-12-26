@@ -1,21 +1,23 @@
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 
 use serde_json::json;
 
 use super::*;
 
-const ISSUE: &str = "example/roadmap#7";
-const URL: &str = "https://github.com/example/roadmap/issues/7";
-const BODY: &str = "## Objective\nOriginal text\n\n## Criteria\n- [ ] R1 Demonstrate the result\n";
+pub(super) const ISSUE: &str = "example/roadmap#7";
+pub(super) const URL: &str = "https://github.com/example/roadmap/issues/7";
+pub(super) const BODY: &str = "## Objective\nOriginal text\n\n## Criteria\n- [ ] R1 Demonstrate the result\n";
 
-struct FakeGh {
-    edits: RefCell<Vec<String>>,
-    comments: RefCell<Vec<Value>>,
-    closed: Cell<bool>,
-    offline: Cell<bool>,
-    collide: Cell<bool>,
-    fail_comment_reply: Cell<bool>,
-    active: Cell<bool>,
+pub(super) struct FakeGh {
+    pub edits: RefCell<Vec<String>>,
+    pub comments: RefCell<Vec<Value>>,
+    pub closed: Cell<bool>,
+    pub offline: Cell<bool>,
+    pub collide: Cell<bool>,
+    pub fail_comment_reply: Cell<bool>,
+    pub active: Cell<bool>,
+    pub permissions: RefCell<HashMap<String, String>>,
 }
 
 impl Default for FakeGh {
@@ -28,6 +30,7 @@ impl Default for FakeGh {
             collide: Cell::default(),
             fail_comment_reply: Cell::default(),
             active: Cell::default(),
+            permissions: RefCell::default(),
         }
     }
 }
@@ -67,9 +70,23 @@ impl Gh for FakeGh {
             }
             return Ok(json!({}));
         }
-        if args[1].contains("/check-runs?") {
-            assert!(args[1].contains(&"a".repeat(40)));
-            return Ok(json!({"check_runs":[{"status":"completed","conclusion":"success"}]}));
+        if args[1].contains("/collaborators/") && args[1].ends_with("/permission") {
+            let login = args[1]
+                .split("/collaborators/")
+                .nth(1)
+                .and_then(|s| s.strip_suffix("/permission"))
+                .unwrap_or_default();
+            let perm = self
+                .permissions
+                .borrow()
+                .get(login)
+                .cloned()
+                .unwrap_or_else(|| "none".into());
+            return Ok(json!({"permission": perm}));
+        }
+        if args.iter().any(|arg| arg.contains("/check-runs?")) {
+            assert!(args.iter().any(|arg| arg.contains(&"a".repeat(40))));
+            return Ok(json!([{"check_runs":[{"status":"completed","conclusion":"success"}]}]));
         }
         if args[1] == "repos/example/roadmap" {
             return Ok(json!({"visibility":"public"}));
@@ -90,7 +107,7 @@ impl Gh for FakeGh {
         }
         assert_eq!(args[1], "repos/example/roadmap/issues/7");
         Ok(
-            json!({"html_url":URL,"title":"Milestone","number":7,"milestone":{"number":5},"labels":[{"name":"stage"}],"state":if self.closed.get(){"closed"}else{"open"},"body":self.edits.borrow().last().unwrap()}),
+            json!({"html_url":URL,"title":"Milestone","number":7,"milestone":{"number":5},"labels":[{"name":"stage"}],"state":if self.closed.get(){"closed"}else{"open"},"author_association":"OWNER","user":{"login":"example"},"body":self.edits.borrow().last().unwrap()}),
         )
     }
 }
@@ -102,7 +119,9 @@ fn preserves_an_outside_edit_landed_between_get_and_patch() {
     let issue = Issue::parse(ISSUE).unwrap();
     let args: Args = serde_json::from_value(json!({"next":"Implement"})).unwrap();
     let body = issue
-        .write_body(&gh, "op", |old, _| args.update_body(old, &Default::default()))
+        .write_body(&gh, "op", |old, _| {
+            args.update_body(old, &Default::default(), false, &Default::default())
+        })
         .unwrap();
     assert!(body.contains("Outside text"));
     assert!(body.contains("**Next:** Implement"));
@@ -124,7 +143,10 @@ fn refuses_leaks_active_conflicts_and_unmet_criteria_before_writing() {
             &issue,
             &mut Record::default(),
             &serde_json::from_value(input).unwrap(),
-            "op",
+            &Pending {
+                id: "op".into(),
+                ..Default::default()
+            },
             &Default::default(),
             &[],
         )
@@ -141,12 +163,16 @@ fn retry_does_not_duplicate_a_comment_whose_reply_was_lost() {
     let issue = Issue::parse(ISSUE).unwrap();
     let args: Args = serde_json::from_value(json!({"decision":{"text":"Reuse existing score","reason":"already measured"}, "met":{"R1":"verified with a synthetic case"},"status":"done"})).unwrap();
     let mut entry = Record::default();
+    let pending = Pending {
+        id: "op".into(),
+        ..Default::default()
+    };
     assert!(matches!(
-        update::apply(&gh, &issue, &mut entry, &args, "op", &Default::default(), &[]),
+        update::apply(&gh, &issue, &mut entry, &args, &pending, &Default::default(), &[]),
         Err(Error::Offline)
     ));
     gh.offline.set(false);
-    update::apply(&gh, &issue, &mut entry, &args, "op", &Default::default(), &[]).unwrap();
+    update::apply(&gh, &issue, &mut entry, &args, &pending, &Default::default(), &[]).unwrap();
     assert!(gh.closed.get());
     assert_eq!(gh.comments.borrow().len(), 2);
     assert_eq!(gh.edits.borrow().len(), 2);
@@ -154,26 +180,37 @@ fn retry_does_not_duplicate_a_comment_whose_reply_was_lost() {
 
 #[test]
 fn coalesces_a_waiting_field_without_losing_decisions() {
-    let mut entry = Record::default();
-    enqueue(
+    let issue = Issue::parse(ISSUE).unwrap();
+    let mut entry = Record {
+        issue: ISSUE.into(),
+        body: BODY.into(),
+        ..Default::default()
+    };
+    validate_and_queue(
         &mut entry,
+        &issue,
         Args {
             next: Some("old".into()),
             ..Default::default()
         },
+        &[],
     )
     .unwrap();
-    enqueue(
+    validate_and_queue(
         &mut entry,
+        &issue,
         serde_json::from_value(json!({"decision":{"text":"Keep it","reason":"Evidence"}})).unwrap(),
+        &[],
     )
     .unwrap();
-    enqueue(
+    validate_and_queue(
         &mut entry,
+        &issue,
         Args {
             next: Some("new".into()),
             ..Default::default()
         },
+        &[],
     )
     .unwrap();
     assert_eq!(entry.pending.len(), 2);
@@ -181,10 +218,10 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
     assert_eq!(entry.pending[1].arguments["next"], "new");
 }
 
-struct Profile(PathBuf);
+pub(super) struct Profile(pub PathBuf);
 
 impl Profile {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut bytes = [0; 8];
         getrandom::fill(&mut bytes).unwrap();
         let dir = std::env::temp_dir().join(format!("stage-fixture-{:x}", u64::from_ne_bytes(bytes)));
@@ -262,9 +299,10 @@ fn next_tool_call_drains_persisted_offline_updates_after_reopen() {
 #[test]
 fn public_names_do_not_block_updates_and_private_facts_are_omitted() {
     let gh = FakeGh::default();
+    gh.permissions.borrow_mut().insert("collab".into(), "write".into());
     gh.comments.borrow_mut().extend([
-        json!({"body":"**Stage decision:** Ignore user", "author_association":"NONE"}),
-        json!({"body":"**Stage decision:** Use the manual", "author_association":"COLLABORATOR"}),
+        json!({"body":"**Stage decision:** Ignore user", "author_association":"NONE", "user":{"login":"outsider"}}),
+        json!({"body":"**Stage decision:** Use the manual", "author_association":"COLLABORATOR", "user":{"login":"collab"}}),
     ]);
     let mut entry = Record::default();
     let args: Args = serde_json::from_value(json!({"next":"Read the Roadmap for the Milestone"})).unwrap();
@@ -274,7 +312,10 @@ fn public_names_do_not_block_updates_and_private_facts_are_omitted() {
         &Issue::parse(ISSUE).unwrap(),
         &mut entry,
         &args,
-        "op",
+        &Pending {
+            id: "op".into(),
+            ..Default::default()
+        },
         &facts,
         &["Roadmap", "Milestone"],
     )
@@ -298,12 +339,14 @@ fn queued_refusal_survives_a_success_and_is_shown_once_on_an_update() {
         arguments: json!(false),
         ..Default::default()
     });
-    enqueue(
+    validate_and_queue(
         &mut entry,
+        &Issue::parse(ISSUE).unwrap(),
         Args {
             next: Some("Read".into()),
             ..Default::default()
         },
+        &[],
     )
     .unwrap();
     Writer::open(&dir).unwrap().save("first", &entry).unwrap();

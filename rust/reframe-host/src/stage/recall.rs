@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -21,6 +22,11 @@ impl Recall {
         }
     }
 
+    pub(crate) fn handles(&self, event: &str, payload: &Value) -> bool {
+        let agy = payload["reframe_agy"] == true;
+        (event == "SessionStart" && (agy || payload["source"] == "compact")) || (event == "UserPromptSubmit" && agy)
+    }
+
     pub(crate) fn answer(&self, id: &str, event: &str, payload: &Value) -> Option<Value> {
         let agy_start = event == "SessionStart" && payload["reframe_agy"] == true;
         let agy_pre = event == "UserPromptSubmit" && payload["reframe_agy"] == true;
@@ -32,7 +38,7 @@ impl Recall {
             return None;
         }
         let entry = record::read(&record::dir(&self.profile), id).ok()?;
-        if !entry.open {
+        if !entry.open || entry.owner_epoch == 0 {
             return None;
         }
         if agy_pre {
@@ -45,7 +51,10 @@ impl Recall {
             }
             last.insert(id.to_owned(), step);
         }
-        let note = render(&entry, super::facts::has_newer_commit(&entry));
+        let note = render(
+            &entry,
+            super::facts::has_newer_commit_within(&entry, Duration::from_millis(150)),
+        );
         Some(json!({"hookSpecificOutput":{"hookEventName":event,"additionalContext":note}}))
     }
 }
@@ -74,11 +83,11 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
             field = "";
         }
         match field {
-            "Next" => &mut next,
-            "Waiting for" => &mut waiting,
-            _ => &mut state,
+            "Next" => next.push(line),
+            "Waiting for" => waiting.push(line),
+            _ if !body::is_criterion(line) => state.push(line),
+            _ => {}
         }
-        .push(line);
     }
     push(&mut output, &mut cut, &next.join("\n"), 225);
     push(&mut output, &mut cut, &waiting.join("\n"), 155);
@@ -100,10 +109,14 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
             if !open {
                 return None;
             }
-            let caption = text.chars().take(80).collect::<String>();
-            if caption.len() < text.len() {
+            let caption = if text.chars().count() > 80 {
                 cut = true;
-            }
+                let mut shortened = text.chars().take(79).collect::<String>();
+                shortened.push('…');
+                shortened
+            } else {
+                text.to_owned()
+            };
             Some(format!("- {id}: {caption}"))
         })
         .collect::<Vec<_>>();

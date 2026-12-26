@@ -6,6 +6,9 @@ use serde_json::{json, Value};
 use super::body;
 use crate::cli_request::Error;
 
+const MAX_TEXT: usize = 8_000;
+const MAX_BODY: usize = 60_000;
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub(super) struct Args {
@@ -53,6 +56,9 @@ impl Args {
     }
 
     pub fn validate(&self) -> Result<(), Error> {
+        if self.take_over && self.issue.as_deref().is_none_or(|s| s.trim().is_empty()) {
+            return Err(Error::Refused("take_over requires issue in the same call".into()));
+        }
         if self.fields().any(|(_, text)| text.contains(['\n', '\r'])) {
             return Err(Error::Refused(
                 "Current-state fields must each fit on one Markdown line".into(),
@@ -68,13 +74,50 @@ impl Args {
                 "Give a reason with each decision and evidence with each criterion".into(),
             ));
         }
+        for (field, text) in self.fields() {
+            if text.chars().count() > MAX_TEXT {
+                return Err(Error::Refused(format!(
+                    "Stage field {field} exceeds the {MAX_TEXT}-character limit"
+                )));
+            }
+        }
+        if let Some(decision) = &self.decision {
+            if decision.text.chars().count() > MAX_TEXT {
+                return Err(Error::Refused(format!(
+                    "Stage field decision exceeds the {MAX_TEXT}-character limit"
+                )));
+            }
+            if decision.reason.chars().count() > MAX_TEXT {
+                return Err(Error::Refused(format!(
+                    "Stage field decision.reason exceeds the {MAX_TEXT}-character limit"
+                )));
+            }
+        }
+        for (criterion, evidence) in &self.met {
+            if evidence.chars().count() > MAX_TEXT {
+                return Err(Error::Refused(format!(
+                    "Stage field met ({criterion}) exceeds the {MAX_TEXT}-character limit"
+                )));
+            }
+        }
         Ok(())
     }
 
-    pub fn update_body(&self, markdown: &str, facts: &BTreeMap<String, String>) -> Result<String, Error> {
+    pub fn update_body(
+        &self,
+        markdown: &str,
+        facts: &BTreeMap<String, String>,
+        currently_blocked: bool,
+        captions: &BTreeMap<String, String>,
+    ) -> Result<String, Error> {
         let mut edits = facts.clone();
         edits.extend(self.fields().map(|(key, value)| (key.to_owned(), value.to_owned())));
-        if self.status == Some(Status::Blocked) {
+        let will_be_blocked = match self.status {
+            Some(Status::Blocked) => true,
+            Some(_) => false,
+            None => currently_blocked,
+        };
+        if will_be_blocked {
             let waiting = self.waiting_for.as_deref().or_else(|| {
                 body::current(markdown)
                     .lines()
@@ -85,20 +128,31 @@ impl Args {
             }
         }
         let ticks: BTreeSet<_> = self.met.keys().cloned().collect();
-        let mut missing = Vec::new();
         let criteria: Vec<_> = body::criteria(markdown).collect();
         for tick in &ticks {
-            if !criteria.iter().any(|(id, _, _)| id == tick) {
+            let matches: Vec<_> = criteria.iter().filter(|(id, _, _)| id == tick).collect();
+            if matches.is_empty() {
                 return Err(Error::Refused(format!("Unknown acceptance criterion: {tick}")));
+            }
+            if matches.len() > 1 {
+                return Err(Error::Refused(format!(
+                    "Ambiguous duplicate acceptance criterion: {tick}"
+                )));
+            }
+            if let Some(expected) = captions.get(tick) {
+                if matches[0].1 != expected.as_str() {
+                    return Err(Error::Refused(format!(
+                        "Acceptance criterion {tick} changed since it was queued"
+                    )));
+                }
             }
         }
         if self.status == Some(Status::Done) {
-            missing.extend(
-                criteria
-                    .into_iter()
-                    .filter(|(id, _, open)| *open && !ticks.contains(id))
-                    .map(|(id, _, _)| id),
-            );
+            let missing: Vec<_> = criteria
+                .into_iter()
+                .filter(|(id, _, open)| *open && !ticks.contains(id))
+                .map(|(id, _, _)| id)
+                .collect();
             if !missing.is_empty() {
                 return Err(Error::Refused(format!(
                     "Stage still has unticked criteria: {}",
@@ -106,14 +160,20 @@ impl Args {
                 )));
             }
         }
-        Ok(body::replace(markdown, &edits, &ticks))
+        let updated = body::replace(markdown, &edits, &ticks);
+        if updated.chars().count() > MAX_BODY {
+            return Err(Error::Refused(format!(
+                "Resulting stage issue body exceeds the {MAX_BODY}-character limit"
+            )));
+        }
+        Ok(updated)
     }
 }
 
 pub(super) fn schema() -> Value {
     json!({
         "name": "update_stage",
-        "description": "Read or update your GitHub stage issue. Update it at checkpoints and before pausing or handing over. Name owner/repo#number once (or give the issue number and repository folder). Give repository if the thread’s folder is not the checkout. Omit update fields to read the current stage. Each current-state field is one line; given values replace old values, an empty string removes a field, and omitted fields stay unchanged. Decisions and acceptance evidence become issue comments. Use take_over to claim another thread’s stage.",
+        "description": "Read or update your GitHub stage issue. Update it at checkpoints and before pausing or handing over. Name owner/repo#number once (or give the issue number and repository folder). Give repository if the thread’s folder is not the checkout. Omit update fields to read the current stage. Each current-state field is one line; given values replace old values, an empty string removes a field, and omitted fields stay unchanged. Decisions and acceptance evidence become issue comments. Use take_over with issue to claim another thread’s stage.",
         "inputSchema": {
             "type": "object", "additionalProperties": false,
             "properties": {

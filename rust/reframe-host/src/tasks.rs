@@ -301,7 +301,13 @@ pub(crate) fn stage_task(dir: &Path, owner: &str, issue: &str, url: &str) -> Opt
             !needle.is_empty()
                 && prompt
                     .match_indices(needle.to_ascii_lowercase().as_str())
-                    .any(|(start, hit)| !prompt[start + hit.len()..].starts_with(|c: char| c.is_ascii_digit()))
+                    .any(|(start, hit)| {
+                        !prompt[..start]
+                            .chars()
+                            .next_back()
+                            .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '/'))
+                            && !prompt[start + hit.len()..].starts_with(|c: char| c.is_ascii_alphanumeric())
+                    })
         };
         if get("target_thread_id") == owner && get("status") == "ACTIVE" && (names(issue) || names(url)) {
             entry.file_name().into_string().ok()

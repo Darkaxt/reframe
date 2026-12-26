@@ -82,7 +82,7 @@ pub(super) fn replace(body: &str, updates: &BTreeMap<String, String>, ticks: &BT
                 continue;
             }
         }
-        if line.trim().is_empty() {
+        if line.trim().is_empty() || criterion(line).is_some() {
             skipping = false;
         }
         if !skipping {
@@ -137,10 +137,12 @@ fn id(caption: &str) -> Option<&str> {
     .then_some(token)
 }
 
+pub(super) fn is_criterion(line: &str) -> bool {
+    criterion(line).is_some()
+}
+
 fn criteria_lines(body: &str) -> impl Iterator<Item = (usize, String, &str, bool)> {
-    let state = section(body).map_or(0..0, |(start, range)| start..range.end);
     outside_fences(body)
-        .filter(move |(start, _)| !state.contains(start))
         .filter_map(|(start, line)| {
             let (mark, caption) = criterion(line)?;
             Some((start + mark, caption, line.as_bytes()[mark] == b' '))
@@ -186,18 +188,28 @@ mod tests {
     }
 
     #[test]
-    fn recognizes_nested_and_positional_criteria_except_in_state_and_fences() {
-        let body = "- [x] `AC-3` ordered\n## Objective\n    + [ ] no explicit identifier\n## Current state\n- [ ] ignored\n## Other\n```\n- [ ] ignored\n```\n1. [ ] **XY22.4:** ordered\n";
+    fn recognizes_nested_and_positional_criteria_including_in_state_except_fences() {
+        let body = "- [x] `AC-3` ordered\n## Objective\n    + [ ] no explicit identifier\n## Current state\n- [ ] counted\n## Other\n```\n- [ ] ignored\n```\n1. [ ] **XY22.4:** ordered\n";
         let criteria = criteria(body).map(|(id, _, open)| (id, open)).collect::<Vec<_>>();
         assert_eq!(
             criteria,
             [
                 (String::from("AC-3"), false),
                 (String::from("#2"), true),
+                (String::from("#3"), true),
                 (String::from("XY22.4"), true)
             ]
         );
         assert!(replace(body, &BTreeMap::new(), &BTreeSet::from(["#2".into()])).contains("+ [x] no explicit"));
+        assert!(replace(body, &BTreeMap::new(), &BTreeSet::from(["#3".into()])).contains("- [x] counted"));
+    }
+
+    #[test]
+    fn replacing_field_in_state_never_removes_checkbox_line() {
+        let body = "## Current state\n\n**Next:** old\n- [ ] R1 keep me\n";
+        let updated = replace(body, &BTreeMap::from([("Next".into(), "new".into())]), &BTreeSet::new());
+        assert!(updated.contains("**Next:** new"));
+        assert!(updated.contains("- [ ] R1 keep me"));
     }
 
     #[test]

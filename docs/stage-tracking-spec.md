@@ -23,7 +23,7 @@ project stands. Status and progress live in the milestone "Stage tracking", not 
   outside Reframe is kept: Reframe replaces only the `## Current state` section and the checkboxes it is told to tick.
   An edit that lands while Reframe writes may be overwritten for a moment, but is found and put back by the same call.
 
-**R2. One tool, `update_stage`, for every thread Reframe starts (Claude, GPT, Gemini).**
+**R2. One tool, `update_stage`, for every thread that has Reframe's thread tools (Claude, GPT, Gemini).**
 - R2.1 It takes a stage issue (`owner/repo#number`, or a number with the repository's folder) once; later calls use the
   thread's current stage.
 - R2.2 The thread gives only what Reframe cannot know, all optional: `next`, `remaining`, `done`, `waiting_for`,

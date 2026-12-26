@@ -1,44 +1,42 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use serde_json::Value;
 
 use super::args::{Args, Status};
 use super::github::{Gh, Issue};
 use super::guard;
-use super::record::Record;
+use super::record::{Pending, Record};
 use crate::cli_request::Error;
 
-pub(super) fn refresh(entry: &mut Record, metadata: &Value, comments: &[Value]) {
-    entry.title = metadata["title"].as_str().unwrap_or_default().into();
-    entry.url = metadata["html_url"].as_str().unwrap_or_default().into();
-    entry.open = metadata["state"] == "open";
-    entry.body = metadata["body"].as_str().unwrap_or_default().into();
-    entry.decisions = comments
-        .iter()
-        .filter(|item| {
-            matches!(
-                item["author_association"].as_str(),
-                Some("OWNER" | "MEMBER" | "COLLABORATOR")
-            )
-        })
-        .filter_map(|item| {
-            let text = item["body"].as_str()?.strip_prefix("**Stage decision:** ")?;
-            Some(text.split("\n\n<!-- reframe-stage:").next()?.to_owned())
-        })
-        .collect();
-}
-
-pub(super) fn validate_issue(issue: &Issue<'_>, metadata: &Value) -> Result<(), Error> {
-    let expected = format!("https://github.com/{}/issues/{}", issue.repo, issue.number);
-    if metadata["pull_request"].is_object()
-        || !metadata["html_url"]
-            .as_str()
-            .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
-    {
+pub(super) fn load_issue(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    entry: &mut Record,
+    perms: &mut HashMap<String, bool>,
+) -> Result<Value, Error> {
+    let metadata = match issue.read(gh) {
+        Err(Error::Refused(text)) => {
+            entry.open = false;
+            return Err(Error::Refused(text));
+        }
+        other => other?,
+    };
+    if let Err(error) = validate_stage_metadata(&metadata) {
+        entry.open = false;
+        return Err(error);
+    }
+    let author = metadata["user"]["login"].as_str().unwrap_or_default();
+    let association = metadata["author_association"].as_str();
+    if !issue.has_write_access(gh, author, association, perms)? {
+        entry.open = false;
         return Err(Error::Refused(
-            "Stage issue moved or no longer identifies a GitHub issue; give the new issue reference".into(),
+            "Stage issue author does not have write access to the repository".into(),
         ));
     }
+    Ok(metadata)
+}
+
+fn validate_stage_metadata(metadata: &Value) -> Result<(), Error> {
     if !metadata["labels"]
         .as_array()
         .is_some_and(|labels| labels.iter().any(|label| label["name"] == "stage"))
@@ -51,98 +49,307 @@ pub(super) fn validate_issue(issue: &Issue<'_>, metadata: &Value) -> Result<(), 
     Ok(())
 }
 
+pub(super) fn refresh(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    entry: &mut Record,
+    metadata: &Value,
+    comments: &[Value],
+    perms: &mut HashMap<String, bool>,
+) -> Result<(), Error> {
+    entry.title = metadata["title"].as_str().unwrap_or_default().into();
+    entry.url = metadata["html_url"].as_str().unwrap_or_default().into();
+    entry.open = metadata["state"] == "open";
+    entry.blocked = metadata["labels"]
+        .as_array()
+        .is_some_and(|labels| labels.iter().any(|label| label["name"] == "stage:blocked"));
+    entry.body = metadata["body"].as_str().unwrap_or_default().into();
+    let mut decisions = Vec::new();
+    for item in comments {
+        let Some(text) = item["body"]
+            .as_str()
+            .and_then(|body| body.strip_prefix("**Stage decision:** "))
+            .and_then(|body| body.split("\n\n<!-- reframe-stage:").next())
+        else {
+            continue;
+        };
+        let login = item["user"]["login"].as_str().unwrap_or_default();
+        let assoc = item["author_association"].as_str();
+        if issue.has_write_access(gh, login, assoc, perms)? {
+            decisions.push(text.to_owned());
+        }
+    }
+    entry.decisions = decisions;
+    super::facts::recover_baseline(entry, issue.repo);
+    Ok(())
+}
+
+pub(super) fn check_privacy(
+    issue: &Issue<'_>,
+    entry: &Record,
+    args: &Args,
+    names: &[&str],
+) -> Result<Vec<String>, Error> {
+    let private_names: Vec<String> = names
+        .iter()
+        .filter(|name| !name.trim().is_empty())
+        .filter(|name| {
+            ![issue.name, entry.title.as_str(), entry.body.as_str()]
+                .iter()
+                .any(|text| guard::mentions(text, name))
+        })
+        .map(|name| (*name).to_owned())
+        .collect();
+    let refs: Vec<&str> = private_names.iter().map(String::as_str).collect();
+    for (field, text) in args.fields() {
+        guard::check(field, text, &refs).map_err(Error::Refused)?;
+    }
+    if let Some(decision) = &args.decision {
+        guard::check("decision", &decision.text, &refs).map_err(Error::Refused)?;
+        guard::check("decision.reason", &decision.reason, &refs).map_err(Error::Refused)?;
+    }
+    for evidence in args.met.values() {
+        guard::check("met", evidence, &refs).map_err(Error::Refused)?;
+    }
+    Ok(private_names)
+}
+
 pub(super) fn apply(
     gh: &impl Gh,
     issue: &Issue<'_>,
     entry: &mut Record,
     args: &Args,
-    id: &str,
+    pending: &Pending,
     facts: &BTreeMap<String, String>,
     names: &[&str],
 ) -> Result<(), Error> {
-    let metadata = issue.read(gh)?;
-    validate_issue(issue, &metadata)?;
+    let mut perms = HashMap::new();
+    let metadata = load_issue(gh, issue, entry, &mut perms)?;
     let comments = issue.comments(gh)?;
-    refresh(entry, &metadata, &comments);
-    let marker = format!("<!-- reframe-stage:{id}:");
+    refresh(gh, issue, entry, &metadata, &comments, &mut perms)?;
+    let is_public = issue.public(gh)?;
+    entry.private = Some(!is_public);
+    let marker = format!("<!-- reframe-stage:{}:", pending.id);
+    let body_already = entry.body.contains(&format!("{marker}update:"));
+    let mut written = Vec::new();
+    let mut planned = planned_steps(args);
     if !entry.open {
-        if args.status == Some(Status::Done) && entry.body.contains(&format!("{marker}update:")) {
-            return Ok(());
+        if !(args.status == Some(Status::Done) && body_already) {
+            return Err(closed_refusal(
+                gh,
+                issue,
+                &comments,
+                &marker,
+                body_already,
+                &planned,
+                &mut perms,
+            )?);
         }
-        return Err(Error::Refused("Stage issue was closed; no update written".into()));
-    }
-    args.update_body(&entry.body, facts)?;
-    if args.status == Some(Status::Active) {
-        verify_active(gh, issue, &metadata)?;
+        record_written(&mut written, &mut planned, "body");
     }
     let mut facts = facts.clone();
-    if issue.public(gh)? {
-        let public_names: Vec<_> = names
-            .iter()
-            .copied()
-            .filter(|name| {
-                ![issue.name, entry.title.as_str(), entry.body.as_str()]
-                    .iter()
-                    .any(|text| guard::mentions(text, name))
-            })
-            .collect();
-        let names = &public_names;
-        for (field, text) in args.fields() {
-            guard::check(field, text, names).map_err(Error::Refused)?;
-        }
-        if let Some(decision) = &args.decision {
-            guard::check("decision", &decision.text, names).map_err(Error::Refused)?;
-            guard::check("decision.reason", &decision.reason, names).map_err(Error::Refused)?;
-        }
-        for evidence in args.met.values() {
-            guard::check("met", evidence, names).map_err(Error::Refused)?;
-        }
+    if is_public {
+        let mut combined: Vec<&str> = names.to_vec();
+        combined.extend(pending.mentioned_threads.iter().map(String::as_str));
+        let private_names = check_privacy(issue, entry, args, &combined)?;
+        let refs: Vec<&str> = private_names.iter().map(String::as_str).collect();
         for (field, value) in &mut facts {
-            if guard::check(field, value, names).is_err() {
+            if !value.is_empty() && guard::check(field, value, &refs).is_err() {
                 value.clear();
             }
         }
     }
-    entry.body = issue.write_body(gh, id, |old, receipt| {
-        let mut edits = facts.clone();
-        edits.insert("Update receipt".into(), receipt.to_owned());
-        args.update_body(old, &edits)
-    })?;
+    if entry.open {
+        args.update_body(&entry.body, &facts, entry.blocked, &pending.captions)?;
+        if args.status == Some(Status::Active) {
+            verify_active(gh, issue, &metadata)?;
+        }
+        entry.body = issue.write_body(gh, &pending.id, |old, receipt| {
+            let mut edits = facts.clone();
+            edits.insert("Update receipt".into(), receipt.to_owned());
+            args.update_body(old, &edits, entry.blocked, &pending.captions)
+        })?;
+        entry.branch.clone_from(&pending.branch);
+        entry.commit.clone_from(&pending.commit);
+        entry.updated_ms = pending.queued_ms;
+        entry.reminded = false;
+        record_written(&mut written, &mut planned, "body");
+    }
+    post_comments(
+        gh,
+        issue,
+        entry,
+        args,
+        &comments,
+        &marker,
+        &mut perms,
+        &mut written,
+        &mut planned,
+    )?;
+    if let Some(status) = args.status {
+        if let Err(error) = set_status(gh, issue, status) {
+            return Err(wrap_partial(error, &written, &planned));
+        }
+        entry.open = status != Status::Done;
+        entry.blocked = status == Status::Blocked;
+    }
+    Ok(())
+}
+
+fn planned_steps(args: &Args) -> Vec<String> {
+    let mut steps = vec!["body".to_owned()];
+    if args.decision.is_some() {
+        steps.push("decision".to_owned());
+    }
+    for criterion in args.met.keys() {
+        steps.push(format!("evidence ({criterion})"));
+    }
+    if let Some(status) = args.status {
+        let label = match status {
+            Status::Active => "active",
+            Status::Blocked => "blocked",
+            Status::Done => "done",
+        };
+        steps.push(format!("status ({label})"));
+    }
+    steps
+}
+
+fn record_written(written: &mut Vec<String>, planned: &mut Vec<String>, step: &str) {
+    if let Some(index) = planned.iter().position(|item| item == step) {
+        written.push(planned.remove(index));
+    }
+}
+
+fn wrap_partial(error: Error, written: &[String], remaining: &[String]) -> Error {
+    match error {
+        Error::Offline => Error::Offline,
+        Error::Refused(text) if !written.is_empty() => Error::Refused(format!(
+            "{text}. Written: {}. Not written: {}.",
+            written.join(", "),
+            remaining.join(", ")
+        )),
+        Error::Refused(text) => Error::Refused(text),
+    }
+}
+
+fn closed_refusal(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    comments: &[Value],
+    marker: &str,
+    body_already: bool,
+    planned: &[String],
+    perms: &mut HashMap<String, bool>,
+) -> Result<Error, Error> {
+    let mut written = Vec::new();
+    let mut remaining = planned.to_vec();
+    if body_already {
+        record_written(&mut written, &mut remaining, "body");
+    }
+    let decision_receipt = format!("{marker}decision -->");
+    if remaining.iter().any(|s| s == "decision") && has_trusted_receipt(gh, issue, comments, &decision_receipt, perms)?
+    {
+        record_written(&mut written, &mut remaining, "decision");
+    }
+    let met_steps: Vec<String> = remaining
+        .iter()
+        .filter(|s| s.starts_with("evidence (") && s.ends_with(')'))
+        .cloned()
+        .collect();
+    for step in met_steps {
+        let criterion = &step["evidence (".len()..step.len() - 1];
+        let receipt = format!("{marker}{criterion} -->");
+        if has_trusted_receipt(gh, issue, comments, &receipt, perms)? {
+            record_written(&mut written, &mut remaining, &step);
+        }
+    }
+    if written.is_empty() {
+        Ok(Error::Refused("Stage issue was closed; no update written".into()))
+    } else {
+        Ok(Error::Refused(format!(
+            "Stage issue was closed. Written: {}. Not written: {}.",
+            written.join(", "),
+            remaining.join(", ")
+        )))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn post_comments(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    entry: &mut Record,
+    args: &Args,
+    comments: &[Value],
+    marker: &str,
+    perms: &mut HashMap<String, bool>,
+    written: &mut Vec<String>,
+    planned: &mut Vec<String>,
+) -> Result<(), Error> {
     if let Some(decision) = &args.decision {
         let text = format!("{} — {}", decision.text, decision.reason);
-        comment(
+        let receipt = format!("{marker}decision -->");
+        if let Err(error) = comment(
             gh,
             issue,
-            &comments,
-            &format!("**Stage decision:** {text}\n\n{marker}decision -->"),
-            &format!("{marker}decision -->"),
-        )?;
+            comments,
+            &format!("**Stage decision:** {text}\n\n{receipt}"),
+            &receipt,
+            perms,
+        ) {
+            return Err(wrap_partial(error, written, planned));
+        }
+        record_written(written, planned, "decision");
         if !entry.decisions.last().is_some_and(|last| last == &text) {
             entry.decisions.push(text);
         }
     }
     for (criterion, evidence) in &args.met {
         let receipt = format!("{marker}{criterion} -->");
-        comment(
+        if let Err(error) = comment(
             gh,
             issue,
-            &comments,
+            comments,
             &format!("**Stage evidence ({criterion}):** {evidence}\n\n{receipt}"),
             &receipt,
-        )?;
-    }
-    if let Some(status) = args.status {
-        set_status(gh, issue, status)?;
-        entry.open = status != Status::Done;
+            perms,
+        ) {
+            return Err(wrap_partial(error, written, planned));
+        }
+        record_written(written, planned, &format!("evidence ({criterion})"));
     }
     Ok(())
 }
 
-fn comment(gh: &impl Gh, issue: &Issue<'_>, comments: &[Value], body: &str, receipt: &str) -> Result<(), Error> {
-    if comments
-        .iter()
-        .any(|c| c["body"].as_str().is_some_and(|text| text.ends_with(receipt)))
-    {
+fn has_trusted_receipt(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    comments: &[Value],
+    receipt: &str,
+    perms: &mut HashMap<String, bool>,
+) -> Result<bool, Error> {
+    for item in comments {
+        if item["body"].as_str().is_some_and(|text| text.ends_with(receipt)) {
+            let login = item["user"]["login"].as_str().unwrap_or_default();
+            let assoc = item["author_association"].as_str();
+            if issue.has_write_access(gh, login, assoc, perms)? {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn comment(
+    gh: &impl Gh,
+    issue: &Issue<'_>,
+    comments: &[Value],
+    body: &str,
+    receipt: &str,
+    perms: &mut HashMap<String, bool>,
+) -> Result<(), Error> {
+    if has_trusted_receipt(gh, issue, comments, receipt, perms)? {
         return Ok(());
     }
     gh.body("POST", &format!("{}/comments", issue.endpoint()), body)?;
@@ -182,6 +389,18 @@ fn set_status(gh: &impl Gh, issue: &Issue<'_>, status: Status) -> Result<(), Err
         Status::Done => None,
     };
     let metadata = issue.read(gh)?;
+    validate_stage_metadata(&metadata)?;
+    if status == Status::Active {
+        verify_active(gh, issue, &metadata)?;
+    }
+    if status == Status::Blocked {
+        let waiting = super::body::current(metadata["body"].as_str().unwrap_or_default())
+            .lines()
+            .find_map(|line| line.strip_prefix("**Waiting for:**"));
+        if waiting.is_none_or(|value| value.trim().is_empty()) {
+            return Err(Error::Refused("A blocked stage needs waiting_for".into()));
+        }
+    }
     let mut labels: BTreeSet<_> = metadata["labels"]
         .as_array()
         .into_iter()

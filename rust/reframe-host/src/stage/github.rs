@@ -1,5 +1,6 @@
 //! GitHub is authoritative; snapshots are only for recall and queued writes.
 
+use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -75,7 +76,61 @@ impl<'a> Issue<'a> {
     }
 
     pub fn read(&self, gh: &impl Gh) -> Result<Value, Error> {
-        gh.json(&["api", &self.endpoint()], None)
+        let metadata = match gh.json(&["api", &self.endpoint()], None) {
+            Err(Error::Refused(text)) if text.contains("HTTP 404") || text.contains("HTTP 410") => {
+                return Err(Error::Refused(
+                    "Stage issue no longer exists or is inaccessible.".into(),
+                ));
+            }
+            other => other?,
+        };
+        self.verify_identity(&metadata)?;
+        Ok(metadata)
+    }
+
+    pub fn verify_identity(&self, metadata: &Value) -> Result<(), Error> {
+        let expected = format!("https://github.com/{}/issues/{}", self.repo, self.number);
+        if metadata["pull_request"].is_object()
+            || !metadata["html_url"]
+                .as_str()
+                .is_some_and(|url| url.eq_ignore_ascii_case(&expected))
+        {
+            return Err(Error::Refused(
+                "Stage issue moved or no longer identifies a GitHub issue; give the new issue reference".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn has_write_access(
+        &self,
+        gh: &impl Gh,
+        login: &str,
+        association: Option<&str>,
+        cache: &mut HashMap<String, bool>,
+    ) -> Result<bool, Error> {
+        if association == Some("OWNER") || login.eq_ignore_ascii_case(self.owner) {
+            return Ok(true);
+        }
+        if login.is_empty()
+            || !login
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'[' | b']'))
+        {
+            return Ok(false);
+        }
+        let key = login.to_ascii_lowercase();
+        if let Some(&allowed) = cache.get(&key) {
+            return Ok(allowed);
+        }
+        let endpoint = format!("repos/{}/collaborators/{login}/permission", self.repo);
+        let allowed = match gh.json(&["api", &endpoint], None) {
+            Ok(reply) => matches!(reply["permission"].as_str(), Some("admin" | "write")),
+            Err(Error::Offline) => return Err(Error::Offline),
+            Err(Error::Refused(_)) => false,
+        };
+        cache.insert(key, allowed);
+        Ok(allowed)
     }
 
     pub fn public(&self, gh: &impl Gh) -> Result<bool, Error> {
@@ -133,7 +188,7 @@ impl<'a> Issue<'a> {
         edit: impl Fn(&str, &str) -> Result<String, Error>,
     ) -> Result<String, Error> {
         let prefix = format!("<!-- reframe-stage:{receipt}:update:");
-        let mut restore = None;
+        let mut restore: Option<(String, String)> = None;
         for _ in 0..3 {
             let current = self.read(gh)?;
             if current["state"] != "open" {
@@ -141,9 +196,18 @@ impl<'a> Issue<'a> {
             }
             let current = current["body"].as_str().unwrap_or_default();
             let preimage = digest(current);
-            let base = match restore.take() {
-                Some((previous, overwritten)) if normalize(current) == previous => overwritten,
-                _ => {
+            let (base, to_restore) = match restore.take() {
+                Some((previous, overwritten)) => {
+                    if normalize(current) == previous {
+                        (overwritten.clone(), Some(overwritten))
+                    } else {
+                        return Err(Error::Refused(
+                            "Another edit landed while restoring an overwritten outside edit; inspect its edit history"
+                                .into(),
+                        ));
+                    }
+                }
+                None => {
                     if let Some(expected) = current
                         .split_once(&prefix)
                         .and_then(|(_, suffix)| suffix.split_once(" -->").map(|(digest, _)| digest))
@@ -160,14 +224,22 @@ impl<'a> Issue<'a> {
                         if digest(previous) == expected {
                             return Ok(current.into());
                         }
-                        previous.to_owned()
+                        (previous.to_owned(), Some(previous.to_owned()))
                     } else {
-                        current.to_owned()
+                        (current.to_owned(), None)
                     }
                 }
             };
             let marker = format!("{prefix}{preimage} -->");
-            let body = edit(&base, &marker)?;
+            let body = match edit(&base, &marker) {
+                Ok(body) => body,
+                Err(err) => {
+                    if let Some(overwritten) = to_restore {
+                        gh.body("PATCH", &self.endpoint(), &overwritten)?;
+                    }
+                    return Err(err);
+                }
+            };
             if normalize(&body) == normalize(current) {
                 return Ok(body);
             }
@@ -182,6 +254,13 @@ impl<'a> Issue<'a> {
                 return Ok(body);
             }
             restore = Some((normalize(&body), previous.to_owned()));
+        }
+        if let Some((written, overwritten)) = restore {
+            if let Ok(current) = self.read(gh) {
+                if normalize(current["body"].as_str().unwrap_or_default()) == written {
+                    let _ = gh.body("PATCH", &self.endpoint(), &overwritten);
+                }
+            }
         }
         Err(Error::Refused(
             "Issue body changed concurrently through three attempts; inspect its edit history before retrying".into(),
