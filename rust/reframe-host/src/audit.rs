@@ -88,30 +88,25 @@ pub fn tool() -> Value {
 /// What every brief says about the owner's request and the original the work is based on, so that no brief can leave it
 /// out: a specification narrower than the request passes all of its own criteria (auditor skill, "Work based on an
 /// original").
-fn intent(asked: &str, reference: &str) -> String {
-    let start = format!(
-        "\n\nWhat the owner asked for, as the manager quotes it: {asked}\nCheck the change and the specification against \
-         this first. A specification narrower than the request is a blocker, whatever its rulings say."
-    );
-    if reference.trim_end_matches('.').eq_ignore_ascii_case("none") {
-        return format!(
-            "{start}\nOriginal: none, says the manager. If the request, the specification or the code shows that the work \
-             ports, replaces, integrates or is inspired by another program, that is a blocker: ask \
-             for the original and the list of what it offers."
-        );
-    }
+fn intent(asked: &str, reference: &str, waiting: &str) -> String {
     format!(
-        "{start}\nOriginal it is based on: {reference}\nFor each change that has one: open the original yourself and \
-         list what a user can do, set and see there (functions, values, ranges, states, commands) before you read the \
-         manager's list; reuse your list on later audits and recheck only the rows a change touches. In an approach \
-         audit compare the manager's list with the original and the plan with the list: nothing is built yet. For a \
-         deployment compare the program with the list too. Layout and style may differ. A row may be left out only when \
-         a better feature for the same job is already in place here and the list names it and says why it is better \
-         (judge that), or when the owner's own quoted words leave it out. Any other missing row is a blocker, and so is \
-         having no list. Rows a deployment lacks do not block when the brief, the release notes and the message to the \
-         owner all call it partial and list them, and nothing offers to retire the original; an incomplete list or a \
-         narrower specification still blocks. Say in the verdict, on a line after the first, how many rows you \
-         compared, which were left out for a better feature, and which are missing."
+        "\n\nWhat the owner asked for, as the manager quotes it: {asked}\nOriginal it is based on: {reference}{waiting}\n\n\
+         Check every change in the range against its own request and original, before the specification:\n\
+         - A specification narrower than the request is a blocker, whatever its rulings say.\n\
+         - Where the original is \"none\": if the request, the specification or the code shows that this change ports, \
+         replaces, integrates or is inspired by another program, that is a blocker; ask for the original and the list of \
+         what it offers.\n\
+         - Where there is an original: open it yourself and list what a user can do, set and see there (functions, \
+         values, ranges, states, commands) before you read the manager's list; reuse your list on later audits and \
+         recheck only the rows a change touches. In an approach audit compare the manager's list with the original and \
+         the plan with the list: nothing is built yet. For a deployment compare the program with the list too. Layout \
+         and style may differ. A row may be left out only when a better feature for the same job is already in place \
+         here and the list names it and says why it is better (judge that), or when the owner's own quoted words leave \
+         it out. Any other missing row is a blocker, and so is having no list. Rows a deployment lacks do not block when \
+         the brief, the release notes and the message to the owner all call it partial and list them, and nothing \
+         offers to retire the original; an incomplete list or a narrower specification still blocks. Say in the \
+         verdict, on a line after the first, how many rows you compared, which were left out for a better feature, and \
+         which are missing."
     )
 }
 
@@ -141,8 +136,8 @@ fn waiting(past: &[(Value, Option<Value>)]) -> String {
         return String::new();
     }
     format!(
-        "\n\nDeferred requests since the last authorized audit. This audit covers them too, by the same rules, each with \
-         its own original; one that is a plan only is an approach audit:\n{}",
+        "\n\nDeferred requests since the last authorized audit, which this audit covers too (one that is a plan only is an \
+         approach audit):\n{}",
         lines.join("\n")
     )
 }
@@ -689,9 +684,9 @@ pub fn request(
         "Give request: what the owner asked for, in his own words (for work he did not ask for, say so). The auditor checks it before the specification.",
     )?;
     let reference = text("reference").ok_or(
-        "Give reference: the original this work ports, replaces or is inspired by, with its version, where its source is and where it runs, and the path of the list of what it offers; or \"none\".",
+        "Give reference: the original this work ports, replaces, integrates or is inspired by, with its version, where its source is and where it runs, and the path of the list of what it offers; or \"none\".",
     )?;
-    let intent = format!("{}{}", intent(asked, reference), waiting(&past));
+    let intent = intent(asked, reference, &waiting(&past));
     let Some(base) = text("base").map(str::to_owned).or_else(|| last_authorized(&past)) else {
         return Err(format!(
             "No authorized audit of {project} is recorded yet: give base, the last deployed commit."

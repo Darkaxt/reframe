@@ -206,7 +206,6 @@ fn launches_wakes_defers_and_records_verdicts() {
             && prompt.contains("based on: Lamp 1.2, D:/lamp, list in lamp.md\n"),
         "{prompt}"
     );
-    assert!(intent("own fix", "None.").contains("Original: none"));
     assert!(issues_text(&[
         json!({ "number": 7, "title": "T", "labels": [{ "name": "audit" }, { "name": "audit:deferred" }] })
     ])
@@ -433,9 +432,17 @@ fn launches_wakes_defers_and_records_verdicts() {
         true
     };
     request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 6000).unwrap();
-    assert!(posts
-        .iter()
-        .any(|p| p.to_string().contains("Bring the lamp panel over")));
+    // Its own original is none, a deferred one's is not: the rules for both are there, once.
+    let brief = posts[0]["prompt"].as_str().unwrap();
+    for part in [
+        "quotes it: own fix: a crash\nOriginal it is based on: None.\n",
+        "- at fed9999: Bring the lamp panel over\n  Original: Lamp 1.2, list in lamp.md",
+        "- Where the original is \"none\":",
+        "- Where there is an original: open it yourself",
+        "all call it partial",
+    ] {
+        assert_eq!(brief.matches(part).count(), 1, "{part}: {brief}");
+    }
     let mut settled = past;
     settled.push((
         json!({ "at": 6000, "decision": "wake" }),
