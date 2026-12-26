@@ -54,7 +54,9 @@ update is refused and says who has the stage.
 
 **R6. One reminder.** When a thread ends its turn and its stage's branch has commits newer than its last update, it is
 asked once to update the stage. It is not asked again until it has updated and committed again. Its turn is not
-reported as finished until it stops for good. Nothing else blocks a thread.
+reported as finished until it stops for good. Nothing else blocks a thread. Only a commit the thread made with a command
+of its own counts, so another thread's commits in the same checkout never cause a reminder; a turn that was cancelled or
+failed gets none.
 
 **R7. Offline.** When GitHub cannot be reached the update is kept in the stage record and the tool says so. It is sent
 at the next chance, in order and once, without the thread. A later update of the same field replaces the waiting one.

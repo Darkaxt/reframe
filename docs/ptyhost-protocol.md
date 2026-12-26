@@ -168,6 +168,8 @@ own entry found by its session id once and then by its process id, while that pr
 
 - The status starts as `starting`. Hooks: `UserPromptSubmit` → `busy`; `Stop` → `idle`, announcing `done`;
   `Notification` other than `idle_prompt` → `waiting`, announcing `waiting`.
+- A `Stop` the host answers with a stage reminder (once, when the thread committed after its stage's last update) goes on
+  as `StageReminder` instead: the turn is not over, so the status stays `busy` and nothing is announced.
 - **Background work** (version 2): at a `Stop`, the host looks at claude's own Windows process (the spawn's process
   for `claudeHome`, the registry entry's with `launched`; never in WSL, nor before a launched claude's entry was
   found) for *tool shells*: direct children named `bash.exe`, `sh.exe`, `pwsh.exe`, `powershell.exe` or `cmd.exe`

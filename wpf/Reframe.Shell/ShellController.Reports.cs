@@ -166,6 +166,13 @@ sealed partial class ShellController
         SaveWaits(record);
     }
 
+    /// <summary>A stop the host answered with the stage reminder ("StageReminder"): the thread goes on for its stage only.</summary>
+    void StageReminded(string sessionId)
+    {
+        if (Writable && State.Sessions.TryGetValue(sessionId, out var record) && record.ReportWaits is { } waits
+            && SubthreadReports.SettleReported(waits, DateTimeOffset.Now)) SaveWaits(record);
+    }
+
     static bool Stopped(string status) => status is "idle" or "ended" or "error" or "done";
 
     /// <summary>A Gemini thread's starting turn (before its first prompt or Reframe's messages go in): not its work.</summary>

@@ -16,6 +16,13 @@ public static class SubthreadReports
     public static bool Reported(DateTimeOffset? lastMessageAt, DateTimeOffset stoppedAt, bool isPeer = false) =>
         lastMessageAt is { } at && (isPeer || stoppedAt - at <= FinalWindow);
 
+    /// <summary>The thread wanted to stop at <paramref name="stoppedAt"/> and was asked to update its stage first: a report
+    /// it had sent by then counts as at any stop, so what it does for the stage is not reported on again. True when a wait
+    /// was settled.</summary>
+    public static bool SettleReported(List<ReportWait> waits, DateTimeOffset stoppedAt) =>
+        waits.RemoveAll(w => w.Started == true && !(w.ArmedAt > w.MessagedAt)
+            && Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null, stoppedAt, isPeer: w.To is not null)) > 0;
+
     /// <summary>Checks whether <paramref name="items"/> shows a compaction at or after <paramref name="messagedAt"/>
     /// (with no new user turn after it), and whether the thread used tools after that message, before or after a compaction.</summary>
     public static PostReportCompaction AfterReportCompaction(IReadOnlyList<ChatItem> items, DateTimeOffset messagedAt)

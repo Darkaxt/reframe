@@ -28,6 +28,8 @@ pub const OPEN_THREAD_EVENT: &str = "OpenThread";
 pub const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 /// A cron job blocked in a thread that is not its own, for reframe to deliver to its own (cron.rs): not a route.
 pub const HAND_OFF_EVENT: &str = "HandOff";
+/// A Stop answered with the stage reminder (stage/reminder.rs): the turn goes on, so it is no Stop for reframe. Not a route.
+pub const STAGE_REMINDER_EVENT: &str = "StageReminder";
 const TOKEN_HEADER: &str = "x-reframe-token";
 const MAX_BODY: usize = 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
@@ -190,6 +192,7 @@ async fn serve(
             reply_with(&mut stream, 200, &answer.to_string()).await;
             return None;
         }
+        recall.note_command(&session_id, &payload);
     }
     // A cron job: tagged with its thread, or blocked in another thread and handed to its own (held for reframe
     // while none is attached, as hooks are).
@@ -211,7 +214,7 @@ async fn serve(
             })
         }
         None => {
-            let answer = if recall.handles(&event, &payload) {
+            let answer = if recall.handles(&session_id, &event, &payload) {
                 let recall = Arc::clone(recall);
                 let sid = session_id.clone();
                 let ev = event.clone();
@@ -228,6 +231,7 @@ async fn serve(
                     .filter(|_| event == "UserPromptSubmit" && payload["reframe_agy"] != true)
                     .and_then(|q| q.answer(&session_id))
             });
+            let reminded = event == "Stop" && answer.is_some();
             match answer {
                 Some(answer) => reply_with(&mut stream, 200, &answer.to_string()).await,
                 None => reply(&mut stream, 200).await,
@@ -237,7 +241,7 @@ async fn serve(
             }
             Some(HookMessage {
                 session_id,
-                event,
+                event: if reminded { STAGE_REMINDER_EVENT.into() } else { event },
                 payload,
             })
         }

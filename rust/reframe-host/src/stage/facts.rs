@@ -31,8 +31,13 @@ pub(super) fn has_newer_commit(entry: &Record) -> bool {
 }
 
 pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool {
+    !newer_commit_times(entry, timeout).is_empty()
+}
+
+/// When the latest commits after the last update were made (seconds since 1970), at most 50.
+pub(super) fn newer_commit_times(entry: &Record, timeout: Duration) -> Vec<i64> {
     if entry.branch.is_empty() || entry.commit.is_empty() || entry.checkout.as_os_str().is_empty() {
-        return false;
+        return Vec::new();
     }
     let checkout = entry.checkout.clone();
     let range = format!("{}..refs/heads/{}", entry.commit, entry.branch);
@@ -40,13 +45,16 @@ pub(super) fn has_newer_commit_within(entry: &Record, timeout: Duration) -> bool
     std::thread::spawn(move || {
         let found = git(
             &checkout,
-            &["rev-list", "--ancestry-path", "--max-count=1", &range],
+            &["rev-list", "--ancestry-path", "--timestamp", "--max-count=50", &range],
             timeout.as_millis() as u64,
-        )
-        .is_some();
+        );
         let _ = tx.send(found);
     });
-    rx.recv_timeout(timeout).unwrap_or(false)
+    let found = rx.recv_timeout(timeout).ok().flatten().unwrap_or_default();
+    found
+        .lines()
+        .filter_map(|line| line.split(' ').next()?.parse().ok())
+        .collect()
 }
 
 pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {

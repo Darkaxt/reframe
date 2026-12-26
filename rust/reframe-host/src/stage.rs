@@ -10,6 +10,7 @@ mod github;
 mod guard;
 mod recall;
 mod record;
+mod reminder;
 #[cfg(test)]
 mod tests;
 mod update;
@@ -256,6 +257,7 @@ fn claim_and_sync(
     let epoch = owner.map_or(0, |(_, rec)| rec.owner_epoch);
     if entry.owner_epoch == 0 || owner.is_some_and(|(other, _)| other != id) {
         entry.owner_epoch = epoch.saturating_add(1);
+        entry.reminded = false;
     }
     let sync_result = sync(entry, issue, gh);
     match sync_result {

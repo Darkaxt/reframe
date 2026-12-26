@@ -29,6 +29,20 @@ public class SubthreadReportsTests
     }
 
     [Fact]
+    public void A_stage_reminder_settles_only_a_report_already_sent()
+    {
+        static double Ms(DateTimeOffset at) => at.ToUnixTimeMilliseconds();
+        var reported = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddMinutes(-9)), MessagedAt = Ms(Stop.AddSeconds(-5)) };
+        var silent = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddMinutes(-9)) };
+        var note = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddMinutes(-9)), MessagedAt = Ms(Stop.AddMinutes(-8)) };
+        var askedAgain = new ReportWait { Started = true, ArmedAt = Ms(Stop.AddSeconds(-2)), MessagedAt = Ms(Stop.AddSeconds(-5)) };
+        List<ReportWait> waits = [reported, silent, note, askedAgain];
+        Assert.True(SubthreadReports.SettleReported(waits, Stop));
+        Assert.Equal([silent, note, askedAgain], waits);
+        Assert.False(SubthreadReports.SettleReported(waits, Stop));
+    }
+
+    [Fact]
     public void Post_report_compaction_distinguishes_closing_text_from_continued_work()
     {
         var messagedAt = Stop.AddMinutes(-7);
