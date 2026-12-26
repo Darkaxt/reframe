@@ -136,6 +136,7 @@ fn session_of(url: &str) -> Option<String> {
     crate::hooks::decode_uri_component(rest.split('/').next()?)
 }
 
+#[cfg(test)]
 fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) -> bool) -> Option<Value> {
     answer_with_pending(message, tasks, &mut Vec::new(), post)
 }
