@@ -165,13 +165,11 @@ impl Recall {
         let mut reminded = Reminded::read(&dir, id).ok()?;
         // One that another thread may have made as well is nobody's.
         let made_one = due(&seen, &reminded)
-            && facts::newer_commit_times(&seen, GIT_TIME)
-                .into_iter()
-                .any(|made| {
-                    own.iter()
-                        .any(|run| run.covers(made) && run.start * 1_000 + 999 >= seen.updated_ms)
-                        && !others.iter().any(|run| run.may_have_made(made))
-                });
+            && facts::newer_commit_times(&seen, GIT_TIME).into_iter().any(|made| {
+                own.iter()
+                    .any(|run| run.covers(made) && run.start * 1_000 + 999 >= seen.updated_ms)
+                    && !others.iter().any(|run| run.may_have_made(made))
+            });
         if !made_one {
             self.spend(id);
             return None;
