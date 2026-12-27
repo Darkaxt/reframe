@@ -19,18 +19,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-fn peer_script() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("lsp.ps1")
-}
-
-fn powershell(root: &Path) -> PathBuf {
-    process::resolve(root, "powershell.exe")
-        .or_else(|_| process::resolve(root, "pwsh.exe"))
-        .expect("PowerShell executable required for Windows stdio LSP fixture")
+pub(super) fn peer_script() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests").join("lsp.py")
 }
 
 pub(super) fn make_spec(root: &Path, trace: &Path, mode: &str, restarts: u64) -> Spec {
-    let exe = powershell(root);
+    let exe = process::resolve(root, "python.exe").expect("Python required for the Windows stdio fixture");
     Spec {
         name: "plugin:fixture:unit".into(),
         source: "fixture@unit".into(),
@@ -38,13 +32,10 @@ pub(super) fn make_spec(root: &Path, trace: &Path, mode: &str, restarts: u64) ->
         cwd: root.to_path_buf(),
         exe,
         args: vec![
-            "-NoProfile".into(),
-            "-NonInteractive".into(),
-            "-File".into(),
+            "-I".into(),
+            "-B".into(),
             peer_script().to_string_lossy().into_owned(),
-            "-Trace".into(),
             trace.to_string_lossy().into_owned(),
-            "-Mode".into(),
             mode.into(),
         ],
         env: Vec::new(),
@@ -75,9 +66,8 @@ pub(super) fn wait_for_trace(trace: &Path, timeout: Duration, predicate: impl Fn
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for trace condition; saw {} events; startup: {:?}",
-            events.len(),
-            fs::read_to_string(trace.with_extension("jsonl.startup"))
+            "timed out waiting for trace condition; saw {} events",
+            events.len()
         );
         thread::sleep(Duration::from_millis(25));
     }

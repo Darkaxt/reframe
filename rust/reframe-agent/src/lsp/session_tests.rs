@@ -51,10 +51,10 @@ fn fixture(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
         fs::create_dir_all(dir).unwrap();
     }
     fs::write(work.join("source.rs"), "fn test() {}\n😀Orbit()\n").unwrap();
-    let exe = crate::process::system_exe("System32/WindowsPowerShell/v1.0/powershell.exe").unwrap();
-    let peer = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/lsp.ps1");
+    let exe = crate::process::resolve(&work, "python.exe").unwrap();
+    let peer = super::tests::peer_script();
     let trace = base.join("trace.jsonl");
-    let decl = json!({"command":document::plain(&exe).unwrap(),"args":["-NoProfile","-NonInteractive","-File",peer,"-Trace",trace],"extensionToLanguage":{".rs":"rust"}});
+    let decl = json!({"command":document::plain(&exe).unwrap(),"args":["-I","-B",peer,trace],"extensionToLanguage":{".rs":"rust"}});
     write(
         &market.join(".claude-plugin/marketplace.json"),
         json!({"name":"unit","plugins":[

@@ -59,10 +59,6 @@ fn write_frames(mut output: impl Write, queue: Receiver<Out>) -> io::Result<()> 
         write!(output, "Content-Length: {}\r\n\r\n", bytes.len())?;
         output.write_all(&bytes)?;
         output.flush()?;
-        #[cfg(test)]
-        if body["method"] == "initialize" {
-            eprintln!("LSP initialize frame written ({} bytes)", bytes.len());
-        }
         if let Some(tx) = ack {
             let _ = tx.try_send(());
         }
