@@ -89,7 +89,8 @@ impl Query {
                 || matches("bit.ly")
                 || (matches("duckduckgo.com") && url.path().to_string().trim_matches('/').eq_ignore_ascii_case("l"))
                 || url.query().is_some_and(|query| {
-                    query.to_string().split('&').any(|pair| {
+                    let query: &str = query.as_ref();
+                    query.split('&').any(|pair| {
                         let key = pair.split('=').next().unwrap_or_default();
                         matches!(
                             key.to_ascii_lowercase().as_str(),
