@@ -75,8 +75,9 @@ pub(super) fn wait_for_trace(trace: &Path, timeout: Duration, predicate: impl Fn
         }
         assert!(
             Instant::now() < deadline,
-            "timed out waiting for trace condition; saw {} events",
-            events.len()
+            "timed out waiting for trace condition; saw {} events; startup: {:?}",
+            events.len(),
+            fs::read_to_string(trace.with_extension("jsonl.startup"))
         );
         thread::sleep(Duration::from_millis(25));
     }

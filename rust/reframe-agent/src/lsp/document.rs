@@ -55,7 +55,7 @@ fn decode(raw: &str) -> Option<String> {
     }
     let path = String::from_utf8(bytes).ok()?;
     plain(Path::new(&path)).ok()?;
-    Some(path)
+    Some(path.replace('/', "\\"))
 }
 
 fn relative(root: &Path, raw: &str) -> Result<PathBuf, String> {
@@ -63,19 +63,28 @@ fn relative(root: &Path, raw: &str) -> Result<PathBuf, String> {
         return Err("Invalid LSP path".into());
     }
     let path = Path::new(raw);
-    let base = Path::new(plain(root)?);
+    let supplied = Path::new(plain(root)?);
     if !path.is_absolute() {
         return Ok(path.to_owned());
     }
-    let mut parts = path.components();
-    for parent in base.components() {
-        if parts.next().is_none_or(|p| {
-            p.as_os_str().to_string_lossy().to_lowercase() != parent.as_os_str().to_string_lossy().to_lowercase()
-        }) {
-            return Err("LSP path outside workspace".into());
-        }
+    let strip = |base: &Path| {
+        let mut parts = path.components();
+        base.components()
+            .all(|parent| {
+                parts.next().is_some_and(|p| {
+                    p.as_os_str().to_string_lossy().to_lowercase()
+                        == parent.as_os_str().to_string_lossy().to_lowercase()
+                })
+            })
+            .then(|| parts.as_path().to_owned())
+    };
+    if let Some(relative) = strip(supplied) {
+        return Ok(relative);
     }
-    Ok(parts.as_path().to_owned())
+    // didOpen uses the canonical path, even when TEMP supplied an 8.3 workspace alias.
+    // Resolve only the trusted root; never probe an unverified server path.
+    let canonical = root.canonicalize().map_err(|_| "Cannot resolve LSP workspace")?;
+    strip(Path::new(plain(&canonical)?)).ok_or_else(|| "LSP path outside workspace".into())
 }
 
 pub(super) fn resolve(root: &Path, raw: &str) -> Result<PathBuf, String> {

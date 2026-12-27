@@ -1,6 +1,9 @@
 # Synthetic stdio peer for the Windows LSP integration tests. No network or provider.
 param([Parameter(Mandatory=$true)][string]$Trace, [string]$Mode = 'normal')
 $ErrorActionPreference = 'Stop'
+# Leave startup milestones even if the first frame never reaches the JSON trace.
+$startup = "$Trace.startup"
+[IO.File]::WriteAllText($startup, 'entered')
 $reader = [Console]::OpenStandardInput()
 $writer = [Console]::OpenStandardOutput()
 $utf8 = New-Object Text.UTF8Encoding($false, $true)
@@ -16,6 +19,7 @@ function Send-Frame($body) {
     $writer.Flush()
 }
 function Receive-Frame {
+    if ($startup) { [IO.File]::AppendAllText($startup, ' reading') }
     $header = ''
     while (!$header.EndsWith("`r`n`r`n")) {
         $b = $reader.ReadByte()
@@ -24,12 +28,14 @@ function Receive-Frame {
         if ($header.Length -gt 1024) { throw 'header' }
     }
     if ($header -notmatch 'Content-Length: (\d+)') { throw 'length' }
+    if ($startup) { [IO.File]::AppendAllText($startup, " length=$($Matches[1])") }
     $bytes = New-Object byte[] ([int]$Matches[1])
     for ($i=0; $i -lt $bytes.Length;) {
         $n = $reader.Read($bytes,$i,$bytes.Length-$i)
         if (!$n) { throw 'short frame' }
         $i += $n
     }
+    if ($startup) { [IO.File]::AppendAllText($startup, ' payload'); $script:startup = $null }
     $message = $utf8.GetString($bytes) | ConvertFrom-Json
     Record $message
     return $message
