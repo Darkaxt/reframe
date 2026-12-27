@@ -40,10 +40,28 @@ public static class ThreadModelChange
     public static bool StaleEffort(string? before, string? wanted, string seen) =>
         before is not null && wanted is not null && seen != wanted && seen == before;
 
-    /// <summary>Whether a change given to the client is done with: turns showed each thing it changed. Of a client that never tells its
-    /// effort (<paramref name="effortTold"/>) no turn can show that one.</summary>
-    public static bool Settled(string? model, string? effort, bool modelSeen, bool effortSeen, bool effortTold) =>
-        (model is null || modelSeen) && (effort is null || effortSeen || !effortTold);
+    /// <summary>What finished turns showed since a change was asked for: which of it is still from before the change, and whether each
+    /// thing it changed was shown.</summary>
+    public sealed class Evidence(string? oldModel, string? oldEffort, string? model, string? effort)
+    {
+        bool modelSeen, effortSeen, effortTold;
+
+        /// <param name="applied">The client was given the change. Before that nothing a turn shows can come from it: with the old value
+        /// unknown, the one shown is that.</param>
+        /// <param name="told">The client has told an effort before. Of one that never does no turn can show that.</param>
+        /// <returns>Whether the model and the effort shown are the ones from before, and whether the change is done with.</returns>
+        public (bool Model, bool Effort, bool Done) See(string? seenModel, string? seenEffort, bool applied, bool told)
+        {
+            if (!applied && oldModel is null && seenModel is not null && model is not null && ModelSync.Changed(model, seenModel) is not null) oldModel = seenModel;
+            if (!applied && oldEffort is null && seenEffort is not null && effort is not null && seenEffort != effort) oldEffort = seenEffort;
+            var (staleModel, staleEffort) = (seenModel is not null && Stale(oldModel, model, seenModel), seenEffort is not null && StaleEffort(oldEffort, effort, seenEffort));
+            effortTold |= told || seenEffort is not null;
+            if (!applied || seenModel is null && seenEffort is null) return (staleModel, staleEffort, false);
+            modelSeen |= seenModel is not null && !staleModel;
+            effortSeen |= seenEffort is not null && !staleEffort;
+            return (staleModel, staleEffort, (model is null || modelSeen) && (effort is null || effortSeen || !effortTold));
+        }
+    }
 
     /// <summary>The effort a Gemini thread really runs with: agy has a model of its own for each, so one that the family does not
     /// have becomes the nearest it has (Carbon has no xhigh). Any other effort stays as it is.</summary>

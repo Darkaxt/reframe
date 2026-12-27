@@ -15,18 +15,21 @@ public sealed partial class ChatDrafts
     {
         var records = new List<Record>();
         foreach (var said in Yours(items))
-            if (said.Uuid is { } key && DateTimeOffset.TryParse(said.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at))
+            if (said.Uuid is { } key && Time(said.Timestamp) is { } at)
                 records.Add(new Record(key, at, said.Images.Count == 0 ? said.Text : string.Join('\n', said.Text.Split('\n').Where(l => l != "[image]")), said.Images.Count));
         return records;
     }
+
+    static DateTimeOffset? Time(string? timestamp) =>
+        DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
     /// <summary>The messages of a conversation that you wrote.</summary>
     public static IEnumerable<UserMessageItem> Yours(IEnumerable<ChatItem> items) =>
         items.OfType<UserMessageItem>().Where(u => TranscriptIndex.IsMine(u.Text) && ClientCommand.Parse(u.Text) is null or { Kind: ClientCommand.What.Typed });
 
     /// <summary>Confirms the waiting messages the conversation's records show, each record at most one: the oldest record with the
-    /// text and a time not before the send is the oldest waiting message's. What the client has in its queue waits on.</summary>
-    public bool Seen(string id, string conversation, IEnumerable<Record> records, IEnumerable<string>? queued = null)
+    /// text and a time not before the send is the oldest waiting message's. What the client has in its queue since the send waits on.</summary>
+    public bool Seen(string id, string conversation, IEnumerable<Record> records, IEnumerable<QueuedMessage>? queued = null)
     {
         if (!drafts.TryGetValue(id, out var draft)) return false;
         List<WaitingMessage> open = [.. draft.Waiting.Where(w => w.State != WaitingState.NotWritten && (w.State != WaitingState.Writing || w.Dispatched)
@@ -45,11 +48,13 @@ public sealed partial class ChatDrafts
             if (waiting.State == WaitingState.Writing) draft.Clear(waiting);
             changed = true;
         }
-        List<string> held = [.. queued ?? []];
+        List<(string Text, DateTimeOffset At)> held = [];
+        foreach (var q in queued ?? [])
+            if (Time(q.Timestamp) is { } since) held.Add((q.Text, since));
         // While one is still written, its Enter is not in: an equal one in the queue is an older one.
         foreach (var waiting in open.Where(w => w.State != WaitingState.Writing))
         {
-            var at = held.FindIndex(q => Same(waiting.Text, q));
+            var at = held.FindIndex(q => NotBefore(q.At, waiting.At) && Same(waiting.Text, q.Text));
             if (at >= 0) held.RemoveAt(at);
             // Not there any more, and no record yet: it is on its way, or was taken out of the queue.
             if (at >= 0 == (waiting.State == WaitingState.Queued) || at < 0 && waiting.State != WaitingState.Queued) continue;

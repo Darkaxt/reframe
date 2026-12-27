@@ -13,9 +13,8 @@ sealed partial class ShellController
     sealed record ModelChange(string AskerId, string Name, string? Model, string? Effort, string? OldModel, string? OldEffort)
     {
         public bool Applied { get; set; }
-        /// <summary>A turn since showed the model, the effort: each is looked for on its own.</summary>
-        public bool ModelSeen { get; set; }
-        public bool EffortSeen { get; set; }
+        /// <summary>What the turns since showed of it.</summary>
+        public ThreadModelChange.Evidence Shown { get; } = new(OldModel, OldEffort, Model, Effort);
         /// <summary>A Gemini thread runs on it: its restart is what shows that.</summary>
         public bool Reached { get; set; }
         /// <summary>Why the restart it needs did not work, and the client that ran then (0: none): the next one starts with it.</summary>
@@ -161,15 +160,8 @@ sealed partial class ShellController
     (bool Model, bool Effort) StaleAfterChange(string id, string? model, string? effort)
     {
         if (!modelChanges.TryGetValue(id, out var change)) return (false, false);
-        var staleModel = model is not null && ThreadModelChange.Stale(change.OldModel, change.Model, model);
-        var staleEffort = effort is not null && ThreadModelChange.StaleEffort(change.OldEffort, change.Effort, effort);
-        if (change.Applied && (model is not null || effort is not null))
-        {
-            change.ModelSeen |= model is not null && !staleModel;
-            change.EffortSeen |= effort is not null && !staleEffort;
-            var told = seenEfforts.ContainsKey(id) || ModelInUseOf(id)?.Effort is not null;
-            if (ThreadModelChange.Settled(change.Model, change.Effort, change.ModelSeen, change.EffortSeen, told)) modelChanges.Remove(id);
-        }
-        return (staleModel, staleEffort);
+        var seen = change.Shown.See(model, effort, change.Applied, seenEfforts.ContainsKey(id) || ModelInUseOf(id)?.Effort is not null);
+        if (seen.Done) modelChanges.Remove(id);
+        return (seen.Model, seen.Effort);
     }
 }

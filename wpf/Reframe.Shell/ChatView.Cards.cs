@@ -166,7 +166,7 @@ sealed partial class ChatView
     void Confirm()
     {
         if (!thread.Drafts.AnyWaiting(thread.Id)) return;
-        thread.Drafts.Seen(thread.Id, pathFor ?? thread.Conversation(), ChatDrafts.RecordsOf(model.Items), model.Queued.Select(q => q.Text));
+        thread.Drafts.Seen(thread.Id, pathFor ?? thread.Conversation(), ChatDrafts.RecordsOf(model.Items), model.Queued);
     }
 
     /// <summary>Of the files added to the message, those that are gone. Nothing on a network or in WSL is looked for.</summary>

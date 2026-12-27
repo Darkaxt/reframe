@@ -33,6 +33,8 @@ public sealed class ChatDraftsTests : IDisposable
 
     static IReadOnlyList<SentMessage> Sent(params string[] texts) => [.. texts.Select((t, n) => new SentMessage("k" + n, t))];
 
+    static QueuedMessage Queued(string text, DateTimeOffset at) => new(text, at.ToString("o"));
+
     static ChatDrafts.Record Shown(string key, DateTimeOffset at, string text) => new(key, at, text);
 
     [Fact]
@@ -423,7 +425,7 @@ public sealed class ChatDraftsTests : IDisposable
         drafts.Edit("a", "go on", 5);
         var id = drafts.Begin("a", "c", "go on").Id;
         // An equal one of before, from the terminal: this one has not left yet.
-        Assert.False(drafts.Seen("a", "c", [Shown("u1", now, "go on")], ["go on"]));
+        Assert.False(drafts.Seen("a", "c", [Shown("u1", now, "go on")], [Queued("go on", now)]));
         drafts.End("a", id, SendOutcome.NotWritten, "not running");
         Assert.Equal(("go on", WaitingState.NotWritten), (drafts.Of("a").Text, drafts.Of("a").Waiting[0].State));
         Assert.Equal("go on", Restarted(Written(drafts), "a").Of("a").Text);
@@ -431,7 +433,7 @@ public sealed class ChatDraftsTests : IDisposable
         id = drafts.Begin("a", "c", "go on").Id;
         drafts.Dispatch("a", id, "d");
         Assert.False(drafts.Seen("a", "c", [Shown("u2", now, "go on")]));
-        Assert.True(drafts.Seen("a", "d", [Shown("u3", now, "go on")], ["go on"]));
+        Assert.True(drafts.Seen("a", "d", [Shown("u3", now, "go on")], [Queued("go on", now)]));
         drafts.End("a", id, SendOutcome.Written);
         Assert.Equal(("", 0), (drafts.Of("a").Text, drafts.Of("a").Waiting.Count));
     }
@@ -472,11 +474,50 @@ public sealed class ChatDraftsTests : IDisposable
     }
 
     [Fact]
+    public void Nothing_from_before_a_message_left_shows_that_it_arrived()
+    {
+        var drafts = New();
+        var id = drafts.Begin("a", "c", "go on").Id;
+        now += TimeSpan.FromSeconds(1);
+        // Typed in the terminal while this one was still being saved, and one that waits in the client's queue.
+        var before = Shown("u1", now, "go on");
+        var queued = Queued("go on", now);
+        now += TimeSpan.FromSeconds(1);
+        drafts.Dispatch("a", id, "c");
+        drafts.End("a", id, SendOutcome.Uncertain);
+        Assert.False(drafts.Seen("a", "c", [before], [queued, new("go on", null)]));
+        Assert.Equal(WaitingState.Uncertain, drafts.Of("a").Waiting[0].State);
+        // The same after a restart.
+        drafts = Restarted(Written(drafts), "a");
+        Assert.False(drafts.Seen("a", "c", [before], [queued]));
+        Assert.True(drafts.Seen("a", "c", [before], [queued, Queued("go on", now)]));
+        Assert.Equal(WaitingState.Queued, drafts.Of("a").Waiting[0].State);
+        Assert.True(drafts.Seen("a", "c", [before, Shown("u2", now, "go on")]));
+        Assert.Empty(drafts.Of("a").Waiting);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void After_a_crash_a_message_that_had_not_left_is_not_taken_for_an_older_one(bool left)
+    {
+        var drafts = New();
+        var id = drafts.Begin("a", "c", "go on").Id;
+        now += TimeSpan.FromSeconds(1);
+        if (left) drafts.Dispatch("a", id, "c");
+        var record = Shown("u1", now, "go on");
+        now += TimeSpan.FromSeconds(5);
+        var again = Restarted(drafts, "a");
+        Assert.Equal(left, again.Seen("a", "c", [record]));
+        Assert.Equal(left ? 0 : 1, again.Of("a").Waiting.Count);
+    }
+
+    [Fact]
     public void A_message_in_the_clients_queue_waits_on()
     {
         var drafts = New();
         drafts.End("a", drafts.Begin("a", "c", "later").Id, SendOutcome.Written);
-        drafts.Seen("a", "c", [], ["later"]);
+        drafts.Seen("a", "c", [], [Queued("later", now)]);
         now += TimeSpan.FromMinutes(10);
         drafts.Expire();
         Assert.Equal(WaitingState.Queued, drafts.Of("a").Waiting[0].State);

@@ -40,14 +40,17 @@ static class WpfThread
     public static void Until(Func<bool> holds)
     {
         var last = DateTime.UtcNow.AddSeconds(10);
-        while (!holds() && DateTime.UtcNow < last)
-        {
-            var frame = new DispatcherFrame();
-            var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(20), DispatcherPriority.ApplicationIdle, (_, _) => frame.Continue = false, Dispatcher.CurrentDispatcher);
-            Dispatcher.PushFrame(frame);
-            timer.Stop();
-        }
+        while (!holds() && DateTime.UtcNow < last) Yield();
         Assert.True(holds(), "it did not come to hold in ten seconds");
+    }
+
+    /// <summary>Lets the thread do the work that waits for it.</summary>
+    public static void Yield()
+    {
+        var frame = new DispatcherFrame();
+        var timer = new DispatcherTimer(TimeSpan.FromMilliseconds(20), DispatcherPriority.ApplicationIdle, (_, _) => frame.Continue = false, Dispatcher.CurrentDispatcher);
+        Dispatcher.PushFrame(frame);
+        timer.Stop();
     }
 
     public static ChatDrafts Drafts() => new(Path.Combine(Path.GetTempPath(), "reframe-no-drafts"), write: (_, _) => { });

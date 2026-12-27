@@ -198,7 +198,7 @@ sealed partial class ShellController
                     if (from == 0 || size >= Most || model.Items.FirstOrDefault(i => i.Timestamp is not null)?.Timestamp is { } first
                         && DateTimeOffset.TryParse(first, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at) && at < oldest) break;
                 }
-                return (Looked: looked, Records: ChatDrafts.RecordsOf(model.Items), Queued: model.Queued.Select(q => q.Text).ToList());
+                return (Looked: looked, Records: ChatDrafts.RecordsOf(model.Items), Queued: model.Queued);
             });
             if (read.Records is null) return;
             confirmedAt[sessionId] = read.Looked;

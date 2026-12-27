@@ -23,6 +23,12 @@ public sealed class TranscriptTail
     public void Start(string path, long from, long offset)
     {
         using var stream = TranscriptHistory.Open(path);
+        Start(stream, from, offset);
+    }
+
+    /// <summary>The same with the file that was read still open.</summary>
+    public void Start(Stream stream, long from, long offset)
+    {
         Offset = Math.Min(offset, stream.Length);
         start = Math.Clamp(from, 0, Offset);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
@@ -30,6 +36,9 @@ public sealed class TranscriptTail
         mark = hash.GetCurrentHash();
         (length, Behind) = (-1, 0);
     }
+
+    /// <summary>The file is another one, or was written anew: the next look compares the text, also at the same length and time.</summary>
+    public void Distrust() => length = -1;
 
     /// <summary>The complete new lines; WasReset when the file is another one now and has to be read from the start.</summary>
     public TranscriptRead Read(string path)

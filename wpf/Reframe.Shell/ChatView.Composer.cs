@@ -11,6 +11,7 @@ namespace Reframe.Shell;
 sealed partial class ChatView
 {
     const string NotNow = "Not sent: the message before it is still being sent, or Reframe is stopping. Try again in a moment.";
+    const string OtherConversation = "Not sent: this thread is in another conversation now, so the message you had recalled left the box. Look at it again, then send.";
     readonly Border composer;
     TextBox input = null!;
     TextBlock status = null!;
@@ -170,6 +171,13 @@ sealed partial class ChatView
 
     void Send()
     {
+        // The thread can have gone on in another conversation since the last look: what is sent is what you saw.
+        var shown = input.Text;
+        if (thread.Drafts.In(thread.Id, thread.Conversation()) && input.Text != shown)
+        {
+            Tell(OtherConversation);
+            return;
+        }
         var text = ChatDrafts.Sendable(input.Text);
         if (text.Length == 0) return;
         if (!thread.Send(text))

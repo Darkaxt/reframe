@@ -56,12 +56,31 @@ public class ThreadModelChangeTests
         Assert.True(ThreadModelChange.StaleEffort("high", "medium", "high"));
         Assert.False(ThreadModelChange.StaleEffort("high", "medium", "medium"));
         Assert.False(ThreadModelChange.StaleEffort(null, "medium", "high"));
-        // A turn that shows only the model says nothing of an effort that was changed.
-        Assert.False(ThreadModelChange.Settled(null, "medium", modelSeen: true, effortSeen: false, effortTold: true));
-        Assert.False(ThreadModelChange.Settled("sonnet", "medium", modelSeen: true, effortSeen: false, effortTold: true));
-        Assert.False(ThreadModelChange.Settled("sonnet", "medium", modelSeen: false, effortSeen: true, effortTold: true));
-        Assert.True(ThreadModelChange.Settled("sonnet", "medium", modelSeen: true, effortSeen: true, effortTold: true));
-        Assert.True(ThreadModelChange.Settled(null, "medium", modelSeen: true, effortSeen: false, effortTold: false));
+    }
+
+    [Fact]
+    public void A_change_is_watched_until_turns_showed_all_of_it()
+    {
+        const string opus = "claude-opus-5-5", sonnet = "claude-sonnet-5";
+        // The effort was never told before: a turn that still shows the old one tells it, so the next, without one, proves nothing.
+        var both = new ThreadModelChange.Evidence("opus", "high", "sonnet", "medium");
+        Assert.Equal((true, true, false), both.See(opus, "high", true, false));
+        Assert.Equal((false, false, false), both.See(sonnet, null, true, false));
+        Assert.Equal((false, false, false), both.See(null, null, true, false));
+        Assert.Equal((false, false, true), both.See(null, "medium", true, false));
+        // Also when that turn ended before the change went in.
+        var effort = new ThreadModelChange.Evidence("opus", "high", null, "medium");
+        Assert.Equal((false, true, false), effort.See(opus, "high", false, false));
+        Assert.Equal((false, false, false), effort.See(opus, null, true, false));
+        Assert.Equal((false, false, true), effort.See(opus, "medium", true, false));
+        // A client that never tells its effort.
+        Assert.True(new ThreadModelChange.Evidence("opus", null, null, "medium").See(opus, null, true, false).Done);
+        Assert.False(new ThreadModelChange.Evidence("opus", null, null, "medium").See(opus, null, true, true).Done);
+        // What it ran before was not known: a turn before the change went in shows that.
+        var unknown = new ThreadModelChange.Evidence(null, null, "sonnet", "medium");
+        Assert.Equal((true, true, false), unknown.See(opus, "high", false, false));
+        Assert.Equal((true, true, false), unknown.See(opus, "high", true, false));
+        Assert.Equal((false, false, true), unknown.See(sonnet, "medium", true, false));
     }
 
     [Fact]

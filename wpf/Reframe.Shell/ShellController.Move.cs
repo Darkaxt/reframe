@@ -97,15 +97,17 @@ sealed partial class ShellController
                 Save();
                 Trace.WriteLine($"move: {id} moved from {from} to {folder}");
             }
+            var again = false;
             if (running && window is not null)
             {
                 target.Lifecycle = "open";
-                if (await StartedAgainAsync(id, window.Id) && wake is not null) carriedWakeups[id] = wake;
+                again = await StartedAgainAsync(id, window.Id);
+                if (again && wake is not null) carriedWakeups[id] = wake;
             }
             SessionChanged(id);
-            if (failure is not null) return $"not moved: {failure}; it {(running ? "runs" : "stays")} where it was";
+            if (failure is not null) return $"not moved: {failure}; it {(!running ? "stays" : again ? "runs" : "did not start again, and Resume starts it")} where it was";
             var transcript = ClaudeRegistry.TranscriptFile(home, claudeId);
-            var state = !running ? "it stays ended until it is resumed" : HostSessions.ContainsKey(id) ? "it runs again there with its own conversation" : $"it did not start again ({startErrors.GetValueOrDefault(id) ?? "unknown"}); Resume starts it there";
+            var state = !running ? "it stays ended until it is resumed" : again ? "it runs again there with its own conversation" : $"it did not start again ({startErrors.GetValueOrDefault(id) ?? "unknown"}); Resume starts it there";
             return $"moved from {from} to {folder}; {state}. Its transcript: {transcript}";
         }
         finally

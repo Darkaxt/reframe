@@ -37,6 +37,8 @@ sealed partial class ChatView : Border
     // How the file was at the last look, and how long when a large gain was last loaded.
     TranscriptHistory.Stamp? stamp;
     long loadedAt;
+    // The part shown, away from the end, is of a transcript that was written anew since: it is loaded again.
+    bool outdated;
     // You are at the end, and stay there as it grows. Opening a row there ends it: the row must not run away from you.
     bool following = true;
     // The turns of the whole transcript (the timeline), built on first need, then kept up to date as the file grows.
@@ -105,6 +107,7 @@ sealed partial class ChatView : Border
             timer.Start();
         };
         FollowDraft();
+        thread.Drafts.In(thread.Id, thread.Conversation());
         ShowDraft();
     }
 
@@ -184,6 +187,7 @@ sealed partial class ChatView : Border
             indexWanted = timelineOpen;
             NewIndex();
             attached = following = true;
+            outdated = false;
             (start, offset, firstSize, loadedAt) = (-1, 0, 0, 0);
             (model, tail, turns, sentBefore) = (new TranscriptModel(), new TranscriptTail(), [], []);
             turnList.Clear();
@@ -230,6 +234,7 @@ sealed partial class ChatView : Border
     /// <summary>Reads what the transcript gained. Nothing is drawn when it gained nothing.</summary>
     internal void Refresh(bool toEnd)
     {
+        thread.Drafts.In(thread.Id, thread.Conversation());
         if (loadingEarlier) return;
         using var doing = UiWatchdog.Enter("the chat view's transcript");
         if (Find() is not { } file)
@@ -241,9 +246,17 @@ sealed partial class ChatView : Border
         }
         if (WrittenAnew(file))
         {
-            // The part shown looks for itself whether it changed (its tail).
             NewIndex();
             NewList();
+            // The part shown at the end looks for itself whether it changed (its tail); another one is loaded again.
+            tail.Distrust();
+            loadedAt = 0;
+            outdated = !attached;
+        }
+        if (outdated && !attached)
+        {
+            if (start < LengthOf(file)) _ = LoadWindow(start, offset, Placement.Keep);
+            else (attached, start) = (true, -1);
         }
         UpdateIndex(file);
         // A window away from the end stays as it is; the timeline, the checklist and "Jump to latest" still see what is added.
@@ -278,10 +291,11 @@ sealed partial class ChatView : Border
                 }
                 else if (tail.Behind > 0)
                 {
-                    // A lot at once: it is loaded beside the window's work, once for each length (its last line may not be whole yet).
+                    // A lot at once: it is loaded beside the window's work, once for each length (its last line may not be whole yet),
+                    // with what is shown before it: a result belongs to a call there.
                     if (loadedAt == tail.Behind) return;
                     loadedAt = tail.Behind;
-                    _ = LoadWindow(following ? loadedAt - InitialTail : start, long.MaxValue, following ? Placement.End : Placement.Keep);
+                    _ = LoadWindow(following ? Math.Max(start, offset - MaxWindow) : start, long.MaxValue, Placement.Grow);
                     return;
                 }
                 else if (read.Lines.Count == 0 && !toEnd) return;
@@ -301,12 +315,14 @@ sealed partial class ChatView : Border
     }
 
     /// <summary>The first read: only the end of the transcript, in whole lines. A line can be long (a message with a picture):
-    /// false when so much has to be read that it is done beside the window's work, and drawn then.</summary>
+    /// false when so much has to be read that it is done beside the window's work, and drawn then, also when the lines at the end
+    /// are only results of calls before them.</summary>
     bool ReadEnd(string file)
     {
         var lines = new List<string>();
         var first = -1L;
         long end;
+        var (read, follow) = (new TranscriptModel(), new TranscriptTail());
         using (var stream = TranscriptHistory.Open(file))
         {
             end = TranscriptReader.LineStart(stream, stream.Length, Chunk);
@@ -322,13 +338,18 @@ sealed partial class ChatView : Border
                 if (first < 0) first = at;
                 lines.Add(System.Text.Encoding.UTF8.GetString(line));
             });
+            if (first < 0) first = end;
+            read.Append(lines);
+            if (first > 0 && ChatTurns.Build(read.Items).Count == 0)
+            {
+                Notice("Reading the conversation…");
+                _ = LoadWindow(first - Chunk, long.MaxValue, Placement.End);
+                return false;
+            }
+            follow.Start(stream, first, end);
         }
-        (start, offset) = (first < 0 ? end : first, end);
-        firstSize = offset - start;
-        tail = new TranscriptTail();
-        tail.Start(file, start, end);
-        model = new TranscriptModel();
-        model.Append(lines);
+        (start, offset, firstSize) = (first, end, end - first);
+        (model, tail) = (read, follow);
         return true;
     }
 

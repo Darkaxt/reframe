@@ -15,6 +15,7 @@ public sealed class WaitingMessage
     public string Text { get; set; } = "";
     /// <summary>The conversation it was sent to: only a record in that one confirms it.</summary>
     public string Conversation { get; set; } = "";
+    /// <summary>When it went to the session, and before that when its send began: only what is not older can be it.</summary>
     public DateTimeOffset At { get; set; }
     public WaitingState State { get; set; }
     public string? Error { get; set; }
@@ -23,7 +24,7 @@ public sealed class WaitingMessage
     /// <summary>The recalled message, or the text put in the box, that it was.</summary>
     public string From { get; set; } = "";
     /// <summary>It goes to the session now: before that nothing the conversation or the client's queue shows can be it.</summary>
-    [JsonIgnore] public bool Dispatched { get; set; }
+    public bool Dispatched { get; set; }
 }
 
 /// <summary>A message you sent before, or a text put in the box, by what names it: two equal ones are two.</summary>

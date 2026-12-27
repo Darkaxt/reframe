@@ -88,6 +88,8 @@ public sealed partial class ChatDrafts
                 foreach (var waiting in draft.Waiting.Where(w => w.State == WaitingState.Writing))
                 {
                     waiting.State = WaitingState.Uncertain;
+                    // Whether it had left is not known either: nothing there is so far shows that it arrived.
+                    if (!waiting.Dispatched) waiting.At = now();
                     broken.Add(id);
                 }
                 foreach (var waiting in draft.Waiting.Where(w => w.State != WaitingState.NotWritten)) draft.Clear(waiting);
@@ -174,6 +176,15 @@ public sealed partial class ChatDrafts
         Touch(id);
     }
 
+    /// <summary>The conversation the thread is in now: what was recalled from another one leaves the box
+    /// (<see cref="ChatDraft.Rebase"/>). True when that changed the draft.</summary>
+    public bool In(string id, string conversation)
+    {
+        if (conversation.Length == 0 || !drafts.TryGetValue(id, out var draft) || !draft.Rebase(conversation)) return false;
+        Told(id, null);
+        return true;
+    }
+
     /// <summary>One step through the messages of a conversation ("": not known which); false when nothing changed.</summary>
     bool Step(string id, string conversation, Func<ChatDraft, bool> step)
     {
@@ -223,8 +234,9 @@ public sealed partial class ChatDrafts
     public void Dispatch(string id, string waitingId, string conversation)
     {
         if (!drafts.TryGetValue(id, out var draft) || draft.Waiting.Find(w => w.Id == waitingId) is not { } waiting) return;
-        (waiting.Dispatched, waiting.Conversation) = (true, conversation);
+        (waiting.Dispatched, waiting.Conversation, waiting.At) = (true, conversation, now());
         Touch(id);
+        Write(id);
     }
 
     /// <summary>How the send went. The box is emptied only of the message that was sent. That nothing was written is certain, whatever
