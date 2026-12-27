@@ -36,6 +36,9 @@
     <!-- UiWatchdog: the UI thread's stack when it stops responding (loaded only then). -->
   </ItemGroup>
   <ItemGroup>
+    <InternalsVisibleTo Include="Reframe.Shell.Tests" />
+  </ItemGroup>
+  <ItemGroup>
     <ProjectReference Include="..\Reframe.Shell.Core\Reframe.Shell.Core.csproj" />
   </ItemGroup>
 </Project>
