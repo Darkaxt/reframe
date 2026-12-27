@@ -30,8 +30,9 @@ reading a thread and keeping what you write. The list's "Missing" rows stay open
 - R1.4 Code is coloured for the languages of the bundled grammars. Colouring runs off the UI thread; the plain code is
   shown at once. Colours are kept for at most 200 blocks or 10 MB. An unknown language, or code that cannot be coloured, stays plain.
   Grammars load when the first block needs them.
-- R1.5 No button runs code. A finished shell block without control or invisible characters can be put in the message box
-  as a `!` command, or as a request for clients without `!`. An unsent message in the box is kept.
+- R1.5 No button runs code. A shell block can be put in the message box as a `!` command, or as a request for clients without
+  `!`: once the turn has ended, a closed block of one line that is not empty, without a continuation at its end and without
+  control or invisible characters. A message already in the box is set aside whole, never joined with it, and Down gives it back.
 - R1.6 A selection across a block, made with the mouse or the keyboard in either direction, copies and is quoted ("Add to chat")
   with that block's code in it, the same text both ways.
 
@@ -67,6 +68,7 @@ reading a thread and keeping what you write. The list's "Missing" rows stay open
 - R3.6 Fork is offered on answers and on your messages, where it works: moved history included, not for Gemini threads. A fork
   from before your message, the first one too, puts that message in the new thread's box.
 - R3.7 Every image on a message is shown, not only six. File paths in it are links (R2.10).
+- R3.8 A message you wrote while the session worked shows in the conversation where the session took it.
 
 ## R4 The running turn (#503)
 
@@ -100,6 +102,8 @@ reading a thread and keeping what you write. The list's "Missing" rows stay open
   An unreadable draft file is left alone and does not stop the chat view.
 - R5.7 Up and Down never lose text: what you were writing, and changes to a recalled message, are there again when you walk back.
 - R5.8 A thread with an unsent message is not ended for being idle and not deleted as a finished run, its chat open or not.
+- R5.9 Confirmed needs the session's own record of that message: the same text, in the same conversation, recorded no earlier than
+  the send. One record confirms one message, the oldest that waits for it. That the session turned busy is no proof.
 
 ## R6 Failures (#506)
 
@@ -112,7 +116,7 @@ reading a thread and keeping what you write. The list's "Missing" rows stay open
 - R6.4 A failed step shows an icon, the word "failed", its exit code when known and the first line of its error. A group with
   failed steps says how many. A turn that ends without a final answer still shows its failed steps, outside the fold, also after
   your next message.
-- R6.5 An opened step shows its whole command or input (up to 20,000 characters, then how many are left out).
+- R6.5 An opened step shows its command or input: the first 20,000 characters, then how many are left out and a button that shows them.
 
 ## R7 Tasks and effort (#505)
 

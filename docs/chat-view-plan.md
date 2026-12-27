@@ -49,10 +49,13 @@ Part 1 is one release. Its stages are built in this order, in one branch, and va
 - **What a draft holds:** text, caret, the message set aside while you walk the sent ones, the files you added (by the button, a
   paste or a drop; forgotten when their path leaves the text), and the messages that wait for confirmation, each with its state.
 - **Sending** returns *not written* (refused, or the connection was closed before the paste), *uncertain* (anything after the paste
-  began) or *written*. Confirmed is a separate event: an idle thread turns busy (the client's own prompt hook, as Reframe's
-  messages use today), or the transcript shows the message, after the number of equal ones there were before. Commands (`/`, `!`)
-  start no turn: their own transcript line confirms them, else they stay "sent" without a claim. A written message not confirmed in
-  two minutes becomes uncertain. Nothing is sent twice by itself.
+  began) or *written*, on both routes. Confirmed is a separate event with one kind of proof: a user record in the transcript of the
+  conversation it was sent to, with the same text (line ends and outer spaces aside) and a time not before the send. Records are matched
+  oldest first to waiting messages oldest first, and a record that confirmed one is remembered by its id and confirms no other. A message
+  taken while the session works has a record of its own kind (`queued_command`), read the same way. A session that turns busy only makes
+  the view look at once: another prompt may have started it. Commands (`/`, `!`) are matched to the record the client writes for them;
+  one without a record stays uncertain, which the card says. A message without its record after two minutes is uncertain. Nothing is
+  sent twice by itself.
 - **Failures of a send** are kept with the draft, so they outlive a dismissed card and a restart.
 - **Checklist** is read from the whole joined transcript off the UI thread, then from what is added. Lines pass a byte filter for the
   tools' names or for the id of a call that still waits for its result; a change counts when its result came without an error.
@@ -82,7 +85,9 @@ Part 1 is one release. Its stages are built in this order, in one branch, and va
 - **Drafts** (fake clock, held writes): typing without a pause, then a crash; two tiles closed in both orders; a send confirmed after
   a newer edit in the other window; Up with a hidden draft; fork; a run that exits with its chat never opened; archive and delete
   while a write waits. Each asserts the exact text that survives.
-- **Sending:** refused before writing; closed after the paste; written but never taken; an equal message confirmed late; a newer draft.
+- **Sending:** refused before writing; closed after the paste; written but never taken; an equal message confirmed late; a newer draft;
+  A loses its Enter and an unrelated B starts the session: A still waits; two equal messages wait and one record comes: one still waits;
+  another conversation in the same thread; the same record read twice.
 - **Rows**, from the file to the screen: the same id with new text; the end replaced at equal length; two lines without ids; a call
   added to and finished in a group of 400 while a sibling is selected; then an interruption and the next message.
 - **Checklist:** a refused completion, a deletion, a new list, a subagent's list, a result in a later read, history moved between two
