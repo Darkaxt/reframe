@@ -103,7 +103,7 @@ impl Session {
         !self.history.plan.active && self.policy.mode_name() == "default" && self.lsp_permitted()
     }
 
-    pub(super) fn track_language_file(&self, file: &str) {
+    pub(crate) fn track_language_file(&self, file: &str) {
         let mut state = self.language.0.lock().unwrap();
         if !state.offered && state.tracked.len() < 5000 && !state.checked.contains(&file.to_lowercase()) {
             state.tracked.push(file.to_owned());

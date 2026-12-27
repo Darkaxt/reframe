@@ -112,6 +112,11 @@ fn large_results_require_consent_and_the_original_session() {
     assert_eq!(projected["previewOnly"], true);
     assert!(projected.to_string().len() < crate::process::INPUT);
     assert_eq!(projected["resultCount"], 1);
+    let blocked = base.path().join("tool-results");
+    fs::write(&blocked, "not a directory").unwrap();
+    let error = results::retain(&s, json!("a".repeat(50001))).unwrap_err();
+    assert!(!error.contains("lsp-result:"));
+    fs::remove_file(blocked).unwrap();
     let saved = results::retain(&s, json!(format!("{}LateSymbol", "λ".repeat(50001)))).unwrap();
     let text = saved.as_str().unwrap();
     assert!(!text.contains("LateSymbol"));
@@ -361,6 +366,37 @@ fn ignored_recommendations_only_count_late_no_and_timeout() {
     s.language_command("/lsp recommend .rs", &mut ui).unwrap();
     assert!(ui.text.contains("orbit@unit"));
     assert!(!log.exists());
+}
+
+#[test]
+fn recommendation_yes_needs_install_consent_and_disable_persists() {
+    for (reply, allow) in [(0, false), (0, true), (3, false)] {
+        let base = tempfile::tempdir().unwrap();
+        let (home, work, trace) = fixture(base.path());
+        let path = base.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let mut s = Session::open(&work, &path, false, provider(), Arc::default()).unwrap();
+        let mut ui = Local {
+            allow,
+            reply: json!(reply),
+            ..Default::default()
+        };
+        configure(&mut s, &home, &mut ui);
+        s.track_language_file("source.rs");
+        s.language_idle(&mut ui);
+        if reply == 3 {
+            assert_eq!(ui.actions, ["recommend"]);
+            assert_eq!(
+                s.catalog().unwrap().state["preferences"]["lspRecommendationDisabled"],
+                true
+            );
+        } else {
+            assert_eq!(ui.actions, ["recommend", "Install user language plugins"]);
+            let expected = if allow { "Successfully installed" } else { "cancelled" };
+            assert!(ui.notices.lock().unwrap().iter().any(|text| text.contains(expected)));
+        }
+        assert_eq!(s.catalog().unwrap().installed("orbit@unit"), allow);
+        assert!(!trace.exists());
+    }
 }
 
 #[test]
