@@ -209,6 +209,12 @@ sealed partial class ChatView
             {
                 // The line it gained is not whole yet.
                 if (placement == Placement.Grow && window.End <= offset) return;
+                // Nothing that is shown goes for a part that shows nothing.
+                if (placement == Placement.Trim && turns.Count > 0 && ChatTurns.Build(window.Model.Items).Count == 0)
+                {
+                    firstSize = offset - start;
+                    return;
+                }
                 placement = following ? Placement.End : Placement.Keep;
             }
             // Where the view is now: you may have scrolled since the load began.

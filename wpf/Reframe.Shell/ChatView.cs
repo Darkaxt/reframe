@@ -180,11 +180,11 @@ sealed partial class ChatView : Border
     // ---------- the transcript ----------
 
     /// <summary>Goes on to the conversation the thread is in now. Of another one before it nothing stays: not its rows, not what is
-    /// still being read of it, not its messages for Up, nor one recalled in the box. True when there was one.</summary>
+    /// still being read of it, not its messages for Up, nor one recalled in the box, whether its file is still there or not. True when there was one.</summary>
     bool Follow()
     {
         var id = thread.Conversation();
-        var another = Transcript is null && pathFor != id && path is not null;
+        var another = Transcript is null && pathFor is not null && pathFor != id;
         if (another)
         {
             // Its file may not be there yet. It is read from its end.
@@ -368,7 +368,7 @@ sealed partial class ChatView : Border
         earlier.Visibility = start > 0 ? Visibility.Visible : Visibility.Collapsed;
         later.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
         turns = ChatTurns.Build(model.Items);
-        Notice(turns.Count == 0 ? "The transcript is empty." : null);
+        Notice(turns.Count > 0 ? null : start > 0 ? "Nothing to show in this part. The messages are before it." : "The transcript is empty.");
         (working, going) = Working();
         DrawTurns();
         DrawCards();

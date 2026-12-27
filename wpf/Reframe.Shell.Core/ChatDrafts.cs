@@ -252,12 +252,11 @@ public sealed partial class ChatDrafts
     }
 
     /// <summary>The thread's client gave the conversation, which had only a name of Reframe's, its own: messages on their way are looked
-    /// for in that one.</summary>
+    /// for in that one. A walk is not taken along (<see cref="In"/>): one with messages is of a conversation that was begun.</summary>
     public void Moved(string id, string from, string to)
     {
         if (!drafts.TryGetValue(id, out var draft)) return;
         foreach (var waiting in draft.Waiting.Where(w => w.Conversation == from)) waiting.Conversation = to;
-        if (draft.Walk is { } walk && walk.Conversation == from) walk.Conversation = to;
         Touch(id);
     }
 

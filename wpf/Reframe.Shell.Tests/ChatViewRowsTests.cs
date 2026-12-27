@@ -372,6 +372,58 @@ public class ChatViewRowsTests
         });
     }
 
+    [Fact]
+    public void A_conversation_whose_file_is_gone_leaves_nothing_to_recall_in_the_next()
+    {
+        using var first = new SyntheticTranscript().You("u", "Of the first.").Says("a", "Yes.");
+        using var second = new SyntheticTranscript();
+        WpfThread.Run(() =>
+        {
+            var now = "one";
+            var thread = Idle("gone", () => now);
+            thread.Drafts.Edit("gone", "What I was writing", 0);
+            var view = new ChatView(thread) { Locate = id => (id == "one" ? first.File : second.File) is var file && File.Exists(file) ? file : null };
+            using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("gone", 900, 900) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = view };
+            var box = WpfThread.All<TextBox>(view).Single(b => AutomationProperties.GetName(b) == "Message");
+            void Press(Key key) => box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, window, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Look(view);
+            File.Delete(first.File);
+            Look(view);
+            now = "two";
+            Press(Key.Up);
+            Assert.Equal("What I was writing", box.Text);
+            second.You("w", "Of the second.");
+            Look(view);
+            Assert.Equal("What I was writing", box.Text);
+            Press(Key.Up);
+            Assert.Equal("Of the second.", box.Text);
+            Press(Key.Up);
+            Assert.Equal("Of the second.", box.Text);
+            Press(Key.Down);
+            Assert.Equal("What I was writing", box.Text);
+        });
+    }
+
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\n\n{\"type\":\"mode\"}\n")]
+    public void A_transcript_that_begins_blank_opens_and_goes_on(string begins)
+    {
+        using var file = new SyntheticTranscript();
+        File.WriteAllText(file.File, begins);
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                Assert.True(Says(view, "The transcript is empty."));
+                file.You("u", "The first message.");
+                Look(view);
+                Assert.Contains("The first message.", Boxes(view));
+            }
+        });
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]

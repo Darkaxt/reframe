@@ -496,6 +496,24 @@ public sealed class ChatDraftsTests : IDisposable
         Assert.Empty(drafts.Of("a").Waiting);
     }
 
+    [Fact]
+    public void A_conversation_that_gets_its_name_keeps_your_texts_and_no_recalled_message()
+    {
+        var drafts = New();
+        drafts.Edit("a", "mine", 4);
+        drafts.Put("a", "a text put in the box", [], conversation: "c");
+        drafts.Moved("a", "c", "d");
+        drafts.In("a", "d");
+        Assert.Equal("a text put in the box", drafts.Of("a").Text);
+        Assert.True(drafts.Down("a", [], "d"));
+        Assert.Equal("mine", drafts.Of("a").Text);
+        // One with messages was begun, also when its file is gone.
+        Assert.True(drafts.Up("a", Sent("of d"), "d"));
+        drafts.Moved("a", "d", "e");
+        Assert.True(drafts.In("a", "e"));
+        Assert.Equal("mine", drafts.Of("a").Text);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
