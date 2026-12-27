@@ -237,7 +237,7 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
     Ok(())
 }
 
-pub(crate) use search::lsp_paths;
+pub(crate) use search::{lsp_paths, lsp_visible};
 
 pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
     let root = root_path(root)?;

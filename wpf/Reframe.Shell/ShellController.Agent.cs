@@ -108,8 +108,16 @@ sealed partial class ShellController
         AgentStatus(record, instance, "idle");
     }
 
+    readonly Dictionary<(string Id, int Instance), (Action Close, TaskCompletionSource Done)> languageOffers = [];
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
     {
+        if (HostSessions.TryGetValue(sessionId, out var current) && languageOffers.TryGetValue((sessionId, current.Instance), out var offer))
+        {
+            offer.Close();
+            try { await offer.Done.Task.WaitAsync(TimeSpan.FromSeconds(31)); }
+            catch (TimeoutException) { return false; }
+            if (HostSessions.GetValueOrDefault(sessionId)?.Instance != current.Instance || !Writable || Quitting) return false;
+        }
         if ((AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)))
             return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
                 && await SubmitAgentAsync(agent, text, localCommand: true);
@@ -214,6 +222,17 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { Log($"Agent {method}: {e.Message}"); }
     }
 
+    async Task ExpireOfferAsync(string id, int instance, TaskCompletionSource done)
+    {
+        await Task.WhenAny(done.Task, Task.Delay(TimeSpan.FromSeconds(31)));
+        if (languageOffers.TryGetValue((id, instance), out var active) && ReferenceEquals(active.Done, done))
+        {
+            languageOffers.Remove((id, instance));
+            active.Close();
+            done.TrySetResult();
+        }
+    }
+
     void AgentEvent(string id, int instance, JsonObject data)
     {
         if (HostSessions.GetValueOrDefault(id)?.Instance != instance || !State.Sessions.TryGetValue(id, out var record) || !record.Launch.UseRustAgent) return;
@@ -251,10 +270,10 @@ sealed partial class ShellController
                 searchProgress[id] = search.Length <= 8192 ? search : search[^8192..];
                 break;
             case "lsp_notice":
-                if ((string?)data["text"] is { } notice)
+                if ((string?)data["text"] is { } languageText)
                 {
-                    languageNotices[id] = notice;
-                    _ = ExpireLanguageNotice(id, notice, Math.Clamp((int?)data["seconds"] ?? 8, 1, 30));
+                    languageNotices[id] = languageText;
+                    _ = ExpireLanguageNotice(id, languageText, Math.Clamp((int?)data["seconds"] ?? 8, 1, 30));
                 }
                 break;
             case "lsp_setup":
@@ -271,7 +290,16 @@ sealed partial class ShellController
                 if (Quitting || !Writable || data["view"] is not JsonObject view || windows.Values.FirstOrDefault(w => w.IsVisible) is not { } parent)
                     RespondSetup(null);
                 else if ((string?)data["kind"] != "lsp_setup") RespondSetup(AgentSearch.Show(parent, Label(record), view));
-                else if ((string?)view["kind"] == "recommend") AgentLanguage.ShowRecommendation(parent, Label(record), view, RespondSetup);
+                else if ((string?)view["kind"] == "recommend")
+                {
+                    var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                    var close = AgentLanguage.ShowRecommendation(parent, Label(record), view, response =>
+                    {
+                        if (languageOffers.TryGetValue((id, instance), out var active) && ReferenceEquals(active.Done, done)) RespondSetup(response);
+                    });
+                    languageOffers[(id, instance)] = (close, done);
+                    _ = ExpireOfferAsync(id, instance, done);
+                }
                 else RespondSetup(AgentLanguage.Show(parent, Label(record), view));
                 break;
             case "question":
@@ -295,6 +323,7 @@ sealed partial class ShellController
                 else if ((string?)data["local"] is { } local) agentPreviews[id] = local;
                 else agentPreviews.Remove(id);
                 AgentStatus(record, instance, "idle");
+                if (languageOffers.Remove((id, instance), out var finished)) { finished.Close(); finished.Done.TrySetResult(); }
                 Notify(id, "done");
                 break;
         }

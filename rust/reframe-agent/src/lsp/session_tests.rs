@@ -94,6 +94,13 @@ fn large_results_require_consent_and_the_original_session() {
     let mut s = open(&mut ui);
     let small = json!("a".repeat(50000));
     assert_eq!(results::retain(&s, small.clone()).unwrap(), small);
+    let projected = s.language_hook(
+        &json!({"tool_name":"LSP"}),
+        &json!({"operation":"hover","result":"\"".repeat(70000),"resultCount":1}),
+    );
+    assert_eq!(projected["previewOnly"], true);
+    assert!(projected.to_string().len() < crate::process::INPUT);
+    assert_eq!(projected["resultCount"], 1);
     let saved = results::retain(&s, json!(format!("{}LateSymbol", "λ".repeat(50001)))).unwrap();
     let text = saved.as_str().unwrap();
     assert!(!text.contains("LateSymbol"));
@@ -125,7 +132,7 @@ fn scoped_plugins_are_replaced_wholesale_except_managed_locks() {
     for (root, extension) in [(&installed, ".one"), (&inline, ".two")] {
         write(
             &root.join(".claude-plugin/plugin.json"),
-            json!({"name":"orbit","lspServers":["./missing.json",{"bad":{"command":""},"test":{"command":document::plain(&exe).unwrap(),"extensionToLanguage":{(extension):"fixture"}}}]}),
+            json!({"name":"orbit","lspServers":["./missing.json",{"bad":{"command":""},"test":{"command":document::plain(&exe).unwrap(),"extensionToLanguage":{(extension):"fixture"}}},{"test":{"command":""}}]}),
         );
     }
     write(
@@ -177,6 +184,17 @@ fn local_install_to_two_turns_fresh_consent_and_external_removal() {
     assert!(ui.text.contains("1 dependencies"), "{}", ui.text);
     assert!(s.lsp_schema(true).is_some());
     assert!(s.lsp_schema(false).is_none());
+    for (input, expected) in [
+        (json!({"tools":["Read"]}), false),
+        (json!({"tools":["LSP"]}), true),
+        (json!({"run_in_background":true}), false),
+    ] {
+        assert_eq!(
+            s.explore_inventory(&input, true).iter().any(|t| t["name"] == "LSP"),
+            expected
+        );
+    }
+    assert!(s.language_selection(true, crate::inventory::Surface::Wrapper).is_some());
     let tools = s.inventory(&[], true).unwrap();
     assert!(tools.iter().any(|t| t["name"] == "ToolSearch"));
     assert!(!tools.iter().any(|t| t["name"] == "LSP"));
@@ -192,7 +210,9 @@ fn local_install_to_two_turns_fresh_consent_and_external_removal() {
     }
     assert!(!log.exists());
     let answer = query(&mut s, &mut ui, "source.rs").unwrap();
-    assert!(answer.as_str().unwrap().contains("fresh Orbit"));
+    assert_eq!(answer["operation"], "hover");
+    assert_eq!(answer["filePath"], "source.rs");
+    assert!(answer["result"].as_str().unwrap().contains("fresh Orbit"));
     for _ in 0..2 {
         s.language_command("/diagnostics", &mut ui).unwrap();
         assert!(ui.text.contains("Fixture issue"), "{}", ui.text);
@@ -228,9 +248,17 @@ fn local_install_to_two_turns_fresh_consent_and_external_removal() {
         .contains("Fixture issue"));
     s.language_command("/diagnostics ignored", &mut ui).unwrap();
     assert!(!ui.text.contains("Fixture issue"));
+    let previous = s.language.0.lock().unwrap().diagnostics.clone();
+    s.language_command("/lsp clear", &mut ui).unwrap();
+    assert!(!Arc::ptr_eq(&previous, &s.language.0.lock().unwrap().diagnostics));
+    query(&mut s, &mut ui, "source.rs").unwrap();
+    s.language_command("/diagnostics", &mut ui).unwrap();
+    assert!(ui.text.contains("Fixture issue"));
     fs::remove_file(home.join("plugins/known_marketplaces.json")).unwrap();
     let external = Catalog::load(&home, &work, &Startup::default()).unwrap();
-    external.uninstall("orbit", &mut ui, |_| {}).unwrap();
+    external
+        .uninstall("orbit", &mut ui, &std::sync::atomic::AtomicBool::new(false), |_| {})
+        .unwrap();
     s.refresh_language_inventory();
     assert!(s.lsp_schema(true).is_none());
     assert!(trace(&log).iter().any(|e| e["event"]["method"] == "exit"));

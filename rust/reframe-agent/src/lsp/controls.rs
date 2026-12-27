@@ -212,6 +212,17 @@ impl Session {
             .trim()
             .split_once(char::is_whitespace)
             .unwrap_or((prompt.trim(), ""));
+        let service = Arc::downgrade(&self.language.0);
+        let send = ui.language_notice();
+        self.language.0.lock().unwrap().notice = Some(Arc::new(move |message| {
+            if let Some(owner) = service.upgrade() {
+                let mut state = owner.lock().unwrap();
+                if state.seen.insert(message.clone()) {
+                    drop(state);
+                    send(safe(&format!("LSP: {message} · /lsp status for details")));
+                }
+            }
+        }));
         let local = matches!(name, "/lsp" | "/diagnostics" | "/reload-plugins");
         if !local && name.starts_with('/') {
             if self.language.occupied() {
@@ -222,6 +233,7 @@ impl Session {
         if name == "/diagnostics" {
             let unavailable = match self.language.0.try_lock() {
                 Err(_) => Some("LSP initialization pending".to_owned()),
+                Ok(state) if state.refreshing => Some("LSP initialization pending".into()),
                 Ok(state) if !state.initialized => {
                     Some("LSP not started. Use /lsp status in an interactive session.".to_owned())
                 }
@@ -238,8 +250,10 @@ impl Session {
                 Err(e) => e,
                 Ok(_) => {
                     let queue = self.language.0.lock().unwrap().diagnostics.clone();
-                    let allowed =
-                        Allowed::new(&self.root, &self.cancel).map_err(|_| "Cannot inspect language diagnostics")?;
+                    let candidates = queue.lock().unwrap().candidates();
+                    let allowed = Allowed::new(&self.root, &self.cancel, candidates.iter().map(String::as_str))
+                        .map_err(|_| "Cannot inspect language diagnostics")?;
+                    self.language_notices(ui)?;
                     let output = queue.lock().unwrap().snapshot(|f| allowed.path(f).is_some());
                     output
                 }
@@ -264,32 +278,7 @@ impl Session {
                             7,
                         )?;
                     }
-                    let succeeded: HashSet<_> = self
-                        .history
-                        .messages
-                        .iter()
-                        .flat_map(|m| m["content"].as_array().into_iter().flatten())
-                        .filter(|b| b["type"] == "tool_result" && b["is_error"] != true)
-                        .filter_map(|b| b["tool_use_id"].as_str())
-                        .collect();
-                    let tracked: Vec<_> = self
-                        .history
-                        .messages
-                        .iter()
-                        .flat_map(|m| m["content"].as_array().into_iter().flatten())
-                        .filter(|b| {
-                            b["type"] == "tool_use"
-                                && b["id"].as_str().is_some_and(|id| succeeded.contains(id))
-                                && matches!(b["name"].as_str(), Some("Write" | "Edit" | "NotebookEdit"))
-                        })
-                        .filter_map(|b| {
-                            b["input"]["file_path"]
-                                .as_str()
-                                .or_else(|| b["input"]["notebook_path"].as_str())
-                        })
-                        .take(5000)
-                        .collect();
-                    for file in tracked {
+                    for file in self.history.tracked_files() {
                         self.active()?;
                         self.track_language_file(file);
                     }
@@ -314,7 +303,12 @@ impl Session {
         let arg = arg.trim();
         let result = match verb.as_str() {
             "status" => self.language_status(),
+            "clear" => {
+                self.language.close();
+                "LSP servers stopped and all session diagnostics cleared.".into()
+            }
             "restart" => {
+                notice(ui,"LSP restart in progress: stopping existing servers and refreshing plugins",8)?;
                 self.refresh_language(true)?;
                 let n = self.language.0.lock().unwrap().servers.len();
                 if n == 0 {
@@ -329,8 +323,10 @@ impl Session {
                 let mut rows = candidates(&cat, &self.root, &exts);
                 let mut note = String::new();
                 if rows.is_empty() && self.plugin_changes_allowed() {
-                    note = cat.bootstrap(&self.root, ui, &self.cancel).unwrap_or_else(|e| e);
-                    rows = candidates(&self.refresh_language(false)?, &self.root, &exts);
+                    let outcome=cat.bootstrap(&self.root,ui,&self.cancel);
+                    if let Some(seconds)=outcome.notice_secs {notice(ui,&outcome.message,seconds.into())?;}
+                    if outcome.should_retry_lookup(){rows=candidates(&self.refresh_language(false)?,&self.root,&exts);}
+                    note=outcome.message;
                 }
                 format!("{}\n{note}", recommend::render(&exts, &rows))
             }
@@ -342,25 +338,31 @@ impl Session {
                 let cat = cat?;
                 let result = match verb.as_str() {
                     "install" => cat.install(arg, &self.root, ui, &self.cancel),
-                    "uninstall" => cat.uninstall(arg, ui, |id| {
+                    "uninstall" => cat.uninstall(arg, ui, &self.cancel, |id| {
                         let servers = self.language.0.lock().unwrap().servers.clone();
                         for server in servers.iter().filter(|s| s.spec.source == id) {
                             server.retire();
                         }
                         self.language.0.lock().unwrap().servers.retain(|s| s.spec.source != id);
                     }),
-                    "configure" => cat.configure(arg, ui),
-                    _ => cat.bootstrap(&self.root, ui, &self.cancel),
+                    "configure" => cat.configure(arg, ui, &self.cancel),
+                    _ => {
+                        let outcome=cat.bootstrap(&self.root,ui,&self.cancel);
+                        if let Some(seconds)=outcome.notice_secs {notice(ui,&outcome.message,seconds.into())?;}
+                        if !outcome.should_retry_lookup(){return ui.local(&safe(&outcome.message)).map(|_|true);}
+                        outcome.into_result()
+                    },
                 };
                 self.refresh_after(result)
             }
             "query" => {
+                self.language_selection(ui.interactive(),crate::inventory::Surface::Wrapper).ok_or("No eligible language server for this query")?;
                 let input: Value = serde_json::from_str(arg).map_err(|_| "Usage: /lsp query <JSON tool input>")?;
                 let response = self.lsp_invoke(&input, &uuid::Uuid::new_v4().to_string(), ui)?;
-                response.as_str().unwrap_or_default().into()
+                format!("{}\n{}\n{}",response["heading"].as_str().unwrap_or_default(),response["summary"].as_str().unwrap_or_default(),response["result"].as_str().unwrap_or_default())
             }
             _ => format!(
-                "{}{}\n  /lsp configure <plugin-id>\n  /lsp catalog\n  /lsp query <JSON tool input>\n  /diagnostics",
+                "{}{}\n  /lsp configure <plugin-id>\n  /lsp clear (stop servers and clear all session diagnostics)\n  /lsp catalog\n  /lsp query <JSON tool input>\n  /diagnostics",
                 if matches!(verb.as_str(), "" | "help") {
                     ""
                 } else {

@@ -20,6 +20,7 @@ Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's comm
 Interactive: /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 mod streamlined;
 struct Console {
+    outcome: String,
     stream: bool,
     counts: Option<streamlined::Counts>,
     interactive: bool,
@@ -108,6 +109,16 @@ fn recommendation(view: &Value) -> Result<Value, String> {
             }
             let mut record: INPUT_RECORD = std::mem::zeroed();
             let mut n = 0;
+            if PeekConsoleInputW(handle, &mut record, 1, &mut n) == 0 || n != 1 {
+                return Err("Input interrupted".into());
+            }
+            if record.EventType == KEY_EVENT as u16 {
+                let key = record.Event.KeyEvent;
+                if key.bKeyDown != 0 && !matches!(key.uChar.UnicodeChar, 0 | 3 | 13 | 27 | 49..=52) {
+                    // Leave the first character in the console for the next prompt.
+                    break;
+                }
+            }
             if ReadConsoleInputW(handle, &mut record, 1, &mut n) == 0 || n != 1 {
                 return Err("Input interrupted".into());
             }
@@ -132,6 +143,15 @@ impl Ui for Console {
         if !self.stream {
             return;
         }
+        self.outcome = message["content"].as_str().map(str::to_owned).unwrap_or_else(|| {
+            message["content"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|b| b["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n")
+        });
         let mut row = if let Some(counts) = &mut self.counts {
             let Some(row) = counts.transform(message) else {
                 return;
@@ -148,12 +168,11 @@ impl Ui for Console {
         if !self.stream {
             return self.delta(text);
         }
-        writeln!(
-            io::stdout().lock(),
-            "{}",
-            serde_json::json!({"type":"result","result":text})
-        )
-        .map_err(|e| e.to_string())
+        self.outcome = text.into();
+        Ok(())
+    }
+    fn language_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+        Arc::new(|text| eprintln!("\n{text}"))
     }
     fn lsp_setup(&mut self, view: Value) -> Result<Value, String> {
         if !self.interactive {
@@ -176,6 +195,9 @@ impl Ui for Console {
                 "{} ({}, required: {}) — {}",
                 field["title"], field["type"], field["required"], field["description"]
             );
+            if let Some(range) = field["range"].as_str().filter(|s| !s.is_empty()) {
+                eprintln!("{range}");
+            }
             if field["multiple"] == true {
                 eprintln!("Enter a JSON array of strings.");
             }
@@ -419,6 +441,7 @@ fn run() -> Result<(), String> {
     let mut ui = Console {
         interactive,
         notices,
+        outcome: String::new(),
         stream,
         counts,
     };
@@ -479,7 +502,20 @@ fn run_console(
 ) -> Result<(), String> {
     let interactive = ui.interactive;
     let stream = ui.stream;
-    let mut submit = |text: &str| session.console_input(text, &mut images, &mut ui);
+    let mut submit = |text: &str| -> Result<(), String> {
+        ui.outcome.clear();
+        let result = session.console_input(text, &mut images, &mut ui);
+        if stream {
+            let output = result.as_ref().err().unwrap_or(&ui.outcome);
+            writeln!(
+                io::stdout().lock(),
+                "{}",
+                serde_json::json!({"type":"result","is_error":result.is_err(),"result":output})
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        result
+    };
     if let Some(text) = prompt {
         submit(&text)?;
         if !stream {

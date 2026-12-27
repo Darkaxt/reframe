@@ -4,6 +4,12 @@
 
 [Shared Windows client contract](agent-client.md#delivery-plan) · [Acceptance](https://github.com/Darkaxt/reframe/issues/400) · [OpenClaude 0.39.0 source](https://github.com/Twigpine/openclaude/tree/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78/src). This feature is the read-only code intelligence tool, its plugin-supplied language servers, feedback and interactive `/lsp` command. No client fingerprint changes. The pin's UI is inline terminal text, not an independent window. Compare command and tool transcripts from the source views and tests with packaged console and guest WPF evidence. Do not execute the official Claude binary.
 
+## Windows controls and result boundaries
+
+`/lsp clear` stops the session's servers and resets pending and delivered diagnostics, recent-file state and storm counters without deleting conversation history. `/lsp restart` instead refreshes definitions and retires old processes. A recommendation expires at the host after 30 seconds; typing the next prompt can dismiss it. An explicit installation still needs separate confirmation. The recovery CLI displays declared numeric limits; a required selection has no implicit first choice.
+
+The synchronous Explore tool accepts an optional `tools` array to narrow its read-only inventory. The local `/lsp query` wrapper and model use the same permission gate. Filtered operation, input path, counts and heading accompany the detail for display and replay; the provider receives only detail or an authorized page reference. A large response gives post hooks a bounded, marked preview before any session result is published. Only candidate paths are checked against Git, not a full repository listing.
+
 ## Original inventory → acceptance contract
 
 Each row requires the behavior on both clients. References below are relative to the pin's `src`. The original command views are in `commands/lsp/lsp.ts` and `lsp.test.ts`; tool views in `tools/LSPTool/{UI.tsx,prompt.ts,formatters.ts,symbolContext.ts}`. Wording and shell presentation can differ.

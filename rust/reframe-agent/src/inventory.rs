@@ -1,7 +1,54 @@
 //! Install deferred tools and apply current visibility together at each model boundary.
 use super::*;
 
+pub(super) fn agent_schema() -> Value {
+    let mut entry=schema("Agent","prompt","Run an isolated, synchronous read-only subtask on the same model with up to eight steps. Optionally restrict its tools by name.");
+    entry["input_schema"]["properties"]["tools"] = json!({"type":"array","items":{"type":"string"}});
+    entry
+}
+
+// The classifier and REPL wrapper decide eligibility, never consent. Local /lsp query
+// uses the same nonprimitive dispatch gate as an explicitly selected Explore tool.
+#[derive(Clone, Copy)]
+pub(super) enum Surface<'a> {
+    Parent,
+    Explore(&'a Value),
+    Wrapper,
+}
+impl Surface<'_> {
+    pub(super) fn accepts(self, name: &str) -> bool {
+        let safe_read = matches!(name, "Read" | "Glob" | "Grep" | "WebSearch" | "LSP");
+        let nonprimitive = matches!(name, "WebSearch" | "LSP");
+        match self {
+            Self::Parent => true,
+            Self::Wrapper => nonprimitive && safe_read,
+            Self::Explore(input) => {
+                safe_read
+                    && input["run_in_background"] != true
+                    && input.get("tools").is_none_or(|names| {
+                        names
+                            .as_array()
+                            .is_some_and(|tools| tools.iter().any(|t| t == name || t == "*"))
+                    })
+            }
+        }
+    }
+}
 impl Session {
+    pub(super) fn explore_inventory(&mut self, input: &Value, interactive: bool) -> Vec<Value> {
+        self.refresh_language_inventory();
+        let surface = Surface::Explore(input);
+        files::schemas(self.provider.name == "chatgpt")
+            .into_iter()
+            .chain(interactive.then(|| search::schema(self)).flatten())
+            .chain(self.language_selection(interactive, surface))
+            .filter(|s| s["name"].as_str().is_some_and(|n| surface.accepts(n)) && self.visible(s))
+            .collect()
+    }
+    pub(super) fn language_selection(&self, interactive: bool, surface: Surface<'_>) -> Option<Value> {
+        self.lsp_schema(interactive)
+            .filter(|s| surface.accepts("LSP") && self.visible(s))
+    }
     pub(super) fn visible(&self, schema: &Value) -> bool {
         if schema["name"] == "Monitor" && self.policy.decide("Bash", &json!({})) == permissions::Decision::Deny {
             return false;
@@ -36,7 +83,7 @@ impl Session {
     }
     pub(super) fn discover(&mut self, input: &Value, interactive: bool) -> Result<String, String> {
         self.refresh_language_inventory();
-        self.extensions.lsp = self.lsp_schema(interactive);
+        self.extensions.lsp = self.language_selection(interactive, Surface::Parent);
         self.extensions.search(&self.policy, input, &self.cancel)
     }
     pub(super) fn inventory(&mut self, tools: &[Value], interactive: bool) -> Result<Vec<Value>, String> {
@@ -45,7 +92,7 @@ impl Session {
             .flatten()
             .filter(|s| self.visible(s));
         self.extensions.set_web_search(web_search);
-        let language = self.lsp_schema(interactive);
+        let language = self.language_selection(interactive, Surface::Parent);
         let plan = self.history.plan.active;
         self.extensions.lsp = if plan { None } else { language.clone() };
         let available: Vec<_> = tools

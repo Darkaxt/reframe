@@ -632,11 +632,25 @@ fn format_calls(
     Ok((total, file_count))
 }
 
+#[cfg(test)]
 pub(super) fn format(
     operation: &str,
     value: &Value,
-    mut path: impl FnMut(&str) -> Option<String>,
+    path: impl FnMut(&str) -> Option<String>,
 ) -> Result<String, String> {
+    let rendered = project(operation, value, path)?;
+    Ok(format!(
+        "{}\n{}",
+        rendered["summary"].as_str().unwrap(),
+        rendered["result"].as_str().unwrap()
+    ))
+}
+
+pub(super) fn project(
+    operation: &str,
+    value: &Value,
+    mut path: impl FnMut(&str) -> Option<String>,
+) -> Result<Value, String> {
     if operation_label(operation).is_none() {
         return Err(format!("Unknown LSP operation: {operation}"));
     }
@@ -664,11 +678,9 @@ pub(super) fn format(
         ));
     }
 
-    let mut out = String::with_capacity(total_len);
-    out.push_str(&summary);
-    out.push('\n');
-    out.push_str(&body_str);
-    Ok(out)
+    Ok(
+        serde_json::json!({"operation":operation,"result":super::safe(&body_str),"summary":summary,"resultCount":result_count,"fileCount":file_count}),
+    )
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

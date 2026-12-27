@@ -227,6 +227,14 @@ struct Plan<'a> {
 }
 
 impl Diagnostics {
+    pub(super) fn candidates(&self) -> Vec<String> {
+        self.pending.values().map(|p| p.name.clone()).collect()
+    }
+    pub(super) fn invalidate_file(&mut self, file: &str) {
+        let key = file.to_lowercase();
+        self.pending.retain(|(_, f), _| f != &key);
+        self.activity(file, true);
+    }
     /// Record a file being opened, changed or saved. An edit lets its diagnostics show again.
     pub(super) fn activity(&mut self, file: &str, edited: bool) {
         self.activity_at(file, edited, Instant::now());

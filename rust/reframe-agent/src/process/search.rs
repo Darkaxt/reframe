@@ -4,28 +4,49 @@ use crate::permissions::{Decision, Policy};
 use std::collections::HashSet;
 
 pub(crate) fn lsp_paths(root: &Path, scope: &str, cancel: &AtomicBool) -> Result<Vec<String>> {
+    list(
+        root,
+        (!scope.is_empty()).then_some(scope).as_slice(),
+        false,
+        cancel,
+        Instant::now() + Duration::from_secs(5),
+    )
+}
+
+pub(crate) fn lsp_visible(root: &Path, candidates: &HashSet<String>, cancel: &AtomicBool) -> Result<HashSet<String>> {
+    let until = Instant::now() + Duration::from_secs(5);
+    let mut visible = HashSet::new();
+    let mut batch = Vec::new();
+    let mut size = 0;
+    for file in candidates {
+        let len = file.encode_utf16().count() + 3;
+        if len > 30000 {
+            continue;
+        }
+        if size + len > 30000 {
+            visible.extend(list(root, &batch, true, cancel, until)?);
+            batch.clear();
+            size = 0;
+        }
+        batch.push(file.as_str());
+        size += len;
+    }
+    if !batch.is_empty() {
+        visible.extend(list(root, &batch, true, cancel, until)?);
+    }
+    Ok(visible.into_iter().map(|p| p.to_lowercase()).collect())
+}
+fn list(root: &Path, paths: &[&str], untracked: bool, cancel: &AtomicBool, until: Instant) -> Result<Vec<String>> {
     let root = root_path(root)?;
     let git = resolve(&root.canonical, "git")?;
     let mut cmd = command(&root, drive_path(&git).unwrap_or(&git))?;
-    cmd.args([
-        "-c",
-        "core.fsmonitor=false",
-        "--literal-pathspecs",
-        "ls-files",
-        "-z",
-        "--",
-    ]);
-    if !scope.is_empty() {
-        cmd.arg(scope);
+    cmd.args(["-c", "core.fsmonitor=false", "--literal-pathspecs", "ls-files", "-z"]);
+    if untracked {
+        cmd.args(["--cached", "--others", "--exclude-standard"]);
     }
+    cmd.arg("--").args(paths);
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
-    let (paths, _) = run_bounded(
-        cmd,
-        None,
-        Instant::now() + Duration::from_secs(5),
-        cancel,
-        2 * 1024 * 1024,
-    )?;
+    let (paths, _) = run_bounded(cmd, None, until, cancel, 2 * 1024 * 1024)?;
     Ok(paths.split_terminator('\0').map(str::to_owned).collect())
 }
 

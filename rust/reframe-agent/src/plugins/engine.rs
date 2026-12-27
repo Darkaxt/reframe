@@ -12,6 +12,47 @@ pub(super) fn check(manifest: &Value) -> Result<(), String> {
     check_version(manifest, crate::CLAUDE_COMPAT_VERSION)
 }
 
+pub(super) fn valid_npm_version_spec(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > 128
+        || trimmed.contains(['?', '#', '/', '\\'])
+        || trimmed.contains("..")
+        || trimmed.chars().any(|c| c.is_control())
+    {
+        return false;
+    }
+    super::token(trimmed) || parse_range(trimmed).is_some()
+}
+
+pub(super) fn select_npm_version<'a>(
+    spec: &str,
+    versions: impl IntoIterator<Item = &'a str>,
+    dist_tags: Option<&serde_json::Map<String, Value>>,
+) -> Option<&'a str> {
+    let trimmed = spec.trim();
+    let all: Vec<&'a str> = versions.into_iter().collect();
+    if let Some(tag_ver) = dist_tags.and_then(|m| m.get(trimmed)).and_then(Value::as_str) {
+        if let Some(&found) = all.iter().find(|&&v| v == tag_ver) {
+            return Some(found);
+        }
+    }
+    if let Some(&exact) = all.iter().find(|&&v| v == trimmed) {
+        return Some(exact);
+    }
+    let alternatives = parse_range(trimmed)?;
+    all.into_iter()
+        .filter_map(|v| {
+            let parsed = parse_stable_version(v)?;
+            alternatives
+                .iter()
+                .any(|set| set.iter().all(|c| c.matches(parsed)))
+                .then_some((parsed, v))
+        })
+        .max_by_key(|(parsed, _)| *parsed)
+        .map(|(_, v)| v)
+}
+
 fn check_version(manifest: &Value, client_version: &str) -> Result<(), String> {
     let Some(engines_val) = manifest.get("engines") else {
         return Ok(());

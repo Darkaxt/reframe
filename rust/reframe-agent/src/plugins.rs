@@ -1,15 +1,18 @@
 //! Native plugin catalog shared by language services and subsequent contributions.
 //! Source: https://github.com/Twigpine/openclaude/tree/2fb88b8/src/utils/plugins
 mod acquire;
+mod deps;
 mod engine;
 pub(crate) mod options;
 mod package;
 mod store;
 use crate::Ui;
+pub(crate) use acquire::{BootstrapOutcome, BootstrapStatus};
 use serde_json::{json, Value};
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
 };
 
 type Result<T> = std::result::Result<T, String>;
@@ -70,10 +73,25 @@ pub(crate) struct Catalog {
     pub errors: Vec<String>,
     pub home: PathBuf,
     pub state: Value,
+    root: PathBuf,
+    start: Startup,
     registrations: Value,
     settings: Value,
     policy: Value,
+    market_allowlists: HashMap<String, HashSet<String>>,
     official_present: bool,
+}
+
+pub(crate) fn sanitize_plugin_id(id: &str) -> String {
+    id.chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect()
 }
 
 fn token(s: &str) -> bool {
@@ -106,21 +124,6 @@ fn official(name: &str, source: &Value) -> bool {
             .is_some_and(|s| s.starts_with("anthropics/") && !s.contains(".."))
 }
 
-fn deps(manifest: &Value) -> Result<Vec<&str>> {
-    let Some(list) = manifest.get("dependencies") else {
-        return Ok(Vec::new());
-    };
-    list.as_array()
-        .ok_or("Invalid plugin dependencies")?
-        .iter()
-        .map(|d| {
-            d.as_str()
-                .or_else(|| d["name"].as_str())
-                .ok_or_else(|| "Invalid plugin dependency".into())
-        })
-        .collect()
-}
-
 fn object(root: &Path, path: &str) -> Result<Value> {
     Ok(store::optional(root, path)?.unwrap_or_else(|| json!({})))
 }
@@ -139,9 +142,12 @@ impl Catalog {
             errors: vec![],
             home: home.to_owned(),
             state,
+            root: root.to_owned(),
+            start: start.clone(),
             registrations,
             settings,
             policy: start.trusted.clone(),
+            market_allowlists: HashMap::new(),
             official_present: false,
         };
         let mut markets = object(home, "plugins/known_marketplaces.json")?;
@@ -286,24 +292,38 @@ impl Catalog {
     }
 
     fn resolve_dependencies(&mut self) {
-        loop {
-            let ids: HashSet<_> = self
-                .plugins
-                .iter()
-                .flat_map(|p| [p.id.clone(), p.name.clone()])
-                .collect();
-            let previous = self.plugins.len();
-            self.plugins.retain(|p| {
-                let active = deps(&p.manifest).is_ok_and(|list| list.iter().all(|dep| ids.contains(*dep)));
-                if !active {
-                    self.errors.push(format!("{}: missing or invalid dependency", p.id));
-                }
-                active
-            });
-            if self.plugins.len() == previous {
-                break;
+        deps::verify_and_demote(&mut self.plugins, &mut self.errors);
+    }
+
+    pub(super) fn revalidate_snapshot(&self) -> Result<Self> {
+        if let Some((home, explicit, expected)) = self.start.settings_origin.as_ref() {
+            let current = crate::settings::Snapshot::load(&self.root, home, explicit.as_deref())
+                .map_err(|_| "Cannot revalidate language server settings")?;
+            if &current.config != expected {
+                return Err("Plugin settings or policy changed; reload and review again".into());
             }
         }
+        let fresh = Self::load(&self.home, &self.root, &self.start)?;
+        let plugins_same = self.plugins.len() == fresh.plugins.len()
+            && self.plugins.iter().zip(&fresh.plugins).all(|(a, b)| {
+                a.id == b.id
+                    && a.name == b.name
+                    && a.root == b.root
+                    && a.data == b.data
+                    && a.manifest == b.manifest
+                    && a.settings == b.settings
+                    && a.protected == b.protected
+            });
+        if fresh.state != self.state
+            || fresh.settings != self.settings
+            || fresh.registrations != self.registrations
+            || fresh.policy != self.policy
+            || fresh.market_allowlists != self.market_allowlists
+            || !plugins_same
+        {
+            return Err("Plugin settings or catalog changed; reload and review again".into());
+        }
+        Ok(fresh)
     }
 
     fn market(&mut self, name: &str, value: &Value) -> Result<()> {
@@ -337,6 +357,20 @@ impl Catalog {
                 return Err("Untrusted official marketplace origin".into());
             }
             self.official_present = true;
+        }
+        if let Some(allow) = data
+            .get("allowCrossMarketplaceDependenciesOn")
+            .and_then(Value::as_array)
+        {
+            let set: HashSet<String> = allow
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|s| token(s))
+                .map(str::to_owned)
+                .collect();
+            if !set.is_empty() {
+                self.market_allowlists.insert(name.to_owned(), set);
+            }
         }
         for entry in entries {
             if self.entries.len() >= 4096 {
@@ -385,7 +419,7 @@ impl Catalog {
         let data = if self.state["installed"][&id]["ownedData"] == true {
             self.home.join("plugins/reframe-data").join(&id)
         } else {
-            self.home.join("plugins/data").join(&id)
+            self.home.join("plugins/data").join(sanitize_plugin_id(&id))
         };
         Ok(Plugin {
             settings: self.settings["pluginConfigs"][&id]["options"].clone(),
@@ -398,7 +432,7 @@ impl Catalog {
         })
     }
 
-    pub fn configure(&self, id: &str, ui: &mut dyn Ui) -> Result<String> {
+    pub fn configure(&self, id: &str, ui: &mut dyn Ui, cancel: &AtomicBool) -> Result<String> {
         let p = self
             .plugins
             .iter()
@@ -410,8 +444,15 @@ impl Catalog {
             return Ok("No plugin options available".into());
         }
         let answers = ui.lsp_setup(json!({"kind":"options","plugin":p.id,"fields":fields}))?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Plugin configuration cancelled".into());
+        }
         if answers.is_null() {
             return Ok("Plugin options unchanged".into());
+        }
+        let fresh = self.revalidate_snapshot()?;
+        if !fresh.plugins.iter().any(|cur| cur.id == p.id) {
+            return Err("Plugin is no longer enabled; reload and review again".into());
         }
         let saved = options::values(schema, &p.settings, &p.protected, Some(&answers))?;
         store::update(&self.home, &self.state, |s| s["options"][&p.id] = saved)?;

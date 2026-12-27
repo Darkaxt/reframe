@@ -12,10 +12,14 @@ use uuid::Uuid;
 pub(crate) const MAX_RECORD: u64 = 4 * 1024 * 1024;
 const MAX_ACTIVE: usize = 8 * 1024 * 1024;
 
+mod mutations;
 pub(crate) mod snip;
+
+pub(crate) use mutations::shell_edit;
 
 pub struct History {
     snips: snip::Snips,
+    mutations: mutations::Mutations,
     file: File,
     pub(crate) lease: std::sync::Arc<File>,
     pub id: Uuid,
@@ -128,6 +132,7 @@ impl History {
             plan: Default::default(),
             cwd: cwd.display().to_string(),
             snips: Default::default(),
+            mutations: Default::default(),
             messages: vec![],
             bytes: 0,
             input_tokens: None,
@@ -182,6 +187,7 @@ impl History {
                 }
                 if row["subtype"] == "compact_boundary" {
                     history.snips = Default::default();
+                    history.mutations.clear_pending();
                     history.messages.clear();
                     history.bytes = 0;
                     history.input_tokens = None;
@@ -224,6 +230,10 @@ impl History {
         Ok(())
     }
 
+    pub(crate) fn tracked_files(&self) -> impl Iterator<Item = &str> {
+        self.mutations.tracked_files()
+    }
+
     fn push(&mut self, mut message: Value, size: usize) -> Result<(), String> {
         self.bytes += size;
         if self.bytes > MAX_ACTIVE || self.messages.len() >= 4096 {
@@ -238,6 +248,7 @@ impl History {
         }
         self.snips
             .record(self.parent.as_deref().ok_or("Missing message UUID")?, &message, size)?;
+        self.mutations.observe(&message);
         self.budget.observe(&message, size, self.input_tokens);
         self.messages
             .push(json!({"role":message["role"].take(),"content":message["content"].take()}));
@@ -260,7 +271,7 @@ impl History {
         Ok(())
     }
 
-    pub fn append(&mut self, provider: &str, message: Value, subtype: &str) -> Result<(), String> {
+    pub fn append(&mut self, provider: &str, mut message: Value, subtype: &str) -> Result<(), String> {
         if self.broken {
             return Err("Session requires reopening after a write failure".into());
         }
@@ -276,6 +287,9 @@ impl History {
         if subtype == "snip_boundary" {
             row["snipMetadata"] = message;
         } else if !message.is_null() {
+            if let Some(language) = message.as_object_mut().and_then(|map| map.remove("agentLanguage")) {
+                row["agentLanguage"] = language;
+            }
             row["message"] = message;
         }
         if self.plan.changed {
@@ -304,6 +318,7 @@ impl History {
         }
         if compact {
             self.snips = Default::default();
+            self.mutations.clear_pending();
             self.messages.clear();
             self.bytes = 0;
             self.input_tokens = None;
@@ -369,6 +384,7 @@ pub fn import_native_branch(
             parent: None,
             cwd: root.display().to_string(),
             snips: Default::default(),
+            mutations: Default::default(),
             messages: vec![],
             bytes: 0,
             input_tokens: None,

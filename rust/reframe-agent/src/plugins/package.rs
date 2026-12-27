@@ -1,5 +1,5 @@
 //! Acquisition for approved catalogs only. See OpenClaude 2fb88b8 pluginLoader.ts and officialMarketplaceGcs.ts.
-use super::{store, token, Result};
+use super::{engine, store, token, Result};
 use crate::{files, process, web};
 use serde_json::Value;
 use std::{
@@ -157,14 +157,15 @@ pub(super) fn review(source: &Value) -> Result<Value> {
             if !source["package"]
                 .as_str()
                 .is_some_and(|p| p.trim_start_matches('@').split('/').all(token))
-                || !token(source["version"].as_str().unwrap_or("latest"))
+                || !engine::valid_npm_version_spec(source["version"].as_str().unwrap_or("latest"))
             {
                 return Err("Invalid npm package or version".into());
             }
             &["source", "registry", "package", "version"]
         }
         Some("github" | "url" | "git-subdir") => {
-            public(&git_url(source)?)?;
+            let normalized = git_url(source)?;
+            public(&normalized)?;
             if !source["ref"].as_str().unwrap_or("HEAD").split('/').all(token)
                 || source.get("sha").is_some_and(|s| !s.as_str().is_some_and(valid_sha))
             {
@@ -195,18 +196,28 @@ pub(super) fn review(source: &Value) -> Result<Value> {
             display[k] = value.clone();
         }
     }
+    if source["source"] == "git-subdir" {
+        display["url"] = serde_json::json!(git_url(source)?);
+    }
     Ok(display)
 }
 
 fn git_url(source: &Value) -> Result<String> {
-    Ok(if source["source"] == "github" {
-        format!(
+    if source["source"] == "github" {
+        return Ok(format!(
             "https://github.com/{}",
             source["repo"].as_str().ok_or("Missing repository")?
-        )
-    } else {
-        source["url"].as_str().ok_or("Missing Git URL")?.to_owned()
-    })
+        ));
+    }
+    let raw = source["url"].as_str().ok_or("Missing Git URL")?;
+    if source["source"] == "git-subdir" {
+        if let Some((owner, repo)) = raw.split_once('/') {
+            if !raw.contains("://") && !repo.contains('/') && token(owner) && token(repo) {
+                return Ok(format!("https://github.com/{owner}/{repo}.git"));
+            }
+        }
+    }
+    Ok(raw.to_owned())
 }
 
 fn git(home: &Path, workspace: &Path, source: &Value, dest: &Path, cancel: &AtomicBool) -> Result<()> {
@@ -292,27 +303,50 @@ fn git(home: &Path, workspace: &Path, source: &Value, dest: &Path, cancel: &Atom
 }
 
 fn npm(home: &Path, source: &Value, dest: &Path, cancel: &Arc<AtomicBool>) -> Result<()> {
+    npm_with(home, source, dest, cancel, |url| fetch(url, cancel))
+}
+
+fn npm_with(
+    home: &Path,
+    source: &Value,
+    dest: &Path,
+    cancel: &AtomicBool,
+    mut get: impl FnMut(&str) -> Result<Vec<u8>>,
+) -> Result<()> {
     let registry = source["registry"]
         .as_str()
         .unwrap_or("https://registry.npmjs.org")
         .trim_end_matches('/');
     let package = source["package"].as_str().ok_or("Missing package name")?;
-    let version = source["version"].as_str().unwrap_or("latest");
-    if !package.trim_start_matches('@').split('/').all(token) || !token(version) {
+    let version = source["version"].as_str().unwrap_or("latest").trim();
+    if !package.trim_start_matches('@').split('/').all(token) || !engine::valid_npm_version_spec(version) {
         return Err("Invalid npm package or version".into());
     }
-    let url = format!(
-        "{}/{}/{}",
-        registry,
-        package.replace('/', "%2f").replace('@', "%40"),
-        version
-    );
-    let metadata: Value = serde_json::from_slice(&fetch(&url, cancel)?).map_err(|_| "Invalid registry response")?;
+    let encoded_pkg = package.replace('/', "%2f").replace('@', "%40");
+    let direct_endpoint =
+        token(version) && !matches!(version, "x" | "X") && !version.contains(".x") && !version.contains(".X");
+    let metadata: Value = if direct_endpoint {
+        let url = format!("{registry}/{encoded_pkg}/{version}");
+        serde_json::from_slice(&get(&url)?).map_err(|_| "Invalid registry response")?
+    } else {
+        let url = format!("{registry}/{encoded_pkg}");
+        let packument: Value = serde_json::from_slice(&get(&url)?).map_err(|_| "Invalid registry response")?;
+        let versions = packument["versions"]
+            .as_object()
+            .ok_or("Invalid registry package metadata")?;
+        let selected = engine::select_npm_version(
+            version,
+            versions.keys().map(String::as_str),
+            packument["dist-tags"].as_object(),
+        )
+        .ok_or("No npm version satisfies requested range")?;
+        versions[selected].clone()
+    };
     let tar = metadata["dist"]["tarball"].as_str().ok_or("Missing package URL")?;
     if public(tar)? != public(registry)? || metadata["name"] != package {
         return Err("Unexpected registry package or origin".into());
     }
-    let bytes = fetch(tar, cancel)?;
+    let bytes = get(tar)?;
     use base64::{engine::general_purpose::STANDARD, Engine};
     use sha2::{Digest, Sha512};
     if metadata["dist"]["integrity"] != format!("sha512-{}", STANDARD.encode(Sha512::digest(&bytes))) {
@@ -408,5 +442,92 @@ mod tests {
         }
         assert!(review(&serde_json::json!({"source":"url","url":"https://user:example@invalid.example/a"})).is_err());
         assert!(review(&serde_json::json!("./../outside")).is_err());
+    }
+
+    #[test]
+    fn git_subdir_shorthand_normalizes_to_public_https_before_review() {
+        let src = serde_json::json!({
+            "source": "git-subdir",
+            "url": "anthropics/my-monorepo",
+            "path": "plugins/lsp-rust"
+        });
+        let reviewed = review(&src).unwrap();
+        assert_eq!(reviewed["url"], "https://github.com/anthropics/my-monorepo.git");
+        assert_eq!(reviewed["path"], "plugins/lsp-rust");
+        assert!(review(&serde_json::json!({
+            "source": "git-subdir",
+            "url": "git@github.com:anthropics/my-monorepo.git",
+            "path": "plugins/lsp-rust"
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn npm_ranges_resolve_from_offline_packument_and_verify_integrity() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        fs::create_dir(root.join("package")).unwrap();
+        fs::write(root.join("package/plugin.json"), br#"{"name":"demo"}"#).unwrap();
+        let tar = process::system_exe("System32/tar.exe").unwrap();
+        let cancel = AtomicBool::new(false);
+        let mut cmd = process::direct_command(root, &tar).unwrap();
+        cmd.args(["-acf", "demo-1.4.2.tgz", "package"]);
+        process::plugin_output(cmd, &cancel, MAX).unwrap();
+        let tgz = fs::read(root.join("demo-1.4.2.tgz")).unwrap();
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use sha2::{Digest, Sha512};
+        let integrity = format!("sha512-{}", STANDARD.encode(Sha512::digest(&tgz)));
+
+        let src = serde_json::json!({
+            "source": "npm",
+            "package": "@scope/demo",
+            "version": "^1.0.0"
+        });
+        assert!(review(&src).is_ok());
+        assert!(review(&serde_json::json!({"source":"npm","package":"demo","version":"~2.1.0"})).is_ok());
+        assert!(review(&serde_json::json!({"source":"npm","package":"demo","version":"^1.0.0?bad"})).is_err());
+
+        let packument = serde_json::json!({
+            "name": "@scope/demo",
+            "dist-tags": { "latest": "2.0.0" },
+            "versions": {
+                "1.0.0": {
+                    "name": "@scope/demo",
+                    "dist": { "tarball": "https://registry.npmjs.org/@scope/demo/-/demo-1.0.0.tgz", "integrity": "sha512-wrong" }
+                },
+                "1.4.2": {
+                    "name": "@scope/demo",
+                    "dist": { "tarball": "https://registry.npmjs.org/@scope/demo/-/demo-1.4.2.tgz", "integrity": integrity }
+                },
+                "2.0.0": {
+                    "name": "@scope/demo",
+                    "dist": { "tarball": "https://registry.npmjs.org/@scope/demo/-/demo-2.0.0.tgz", "integrity": "sha512-wrong" }
+                }
+            }
+        });
+        let dest = cache(root).unwrap();
+        let mut fetched = Vec::new();
+        npm_with(root, &src, dest.path(), &cancel, |url| {
+            fetched.push(url.to_owned());
+            if url == "https://registry.npmjs.org/%40scope%2fdemo" {
+                Ok(serde_json::to_vec(&packument).unwrap())
+            } else if url == "https://registry.npmjs.org/@scope/demo/-/demo-1.4.2.tgz" {
+                Ok(tgz.clone())
+            } else {
+                Err(format!("unexpected url {url}"))
+            }
+        })
+        .unwrap();
+        assert_eq!(
+            fetched,
+            vec![
+                "https://registry.npmjs.org/%40scope%2fdemo",
+                "https://registry.npmjs.org/@scope/demo/-/demo-1.4.2.tgz"
+            ]
+        );
+        assert_eq!(
+            fs::read_to_string(dest.path().join("plugin.json")).unwrap(),
+            r#"{"name":"demo"}"#
+        );
     }
 }

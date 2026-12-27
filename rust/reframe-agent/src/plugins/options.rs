@@ -4,6 +4,7 @@
 //! and `services/mcp/envExpansion.ts`.
 
 use serde_json::{json, Map, Number, Value};
+use std::ops::Range;
 
 type Result<T> = std::result::Result<T, String>;
 
@@ -11,6 +12,8 @@ const MAX_OPTION_LABEL_CHARS: usize = 64;
 const MAX_INPUT_BYTES: usize = 64 * 1024;
 const MAX_OUTPUT_BYTES: usize = 256 * 1024;
 const MAX_MISSING_NAMES: usize = 128;
+/// Reported instead of a missing name that contains any part of an option value.
+const OPTION_VALUE_NAME: &str = "[name inside a plugin option value]";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -64,6 +67,19 @@ impl FieldSpec {
             &self.key
         } else {
             &self.title
+        }
+    }
+
+    /// Declared numeric limits as help text, empty when there are none.
+    fn range_help(&self) -> String {
+        if self.kind != Kind::Number {
+            return String::new();
+        }
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) => format!("Allowed range: {lo} to {hi}."),
+            (Some(lo), None) => format!("Minimum: {lo}."),
+            (None, Some(hi)) => format!("Maximum: {hi}."),
+            (None, None) => String::new(),
         }
     }
 }
@@ -371,6 +387,7 @@ pub(crate) fn fields(schema: &Value, settings: &Value, protected: &Value) -> Res
             "multiple": spec.multiple,
             "sensitive": spec.sensitive,
             "options": spec.options,
+            "range": spec.range_help(),
             "value": value_text,
             "hasValue": has_value,
         }));
@@ -478,7 +495,10 @@ fn substitute_plugin_vars(text: &str, root: &str, data: &str) -> Result<String> 
                 push_bounded(&mut out, &rest[start..start + 2 + end + 1])?;
             }
         } else {
-            push_bounded(&mut out, &rest[start..start + 2 + end + 1])?;
+            // Another placeholder: keep scanning inside it, as its fallback may name a plugin directory.
+            push_bounded(&mut out, "${")?;
+            rest = after;
+            continue;
         }
         rest = &after[end + 1..];
     }
@@ -501,15 +521,17 @@ fn value_to_substitution_string(value: &Value) -> String {
     }
 }
 
-fn substitute_user_config(text: &str, values: &Map<String, Value>) -> Result<String> {
+/// Also returns the byte ranges of the output that came from option values.
+fn substitute_user_config(text: &str, values: &Map<String, Value>) -> Result<(String, Vec<Range<usize>>)> {
     let mut out = String::with_capacity(text.len());
+    let mut spans = Vec::new();
     let mut rest = text;
     while let Some(start) = rest.find("${user_config.") {
         push_bounded(&mut out, &rest[..start])?;
         let after = &rest[start + "${user_config.".len()..];
         let Some(end) = after.find('}') else {
             push_bounded(&mut out, &rest[start..])?;
-            return Ok(out);
+            return Ok((out, spans));
         };
         let key = &after[..end];
         if key.is_empty() {
@@ -519,15 +541,26 @@ fn substitute_user_config(text: &str, values: &Map<String, Value>) -> Result<Str
                 .get(key)
                 .filter(|v| !v.is_null())
                 .ok_or_else(|| format!("Missing required user configuration value: {key}"))?;
+            let from = out.len();
             push_bounded(&mut out, &value_to_substitution_string(val))?;
+            if out.len() > from {
+                spans.push(from..out.len());
+            }
         }
         rest = &after[end + 1..];
     }
     push_bounded(&mut out, rest)?;
-    Ok(out)
+    Ok((out, spans))
 }
 
-fn expand_env_vars(text: &str, env: impl Fn(&str) -> Option<String>, missing: &mut Vec<String>) -> Result<String> {
+/// Placeholders inside option values still expand, as at the pin, but a name that includes any part of
+/// an option value (`option_spans`) is never reported: the value may be sensitive.
+fn expand_env_vars(
+    text: &str,
+    option_spans: &[Range<usize>],
+    env: impl Fn(&str) -> Option<String>,
+    missing: &mut Vec<String>,
+) -> Result<String> {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(start) = rest.find("${") {
@@ -553,8 +586,15 @@ fn expand_env_vars(text: &str, env: impl Fn(&str) -> Option<String>, missing: &m
                     if let Some(def) = default_val {
                         push_bounded(&mut out, def)?;
                     } else {
-                        if !missing.iter().any(|m| m == var_name) && missing.len() < MAX_MISSING_NAMES {
-                            missing.push(var_name.to_owned());
+                        let from = text.len() - rest.len() + start;
+                        let to = from + 2 + var_name.len();
+                        let name = if option_spans.iter().any(|s| s.start < to && from < s.end) {
+                            OPTION_VALUE_NAME
+                        } else {
+                            var_name
+                        };
+                        if !missing.iter().any(|m| m == name) && missing.len() < MAX_MISSING_NAMES {
+                            missing.push(name.to_owned());
                         }
                         push_bounded(&mut out, &rest[start..start + 2 + end + 1])?;
                     }
@@ -580,11 +620,11 @@ pub(crate) fn expand(
     }
     let values_map = as_object_opt(values, "values")?;
     let step1 = substitute_plugin_vars(text, root, data)?;
-    let step2 = match values_map {
+    let (step2, option_spans) = match values_map {
         Some(map) => substitute_user_config(&step1, map)?,
-        None => step1,
+        None => (step1, Vec::new()),
     };
-    expand_env_vars(&step2, env, missing)
+    expand_env_vars(&step2, &option_spans, env, missing)
 }
 
 #[cfg(test)]
@@ -663,6 +703,30 @@ mod tests {
         assert_eq!(ui[2]["multiple"], true);
         assert_eq!(ui[2]["value"], "[\"alpha\",\"beta\"]");
         assert_eq!(ui[2]["hasValue"], true);
+    }
+
+    #[test]
+    fn fields_carry_ranges_and_leave_a_required_choice_unset() {
+        let schema = json!({
+            "mode": {"type": "string", "title": "Mode", "description": "", "options": ["fast", "strict"], "required": true},
+            "low": {"type": "number", "title": "Low", "description": "", "min": 0.5},
+            "port": {"type": "number", "title": "Port", "description": "", "min": 1024, "max": 65535},
+            "top": {"type": "number", "title": "Top", "description": "", "max": 9}
+        });
+        let ui = fields(&schema, &Value::Null, &Value::Null).unwrap();
+        let field = |key: &str| ui.iter().find(|f| f["key"] == key).unwrap();
+        assert_eq!(field("mode")["value"], "");
+        assert_eq!(field("mode")["hasValue"], false);
+        assert_eq!(field("mode")["range"], "");
+        assert_eq!(field("low")["range"], "Minimum: 0.5.");
+        assert_eq!(field("port")["range"], "Allowed range: 1024 to 65535.");
+        assert_eq!(field("top")["range"], "Maximum: 9.");
+
+        let answer = |mode: &str| values(&schema, &Value::Null, &Value::Null, Some(&json!({ "mode": mode })));
+        assert!(answer("").unwrap_err().contains("Mode is required"));
+        assert_eq!(answer("strict").unwrap()["mode"], "strict");
+        let saved = fields(&schema, &json!({ "mode": "strict" }), &Value::Null).unwrap();
+        assert!(saved.iter().any(|f| f["key"] == "mode" && f["value"] == "strict"));
     }
 
     #[test]
@@ -745,6 +809,48 @@ mod tests {
             )
         );
         assert_eq!(missing, vec!["MISSING_A", "MISSING_B"]);
+    }
+
+    #[test]
+    fn expand_never_reports_option_contents_as_missing_names() {
+        let run = |template: &str, token: &str| {
+            let mut missing = Vec::new();
+            let env = |name: &str| (name == "HOME_DIR").then(|| "home".to_owned());
+            let out = expand(
+                template,
+                "/root",
+                "/data",
+                &json!({ "token": token }),
+                env,
+                &mut missing,
+            )
+            .unwrap();
+            (out, missing)
+        };
+        let hidden = vec![OPTION_VALUE_NAME.to_owned()];
+
+        // A whole placeholder in the value, then names formed across either edge of the value.
+        let (out, missing) = run("${user_config.token}", "a${synthetic-secret}b");
+        assert_eq!((out.as_str(), &missing), ("a${synthetic-secret}b", &hidden));
+        assert_eq!(run("${user_config.token}-tail}", "a${synthetic-secret").1, hidden);
+        assert_eq!(run("${PRE_${user_config.token}}", "synthetic-secret").1, hidden);
+
+        // Template names are still reported, and placeholders in a value still expand.
+        let (out, missing) = run("${user_config.token}/${ABSENT}", "${HOME_DIR}");
+        assert_eq!(out, "home/${ABSENT}");
+        assert_eq!(missing, vec!["ABSENT"]);
+        let (out, missing) = run("${ABSENT:-${user_config.token}}", "synthetic-secret");
+        assert_eq!(out, "synthetic-secret");
+        assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn expand_resolves_plugin_directories_inside_a_fallback() {
+        let mut missing = Vec::new();
+        let text = "${ABSENT:-${CLAUDE_PLUGIN_ROOT}/bin}";
+        let out = expand(text, "/root", "/data", &Value::Null, |_| None, &mut missing).unwrap();
+        assert_eq!(out, "/root/bin");
+        assert!(missing.is_empty());
     }
 
     #[test]

@@ -141,7 +141,7 @@ impl Agents {
         }
     }
     pub fn event(&mut self, event: Event) -> Option<Value> {
-        if event.data["kind"] == "job" {
+        if event.data["kind"] == "job" || event.data["kind"] == "lsp_notice" && event.data["sessionEvent"] == true {
             let session = self.sessions.get(&event.id)?;
             if session.conn != event.conn
                 || session.instance != event.instance
@@ -341,11 +341,16 @@ impl Agents {
                     if let Some(result) = lifecycle.job_control(&prompt) {
                         return ui.local(&result?);
                     }
-                    let mut session = lifecycle.resume_turn(&root, &path, provider, cancel)?;
-                    ui.status(session.status())?;
-                    let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
-                    session.configure(config.as_deref(), &mut ui)?;
-                    lifecycle.start(&mut session)?;
+                    let prepared = lifecycle
+                        .resume_turn(&root, &path, provider, cancel)
+                        .and_then(|mut session| {
+                            ui.status(session.status())?;
+                            let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
+                            session.configure(config.as_deref(), &mut ui)?;
+                            lifecycle.start(&mut session)?;
+                            Ok(session)
+                        });
+                    let mut session = prepared.inspect_err(|_| lifecycle.retire_language())?;
                     session.turn_with_images(&prompt, &mut images, &mut ui)
                 }))
                 .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
@@ -377,8 +382,13 @@ impl Bridge {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.token = NEXT.fetch_add(1, Ordering::Relaxed);
         data["token"] = json!(self.token);
+        let passive = data["kind"] == "lsp_setup" && data["view"]["kind"] == "recommend";
         self.event(data)?;
-        match self.rx.recv_timeout(Duration::from_secs(300)) {
+        match self
+            .rx
+            .recv_timeout(Duration::from_secs(if passive { 30 } else { 300 }))
+        {
+            Err(mpsc::RecvTimeoutError::Timeout) if passive => Ok(Value::Null),
             Ok((token, response)) if self.token == token => Ok(response),
             _ => {
                 self.cancel.store(true, Ordering::Release);
@@ -399,6 +409,23 @@ impl Bridge {
     }
 }
 impl Ui for Bridge {
+    fn language_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
+        let inputs = self.inputs.downgrade();
+        let event = Event {
+            turn: self.generation.clone(),
+            conn: self.conn,
+            id: self.tasks.session_id.clone(),
+            instance: self.instance,
+            data: Value::Null,
+        };
+        Arc::new(move |text| {
+            if let Some(tx) = inputs.upgrade() {
+                let mut event = event.clone();
+                event.data = json!({"kind":"lsp_notice","sessionEvent":true,"seconds":8,"text":text});
+                let _ = tx.send(Input::Agent(event));
+            }
+        })
+    }
     fn job_notice(&self) -> reframe_agent::JobNotice {
         let inputs = self.inputs.downgrade();
         let event = Event {

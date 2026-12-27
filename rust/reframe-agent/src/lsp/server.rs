@@ -1,17 +1,21 @@
 //! Logical-session language server. Adapted from https://github.com/Twigpine/openclaude/tree/2fb88b8/src/services/lsp
+#[cfg(test)]
+mod lifetime_tests;
+mod state;
 use super::{
     diagnostics::Diagnostics,
     document::{self, Document},
-    wire::Wire,
+    wire::{Wire, CANCELLED, DEADLINE},
 };
-use crate::process;
+use crate::{job::OwnedChild, process};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
+use state::{Bound, Open, Phase, Shared, CLOSED, EXITED};
 use std::{
-    collections::HashMap,
     path::PathBuf,
+    process::Stdio,
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
     },
     time::{Duration, Instant},
@@ -19,6 +23,10 @@ use std::{
 
 type Result<T> = std::result::Result<T, String>;
 const REQUEST: Duration = Duration::from_secs(30);
+/// didClose, shutdown and exit together. Then the process tree is killed.
+const RETIRE: Duration = Duration::from_secs(2);
+/// How long `retire` waits after that for the killed tree to be gone.
+const SETTLE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, PartialEq)]
 pub(super) struct Spec {
@@ -64,68 +72,85 @@ impl Spec {
     }
 }
 
-#[derive(Clone)]
-struct Open {
-    uri: String,
-    digest: [u8; 32],
-    version: u64,
-}
-#[derive(Default)]
-struct State {
-    wire: Option<Arc<Wire>>,
-    generation: u64,
-    failures: u64,
-    last: Option<String>,
-    docs: HashMap<String, Open>,
-    retired: bool,
-    close_epoch: u64,
-}
-
 pub(super) struct Server {
     pub spec: Spec,
-    state: Mutex<State>,
-    diagnostics: Arc<Mutex<Diagnostics>>,
-    // Readers never take the document mutex: didChange can be waiting for a pipe write.
-    active: Arc<AtomicU64>,
+    shared: Arc<Shared>,
 }
 
 impl Server {
     pub fn new(spec: Spec, diagnostics: Arc<Mutex<Diagnostics>>) -> Self {
         Self {
+            shared: Arc::new(Shared::new(spec.name.clone(), diagnostics)),
             spec,
-            state: Mutex::new(State::default()),
-            diagnostics,
-            active: Arc::default(),
         }
     }
 
-    fn launch(&self, cancel: &AtomicBool) -> Result<Arc<Wire>> {
+    /// Failures are reported here as they happen, from the thread that saw them and without any
+    /// server lock held. A later call replaces the callback.
+    pub fn set_notice(&self, notice: Arc<dyn Fn(String) + Send + Sync>) {
+        self.shared.set_notice(notice);
+    }
+
+    /// Never waits for a launch, write or request.
+    pub fn status(&self) -> (bool, &'static str, Option<String>) {
+        let mut state = self.shared.lock();
+        self.shared.check(&mut state);
+        (
+            !state.retired && state.failures <= self.spec.restarts,
+            state.phase.label(),
+            state.last.clone(),
+        )
+    }
+
+    /// A committed edit, before anyone approved sending it: forget this file's diagnostics and
+    /// ignore new ones until it is synchronized. Sends nothing.
+    pub fn invalidate(&self, file: &str) {
+        self.shared.invalidate(&self.name(file));
+    }
+
+    fn name(&self, file: &str) -> String {
+        // A deleted file no longer resolves; its relative name is still the key.
+        document::location(&self.spec.root, file).unwrap_or_else(|| {
+            let raw = file.replace('\\', "/");
+            let root = document::plain(&self.spec.root).unwrap_or_default().replace('\\', "/");
+            let root = format!("{}/", root.trim_end_matches('/'));
+            match raw.get(..root.len()) {
+                Some(start) if start.eq_ignore_ascii_case(&root) => raw[root.len()..].to_owned(),
+                _ => raw.trim_start_matches("./").to_owned(),
+            }
+        })
+    }
+
+    fn launch(&self, generation: u64, cancel: &AtomicBool) -> Result<Arc<Wire>> {
         let spec = &self.spec;
         let init = spec.initialize()?;
         let mut cmd = process::direct_command(&spec.root, &spec.exe)?;
         cmd.current_dir(document::plain(&spec.cwd)?)
             .args(&spec.args)
-            .envs(spec.env.iter().map(|(k, v)| (k, v)));
-        let (root, name, diagnostics) = (spec.root.clone(), spec.name.clone(), self.diagnostics.clone());
-        let active = self.active.clone();
-        let epoch = active.load(Ordering::Acquire);
+            .envs(spec.env.iter().map(|(k, v)| (k, v)))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null());
         let until = Instant::now()
             .checked_add(spec.timeout)
             .ok_or("Invalid startup timeout")?;
-        let wire = Wire::spawn(&mut cmd, move |msg| {
-            let Some(file) = msg["uri"].as_str().and_then(|u| document::location(&root, u)) else {
-                return;
-            };
-            let mut queue = diagnostics.lock().unwrap();
-            if active.load(Ordering::Acquire) == epoch && msg["diagnostics"].is_array() {
-                queue.publish(&name, &file, &msg["diagnostics"]);
-            }
-        })?;
-        if Instant::now() >= until {
-            return Err("LSP process startup timed out".into());
-        }
+        let stop = || self.interrupted(cancel);
+        let (root, published, ended) = (spec.root.clone(), self.shared.clone(), self.shared.clone());
+        let wire = Wire::launch(
+            move || OwnedChild::spawn(&mut cmd),
+            move |msg| {
+                if let Some(file) = msg["uri"].as_str().and_then(|u| document::location(&root, u)) {
+                    published.publish(generation, &file, &msg);
+                }
+            },
+            move || ended.exited(generation),
+            until,
+            &stop,
+        )?;
+        // Initialization has its own budget. An early return drops the wire, which kills the tree.
         let until = Instant::now() + spec.timeout;
-        let result = wire.request("initialize", init, cancel, until)?;
+        let request = wire.begin("initialize", init, until)?;
+        let result = wire.finish("initialize", request, &stop)?;
         if !result["capabilities"].is_object()
             || result["capabilities"]
                 .get("positionEncoding")
@@ -133,188 +158,289 @@ impl Server {
         {
             return Err("Invalid LSP initialization or unsupported position encoding".into());
         }
-        wire.notify("initialized", json!({}), cancel, until)?;
+        wire.written(wire.write(vec![("initialized", json!({}))])?, until, &stop)?;
         Ok(Arc::new(wire))
     }
 
-    fn fail(&self, state: &mut State, error: String, charge: bool) {
-        self.active.fetch_add(1, Ordering::AcqRel);
-        state.wire.take();
-        state.docs.clear();
-        state.last = Some(error);
-        if charge {
-            state.failures = state.failures.saturating_add(1);
-        }
-        self.diagnostics.lock().unwrap().clear_server(&self.spec.name);
+    fn interrupted(&self, cancel: &AtomicBool) -> bool {
+        cancel.load(Ordering::Acquire) || self.shared.lock().retired
     }
 
-    fn check(&self, state: &mut State) {
-        if state.wire.as_ref().is_some_and(|w| !w.healthy()) {
-            self.fail(state, "Language server exited unexpectedly".into(), true);
-        }
-    }
-
-    pub fn status(&self) -> (bool, &'static str, Option<String>) {
-        let mut state = self.state.lock().unwrap();
-        self.check(&mut state);
-        let label = if state.retired {
-            "stopped"
-        } else if state.wire.is_some() {
-            "running"
-        } else if state.last.is_some() {
-            "error"
-        } else {
-            "configured"
-        };
-        (
-            !state.retired && state.failures <= self.spec.restarts,
-            label,
-            state.last.clone(),
-        )
-    }
-
-    fn ready(&self, state: &mut State, cancel: &AtomicBool) -> Result<Arc<Wire>> {
-        self.check(state);
-        if state.retired || cancel.load(Ordering::Acquire) {
-            return Err("LSP operation cancelled".into());
-        }
-        if state.failures > self.spec.restarts {
-            return Err("LSP recovery exhausted; use /lsp restart".into());
-        }
-        if let Some(wire) = &state.wire {
-            return Ok(wire.clone());
-        }
-        match self.launch(cancel) {
-            Ok(wire) => {
+    /// The running generation, or the only launch of a new one.
+    fn ready(&self, cancel: &AtomicBool) -> Result<(Arc<Wire>, u64)> {
+        let mut state = self.shared.lock();
+        let generation = loop {
+            self.shared.check(&mut state);
+            if state.retired || cancel.load(Ordering::Acquire) {
+                return Err(CLOSED.into());
+            }
+            if let Some(wire) = &state.wire {
+                return Ok((wire.clone(), state.generation));
+            }
+            if !state.launching {
+                if state.failures > self.spec.restarts {
+                    return Err("LSP recovery exhausted; use /lsp restart".into());
+                }
+                state.launching = true;
+                state.phase = Phase::Starting;
                 state.generation += 1;
+                break state.generation;
+            }
+            state = self.shared.pause(state);
+        };
+        drop(state);
+        let launched = self.launch(generation, cancel);
+        let mut state = self.shared.lock();
+        state.launching = false;
+        let result = match launched {
+            _ if state.retired => Err(CLOSED.into()),
+            Ok(wire) if wire.healthy() => {
+                state.phase = Phase::Running;
                 state.last = None;
                 state.wire = Some(wire.clone());
-                Ok(wire)
+                Ok((wire, generation))
             }
+            other => {
+                let error = other.err().unwrap_or_else(|| EXITED.into());
+                self.shared.fail(&mut state, &error, error != CANCELLED);
+                Err(error)
+            }
+        };
+        self.shared.wake();
+        drop(state);
+        self.shared.flush();
+        result
+    }
+
+    /// End this generation, unless something else already did.
+    fn fail(&self, generation: u64, error: &str, charge: bool) {
+        {
+            let mut state = self.shared.lock();
+            if state.generation == generation && state.wire.is_some() {
+                self.shared.fail(&mut state, error, charge);
+            }
+        }
+        self.shared.flush();
+    }
+
+    fn sync(&self, doc: &Document, save: bool, expected: Option<u64>, cancel: &AtomicBool) -> Result<Bound> {
+        let key = doc.file.to_lowercase();
+        let language = self.spec.language(&doc.file).ok_or("Unsupported LSP extension")?;
+        let digest: [u8; 32] = Sha256::digest(doc.text.as_bytes()).into();
+        let (turn, epoch) = self.shared.enter(&key, false, expected)?;
+        self.shared.turn(&turn, Some(epoch), cancel)?;
+        let (wire, generation) = self.ready(cancel)?;
+        let until = Instant::now() + REQUEST;
+        let mut state = self.shared.lock();
+        if !state.live(generation) && !state.retired {
+            return Err(EXITED.into());
+        }
+        let retired = state.retired;
+        let entry = state.docs.entry(key.clone()).or_default();
+        if retired || entry.epoch != epoch {
+            return Err(CLOSED.into());
+        }
+        let mut bound = Bound {
+            wire: wire.clone(),
+            generation,
+            open: Open {
+                uri: doc.uri.clone(),
+                digest,
+                version: 1,
+            },
+            epoch,
+            faults: entry.faults,
+        };
+        let mut messages = Vec::new();
+        let edited = save || entry.stale || entry.open.is_some();
+        if let Some(open) = &entry.open {
+            if !save && !entry.stale && open.digest == digest {
+                bound.open = open.clone();
+                return Ok(bound);
+            }
+            bound.open.uri = open.uri.clone();
+            bound.open.version = open.version + 1;
+            messages.push((
+                "textDocument/didChange",
+                json!({"textDocument":{"uri":bound.open.uri,"version":bound.open.version},"contentChanges":[{"text":doc.text}]}),
+            ));
+        } else {
+            messages.push((
+                "textDocument/didOpen",
+                json!({"textDocument":{"uri":bound.open.uri,"languageId":language,"version":1,"text":doc.text}}),
+            ));
+        }
+        if save {
+            messages.push(("textDocument/didSave", json!({"textDocument":{"uri":bound.open.uri}})));
+        }
+        entry.open = Some(bound.open.clone());
+        entry.ready = false;
+        entry.stale = false;
+        self.shared.diagnostics.lock().unwrap().activity(&doc.file, edited);
+        // Queued under the lock, so the wire's order is the order of recorded versions.
+        let receipt = wire.write(messages);
+        drop(state);
+        self.commit(&key, &bound, receipt, until, cancel)?;
+        Ok(bound)
+    }
+
+    /// Wait for a queued write. A failed one leaves the peer's copy unknown, so its generation ends.
+    fn commit(
+        &self,
+        key: &str,
+        bound: &Bound,
+        receipt: Result<std::sync::mpsc::Receiver<()>>,
+        until: Instant,
+        cancel: &AtomicBool,
+    ) -> Result<()> {
+        let written = receipt.and_then(|r| bound.wire.written(r, until, &|| self.interrupted(cancel)));
+        let mut state = self.shared.lock();
+        let live = state.live(bound.generation);
+        let entry = state.docs.entry(key.to_owned()).or_default();
+        let error = match written {
+            Ok(()) if live => {
+                entry.ready = true;
+                return Ok(());
+            }
+            Ok(()) => EXITED.to_owned(),
+            Err(e) => e,
+        };
+        entry.faults += 1;
+        drop(state);
+        if error == CANCELLED {
+            self.fail(bound.generation, &error, false);
+            return Err(CLOSED.into());
+        }
+        self.fail(bound.generation, &error, true);
+        Err(error)
+    }
+
+    pub fn saved(&self, doc: &Document, cancel: &AtomicBool) -> Result<()> {
+        self.sync(doc, true, None, cancel).map(|_| ())
+    }
+
+    /// Close one document and leave the server running. Its pending requests end at once; the close
+    /// is written after the changes requested before it, and the next use opens version 1.
+    pub fn close(&self, file: &str, cancel: &AtomicBool) -> Result<()> {
+        let file = self.name(file);
+        let key = file.to_lowercase();
+        let (turn, epoch) = self.shared.enter(&key, true, None)?;
+        self.shared.turn(&turn, None, cancel)?;
+        let mut state = self.shared.lock();
+        self.shared.check(&mut state);
+        self.shared.diagnostics.lock().unwrap().invalidate_file(&file);
+        let (wire, generation) = (state.wire.clone(), state.generation);
+        let entry = state.docs.entry(key.clone()).or_default();
+        let (Some(open), Some(wire)) = (entry.open.take(), wire) else {
+            return Ok(());
+        };
+        entry.ready = false;
+        let faults = entry.faults;
+        let receipt = wire.write(vec![(
+            "textDocument/didClose",
+            json!({"textDocument":{"uri":open.uri}}),
+        )]);
+        drop(state);
+        let bound = Bound {
+            wire,
+            generation,
+            open,
+            epoch,
+            faults,
+        };
+        self.commit(&key, &bound, receipt, Instant::now() + REQUEST, cancel)
+    }
+
+    /// One request bound to one revision. None: that revision or its server is gone, synchronize again.
+    fn exchange(
+        &self,
+        key: &str,
+        bound: &Bound,
+        method: &str,
+        params: Value,
+        cancel: &AtomicBool,
+    ) -> Result<Option<Result<Value>>> {
+        let request = {
+            let mut state = self.shared.lock();
+            self.shared.check(&mut state);
+            if !state.current(key, bound, cancel)? {
+                return Ok(None);
+            }
+            bound.wire.begin(method, params, Instant::now() + REQUEST)
+        };
+        let result = request.and_then(|r| {
+            bound
+                .wire
+                .finish(method, r, &|| self.shared.revoked(key, bound, cancel))
+        });
+        match &result {
+            Err(e) if e == CANCELLED && cancel.load(Ordering::Acquire) => {
+                self.fail(bound.generation, CANCELLED, false);
+                return Err(CLOSED.into());
+            }
+            Err(e) if e == DEADLINE => {
+                self.fail(bound.generation, e, true);
+                return Err(e.clone());
+            }
+            _ => {}
+        }
+        let current = self.shared.fence(key, bound, cancel);
+        self.shared.flush();
+        Ok(current?.then_some(result))
+    }
+
+    /// Bind to the revision that replaced this one, reopening the file only on a new server.
+    fn resync(&self, doc: &Document, old: &Bound, cancel: &AtomicBool) -> Result<Bound> {
+        let key = doc.file.to_lowercase();
+        {
+            let mut state = self.shared.lock();
+            self.shared.check(&mut state);
+            state.current(&key, old, cancel)?;
+            let open = state.docs.get(&key).and_then(|d| d.open.clone().filter(|_| d.ready));
+            if let (Some(open), Some(wire)) = (open, state.wire.clone()) {
+                return Ok(Bound {
+                    wire,
+                    generation: state.generation,
+                    open,
+                    ..old.clone()
+                });
+            }
+        }
+        match Document::read(&self.spec.root, &doc.file) {
+            Ok(fresh) => self.sync(&fresh, false, Some(old.epoch), cancel),
             Err(e) => {
-                self.fail(state, e.clone(), !cancel.load(Ordering::Acquire));
+                let _ = self.close(&doc.file, cancel);
                 Err(e)
             }
         }
     }
 
-    fn sync(&self, state: &mut State, doc: &Document, save: bool, cancel: &AtomicBool) -> Result<(Arc<Wire>, Open)> {
-        let wire = self.ready(state, cancel)?;
-        let key = doc.file.to_lowercase();
-        let digest = Sha256::digest(doc.text.as_bytes()).into();
-        let until = Instant::now() + REQUEST;
-        let previous = state.docs.get(&key);
-        if !save {
-            if let Some(open) = previous.filter(|d| d.digest == digest) {
-                return Ok((wire, open.clone()));
-            }
-        }
-        let (open, method, params) = if let Some(prev) = previous {
-            let next = Open {
-                uri: prev.uri.clone(),
-                digest,
-                version: prev.version + 1,
-            };
-            let params =
-                json!({"textDocument":{"uri":next.uri,"version":next.version},"contentChanges":[{"text":doc.text}]});
-            (next, "textDocument/didChange", params)
-        } else {
-            let language = self.spec.language(&doc.file).ok_or("Unsupported LSP extension")?;
-            let next = Open {
-                uri: doc.uri.clone(),
-                digest,
-                version: 1,
-            };
-            let params = json!({"textDocument":{"uri":next.uri,"languageId":language,"version":1,"text":doc.text}});
-            (next, "textDocument/didOpen", params)
-        };
-        self.diagnostics.lock().unwrap().activity(&doc.file, save);
-        if let Err(e) = wire.notify(method, params, cancel, until) {
-            state.close_epoch += 1;
-            self.fail(state, e.clone(), !cancel.load(Ordering::Acquire));
-            return Err(e);
-        }
-        state.docs.insert(key, open.clone());
-        if save {
-            wire.notify(
-                "textDocument/didSave",
-                json!({"textDocument":{"uri":open.uri}}),
-                cancel,
-                until,
-            )?;
-        }
-        Ok((wire, open))
-    }
-
-    pub fn saved(&self, doc: &Document, cancel: &AtomicBool) -> Result<()> {
-        self.sync(&mut self.state.lock().unwrap(), doc, true, cancel)
-            .map(|_| ())
-    }
-
     pub fn query(&self, doc: &Document, op: &str, pos: Value, cancel: &AtomicBool) -> Result<Value> {
         let key = doc.file.to_lowercase();
-        let (mut wire, mut open, mut generation, epoch) = {
-            let mut state = self.state.lock().unwrap();
-            let (wire, open) = self.sync(&mut state, doc, false, cancel)?;
-            (wire, open, state.generation, state.close_epoch)
-        };
-        for attempt in 0..=1 {
-            let (method, params) = parameters(op, &open.uri, &pos)?;
-            let mut request = (method, params);
+        let mut bound = self.sync(doc, false, None, cancel)?;
+        'revision: for attempt in 0..=1 {
+            if attempt != 0 {
+                bound = self.resync(doc, &bound, cancel)?;
+            }
+            let mut request = parameters(op, &bound.open.uri, &pos)?;
             let mut retries = [500, 1000, 2000].into_iter();
             loop {
-                // Bind the write to this exact URI and revision while allowing edits during the reply.
-                let mut state = self.state.lock().unwrap();
-                self.check(&mut state);
-                let current = |s: &State| {
-                    s.generation == generation && s.docs.get(&key).is_some_and(|d| d.version == open.version)
+                let Some(result) = self.exchange(&key, &bound, request.0, request.1.clone(), cancel)? else {
+                    continue 'revision;
                 };
-                let result = if current(&state) && !state.retired && state.close_epoch == epoch {
-                    let pending = wire.begin(request.0, request.1.clone(), cancel, Instant::now() + REQUEST);
-                    drop(state);
-                    let result = pending.and_then(|p| wire.finish(request.0, p, cancel));
-                    state = self.state.lock().unwrap();
-                    Some(result)
-                } else {
-                    None
-                };
-                if cancel.load(Ordering::Acquire) || state.retired || state.close_epoch != epoch {
-                    if !wire.healthy() && state.generation == generation {
-                        self.fail(&mut state, "LSP cancelled".into(), false);
-                    }
-                    return Err("LSP cancelled or document closed".into());
-                }
-                self.check(&mut state);
-                if let Some(Err(e)) = &result {
-                    if e == "LSP deadline exceeded" {
-                        return Err(e.clone());
-                    }
-                }
-                let current = state.docs.get(&key);
-                if state.generation != generation || current.is_none_or(|d| d.version != open.version) {
-                    if attempt != 0 {
-                        return Err("LSP document changed again".into());
-                    }
-                    if let (Some(next), Some(running)) = (current, &state.wire) {
-                        open = next.clone();
-                        wire = running.clone();
-                    } else {
-                        let fresh = Document::read(&self.spec.root, &doc.file)?;
-                        (wire, open) = self.sync(&mut state, &fresh, false, cancel)?;
-                    }
-                    generation = state.generation;
-                    break;
-                }
-                let reply = match result.ok_or("LSP request invalidated")? {
+                let reply = match result {
                     Err(e) if e.ends_with("(-32801)") => {
                         let delay = retries.next().ok_or(e)?;
-                        drop(state);
-                        retry_delay(&wire, delay, cancel)?;
+                        self.retry_delay(&key, &bound, delay, cancel);
                         continue;
                     }
                     other => other?,
                 };
                 retries = [500, 1000, 2000].into_iter();
+                if request.0.starts_with("callHierarchy/") {
+                    // Null from a known item means no calls. Only a missing item stays null.
+                    return Ok(if reply.is_null() { json!([]) } else { reply });
+                }
                 if request.0 != "textDocument/prepareCallHierarchy" || op == "prepareCallHierarchy" {
                     return Ok(reply);
                 }
@@ -338,32 +464,60 @@ impl Server {
                 );
             }
         }
-        Err("LSP resynchronization failed".into())
+        Err("LSP document changed again".into())
     }
 
+    /// Ends early when the next exchange would refuse or resynchronize anyway.
+    fn retry_delay(&self, key: &str, bound: &Bound, delay: u64, cancel: &AtomicBool) {
+        let until = Instant::now() + Duration::from_millis(delay);
+        let mut state = self.shared.lock();
+        while Instant::now() < until && state.current(key, bound, cancel) == Ok(true) {
+            state = self.shared.pause(state);
+        }
+    }
+
+    /// Stop for good. Requests, writes and a launch in progress give up at once; the process gets
+    /// one deadline to close, whoever still holds its wire, and is then killed with its tree.
     pub fn retire(&self) {
-        let mut state = self.state.lock().unwrap();
-        self.active.fetch_add(1, Ordering::AcqRel);
-        state.retired = true;
-        state.close_epoch += 1;
-        if let Some(wire) = state.wire.take() {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            for doc in state.docs.values() {
-                if wire
-                    .notify(
-                        "textDocument/didClose",
-                        json!({"textDocument":{"uri":doc.uri}}),
-                        &AtomicBool::new(false),
-                        deadline,
-                    )
-                    .is_err()
-                {
-                    break;
+        let deadline = Instant::now() + RETIRE;
+        {
+            let mut state = self.shared.lock();
+            if state.retired {
+                // Another caller is stopping it; only wait for that.
+                while state.phase == Phase::Stopping && Instant::now() < deadline + SETTLE {
+                    state = self.shared.pause(state);
                 }
+                return;
             }
         }
-        state.docs.clear();
-        self.diagnostics.lock().unwrap().clear_server(&self.spec.name);
+        let gone = match self.shared.retire() {
+            Some((wire, uris)) => {
+                wire.stop(uris, deadline);
+                wire.closed(deadline + SETTLE)
+            }
+            None => true,
+        };
+        let mut state = self.shared.lock();
+        while state.launching && Instant::now() < deadline {
+            state = self.shared.pause(state);
+        }
+        if gone && !state.launching {
+            state.phase = Phase::Stopped;
+        } else {
+            state.last = Some("Language server process exit is unconfirmed".into());
+        }
+        self.shared.wake();
+    }
+
+    #[cfg(test)]
+    pub fn queued(&self, file: &str) -> usize {
+        self.shared.queued(&file.to_lowercase())
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.retire();
     }
 }
 
@@ -383,19 +537,4 @@ fn parameters(op: &str, uri: &str, pos: &Value) -> Result<(&'static str, Value)>
         _ => return Err("Unknown LSP operation".into()),
     };
     Ok((method, params))
-}
-
-fn retry_delay(wire: &Wire, delay: u64, cancel: &AtomicBool) -> Result<()> {
-    let until = Instant::now() + Duration::from_millis(delay);
-    while Instant::now() < until {
-        if cancel.load(Ordering::Acquire) || !wire.healthy() {
-            return Err("LSP interrupted".into());
-        }
-        std::thread::sleep(
-            until
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_millis(20)),
-        );
-    }
-    Ok(())
 }

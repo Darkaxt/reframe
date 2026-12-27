@@ -115,10 +115,11 @@ public class TranscriptModelTests
     public void Language_feedback_replays_as_a_fold_not_a_user_request()
     {
         var model = Model(AssistantBlocks(ToolUse("s", "LSP", """{"operation":"hover","filePath":"lib.rs","line":1,"character":1}""")),
-            Result("s", "\"LSP hover · lib.rs · Orbit\\nHover available\""),
+            """{"type":"user","uuid":"r","agentLanguage":{"s":{"operation":"hover","heading":"LSP hover · lib.rs · Orbit","summary":"Hover available","resultCount":1,"fileCount":1}},"message":{"content":[{"type":"tool_result","tool_use_id":"s","content":"Read lsp-result:fixture"}]}}""",
             """{"type":"system","uuid":"d","subtype":"agent_diagnostics","message":{"role":"user","content":"<system-reminder><new-diagnostics>Found 1 new diagnostic issue in 1 file\nlib.rs: warning</new-diagnostics></system-reminder>"}}""");
         var calls = model.Items.OfType<ToolGroupItem>().SelectMany(g => g.Calls).ToList();
         Assert.Equal("hover · lib.rs", calls[0].Summary);
+        Assert.Equal("LSP hover · lib.rs · Orbit\nHover available\nRead lsp-result:fixture", calls[0].Result);
         Assert.Equal("Found 1 new diagnostic issue in 1 file", calls[1].Summary);
         Assert.Equal("Found 1 new diagnostic issue in 1 file\nlib.rs: warning", calls[1].Result);
     }

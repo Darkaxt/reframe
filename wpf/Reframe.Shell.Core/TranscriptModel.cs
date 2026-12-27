@@ -241,7 +241,7 @@ public sealed class TranscriptModel
             switch (Str(block, "type"))
             {
                 case "tool_result":
-                    AttachResult(block);
+                    AttachResult(block, root);
                     break;
                 case "text":
                     var t = Str(block, "text");
@@ -443,12 +443,16 @@ public sealed class TranscriptModel
         return lines;
     }
 
-    void AttachResult(JsonElement block)
+    void AttachResult(JsonElement block, JsonElement root)
     {
         string? id = Str(block, "tool_use_id");
         if (id is null) return;
         string text = block.TryGetProperty("content", out var c) ? ContentText(c) : "";
         bool isError = Bool(block, "is_error");
+        if (!isError && root.TryGetProperty("agentLanguage", out var metadata) && metadata.ValueKind == JsonValueKind.Object
+            && metadata.TryGetProperty(id, out var language) && language.ValueKind == JsonValueKind.Object
+            && Str(language, "heading") is { } heading && Str(language, "summary") is { } summary)
+            text = $"{heading}\n{summary}\n{text}";
         if (calls.TryGetValue(id, out var call))
         {
             call.Result = text;

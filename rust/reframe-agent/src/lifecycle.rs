@@ -80,6 +80,10 @@ impl Lifecycle {
         Ok(())
     }
 
+    pub fn retire_language(&self) {
+        self.language.close();
+    }
+
     pub fn jobs(&self) -> process::background::Jobs {
         self.jobs.clone()
     }

@@ -135,14 +135,42 @@ pub(super) struct Allowed<'a> {
     paths: Option<HashSet<String>>,
 }
 impl<'a> Allowed<'a> {
-    pub fn new(root: &'a Path, cancel: &AtomicBool) -> Result<Self, String> {
+    pub fn response(
+        root: &'a Path,
+        cancel: &AtomicBool,
+        op: &str,
+        response: &serde_json::Value,
+    ) -> Result<Self, String> {
+        let mut files = HashSet::new();
+        if op != "hover" {
+            let rows = response
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(response));
+            for row in rows {
+                for obj in [row, &row["location"], &row["from"], &row["to"]] {
+                    for key in ["uri", "targetUri"] {
+                        if let Some(raw) = obj[key].as_str() {
+                            files.insert(raw);
+                        }
+                    }
+                }
+            }
+        }
+        Self::new(root, cancel, files)
+    }
+    pub fn new<'b>(
+        root: &'a Path,
+        cancel: &AtomicBool,
+        files: impl IntoIterator<Item = &'b str>,
+    ) -> Result<Self, String> {
         let paths = if root.ancestors().any(|d| d.join(".git").try_exists().unwrap_or(true)) {
-            Some(
-                process::repo_paths(root, cancel)?
-                    .into_iter()
-                    .map(|p| p.to_lowercase())
-                    .collect(),
-            )
+            let candidates = files
+                .into_iter()
+                .filter_map(|raw| location(root, raw))
+                .filter(|file| !file.split('/').any(|p| p.eq_ignore_ascii_case(".git")))
+                .collect();
+            Some(process::lsp_visible(root, &candidates, cancel)?)
         } else {
             None
         };

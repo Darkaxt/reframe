@@ -29,7 +29,7 @@ fn powershell(root: &Path) -> PathBuf {
         .expect("PowerShell executable required for Windows stdio LSP fixture")
 }
 
-fn make_spec(root: &Path, trace: &Path, mode: &str, restarts: u64) -> Spec {
+pub(super) fn make_spec(root: &Path, trace: &Path, mode: &str, restarts: u64) -> Spec {
     let exe = powershell(root);
     Spec {
         name: "plugin:fixture:unit".into(),
@@ -56,7 +56,7 @@ fn make_spec(root: &Path, trace: &Path, mode: &str, restarts: u64) -> Spec {
     }
 }
 
-fn read_trace(trace: &Path) -> Vec<Value> {
+pub(super) fn read_trace(trace: &Path) -> Vec<Value> {
     let Ok(raw) = fs::read_to_string(trace) else {
         return Vec::new();
     };
@@ -66,7 +66,7 @@ fn read_trace(trace: &Path) -> Vec<Value> {
         .collect()
 }
 
-fn wait_for_trace(trace: &Path, timeout: Duration, predicate: impl Fn(&[Value]) -> bool) -> Vec<Value> {
+pub(super) fn wait_for_trace(trace: &Path, timeout: Duration, predicate: impl Fn(&[Value]) -> bool) -> Vec<Value> {
     let deadline = Instant::now() + timeout;
     loop {
         let events = read_trace(trace);
@@ -83,7 +83,7 @@ fn wait_for_trace(trace: &Path, timeout: Duration, predicate: impl Fn(&[Value]) 
 }
 
 #[allow(unsafe_code)]
-fn wait_process_exit(pid: u32, timeout_ms: u32) -> bool {
+pub(super) fn wait_process_exit(pid: u32, timeout_ms: u32) -> bool {
     use windows_sys::Win32::{
         Foundation::{CloseHandle, WAIT_OBJECT_0},
         System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE},

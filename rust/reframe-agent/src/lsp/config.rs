@@ -154,7 +154,6 @@ fn validate(v: &Value) -> Result<()> {
 }
 
 fn spec(root: &Path, plugin: &Plugin, name: &str, v: &Value, warnings: &mut Vec<String>) -> Result<Spec> {
-    validate(v)?;
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err("Invalid server name".into());
     }
@@ -240,6 +239,46 @@ fn spec(root: &Path, plugin: &Plugin, name: &str, v: &Value, warnings: &mut Vec<
     })
 }
 
+// Discovery is read-only. Create only the approved source's data directory, one checked component at a time.
+pub(super) fn provision(home: &Path, data: &Path) -> Result<()> {
+    let home = Path::new(document::plain(home)?);
+    let rel = data
+        .strip_prefix(home)
+        .map_err(|_| "Plugin data outside configuration home")?;
+    if rel.components().count() != 3 || !(rel.starts_with("plugins/data") || rel.starts_with("plugins/reframe-data")) {
+        return Err("Invalid plugin data directory".into());
+    }
+    let base = home.ancestors().last().ok_or("Missing local drive")?;
+    let mut path = base.to_owned();
+    for component in data
+        .strip_prefix(base)
+        .map_err(|_| "Invalid plugin drive")?
+        .components()
+    {
+        let std::path::Component::Normal(name) = component else {
+            return Err("Invalid plugin path".into());
+        };
+        if !files::normal_component(name) {
+            return Err("Invalid plugin path component".into());
+        }
+        path.push(name);
+        if path
+            .symlink_metadata()
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        {
+            match std::fs::create_dir(&path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(_) => return Err("Cannot create plugin data directory".into()),
+            }
+        }
+        if !files::existing(base, &path)?.is_dir() {
+            return Err("Invalid plugin data directory".into());
+        }
+    }
+    Ok(())
+}
+
 pub(super) fn collect(root: &Path, cat: &Catalog) -> (Vec<Spec>, Vec<String>) {
     let mut specs = Vec::<Spec>::new();
     let mut errors = cat.errors.clone();
@@ -247,7 +286,16 @@ pub(super) fn collect(root: &Path, cat: &Catalog) -> (Vec<Spec>, Vec<String>) {
         let mut declarations = serde_json::Map::new();
         for map in plugin.declarations() {
             match map {
-                Ok(Value::Object(m)) => declarations.extend(m),
+                Ok(Value::Object(m)) => {
+                    for (name, value) in m {
+                        match validate(&value) {
+                            Ok(()) => {
+                                declarations.insert(name, value);
+                            }
+                            Err(e) => errors.push(format!("{}: {e}", plugin.id)),
+                        }
+                    }
+                }
                 Err(e) => errors.push(format!("{}: {e}", plugin.id)),
                 _ => errors.push(format!("{}: invalid server map", plugin.id)),
             }

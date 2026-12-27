@@ -17,6 +17,11 @@ impl Session {
             return search::invoke(self, input, id, ui, child);
         }
         let result = self.invoke(name, input, id, ui, child, false)?;
+        if !child && name == "Bash" {
+            if let Some(file) = history::shell_edit(input) {
+                self.track_language_file(&file);
+            }
+        }
         if !child && matches!(name, "Edit" | "Write" | "NotebookEdit") && !plan::document(name, input) {
             if let Some(file) = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()) {
                 self.language_save(file, ui);

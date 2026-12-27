@@ -10,6 +10,11 @@ namespace Reframe.Shell;
 
 static class AgentLanguage
 {
+    static readonly object OfferTag = new();
+
+    /// <summary>One field of the options dialog. Required means that Save needs a non-empty answer.</summary>
+    sealed record OptionInput(string Key, string Label, bool Required, Control Control, Func<string> Read);
+
     public static bool IsCommand(string text)
     {
         var line = text.TrimStart();
@@ -23,7 +28,7 @@ static class AgentLanguage
     public static JsonNode? Show(Window owner, string thread, JsonObject view) =>
         (string?)view["kind"] == "options" ? ShowOptions(owner, thread, view) : null;
 
-    public static void ShowRecommendation(Window owner, string thread, JsonObject view, Action<JsonNode?> respond)
+    public static Action ShowRecommendation(Window owner, string thread, JsonObject view, Action<JsonNode?> respond)
     {
         var title = (string?)view["title"] ?? "LSP Plugin Recommendation";
         var plugin = (string?)view["plugin"] ?? "";
@@ -39,6 +44,7 @@ static class AgentLanguage
         {
             Owner = owner,
             Title = $"{title} — {thread}",
+            Tag = OfferTag,
             Width = 560,
             Height = 360,
             MinWidth = 380,
@@ -114,6 +120,7 @@ static class AgentLanguage
         dialog.ShowActivated = false;
         dialog.Show();
         timer.Start();
+        return () => { if (dialog.IsVisible) dialog.Close(); };
     }
 
     static JsonNode? ShowOptions(Window owner, string thread, JsonObject view)
@@ -160,6 +167,17 @@ static class AgentLanguage
         DockPanel.SetDock(info, Dock.Top);
         panel.Children.Add(info);
 
+        var notice = new TextBlock
+        {
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 12, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetLiveSetting(notice, AutomationLiveSetting.Assertive);
+        DockPanel.SetDock(notice, Dock.Bottom);
+        panel.Children.Add(notice);
+
         var form = new StackPanel();
         var scroll = new ScrollViewer
         {
@@ -169,112 +187,33 @@ static class AgentLanguage
         };
         panel.Children.Add(scroll);
 
-        var readers = new List<(string Key, Func<JsonNode?> Read)>();
+        var inputs = new List<OptionInput>();
         var passwords = new List<PasswordBox>();
-        Control? firstInput = null;
-
         foreach (var field in fields.OfType<JsonObject>())
+            if (AddOption(form, field, passwords) is { } input)
+                inputs.Add(input);
+
+        dialog.ContentRendered += (_, _) => inputs.FirstOrDefault()?.Control.Focus();
+        save.Click += (_, _) =>
         {
-            var key = (string?)field["key"];
-            if (string.IsNullOrEmpty(key)) continue;
-
-            var type = (string?)field["type"] ?? "string";
-            var label = (string?)field["title"];
-            if (string.IsNullOrEmpty(label)) label = key;
-            var description = (string?)field["description"] ?? "";
-            var required = (bool?)field["required"] == true;
-            var multiple = (bool?)field["multiple"] == true;
-            var sensitive = (bool?)field["sensitive"] == true;
-            var hasValue = (bool?)field["hasValue"] == true;
-            var value = sensitive ? "" : (string?)field["value"] ?? "";
-            var options = (field["options"] as JsonArray)?.Select(o => (string?)o).Where(s => !string.IsNullOrEmpty(s)).Cast<string>().ToArray();
-
-            var group = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
-            group.Children.Add(new TextBlock
+            if (inputs.Find(i => i.Required && i.Read().Length == 0) is { } unanswered)
             {
-                Text = required ? $"{label} *" : label,
-                FontWeight = FontWeights.SemiBold,
-                TextWrapping = TextWrapping.Wrap,
-            });
-
-            var hints = new List<string>();
-            if (description.Length > 0) hints.Add(description);
-            if (sensitive && hasValue) hints.Add("Value saved — leave blank to keep current value.");
-            else if (multiple) hints.Add("JSON array of strings, e.g. [\"a\", \"b\"].");
-            if (hints.Count > 0)
-            {
-                group.Children.Add(new TextBlock
-                {
-                    Text = string.Join(" ", hints),
-                    TextWrapping = TextWrapping.Wrap,
-                    Opacity = 0.75,
-                    Margin = new Thickness(0, 2, 0, 4),
-                });
+                notice.Text = $"{unanswered.Label} needs a value.";
+                notice.Visibility = Visibility.Visible;
+                unanswered.Control.BringIntoView();
+                unanswered.Control.Focus();
+                return;
             }
-
-            Control input;
-            Func<JsonNode?> read;
-            if (sensitive)
-            {
-                var box = new PasswordBox { MaxLength = 4096, Padding = new Thickness(6) };
-                passwords.Add(box);
-                input = box;
-                read = () => JsonValue.Create(box.Password);
-            }
-            else if (options is { Length: > 0 })
-            {
-                var combo = new ComboBox { IsEditable = false, Padding = new Thickness(6) };
-                foreach (var opt in options)
-                    combo.Items.Add(opt);
-                if (value.Length > 0 && options.Contains(value))
-                    combo.SelectedItem = value;
-                else if (required)
-                    combo.SelectedIndex = 0;
-                input = combo;
-                read = () => JsonValue.Create(combo.SelectedItem as string ?? "");
-            }
-            else if (type == "boolean")
-            {
-                var check = new CheckBox
-                {
-                    Content = label,
-                    IsThreeState = !required,
-                    IsChecked = value.Equals("true", StringComparison.OrdinalIgnoreCase) ? true
-                        : value.Equals("false", StringComparison.OrdinalIgnoreCase) ? false
-                        : required ? false : null,
-                };
-                input = check;
-                read = () => check.IsChecked switch
-                {
-                    true => JsonValue.Create("true"),
-                    false => JsonValue.Create("false"),
-                    null => JsonValue.Create(""),
-                };
-            }
-            else
-            {
-                var box = new TextBox { Text = value, MaxLength = 4096, Padding = new Thickness(6) };
-                input = box;
-                read = () => JsonValue.Create(box.Text);
-            }
-
-            AutomationProperties.SetName(input, label);
-            group.Children.Add(input);
-            form.Children.Add(group);
-            readers.Add((key, read));
-            firstInput ??= input;
-        }
-
-        dialog.ContentRendered += (_, _) => firstInput?.Focus();
-        save.Click += (_, _) => dialog.DialogResult = true;
+            dialog.DialogResult = true;
+        };
 
         try
         {
             if (dialog.ShowDialog() != true)
                 return null;
             var result = new JsonObject();
-            foreach (var (key, read) in readers)
-                result[key] = read();
+            foreach (var input in inputs)
+                result[input.Key] = JsonValue.Create(input.Read());
             return result;
         }
         finally
@@ -282,5 +221,88 @@ static class AgentLanguage
             foreach (var password in passwords)
                 password.Clear();
         }
+    }
+
+    static OptionInput? AddOption(Panel form, JsonObject field, List<PasswordBox> passwords)
+    {
+        var key = (string?)field["key"];
+        if (string.IsNullOrEmpty(key)) return null;
+
+        var label = (string?)field["title"];
+        if (string.IsNullOrEmpty(label)) label = key;
+        var description = (string?)field["description"] ?? "";
+        var range = (string?)field["range"] ?? "";
+        var required = (bool?)field["required"] == true;
+        var sensitive = (bool?)field["sensitive"] == true;
+        var keepsSaved = sensitive && (bool?)field["hasValue"] == true;
+
+        var group = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
+        group.Children.Add(new TextBlock
+        {
+            Text = required ? $"{label} *" : label,
+            FontWeight = FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap,
+        });
+
+        var hints = new List<string>();
+        if (description.Length > 0) hints.Add(description);
+        if (range.Length > 0) hints.Add(range);
+        if (keepsSaved) hints.Add("Value saved — leave blank to keep current value.");
+        else if ((bool?)field["multiple"] == true) hints.Add("JSON array of strings, e.g. [\"a\", \"b\"].");
+        if (hints.Count > 0)
+        {
+            group.Children.Add(new TextBlock
+            {
+                Text = string.Join(" ", hints),
+                TextWrapping = TextWrapping.Wrap,
+                Opacity = 0.75,
+                Margin = new Thickness(0, 2, 0, 4),
+            });
+        }
+
+        var (control, read) = OptionControl(field, label, required, sensitive);
+        if (control is PasswordBox password) passwords.Add(password);
+        AutomationProperties.SetName(control, label);
+        if (hints.Count > 0) AutomationProperties.SetHelpText(control, string.Join(" ", hints));
+        group.Children.Add(control);
+        form.Children.Add(group);
+        return new OptionInput(key, label, required && !keepsSaved, control, read);
+    }
+
+    /// <summary>The input for a field and its answer as text. An unanswered field stays visibly unset and reads as "".</summary>
+    static (Control Control, Func<string> Read) OptionControl(JsonObject field, string label, bool required, bool sensitive)
+    {
+        if (sensitive)
+        {
+            var secret = new PasswordBox { MaxLength = 4096, Padding = new Thickness(6) };
+            return (secret, () => secret.Password);
+        }
+
+        var value = (string?)field["value"] ?? "";
+        var options = (field["options"] as JsonArray)?.Select(o => (string?)o ?? "").Where(s => s.Length > 0).ToArray();
+        if (options is { Length: > 0 })
+        {
+            var combo = new ComboBox { IsEditable = false, Padding = new Thickness(6) };
+            foreach (var option in options)
+                combo.Items.Add(option);
+            if (options.Contains(value))
+                combo.SelectedItem = value;
+            return (combo, () => combo.SelectedItem as string ?? "");
+        }
+
+        if ((string?)field["type"] == "boolean")
+        {
+            // Without a value the box starts indeterminate. A click on a required one picks true or false.
+            var check = new CheckBox
+            {
+                Content = label,
+                IsThreeState = !required,
+                IsChecked = bool.TryParse(value, out var set) ? set : null,
+            };
+            return (check, () => check.IsChecked switch { true => "true", false => "false", null => "" });
+        }
+
+        var box = new TextBox { Text = value, MaxLength = 4096, Padding = new Thickness(6) };
+        return (box, () => box.Text);
     }
 }

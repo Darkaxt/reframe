@@ -50,6 +50,8 @@ struct State {
     checked: HashSet<String>,
     offered: bool,
     initialized: bool,
+    refreshing: bool,
+    notice: Option<Arc<dyn Fn(String) + Send + Sync>>,
     started: bool,
     tracked: Vec<String>,
     unavailable: Option<String>,
@@ -169,6 +171,7 @@ impl Session {
         let _ = self.refresh_language(false);
     }
     fn refresh_language(&self, restart: bool) -> Result<Catalog> {
+        self.language.0.lock().unwrap().refreshing = true;
         let result = self.catalog();
         let (specs, errors) = result
             .as_ref()
@@ -184,12 +187,16 @@ impl Session {
                 Some(i) => old.swap_remove(i),
                 None => Arc::new(Server::new(spec, state.diagnostics.clone())),
             };
+            if let Some(notice) = &state.notice {
+                server.set_notice(notice.clone());
+            }
             state.servers.push(server);
         }
         drop(state);
         for server in old {
             server.retire();
         }
+        self.language.0.lock().unwrap().refreshing = false;
         result
     }
 
@@ -202,11 +209,11 @@ impl Session {
             let doc = Document::read(&self.root, file)?;
             let response = server.query(&doc, op, json!({"line":line-1,"character":character-1}), &self.cancel)?;
             self.active()?;
-            let allowed = Allowed::new(&self.root, &self.cancel)?;
-            let output = if response.is_null() && matches!(op, "incomingCalls" | "outgoingCalls") {
-                "No call hierarchy item found at this position".to_owned()
+            let allowed = Allowed::response(&self.root, &self.cancel, op, &response)?;
+            let mut output = if response.is_null() && matches!(op, "incomingCalls" | "outgoingCalls") {
+                json!({"operation":op,"result":"No call hierarchy item found at this position","summary":"No call hierarchy item found","resultCount":0,"fileCount":0})
             } else {
-                render::format(op, &response, |u| allowed.path(u))?
+                render::project(op, &response, |u| allowed.path(u))?
             };
             let symbol = if matches!(op, "goToDefinition" | "findReferences" | "hover" | "goToImplementation") {
                 render::symbol(&doc.text, line, character)
@@ -214,13 +221,14 @@ impl Session {
                 None
             };
             let title = symbol.unwrap_or_else(|| format!("{line}:{character}"));
-            Ok(Value::String(safe(&format!(
-                "LSP {op} · {} · {title}\n{output}",
-                doc.file
-            ))))
+            output["filePath"] = json!(file);
+            output["heading"] = json!(safe(&format!("LSP {op} · {} · {title}", doc.file)));
+            Ok(output)
         })();
-        let response = self.after_tool("LSP", payload, result, None)?;
-        results::retain(self, response)
+        let mut response = self.after_tool("LSP", payload, result, None)?;
+        let body = response["result"].take();
+        response["result"] = results::retain(self, body)?;
+        Ok(response)
     }
 
     fn authorized_server(
@@ -249,10 +257,33 @@ impl Session {
         if self.language.matching(file).is_none_or(|s| !Arc::ptr_eq(&s, &server)) {
             return Err("Language server configuration changed; review again".into());
         }
+        self.active()?;
+        let data = server
+            .spec
+            .env
+            .iter()
+            .find(|(k, _)| k == "CLAUDE_PLUGIN_DATA")
+            .ok_or("Missing plugin data location")?;
+        let (home, _, _) = self
+            .plugins
+            .settings_origin
+            .as_ref()
+            .ok_or("Missing trusted settings origin")?;
+        config::provision(home, std::path::Path::new(&data.1))?;
         Ok((server, payload))
     }
 
     pub(super) fn language_save(&mut self, file: &str, ui: &mut dyn Ui) {
+        if let Some(name) = document::location(&self.root, file) {
+            let (servers, queue) = {
+                let state = self.language.0.lock().unwrap();
+                (state.servers.clone(), state.diagnostics.clone())
+            };
+            for server in servers {
+                server.invalidate(&name);
+            }
+            queue.lock().unwrap().invalidate_file(&name);
+        }
         if !ui.interactive() || !self.lsp_permitted() || self.history.plan.active {
             return;
         }
@@ -288,7 +319,8 @@ impl Session {
                     .min(Duration::from_millis(20)),
             );
         }
-        let Ok(allowed) = Allowed::new(&self.root, &self.cancel) else {
+        let candidates = queue.lock().unwrap().candidates();
+        let Ok(allowed) = Allowed::new(&self.root, &self.cancel, candidates.iter().map(String::as_str)) else {
             self.active()?;
             return ui.status(json!({"kind":"lsp_notice","seconds":8,"text":"Diagnostic delivery held: cannot verify workspace visibility"}));
         };

@@ -55,6 +55,46 @@ pub(super) fn retain(session: &Session, response: Value) -> Result<Value> {
 }
 
 impl Session {
+    pub(crate) fn language_hook(&self, payload: &Value, response: &Value) -> Value {
+        let mut projection = response.clone();
+        let envelope = self.hook_payload(payload.clone()).to_string().len() + 256;
+        let budget = crate::process::INPUT.saturating_sub(envelope);
+        if projection.to_string().len() > budget {
+            let text = response["result"].as_str().unwrap_or_default();
+            projection["result"] = Value::Null;
+            projection["previewOnly"] = json!(true);
+            projection["resultBytes"] = json!(text.len());
+            let available = budget.saturating_sub(projection.to_string().len());
+            projection["result"] = json!(preview(text, 2000.min(available / 6)));
+        }
+        projection
+    }
+
+    pub(crate) fn project_language(
+        ui: &mut dyn Ui,
+        content: &mut Value,
+        metadata: &mut Value,
+        id: &Value,
+        child: bool,
+    ) -> Result<()> {
+        if content.is_object() {
+            let body = content["result"].take();
+            let text = format!(
+                "{}\n{}\n{}",
+                content["heading"].as_str().unwrap_or_default(),
+                content["summary"].as_str().unwrap_or_default(),
+                body.as_str().unwrap_or_default()
+            );
+            ui.status(json!({"kind":"lsp_result","text":text,"metadata":content}))?;
+            if !child {
+                metadata[id.as_str().ok_or("Missing tool ID")?] = content.take();
+            }
+            *content = body;
+        } else {
+            ui.status(json!({"kind":"lsp_result","text":content}))?;
+        }
+        Ok(())
+    }
     pub(crate) fn read_lsp_result(&self, input: &Value) -> Option<Result<Value>> {
         let token = input["file_path"].as_str()?.strip_prefix(PREFIX)?;
         Some(self.read_page(token, input))
@@ -98,12 +138,15 @@ impl Session {
                 Some(part)
             })
         });
+        let mut serialized = 0;
         for (i, line) in rows.enumerate().skip(start - 1) {
-            if i - (start - 1) >= count || out.len() + line.len() > 60000 && !out.is_empty() {
+            let cost = serde_json::to_string(line).map_err(|_| "Invalid result text")?.len() + 32;
+            if i - (start - 1) >= count || serialized + cost > 56000 && !out.is_empty() {
                 out.push_str(&format!("[continue with offset {}]", i + 1));
                 break;
             }
-            out.push_str(&format!("{}\t{}\n", i + 1, preview(line, 60000)));
+            serialized += cost;
+            out.push_str(&format!("{}\t{}\n", i + 1, line));
         }
         Ok(Value::String(out))
     }
