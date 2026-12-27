@@ -1,32 +1,39 @@
 # Chat view: plan
 
 Requirements are in [the specification](chat-view-spec.md), the original's features in [the parity list](chat-view-parity.md).
-Status is in the issues of the milestones "Chat view".
+Status is in the issues of the milestones "Chat view". The Agent Client's rows are in its own milestones.
 
 | Part | Issues | Outcome |
 |---|---|---|
 | 1 Reading | #500 to #506 | Code, prose, the running turn, drafts, tasks and failures read like a finished product |
-| 2 Search | #507 to #509 | Find anything said, before compactions too, and quote it with a way back |
+| 2 Search | #507 to #509, #516 | Find anything said, before compactions too, move to it, and quote it with a way back |
 | 3 Change review | #510, #511 | See what changed in the repository and send comments back |
-| 4 The rest of t3code's chat | #704 | The parity list's remaining rows |
+| 4 Writing and sending | #704, #512 | The message box: menus, stash, links, paste, send choices |
+| 5 Media, preferences, focus and speech | #713 | Previews, diagrams, reading settings, keyboard areas, speech |
 
 Part 1 is one release. Its stages are built in this order, in one branch, and validated together: they share the same rows.
 
 | Stage | Requirements | Files |
 |---|---|---|
 | S0 Baseline and moves | R4.7 (before), R8, R9 | `ChatTimingTests`; `ChatView.Paging.cs`, `MainWindow.Layout.Resize.cs`, `ShellController.Tasks.Batch.cs`; `reframe-services` |
-| S1 Core | R1.1, R1.4, R2, R4.2, R5, R6.1, R7.2 | `Reframe.Shell.Core`: `MarkdownLite`, `CodeColors`, `TranscriptModel`, `ChatDrafts`, `Checklist`, `ChatError`, `LocalLink` |
-| S2 Rows | R3.1, R3.2, R4, R6.4 | `ChatView.Turns.cs` |
+| S1 Core | R1.1, R1.4, R2, R4.2, R5, R6.1, R6.5, R7.2 | `Reframe.Shell.Core`: `MarkdownLite`, `CodeColors`, `TranscriptReader`, `TranscriptModel`, `ChatDrafts`, `Checklist`, `ChatError`, `LocalFile` |
+| S2 Rows | R3.1, R3.2, R3.6, R3.7, R4, R6.4 | `ChatView.Turns.cs`, `ShellController.Fork.cs` |
 | S3 Rendering | R1, R2, R3.3 | `ChatView.Markdown.cs`, `ChatView.Code.cs`, `ChatView.Links.cs` |
-| S4 Box and cards | R5, R6, R7, R3.4 | `ChatView.Composer.cs`, `ChatView.Cards.cs`, settings |
+| S4 Box and cards | R5, R6, R7, R3.4 | `ChatView.Composer.cs`, `ChatView.Cards.cs`, `ShellController.Chat.cs`, `spawn_plan`, settings |
 | S5 Pictures and time | R3.4, R3.5, R4.7 (after) | capture fixture "chat", `ChatTimingTests` |
 
 ## Design
 
+- **Identity.** The model gives every item a key: the line's id and the block's place in it, or for a line without an id its place
+  in what was read; a key met twice gets a suffix. A line that comes again under its id replaces its items in place, results
+  kept. Gemini's step numbers are ids of the same kind. The reader keeps a fingerprint of the bytes before its offset, and when
+  they changed it reads again from the start.
 - **Rows.** A turn keeps a list of rows (key, content signature, element). A redraw compares keys: same key and signature keeps the
-  element, a changed signature replaces that one, new and gone keys are inserted and removed. A key is the item's id and its place
-  in that line of the transcript, so a group that gains a call is still the same row. When the next message comes, the turn's steps
-  move under "Worked for …" and are built again only when opened. This is what replaces drawing the whole last turn.
+  element, a changed signature replaces that one, new and gone keys are inserted and removed. A group is a row whose calls are
+  rows again, compared the same way while it is open: only its label changes when a call is added or ends.
+- **The end of a turn.** Your next message moves the steps' elements, as they are, under "Worked for …". The fold starts closed,
+  and open when something in it is selected or has the focus. Without a final answer the failed steps stay outside it. A
+  closed fold lets go of its elements and builds them when opened.
 - **Parser.** Lines to blocks to spans, blocks holding blocks. It stays a parser of our own: it must keep the text of
   anything it does not know. Nesting is limited to 32 levels, deeper text stays plain.
 - **Code** sits in the answer's document as an embedded block: only so can it scroll sideways and hold buttons. The document's Copy
@@ -34,9 +41,24 @@ Part 1 is one release. Its stages are built in this order, in one branch, and va
 - **Colours** come from TextMateSharp 3.0.2 with its grammars: managed code only, no native library, VS Code's own grammars.
   A lexer of our own would be smaller, but wrong in strings, templates and embedded languages, and one more thing to maintain per language. The
   grammars load on first use, so a session without code pays nothing.
-- **Drafts** are one small file per thread under the profile, written whole and then moved, half a second after the last key and at
-  once when the tile or Reframe closes. Files of threads that no longer exist go at the start.
-- **Checklist** is read from the whole transcript off the UI thread, once, with a byte filter for its tools, then from what is added.
+- **Drafts** have one owner, the controller, keyed by thread. A tile shows the draft and reports each edit; it holds nothing of its
+  own, so closing one in any order loses nothing. An edit raises the draft's revision and marks it dirty: it is written
+  half a second after the last key, and at most one second after the first unwritten one. One worker writes, in order, each file
+  whole and then moved; a write for an older revision or a retired thread is dropped. Files of unknown threads go only after the
+  state was loaded with success. The idle end and the deletion of finished runs ask this owner, not the tiles.
+- **What a draft holds:** text, caret, the message set aside while you walk the sent ones, the files you added (by the button, a
+  paste or a drop; forgotten when their path leaves the text), and the messages that wait for confirmation, each with its state.
+- **Sending** returns *not written* (refused, or the connection was closed before the paste), *uncertain* (anything after the paste
+  began) or *written*. Confirmed is a separate event: an idle thread turns busy (the client's own prompt hook, as Reframe's
+  messages use today), or the transcript shows the message, after the number of equal ones there were before. Commands (`/`, `!`)
+  start no turn: their own transcript line confirms them, else they stay "sent" without a claim. A written message not confirmed in
+  two minutes becomes uncertain. Nothing is sent twice by itself.
+- **Failures of a send** are kept with the draft, so they outlive a dismissed card and a restart.
+- **Checklist** is read from the whole joined transcript off the UI thread, then from what is added. Lines pass a byte filter for the
+  tools' names or for the id of a call that still waits for its result; a change counts when its result came without an error.
+  A read belongs to one conversation: another conversation, or a rewrite, starts a new one and an old read publishes nothing.
+- **Files.** `LocalFile` sorts a path by its text alone (local, relative, network, device, WSL, web) before anything touches the
+  disk. Existence, size and decoding run off the UI thread; pictures are decoded at the shown size, at most 40 MB of file.
 - **Working time** is one text element that changes; the one-second timer runs only while the session works.
 
 ## Options not taken
@@ -45,14 +67,28 @@ Part 1 is one release. Its stages are built in this order, in one branch, and va
 - Drawing the chat in a web view: ruled out for this product.
 - Colouring in the Rust host: a process hop for each block, for a result only the view needs.
 
-## Unproven, and what proves each
+## What was unproven
 
-| Assumption | Probe |
+| Assumption | Outcome or probe |
 |---|---|
-| Pasting `! command` into Claude Code switches it to its shell mode | A throwaway thread before S4; if not, the button writes a request instead |
-| TextMateSharp's managed engine is fast enough and small enough in the published app | A test that colours 2,000 lines of C# and TypeScript, and the package size in CI, in S1 |
-| A selection keeps its text across an embedded block | A WPF test of the Copy text in S3 |
-| The client writes "TaskCreate", "TaskUpdate" and "TodoWrite" as expected | Fixtures from the client's documented input; a throwaway thread's transcript before S1 closes |
+| Pasting `! command` into Claude Code switches it to its shell mode | **Proven** on the installed client: the prompt shows "! for shell mode" and the command without its mark |
+| The client writes a checklist as expected | **Partly wrong.** Current clients offer no list unless started with `CLAUDE_CODE_ENABLE_TODO_TOOLS`: hence R7.5. With it, `TaskCreate` and `TaskUpdate` and their results were recorded and are the fixtures. No saved thread holds a list, and Gemini's client has none |
+| TextMateSharp is fast enough and small enough | S1, in CI: 2,000 lines of C# and TypeScript, one line of 20,000 characters, the first use, a chat without code (nothing loads), the package size |
+| A selection keeps its text across an embedded block | S3, a WPF test before the rest of S3: by mouse and keyboard, both directions, after the colours came and after wrap changed; Copy and "Add to chat" share one function. If it fails, code becomes a paragraph of the document with its header above it |
+| Thousands of unfinished marks | S1: time and text kept, for each mark |
+
+## Tests of the risky parts
+
+- **Drafts** (fake clock, held writes): typing without a pause, then a crash; two tiles closed in both orders; a send confirmed after
+  a newer edit in the other window; Up with a hidden draft; fork; a run that exits with its chat never opened; archive and delete
+  while a write waits. Each asserts the exact text that survives.
+- **Sending:** refused before writing; closed after the paste; written but never taken; an equal message confirmed late; a newer draft.
+- **Rows**, from the file to the screen: the same id with new text; the end replaced at equal length; two lines without ids; a call
+  added to and finished in a group of 400 while a sibling is selected; then an interruption and the next message.
+- **Checklist:** a refused completion, a deletion, a new list, a subagent's list, a result in a later read, history moved between two
+  reads; read in parts and at once give the same.
+- **Files** (a recording adapter, no real network or launch): the paths of review focus 3, a relative path in a WSL thread, a missing
+  added file, the same path only typed, a huge picture.
 
 ## Review focus
 
