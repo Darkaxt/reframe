@@ -12,7 +12,7 @@ public static class TranscriptFork
     {
         var at = -1;
         for (var i = 0; i < lines.Count && at < 0; i++)
-            if (Field(lines[i], "uuid") == uuid) at = i;
+            if (lines[i].Contains(uuid, StringComparison.Ordinal) && Field(lines[i], "uuid") == uuid) at = i;
         if (at < 0) return null;
         var kept = lines.Take(before ? at : at + 1).Where(l => !string.IsNullOrWhiteSpace(l)).ToList();
         // A tool call without its result cannot be resumed: drop trailing assistant lines that still wait for one.
@@ -26,6 +26,20 @@ public static class TranscriptFork
             kept.RemoveAt(kept.Count - 1);
         }
         return [.. kept.Select(l => l.Replace(oldSessionId, newSessionId, StringComparison.Ordinal))];
+    }
+
+    /// <summary>Whether the lines hold anything said yet: without it there is nothing to resume.</summary>
+    public static bool Speaks(IEnumerable<string> lines) => lines.Any(l => Field(l, "type") is "user" or "assistant");
+
+    /// <summary>What you wrote in the message, as you would type it again (pictures are not in the record).</summary>
+    public static string TextOf(IReadOnlyList<string> lines, string uuid)
+    {
+        if (lines.FirstOrDefault(l => l.Contains(uuid, StringComparison.Ordinal) && Field(l, "uuid") == uuid) is not { } line) return "";
+        var model = new TranscriptModel();
+        model.Append([line]);
+        if (model.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } said) return "";
+        var text = ClientCommand.Parse(said.Text)?.Text ?? said.Text;
+        return string.Join('\n', text.Split('\n').Where(l => l.Trim() != "[image]")).Trim();
     }
 
     static string? Field(string line, string name)

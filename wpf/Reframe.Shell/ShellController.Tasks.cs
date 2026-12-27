@@ -299,7 +299,7 @@ sealed partial class ShellController
         var waiting = pendingRuns.Values.Select(r => r.Task.TargetThreadId).ToHashSet();
         var done = State.Sessions.Values.Where(r => !runThreadsDeleted.Contains(r.Id) && ScheduledTasks.IsRunThread(r, tasks)
             && !Runs(r.Id) && !startsPending.Contains(r.Id) && !startErrors.ContainsKey(r.Id) && !waiting.Contains(r.Id)
-            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id)
+            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id) && !Drafts.Holds(r.Id)
             && !windows.Values.Any(w => w.IsIn(r.Id))).Select(r => r.Id).ToList();
         if (done.Count == 0) return;
         foreach (var id in done)
@@ -843,47 +843,6 @@ sealed partial class ShellController
         TasksChanged?.Invoke();
         var tell = delivered ? task.NotificationPolicy == "all" : true;
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);
-    }
-
-    /// <summary>A message the user wrote in the chat view: typed into the running thread as Reframe's own messages are.</summary>
-    public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own)
-    {
-        var running = Runs(sessionId);
-        // Declined before anything changes (the pause and its Continue stay as they are; the chat view keeps the text):
-        // the shell stops, or Reframe is typing a message into the thread right now.
-        if (Quitting || running && own is not null && InputGuard.Held(sessionId))
-        {
-            TaskLog($"chat: {text.Length} characters to {sessionId} not sent: {(Quitting ? "the shell stops" : "Reframe is typing a message into it")}");
-            return false;
-        }
-        chatSentAt[sessionId] = DateTimeOffset.Now;
-        TakenOver(sessionId);
-        SetPaused(sessionId, false, "the user wrote to it in the chat view");
-        var sent = false;
-        if (running && own is not null)
-        {
-            // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter). A quit
-            // waits until the Enter is written, as for any message being written.
-            writesBeforeEnter++;
-            try
-            {
-                await own.PasteAsync(text);
-                await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-                await own.WriteInputAsync("\r");
-                sent = true;
-            }
-            catch (Exception e)
-            {
-                TaskLog($"chat: writing to {sessionId} failed: {e.Message}");
-            }
-            finally
-            {
-                WriteEntered();
-            }
-        }
-        else if (running) sent = await TypeIntoAsync(sessionId, text, queued: false);
-        TaskLog($"chat: {text.Length} characters to {sessionId}: {(sent ? "typed" : running ? "typing failed" : "not running")}");
-        return sent;
     }
 
     /// <summary>Types the text into the thread (a bracketed paste, then Enter a moment later), through a view of its own.

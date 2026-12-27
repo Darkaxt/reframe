@@ -49,7 +49,7 @@ public class TranscriptDiffTests
             """{"type":"user","uuid":"r","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":"ok"},{"type":"tool_result","tool_use_id":"f","is_error":true,"content":"String to replace not found"}]}}""",
         ]);
         var calls = m.Items.OfType<ToolGroupItem>().SelectMany(g => g.Calls).ToList();
-        Assert.Equal((200, 150, 150, true), (calls[0].Diff.Count, calls[0].Added, calls[0].Removed, calls[0].Succeeded));
+        Assert.Equal((300, 150, 150, true), (calls[0].Diff.Count, calls[0].Added, calls[0].Removed, calls[0].Succeeded));
         Assert.False(calls[1].Succeeded);
     }
 }

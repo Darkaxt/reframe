@@ -20,15 +20,29 @@ sealed partial class ShellController
         }
         var newId = Guid.NewGuid().ToString();
         List<string>? cut;
+        string mine;
         try
         {
-            var lines = await Task.Run(() =>
+            (cut, mine) = await Task.Run(() =>
             {
-                using var stream = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-                using var reader = new StreamReader(stream);
-                return reader.ReadToEnd().Split('\n');
+                static List<string> Lines(Stream stream)
+                {
+                    using var reader = new StreamReader(stream);
+                    List<string> lines = [];
+                    while (reader.ReadLine() is { } line) lines.Add(line);
+                    return lines;
+                }
+                var lines = Lines(new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
+                var kept = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
+                // From before the last compaction: those lines are in the history beside it, which can be large.
+                if ((kept is null || !TranscriptFork.Speaks(kept)) && File.Exists(TranscriptHistory.FileOf(source)))
+                {
+                    lines = Lines(TranscriptHistory.Open(source));
+                    kept = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
+                }
+                return (kept, before ? TranscriptFork.TextOf(lines, uuid) : "");
             });
-            cut = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
+            if (cut is not null && !TranscriptFork.Speaks(cut)) cut = [];
             if (cut is { Count: > 0 })
                 await File.WriteAllLinesAsync(Path.Combine(Path.GetDirectoryName(source)!, newId + ".jsonl"), cut);
         }
@@ -37,7 +51,9 @@ sealed partial class ShellController
             Log($"fork failed: {e.Message}");
             return null;
         }
-        if (cut is not { Count: > 0 })
+        // Before the first message there is nothing to resume: a new thread, with that message in its box.
+        var fresh = cut is { Count: 0 } && mine.Length > 0;
+        if (cut is null || cut.Count == 0 && !fresh)
         {
             SetStatus(Status + " (fork: nothing to continue from there)");
             return null;
@@ -48,7 +64,7 @@ sealed partial class ShellController
             ClaudeSessionId = newId,
             Cwd = record.Cwd,
             Name = (record.Name ?? "thread") + " (fork)",
-            Used = true,
+            Used = !fresh,
             CreatedAt = Now(),
             LastActiveAt = Now(),
             Launch = new LaunchOptions
@@ -58,10 +74,11 @@ sealed partial class ShellController
             },
         };
         State.Sessions[copy.Id] = copy;
+        if (mine.Length > 0) Drafts.Put(copy.Id, mine);
         window.PlaceSession(copy.Id, null);
         Saved();
         Log($"fork: {sessionId} at {uuid} ({(before ? "before" : "after")}) -> {copy.Id}");
-        await StartOrTakeOverAsync(copy.Id, "resume", windowId);
+        await StartOrTakeOverAsync(copy.Id, fresh ? "new" : "resume", windowId);
         return copy.Id;
     }
 }

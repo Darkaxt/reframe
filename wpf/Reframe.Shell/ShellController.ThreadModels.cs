@@ -36,11 +36,19 @@ sealed partial class ShellController
         if (matches.Count > 1) return "not changed: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
         var target = matches[0];
         if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread, State.Sessions)) return "not changed: only the thread it is listed under (its opener unless the user moved it) or the manager thread changes its model";
-        var gemini = target.Launch.Provider == "gemini";
         var (newModel, newEffort, refusal) = ThreadModelChange.Check(target.Launch.Provider ?? "chatgpt", model, effort, ModelCatalog.Current);
-        if (refusal is not null) return "not changed: " + refusal;
-        var change = new ModelChange(askerId, name, newModel, newEffort,
-            seenModels.GetValueOrDefault(target.Id) ?? target.Launch.Model, seenEfforts.GetValueOrDefault(target.Id) ?? target.Launch.Effort);
+        return refusal is not null ? "not changed: " + refusal : ChangeModel(target, askerId, name, newModel, newEffort);
+    }
+
+    /// <summary>Gives the thread another model or effort, checked before: the record at once, its running client once idle.</summary>
+    /// <param name="askerId">The thread to tell when it reached the client; "" for the user, who sees it in the tile.</param>
+    string ChangeModel(SessionRecord target, string askerId, string name, string? newModel, string? newEffort)
+    {
+        var gemini = target.Launch.Provider == "gemini";
+        // An earlier change its client was not told of yet goes along: a model and then an effort are both given.
+        var before = modelChanges.GetValueOrDefault(target.Id) is { Applied: false } waiting ? waiting : null;
+        var change = new ModelChange(askerId, name, newModel ?? before?.Model, newEffort ?? before?.Effort,
+            before?.OldModel ?? seenModels.GetValueOrDefault(target.Id) ?? target.Launch.Model, before?.OldEffort ?? seenEfforts.GetValueOrDefault(target.Id) ?? target.Launch.Effort);
         if (newModel is not null)
         {
             target.Launch.Model = newModel;

@@ -81,7 +81,7 @@ public static partial class MarkdownLite
                 plain.Append(decoded == "\0" ? entity.Value : decoded);
                 i += entity.Length;
             }
-            else if (c == '<' && Break().Match(text, i) is { Success: true } br)
+            else if (c == '<' && !tagsAreText && Break().Match(text, i) is { Success: true } br)
             {
                 plain.Append('\n');
                 i += br.Length;

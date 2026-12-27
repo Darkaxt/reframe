@@ -1,8 +1,9 @@
 using System.Globalization;
 using System.IO;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
-using System.Windows.Documents;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Threading;
@@ -10,333 +11,269 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>The chat view of a thread, laid out as Codex lays out a thread: your messages as bubbles on the right, each turn's
-/// work folded under "Worked for …" (the newest turn's left open) with the final answer open, steps as muted one-line rows that open to the command and its
-/// output, markdown in the answers, a card of the files edited, and a rounded message box with a + button and the permission
-/// mode. It reads the transcript file the CLI writes; the message box types into the running session. Rebuilt when the
-/// transcript grew, at most once a second while shown.</summary>
+/// <summary>The chat view of a thread: your messages on the right, each turn's work folded under "Worked for …" (the newest
+/// turn's left open) with its answer open, steps as muted rows that open to the command and its output, and the message box.
+/// It reads the transcript file the client writes; what you send is typed into the running session.
+/// Beside this file: Turns (the rows), Markdown, Code, Links (what they show), Paging (long conversations and the timeline),
+/// Cards (what stands above the box), Composer (the box), Side (the column at the right), Elements (the small parts).</summary>
 sealed partial class ChatView : Border
 {
-    const int MaxItems = 400;
-    const int MaxResult = 6000;
-    static Brush B(string key) => (Brush)Application.Current.FindResource(key);
-    static Style S(string key) => (Style)Application.Current.FindResource(key);
-
-    // The conversation, as the session record has it now (a Gemini thread's changes once agy names its own).
-    readonly Func<string> conversation;
-    readonly Func<string?> providerOf;
-    string claudeSessionId => conversation();
-    string? pathFor;
+    readonly ChatThread thread;
+    /// <summary>The transcript to read instead of the thread's own (a test, a capture).</summary>
+    internal string? Transcript { get; init; }
+    string? pathFor, path;
     TranscriptModel model = new();
+    TranscriptTail tail = new();
     // Lazy loading: the view holds a window of the transcript, [start, offset). It starts with the last InitialTail bytes;
     // scrolling to the top loads Chunk more before it and scrolling to the bottom of a window that is not the end loads Chunk
     // more after it, off the UI thread, whole turns where the index knows them. A window over MaxWindow lets go of its far
     // end. While "attached" the window ends at the transcript's end and follows it as it grows; the timeline's jumps and
     // the far-end trimming detach it, and "Jump to latest" (or sending a message) brings it back.
     const int InitialTail = 512 * 1024, Chunk = 1024 * 1024, MaxWindow = 4 * 1024 * 1024;
-    long start = -1;
-    bool loadingEarlier;
-    bool attached = true;
+    long start = -1, offset;
+    bool loadingEarlier, attached = true;
+    // You are at the end, and stay there as it grows. Opening a row there ends it: the row must not run away from you.
+    bool following = true;
     // The turns of the whole transcript (the timeline), built on first need, then kept up to date as the file grows.
     TranscriptIndex index = new();
     bool indexing, indexWanted;
-    readonly Button later;
-    readonly Button latest;
+
+    readonly StackPanel turnRows = new(), waitingRows = new();
+    readonly RowList turnList, waitingList;
+    readonly TextBlock note = Note("");
+    readonly TextBlock workingLine = Text("");
+    readonly StackPanel rows = new() { Margin = new Thickness(0, 8, 0, 12) };
+    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    readonly Button earlier, later, latest;
     readonly Border timelineCard;
     readonly ListBox timelineList;
     readonly TextBox timelineFilter;
     readonly TextBlock timelineCount;
-    bool timelineOpen;
-    string timelineSignature = "";
-    sealed record TimelineRow(string When, string Text, long Offset);
-    readonly StackPanel turnRows = new();
-    // Each turn is drawn once and kept while it does not change: a growing transcript redraws only its last turn.
-    readonly List<(string Signature, StackPanel Panel)> rendered = [];
-    TextBlock? note;
-    readonly Button earlier;
-    readonly StackPanel rows = new() { Margin = new Thickness(0, 8, 0, 12), MaxWidth = 860 };
-    readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
+    readonly TextBlock titleText = Text("", "textBrush", "Text13");
     readonly DispatcherTimer timer;
-    readonly Dictionary<string, bool> open = [];
-    readonly Func<IReadOnlyList<(string Name, string Detail)>> scheduled;
-    readonly Button stopButton;
-    readonly Func<string> sessionStatus;
-    // Shown while the session waits for you in the terminal (a permission prompt or a question): those are answered there.
-    readonly Border waitingBar = new()
-    {
-        BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10), Padding = new Thickness(12, 6, 6, 6), Margin = new Thickness(16, 4, 28, 0),
-        MaxWidth = 860, Visibility = Visibility.Collapsed,
-    };
-    readonly Action<string, bool> fork;
-    readonly List<string> history = [];
-    int historyAt = -1;
-    // The message Up or Down put in the box, and what you had written there before: Down past the newest one gives it back.
-    string recalled = "", unsent = "";
-    readonly Border side = new() { Width = 300, Visibility = Visibility.Collapsed, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14), Margin = new Thickness(0, 6, 18, 14), VerticalAlignment = VerticalAlignment.Top };
-    readonly StackPanel sideRows = new() { Margin = new Thickness(16, 8, 16, 14) };
-    readonly HashSet<string> sideAll = [];
-    static bool sideOpen;
-    string sideSignature = "";
-    // Messages sent from the box that the transcript has not shown yet: drawn dimmed at the end, "Waiting for the session…", until it does.
-    readonly List<(string Text, int Baseline, DateTime At)> pending = [];
-    UIElement? pendingView;
-    string? path;
-    long offset;
+    List<ChatTurn> turns = [];
+    bool working;
 
-    public ChatView(Func<string> claudeSessionId, Func<string, Task<bool>> send, Func<string> permission, Action<FrameworkElement> permissionMenu,
-        Func<IReadOnlyList<(string Name, string Detail)>> scheduled, Func<string> model, Action interrupt, Action<string, bool> fork, Func<string> title, Func<string?> provider,
-        Func<string> sessionStatus, Action showTerminal, Func<string?>? effort = null)
+    public ChatView(ChatThread thread)
     {
-        conversation = claudeSessionId;
-        providerOf = provider;
-        this.sessionStatus = sessionStatus;
-        this.fork = fork;
-        this.scheduled = scheduled;
+        this.thread = thread;
+        (turnList, waitingList, cardList) = (new RowList(turnRows), new RowList(waitingRows), new RowList(cards));
         Background = B("terminalBrush");
-        var (composer, input, mode, modelChip, stop) = BuildComposer(send, permission, permissionMenu, model, interrupt, provider, effort);
-        stopButton = stop;
         var layout = new DockPanel();
-        DockPanel.SetDock(composer, Dock.Bottom);
-        layout.Children.Add(composer);
-        waitingBar.Background = B("surfaceBrush");
-        waitingBar.BorderBrush = B("accentBrush");
-        var openTerminal = new Button
+        composer = BuildComposer();
+        foreach (var bottom in new FrameworkElement[] { composer, cards })
         {
-            Style = S("IconButton"), Width = double.NaN, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Answer it in the terminal",
-            Content = new TextBlock { Text = "Open the terminal", Style = S("Text12"), Foreground = B("textBrush"), Margin = new Thickness(10, 2, 10, 2) },
-        };
-        openTerminal.Click += (_, _) => showTerminal();
-        var waitingRow = new DockPanel();
-        DockPanel.SetDock(openTerminal, Dock.Right);
-        waitingRow.Children.Add(openTerminal);
-        waitingRow.Children.Add(new TextBlock
-        {
-            Text = "The session is waiting for you in the terminal: a permission prompt or a question.", Style = S("Text13"), Foreground = B("textBrush"),
-            TextWrapping = TextWrapping.Wrap, VerticalAlignment = VerticalAlignment.Center,
-        });
-        waitingBar.Child = waitingRow;
-        DockPanel.SetDock(waitingBar, Dock.Bottom);
-        layout.Children.Add(waitingBar);
-        scroll.Content = rows;
-        (earlier, later, latest) = BuildPaging();
-        rows.Children.Add(earlier);
-        rows.Children.Add(turnRows);
-        rows.Children.Add(later);
-        (timelineCard, timelineList, timelineFilter, timelineCount) = BuildTimeline();
-        // A selection in a message gets an "Add to chat" button: the selected text goes into the message box as a quote.
-        var addButton = new Button { Style = S("IconButton"), Width = double.NaN, Content = new TextBlock { Text = "Add to chat", Style = S("Text12"), Margin = new Thickness(10, 0, 10, 0) } };
-        var addPopup = new System.Windows.Controls.Primitives.Popup
-        {
-            StaysOpen = false, AllowsTransparency = true, PlacementTarget = rows, Placement = System.Windows.Controls.Primitives.PlacementMode.Relative,
-            Child = new Border { Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = addButton },
-        };
-        var picked = "";
-        addButton.Click += (_, _) =>
-        {
-            addPopup.IsOpen = false;
-            var quote = string.Join("\n", picked.Trim().Split('\n').Select(l => "> " + l.TrimEnd('\r'))) + "\n";
-            input.Text = (input.Text.Length > 0 && !input.Text.EndsWith('\n') ? input.Text + "\n" : input.Text) + quote;
-            input.Focus();
-            input.CaretIndex = input.Text.Length;
-        };
-        rows.AddHandler(UIElement.MouseLeftButtonUpEvent, new MouseButtonEventHandler((_, e) =>
-        {
-            if (e.OriginalSource is not DependencyObject source) return;
-            for (DependencyObject? at = source; at is not null; at = at is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(at) : LogicalTreeHelper.GetParent(at))
-                if (at is RichTextBox box)
-                {
-                    picked = box.Selection.Text;
-                    if (picked.Trim().Length == 0) return;
-                    var where = e.GetPosition(rows);
-                    addPopup.HorizontalOffset = Math.Max(0, where.X - 40);
-                    addPopup.VerticalOffset = Math.Max(0, where.Y - 38);
-                    addPopup.IsOpen = true;
-                    return;
-                }
-        }), true);
-        side.BorderBrush = B("borderBrush");
-        side.Background = B("surfaceBrush");
-        side.Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = sideRows };
-        side.HorizontalAlignment = HorizontalAlignment.Right;
-        side.Effect = new System.Windows.Media.Effects.DropShadowEffect { BlurRadius = 24, ShadowDepth = 4, Opacity = 0.45, Color = Colors.Black };
-        var more = new Button
-        {
-            Style = S("IconButton"), Width = 28, Height = 28, ToolTip = "More",
-            Content = new TextBlock { Text = "\uE712", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush") },
-        };
-        more.Click += (_, _) =>
-        {
-            var menu = ShellMenus.Build([new MenuSpec("normal", "Copy conversation", Action: "copy"), new MenuSpec("normal", "Copy session id", Action: "id")], _ => true, action =>
-            {
-                try
-                {
-                    Clipboard.SetText(action == "id" ? this.claudeSessionId : string.Join("\n\n", this.model.Items.Select(i => i switch
-                    {
-                        UserMessageItem u => "You: " + u.Text,
-                        AssistantTextItem a => a.Text,
-                        _ => "",
-                    }).Where(t => t.Length > 0)));
-                }
-                catch (System.Runtime.InteropServices.COMException) { }
-            });
-            menu.PlacementTarget = more;
-            menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
-            menu.IsOpen = true;
-        };
-        var titleText = new TextBlock { Text = title(), Style = S("Text13"), Foreground = B("textBrush"), FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        var toggle = new Button
-        {
-            Style = S("IconButton"), Width = 28, Height = 28, ToolTip = "Scheduled tasks, changes, subagents and sources",
-            Content = new TextBlock { Text = "\uE8A0", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush") },
-        };
-        System.Windows.Automation.AutomationProperties.SetName(toggle, "Side column");
-        toggle.Click += (_, _) =>
-        {
-            sideOpen = !sideOpen;
-            if (sideOpen) ShowTimeline(false);
-            side.Visibility = sideOpen ? Visibility.Visible : Visibility.Collapsed;
-            sideSignature = "";
-            RefreshSide();
-        };
-        var timelineToggle = new Button
-        {
-            Style = S("IconButton"), Width = 28, Height = 28, ToolTip = "Timeline of your messages: jump to any point of the conversation",
-            Content = new TextBlock { Text = "\uE81C", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush") },
-        };
-        System.Windows.Automation.AutomationProperties.SetName(timelineToggle, "Timeline");
-        timelineToggle.Click += (_, _) => ShowTimeline(!timelineOpen);
-        var header = new DockPanel { Margin = new Thickness(16, 6, 10, 2) };
-        DockPanel.SetDock(toggle, Dock.Right);
-        DockPanel.SetDock(timelineToggle, Dock.Right);
-        DockPanel.SetDock(more, Dock.Right);
-        header.Children.Add(toggle);
-        header.Children.Add(timelineToggle);
-        header.Children.Add(more);
-        header.Children.Add(titleText);
+            DockPanel.SetDock(bottom, Dock.Bottom);
+            layout.Children.Add(bottom);
+        }
+        var header = Header();
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
-        // The card floats over the conversation (the conversation keeps its width and its scroll bar).
-        var stage = new Grid();
-        stage.Children.Add(scroll);
-        stage.Children.Add(side);
-        stage.Children.Add(timelineCard);
-        stage.Children.Add(latest);
+        (earlier, later, latest) = BuildPaging();
+        workingLine.Margin = new Thickness(0, 6, 16, 6);
+        workingLine.Visibility = note.Visibility = Visibility.Collapsed;
+        foreach (var part in new UIElement[] { earlier, note, turnRows, workingLine, waitingRows, later }) rows.Children.Add(part);
+        scroll.Content = rows;
+        (timelineCard, timelineList, timelineFilter, timelineCount) = BuildTimeline();
+        BuildSide();
+        AddToChat();
+        TakeDrops();
+        // The cards float over the conversation: it keeps its width and its scroll bar.
+        var stage = new Grid { Children = { scroll, side, timelineCard, latest } };
         stage.SizeChanged += (_, e) => side.MaxHeight = timelineCard.MaxHeight = Math.Max(120, e.NewSize.Height - 20);
         layout.Children.Add(stage);
         Child = layout;
-        timer = new DispatcherTimer(TimeSpan.FromSeconds(1), DispatcherPriority.Background, (_, _) =>
-        {
-            Refresh(false);
-            RefreshSide();
-            UpdateWorking();
-        }, Dispatcher);
+        timer = new DispatcherTimer(DispatcherPriority.Background, Dispatcher) { Interval = Idle };
+        timer.Tick += (_, _) => Look();
         IsVisibleChanged += (_, _) =>
         {
-            if (IsVisible)
+            if (!IsVisible)
             {
-                ((TextBlock)mode.Content).Text = StateValues.PermissionLabel(permission()) + " " + Chevron;
-                titleText.Text = title();
-                ((TextBlock)modelChip.Content).Text = ModelNames.Label(model()) + " " + Chevron;
-                side.Visibility = sideOpen && !timelineOpen ? Visibility.Visible : Visibility.Collapsed;
-                Refresh(false);
-                RefreshSide();
-                timer.Start();
+                timer.Stop();
+                return;
             }
-            else timer.Stop();
+            side.Visibility = sideOpen && !timelineOpen ? Visibility.Visible : Visibility.Collapsed;
+            FindMissingFiles();
+            Look();
+            timer.Start();
         };
+        FollowDraft();
+        ShowDraft();
     }
 
-    const string Chevron = "\u2304";
+    static readonly TimeSpan Idle = TimeSpan.FromSeconds(5), Busy = TimeSpan.FromSeconds(1);
+
+    DockPanel Header()
+    {
+        titleText.FontWeight = FontWeights.SemiBold;
+        var more = HeaderButton("\uE712", "More", "More");
+        more.Click += (_, _) =>
+        {
+            var menu = ShellMenus.Build([new MenuSpec("normal", "Copy conversation", Action: "copy"), new MenuSpec("normal", "Copy session id", Action: "id")], _ => true, action =>
+                ToClipboard(action == "id" ? thread.Conversation() : string.Join("\n\n", model.Items.Select(i => i switch
+                {
+                    UserMessageItem u => "You: " + (ClientCommand.Parse(u.Text)?.Text ?? u.Text),
+                    AssistantTextItem a => a.Text,
+                    _ => "",
+                }).Where(t => t.Length > 0))));
+            menu.PlacementTarget = more;
+            menu.Placement = PlacementMode.Bottom;
+            menu.IsOpen = true;
+        };
+        var toggle = HeaderButton("\uE8A0", "Side column", "Scheduled tasks, changes, subagents and sources");
+        toggle.Click += (_, _) => ToggleSide();
+        var timeline = HeaderButton("\uE81C", "Timeline", "Timeline of your messages: jump to any point of the conversation");
+        timeline.Click += (_, _) => ShowTimeline(!timelineOpen);
+        var header = new DockPanel { Margin = new Thickness(16, 6, 10, 2) };
+        foreach (var button in new[] { toggle, timeline, more })
+        {
+            DockPanel.SetDock(button, Dock.Right);
+            header.Children.Add(button);
+        }
+        header.Children.Add(titleText);
+        return header;
+    }
+
+    /// <summary>A selection made with the mouse gets an "Add to chat" button: the text goes in the message box as a quote.</summary>
+    void AddToChat()
+    {
+        var picked = "";
+        Popup popup = null!;
+        var add = Word("Add to chat", () =>
+        {
+            popup.IsOpen = false;
+            Quote(picked);
+        }, brush: "textBrush");
+        popup = new Popup
+        {
+            StaysOpen = false, AllowsTransparency = true, PlacementTarget = rows, Placement = PlacementMode.Relative,
+            Child = new Border { Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(2), Child = add },
+        };
+        rows.AddHandler(MouseLeftButtonUpEvent, new MouseButtonEventHandler((_, e) =>
+        {
+            for (var at = e.OriginalSource as DependencyObject; at is not null; at = Above(at))
+                if (at is RichTextBox { Selection.IsEmpty: false } box)
+                {
+                    picked = TextOf(box.Selection.Start, box.Selection.End);
+                    if (picked.Trim().Length == 0) return;
+                    var where = e.GetPosition(rows);
+                    (popup.HorizontalOffset, popup.VerticalOffset) = (Math.Max(0, where.X - 40), Math.Max(0, where.Y - 38));
+                    popup.IsOpen = true;
+                    return;
+                }
+        }), true);
+    }
+
+    // ---------- the transcript ----------
 
     string? Find()
     {
-        var id = claudeSessionId;
+        if (Transcript is not null) return path = Transcript;
+        var id = thread.Conversation();
         if (pathFor != id && path is not null)
         {
-            // Another conversation: read it from its start.
+            // Another conversation: read it from its end.
             path = null;
             index = new TranscriptIndex();
             indexWanted = false;
-            attached = true;
+            attached = following = true;
             timelineSignature = "";
-            if (start >= 0)
-            {
-                start = -1;
-                ClearTurns();
-            }
+            start = -1;
+            NewList();
         }
         if (path is not null && File.Exists(path)) return path;
         pathFor = id;
-        if (providerOf() == "gemini") return path = Antigravity.TranscriptFile(id);
+        if (string.IsNullOrEmpty(id)) return null;
+        if (thread.Gemini) return path = Antigravity.TranscriptFile(id);
         try
         {
             var projects = Path.Combine(ClaudeRegistry.Home(), "projects");
             if (!Directory.Exists(projects)) return null;
             foreach (var dir in Directory.EnumerateDirectories(projects))
             {
-                var candidate = Path.Combine(dir, claudeSessionId + ".jsonl");
+                var candidate = Path.Combine(dir, id + ".jsonl");
                 if (File.Exists(candidate)) return path = candidate;
             }
         }
-        catch (IOException) { }
-        catch (UnauthorizedAccessException) { }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
         return null;
     }
 
-    void Refresh(bool toEnd)
+    /// <summary>The session's state changed: the view looks at once.</summary>
+    public void StatusChanged()
     {
-        if (string.IsNullOrEmpty(claudeSessionId) || loadingEarlier) return;
+        if (IsVisible) Look();
+    }
+
+    /// <summary>Looks at the transcript and the session, and draws what changed.</summary>
+    void Look()
+    {
+        Refresh(false);
+        RefreshSide();
+        ShowNow();
+    }
+
+    /// <summary>Reads what the transcript gained. Nothing is drawn when it gained nothing.</summary>
+    internal void Refresh(bool toEnd)
+    {
+        if (loadingEarlier) return;
         using var doing = UiWatchdog.Enter("the chat view's transcript");
         if (Find() is not { } file)
         {
-            ShowNote("No transcript yet.");
+            turns = [];
+            turnList.Clear();
+            Notice("No transcript yet.");
             return;
         }
         UpdateIndex(file);
         // A window away from the end stays as it is; the timeline and "Jump to latest" still see what is added.
         if (!attached) return;
-        TranscriptRead read;
         try
         {
-            if (start < 0)
+            if (start >= 0)
             {
-                // First read: only the end of the transcript.
-                long end;
-                using (var stream = TranscriptHistory.Open(file)) end = LastLineEnd(stream);
-                var lines = new List<string>();
-                var first = -1L;
-                end = TranscriptReader.Scan(file, Math.Max(0, end - InitialTail), end, (at, line) =>
+                var read = tail.Read(file);
+                if (read.WasReset)
                 {
-                    if (first < 0) first = at;
-                    lines.Add(System.Text.Encoding.UTF8.GetString(line));
-                });
-                start = first < 0 ? end : first;
-                model = new TranscriptModel();
-                read = new TranscriptRead(lines, end, false);
+                    start = -1;
+                    index = new TranscriptIndex();
+                    timelineSignature = "";
+                    NewList();
+                }
+                else if (read.Lines.Count == 0 && !toEnd) return;
+                else
+                {
+                    offset = read.NewOffset;
+                    model.Append(read.Lines);
+                    // A long live session: while you are at the end, the window starts again from the last part instead of growing on.
+                    if (offset - start > MaxWindow && following) start = -1;
+                }
             }
-            else read = TranscriptReader.Read(file, offset);
+            if (start < 0) ReadEnd(file);
         }
-        catch (IOException) { return; }
-        if (read.WasReset)
-        {
-            // Rewritten (compaction): start again from its end.
-            start = -1;
-            ClearTurns();
-            Refresh(toEnd);
-            return;
-        }
-        offset = read.NewOffset;
-        if (read.Lines.Count == 0 && (rendered.Count > 0 || note is not null)) return;
-        // A long live session: while you are at the end, the window starts again from the last part instead of growing on.
-        if (offset - start > MaxWindow && scroll.VerticalOffset >= scroll.ScrollableHeight - 24)
-        {
-            start = -1;
-            ClearTurns();
-            Refresh(true);
-            return;
-        }
-        model.Append(read.Lines);
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         Render(toEnd);
+        Confirm();
+        ReadList(file);
+    }
+
+    /// <summary>The first read: only the end of the transcript.</summary>
+    void ReadEnd(string file)
+    {
+        long end;
+        using (var stream = TranscriptHistory.Open(file)) end = LastLineEnd(stream);
+        var lines = new List<string>();
+        var first = -1L;
+        end = TranscriptReader.Scan(file, Math.Max(0, end - InitialTail), end, (at, line) =>
+        {
+            if (first < 0) first = at;
+            lines.Add(System.Text.Encoding.UTF8.GetString(line));
+        });
+        (start, offset) = (first < 0 ? end : first, end);
+        tail = new TranscriptTail();
+        tail.Start(file, end);
+        model = new TranscriptModel();
+        model.Append(lines);
     }
 
     /// <summary>The offset after the last complete line (where the next tail read starts).</summary>
@@ -356,745 +293,89 @@ sealed partial class ChatView : Border
         return 0;
     }
 
-    void ShowNote(string text)
-    {
-        if (rendered.Count > 0) return;
-        if (note is null)
-        {
-            note = Note(text);
-            turnRows.Children.Add(note);
-        }
-        else note.Text = text;
-    }
+    // ---------- what is drawn ----------
 
-    void ClearTurns()
+    void Notice(string? text)
     {
-        turnRows.Children.Clear();
-        rendered.Clear();
-        note = null;
-    }
-
-    /// <summary>A turn's state as drawn: it is drawn again only when this changes.</summary>
-    static string Signature(List<ChatItem> turn, bool last)
-    {
-        var calls = CallsOf(turn).ToList();
-        return $"{turn[0].Uuid ?? turn[0].Timestamp}|{turn.Count}|{turn[^1].Uuid}|{calls.Count}|{calls.Count(c => c.IsPending)}|{last}";
+        note.Text = text ?? "";
+        note.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
     }
 
     void Render(bool toEnd)
     {
-        var atEnd = attached && (toEnd || scroll.VerticalOffset >= scroll.ScrollableHeight - 24);
+        if (toEnd) following = true;
         earlier.Visibility = start > 0 ? Visibility.Visible : Visibility.Collapsed;
         later.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
-        latest.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
-        // The transcript also holds bookkeeping lines (file-history-snapshot, api-request, turn_duration ...): not rows.
-        List<ChatItem> items = [.. model.Items.Where(i => i is not UnknownItem && i is not SystemNoticeItem { Bare: true }
-            && !(i is UserMessageItem { Text: var t } && t.StartsWith("[Image: source:", StringComparison.Ordinal)))];
-        var turns = new List<List<ChatItem>>();
-        foreach (var item in items)
-        {
-            if (item is UserMessageItem || turns.Count == 0) turns.Add([]);
-            turns[^1].Add(item);
-        }
-        if (turns.Count == 0)
-        {
-            ClearTurns();
-            ShowNote("The transcript is empty.");
-        }
-        else
-        {
-            if (note is not null)
-            {
-                turnRows.Children.Remove(note);
-                note = null;
-            }
-            // The last turn of a window away from the end is not the live one.
-            var signatures = turns.Select((turn, n) => Signature(turn, attached && n == turns.Count - 1)).ToList();
-            var same = 0;
-            while (same < rendered.Count && same < turns.Count && rendered[same].Signature == signatures[same]) same++;
-            for (var k = rendered.Count - 1; k >= same; k--)
-            {
-                turnRows.Children.Remove(rendered[k].Panel);
-                rendered.RemoveAt(k);
-            }
-            for (var n = same; n < turns.Count; n++)
-            {
-                var panel = new StackPanel();
-                AddTurn(panel, turns[n], attached && n == turns.Count - 1);
-                turnRows.Children.Add(panel);
-                rendered.Add((signatures[n], panel));
-            }
-        }
-        ShowPending(false);
-        if (atEnd) scroll.ScrollToEnd();
+        turns = ChatTurns.Build(model.Items);
+        Notice(turns.Count == 0 ? "The transcript is empty." : null);
+        working = Working();
+        DrawTurns();
+        DrawCards();
+        if (following && attached) scroll.ScrollToEnd();
+        ShowLatest();
     }
 
-    void ShowPending(bool toEnd)
+    /// <summary>What changes without the transcript: the session's state, the time it has worked, the model.</summary>
+    void ShowNow()
     {
-        if (pendingView is not null) rows.Children.Remove(pendingView);
-        pendingView = null;
-        pending.RemoveAll(m => DateTime.UtcNow - m.At > TimeSpan.FromMinutes(2)
-            || model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == m.Text) > m.Baseline);
-        if (pending.Count == 0) return;
-        var view = new StackPanel();
-        foreach (var message in pending)
-        {
-            var column = new StackPanel { Margin = new Thickness(60, 12, 16, 8), Opacity = 0.6 };
-            column.Children.Add(new Border
-            {
-                Background = B("surfaceBrush"), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 9, 14, 9), HorizontalAlignment = HorizontalAlignment.Right,
-                Child = Plain(message.Text, "textBrush"),
-            });
-            column.Children.Add(new TextBlock
-            {
-                Text = "Waiting for the session…", Style = S("Text12"), Foreground = B("mutedBrush"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 4, 0),
-            });
-            view.Children.Add(column);
-        }
-        pendingView = view;
-        rows.Children.Add(view);
-        if (toEnd) scroll.ScrollToEnd();
-    }
-
-    /// <summary>The clipboard's image saved as a file (the way a pasted image reaches the terminal), or null.</summary>
-    static string? PasteImage()
-    {
-        try
-        {
-            var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
-            encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(Clipboard.GetImage()));
-            using var buffer = new MemoryStream();
-            encoder.Save(buffer);
-            return Drops.Save("clipboard.png", buffer.ToArray());
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or NotSupportedException or System.Runtime.InteropServices.COMException or ArgumentNullException)
-        {
-            return null;
-        }
-    }
-
-    /// <summary>The model is working while the session says it is busy (without a status: while the last thing in the transcript
-    /// is your message, a thought or a call still waiting for its result, and the file changed in the last ten minutes). Then
-    /// the Stop button shows. A session waiting for you shows the bar that sends you to the terminal. It also keeps the sent
-    /// messages for the Up key.</summary>
-    void UpdateWorking()
-    {
-        // A window away from the end says nothing about now (nor about your last messages, for the Up key).
-        IReadOnlyList<ChatItem> items = attached ? model.Items : [];
-        if (attached) history.Clear();
-        foreach (var item in items)
-            if (item is UserMessageItem u && InjectedMessage.Parse(u.Text) is null && !u.Text.StartsWith("[Request interrupted", StringComparison.Ordinal) && u.Text != "[image]") history.Add(u.Text);
-        var working = items.Count > 0 && items[^1] switch
-        {
-            UserMessageItem u => InjectedMessage.Parse(u.Text) is not null || !u.Text.StartsWith("[Request interrupted", StringComparison.Ordinal),
-            ThinkingItem => true,
-            ToolGroupItem g => g.Calls.Any(c => c.IsPending),
-            _ => false,
-        };
-        var now = sessionStatus();
-        waitingBar.Visibility = now == "waiting" ? Visibility.Visible : Visibility.Collapsed;
-        if (now == "busy") working = true;
-        else if (now is "idle" or "scheduled" or "waiting" or "background" or "ended" or "error" or "starting" or "detached") working = false;
-        else if (working && path is not null)
-            try { working = DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromMinutes(10); }
-            catch (IOException) { working = false; }
+        var was = working;
+        working = Working();
+        if (was != working) DrawTurns();
+        timer.Interval = working ? Busy : Idle;
         stopButton.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+        sendButton.Visibility = working ? Visibility.Collapsed : Visibility.Visible;
+        ShowWorking();
+        SetText(titleText, thread.Title());
+        ShowChips();
+        ShowWidth();
+        DrawCards();
     }
 
-    // ---------- the side column ----------
-
-    static readonly string[] EditTools = ["Edit", "MultiEdit", "NotebookEdit"];
-
-    /// <summary>The column at the right (as Codex's): this thread's scheduled tasks, the files it changed and wrote, its
-    /// subagents and the links and files it looked at. Built from the transcript's tool calls; rebuilt only when they changed.</summary>
-    void RefreshSide()
+    static void SetText(TextBlock block, string text)
     {
-        if (!sideOpen) return;
-        var calls = CallsOf(model.Items).ToList();
-        var tasks = scheduled();
-        var changed = calls.Where(c => c.Succeeded && EditTools.Contains(c.Name)).Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
-        var written = calls.Where(c => c.Succeeded && c.Name == "Write").Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
-        var agents = calls.Where(c => c.Name is "Task" or "Agent").ToList();
-        var sources = calls.Where(c => c.Name is "WebFetch" or "WebSearch" or "Read").Select(c => (c.Name == "WebSearch" ? "search: " : "") + c.Summary)
-            .Where(s => s.Length > 0).Distinct().ToList();
-        var signature = string.Join('\u0001', tasks.Select(t => t.Name + t.Detail)) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
-            + '\u0002' + string.Join('\u0001', agents.Select(a => a.Summary + (a.IsPending ? "…" : a.IsError ? "!" : "✓"))) + '\u0002' + string.Join('\u0001', sources) + '\u0002' + string.Join(',', sideAll);
-        if (signature == sideSignature) return;
-        sideSignature = signature;
-        sideRows.Children.Clear();
-        SideSection("scheduled", "Scheduled", tasks.Select(t => (t.Name + " · " + t.Detail, t.Name + Environment.NewLine + t.Detail)).ToList(), "");
-        SideSection("changes", "Changes", changed.Select(f => (System.IO.Path.GetFileName(f), f)).ToList(), "");
-        if (written.Count == 0)
+        if (block.Text != text) block.Text = text;
+    }
+
+    /// <summary>Whether the model works: the session says so. Without a status: while the last thing in the transcript is
+    /// your message, a thought or a call still waiting for its result, and the file changed in the last ten minutes.</summary>
+    bool Working()
+    {
+        if (!attached) return false;
+        switch (thread.Status())
         {
-            sideRows.Children.Add(new TextBlock { Text = "Outputs", Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(0, 14, 0, 6) });
-            sideRows.Children.Add(new TextBlock { Text = "Files the session writes show here", Style = S("Text12"), Foreground = B("mutedBrush"), Opacity = 0.7, Margin = new Thickness(0, 2, 0, 2) });
+            case "busy": return true;
+            case "idle" or "scheduled" or "waiting" or "background" or "ended" or "error" or "starting" or "detached": return false;
         }
-        else SideSection("outputs", "Outputs", written.Select(f => (System.IO.Path.GetFileName(f), f)).ToList(), "");
-        var done = agents.Count(a => !a.IsPending);
-        SideSection("agents", "Subagents", agents.Select(a => ((a.IsPending ? "… " : a.IsError ? "✕ " : "✓ ") + a.Summary, a.Summary)).ToList(), done > 0 ? $"{done} done" : "");
-        SideSection("sources", "Sources", sources.Select(s => (System.IO.Path.GetFileName(s).Length > 0 && !s.StartsWith("search: ") && !s.Contains("://") ? System.IO.Path.GetFileName(s) : s, s)).ToList(), "");
-        if (sideRows.Children.Count == 0) sideRows.Children.Add(Note("Nothing yet."));
+        if (turns.Count == 0 || turns[^1].Interrupted || path is null) return false;
+        var turn = turns[^1];
+        var open = turn.Steps.Count == 0 && turn.Answer.Count == 0 || turn.Steps.Count > 0 && turn.Steps[^1] is ThinkingItem || turn.Calls.Any(c => c.IsPending);
+        try { return open && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromMinutes(10); }
+        catch (IOException) { return false; }
     }
 
-    static string GlyphOf(string key) => key switch
+    /// <summary>"Working · 1m 05s · Ran npm test": one line whose text changes.</summary>
+    void ShowWorking()
     {
-        "scheduled" => "\uE121",
-        "changes" => "\uE70F",
-        "outputs" => "\uE8A5",
-        "agents" => "\uE77B",
-        _ => "\uE774",
-    };
-
-    void SideSection(string key, string title, List<(string Name, string Detail)> items, string count)
-    {
-        if (items.Count == 0) return;
-        var head = new DockPanel { Margin = new Thickness(0, 14, 0, 6) };
-        if (count.Length > 0)
-        {
-            var right = new TextBlock { Text = count, Style = S("Text12"), Foreground = B("mutedBrush") };
-            DockPanel.SetDock(right, Dock.Right);
-            head.Children.Add(right);
-        }
-        head.Children.Add(new TextBlock { Text = title, Style = S("Text12"), Foreground = B("mutedBrush") });
-        sideRows.Children.Add(head);
-        var all = sideAll.Contains(key);
-        foreach (var (name, detail) in items.Take(all ? 200 : 5))
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), ToolTip = TasksDialog.Tip(detail) };
-            var glyph = new TextBlock { Text = GlyphOf(key), FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush"), Width = 22, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(glyph, Dock.Left);
-            row.Children.Add(glyph);
-            row.Children.Add(new TextBlock { Text = name, Style = S("Text13"), Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-            sideRows.Children.Add(row);
-        }
-        if (items.Count > 5)
-        {
-            var more = new TextBlock
-            {
-                Text = all ? "Show less" : "View all", Style = S("Text12"), Foreground = B("mutedBrush"), Cursor = Cursors.Hand,
-                Margin = new Thickness(0, 4, 0, 2), Background = Brushes.Transparent,
-            };
-            more.MouseLeftButtonUp += (_, _) =>
-            {
-                if (!sideAll.Remove(key)) sideAll.Add(key);
-                sideSignature = "";
-                RefreshSide();
-            };
-            sideRows.Children.Add(more);
-        }
+        workingLine.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
+        if (!working) return;
+        var turn = turns.Count > 0 ? turns[^1] : null;
+        var time = At(turn?.Ask?.Timestamp) is { } since && DateTimeOffset.Now - since is { Ticks: > 0 } took ? Span(took) : null;
+        var step = turn is null ? null : turn.Calls.LastOrDefault(c => c.IsPending) is { } call ? Verb(call) : turn.Steps.LastOrDefault() is ThinkingItem && turn.Answer.Count == 0 ? "Thinking" : null;
+        SetText(workingLine, string.Join(" · ", new[] { "Working", time, step }.OfType<string>()));
     }
 
-    void AddTurn(Panel target, List<ChatItem> turn, bool last)
+    static DateTimeOffset? At(string? timestamp) =>
+        DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
+
+    internal static string Span(TimeSpan time) =>
+        time.TotalHours >= 1 ? $"{(int)time.TotalHours}h {time.Minutes:00}m" : time.TotalMinutes >= 1 ? $"{time.Minutes}m {time.Seconds:00}s" : $"{Math.Max(1, (int)time.TotalSeconds)}s";
+
+    /// <summary>The conversation, the cards and the box share one width, as the setting says.</summary>
+    void ShowWidth()
     {
-        List<ChatItem> rest = turn;
-        if (turn[0] is UserMessageItem user)
-        {
-            target.Children.Add(Bubble(user));
-            rest = turn.GetRange(1, turn.Count - 1);
-        }
-        var finalText = rest.OfType<AssistantTextItem>().LastOrDefault();
-        List<ChatItem> work = [.. rest.Where(i => !ReferenceEquals(i, finalText))];
-        var turnKey = turn[0].Uuid ?? turn[0].Timestamp ?? "";
-        // The newest turn shows its steps as they are; older turns fold them under "Worked for …".
-        if (work.Count > 0 && last)
-        {
-            foreach (var item in work) target.Children.Add(Row(item));
-        }
-        else if (work.Count > 0)
-        {
-            List<ChatItem> timed = [.. work];
-            if (finalText is not null) timed.Add(finalText);
-            target.Children.Add(Fold("turn:" + turnKey, "Worked" + Duration(timed), () =>
-            {
-                var inner = new StackPanel();
-                foreach (var item in work) inner.Children.Add(Row(item));
-                return inner;
-            }));
-        }
-        if (finalText is not null) target.Children.Add(new Border { Margin = new Thickness(0, 8, 16, 8), Child = new StackPanel { Children = { Markdown(finalText.Text), MetaRow(null, finalText.Text, HorizontalAlignment.Left) } }, ContextMenu = ForkMenu(finalText.Uuid, false) });
-        var edited = new List<string>();
-        var counts = new Dictionary<string, (int Added, int Removed)>();
-        foreach (var call in CallsOf(rest))
-            if (call.Succeeded && call.Name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit")
-            {
-                if (!edited.Contains(call.Summary)) edited.Add(call.Summary);
-                var (added, removed) = counts.GetValueOrDefault(call.Summary);
-                counts[call.Summary] = (added + call.Added, removed + call.Removed);
-            }
-        if (edited.Count > 0 && finalText is not null) target.Children.Add(FilesCard(edited, "turnfiles:" + turnKey, counts));
+        var width = thread.Width().Pixels();
+        if (rows.MaxWidth == width) return;
+        rows.MaxWidth = width;
+        cards.MaxWidth = composer.MaxWidth = width;
     }
-
-    static IEnumerable<ToolCallItem> CallsOf(IEnumerable<ChatItem> items)
-    {
-        foreach (var item in items)
-        {
-            if (item is ToolGroupItem group) foreach (var call in group.Calls) yield return call;
-            else if (item is ToolCallItem single) yield return single;
-        }
-    }
-
-    static string Duration(IEnumerable<ChatItem> items)
-    {
-        var times = new List<DateTimeOffset>();
-        foreach (var item in items)
-            if (DateTimeOffset.TryParse(item.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out var t)) times.Add(t);
-        if (times.Count < 2) return "";
-        var span = times.Max() - times.Min();
-        return " for " + (span.TotalHours >= 1 ? $"{(int)span.TotalHours}h {span.Minutes}m {span.Seconds}s" : span.TotalMinutes >= 1 ? $"{span.Minutes}m {span.Seconds}s" : $"{Math.Max(1, (int)span.TotalSeconds)}s");
-    }
-
-    UIElement Row(ChatItem item) => item switch
-    {
-        UserMessageItem u => Bubble(u),
-        AssistantTextItem a => new Border { Margin = new Thickness(0, 6, 16, 6), Child = Markdown(a.Text) },
-        ThinkingItem t => new Border { Margin = new Thickness(0, 6, 16, 6), Child = Markdown(t.Text) },
-        ToolGroupItem { Calls.Count: 1 } g => Call(g.Calls[0]),
-        ToolGroupItem g => Fold("group:" + g.Uuid + g.Label, g.Label, () =>
-        {
-            var inner = new StackPanel { Margin = new Thickness(14, 0, 0, 0) };
-            foreach (var call in g.Calls) inner.Children.Add(Call(call));
-            return inner;
-        }, step: true, glyph: KindOf(g.Calls[0].Name).Glyph, tint: B("mutedBrush")),
-        ToolCallItem c => Call(c),
-        CompactionItem => IconLine("\uE895", "Context automatically compacted"),
-        SystemNoticeItem s => Note(s.Text),
-        _ => new Border(),
-    };
-
-    /// <summary>What a scheduled task or another session put into the thread: a bubble on the right like yours, folded to its
-    /// title, with "Sent by …" under it (as Codex shows a scheduled run). A background task's notice is one muted line.</summary>
-    UIElement Injected(UserMessageItem user, InjectedMessage message)
-    {
-        if (message.Body.Length == 0)
-            return new TextBlock { Text = "↩ " + message.Title, Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 6, 60, 6) };
-        const string TaskPrefix = "Scheduled task: ", From = "Message from ";
-        var (head, by) = message.Title.StartsWith(TaskPrefix, StringComparison.Ordinal) ? (message.Title[TaskPrefix.Length..], "Sent by scheduled task")
-            : message.Title.StartsWith(From, StringComparison.Ordinal) ? (message.Title, "Sent by " + message.Title[From.Length..])
-            : (message.Title, "");
-        var bubble = new Border
-        {
-            Background = B("surfaceBrush"), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 9, 14, 9), HorizontalAlignment = HorizontalAlignment.Right,
-            ContextMenu = ForkMenu(user.Uuid, true),
-            Child = Fold("injected:" + user.Uuid, head, () => new Border { Margin = new Thickness(0, 4, 0, 2), Child = Markdown(message.Body) }),
-        };
-        var column = new StackPanel { Margin = new Thickness(60, 12, 16, 8) };
-        column.Children.Add(bubble);
-        if (by.Length > 0)
-            column.Children.Add(new TextBlock { Text = by, Style = S("Text12"), Foreground = B("mutedBrush"), HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 4, 4, 0) });
-        return column;
-    }
-
-    /// <summary>Right-click menu to continue the conversation as a new thread from this message (before it) or this answer (after it).</summary>
-    ContextMenu? ForkMenu(string? uuid, bool before)
-    {
-        if (uuid is null) return null;
-        var item = new MenuItem { Header = before ? "Fork a new thread from before this message" : "Fork a new thread from here" };
-        item.Click += (_, _) => fork(uuid, before);
-        var menu = new ContextMenu();
-        menu.Items.Add(item);
-        return menu;
-    }
-
-    UIElement Bubble(UserMessageItem user)
-    {
-        if (InjectedMessage.Parse(user.Text) is { } injected) return Injected(user, injected);
-        var inner = new StackPanel { ContextMenu = ForkMenu(user.Uuid, true) };
-        foreach (var data in user.Images.Take(6))
-        {
-            var image = Picture(data);
-            if (image is not null) inner.Children.Add(image);
-        }
-        var text = string.Join("\n", user.Text.Split('\n').Where(l => l != "[image]" && !System.Text.RegularExpressions.Regex.IsMatch(l.Trim(), @"^\[Image #\d+\]$"))).Trim();
-        if (text.Length > 0)
-        {
-            var body = Plain(text, "textBrush");
-            inner.Children.Add(body);
-            // Long messages are shown in part, like Codex's "Show more".
-            if (text.Length > 420 || text.Count(c => c == '\n') > 5)
-            {
-                var key = "more:" + (user.Uuid ?? text.GetHashCode().ToString());
-                var link = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), Cursor = Cursors.Hand, Margin = new Thickness(0, 6, 0, 0), Background = Brushes.Transparent };
-                void Apply(bool full)
-                {
-                    ((FrameworkElement)body).MaxHeight = full ? double.PositiveInfinity : 96;
-                    ((FrameworkElement)body).ClipToBounds = !full;
-                    link.Text = full ? "Show less ⌃" : "Show more ⌄";
-                }
-                link.MouseLeftButtonUp += (_, _) =>
-                {
-                    open[key] = !(open.TryGetValue(key, out var was) && was);
-                    Apply(open[key]);
-                };
-                Apply(open.TryGetValue(key, out var shown) && shown);
-                inner.Children.Add(link);
-            }
-        }
-        var bubble = new Border
-        {
-            Background = B("surfaceBrush"), CornerRadius = new CornerRadius(14), Padding = new Thickness(14, 9, 14, 9),
-            HorizontalAlignment = HorizontalAlignment.Right, Child = inner,
-        };
-        var column = new StackPanel { Margin = new Thickness(60, 12, 16, 8) };
-        column.Children.Add(bubble);
-        column.Children.Add(MetaRow(user.Timestamp, text, HorizontalAlignment.Right));
-        return column;
-    }
-
-    /// <summary>The small row under a message: its time and a button that copies its text.</summary>
-    static UIElement MetaRow(string? timestamp, string copyText, HorizontalAlignment side)
-    {
-        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = side, Margin = new Thickness(0, 4, 4, 0) };
-        if (side == HorizontalAlignment.Right && DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
-            row.Children.Add(new TextBlock { Text = at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture), Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
-        var copy = new Button
-        {
-            Style = S("IconButton"), Width = 24, Height = 22, ToolTip = "Copy",
-            Content = new TextBlock { Text = "\uE8C8", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Foreground = B("mutedBrush") },
-        };
-        copy.Click += (_, _) =>
-        {
-            try { Clipboard.SetText(copyText); }
-            catch (System.Runtime.InteropServices.COMException) { }
-        };
-        row.Children.Add(copy);
-        return row;
-    }
-
-    /// <summary>A pasted image from its base64 data, at most 260 pixels high; null when it cannot be decoded.</summary>
-    /// <summary>A pasted image, from its base64 or, once Reframe moved it out of the transcript, its file.</summary>
-    static Image? Picture(string base64OrFile)
-    {
-        try
-        {
-            var bitmap = new System.Windows.Media.Imaging.BitmapImage();
-            bitmap.BeginInit();
-            bitmap.CacheOption = System.Windows.Media.Imaging.BitmapCacheOption.OnLoad;
-            bitmap.StreamSource = base64OrFile.Length < 1024 && Path.IsPathRooted(base64OrFile)
-                ? new MemoryStream(File.ReadAllBytes(base64OrFile))
-                : new MemoryStream(Convert.FromBase64String(base64OrFile));
-            bitmap.EndInit();
-            bitmap.Freeze();
-            var image = new Image
-            {
-                Source = bitmap, MaxHeight = 260, Stretch = Stretch.Uniform, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 0, 0, 6),
-                Cursor = Cursors.Hand, ToolTip = "Click to enlarge",
-            };
-            image.MouseLeftButtonUp += (_, _) => ImageViewer.Open(image, bitmap);
-            return image;
-        }
-        catch (Exception error) when (error is FormatException or NotSupportedException or IOException or UnauthorizedAccessException)
-        {
-            return null;
-        }
-    }
-
-    // One tint and one icon per kind of event: commands green, reading and searching blue, edits amber, agents purple, errors red.
-    static UIElement IconLine(string glyph, string text)
-    {
-        var row = new DockPanel { Margin = new Thickness(0, 6, 0, 6) };
-        var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = B("mutedBrush"), Width = 24, VerticalAlignment = VerticalAlignment.Center };
-        DockPanel.SetDock(icon, Dock.Left);
-        row.Children.Add(icon);
-        row.Children.Add(new TextBlock { Text = text, Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center });
-        return row;
-    }
-
-    static readonly Brush CommandTint = new SolidColorBrush(Color.FromRgb(0x7E, 0xC6, 0x99));
-    static readonly Brush ReadTint = new SolidColorBrush(Color.FromRgb(0x6C, 0xB6, 0xFF));
-    static readonly Brush EditTint = new SolidColorBrush(Color.FromRgb(0xE3, 0xB3, 0x41));
-    static readonly Brush AgentTint = new SolidColorBrush(Color.FromRgb(0xB3, 0x92, 0xF0));
-    static readonly Brush ErrorTint = new SolidColorBrush(Color.FromRgb(0xF8, 0x51, 0x49));
-
-    static (string Glyph, Brush Tint) KindOf(string name) => name switch
-    {
-        "Bash" => ("\uE756", CommandTint),
-        "Edit" or "MultiEdit" or "NotebookEdit" => ("\uE70F", EditTint),
-        "Write" => ("\uE74E", EditTint),
-        "Read" => ("\uE8A5", ReadTint),
-        "Grep" or "Glob" or "WebSearch" or "WebFetch" => ("\uE721", ReadTint),
-        "Task" or "Agent" => ("\uE77B", AgentTint),
-        _ => ("\uE713", CommandTint),
-    };
-
-    UIElement Call(ToolCallItem call)
-    {
-        var (glyph, tint) = KindOf(call.Name);
-        var verb = call.Name switch
-        {
-            "Bash" => "Ran",
-            "Edit" or "MultiEdit" or "NotebookEdit" => "Edited",
-            "Write" => "Wrote",
-            "Read" => "Read",
-            "Grep" or "Glob" => "Searched",
-            "Task" or "Agent" => "Agent:",
-            _ => call.Name,
-        };
-        var head = $"{verb} {call.Summary}".TrimEnd() + (call.IsPending ? "  …" : call.IsError ? "  (error)" : "");
-        return Fold("call:" + call.Id, head, () =>
-        {
-            var inner = new StackPanel { Margin = new Thickness(14, 2, 0, 6) };
-            var result = call.Result ?? "(no result yet)";
-            var shown = result.Length > MaxResult ? result[..MaxResult] + "\n… " + (result.Length - MaxResult) + " more characters" : result;
-            if (call.Diff.Count > 0)
-            {
-                inner.Children.Add(DiffCard(call));
-                if (call.IsError) inner.Children.Add(Text(shown, "textBrush", mono: true));
-            }
-            else
-                inner.Children.Add(new Border
-                {
-                    Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(10, 8, 10, 8), Child = Text(call.Summary + "\n\n" + shown, call.IsError ? "textBrush" : "mutedBrush", mono: true),
-                });
-            if (call.Children.Count > 0)
-            {
-                inner.Children.Add(Note($"{call.Children.Count} subagent items"));
-                foreach (var child in call.Children.Take(60)) inner.Children.Add(Row(child));
-            }
-            return inner;
-        }, step: true, glyph: glyph, tint: call.IsError ? ErrorTint : tint);
-    }
-
-    /// <summary>An edit's lines: removed ones on red, added ones on green, the file's name above.</summary>
-    UIElement DiffCard(ToolCallItem call)
-    {
-        var removed = new SolidColorBrush(Color.FromArgb(0x30, 0xF8, 0x51, 0x49));
-        var added = new SolidColorBrush(Color.FromArgb(0x30, 0x3F, 0xB9, 0x50));
-        var lines = new StackPanel();
-        lines.Children.Add(new TextBlock { Text = call.Summary, Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(0, 0, 0, 4), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = call.Summary });
-        foreach (var line in call.Diff)
-            lines.Children.Add(new TextBlock
-            {
-                Text = line, FontFamily = new FontFamily("Consolas"), FontSize = 12, Foreground = B("textBrush"), TextWrapping = TextWrapping.Wrap,
-                Background = line[0] == '-' ? removed : added, Padding = new Thickness(6, 0, 6, 0),
-            });
-        if (call.Added + call.Removed > call.Diff.Count) lines.Children.Add(Note($"… {call.Added + call.Removed - call.Diff.Count} more lines"));
-        return new Border
-        {
-            Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(10, 8, 10, 8), Child = lines,
-        };
-    }
-
-    /// <summary>"Edited 3 files" and the files, as Codex's card of a turn's changes, with the lines its edits asked to add and remove.</summary>
-    UIElement FilesCard(List<string> files, string key, Dictionary<string, (int Added, int Removed)> counts)
-    {
-        var card = new StackPanel();
-        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-        var totalAdded = counts.Values.Sum(c => c.Added);
-        var totalRemoved = counts.Values.Sum(c => c.Removed);
-        var total = Counts(totalAdded, totalRemoved, 13);
-        DockPanel.SetDock(total, Dock.Right);
-        head.Children.Add(total);
-        head.Children.Add(new TextBlock
-        {
-            Text = files.Count == 1 ? "Edited 1 file" : $"Edited {files.Count} files", Style = S("Text13"), Foreground = B("textBrush"), FontWeight = FontWeights.SemiBold,
-        });
-        card.Children.Add(head);
-        foreach (var file in files.Take(3)) card.Children.Add(FileLine(file, counts.GetValueOrDefault(file)));
-        if (files.Count > 3)
-            card.Children.Add(Fold(key, $"Show {files.Count - 3} more files", () =>
-            {
-                var more = new StackPanel();
-                foreach (var file in files.Skip(3)) more.Children.Add(FileLine(file, counts.GetValueOrDefault(file)));
-                return more;
-            }));
-        return new Border
-        {
-            Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 4, 16, 8), Child = card,
-        };
-    }
-
-    static UIElement FileLine(string file, (int Added, int Removed) count)
-    {
-        var row = new DockPanel { Margin = new Thickness(0, 3, 0, 3) };
-        var numbers = Counts(count.Added, count.Removed, 12);
-        DockPanel.SetDock(numbers, Dock.Right);
-        row.Children.Add(numbers);
-        row.Children.Add(new TextBlock { Text = file, Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = file });
-        return row;
-    }
-
-    /// <summary>"+12 -3" with the added count green and the removed one red; nothing when both are zero.</summary>
-    static TextBlock Counts(int added, int removed, double size)
-    {
-        var block = new TextBlock { FontSize = size, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-        if (added > 0) block.Inlines.Add(new Run("+" + added) { Foreground = new SolidColorBrush(Color.FromRgb(0x3F, 0xB9, 0x50)) });
-        if (added > 0 && removed > 0) block.Inlines.Add(new Run(" "));
-        if (removed > 0) block.Inlines.Add(new Run("-" + removed) { Foreground = new SolidColorBrush(Color.FromRgb(0xF8, 0x51, 0x49)) });
-        return block;
-    }
-
-    /// <summary>A row folded until its header is clicked. The body is made when opened; the choice is kept across rebuilds.</summary>
-    UIElement Fold(string key, string header, Func<UIElement> body, bool step = false, bool defaultOpen = false, string? glyph = null, Brush? tint = null)
-    {
-        var panel = new StackPanel { Margin = new Thickness(0, 2, 0, 2) };
-        var label = new TextBlock
-        {
-            Style = S("Text12"), Foreground = glyph is null ? B("mutedBrush") : tint ?? B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = header,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var headRow = new DockPanel { Background = Brushes.Transparent, Cursor = Cursors.Hand, Margin = step ? new Thickness(0, 3, 0, 3) : new Thickness(0, 6, 0, 6) };
-        if (glyph is not null)
-        {
-            var icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 13, Foreground = tint ?? B("mutedBrush"), Width = 24, VerticalAlignment = VerticalAlignment.Center };
-            DockPanel.SetDock(icon, Dock.Left);
-            headRow.Children.Add(icon);
-        }
-        headRow.Children.Add(label);
-        var content = new ContentPresenter();
-        void Show(bool isOpen)
-        {
-            label.Text = header + (isOpen ? " ⌄" : " ›");
-            content.Content = isOpen ? body() : null;
-        }
-        headRow.MouseLeftButtonUp += (_, _) =>
-        {
-            var now = !(open.TryGetValue(key, out var was) ? was : defaultOpen);
-            open[key] = now;
-            Show(now);
-        };
-        Show(open.TryGetValue(key, out var current) ? current : defaultOpen);
-        panel.Children.Add(headRow);
-        panel.Children.Add(content);
-        return panel;
-    }
-
-    /// <summary>The Markdown the answers use (MarkdownLite): headings, lists, fenced code, bold and inline code. One read-only
-    /// document, so a selection can run across paragraphs (and be added to the message box).</summary>
-    static UIElement Markdown(string text, string brush = "textBrush")
-    {
-        var doc = NewDocument(brush, 14);
-        foreach (var block in MarkdownLite.Parse(text))
-        {
-            Paragraph paragraph;
-            switch (block.Kind)
-            {
-                case MdBlockKind.Table when block.Cells is { Count: > 0 } cells:
-                    doc.Blocks.Add(TableOf(cells));
-                    continue;
-                case MdBlockKind.Code:
-                    paragraph = new Paragraph(new Run(block.Raw))
-                    {
-                        FontFamily = new FontFamily("Consolas"), FontSize = 12, Background = B("surfaceBrush"), Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 4, 0, 4),
-                    };
-                    break;
-                case MdBlockKind.Bullet:
-                    paragraph = new Paragraph { Margin = new Thickness(30, 2, 0, 2), TextIndent = -22 };
-                    paragraph.Inlines.Add(new Run(block.Marker + " ") { Foreground = B("mutedBrush") });
-                    AddSpans(paragraph, block.Spans);
-                    break;
-                case MdBlockKind.Heading:
-                    paragraph = new Paragraph { FontWeight = FontWeights.SemiBold, FontSize = block.Level == 1 ? 17 : block.Level == 2 ? 15 : 14, Margin = new Thickness(0, 8, 0, 4) };
-                    AddSpans(paragraph, block.Spans);
-                    break;
-                default:
-                    paragraph = new Paragraph { Margin = new Thickness(0, 5, 0, 5) };
-                    AddSpans(paragraph, block.Spans);
-                    break;
-            }
-            doc.Blocks.Add(paragraph);
-        }
-        return Selectable(doc);
-    }
-
-    static void AddSpans(Paragraph paragraph, IReadOnlyList<MdSpan> spans)
-    {
-        foreach (var span in spans)
-        {
-            var run = new Run(span.Text);
-            if (span.Bold) run.FontWeight = FontWeights.Bold;
-            if (span.Code)
-            {
-                run.FontFamily = new FontFamily("Consolas");
-                run.Background = B("surfaceBrush");
-            }
-            // A web address opens in the browser; another target (a file path) stays text.
-            if (span.Link is { } link && Uri.TryCreate(link, UriKind.Absolute, out var uri) && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps))
-            {
-                var hyperlink = new Hyperlink(run) { NavigateUri = uri, ToolTip = uri.AbsoluteUri, Foreground = B("accentBrush"), Cursor = Cursors.Hand };
-                hyperlink.Click += (_, _) =>
-                {
-                    try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
-                    catch (Exception e) when (e is System.ComponentModel.Win32Exception or InvalidOperationException) { }
-                };
-                paragraph.Inlines.Add(hyperlink);
-            }
-            else paragraph.Inlines.Add(run);
-        }
-    }
-
-    /// <summary>A Markdown table: the header row shaded and bold, thin borders, each cell's Markdown.</summary>
-    static Table TableOf(IReadOnlyList<IReadOnlyList<string>> cells)
-    {
-        var columns = cells.Max(r => r.Count);
-        var table = new Table { CellSpacing = 0, Margin = new Thickness(0, 6, 0, 6), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1, 1, 0, 0) };
-        for (var c = 0; c < columns; c++) table.Columns.Add(new TableColumn());
-        var group = new TableRowGroup();
-        for (var r = 0; r < cells.Count; r++)
-        {
-            var row = new TableRow();
-            if (r == 0)
-            {
-                row.FontWeight = FontWeights.SemiBold;
-                row.Background = B("surfaceBrush");
-            }
-            for (var c = 0; c < columns; c++)
-            {
-                var paragraph = new Paragraph { Margin = new Thickness(0) };
-                if (c < cells[r].Count) AddSpans(paragraph, MarkdownLite.Spans(cells[r][c]));
-                row.Cells.Add(new TableCell(paragraph) { BorderBrush = B("borderBrush"), BorderThickness = new Thickness(0, 0, 1, 1), Padding = new Thickness(8, 4, 8, 4) });
-            }
-            group.Rows.Add(row);
-        }
-        table.RowGroups.Add(group);
-        return table;
-    }
-
-    static FlowDocument NewDocument(string brush, double size) => new()
-    {
-        PagePadding = new Thickness(0), Foreground = B(brush), FontSize = size, FontFamily = new TextBlock { Style = S("Text13") }.FontFamily, Background = Brushes.Transparent,
-    };
-
-    /// <summary>A read-only box around the document: text can be selected and copied. Its mouse wheel goes to the chat's scroll.</summary>
-    static RichTextBox Selectable(FlowDocument doc)
-    {
-        var box = new RichTextBox
-        {
-            Document = doc, IsReadOnly = true, IsReadOnlyCaretVisible = false, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0),
-            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, IsInactiveSelectionHighlightEnabled = true,
-            FocusVisualStyle = null, Cursor = Cursors.IBeam,
-            // Links in the document can be clicked (the text stays read-only).
-            IsDocumentEnabled = true,
-        };
-        box.PreviewMouseWheel += (_, e) =>
-        {
-            if (e.Handled || box.Parent is not UIElement parent) return;
-            e.Handled = true;
-            parent.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = UIElement.MouseWheelEvent, Source = box });
-        };
-        return box;
-    }
-
-    /// <summary>A message of plain text (no Markdown), selectable.</summary>
-    static UIElement Plain(string text, string brush)
-    {
-        var doc = NewDocument(brush, 14);
-        doc.Blocks.Add(new Paragraph(new Run(text)) { Margin = new Thickness(0) });
-        return Selectable(doc);
-    }
-
-    static TextBlock Text(string text, string brush, bool mono = false)
-    {
-        var block = new TextBlock { Text = text, Style = S("Text13"), Foreground = B(brush), TextWrapping = TextWrapping.Wrap };
-        if (mono)
-        {
-            block.FontFamily = new FontFamily("Consolas");
-            block.FontSize = 12;
-        }
-        return block;
-    }
-
-    static TextBlock Note(string text) => new() { Text = text, Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(0, 4, 0, 4), FontStyle = FontStyles.Italic };
 }

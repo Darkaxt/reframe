@@ -1,0 +1,93 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Microsoft.Terminal.Wpf;
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+/// <summary>A tile's chat view, and the button that changes between it and the terminal.</summary>
+public partial class MainWindow
+{
+    /// <summary>The Chat / Terminal choice (a preference, for all threads): every tile of this window follows it.</summary>
+    public void ShowChatViews(bool show)
+    {
+        foreach (var tile in tiles.Values) tile.SetChat?.Invoke(show);
+    }
+
+    (Action<bool> Show, Func<ChatView?> Chat, Button Toggle) ChatOf(string sessionId, TerminalControl control, HostTerminalConnection terminal, FrameworkElement terminalHost, Grid content)
+    {
+        ChatView? chat = null;
+        var toggle = new Button
+        {
+            Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Show the conversation as a chat",
+            Width = double.NaN, MinWidth = 24,
+            Content = new TextBlock { Text = "Chat", Style = S("Text12"), Margin = new Thickness(8, 0, 8, 0) },
+        };
+        AutomationProperties.SetName(toggle, "Chat view");
+        void Show(bool on)
+        {
+            if (chat is null)
+            {
+                if (!on) return;
+                chat = new ChatView(ChatThreadOf(sessionId, terminal, () =>
+                {
+                    // This tile only (the Chat / Terminal choice of all threads stays): the prompt is answered there.
+                    Show(false);
+                    if (FindHost(control) is { } host) FocusTerminal(host);
+                })) { Visibility = Visibility.Collapsed };
+                content.Children.Add(chat);
+            }
+            chat.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
+            // Hidden, not Collapsed: the terminal keeps its size (a collapsed one was resized to nothing under the session).
+            terminalHost.Visibility = on ? Visibility.Hidden : Visibility.Visible;
+            ((TextBlock)toggle.Content).Text = on ? "Terminal" : "Chat";
+            toggle.ToolTip = on ? "Back to the terminal" : "Show the conversation as a chat";
+        }
+        toggle.Click += (_, _) =>
+        {
+            // One choice for every thread, kept across restarts.
+            var on = chat?.Visibility != Visibility.Visible;
+            shell.SetChatView(on);
+            if (!on && FindHost(control) is { } host) FocusTerminal(host);
+        };
+        return (Show, () => chat, toggle);
+    }
+
+    ChatThread ChatThreadOf(string sessionId, HostTerminalConnection terminal, Action showTerminal)
+    {
+        SessionRecord? Record() => state.Sessions.GetValueOrDefault(sessionId);
+        return new ChatThread
+        {
+            Id = sessionId,
+            Drafts = shell.Drafts,
+            Conversation = () => Record()?.ClaudeSessionId ?? "",
+            Folder = () => Record()?.Cwd,
+            Title = () => Record()?.Name ?? "Thread",
+            Provider = () => Record()?.Launch.Provider,
+            Status = () => shell.StatusOf(sessionId),
+            Permission = () => Record()?.Launch.PermissionMode ?? "default",
+            PermissionMenu = target =>
+            {
+                if (Record() is { } own) ShowMenu([.. ContextMenus.PermissionMenu(own, true).Submenu!], target, null, sessionId);
+            },
+            Scheduled = () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
+            {
+                var next = t.Active ? ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id)) : null;
+                return (t.Name, $"{ScheduledTasks.Describe(t.RRule)} · {(!t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs")}");
+            }).ToList(),
+            Model = () => shell.ChatModelOf(sessionId),
+            Launch = () => (Record()?.Launch.Model, Record()?.Launch.Effort),
+            ChooseModel = (model, effort) => shell.ChooseModel(sessionId, model, effort),
+            Send = text => shell.SendChat(sessionId, text, terminal),
+            Interrupt = () => terminal.WriteInput("\u001b"),
+            ShowTerminal = showTerminal,
+            Fork = async (uuid, before) =>
+            {
+                if (await shell.ForkSessionAsync(WindowId, sessionId, uuid, before) is { } fork) OfferTasksToFork(sessionId, fork);
+            },
+            WrapCode = () => state.Preferences.WrapCode,
+            Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
+        };
+    }
+}

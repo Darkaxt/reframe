@@ -93,13 +93,40 @@
   </Style>
 
   <!-- .icon-button: 22×22, transparent, radius 4, muted; hover: surface-2 and text. .toolbar-icon: 28×28. -->
+  <!-- Drawn around what the keyboard reached, never after a click. -->
+  <Style x:Key="FocusRing">
+    <Setter Property="Control.Template">
+      <Setter.Value>
+        <ControlTemplate>
+          <Rectangle Margin="-1" RadiusX="5" RadiusY="5" StrokeThickness="2" Stroke="{StaticResource textBrush}" SnapsToDevicePixels="True" />
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
+  <!-- A button that looks like what it holds: a row that folds, a picture. -->
+  <Style x:Key="BareButton" TargetType="ButtonBase">
+    <Setter Property="Background" Value="Transparent" />
+    <Setter Property="Foreground" Value="{StaticResource mutedBrush}" />
+    <Setter Property="Cursor" Value="Hand" />
+    <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
+    <Setter Property="Template">
+      <Setter.Value>
+        <ControlTemplate TargetType="ButtonBase">
+          <Border Background="{TemplateBinding Background}" Padding="{TemplateBinding Padding}">
+            <ContentPresenter HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center" />
+          </Border>
+        </ControlTemplate>
+      </Setter.Value>
+    </Setter>
+  </Style>
   <Style x:Key="IconButton" TargetType="ButtonBase">
     <Setter Property="Width" Value="{StaticResource IconButton.Size}" />
     <Setter Property="Height" Value="{StaticResource IconButton.Size}" />
     <Setter Property="Foreground" Value="{StaticResource mutedBrush}" />
     <Setter Property="Background" Value="Transparent" />
     <Setter Property="Cursor" Value="Hand" />
-    <Setter Property="FocusVisualStyle" Value="{x:Null}" />
+    <Setter Property="FocusVisualStyle" Value="{StaticResource FocusRing}" />
     <Setter Property="Template">
       <Setter.Value>
         <ControlTemplate TargetType="ButtonBase">

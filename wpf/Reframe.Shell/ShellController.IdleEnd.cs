@@ -85,7 +85,7 @@ sealed partial class ShellController
     string? InUse(string id, SessionRecord record) =>
         StatusOf(id) is var status && status != "idle" ? status
         : startsPending.Contains(id) || AwaitsFirstPrompt(id) ? "starting"
-        : InputGuard.UserOwns(id) || windows.Values.Any(w => w.HasUnsent(id)) ? "the user writes in it"
+        : InputGuard.UserOwns(id) || Drafts.Holds(id) ? "the user writes in it"
         // Being typed in right now (a goal, a model change, a broadcast), or waiting for its turn to be.
         : InputGuard.Held(id) || !InputGuard.Free(id) || JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
         : HistoryBusy.Contains(record.ClaudeSessionId) ? "its history is being moved"

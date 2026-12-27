@@ -48,8 +48,21 @@ public static partial class MarkdownLite
     [GeneratedRegex(@"<details(?:\s[^>]*)?>|</details\s*>", RegexOptions.IgnoreCase)] private static partial Regex DetailsTag();
     [GeneratedRegex(@"^\s*<summary(?:\s[^>]*)?>(.*?)</summary\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)] private static partial Regex SummaryTag();
 
-    public static List<MdBlock> Parse(string text) =>
-        Blocks([.. text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(Untabbed)], 0);
+    /// <summary>Set while a text is read whose HTML tags are text: a message you wrote.</summary>
+    [ThreadStatic] static bool tagsAreText;
+
+    public static List<MdBlock> Parse(string text, bool html = true)
+    {
+        tagsAreText = !html;
+        try
+        {
+            return Blocks([.. text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(Untabbed)], 0);
+        }
+        finally
+        {
+            tagsAreText = false;
+        }
+    }
 
     /// <summary>The line with the tabs it starts with as spaces (tab stops of four).</summary>
     static string Untabbed(string line)
@@ -146,7 +159,7 @@ public static partial class MarkdownLite
                 for (i += 2; i < lines.Count && lines[i].Contains('|') && lines[i].Trim().Length > 0; i++) rows.Add(CellsOf(lines[i]));
                 blocks.Add(new MdTable(rows, align));
             }
-            else if (DetailsTag().Match(t) is { Success: true, Index: 0 } tag && tag.Value[1] != '/')
+            else if (!tagsAreText && DetailsTag().Match(t) is { Success: true, Index: 0 } tag && tag.Value[1] != '/')
             {
                 Flush();
                 blocks.Add(Details(lines, ref i, tag.Length + indent, depth));

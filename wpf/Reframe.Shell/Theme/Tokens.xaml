@@ -12,6 +12,10 @@
   <Color x:Key="surface">#22242a</Color>
   <Color x:Key="surface-2">#2a2d34</Color>
   <Color x:Key="terminal">#17181c</Color>
+  <!-- The chat view: your messages, code, and the message box, each a surface of its own. -->
+  <Color x:Key="message">#2d3340</Color>
+  <Color x:Key="code">#101115</Color>
+  <Color x:Key="box">#24262d</Color>
   <Color x:Key="border">#30333b</Color>
   <Color x:Key="border-strong">#454a55</Color>
   <Color x:Key="text">#d7dae0</Color>
@@ -27,6 +31,9 @@
   <SolidColorBrush x:Key="surfaceBrush" Color="{StaticResource surface}" />
   <SolidColorBrush x:Key="surface-2Brush" Color="{StaticResource surface-2}" />
   <SolidColorBrush x:Key="terminalBrush" Color="{StaticResource terminal}" />
+  <SolidColorBrush x:Key="messageBrush" Color="{StaticResource message}" />
+  <SolidColorBrush x:Key="codeBrush" Color="{StaticResource code}" />
+  <SolidColorBrush x:Key="boxBrush" Color="{StaticResource box}" />
   <SolidColorBrush x:Key="borderBrush" Color="{StaticResource border}" />
   <SolidColorBrush x:Key="border-strongBrush" Color="{StaticResource border-strong}" />
   <SolidColorBrush x:Key="textBrush" Color="{StaticResource text}" />

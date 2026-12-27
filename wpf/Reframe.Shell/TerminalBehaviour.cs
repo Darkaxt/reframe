@@ -351,18 +351,15 @@ sealed class TerminalBehaviour
     /// saved under the drops folder first.</summary>
     public bool Drop(IDataObject data)
     {
-        if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] files && files.Length > 0)
-        {
-            PastePaths(files);
-            return true;
-        }
-        if (data.GetDataPresent(DataFormats.Bitmap) && data.GetData(DataFormats.Bitmap) is BitmapSource image && SaveImage(image, "dropped.png") is { } file)
-        {
-            PastePaths([file]);
-            return true;
-        }
-        return false;
+        if (FilesOf(data) is not { Count: > 0 } files) return false;
+        PastePaths([.. files]);
+        return true;
     }
+
+    /// <summary>The files dropped, a picture without a file saved as one first.</summary>
+    public static IReadOnlyList<string> FilesOf(IDataObject data) =>
+        data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files ? files
+        : data.GetDataPresent(DataFormats.Bitmap) && data.GetData(DataFormats.Bitmap) is BitmapSource image && SaveImage(image, "dropped.png") is { } file ? [file] : [];
 
     public static bool CanDrop(IDataObject data) => data.GetDataPresent(DataFormats.FileDrop) || data.GetDataPresent(DataFormats.Bitmap);
 

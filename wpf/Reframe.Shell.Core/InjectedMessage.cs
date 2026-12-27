@@ -35,7 +35,25 @@ public sealed record InjectedMessage(string Title, string Body)
             var title = summary ?? (status is { Length: > 0 } ? $"Background task {status}" : "Background task");
             return new InjectedMessage(title, "");
         }
-        return null;
+        return PromptHistory.IsReframes(trimmed) ? FromReframe(trimmed) : null;
+    }
+
+    /// <summary>What Reframe typed in: another thread's message, or a note of its own. Its first line, in brackets, says which.</summary>
+    static InjectedMessage FromReframe(string text)
+    {
+        var close = text.IndexOf("]\n", StringComparison.Ordinal);
+        var (head, body) = close > 0 ? (text[1..close], text[(close + 2)..].Trim()) : (text.TrimEnd().TrimStart('[').TrimEnd(']'), "");
+        const string Named = "Reframe thread \"";
+        if (head.IndexOf(Named, StringComparison.Ordinal) is >= 0 and var at && head.LastIndexOf('"') is var end && end > at + Named.Length && !head.StartsWith("Reframe", StringComparison.Ordinal))
+            return new InjectedMessage("Message from " + head[(at + Named.Length)..end], body.Length > 0 ? body : head);
+        if (head.StartsWith("Reframe watch ", StringComparison.Ordinal))
+        {
+            var name = head["Reframe watch ".Length..];
+            return new InjectedMessage("Scheduled task: " + (name.LastIndexOf(" (", StringComparison.Ordinal) is > 0 and var id ? name[..id] : name), body.Length > 0 ? body : head);
+        }
+        var said = head.StartsWith("Reframe:", StringComparison.Ordinal) ? head[8..].Trim() : head;
+        var line = said.Split('\n')[0];
+        return new InjectedMessage("Reframe: " + (line.Length > 90 ? line[..89] + "…" : line), body.Length > 0 ? said + "\n\n" + body : said);
     }
 
     /// <summary>The text between &lt;name&gt; and &lt;/name&gt;, trimmed, or null.</summary>

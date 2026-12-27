@@ -11,6 +11,9 @@ public abstract class ChatItem
     public abstract TranscriptItemKind Kind { get; }
     public string? Uuid { get; init; }
     public string? Timestamp { get; init; }
+    /// <summary>What names this row for as long as the transcript is read on: its line's id and its place in the line, or for a
+    /// line without an id its place in what was read.</summary>
+    public string Key { get; internal set; } = "";
 }
 
 public sealed class UserMessageItem : ChatItem
@@ -19,12 +22,18 @@ public sealed class UserMessageItem : ChatItem
     public string Text { get; init; } = "";
     /// <summary>Pasted images: base64 data of each (the transcript holds them inline).</summary>
     public IReadOnlyList<string> Images { get; init; } = [];
+    /// <summary>It was sent while the session worked, and went into the running turn.</summary>
+    public bool MidTurn { get; init; }
+    /// <summary>The client's mark that the turn before it was interrupted.</summary>
+    public bool Interrupts => Text.StartsWith("[Request interrupted", StringComparison.Ordinal);
 }
 
 public sealed class AssistantTextItem : ChatItem
 {
     public override TranscriptItemKind Kind => TranscriptItemKind.AssistantText;
     public string Text { get; init; } = "";
+    /// <summary>Not an answer: the client wrote here that a request failed, and this is the kind of failure it names.</summary>
+    public string? Error { get; init; }
 }
 
 public sealed class ThinkingItem : ChatItem
@@ -62,8 +71,9 @@ public sealed class ToolCallItem : ChatItem
     public string Name { get; init; } = "";
     /// <summary>Short text for the collapsed row (command, file path, pattern ...).</summary>
     public string Summary { get; init; } = "";
-    /// <summary>For an edit or a write: the changed lines, each starting with "-" (removed) or "+" (added); empty for other calls.
-    /// At most MaxDiffLines of them: Added and Removed count them all.</summary>
+    /// <summary>The whole command or input, to read: a command first, then the other values by name.</summary>
+    public string Input { get; init; } = "";
+    /// <summary>For an edit or a write: the changed lines, each starting with "-" (removed) or "+" (added); empty for other calls.</summary>
     public IReadOnlyList<string> Diff { get; init; } = [];
     public int Added { get; init; }
     public int Removed { get; init; }
@@ -72,9 +82,27 @@ public sealed class ToolCallItem : ChatItem
     public bool IsPending => Result is null;
     /// <summary>It ran and did not fail: a refused or failed edit changed nothing.</summary>
     public bool Succeeded => !IsPending && !IsError;
+    /// <summary>The exit code a failed command's result starts with, when it does.</summary>
+    public int? ExitCode => IsError && Result is { } r && r.StartsWith("Exit code ", StringComparison.Ordinal)
+        && int.TryParse(r.AsSpan(10, Digits(r, 10)), out var code) ? code : null;
+    /// <summary>The first line of a failed call that says something.</summary>
+    public string ErrorLine => !IsError || Result is null ? "" : Result.Split('\n')
+        .Select(l => l.Replace("<tool_use_error>", "").Replace("</tool_use_error>", "").Trim())
+        .FirstOrDefault(l => l.Length > 0 && !(l.StartsWith("Exit code ", StringComparison.Ordinal) && Digits(l, 10) == l.Length - 10)) ?? "";
+
+    static int Digits(string s, int from)
+    {
+        var n = from;
+        while (n < s.Length && char.IsAsciiDigit(s[n])) n++;
+        return n - from;
+    }
+
     /// <summary>Subagent (sidechain) items spawned by this call, in arrival order. Flat, not grouped.</summary>
     public List<ChatItem> Children { get; } = new();
 }
+
+/// <summary>A message the client keeps in its queue, and when it got it.</summary>
+public sealed record QueuedMessage(string Text, string? Timestamp);
 
 /// <summary>Consecutive tool calls folded into one row.</summary>
 public sealed class ToolGroupItem : ChatItem
@@ -99,7 +127,15 @@ public sealed class TranscriptModel
     // uuid of a line -> the Task/Agent call that owns it (assistant line with the call, or a sidechain line below it)
     readonly Dictionary<string, ToolCallItem> owners = new();
 
+    // The rows of each line read, and the list they are in: a line written again under its id replaces them.
+    readonly Dictionary<string, (List<ChatItem> In, List<ChatItem> Rows)> placed = new();
+    readonly List<QueuedMessage> queued = new();
+    int unnamed;
+
     public int MalformedLines { get; private set; }
+
+    /// <summary>The messages the client says it holds until the session can take them.</summary>
+    public IReadOnlyList<QueuedMessage> Queued => queued;
 
     /// <summary>Sidechain items that could not be tied to a parent tool call.</summary>
     public IReadOnlyList<ChatItem> SidechainItems => sidechain.ToArray();
@@ -115,6 +151,9 @@ public sealed class TranscriptModel
         orphanResults.Clear();
         owners.Clear();
         agyPending.Clear();
+        placed.Clear();
+        queued.Clear();
+        unnamed = 0;
         MalformedLines = 0;
     }
 
@@ -148,8 +187,7 @@ public sealed class TranscriptModel
         if (root.TryGetProperty("step_index", out _))
         {
             var steps = new List<ChatItem>();
-            ParseAgy(root, steps);
-            top.AddRange(steps);
+            Place(ParseAgy(root, steps), top, steps);
             return;
         }
 
@@ -171,11 +209,20 @@ public sealed class TranscriptModel
                 else
                     produced.Add(new SystemNoticeItem { Uuid = uuid, Timestamp = ts, Text = Str(root, "content") ?? Str(root, "subtype") ?? "system", Bare = Str(root, "content") is null });
                 break;
+            case "queue-operation":
+                Queue(root, ts);
+                return;
+            case "attachment":
+                ParseAttachment(root, uuid, ts, produced);
+                if (produced.Count == 0) return;
+                break;
             case "user":
                 if (Bool(root, "isCompactSummary"))
                     produced.Add(new CompactionItem { Uuid = uuid, Timestamp = ts, Text = MessageText(root) });
                 else
                     ParseUser(root, uuid, ts, produced);
+                // What the client adds for the model alone (a skill's text, a note on an image) is nobody's message.
+                if (Bool(root, "isMeta")) produced.RemoveAll(i => i is UserMessageItem u && InjectedMessage.Parse(u.Text) is null);
                 break;
             case "assistant":
                 ParseAssistant(root, uuid, ts, produced);
@@ -185,11 +232,11 @@ public sealed class TranscriptModel
                 break;
         }
 
-        if (produced.Count == 0 && !isSide) return;
+        if (produced.Count == 0 && !isSide && (uuid is null || !placed.ContainsKey(uuid))) return;
 
         if (!isSide)
         {
-            top.AddRange(produced);
+            Place(uuid, top, produced);
             // Remember which Task/Agent call this line holds, so sidechain lines can find it.
             if (uuid is not null)
             {
@@ -203,13 +250,72 @@ public sealed class TranscriptModel
         if (parent is not null) owners.TryGetValue(parent, out owner);
         if (owner is not null)
         {
-            owner.Children.AddRange(produced);
+            Place(uuid, owner.Children, produced);
             if (uuid is not null) owners[uuid] = owner;
         }
         else
         {
-            sidechain.AddRange(produced);
+            Place(uuid, sidechain, produced);
         }
+    }
+
+    /// <summary>Puts a line's rows at the end of <paramref name="target"/>, or where the line's rows are when it was written before.</summary>
+    void Place(string? id, List<ChatItem> target, List<ChatItem> rows)
+    {
+        var name = id ?? $"line{++unnamed}";
+        for (var n = 0; n < rows.Count; n++) rows[n].Key = n == 0 ? name : $"{name}#{n}";
+        if (id is not null && placed.TryGetValue(id, out var before))
+        {
+            var at = before.Rows.Count > 0 ? before.In.IndexOf(before.Rows[0]) : -1;
+            before.In.RemoveAll(before.Rows.Contains);
+            if (at < 0) before.In.AddRange(rows);
+            else before.In.InsertRange(at, rows);
+            placed[id] = (before.In, rows);
+            return;
+        }
+        target.AddRange(rows);
+        if (id is not null && rows.Count > 0) placed[id] = (target, rows);
+    }
+
+    /// <summary>A call read again keeps what is known of it: its result and its subagent's rows.</summary>
+    void Known(ToolCallItem call)
+    {
+        if (call.Id.Length == 0) return;
+        if (calls.TryGetValue(call.Id, out var before))
+        {
+            (call.Result, call.IsError) = (before.Result, before.IsError);
+            call.Children.AddRange(before.Children);
+            foreach (var (id, rows) in placed.Where(p => p.Value.In == before.Children).ToList()) placed[id] = (call.Children, rows.Rows);
+            foreach (var id in owners.Where(o => o.Value == before).Select(o => o.Key).ToList()) owners[id] = call;
+        }
+        calls[call.Id] = call;
+    }
+
+    /// <summary>The client's queue: what was sent while the session worked and waits there.</summary>
+    void Queue(JsonElement root, string? ts)
+    {
+        var text = Str(root, "content");
+        switch (Str(root, "operation"))
+        {
+            case "enqueue" when text is not null:
+                queued.Add(new QueuedMessage(text, ts));
+                break;
+            case "dequeue" or "remove":
+                var at = text is null ? 0 : queued.FindIndex(q => q.Text == text);
+                if (at >= 0 && at < queued.Count) queued.RemoveAt(at);
+                break;
+            case "popAll":
+                queued.Clear();
+                break;
+        }
+    }
+
+    /// <summary>A message the client put into the running turn: it has no user line of its own.</summary>
+    void ParseAttachment(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)
+    {
+        if (!root.TryGetProperty("attachment", out var held) || Str(held, "type") != "queued_command" || !held.TryGetProperty("prompt", out var prompt)) return;
+        var (text, images) = UserContent(prompt);
+        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts ?? Str(held, "timestamp"), Text = text, Images = images, MidTurn = true });
     }
 
     void ParseUser(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)
@@ -227,16 +333,23 @@ public sealed class TranscriptModel
             return;
         }
 
+        foreach (var block in content.EnumerateArray())
+            if (Str(block, "type") == "tool_result") AttachResult(block);
+        var (text, images) = UserContent(content);
+        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = text, Images = images });
+    }
+
+    /// <summary>A message's text, with "[image]" in the place of each picture, and the pictures.</summary>
+    static (string Text, List<string> Images) UserContent(JsonElement content)
+    {
         var text = new StringBuilder();
         var images = new List<string>();
+        if (content.ValueKind == JsonValueKind.String) return (content.GetString() ?? "", images);
+        if (content.ValueKind != JsonValueKind.Array) return ("", images);
         foreach (var block in content.EnumerateArray())
         {
-            if (block.ValueKind != JsonValueKind.Object) continue;
             switch (Str(block, "type"))
             {
-                case "tool_result":
-                    AttachResult(block);
-                    break;
                 case "text":
                     var t = Str(block, "text");
                     // An image Reframe moved out of the transcript: shown from its file (ChatView's Picture takes either).
@@ -259,16 +372,17 @@ public sealed class TranscriptModel
                     break;
             }
         }
-        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = text.ToString(), Images = images });
+        return (text.ToString(), images);
     }
 
     void ParseAssistant(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)
     {
         if (!TryContent(root, out var content)) return;
+        var failure = Bool(root, "isApiErrorMessage") ? Str(root, "apiError") ?? Str(root, "error") ?? "unknown" : null;
         if (content.ValueKind == JsonValueKind.String)
         {
             var s = content.GetString();
-            if (!string.IsNullOrWhiteSpace(s)) produced.Add(new AssistantTextItem { Uuid = uuid, Timestamp = ts, Text = s });
+            if (!string.IsNullOrWhiteSpace(s)) produced.Add(new AssistantTextItem { Uuid = uuid, Timestamp = ts, Text = s, Error = failure });
             return;
         }
         if (content.ValueKind != JsonValueKind.Array)
@@ -285,7 +399,7 @@ public sealed class TranscriptModel
             {
                 case "text":
                     var t = Str(block, "text");
-                    if (!string.IsNullOrWhiteSpace(t)) produced.Add(new AssistantTextItem { Uuid = uuid, Timestamp = ts, Text = t });
+                    if (!string.IsNullOrWhiteSpace(t)) produced.Add(new AssistantTextItem { Uuid = uuid, Timestamp = ts, Text = t, Error = failure });
                     break;
                 case "thinking":
                     var th = Str(block, "thinking");
@@ -301,13 +415,14 @@ public sealed class TranscriptModel
                         Id = id,
                         Name = Str(block, "name") ?? "(tool)",
                         Summary = block.TryGetProperty("input", out var input) ? Summarize(input) : "",
+                        Input = InputText(input),
                         Diff = diff.Lines,
                         Added = diff.Added,
                         Removed = diff.Removed,
                     };
                     if (id.Length > 0)
                     {
-                        calls[id] = call;
+                        Known(call);
                         if (orphanResults.Remove(id, out var early))
                         {
                             call.Result = early.Text;
@@ -338,7 +453,8 @@ public sealed class TranscriptModel
 
     static readonly string[] AgySummaryKeys = { "CommandLine", "Path", "AbsolutePath", "TargetFile", "Query", "SearchPath", "DirectoryPath", "Url", "Prompt", "Description" };
 
-    void ParseAgy(JsonElement root, List<ChatItem> produced)
+    /// <summary>One step's rows, and the id of the step.</summary>
+    string ParseAgy(JsonElement root, List<ChatItem> produced)
     {
         var step = root.TryGetProperty("step_index", out var n) && n.ValueKind == JsonValueKind.Number ? n.GetRawText() : "";
         var uuid = "agy-" + step;
@@ -367,12 +483,23 @@ public sealed class TranscriptModel
                         var call = new ToolCallItem
                         {
                             Uuid = uuid, Timestamp = ts, Id = $"agy-{step}-{i++}", Name = AgyTools.GetValueOrDefault(name, name),
-                            Summary = AgySummary(args), Diff = diff.Lines, Added = diff.Added, Removed = diff.Removed,
+                            Summary = AgySummary(args), Input = InputText(args), Diff = diff.Lines, Added = diff.Added, Removed = diff.Removed,
                         };
-                        agyPending.Enqueue(call);
+                        if (calls.TryGetValue(call.Id, out var before))
+                        {
+                            // The step written again: its waiting calls keep their place in the line.
+                            var waiting = agyPending.Select(c => c == before ? call : c).ToList();
+                            agyPending.Clear();
+                            foreach (var c in waiting) agyPending.Enqueue(c);
+                        }
+                        else agyPending.Enqueue(call);
+                        Known(call);
                         produced.Add(call);
                     }
                 }
+                break;
+            case "ERROR_MESSAGE":
+                produced.Add(new AssistantTextItem { Uuid = uuid, Timestamp = ts, Text = Str(root, "error") ?? content ?? "The request failed.", Error = "agy" });
                 break;
             case "GENERIC":
                 if (!agyPending.TryDequeue(out var pending)) break;
@@ -384,6 +511,7 @@ public sealed class TranscriptModel
                 pending.IsError = error;
                 break;
         }
+        return uuid;
     }
 
     static string AgySummary(JsonElement args)
@@ -509,9 +637,25 @@ public sealed class TranscriptModel
         return text.Length > 200 ? text.Substring(0, 200) + "..." : text;
     }
 
-    const int MaxDiffLines = 200;
+    /// <summary>A call's whole input as text: a command first and without its name, then each value under its name.</summary>
+    static string InputText(JsonElement input)
+    {
+        if (input.ValueKind == JsonValueKind.String) return input.GetString() ?? "";
+        if (input.ValueKind != JsonValueKind.Object) return input.ValueKind == JsonValueKind.Undefined ? "" : input.GetRawText();
+        static bool Command(JsonProperty p) => p.Name is "command" or "CommandLine";
+        var values = input.EnumerateObject().OrderBy(p => Command(p) ? 0 : 1).ToList();
+        var text = new StringBuilder();
+        foreach (var p in values)
+        {
+            var value = p.Value.ValueKind == JsonValueKind.String ? p.Value.GetString()!.Replace("\r\n", "\n") : p.Value.GetRawText();
+            if (text.Length > 0) text.Append('\n');
+            if (!Command(p) && values.Count > 1) text.Append(p.Name).Append(value.Contains('\n') ? ":\n" : ": ");
+            text.Append(value);
+        }
+        return text.ToString();
+    }
 
-    /// <summary>The lines an Edit, MultiEdit or Write changed, as "-old" and "+new" lines (at most 200), and how many there are of each.</summary>
+    /// <summary>The lines an Edit, MultiEdit or Write changed, as "-old" and "+new" lines, and how many there are of each.</summary>
     sealed class EditLines
     {
         public List<string> Lines { get; } = [];
@@ -525,7 +669,7 @@ public sealed class TranscriptModel
             {
                 if (sign == '+') Added++;
                 else Removed++;
-                if (Lines.Count < MaxDiffLines) Lines.Add(sign + l);
+                Lines.Add(sign + l);
             }
         }
     }
@@ -577,7 +721,7 @@ public sealed class TranscriptModel
     static void Flush(List<ToolCallItem> run, List<ChatItem> result)
     {
         if (run.Count == 0) return;
-        result.Add(new ToolGroupItem { Uuid = run[0].Uuid, Timestamp = run[0].Timestamp, Calls = run.ToArray(), Label = Label(run) });
+        result.Add(new ToolGroupItem { Key = "group:" + run[0].Key, Uuid = run[0].Uuid, Timestamp = run[0].Timestamp, Calls = run.ToArray(), Label = Label(run) });
         run.Clear();
     }
 

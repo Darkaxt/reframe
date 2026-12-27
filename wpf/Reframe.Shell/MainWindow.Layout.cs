@@ -45,18 +45,12 @@ sealed class TileView
     public TerminalBehaviour? Behaviour { get; init; }
     /// <summary>Shows the Chat view (true) or the terminal; null for a tile without a running session.</summary>
     public Action<bool>? SetChat { get; set; }
-    /// <summary>Whether its Chat view, shown or not, holds a message the user did not send.</summary>
-    public Func<bool>? HasUnsent { get; init; }
+    /// <summary>Its Chat view, once it was shown.</summary>
+    public Func<ChatView?>? Chat { get; init; }
 }
 
 public partial class MainWindow
 {
-    /// <summary>The Chat / Terminal choice (a preference, for all threads): every tile of this window follows it.</summary>
-    public void ShowChatViews(bool show)
-    {
-        foreach (var tile in tiles.Values) tile.SetChat?.Invoke(show);
-    }
-
     /// <summary>The layout area (.layout: 6px padding) and the canvas its tiles, group frames and separators are placed on.</summary>
     readonly Canvas surface = new() { ClipToBounds = false };
     readonly StackPanel dockItems = new();
@@ -472,62 +466,10 @@ public partial class MainWindow
         body.Children.Add(content);
         // Chat / Terminal: the same session, read from its transcript (ChatView); the terminal keeps running underneath.
         Action<bool>? setChat = null;
-        Func<bool>? hasUnsent = null;
-        if (control is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
+        Func<ChatView?>? chat = null;
+        if (control is not null && terminal is not null && record?.ClaudeSessionId is { Length: > 0 })
         {
-            ChatView? chat = null;
-            hasUnsent = () => chat?.HasUnsent() == true;
-            var chatToggle = new Button
-            {
-                Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Show the conversation as a chat",
-                Width = double.NaN, MinWidth = 24,
-                Content = new TextBlock { Text = "Chat", Style = S("Text12"), Margin = new Thickness(8, 0, 8, 0) },
-            };
-            AutomationProperties.SetName(chatToggle, "Chat view");
-            setChat = showChat =>
-            {
-                if (chat is null && !showChat) return;
-                if (chat is null)
-                {
-                    chat = new ChatView(() => state.Sessions.GetValueOrDefault(sessionId)?.ClaudeSessionId ?? transcriptId, text => shell.SendChatMessageAsync(sessionId, text, terminal),
-                        () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.PermissionMode ?? "Default",
-                        target => { if (state.Sessions.GetValueOrDefault(sessionId) is { } own) ShowMenu([.. ContextMenus.PermissionMenu(own, true).Submenu!], target, null, sessionId); },
-                        () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
-                        {
-                            var next = t.Active ? ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id)) : null;
-                            return (t.Name, $"{ScheduledTasks.Describe(t.RRule)} · {(!t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs")}");
-                        }).ToList(),
-                        () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.Model ?? "default", () => terminal.WriteInput("\u001b"),
-                        async (uuid, before) =>
-                        {
-                            if (await shell.ForkSessionAsync(WindowId, sessionId, uuid, before) is { } fork) OfferTasksToFork(sessionId, fork);
-                        },
-                        () => state.Sessions.GetValueOrDefault(sessionId)?.Name ?? "Thread",
-                        () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider,
-                        () => shell.StatusOf(sessionId),
-                        // This tile only (the Chat / Terminal choice of all threads stays): the prompt is answered there.
-                        () =>
-                        {
-                            setChat?.Invoke(false);
-                            if (FindHost(control) is { } host) FocusTerminal(host);
-                        },
-                        () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.Effort)
-                    { Visibility = Visibility.Collapsed };
-                    content.Children.Add(chat);
-                }
-                chat.Visibility = showChat ? Visibility.Visible : Visibility.Collapsed;
-                // Hidden, not Collapsed: the terminal keeps its size (a collapsed one was resized to nothing under the session).
-                terminalHost.Visibility = showChat ? Visibility.Hidden : Visibility.Visible;
-                ((TextBlock)chatToggle.Content).Text = showChat ? "Terminal" : "Chat";
-                chatToggle.ToolTip = showChat ? "Back to the terminal" : "Show the conversation as a chat";
-            };
-            chatToggle.Click += (_, _) =>
-            {
-                // One choice for every thread, kept across restarts.
-                var show = chat?.Visibility != Visibility.Visible;
-                shell.SetChatView(show);
-                if (!show && FindHost(control) is { } host) FocusTerminal(host);
-            };
+            (setChat, chat, var chatToggle) = ChatOf(sessionId, control, terminal, terminalHost, content);
             Right(chatToggle);
             if (state.Preferences.ChatView) setChat(true);
             // The header's last child fills what is left (the folder text); the button must stay before it.
@@ -546,7 +488,7 @@ public partial class MainWindow
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
-            SetChat = setChat, HasUnsent = hasUnsent, Model = model, Client = client,
+            SetChat = setChat, Chat = chat, Model = model, Client = client,
         };
         ShowBackground(background, dot, sessionId);
         ShowModel(model, sessionId);
@@ -666,6 +608,7 @@ public partial class MainWindow
         {
             view.Dot.Status = StatusOf(sessionId);
             ShowBackground(view.Background, view.Dot, sessionId);
+            view.Chat?.Invoke()?.StatusChanged();
         }
         foreach (var dot in dockItems.Children.OfType<FrameworkElement>().Where(d => d.Tag as string == sessionId))
             if (dot is Border { Child: StackPanel panel } && panel.Children[0] is StatusDot s) s.Status = StatusOf(sessionId);

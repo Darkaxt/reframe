@@ -85,6 +85,7 @@ public partial class MainWindow
         // The terminals take the new text size at once (S6's path for a saved size).
         if (patch.FontSize is not null) FontSizeLoaded();
         PreferencesApplied?.Invoke(state.Preferences);
+        foreach (var tile in tiles.Values) tile.Chat?.Invoke()?.StatusChanged();
         return true;
     }
 

@@ -38,6 +38,10 @@ public static class TranscriptHistory
         }
     }
 
+    /// <summary>When an open transcript (<see cref="Open"/>) was last written.</summary>
+    public static DateTime Written(Stream transcript) =>
+        transcript is Joined joined ? joined.Written : File.GetLastWriteTimeUtc(((FileStream)transcript).SafeFileHandle);
+
     /// <summary>How long <see cref="Open"/>'s stream is.</summary>
     public static long Length(string transcript)
     {
@@ -123,6 +127,8 @@ public static class TranscriptHistory
     {
         readonly long split = first.Length;
         long position;
+
+        public DateTime Written => File.GetLastWriteTimeUtc(second.SafeFileHandle);
 
         public override bool CanRead => true;
         public override bool CanSeek => true;

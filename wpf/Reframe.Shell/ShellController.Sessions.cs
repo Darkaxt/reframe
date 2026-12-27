@@ -677,6 +677,7 @@ sealed partial class ShellController
             record.Launch.Provider is "anthropic" or "gemini" ? NewSession.DefaultsFor(State.Preferences, record.Launch.Provider).Model : null);
         // The thread tools' scheduled tasks (a host without them ignores it).
         if (wsl is null) input["tasksDir"] = TasksDir;
+        input["taskList"] = State.Preferences.TaskList;
         var plan = SpawnPlans.Parse(await connection.CallAsync("launch", "spawnPlan", input));
         foreach (var warning in plan.Warnings) Log($"spawn plan: {record.Id}: {warning}");
         return plan;

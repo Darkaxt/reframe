@@ -389,7 +389,7 @@ fn cmd_command_line(script: &str, args: &[String]) -> String {
 
 mod providers;
 pub use providers::proxy_runs;
-use providers::{claude_env, provider_env, provider_settings, thread_window};
+use providers::{claude_env, provider_env, provider_settings, thread_window, with_task_list};
 
 /// The tools whose calls the host's delete guard checks.
 pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Write|Edit";
@@ -1043,7 +1043,7 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         args.push(json!(format!("PATH={}", str_of(info, "path").unwrap_or(""))));
         args.push(json!(info_claude));
         warnings.extend(window_note);
-        let wsl_settings = provider_settings(provider, input.get("tierModels"), window);
+        let wsl_settings = with_task_list(provider_settings(provider, input.get("tierModels"), window), input);
         let settings =
             (!wsl_settings.is_empty()).then(|| serde_json::to_string(&Value::Object(wsl_settings)).unwrap_or_default());
         args.extend(
@@ -1101,7 +1101,7 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         status_line,
         relay.map(|relay| message_tag_hook(relay, provider)),
         relay,
-        provider_settings(provider, input.get("tierModels"), window),
+        with_task_list(provider_settings(provider, input.get("tierModels"), window), input),
     );
     let args = match &claude.via_cmd {
         Some(script) => json!(cmd_command_line(

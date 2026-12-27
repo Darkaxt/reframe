@@ -320,6 +320,11 @@ public sealed class Preferences : StateObject
     public bool WeeklyCleanup { get; set; } = true;
     /// <summary>Threads show the Chat view instead of the terminal (the Chat / Terminal button sets it for all of them).</summary>
     public bool ChatView { get; set; }
+    /// <summary>The chat view: long code lines wrap; how wide its column may get ("comfortable", "wide", "full").</summary>
+    public bool WrapCode { get; set; } = true;
+    public string ChatWidth { get; set; } = "comfortable";
+    /// <summary>Claude Code keeps a checklist only when it is started with its tools for one.</summary>
+    public bool TaskList { get; set; } = true;
     /// <summary>Claude in Chrome for Anthropic sessions: true starts them with --chrome, false with --no-chrome, null leaves it to the CLI's own setting.</summary>
     public bool? BrowserAnthropic { get; set; }
     /// <summary>The same for ChatGPT (ClaudeGPT) sessions.</summary>

@@ -406,6 +406,9 @@ public static class StateParser
         p.NotifySubthreads = o.OptBool("notifySubthreads") ?? false;
         p.WeeklyCleanup = o.OptBool("weeklyCleanup") ?? true;
         p.ChatView = o.OptBool("chatView") ?? false;
+        p.WrapCode = o.OptBool("wrapCode") ?? true;
+        p.ChatWidth = o.OptStr("chatWidth") is { } width && ChatWidths.Names.Contains(width) ? width : "comfortable";
+        p.TaskList = o.OptBool("taskList") ?? true;
         p.BrowserAnthropic = o.OptBool("browserAnthropic");
         p.BrowserChatgpt = o.OptBool("browserChatgpt");
         p.ManagerThread = o.OptStr("managerThread");

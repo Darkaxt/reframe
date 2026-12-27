@@ -90,11 +90,13 @@ public sealed class TranscriptIndex
     TurnMark? Mark(long offset, ReadOnlySpan<byte> line)
     {
         // Claude's user lines and agy's user steps; everything else (most of the file) is skipped unparsed.
-        if (line.IndexOf("\"type\":\"user\""u8) < 0 && line.IndexOf("\"USER_INPUT\""u8) < 0) return null;
+        if (line.IndexOf("\"type\":\"user\""u8) < 0 && line.IndexOf("\"USER_INPUT\""u8) < 0
+            && line.IndexOf("\"queued_command\""u8) < 0) return null;
         scratch.Reset();
         scratch.Append([Encoding.UTF8.GetString(line)]);
         if (scratch.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } user) return null;
         // The Chat view does not show these as turns either.
+        if (user.MidTurn && InjectedMessage.Parse(user.Text) is { Body: "" }) return null;
         if (user.Text.StartsWith("[Image: source:", StringComparison.Ordinal)) return null;
         DateTimeOffset? at = DateTimeOffset.TryParse(user.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when) ? when : null;
         return new TurnMark(offset, at, Snippet(user.Text), IsMine(user.Text));

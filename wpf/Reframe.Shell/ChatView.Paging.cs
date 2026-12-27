@@ -12,6 +12,12 @@ namespace Reframe.Shell;
 /// end) and the timeline of your messages.</summary>
 sealed partial class ChatView
 {
+    bool timelineOpen;
+    string timelineSignature = "";
+    sealed record TimelineRow(string When, string Text, long Offset);
+    // Your messages as last known at the end, for the Up key while the view shows an earlier part.
+    IReadOnlyList<string> sentBefore = [];
+
     /// <summary>The buttons at the loaded part's two ends and "Jump to latest", and the scrolling that loads more.</summary>
     (Button Earlier, Button Later, Button Latest) BuildPaging()
     {
@@ -31,6 +37,15 @@ sealed partial class ChatView
         later.Click += (_, _) => LoadLater();
         scroll.ScrollChanged += (_, e) =>
         {
+            var atEnd = scroll.VerticalOffset >= scroll.ScrollableHeight - 24;
+            // Moved by you, not by the content: that decides whether the end is followed.
+            if (e.VerticalChange < 0 && e.ViewportHeightChange == 0 && e.ExtentHeightChange >= 0) following = false;
+            if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
+            {
+                if (following && attached) scroll.ScrollToEnd();
+            }
+            else following = attached && atEnd;
+            ShowLatest();
             if (e.VerticalChange < 0 && scroll.VerticalOffset < 40) LoadEarlier();
             else if (e.VerticalChange > 0 && !attached && scroll.VerticalOffset >= scroll.ScrollableHeight - 40) LoadLater();
         };
@@ -47,6 +62,13 @@ sealed partial class ChatView
         latest.Click += (_, _) => JumpToLatest();
         return (earlier, later, latest);
     }
+
+    /// <summary>"Jump to latest" shows whenever the end is not in sight.</summary>
+    void ShowLatest() =>
+        latest.Visibility = attached && (following || scroll.VerticalOffset >= scroll.ScrollableHeight - 24) ? Visibility.Collapsed : Visibility.Visible;
+
+    /// <summary>A row was opened or closed: the view stays at it instead of following the end.</summary>
+    void Opened() => following = false;
 
     /// <summary>The timeline's card, hidden until its button shows it.</summary>
     (Border Card, ListBox List, TextBox Filter, TextBlock Count) BuildTimeline()
@@ -136,10 +158,17 @@ sealed partial class ChatView
     void JumpToLatest()
     {
         if (loadingEarlier) return;
+        following = true;
+        if (attached)
+        {
+            scroll.ScrollToEnd();
+            ShowLatest();
+            return;
+        }
         attached = true;
         start = -1;
-        ClearTurns();
         Refresh(true);
+        ShowNow();
     }
 
     enum Placement { Keep, First }
@@ -154,7 +183,7 @@ sealed partial class ChatView
         {
             var anchor = placement == Placement.Keep ? Anchor() : null;
             var fromBottom = scroll.ExtentHeight - scroll.VerticalOffset;
-            var (fresh, first, end, tail) = await Task.Run(() =>
+            var (fresh, first, end, last) = await Task.Run(() =>
             {
                 var lines = new List<string>();
                 var firstAt = -1L;
@@ -169,20 +198,26 @@ sealed partial class ChatView
                 using (var stream = TranscriptHistory.Open(file)) tailAt = LastLineEnd(stream);
                 return (loaded, firstAt < 0 ? endAt : firstAt, endAt, tailAt);
             });
-            if (!ReferenceEquals(path, file)) return; // another conversation meanwhile
+            if (path != file) return; // another conversation meanwhile
+            if (attached) sentBefore = Sent();
             model = fresh;
             start = first;
             offset = end;
-            attached = end >= tail;
-            ClearTurns();
+            attached = end >= last;
+            if (attached)
+            {
+                tail = new TranscriptTail();
+                tail.Start(file, end);
+            }
+            following = false;
             Render(false);
             scroll.UpdateLayout();
-            if (anchor is { } keep && rendered.FindIndex(r => TurnKey(r.Signature) == keep.Key) is var found and >= 0)
-                scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(rendered[found].Panel) - keep.Y);
+            if (anchor is { } keep && turns.FindIndex(t => t.Key == keep.Key) is var found and >= 0)
+                scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(found) - keep.Y);
             else if (placement == Placement.Keep)
                 scroll.ScrollToVerticalOffset(Math.Max(0, scroll.ExtentHeight - fromBottom));
-            else if (placement == Placement.First && rendered.Count > 0)
-                scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset + Top(rendered[0].Panel) - 8));
+            else if (placement == Placement.First && turns.Count > 0)
+                scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset + Top(0) - 8));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -193,21 +228,19 @@ sealed partial class ChatView
         }
     }
 
-    static string TurnKey(string signature) => signature[..Math.Max(0, signature.IndexOf('|'))];
-
-    /// <summary>Where a drawn turn's top is, from the top of the visible part of the conversation.</summary>
-    double Top(FrameworkElement panel) => panel.TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
+    /// <summary>Where a turn's top is, from the top of the visible part of the conversation.</summary>
+    double Top(int turn) => turnRows.Children[turn].TransformToAncestor(scroll).Transform(new Point(0, 0)).Y;
 
     /// <summary>The first turn on screen and where its top is (to keep it there when the window changes). The window's first
     /// turn may be cut (it may start inside a turn), and is drawn again whole, so the next one is taken when it is on screen too.</summary>
     (string Key, double Y)? Anchor()
     {
-        for (var n = 0; n < rendered.Count; n++)
+        if (!IsVisible) return null;
+        for (var n = 0; n < turns.Count; n++)
         {
-            var panel = rendered[n].Panel;
-            if (!panel.IsVisible || Top(panel) + panel.ActualHeight <= 0) continue;
-            if (n == 0 && rendered.Count > 1 && Top(rendered[1].Panel) < scroll.ViewportHeight) n = 1;
-            return (TurnKey(rendered[n].Signature), Top(rendered[n].Panel));
+            if (Top(n) + turnRows.Children[n].RenderSize.Height <= 0) continue;
+            if (n == 0 && turns.Count > 1 && Top(1) < scroll.ViewportHeight) n = 1;
+            return (turns[n].Key, Top(n));
         }
         return null;
     }

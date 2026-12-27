@@ -206,6 +206,15 @@ pub(super) fn provider_settings(
     out
 }
 
+/// Claude Code offers its agent a task list only when started with its tools for one; the chat view shows the list.
+pub(super) fn with_task_list(mut settings: Map<String, Value>, input: &Value) -> Map<String, Value> {
+    if input.get("taskList").and_then(Value::as_bool) == Some(true) {
+        let env = settings.entry("env").or_insert_with(|| json!({}));
+        env["CLAUDE_CODE_ENABLE_TODO_TOOLS"] = json!("1");
+    }
+    settings
+}
+
 /// A ChatGPT thread's catalog window, and a warning for the shell's log when its model is named but the catalog does
 /// not list it (it then compacts at [`FALLBACK_CONTEXT_WINDOW`]). Claude and Gemini threads: none.
 pub(super) fn thread_window(
