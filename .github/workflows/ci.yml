@@ -57,6 +57,14 @@ jobs:
       - run: dotnet test Reframe.Shell.sln -c Release --no-build
         env:
           REFRAME_RUST_HOST_DIR: ${{ github.workspace }}/rust/dist
+          REFRAME_PICTURES: ${{ runner.temp }}/chat-view
+      # Pictures of the chat view, and how long a new row took.
+      - uses: actions/upload-artifact@v7.0.2
+        if: success() || failure()
+        with:
+          name: chat-view
+          path: ${{ runner.temp }}/chat-view/
+          if-no-files-found: warn
       # The client adoption rules (adopt-client.ps1's selection and qualification): plain PowerShell, no build needed.
       - name: Client adoption rule tests
         shell: pwsh

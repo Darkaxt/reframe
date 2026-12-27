@@ -36,4 +36,13 @@ public class TranscriptForkTests
         Assert.Equal(3, TranscriptFork.Cut(Lines, "a2", false, "old", "new")!.Count);
         Assert.Null(TranscriptFork.Cut(Lines, "nope", true, "old", "new"));
     }
+
+    [Fact]
+    public void Before_the_first_message_nothing_is_left_to_resume_but_its_text()
+    {
+        Assert.False(TranscriptFork.Speaks(TranscriptFork.Cut(Lines, "u1", true, "old", "new")!));
+        Assert.Equal("first", TranscriptFork.TextOf(Lines, "u1"));
+        Assert.Equal("", TranscriptFork.TextOf(Lines, "a1"));
+        Assert.Equal("/loop 5m", TranscriptFork.TextOf(["""{"type":"user","uuid":"u9","message":{"content":"<command-name>/loop</command-name><command-args>5m</command-args>"}}"""], "u9"));
+    }
 }

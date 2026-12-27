@@ -150,4 +150,43 @@ public class CodeColorsTests
         Assert.NotEmpty(first);
         Assert.True(both.Item1.Count > 2000 && both.Item2.Count > 2000);
     }
+
+    [Theory]
+    [InlineData("python", "python", null, "python")]
+    [InlineData("csharp title=\"My File.cs\"", "csharp", "My File.cs", "My File.cs")]
+    [InlineData("ts:src/app.ts", "ts", "src/app.ts", "src/app.ts")]
+    [InlineData("12:40:src/app.ts", "", "src/app.ts", "src/app.ts")]
+    [InlineData("C:\\work\\a.cs", "", "C:\\work\\a.cs", "C:\\work\\a.cs")]
+    [InlineData("", "", null, "text")]
+    public void A_fence_names_a_language_a_file_or_both(string info, string language, string? file, string title)
+    {
+        var fence = CodeFence.Of(info);
+        Assert.Equal((language, file, title), (fence.Language, fence.File, fence.Title));
+    }
+
+    [Theory]
+    [InlineData("bash", "$ npm test\n", true, "! npm test")]
+    [InlineData("bash", "npm test", false, "Run this command: npm test")]
+    [InlineData("powershell", "Get-Item x", true, "Run this command in PowerShell: Get-Item x")]
+    [InlineData("bash", "one\ntwo", true, null)]
+    [InlineData("bash", "one &&", true, null)]
+    [InlineData("bash", "echo \u202Etxt", true, null)]
+    [InlineData("python", "print(1)", true, null)]
+    public void Only_one_plain_shell_line_is_offered(string language, string code, bool bang, string? ask) => Assert.Equal(ask, CodeFence.Of(language).ToRun(code, true, bang));
+
+    [Fact]
+    public void A_block_still_being_written_is_not_offered() => Assert.Null(CodeFence.Of("bash").ToRun("rm -r build", false, true));
+
+    [Fact]
+    public void A_table_copies_as_markdown_csv_and_html()
+    {
+        var table = Assert.IsType<MdTable>(Assert.Single(MarkdownLite.Parse("| A | B |\n| :--- | ---: |\n| x\\|y | **1,5** |\n| <z> | |")));
+        Assert.Equal("| A | B |\n| :--- | ---: |\n| x\\|y | **1,5** |\n| <z> |  |", MarkdownTable.Markdown(table));
+        Assert.Equal("A,B\r\nx|y,\"1,5\"\r\n<z>,", MarkdownTable.Csv(table));
+        Assert.Contains("<td>&lt;z&gt;</td><td></td>", MarkdownTable.Html(table));
+    }
+
+    [Fact]
+    public void Paths_written_in_a_message_are_found_without_its_marks() =>
+        Assert.Equal(["C:\\a\\b.png", "D:/my files/c.txt"], LocalFile.In("See C:\\a\\b.png, and \"D:/my files/c.txt\". Not a/b or http://x/y.").Select(f => f.Path));
 }

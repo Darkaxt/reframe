@@ -40,4 +40,14 @@ public class InjectedMessageTests
 
     [Fact]
     public void Your_own_message_is_not_injected() => Assert.Null(InjectedMessage.Parse("hello there"));
+
+    [Theory]
+    [InlineData("[message from the Reframe thread \"Lead\" (id 1)]\nDo it.", "Message from Lead", "Do it.")]
+    [InlineData("[Reframe watch Releases (w1)] new items:\nv2", "Scheduled task: Releases", null)]
+    public void What_reframe_types_says_who_sent_it(string text, string title, string? body)
+    {
+        var message = InjectedMessage.Parse(text);
+        Assert.Equal(title, message?.Title);
+        if (body is not null) Assert.Equal(body, message?.Body);
+    }
 }
