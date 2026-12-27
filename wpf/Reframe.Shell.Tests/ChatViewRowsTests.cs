@@ -352,6 +352,30 @@ public class ChatViewRowsTests
     }
 
     [Fact]
+    public void A_result_that_goes_over_the_most_a_turn_is_kept_for_shows_with_nothing_after_it()
+    {
+        using var file = new SyntheticTranscript().You("u", "Run both.").Runs("a", "npm test", "Runs the tests").Runs("b", "npm audit", "Audits");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "busy");
+            using (window)
+            {
+                void Until(Func<bool> holds) => WpfThread.Until(() =>
+                {
+                    Look(view);
+                    Assert.Contains("Run both.", Boxes(view));
+                    return holds();
+                });
+                file.Ends("a", new string('x', 15_800_000));
+                Until(() => view.Drawn == new FileInfo(file.File).Length);
+                file.Ends("b", "It broke.\n" + new string('x', 1_200_000), error: true);
+                Until(() => Has(view, n => n.Contains("failed", StringComparison.Ordinal)));
+                Assert.Equal(new FileInfo(file.File).Length, view.Drawn);
+            }
+        });
+    }
+
+    [Fact]
     public void A_chat_opens_with_the_calls_of_the_results_at_its_end()
     {
         using var file = new SyntheticTranscript().You("u", "Run both.").Runs("a", "npm test", "Runs the tests").Runs("b", "npm audit", "Audits")

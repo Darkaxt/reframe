@@ -209,10 +209,11 @@ sealed partial class ChatView
             {
                 // The line it gained is not whole yet.
                 if (placement == Placement.Grow && window.End <= offset) return;
-                // Nothing that is shown goes for a part that shows nothing.
+                // Nothing that is shown goes for a part that shows nothing. What it gained is added by the next look, to all there is.
                 if (placement == Placement.Trim && turns.Count > 0 && ChatTurns.Build(window.Model.Items).Count == 0)
                 {
                     firstSize = offset - start;
+                    if (window.End > offset) loadedAt = 0;
                     return;
                 }
                 placement = following ? Placement.End : Placement.Keep;

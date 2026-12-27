@@ -34,6 +34,8 @@ sealed partial class ChatView : Border
     // A long turn that goes on is kept from its message on up to MaxTurn.
     const int InitialTail = 512 * 1024, Chunk = 1024 * 1024, MaxWindow = 4 * 1024 * 1024, MaxTurn = 4 * MaxWindow;
     long start = -1, offset, firstSize;
+    /// <summary>Up to where the transcript is drawn (a test).</summary>
+    internal long Drawn => offset;
     bool loadingEarlier, attached = true;
     // Counts the conversations shown: what was read for one is not for the next.
     int shown;
