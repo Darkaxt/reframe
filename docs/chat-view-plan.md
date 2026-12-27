@@ -16,8 +16,8 @@ Part 1 is one release. Its stages are built in this order, in one branch, and va
 | Stage | Requirements | Files |
 |---|---|---|
 | S0 Baseline and moves | R4.7 (before), R8, R9 | `ChatTimingTests`; `ChatView.Paging.cs`, `MainWindow.Layout.Resize.cs`, `ShellController.Tasks.Batch.cs`; `reframe-services` |
-| S1 Core | R1.1, R1.4, R2, R4.2, R5, R6.1, R6.5, R7.2 | `Reframe.Shell.Core`: `MarkdownLite`, `CodeColors`, `TranscriptReader`, `TranscriptModel`, `ChatDrafts`, `Checklist`, `ChatError`, `LocalFile` |
-| S2 Rows | R3.1, R3.2, R3.6, R3.7, R4, R6.4 | `ChatView.Turns.cs`, `ShellController.Fork.cs` |
+| S1 Core | R1.1, R1.4, R2, R3.8, R4.2, R5, R6.1, R6.5, R7.2 | `Reframe.Shell.Core`: `MarkdownLite`, `CodeColors`, `TranscriptReader`, `TranscriptModel`, `ChatDrafts`, `Checklist`, `ChatError`, `LocalFile` |
+| S2 Rows | R3.1, R3.2, R3.6, R3.7, R3.8, R4, R6.4 | `ChatView.Turns.cs`, `ShellController.Fork.cs` |
 | S3 Rendering | R1, R2, R3.3 | `ChatView.Markdown.cs`, `ChatView.Code.cs`, `ChatView.Links.cs` |
 | S4 Box and cards | R5, R6, R7, R3.4 | `ChatView.Composer.cs`, `ChatView.Cards.cs`, `ShellController.Chat.cs`, `spawn_plan`, settings |
 | S5 Pictures and time | R3.4, R3.5, R4.7 (after) | capture fixture "chat", `ChatTimingTests` |
