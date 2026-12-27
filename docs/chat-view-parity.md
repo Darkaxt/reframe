@@ -14,7 +14,7 @@ original does beyond that is listed after it as missing. **Missing** is not buil
 | part 3, change review | #510, #511 |
 | part 4, writing and sending | #704, #512 |
 | part 5, media, reading preferences, focus and speech | #713 |
-| Agent Client (its own branch, the same chat view) | #403, #407, #411, #412, #421, #422, #423 |
+| Agent Client (its own branch, the same chat view) | #407, #411, #412, #421, #422, #423 |
 
 So part 1 is a partial release, and a later part ends only when its rows here do. **A row is a criterion of its owner's issues**, with
 every action, value and exception of the source it names, also what the row only sums up: section J says which source binds which row.
@@ -153,7 +153,7 @@ Before a part's pages are written its rows become criteria in its issues, one by
 | H10 | Thread details, 16 items to show, hide, order and reset: environment, local checkout or worktree, open in editor, project scripts, branch and pull request, Git actions, repositories, changes, servers, automations, lineage, side chats, agent tasks, usage limits, context window, machine load (`threadDetailsItems.ts`) | **In place**: usage limits (Usage), context window (list and header), automations, changes and subagents (side column), folder (header). R7.1 for tasks. **Missing**, part 3: branch and pull request, Git actions, repositories. **Missing**, part 5: environment, open in editor, scripts, servers, lineage, side chats, machine load; choosing, ordering and resetting them |
 | H11 | Header: origin, rename, panel and terminal toggles (`ChatHeader.tsx`) | **In place**: the sidebar shows the parent, the tile's menu renames, its header switches chat and terminal, a button opens the side column |
 | H12 | Side question from a selection, `/side` or `/btw`: the draft stays, a link to the source, results added back | **Missing**, part 2 #516 |
-| H13 | Subagent timeline, stop, approvals, read-only or interactive children, panel or main target | **In place** for reading: an Agent step opens to its items. **Missing**, part 5: a timeline of its own, in the panel or as the main view; read-only for a child of a terminal client. **Missing**, Agent Client #403: a child you can write to, stop and approve for |
+| H13 | Subagent timeline, stop, approvals, read-only or interactive children, panel or main target | **In place** for reading: an Agent step opens to its items. **Missing**, part 5: a timeline of its own, in the panel or as the main view; read-only for a child of a terminal client. **Missing**, Agent Client: approvals and stop of a child #422, writing to it #407 |
 | H14 | File read and search results, viewed media; loading, skipped, empty, failed with retry (`FileReadResult.tsx`) | **In place** as text. **Missing** (drawn as files, matches and media, each with its five states), part 5 |
 | H15 | A tool's diff: next and previous change | **Missing**, part 3 |
 | H16 | Diffs of a turn, uncommitted work, a branch, the last 100 commits; repository choice; split or stacked; whitespace and test filters; folds; search; comments on lines (`DiffPanel.tsx`) | **Missing**, part 3: comments #511, all the others #510, listed there as criteria |
