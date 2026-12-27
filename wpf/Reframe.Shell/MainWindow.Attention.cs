@@ -21,6 +21,9 @@ public partial class MainWindow
     /// <summary>Whether the user is in this session's tile: it has the keyboard focus in this window, the active one.</summary>
     public bool IsIn(string sessionId) => Attentive && focused == sessionId;
 
+    /// <summary>Whether the session's Chat view here holds a message the user did not send (it goes with the tile's terminal).</summary>
+    public bool HasUnsent(string sessionId) => tiles.TryGetValue(sessionId, out var view) && view.HasUnsent?.Invoke() == true;
+
     /// <summary>Shown and not minimized: on screen, whether or not it has the focus.</summary>
     public bool OnScreen => IsVisible && WindowState != System.Windows.WindowState.Minimized;
 

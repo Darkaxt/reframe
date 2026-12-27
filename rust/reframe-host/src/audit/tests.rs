@@ -157,8 +157,8 @@ fn launches_wakes_defers_and_records_verdicts() {
         dir: dir.join("tasks"),
         session_id: "m1".into(),
     };
-    let args =
-        json!({ "project": "Reframe", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap() });
+    let args = json!({ "project": "Reframe", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap(),
+            "request": "Port the lamp panel as it is now", "reference": "Lamp 1.2, D:/lamp, list in lamp.md" });
     let mut posts: Vec<Value> = Vec::new();
     let models = ["gpt-6.3-astra".to_string()];
     let healthy = || Ok(quota((50.0, 75.0), (50.0, 56.0)));
@@ -170,6 +170,15 @@ fn launches_wakes_defers_and_records_verdicts() {
     };
     let refused = request(&worker, &args, Some(&models), &mut healthy.clone(), &mut |_| true, 1000).unwrap_err();
     assert!(refused.contains("\"Reframe\""), "{refused}");
+
+    // Without the owner's request, or the original it is based on, nothing is sent.
+    for missing in ["request", "reference"] {
+        let mut without = args.clone();
+        without.as_object_mut().unwrap().remove(missing);
+        let mut none = |_: &[u8]| -> bool { panic!("sent without {missing}") };
+        let refused = request(&manager, &without, Some(&models), &mut healthy.clone(), &mut none, 1000).unwrap_err();
+        assert!(refused.starts_with(&format!("Give {missing}")), "{refused}");
+    }
 
     // Launch on the seat with more weekly left.
     let mut post = |b: &[u8]| {
@@ -190,6 +199,11 @@ fn launches_wakes_defers_and_records_verdicts() {
     let prompt = posts[0]["prompt"].as_str().unwrap();
     assert!(
         prompt.contains("deployment.\n\nAudit it.") && prompt.contains("for reframe-1000"),
+        "{prompt}"
+    );
+    assert!(
+        prompt.contains("quotes it: Port the lamp panel as it is now\n")
+            && prompt.contains("based on: Lamp 1.2, D:/lamp, list in lamp.md\n"),
         "{prompt}"
     );
     assert!(issues_text(&[
@@ -294,7 +308,8 @@ fn launches_wakes_defers_and_records_verdicts() {
         posts.push(serde_json::from_slice(b).unwrap());
         true
     };
-    let next = json!({ "project": "Reframe", "head": "def5678", "brief_file": brief.to_str().unwrap() });
+    let next = json!({ "project": "Reframe", "head": "def5678", "brief_file": brief.to_str().unwrap(),
+        "request": "own fix: a crash", "reference": "None." });
     let out = request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 3000).unwrap();
     assert!(out.starts_with("model"), "{out}");
     assert_eq!((posts.len(), &posts[0]["setModel"]), (1, &json!("a1")));
@@ -396,9 +411,44 @@ fn launches_wakes_defers_and_records_verdicts() {
     let low = || Ok(quota((50.0, 20.0), (50.0, 10.0)));
     let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 4000).unwrap();
     assert!(out.starts_with("defer"), "{out}");
-    let out = request(&manager, &next, Some(&models), &mut low.clone(), &mut |_| true, 5000).unwrap();
+    let mut second = next.clone();
+    second["head"] = json!("fed9999");
+    second["request"] = json!("Bring the lamp panel over");
+    second["reference"] = json!("Lamp 1.2, list in lamp.md");
+    let out = request(&manager, &second, Some(&models), &mut low.clone(), &mut |_| true, 5000).unwrap();
     assert!(out.starts_with("pending"), "{out}");
     assert_eq!(ledger_entries(&dir).last().unwrap()["decision"], "pending");
+    // The audit that runs at last is told of both, each with its own original; after its AUTHORIZE they are settled.
+    let past = history(&ledger_entries(&dir), "Reframe", "m1");
+    let told = waiting(&past);
+    assert!(
+        told.contains("- at def5678: own fix: a crash\n  Original: None.")
+            && told.contains("- at fed9999: Bring the lamp panel over\n  Original: Lamp 1.2, list in lamp.md"),
+        "{told}"
+    );
+    posts.clear();
+    let mut post = |b: &[u8]| {
+        posts.push(serde_json::from_slice(b).unwrap());
+        true
+    };
+    request(&manager, &next, Some(&models), &mut healthy.clone(), &mut post, 6000).unwrap();
+    // Its own original is none, a deferred one's is not: the rules for both are there, once.
+    let brief = posts[0]["prompt"].as_str().unwrap();
+    for part in [
+        "quotes it: own fix: a crash\nOriginal it is based on: None.\n",
+        "- at fed9999: Bring the lamp panel over\n  Original: Lamp 1.2, list in lamp.md",
+        "- Where the original is \"none\":",
+        "- Where there is an original: open it yourself",
+        "all call it partial",
+    ] {
+        assert_eq!(brief.matches(part).count(), 1, "{part}: {brief}");
+    }
+    let mut settled = past;
+    settled.push((
+        json!({ "at": 6000, "decision": "wake" }),
+        Some(json!({ "verdict": "AUTHORIZE" })),
+    ));
+    assert_eq!(waiting(&settled), "");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -430,8 +480,8 @@ fn a_thread_moved_to_the_top_level_is_a_manager_and_no_longer_an_auditor() {
         request(&me, args, None, &mut healthy, &mut |_| true, 1000)
     };
     let status = json!({ "project": "Rom", "status": true });
-    let audit =
-        json!({ "project": "Rom", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap() });
+    let audit = json!({ "project": "Rom", "head": "abc1234", "base": "0001111", "brief_file": brief.to_str().unwrap(),
+            "request": "own fix", "reference": "none" });
 
     // Listed under its opener, or in a list that does not say where: refused, and it is Rom's auditor.
     for parent in [None, Some(json!("m1"))] {

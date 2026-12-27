@@ -330,10 +330,11 @@ public static class ScheduledTasks
     /// <summary>The name of a new_chat run's thread: the task's name and when the run was taken.</summary>
     public static string RunThreadName(ScheduledTask task, DateTimeOffset since) => $"{task.Name} {since:MM-dd HH:mm}";
 
-    /// <summary>Whether <paramref name="record"/> is a thread a new_chat task started for one run: opened by that task's
-    /// thread, and still under the name the run gave it (a thread the user renamed is theirs to keep).</summary>
+    /// <summary>Whether <paramref name="record"/> is a thread a new_chat task started for one run (<see cref="SessionRecord.RunOf"/>)
+    /// and nobody made theirs: still that task's, and under the name the run gave it (a thread the user renamed is
+    /// theirs to keep). It is deleted after its run, so a name that only looks like a run's does not count.</summary>
     public static bool IsRunThread(SessionRecord record, IEnumerable<ScheduledTask> tasks) =>
-        record.OpenedBy is { } parent && record.Name is { } name && tasks.Any(t => t.NewChat && t.TargetThreadId == parent
+        record.RunOf is { } task && record.OpenedBy is { } parent && record.Name is { } name && tasks.Any(t => t.Id == task && t.NewChat && t.TargetThreadId == parent
             && name.Length == t.Name.Length + 12 && name.StartsWith(t.Name + " ", StringComparison.Ordinal)
             && DateTime.TryParseExact(name[(t.Name.Length + 1)..], "MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
 

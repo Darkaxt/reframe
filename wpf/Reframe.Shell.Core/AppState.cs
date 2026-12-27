@@ -120,6 +120,12 @@ public sealed class SessionRecord : StateObject
     public bool? Used { get; set; }
     /// <summary>The id of the thread that opened this one (its open_thread tool), or null; that thread owns it (it may delete it).</summary>
     public string? OpenedBy { get; set; }
+    /// <summary>The new_chat task that started it for one run: it is deleted after that run (<see cref="ScheduledTasks.IsRunThread"/>).
+    /// Null for any other thread, and from when the user writes in it: it is theirs then, and stays.</summary>
+    public string? RunOf { get; set; }
+    /// <summary>When "End idle threads after" ended it (ms since the epoch), until it starts again: a start of Reframe
+    /// does not resume it.</summary>
+    public double? IdleEndedAt { get; set; }
     /// <summary>Where the sidebar lists it, set by dragging its row: null under <see cref="OpenedBy"/>, "" at the top level,
     /// or a thread's id. Display only: who owns it stays <see cref="OpenedBy"/>.</summary>
     public string? SidebarParent { get; set; }
@@ -279,6 +285,13 @@ public sealed class ProviderDefaultsSet : StateObject
     }
 }
 
+public readonly record struct TerminalSize(int Columns, int Rows)
+{
+    public static readonly TerminalSize Default = new(120, 32);
+    /// <summary>One a thread can start at (not a tile squeezed to a sliver, nor a damaged value).</summary>
+    public bool Usable => Columns is >= 40 and <= 1000 && Rows is >= 10 and <= 500;
+}
+
 public sealed class Preferences : StateObject
 {
     public string? ArchiveRoot { get; set; }
@@ -316,11 +329,14 @@ public sealed class Preferences : StateObject
     public string? ManagerThread { get; set; }
     /// <summary>Hours after which a thread that ended is closed (its tile removed, the thread kept in the list); 0: never.</summary>
     public int CloseEndedAfterHours { get; set; }
-    /// <summary>Minutes a thread stays running, idle, after a scheduled task's run (or a wake-up that resumed it) before it
-    /// is ended (0: never); null follows the default, <see cref="EndAfterRunDefault"/>.</summary>
+    /// <summary>Minutes a thread stays running, idle, before it is ended (0: never); null follows the default,
+    /// <see cref="EndAfterRunDefault"/>. Named after the scheduled runs it first covered (kept for the saved choice).</summary>
     public int? EndAfterRunMinutes { get; set; }
     public const int EndAfterRunDefault = 60;
     public int EndAfterRun => EndAfterRunMinutes ?? EndAfterRunDefault;
+    /// <summary>The size of the terminal shown last: a session starts at it, so that one started out of view does not draw
+    /// at another width than the tile it is shown in later.</summary>
+    public TerminalSize Terminal { get; set; } = TerminalSize.Default;
 }
 
 /// <summary>A thread awaiting another's report: from when its message to it was typed in.</summary>

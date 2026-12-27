@@ -8,9 +8,11 @@ namespace Reframe.Shell.Core;
 public sealed class FittedSize
 {
     (uint Rows, uint Columns)? sent, step;
-    bool held;
+    bool held, known;
 
-    /// <summary>The size to send now, or null: it is the one sent last, or it is a step (<see cref="Hold"/>).</summary>
+    /// <summary>The size to send now, or null: it is the one sent last, it is a step (<see cref="Hold"/>), or the session's
+    /// own size is not known yet: a size sent before its snapshot is shown would be undone in the terminal by the snapshot,
+    /// and not in the session. The terminal is fitted once the snapshot is in.</summary>
     public (uint Rows, uint Columns)? Offer(uint rows, uint columns)
     {
         if (held)
@@ -18,9 +20,13 @@ public sealed class FittedSize
             step = (rows, columns);
             return null;
         }
+        if (!known) return null;
         if (sent == (rows, columns)) return null;
         return sent = (rows, columns);
     }
+
+    /// <summary>The size the session has, from its host: one sent before may never have reached it.</summary>
+    public void Known(uint rows, uint columns) => (sent, known) = ((rows, columns), true);
 
     public void Hold()
     {

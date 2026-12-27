@@ -45,6 +45,8 @@ sealed class TileView
     public TerminalBehaviour? Behaviour { get; init; }
     /// <summary>Shows the Chat view (true) or the terminal; null for a tile without a running session.</summary>
     public Action<bool>? SetChat { get; set; }
+    /// <summary>Whether its Chat view, shown or not, holds a message the user did not send.</summary>
+    public Func<bool>? HasUnsent { get; init; }
 }
 
 public partial class MainWindow
@@ -214,7 +216,7 @@ public partial class MainWindow
             if (place is null)
             {
                 view.Ring.Visibility = Visibility.Hidden;
-                // Not shown since it was made: without a size it shrank to its header, and its session to two rows.
+                // Not shown since it was made: it gets the window's size, not its header's.
                 if (view.Ring.Width is double.NaN or <= 2) PutTile(view, area);
                 continue;
             }
@@ -340,7 +342,7 @@ public partial class MainWindow
         if (shell.ConnectionOf(sessionId) is { IsOpen: true } host && hostSessions.ContainsKey(sessionId) && shell.ErrorOf(sessionId) is null)
         {
             control = new TerminalControl { AutoResize = true };
-            terminal = new HostTerminalConnection(host.CreateView(sessionId), control);
+            terminal = new HostTerminalConnection(host.CreateView(sessionId), control, shell.TerminalFitted);
             behaviour = new TerminalBehaviour(control, terminal, fontSize.Size, () => WslOf(sessionId), ShowNotice);
             var connected = false;
             var c = control;
@@ -471,9 +473,11 @@ public partial class MainWindow
         body.Children.Add(content);
         // Chat / Terminal: the same session, read from its transcript (ChatView); the terminal keeps running underneath.
         Action<bool>? setChat = null;
+        Func<bool>? hasUnsent = null;
         if (control is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
         {
             ChatView? chat = null;
+            hasUnsent = () => chat?.HasUnsent() == true;
             var chatToggle = new Button
             {
                 Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Show the conversation as a chat",
@@ -543,7 +547,7 @@ public partial class MainWindow
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
-            SetChat = setChat, Model = model, Client = client,
+            SetChat = setChat, HasUnsent = hasUnsent, Model = model, Client = client,
         };
         ShowBackground(background, dot, sessionId);
         ShowModel(model, sessionId);

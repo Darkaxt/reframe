@@ -23,7 +23,9 @@ public sealed record NewSessionRequest(
     /// <summary>The thread's role when opened by another thread ("worker", "service", "reviewer"), or null.</summary>
     string? Role = null,
     /// <summary>Why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
-    string? Why = null);
+    string? Why = null,
+    /// <summary>The new_chat task it is one run of (<see cref="SessionRecord.RunOf"/>), or null.</summary>
+    string? RunOf = null);
 
 /// <summary>The dialog's starting values for a provider (defaultsFor).</summary>
 public sealed record DialogDefaults(string? Model, string? Effort, string? PermissionMode, IReadOnlyList<string> AddDirs);
@@ -133,6 +135,7 @@ public static partial class NewSession
             Cwd = request.Cwd.Trim(),
             Name = string.IsNullOrWhiteSpace(request.Name) ? null : request.Name.Trim(),
             OpenedBy = request.OpenedBy,
+            RunOf = request.RunOf,
             Role = request.Role is { } role && StateValues.ThreadRoles.Contains(role) ? role : null,
             Why = string.IsNullOrWhiteSpace(request.Why) ? null : request.Why.Trim(),
             Launch = new LaunchOptions
@@ -285,7 +288,7 @@ public static partial class NewSession
 
     /// <summary>resumeSessions (src/main/app.ts start): of the open sessions, those in a window that the host does not
     /// run any more (after a reboot, say) are resumed; those the host still runs are only attached; open ones in no
-    /// window are ended. Host sessions reframe's state does not know (<paramref name="synthetic"/>) are left alone.</summary>
+    /// window are ended. One ended because it was idle keeps its tile and its card. Host sessions reframe's state does not know (<paramref name="synthetic"/>) are left alone.</summary>
     public static (List<string> Resume, List<string> Ended) AtStart(IEnumerable<SessionRecord> sessions, Func<string, bool> inWindow,
         Func<string, bool> hostRuns, ISet<string> synthetic)
     {
@@ -295,7 +298,7 @@ public static partial class NewSession
         {
             if (record.Lifecycle != "open" || synthetic.Contains(record.Id)) continue;
             if (!inWindow(record.Id)) ended.Add(record.Id);
-            else if (!hostRuns(record.Id)) resume.Add(record.Id);
+            else if (!hostRuns(record.Id) && record.IdleEndedAt is null) resume.Add(record.Id);
         }
         return (resume, ended);
     }
@@ -397,10 +400,10 @@ public static class SpawnPlans
             o["meta"]?.DeepClone() as JsonObject ?? [], warnings, files);
     }
 
-    /// <summary>The host's <c>spawn</c> request for a plan (120×32, as SessionManager starts them).</summary>
-    public static JsonObject Spawn(string sessionId, int instance, Plan plan) => new()
+    /// <summary>The host's <c>spawn</c> request for a plan, at the size of the terminal shown last.</summary>
+    public static JsonObject Spawn(string sessionId, int instance, Plan plan, TerminalSize size) => new()
     {
         ["type"] = "spawn", ["sessionId"] = sessionId, ["instance"] = instance, ["file"] = plan.File, ["args"] = plan.Args?.DeepClone(),
-        ["cwd"] = plan.Cwd, ["env"] = plan.Env.DeepClone(), ["cols"] = 120, ["rows"] = 32, ["meta"] = plan.Meta.DeepClone(),
+        ["cwd"] = plan.Cwd, ["env"] = plan.Env.DeepClone(), ["cols"] = size.Columns, ["rows"] = size.Rows, ["meta"] = plan.Meta.DeepClone(),
     };
 }

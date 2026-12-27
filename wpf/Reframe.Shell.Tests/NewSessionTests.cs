@@ -294,8 +294,8 @@ public class NewSessionTests
         Assert.True(plan.Ok);
         Assert.Equal("new", plan.Mode);
         Assert.EndsWith(@"hook-settings\s-1.json", plan.SettingsFile);
-        var spawn = SpawnPlans.Spawn("s-1", 3, plan);
-        Assert.Equal(("spawn", "s-1", 3, 120, 32), ((string?)spawn["type"], (string?)spawn["sessionId"], (int)spawn["instance"]!, (int)spawn["cols"]!, (int)spawn["rows"]!));
+        var spawn = SpawnPlans.Spawn("s-1", 3, plan, new TerminalSize(205, 71));
+        Assert.Equal(("spawn", "s-1", 3, 205, 71), ((string?)spawn["type"], (string?)spawn["sessionId"], (int)spawn["instance"]!, (int)spawn["cols"]!, (int)spawn["rows"]!));
         Assert.True(JsonNode.DeepEquals(expected!["args"], spawn["args"]));
         Assert.True(JsonNode.DeepEquals(expected["env"], spawn["env"]));
         Assert.True(JsonNode.DeepEquals(expected["meta"], spawn["meta"]));
@@ -308,8 +308,13 @@ public class NewSessionTests
     public void At_start_resumes_open_sessions_in_a_window_the_host_lost_attaches_the_rest_and_ends_those_in_none()
     {
         SessionRecord R(string id, string lifecycle = "open") => new() { Id = id, ClaudeSessionId = id, Cwd = @"C:\p", Lifecycle = lifecycle };
-        var sessions = new[] { R("lost"), R("alive"), R("docked-lost"), R("windowless"), R("ended", "ended"), R("synthetic") };
-        var inWindow = new HashSet<string> { "lost", "alive", "docked-lost", "ended", "synthetic" };
+        var sessions = new[] { R("lost"), R("alive"), R("docked-lost"), R("windowless"), R("ended", "ended"), R("synthetic"), R("idle") };
+        // Ended because it was idle: not started again, and its tile stays.
+        sessions[^1].IdleEndedAt = 1;
+        var state = AppState.CreateDefault();
+        state.Sessions["idle"] = sessions[^1];
+        sessions[^1] = StateParser.Parse(StateJson.ToText(state)).State!.Sessions["idle"];
+        var inWindow = new HashSet<string> { "idle", "lost", "alive", "docked-lost", "ended", "synthetic" };
         var hostRuns = new HashSet<string> { "alive", "synthetic" };
         var (resume, ended) = NewSession.AtStart(sessions, inWindow.Contains, hostRuns.Contains, new HashSet<string> { "synthetic" });
         Assert.Equal(["lost", "docked-lost"], resume);
