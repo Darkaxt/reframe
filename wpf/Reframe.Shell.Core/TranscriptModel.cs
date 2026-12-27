@@ -164,6 +164,9 @@ public sealed class TranscriptModel
 
     public int MalformedLines { get; private set; }
 
+    /// <summary>How many results there are whose calls are not in what was read.</summary>
+    public int ResultsAlone => orphanResults.Count;
+
     /// <summary>The messages the client says it holds until the session can take them.</summary>
     public IReadOnlyList<QueuedMessage> Queued => queued;
 

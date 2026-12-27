@@ -122,6 +122,7 @@ sealed partial class ChatView
 
     void PutInBox(string text)
     {
+        Here();
         thread.Drafts.Put(thread.Id, text, Sent(), conversation: thread.Conversation());
         input.Focus();
     }
@@ -172,8 +173,9 @@ sealed partial class ChatView
     void Send()
     {
         // The thread can have gone on in another conversation since the last look: what is sent is what you saw.
-        var shown = input.Text;
-        if (thread.Drafts.In(thread.Id, thread.Conversation()) && input.Text != shown)
+        var seen = input.Text;
+        Here();
+        if (input.Text != seen)
         {
             Tell(OtherConversation);
             return;
@@ -193,6 +195,7 @@ sealed partial class ChatView
     void Pressed(object sender, KeyEventArgs e)
     {
         var plain = Keyboard.Modifiers == ModifierKeys.None;
+        if (e.Key is Key.Up or Key.Down) Here();
         switch (e.Key)
         {
             case Key.V when Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted:

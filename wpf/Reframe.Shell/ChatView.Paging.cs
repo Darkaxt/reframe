@@ -179,61 +179,46 @@ sealed partial class ChatView
         ShowNow();
     }
 
-    enum Placement { Keep, First, End, Grow }
+    enum Placement { Keep, First, End, Grow, Trim }
 
     /// <summary>Loads the window [from, to) (to the end of the file for long.MaxValue) off the UI thread and draws it; the
     /// view keeps the turn it showed at the top where it was, or shows the window's first turn at the top, or its end. A window that
-    /// grew does the first or the last of these, as the end is followed, and nothing when no line was completed. Both ends are moved
-    /// out to whole lines, so a line longer than a chunk is in it too, and an end that holds only results of calls before it starts
-    /// earlier.</summary>
+    /// grew, or that lets go of its older part (Trim), does the first or the last of these, as the end is followed. Both ends are moved
+    /// out to whole lines, so a line longer than a chunk is in it too, and an end starts as much earlier as it has to
+    /// (<see cref="TranscriptWindow.LoadEnd"/>).</summary>
     async Task LoadWindow(long from, long to, Placement placement)
     {
         if (loadingEarlier || path is not { } file) return;
         loadingEarlier = true;
+        var of = shown;
         try
         {
-            var (fresh, first, end, follow) = await Task.Run(() =>
+            var (window, follow) = await Task.Run(() =>
             {
                 using var stream = TranscriptHistory.Open(file);
                 var length = stream.Length;
-                for (long begin = from, back = Chunk; ; back *= 2)
-                {
-                    var lines = new List<string>();
-                    var firstAt = -1L;
-                    var endAt = TranscriptReader.Scan(stream, TranscriptReader.LineStart(stream, begin), to < length ? TranscriptReader.LineEnd(stream, to) : length, (lineAt, line) =>
-                    {
-                        if (firstAt < 0) firstAt = lineAt;
-                        lines.Add(System.Text.Encoding.UTF8.GetString(line));
-                    });
-                    if (firstAt < 0) firstAt = endAt;
-                    var loaded = new TranscriptModel();
-                    loaded.Append(lines);
-                    if (placement == Placement.End && firstAt > 0 && ChatTurns.Build(loaded.Items).Count == 0)
-                    {
-                        begin = firstAt - back;
-                        continue;
-                    }
-                    TranscriptTail? atEnd = null;
-                    if (endAt >= TranscriptReader.LineStart(stream, length)) (atEnd = new TranscriptTail()).Start(stream, firstAt, endAt);
-                    return (loaded, firstAt, endAt, atEnd);
-                }
+                var read = placement is Placement.End or Placement.Trim ? TranscriptWindow.LoadEnd(stream, from, length, whole: placement == Placement.Trim, step: Chunk, most: MaxTurn)!
+                    : TranscriptWindow.Load(stream, from, to < length ? TranscriptReader.LineEnd(stream, to) : length);
+                TranscriptTail? atEnd = null;
+                if (read.End >= TranscriptReader.LineStart(stream, length)) (atEnd = new TranscriptTail()).Start(stream, read.First, read.End);
+                return (read, atEnd);
             });
-            if (path != file) return; // another conversation meanwhile
-            if (placement == Placement.Grow)
+            if (of != shown) return; // another conversation meanwhile
+            if (placement is Placement.End or Placement.Trim) firstSize = window.End - window.First;
+            if (placement is Placement.Grow or Placement.Trim)
             {
-                if (end <= offset) return; // its line is not whole yet
+                // The line it gained is not whole yet.
+                if (placement == Placement.Grow && window.End <= offset) return;
                 placement = following ? Placement.End : Placement.Keep;
-                firstSize = end - first;
             }
             // Where the view is now: you may have scrolled since the load began.
             var anchor = placement == Placement.Keep ? Anchor() : null;
             var fromBottom = scroll.ExtentHeight - scroll.VerticalOffset;
             if (attached) sentBefore = Sent();
-            (model, start, offset) = (fresh, first, end);
+            (model, start, offset) = window;
             attached = follow is not null;
             if (follow is not null) tail = follow;
             following = outdated = false;
-            if (placement == Placement.End) firstSize = end - first;
             Render(placement == Placement.End);
             if (attached) Confirm();
             scroll.UpdateLayout();
@@ -246,11 +231,11 @@ sealed partial class ChatView
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            loadedAt = 0;
+            if (of == shown) loadedAt = 0;
         }
         finally
         {
-            loadingEarlier = false;
+            if (of == shown) loadingEarlier = false;
         }
     }
 

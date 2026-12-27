@@ -319,6 +319,93 @@ public class ChatViewRowsTests
         });
     }
 
+    /// <summary>One call's result takes the whole window, and the next one's comes at once or in a small step.</summary>
+    [Theory]
+    [InlineData(1_200_000)]
+    [InlineData(700_000)]
+    public void Large_results_one_after_another_leave_their_turn_whole(int second)
+    {
+        using var file = new SyntheticTranscript().You("o", "An older one.").Says("p", "Done.").You("u", "Run both.").Runs("a", "npm test", "Runs the tests").Runs("b", "npm audit", "Audits");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "busy");
+            using (window)
+            {
+                void Until(Func<bool> holds) => WpfThread.Until(() =>
+                {
+                    Look(view);
+                    Assert.Contains("Run both.", Boxes(view));
+                    return holds();
+                });
+                file.Ends("a", new string('x', 5_000_000));
+                for (var last = DateTime.UtcNow.AddSeconds(1.5); DateTime.UtcNow < last; WpfThread.Yield()) Look(view);
+                file.Ends("b", "It broke.\n" + new string('x', second), error: true);
+                Until(() => Has(view, n => n.Contains("failed", StringComparison.Ordinal)));
+                file.Says("c", "One failed.");
+                Until(() => Boxes(view).Contains("One failed."));
+                for (var last = DateTime.UtcNow.AddSeconds(1); DateTime.UtcNow < last; WpfThread.Yield()) Look(view);
+                Assert.Contains("Run both.", Boxes(view));
+                Assert.Contains("One failed.", Boxes(view));
+                Assert.True(Has(view, n => n.Contains("failed", StringComparison.Ordinal)));
+            }
+        });
+    }
+
+    [Fact]
+    public void A_chat_opens_with_the_calls_of_the_results_at_its_end()
+    {
+        using var file = new SyntheticTranscript().You("u", "Run both.").Runs("a", "npm test", "Runs the tests").Runs("b", "npm audit", "Audits")
+            .Ends("a", new string('x', 5_000_000)).Ends("b", "It broke.\n" + new string('x', 600_000), error: true).Says("c", "One failed.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                WpfThread.Until(() =>
+                {
+                    Look(view);
+                    return Boxes(view).Contains("One failed.");
+                });
+                Assert.Contains("Run both.", Boxes(view));
+                Assert.True(Has(view, n => n.Contains("failed", StringComparison.Ordinal)));
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void What_is_still_read_of_the_conversation_before_is_not_recalled_in_the_next(bool looked)
+    {
+        using var first = new SyntheticTranscript().You("u", "Of the first.").Says("a", "Yes.");
+        using var second = new SyntheticTranscript().You("w", "Of the second.").Says("x", "Yes.");
+        WpfThread.Run(() =>
+        {
+            var now = "one";
+            var thread = Idle("reads", () => now);
+            thread.Drafts.Edit("reads", "What I was writing", 0);
+            var view = new ChatView(thread) { Locate = id => id == "one" ? first.File : second.File };
+            using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("reads", 900, 900) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = view };
+            var box = WpfThread.All<TextBox>(view).Single(b => AutomationProperties.GetName(b) == "Message");
+            void Press(Key key) => box.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, window, 0, key) { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+            Look(view);
+            Assert.Contains("Of the first.", Boxes(view));
+            first.Shows("p", "A picture for the first.", 3_000_000);
+            view.Refresh(false); // it is read beside the window's work
+            now = "two";
+            if (looked) Look(view);
+            Press(Key.Up);
+            Assert.Equal("Of the second.", box.Text);
+            for (var last = DateTime.UtcNow.AddSeconds(1); DateTime.UtcNow < last; WpfThread.Yield()) Look(view);
+            Assert.Equal("Of the second.", box.Text);
+            Assert.Contains("Of the second.", Boxes(view));
+            Assert.DoesNotContain("A picture for the first.", Boxes(view));
+            Assert.DoesNotContain("Of the first.", Boxes(view));
+            Press(Key.Down);
+            Assert.Equal("What I was writing", box.Text);
+        });
+    }
+
     [Theory]
     [InlineData(700_000)]
     [InlineData(1_500_000)]

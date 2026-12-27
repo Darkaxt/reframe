@@ -104,6 +104,7 @@ sealed partial class ChatView
     {
         void Settle(bool back)
         {
+            Here();
             thread.Drafts.Settle(thread.Id, message.Id, back, Sent(), thread.Conversation());
             if (back) input.Focus();
         }
