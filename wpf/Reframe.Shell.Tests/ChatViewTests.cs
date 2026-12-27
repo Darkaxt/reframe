@@ -35,7 +35,7 @@ public class ChatViewTests
                 var group = Names(view).Single(n => n.Contains("400"));
                 Click(Button(view, group));
                 view.UpdateLayout();
-                Click(Button(view, "Ran Runs case 200"));
+                Click(Button(view, "Ran case 200"));
                 view.UpdateLayout();
                 var output = WpfThread.All<TextBox>(view).Single(b => b.Text == "output of case 200");
                 output.Select(3, 9);
@@ -44,11 +44,11 @@ public class ChatViewTests
                 void Kept() => Assert.True(output.IsVisible && output.SelectedText == "put of ca", "the selection went away");
                 file.Runs("t401", "case 401", "Runs case 401");
                 Look(view);
-                Assert.Contains("Running Runs case 401  …", Names(view));
+                Assert.Contains("Running case 401  …", Names(view));
                 Kept();
                 file.Ends("t401", "Exit code 2\nno such case", error: true);
                 Look(view);
-                Assert.Contains("Ran Runs case 401, ✕ failed, exit code 2: no such case", Names(view));
+                Assert.Contains("Ran case 401, ✕ failed, exit code 2: no such case", Names(view));
                 Kept();
                 file.You("i", "[Request interrupted by user]");
                 Look(view);
@@ -71,15 +71,15 @@ public class ChatViewTests
             var (view, window) = WpfThread.Chat(file.File, "idle");
             using (window)
             {
-                Assert.Contains("Ran Lists the files", Names(view));
+                Assert.Contains("Ran ls", Names(view));
                 var answer = WpfThread.All<RichTextBox>(view).Single(b => ChatView.TextOf(b.Document.ContentStart, b.Document.ContentEnd) == "There is one file.");
                 file.You("v", "And now?");
                 Look(view);
-                Assert.DoesNotContain("Ran Lists the files", Names(view));
+                Assert.DoesNotContain("Ran ls", Names(view));
                 Assert.True(answer.IsVisible, "the answer's element was made anew");
                 Click(Button(view, Names(view).Single(n => n.StartsWith("Worked for ", StringComparison.Ordinal))));
                 view.UpdateLayout();
-                Assert.Contains("Ran Lists the files", Names(view));
+                Assert.Contains("Ran ls", Names(view));
             }
         });
     }
@@ -193,7 +193,7 @@ public class ChatViewTests
         using var file = new SyntheticTranscript().You("u", "Go.");
         WpfThread.Run(() =>
         {
-            var thread = new ChatThread { Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Send = _ => false };
+            var thread = new ChatThread { Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Status = () => "idle", Send = _ => false };
             var (view, window) = WpfThread.Chat(file.File, thread: thread);
             using (window)
             {

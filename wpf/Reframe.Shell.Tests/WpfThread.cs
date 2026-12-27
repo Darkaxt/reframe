@@ -3,6 +3,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Threading;
 using Reframe.Shell.Core;
+using Xunit;
 
 namespace Reframe.Shell.Tests;
 
@@ -59,7 +60,7 @@ static class WpfThread
             Id = "thread", Drafts = Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Status = () => status, Title = () => "Synthetic",
             Model = () => ("Opus 5.6 · medium", null),
         }) { Transcript = transcript };
-        var window = new HwndSource(new HwndSourceParameters("chat test", width, height) { WindowStyle = 0 }) { RootVisual = view };
+        var window = new HwndSource(new HwndSourceParameters("chat test", width, height) { WindowStyle = unchecked((int)0x80000000) /* a popup: no frame, any size */ }) { RootVisual = view };
         view.Refresh(true);
         view.UpdateLayout();
         return (view, window);

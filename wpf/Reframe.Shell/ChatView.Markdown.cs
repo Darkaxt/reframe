@@ -5,6 +5,7 @@ using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media;
 using Reframe.Shell.Core;
+using ListItem = System.Windows.Documents.ListItem;
 
 namespace Reframe.Shell;
 

@@ -55,11 +55,11 @@ sealed partial class ChatView
         buttons.Children.Add(wrapper);
         buttons.Children.Add(CopyButton(() => code.Text, "Copy the code"));
         _ = ColorAsync(paragraph, box, code.Text, fence.Colors);
-        return Block(name, buttons, box);
+        return BlockFrame(name, buttons, box);
     }
 
     /// <summary>The frame of a code block or a table: its name and buttons over it.</summary>
-    static Border Block(TextBlock name, StackPanel buttons, FrameworkElement body)
+    static Border BlockFrame(TextBlock name, StackPanel buttons, FrameworkElement body)
     {
         var head = new DockPanel { Margin = new Thickness(12, 3, 4, 0) };
         DockPanel.SetDock(buttons, Dock.Right);
@@ -167,6 +167,6 @@ sealed partial class ChatView
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen = true;
         }, "Copy the table");
-        return Block(Text("table"), new StackPanel { Children = { copy } }, box);
+        return BlockFrame(Text("table"), new StackPanel { Children = { copy } }, box);
     }
 }

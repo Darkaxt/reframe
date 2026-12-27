@@ -38,7 +38,7 @@ public sealed partial record ChatError(string Title, string Message, string Raw,
         try
         {
             using var doc = JsonDocument.Parse(text[at..(text.LastIndexOf('}') + 1)]);
-            return Message(doc.RootElement, 0);
+            return Said(doc.RootElement, 0);
         }
         catch (Exception e) when (e is JsonException or ArgumentOutOfRangeException)
         {
@@ -46,13 +46,13 @@ public sealed partial record ChatError(string Title, string Message, string Raw,
         }
     }
 
-    static string? Message(JsonElement e, int depth)
+    static string? Said(JsonElement e, int depth)
     {
         if (e.ValueKind != JsonValueKind.Object || depth > 6) return null;
         foreach (var name in (string[])["error", "message", "detail"])
             if (e.TryGetProperty(name, out var v))
             {
-                if (v.ValueKind == JsonValueKind.Object && Message(v, depth + 1) is { } inner) return inner;
+                if (v.ValueKind == JsonValueKind.Object && Said(v, depth + 1) is { } inner) return inner;
                 if (v.ValueKind == JsonValueKind.String && v.GetString() is { Length: > 0 } s)
                     return s.TrimStart().StartsWith('{') ? Inner(s) ?? s : s;
             }

@@ -22,7 +22,7 @@ public class ViewPreferenceTests
     [Fact]
     public void The_chat_views_settings_are_kept_and_only_when_changed()
     {
-        var state = new AppState();
+        var state = AppState.CreateDefault();
         Assert.True(state.Preferences is { WrapCode: true, ChatWidth: "comfortable", TaskList: true });
         Assert.DoesNotContain("chatWidth", StateJson.ToText(state));
         Assert.False(Settings.Apply(state.Preferences, new PreferencesPatch { ChatWidth = "huge" }));

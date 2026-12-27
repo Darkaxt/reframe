@@ -10,10 +10,17 @@ public sealed class ChatDraftsTests : IDisposable
 
     public void Dispose()
     {
+        foreach (var drafts in made) Assert.True(drafts.Written.Wait(TimeSpan.FromSeconds(10)));
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
     }
 
-    ChatDrafts New(Action<string, string?>? write = null) => new(folder, () => now, write);
+    readonly List<ChatDrafts> made = [];
+
+    ChatDrafts New(Action<string, string?>? write = null)
+    {
+        made.Add(new(folder, () => now, write));
+        return made[^1];
+    }
 
     /// <summary>What another start of Reframe finds.</summary>
     ChatDrafts Restarted(ChatDrafts drafts, params string[] known)
