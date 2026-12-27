@@ -49,15 +49,54 @@ impl Resolver for Public {
     ) -> std::result::Result<ResolvedSocketAddrs, ureq::Error> {
         let addresses = DefaultResolver::default().resolve(uri, config, timeout)?;
         if addresses.is_empty() || addresses.iter().any(|a| !public(a.ip())) {
-            return Err(ureq::Error::HostNotFound);
+            return Err(ureq::Error::Io(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "Non-public address",
+            )));
         }
         Ok(addresses)
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Transmission {
+    Definite,
+    Unavailable,
+    Uncertain,
+}
+
+impl Transmission {
+    fn failure(error: &ureq::Error, transmitted: bool) -> Self {
+        use std::io::ErrorKind::{ConnectionRefused, HostUnreachable, NetworkUnreachable, TimedOut};
+        if transmitted {
+            return Self::Uncertain;
+        }
+        match error {
+            ureq::Error::Io(e)
+                if matches!(
+                    e.kind(),
+                    ConnectionRefused | HostUnreachable | NetworkUnreachable | TimedOut
+                ) =>
+            {
+                Self::Unavailable
+            }
+            ureq::Error::Timeout(_) | ureq::Error::HostNotFound => Self::Unavailable,
+            _ => Self::Definite,
+        }
+    }
+    pub(crate) fn message(self) -> String {
+        match self {
+            Self::Unavailable => "Search endpoint unavailable before transmission",
+            Self::Uncertain => "Search connection interrupted; outcome uncertain, not replayed",
+            Self::Definite => "Search request blocked or invalid",
+        }
+        .into()
+    }
+}
+
 pub(crate) struct Client {
     agent: ureq::Agent,
-    pub(crate) stop: interrupt::Stop,
+    stop: interrupt::Stop,
     cancel: Arc<AtomicBool>,
 }
 impl Client {
@@ -77,8 +116,8 @@ impl Client {
         headers: &[(String, String)],
         body: Option<&str>,
         until: Instant,
-    ) -> Result<Response<Body>> {
-        let timeout = self.remaining(until)?;
+    ) -> std::result::Result<Response<Body>, Transmission> {
+        let timeout = self.remaining(until).map_err(|_| Transmission::Definite)?;
         let response = if let Some(data) = body {
             let mut request = self.agent.post(url);
             for (key, value) in headers {
@@ -92,7 +131,7 @@ impl Client {
             }
             request.config().timeout_global(Some(timeout)).build().call()
         }
-        .map_err(|_| "Search connection failed or address blocked; outcome uncertain, not replayed")?;
+        .map_err(|error| Transmission::failure(&error, self.stop.transmitted()))?;
         Ok(response)
     }
     pub(crate) fn search_body(&self, response: Response<Body>, until: Instant) -> Result<Vec<u8>> {

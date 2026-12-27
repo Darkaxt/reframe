@@ -298,12 +298,16 @@ pub(super) fn decode(cfg: &Config, q: &Query, body: &Value) -> Result<Evidence> 
             return Ok(evidence);
         }
         if let Some(map) = node.as_object() {
-            if let Some(arr) = map
-                .get("results")
-                .and_then(Value::as_array)
-                .or_else(|| map.values().find_map(Value::as_array))
-            {
-                push_generic(q, arr, &mut evidence);
+            let candidates: Vec<_> = map
+                .values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter(|row| !first_str(row, &["url", "link", "href", "uri", "permalink"]).is_empty())
+                .take(512)
+                .cloned()
+                .collect();
+            if !candidates.is_empty() {
+                push_generic(q, &candidates, &mut evidence);
                 return Ok(evidence);
             }
         }
@@ -369,6 +373,10 @@ fn custom_preset_projection_aliases_and_fractional_limits() {
     let nested = json!({"web":{"results":[{"url":"https://wrong.test/"}]},"entries":[{"url":"https://other.test/"}]});
     let empty = decode(&generic, &filtered, &nested).unwrap();
     assert!(empty.hits.is_empty() && empty.excluded);
+    let siblings = json!({"data":{"a":[{"url":"https://wrong.test/"}],"b":[{"url":"https://right.test/"}]},"web":[{"url":"https://other.test/"}]});
+    let projected = decode(&generic, &filtered, &siblings).unwrap();
+    assert_eq!(projected.hits.len(), 1);
+    assert_eq!(projected.hits[0]["url"], "https://right.test/");
     let ev = decode(&generic, &q, &alias_body).unwrap();
     assert_eq!(
         ev.hits[0],

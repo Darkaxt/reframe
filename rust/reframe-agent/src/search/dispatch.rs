@@ -109,12 +109,9 @@ pub(super) fn approved_search(
         session.active()?;
         let response = client
             .exchange(&req.url, &req.headers, req.body.as_deref(), until)
-            .inspect_err(|_| {
-                *uncertain = if client.stop.transmitted() {
-                    Transmission::Uncertain
-                } else {
-                    Transmission::NotSent
-                }
+            .map_err(|failure| {
+                *uncertain = failure;
+                failure.message()
             })?;
         Ok((response.status().as_u16(), client.search_body(response, until)?))
     })
@@ -126,11 +123,7 @@ fn update(ui: &mut dyn Ui, id: &Value, step: usize, text: &str) -> Result<()> {
     ui.status(json!({"kind":"search","tool_use_id":id,"step":step,"text":text}))
 }
 
-enum Transmission {
-    Definite,
-    NotSent,
-    Uncertain,
-}
+use web::http::Transmission;
 
 struct Run<'a> {
     session: &'a Session,
@@ -223,8 +216,8 @@ fn run(
             reservation.settle()?;
         }
         session.active()?;
-        if matches!(uncertain, Transmission::NotSent) && name == "ollama-local" {
-            notes.push("Local Ollama unavailable before transmission".into());
+        if uncertain == Transmission::Unavailable && (cfg.effective() == "auto" || name == "ollama-local") {
+            notes.push(format!("{name} unavailable before transmission"));
             continue;
         }
         let answer = answer.map_err(|reason| {
@@ -280,7 +273,9 @@ fn run(
 
 fn native_stream(ctx: &Run<'_>, req: &Request, ui: &mut dyn Ui, until: Instant) -> Result<Evidence> {
     let client = web::http::Client::search(ctx.session.cancel.clone(), false);
-    let mut response = client.exchange(&req.url, &req.headers, req.body.as_deref(), until)?;
+    let mut response = client
+        .exchange(&req.url, &req.headers, req.body.as_deref(), until)
+        .map_err(Transmission::message)?;
     if !response.status().is_success()
         || response
             .headers()

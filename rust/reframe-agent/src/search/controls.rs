@@ -17,7 +17,9 @@ fn keyed(name: &str) -> bool {
     !matches!(name, "auto" | "native" | "ddg" | "aimlapi")
 }
 fn label(c: &Config, name: &str) -> String {
+    let self_hosted = name == "firecrawl" && c.firecrawl_base().is_ok_and(|(_, private)| private);
     let summary = match name {
+        "firecrawl" if self_hosted => "Self-hosted, keyless only",
         "auto" => "Recommended: built-in, else configured providers and free fallbacks",
         "native" => "Current model provider only",
         "ddg" => "DuckDuckGo — keyless, rate limited",
@@ -28,7 +30,9 @@ fn label(c: &Config, name: &str) -> String {
         "ollama" => "Local first, then hosted with key",
         _ => "Search API",
     };
-    let state = if keyed(name) && !c.key(name).is_empty() {
+    let state = if self_hosted && !c.key(name).is_empty() {
+        "unavailable: remove the cloud key first".to_owned()
+    } else if keyed(name) && !c.key(name).is_empty() {
         "key set".to_owned()
     } else if c.ready(name) || name == "exa" && c.ready("exa-free") {
         "ready".into()
@@ -329,15 +333,22 @@ fn select(
     if selected == "aimlapi" && !c.ready(selected) {
         return Err("Configure the AI/ML API provider first; search settings unchanged".into());
     }
+    let self_hosted = selected == "firecrawl" && c.firecrawl_base()?.1;
+    if self_hosted && (key_only || exposed || !c.key(selected).is_empty()) {
+        let warning = if exposed { WARN } else { "" };
+        return Err(format!(
+            "{warning} Self-hosted Firecrawl is keyless only. Remove any cloud key first. {CANCEL}"
+        ));
+    }
     let optional = match selected {
         "exa" => c.ready("exa-free"),
         "ollama" => c.local_ollama().is_some(),
-        "firecrawl" => c.firecrawl_base()?.1,
+        "firecrawl" => self_hosted,
         "anysearch" | "keenable" | "gemini" => true,
         _ => false,
     };
     let mut enter = key_only || exposed || keyed(selected) && !optional && c.key(selected).is_empty();
-    if sub.is_empty() && keyed(selected) && !enter {
+    if sub.is_empty() && keyed(selected) && !self_hosted && !enter {
         let choices = if !c.key(selected).is_empty() {
             ["Keep key", "Replace key"]
         } else {

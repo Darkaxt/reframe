@@ -239,7 +239,7 @@ fn local_ollama_falls_back_only_before_send_or_without_usable_rows() {
             match case {
                 "offline" | "uncertain" => {
                     *tx = if case == "offline" {
-                        Transmission::NotSent
+                        Transmission::Unavailable
                     } else {
                         Transmission::Uncertain
                     };
@@ -259,6 +259,41 @@ fn local_ollama_falls_back_only_before_send_or_without_usable_rows() {
     cfg.env
         .insert("FIRECRAWL_API_URL".into(), "http://localhost:3000".into());
     assert!(cfg.ready("firecrawl"));
+    cfg.env.remove("OLLAMA_BASE_URL");
+    cfg.env.remove("OLLAMA_API_KEY");
+    cfg.env.insert("EXA_FREE_TIER".into(), "off".into());
+    for (mode, failure, fallback) in [
+        ("auto", Transmission::Unavailable, true),
+        ("firecrawl", Transmission::Unavailable, false),
+        ("auto", Transmission::Definite, false),
+        ("auto", Transmission::Uncertain, false),
+    ] {
+        cfg.mode = mode.into();
+        let ctx = Run {
+            session: &session,
+            cfg: &cfg,
+            q: &q,
+            payload: &payload,
+            dir: dir.path().to_owned(),
+        };
+        let requests = cfg
+            .chain()
+            .unwrap()
+            .into_iter()
+            .map(|name| adapters::build(name, &cfg, &q).unwrap())
+            .collect();
+        let mut sent = Vec::new();
+        let result = run(&ctx, requests, &mut Review::default(), |r, _, tx| {
+            sent.push(r.name);
+            if r.name == "firecrawl" {
+                *tx = failure;
+                return Err(failure.message());
+            }
+            Ok((200, br#"<a class="result__a" href="https://ok.test/">OK</a>"#.to_vec()))
+        });
+        assert_eq!(sent.contains(&"ddg"), fallback);
+        assert_eq!(result.is_ok(), fallback);
+    }
 }
 
 #[test]
