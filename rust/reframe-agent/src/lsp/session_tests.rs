@@ -9,8 +9,19 @@ struct Local {
     text: String,
     actions: Vec<String>,
     reply: Value,
+    notices: Arc<Mutex<Vec<String>>>,
 }
 impl Ui for Local {
+    fn language_notice(&self) -> Notice {
+        let notices = self.notices.clone();
+        Arc::new(move |text| notices.lock().unwrap().push(text))
+    }
+    fn status(&mut self, status: Value) -> Result<()> {
+        if status["kind"] == "lsp_notice" {
+            self.language_notice()(status["text"].as_str().unwrap().to_owned());
+        }
+        Ok(())
+    }
     fn delta(&mut self, text: &str) -> Result<()> {
         self.text = text.into();
         Ok(())
@@ -251,6 +262,18 @@ fn local_install_to_two_turns_fresh_consent_and_external_removal() {
     let previous = s.language.0.lock().unwrap().diagnostics.clone();
     s.language_command("/lsp clear", &mut ui).unwrap();
     assert!(!Arc::ptr_eq(&previous, &s.language.0.lock().unwrap().diagnostics));
+    for phase in [
+        "initialization pending",
+        "[starting]",
+        "[running]",
+        "[stopping]",
+        "[stopped]",
+    ] {
+        assert!(
+            ui.notices.lock().unwrap().iter().any(|text| text.contains(phase)),
+            "missing {phase}"
+        );
+    }
     query(&mut s, &mut ui, "source.rs").unwrap();
     s.language_command("/diagnostics", &mut ui).unwrap();
     assert!(ui.text.contains("Fixture issue"));
@@ -264,6 +287,41 @@ fn local_install_to_two_turns_fresh_consent_and_external_removal() {
     assert!(trace(&log).iter().any(|e| e["event"]["method"] == "exit"));
     lifecycle.finish("other").unwrap();
     assert!(!lifecycle.needs_finish());
+}
+
+#[test]
+fn a_failed_post_hook_cannot_restore_diagnostics_for_overwritten_text() {
+    let base = tempfile::tempdir().unwrap();
+    let (home, work, _) = fixture(base.path());
+    let path = base.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let mut s = Session::open(&work, &path, false, provider(), Arc::default()).unwrap();
+    let mut ui = Local {
+        allow: true,
+        ..Default::default()
+    };
+    configure(&mut s, &home, &mut ui);
+    s.extensions = crate::process::Extensions::open(
+        &work,
+        &json!({"hooks":{"PostToolUse":[{"matcher":"Write","hooks":[{"type":"command","command":"exit 2"}]}]}}),
+        &s.cancel,
+    )
+    .unwrap();
+    let queue = s.language.0.lock().unwrap().diagnostics.clone();
+    let file = "new #λ.rs";
+    queue.lock().unwrap().publish("fixture", file, &json!([{"message":"old diagnostic","range":{"start":{"line":0,"character":0},"end":{"line":0,"character":1}}}]));
+    assert!(queue.lock().unwrap().snapshot(|_| true).contains("old diagnostic"));
+    let error = s
+        .call(
+            "Write",
+            &json!({"file_path":file,"content":"new"}),
+            "write",
+            &mut ui,
+            false,
+        )
+        .unwrap_err();
+    assert!(error.contains("Post hook failed"), "{error}");
+    assert_eq!(fs::read_to_string(work.join(file)).unwrap(), "new");
+    assert!(!queue.lock().unwrap().snapshot(|_| true).contains("old diagnostic"));
 }
 
 #[test]
@@ -309,7 +367,7 @@ fn ignored_recommendations_only_count_late_no_and_timeout() {
 fn suggestion_opt_out_and_policy_change_do_not_start_a_server() {
     let base = tempfile::tempdir().unwrap();
     let (home, work, log) = fixture(base.path());
-    for reply in [2, 0] {
+    for reply in [1, 2, 0] {
         let path = base.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
         let mut s = Session::open(&work, &path, false, provider(), Arc::default()).unwrap();
         let mut ui = Local {
@@ -321,7 +379,14 @@ fn suggestion_opt_out_and_policy_change_do_not_start_a_server() {
         s.track_language_file("new.rs");
         assert!(ui.actions.is_empty());
         s.language_idle(&mut ui);
-        assert_eq!(ui.actions.len(), usize::from(reply == 2));
+        assert_eq!(ui.actions.len(), usize::from(reply != 0));
+        if reply == 1 {
+            s.language_command("/lsp clear", &mut ui).unwrap();
+            s.language_command("ordinary prompt", &mut ui).unwrap();
+            s.track_language_file("after-clear.rs");
+            s.language_idle(&mut ui);
+            assert_eq!(ui.actions, ["recommend"]);
+        }
         s.language_command("/lsp recommend .rs", &mut ui).unwrap();
         assert!(ui.text.contains("orbit@unit"));
         if reply == 0 {

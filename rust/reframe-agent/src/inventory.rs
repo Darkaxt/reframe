@@ -2,9 +2,21 @@
 use super::*;
 
 pub(super) fn agent_schema() -> Value {
-    let mut entry=schema("Agent","prompt","Run an isolated, synchronous read-only subtask on the same model with up to eight steps. Optionally restrict its tools by name.");
-    entry["input_schema"]["properties"]["tools"] = json!({"type":"array","items":{"type":"string"}});
+    let mut entry=schema("Agent","prompt","Run an isolated, synchronous read-only subtask on the same model with up to eight steps. Set tools to null or omit for all eligible tools; [\"*\"] also selects all. Use [] for none or list names to restrict.");
+    entry["input_schema"]["properties"]["tools"] = json!({"type":["array","null"],"items":{"type":"string"}});
     entry
+}
+
+#[test]
+fn strict_agent_preserves_default_and_empty_selections() {
+    let transformed = crate::codex_schema::tools(&[agent_schema()]);
+    let schema = &transformed[0]["parameters"];
+    assert!(schema["required"].as_array().unwrap().contains(&json!("tools")));
+    assert_eq!(schema["properties"]["tools"]["type"], json!(["array", "null"]));
+    for input in [json!({}), json!({"tools":null}), json!({"tools":["*"]})] {
+        assert!(Surface::Explore(&input).accepts("LSP"));
+    }
+    assert!(!Surface::Explore(&json!({"tools":[]})).accepts("LSP"));
 }
 
 // The classifier and REPL wrapper decide eligibility, never consent. Local /lsp query
@@ -25,7 +37,7 @@ impl Surface<'_> {
             Self::Explore(input) => {
                 safe_read
                     && input["run_in_background"] != true
-                    && input.get("tools").is_none_or(|names| {
+                    && input.get("tools").filter(|v| !v.is_null()).is_none_or(|names| {
                         names
                             .as_array()
                             .is_some_and(|tools| tools.iter().any(|t| t == name || t == "*"))

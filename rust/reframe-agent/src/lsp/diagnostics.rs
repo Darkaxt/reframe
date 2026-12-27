@@ -227,9 +227,25 @@ struct Plan<'a> {
 }
 
 impl Diagnostics {
+    /// Files whose visibility decides what may be shown: pending ones, and those already
+    /// consumed that still count towards a storm in the rolling minute.
     pub(super) fn candidates(&self) -> Vec<String> {
-        self.pending.values().map(|p| p.name.clone()).collect()
+        self.candidates_at(Instant::now())
     }
+
+    fn candidates_at(&self, now: Instant) -> Vec<String> {
+        let counted = self.windows.values().flat_map(|window| window.files.values());
+        let counted = counted.filter(|(_, count)| count.total(now) > 0).map(|(name, _)| name);
+        let mut seen = HashSet::new();
+        self.pending
+            .values()
+            .map(|pending| &pending.name)
+            .chain(counted)
+            .filter(|name| seen.insert(name.to_lowercase()))
+            .cloned()
+            .collect()
+    }
+
     pub(super) fn invalidate_file(&mut self, file: &str) {
         let key = file.to_lowercase();
         self.pending.retain(|(_, f), _| f != &key);
@@ -377,16 +393,35 @@ impl Diagnostics {
 
     /// Consume the stable snapshots: one escaped text per server with something new to show.
     /// Snapshots of files no longer allowed are dropped without counting as delivered.
-    pub(super) fn take(&mut self, allowed: impl FnMut(&str) -> bool) -> Vec<String> {
-        self.take_at(Instant::now(), allowed)
+    /// `candidates` are the files the caller checked: any other file arrived during that
+    /// check, so it stays pending and out of the storm count until a later call covers it.
+    pub(super) fn take_checked(&mut self, candidates: &[String], allowed: impl FnMut(&str) -> bool) -> Vec<String> {
+        self.take_checked_at(Instant::now(), candidates, allowed)
     }
 
-    fn take_at(&mut self, now: Instant, mut allowed: impl FnMut(&str) -> bool) -> Vec<String> {
+    /// Consume with every current file checked.
+    #[cfg(test)]
+    fn take_at(&mut self, now: Instant, allowed: impl FnMut(&str) -> bool) -> Vec<String> {
+        let candidates = self.candidates_at(now);
+        self.take_checked_at(now, &candidates, allowed)
+    }
+
+    fn take_checked_at(
+        &mut self,
+        now: Instant,
+        candidates: &[String],
+        mut allowed: impl FnMut(&str) -> bool,
+    ) -> Vec<String> {
+        let checked: HashSet<String> = candidates.iter().map(|file| file.to_lowercase()).collect();
+        let mut allowed = |file: &str| checked.contains(&file.to_lowercase()) && allowed(file);
         self.windows.retain(|_, window| {
             window.prune(now);
             !window.is_empty()
         });
-        let due = self.pending.iter().filter(|(_, pending)| pending.due() <= now);
+        let due = self
+            .pending
+            .iter()
+            .filter(|((_, file), pending)| pending.due() <= now && checked.contains(file));
         let mut keys: Vec<(u64, Key)> = due.map(|(key, pending)| (pending.sequence, key.clone())).collect();
         keys.sort();
         let mut batch: Vec<(Key, Pending)> = Vec::new();
@@ -873,6 +908,37 @@ mod tests {
         );
         assert!(sets[0].find("\nf39.ts").unwrap() < sets[0].find("\nf0.ts").unwrap());
         assert!(sets[1].starts_with("Found 1 new diagnostic issue in 1 file\nlsp://diagnostic-storm/b"));
+    }
+
+    #[test]
+    fn counts_consumed_files_and_keeps_files_that_arrive_during_the_check() {
+        let start = Instant::now();
+        let mut registry = Diagnostics::default();
+        registry.publish_at("a", "src/A.ts", &rows("a", 150), start);
+        let checked = registry.candidates_at(start + ms(250));
+        assert_eq!(registry.take_checked_at(start + ms(250), &checked, |_| true).len(), 1);
+
+        // Drained A still belongs to the minute, so B makes a storm; C arrives after capture.
+        registry.publish_at("a", "src/b.ts", &rows("b", 60), start + ms(1_000));
+        let mut checked = registry.candidates_at(start + ms(1_250));
+        checked.sort();
+        assert_eq!(checked, ["src/A.ts", "src/b.ts"]);
+        registry.publish_at("a", "src/c.ts", &rows("c", 1), start + ms(1_300));
+        let sets = registry.take_checked_at(start + ms(1_600), &checked, |_| true);
+        assert_eq!(sets.len(), 1);
+        assert!(sets[0].contains("raw=210 "), "{}", sets[0]);
+        assert!(sets[0].contains("topFiles=[A.ts:150, b.ts:60]"), "{}", sets[0]);
+        assert!(!sets[0].contains("c.ts"), "{}", sets[0]);
+
+        // The next check covers C: it is delivered then and joins the count.
+        assert_eq!(registry.delay_at(start + ms(1_600)), Some(Duration::ZERO));
+        let checked = registry.candidates_at(start + ms(1_600));
+        let sets = registry.take_checked_at(start + ms(1_600), &checked, |_| true);
+        assert!(sets[0].contains("raw=211 "), "{}", sets[0]);
+        assert!(sets[0].contains("\nsrc/c.ts (file://):"), "{}", sets[0]);
+
+        // Files whose minute has passed no longer need a check.
+        assert!(registry.candidates_at(start + ms(62_000)).is_empty());
     }
 
     #[test]

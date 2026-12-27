@@ -86,6 +86,7 @@ function Start-PipeHolder {
             continue loop
         }
         'textDocument/didChange' {
+            if ($Mode -eq 'holdcalls') { $item.data.key = 43 }
             if ($Mode -eq 'late') { Publish $p.textDocument.uri 'New issue' $p.textDocument.version }
             if ($null -ne $held) { Send-Frame @{id=$held;result=@{contents='stale'}}; $held=$null }
             continue loop
@@ -134,6 +135,7 @@ function Start-PipeHolder {
         }
         'callHierarchy/incomingCalls' {
             if ($Mode -eq 'nocalls') { break }
+            if ($Mode -eq 'holdcalls' -and $p.item.data.key -ne $item.data.key) { throw 'stale hierarchy data' }
             if ($Mode -eq 'holdcalls' -and !$changed) { $held=$m.id; $changed=$true; continue loop }
             $reply.result = @(@{from=$item;fromRanges=@($range)})
         }

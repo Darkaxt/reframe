@@ -87,19 +87,100 @@ fn failure(state: &Value, reason: &str, at: u64) -> Value {
     json!({"reason":reason,"last":at,"count":n,"next":at+(3600u64<<n).min(7*86400)})
 }
 
-fn remove_owned_cache(home: &Path, path: &str) -> Result<()> {
-    let cache = store::local(&home.join("plugins/reframe-cache"))?;
+fn same_path(a: &Path, b: &str) -> bool {
+    let norm = |s: &str| {
+        s.trim_start_matches(r"\\?\")
+            .replace('\\', "/")
+            .trim_end_matches('/')
+            .to_lowercase()
+    };
+    if norm(&a.to_string_lossy()) == norm(b) {
+        return true;
+    }
+    matches!(
+        (store::local(a), store::local(Path::new(b))),
+        (Ok(la), Ok(lb)) if norm(&la.to_string_lossy()) == norm(&lb.to_string_lossy())
+    )
+}
+
+fn path_referenced(registrations: &Value, installed: &Value, removed: &Value, path: &Path) -> bool {
+    if let Some(map) = registrations["plugins"].as_object() {
+        for (id, data) in map {
+            for row in data
+                .as_array()
+                .map(Vec::as_slice)
+                .unwrap_or_else(|| std::slice::from_ref(data))
+            {
+                let scope = row["scope"].as_str().unwrap_or("user");
+                if removed[id] == true && scope == "user" {
+                    continue;
+                }
+                if row["installPath"].as_str().is_some_and(|p| same_path(path, p)) {
+                    return true;
+                }
+            }
+        }
+    }
+    if let Some(map) = installed.as_object() {
+        for row in map.values() {
+            if row["installPath"].as_str().is_some_and(|p| same_path(path, p)) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn owned_cache_dir(home: &Path, path: &str) -> Result<Option<PathBuf>> {
+    let cache_root = home.join("plugins/reframe-cache");
+    match cache_root.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot inspect plugin cache".into()),
+        Ok(_) => {}
+    }
+    let cache = store::local(&cache_root)?;
     let dir = Path::new(path);
-    if dir.parent() == Some(&cache)
-        && dir
+    match dir.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err("Cannot inspect owned cache".into()),
+        Ok(_) => {}
+    }
+    let canonical = store::local(dir)?;
+    if canonical.parent() == Some(cache.as_path())
+        && canonical
             .file_name()
             .and_then(|n| n.to_str())
             .is_some_and(|n| n.starts_with("package-"))
-        && store::local(dir).as_deref() == Ok(dir)
     {
+        Ok(Some(canonical))
+    } else {
+        Ok(None)
+    }
+}
+
+fn remove_owned_cache(home: &Path, path: &str) -> Result<()> {
+    if let Some(dir) = owned_cache_dir(home, path)? {
         fs::remove_dir_all(dir).map_err(|_| "Owned cache cleanup failed")?;
     }
     Ok(())
+}
+
+fn record_pending_cleanup(home: &Path, paths: &[String]) {
+    if paths.is_empty() {
+        return;
+    }
+    if let Ok(current) = store::load(home) {
+        let _ = store::update(home, &current, |state| {
+            let list = state["pendingCleanup"].as_array().cloned().unwrap_or_default();
+            let mut next = list;
+            for path in paths {
+                if !next.iter().any(|v| v.as_str() == Some(path.as_str())) {
+                    next.push(json!(path));
+                }
+            }
+            state["pendingCleanup"] = Value::Array(next);
+        });
+    }
 }
 
 impl Catalog {
@@ -152,6 +233,34 @@ impl Catalog {
         })
     }
 
+    fn revalidate_bootstrap(&self, source: &Value, cancel: &AtomicBool) -> std::result::Result<Self, BootstrapOutcome> {
+        if cancel.load(Ordering::Acquire) {
+            return Err(BootstrapOutcome::new(
+                BootstrapStatus::Cancelled,
+                "Catalog acquisition cancelled",
+                None,
+            ));
+        }
+        let fresh = self
+            .revalidate_snapshot()
+            .map_err(|e| BootstrapOutcome::new(BootstrapStatus::Cancelled, e, None))?;
+        if fresh.official_present {
+            return Err(BootstrapOutcome::new(
+                BootstrapStatus::AlreadyInstalled,
+                "Official marketplace already installed",
+                None,
+            ));
+        }
+        if !fresh.permits(source) || official_autoinstall_disabled() {
+            return Err(BootstrapOutcome::new(
+                BootstrapStatus::PolicyBlocked,
+                "Official marketplace disabled by policy",
+                None,
+            ));
+        }
+        Ok(fresh)
+    }
+
     fn bootstrap_with_clock(
         &self,
         at: u64,
@@ -182,16 +291,6 @@ impl Catalog {
             );
         }
         if !self.permits(&source) || official_autoinstall_disabled() {
-            let save = store::update(&self.home, &self.state, |s| {
-                s["bootstrap"] = json!({"reason":"policy_blocked","last":at,"count":0,"next":0});
-            });
-            if save.is_err() {
-                return BootstrapOutcome::new(
-                    BootstrapStatus::RetryStateSaveFailed,
-                    "Failed to save marketplace retry information; check plugin settings permissions",
-                    Some(10),
-                );
-            }
             return BootstrapOutcome::new(
                 BootstrapStatus::PolicyBlocked,
                 "Official marketplace disabled by policy",
@@ -212,38 +311,26 @@ impl Catalog {
         {
             return BootstrapOutcome::new(BootstrapStatus::Refused, "Official marketplace not requested", None);
         }
-        if cancel.load(Ordering::Acquire) {
-            return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
-        }
-        let fresh = match self.revalidate_snapshot() {
-            Ok(f) => f,
-            Err(e) => return BootstrapOutcome::new(BootstrapStatus::Cancelled, e, None),
-        };
-        if fresh.official_present {
-            return BootstrapOutcome::new(
-                BootstrapStatus::AlreadyInstalled,
-                "Official marketplace already installed",
-                None,
-            );
-        }
-        if !fresh.permits(&source) || official_autoinstall_disabled() {
-            return BootstrapOutcome::new(
-                BootstrapStatus::PolicyBlocked,
-                "Official marketplace disabled by policy",
-                None,
-            );
+        if let Err(outcome) = self.revalidate_bootstrap(&source, cancel) {
+            return outcome;
         }
         let mut dir = match package::cache(&self.home) {
             Ok(d) => d,
             Err(e) => return BootstrapOutcome::new(BootstrapStatus::TransientFailure, e, Some(8)),
         };
         let mut result = acquire(false, &source, dir.path());
-        if result.is_err() && fallback && !cancel.load(Ordering::Acquire) {
-            dir = match package::cache(&self.home) {
-                Ok(d) => d,
-                Err(e) => return BootstrapOutcome::new(BootstrapStatus::TransientFailure, e, Some(8)),
+        if result.is_err() && fallback {
+            let fresh_fallback = match self.revalidate_bootstrap(&source, cancel) {
+                Ok(f) => f,
+                Err(outcome) => return outcome,
             };
-            result = acquire(true, &source, dir.path());
+            if fresh_fallback.policy["officialGitFallback"] != false {
+                dir = match package::cache(&self.home) {
+                    Ok(d) => d,
+                    Err(e) => return BootstrapOutcome::new(BootstrapStatus::TransientFailure, e, Some(8)),
+                };
+                result = acquire(true, &source, dir.path());
+            }
         }
         if cancel.load(Ordering::Acquire) {
             return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
@@ -256,6 +343,9 @@ impl Catalog {
             Ok(())
         });
         if let Err(reason) = result {
+            if cancel.load(Ordering::Acquire) {
+                return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
+            }
             if store::update(&self.home, &self.state, |s| {
                 s["bootstrap"] = failure(&previous, reason, at)
             })
@@ -273,8 +363,11 @@ impl Catalog {
                 Some(8),
             );
         }
-        if let Err(e) = self.revalidate_snapshot() {
-            return BootstrapOutcome::new(BootstrapStatus::Cancelled, e, None);
+        if let Err(outcome) = self.revalidate_bootstrap(&source, cancel) {
+            return outcome;
+        }
+        if cancel.load(Ordering::Acquire) {
+            return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
         }
         if store::update(&self.home, &self.state, |s| {
             s["markets"][OFFICIAL] = json!({"installLocation":dir.path(),"source":source});
@@ -296,7 +389,27 @@ impl Catalog {
         )
     }
 
-    pub fn install(&self, id: &str, root: &Path, ui: &mut dyn Ui, cancel: &Arc<AtomicBool>) -> Result<String> {
+    pub fn install(
+        &self,
+        id: &str,
+        root: &Path,
+        ui: &mut dyn Ui,
+        cancel: &Arc<AtomicBool>,
+        retire: impl FnMut(&str),
+    ) -> Result<String> {
+        self.install_with(id, ui, cancel, retire, |e, dest| {
+            package::obtain(&self.home, root, &e.base, &e.manifest["source"], dest, cancel)
+        })
+    }
+
+    fn install_with(
+        &self,
+        id: &str,
+        ui: &mut dyn Ui,
+        cancel: &AtomicBool,
+        mut retire: impl FnMut(&str),
+        mut fetch: impl FnMut(&Entry, &Path) -> Result<()>,
+    ) -> Result<String> {
         let already_enabled: HashSet<String> = self.plugins.iter().map(|p| p.id.clone()).collect();
         let order = deps::resolve_closure(
             id,
@@ -325,19 +438,25 @@ impl Catalog {
         {
             return Err("Plugin installation cancelled".into());
         }
-        if cancel.load(Ordering::Acquire) {
-            return Err("Plugin installation cancelled".into());
-        }
-        self.revalidate_reviewed_order(&order)?;
 
         let mut staged = vec![];
-        for e in &order {
+        for (idx, e) in order.iter().enumerate() {
+            if cancel.load(Ordering::Acquire) {
+                return Err("Plugin installation cancelled".into());
+            }
+            self.revalidate_reviewed_order(id, &order)?;
             let dir = package::cache(&self.home)?;
-            package::obtain(&self.home, root, &e.base, &e.manifest["source"], dir.path(), cancel)?;
+            fetch(e, dir.path())?;
+            if cancel.load(Ordering::Acquire) {
+                return Err("Plugin installation cancelled".into());
+            }
             let plugin = self.open(dir.path(), Some(&e.id))?;
             for raw_dep in deps::deps(&plugin.manifest)? {
                 let qualified = deps::qualify(&raw_dep, &plugin.id);
-                if !order.iter().any(|other| other.id == qualified) && !already_enabled.contains(&qualified) {
+                let in_prior_order = order[..idx].iter().any(|other| other.id == qualified);
+                let in_already_enabled =
+                    already_enabled.contains(&qualified) && !order[idx..].iter().any(|other| other.id == qualified);
+                if !in_prior_order && !in_already_enabled {
                     return Err("Package declares an unreviewed dependency".into());
                 }
             }
@@ -362,31 +481,59 @@ impl Catalog {
         if cancel.load(Ordering::Acquire) {
             return Err("Plugin installation cancelled".into());
         }
-        self.revalidate_reviewed_order(&order)?;
+        let fresh = self.revalidate_reviewed_order(id, &order)?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Plugin installation cancelled".into());
+        }
 
-        let old_caches: Vec<String> = staged
+        let old_caches: Vec<(String, String)> = staged
             .iter()
             .filter_map(|(dir, plugin, _)| {
-                self.state["installed"][&plugin.id]["installPath"]
+                fresh.state["installed"][&plugin.id]["installPath"]
                     .as_str()
-                    .filter(|old| Path::new(old) != dir.path())
-                    .map(str::to_owned)
+                    .filter(|old| !same_path(dir.path(), old))
+                    .map(|old| (plugin.id.clone(), old.to_owned()))
             })
             .collect();
 
+        let mut after_installed = fresh.state["installed"].clone();
+        let mut after_removed = fresh.state["removed"].clone();
         store::update(&self.home, &self.state, |state| {
             for (dir, plugin, values) in &staged {
-                state["installed"][&plugin.id] =
+                let record =
                     json!({"scope":"user","installPath":dir.path(),"manifest":plugin.manifest,"ownedData":true});
+                state["installed"][&plugin.id] = record.clone();
                 state["removed"].as_object_mut().map(|m| m.remove(&plugin.id));
                 state["options"][&plugin.id] = values.clone();
+                after_installed[&plugin.id] = record;
+                after_removed.as_object_mut().map(|m| m.remove(&plugin.id));
             }
         })?;
         for (dir, _, _) in staged {
             let _ = dir.keep();
         }
-        for old in old_caches {
-            let _ = remove_owned_cache(&self.home, &old);
+        let mut failed_cleanups = Vec::new();
+        for (plugin_id, old) in old_caches {
+            if path_referenced(&fresh.registrations, &after_installed, &after_removed, Path::new(&old)) {
+                continue;
+            }
+            match owned_cache_dir(&self.home, &old) {
+                Ok(None) => {}
+                Ok(Some(canonical)) => {
+                    retire(&plugin_id);
+                    if fs::remove_dir_all(canonical).is_err() {
+                        failed_cleanups.push(old);
+                    }
+                }
+                Err(_) => failed_cleanups.push(old),
+            }
+        }
+        if !failed_cleanups.is_empty() {
+            record_pending_cleanup(&self.home, &failed_cleanups);
+            return Err(format!(
+                "Installed {selected}, but failed to remove superseded cache ({} item(s))",
+                failed_cleanups.len()
+            ));
         }
         Ok(format!(
             "Successfully installed plugin: {selected} (scope: user, {} dependencies)",
@@ -394,21 +541,31 @@ impl Catalog {
         ))
     }
 
-    fn revalidate_reviewed_order(&self, order: &[&Entry]) -> Result<()> {
+    fn revalidate_reviewed_order(&self, root_query: &str, order: &[&Entry]) -> Result<Self> {
         let fresh = self.revalidate_snapshot()?;
         for e in order {
             if fresh.policy["managedPlugins"][&e.id] == false {
                 return Err(format!("{} disabled by policy; reload and review again", e.id));
             }
-            let same = fresh
-                .entries
-                .iter()
-                .any(|cur| cur.id == e.id && cur.base == e.base && cur.manifest["source"] == e.manifest["source"]);
-            if !same {
-                return Err("Reviewed catalog entry changed; reload and review again".into());
-            }
         }
-        Ok(())
+        let fresh_enabled: HashSet<String> = fresh.plugins.iter().map(|p| p.id.clone()).collect();
+        let fresh_order = deps::resolve_closure(
+            root_query,
+            &fresh.entries,
+            &fresh.market_allowlists,
+            &fresh_enabled,
+            &fresh.policy,
+        )
+        .map_err(|_| "Reviewed catalog entry changed; reload and review again")?;
+        if fresh_order.len() != order.len()
+            || !fresh_order
+                .iter()
+                .zip(order)
+                .all(|(cur, prev)| cur.id == prev.id && cur.base == prev.base && cur.manifest == prev.manifest)
+        {
+            return Err("Reviewed catalog entry changed; reload and review again".into());
+        }
+        Ok(fresh)
     }
 
     pub fn uninstall(
@@ -457,10 +614,17 @@ impl Catalog {
         {
             return Err("Plugin scope or policy changed; reload and review again".into());
         }
+        if cancel.load(Ordering::Acquire) {
+            return Err("Plugin removal cancelled".into());
+        }
         let owned = self.state["installed"][id]["installPath"].as_str();
+        let mut after_installed = fresh.state["installed"].clone();
+        let mut after_removed = fresh.state["removed"].clone();
         store::update(&self.home, &self.state, |s| {
             s["installed"].as_object_mut().unwrap().remove(id);
             s["removed"][id] = json!(true);
+            after_installed.as_object_mut().unwrap().remove(id);
+            after_removed[id] = json!(true);
             if last {
                 s["options"].as_object_mut().unwrap().remove(id);
             }
@@ -468,7 +632,12 @@ impl Catalog {
         retire(id);
         if last {
             if let Some(path) = owned {
-                remove_owned_cache(&self.home, path).map_err(|_| "Uninstalled; owned cache cleanup failed")?;
+                if !path_referenced(&fresh.registrations, &after_installed, &after_removed, Path::new(path))
+                    && remove_owned_cache(&self.home, path).is_err()
+                {
+                    record_pending_cleanup(&self.home, &[path.to_owned()]);
+                    return Err("Uninstalled; owned cache cleanup failed".into());
+                }
                 let data = self.home.join("plugins/reframe-data").join(id);
                 if self.state["installed"][id]["ownedData"] == true
                     && data
@@ -485,267 +654,5 @@ impl Catalog {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Prompt(bool);
-    impl Ui for Prompt {
-        fn delta(&mut self, _: &str) -> Result<()> {
-            Ok(())
-        }
-        fn approve(&mut self, _: &str, _: &Value) -> bool {
-            self.0
-        }
-    }
-
-    fn write_json(path: &Path, value: &Value) {
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).unwrap();
-        }
-        fs::write(path, value.to_string()).unwrap();
-    }
-
-    #[test]
-    fn catalog_refusal_no_fetch_and_approved_fallback_persists_once() {
-        let tmp = tempfile::tempdir().unwrap();
-        let load = || Catalog::load(tmp.path(), tmp.path(), &Startup::default()).unwrap();
-        let cancel = AtomicBool::new(false);
-        let mut ui = Prompt(false);
-        let cat = load();
-        let refused = cat.bootstrap_with_clock(100, &mut ui, &cancel, |_, _, _| panic!());
-        assert_eq!(refused.status, BootstrapStatus::Refused);
-        assert!(!refused.should_retry_lookup());
-        assert!(!tmp.path().join("plugins/reframe.dpapi").exists());
-
-        ui.0 = true;
-        let mut calls = vec![];
-        let installed = cat.bootstrap_with_clock(100, &mut ui, &cancel, |git, _, dir| {
-            calls.push(git);
-            if !git {
-                fs::write(dir.join("incomplete"), "partial").unwrap();
-                return Err("gcs_unavailable");
-            }
-            assert!(!dir.join("incomplete").exists());
-            fs::create_dir(dir.join(".claude-plugin")).unwrap();
-            fs::write(
-                dir.join(".claude-plugin/marketplace.json"),
-                json!({"name":OFFICIAL,"plugins":[]}).to_string(),
-            )
-            .unwrap();
-            Ok(())
-        });
-        assert_eq!(installed.status, BootstrapStatus::Installed);
-        assert_eq!(installed.notice_secs, Some(7));
-        assert!(installed.should_retry_lookup());
-        assert_eq!(calls, [false, true]);
-
-        let again = load().bootstrap_with_clock(200, &mut ui, &cancel, |_, _, _| panic!());
-        assert_eq!(again.status, BootstrapStatus::AlreadyInstalled);
-        assert!(again.should_retry_lookup());
-    }
-
-    #[test]
-    fn bootstrap_persists_policy_block_and_reports_transient_and_save_failures() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cancel = AtomicBool::new(false);
-        let mut ui = Prompt(true);
-
-        // Policy-blocked persists reason=policy_blocked and suppresses future startup offers.
-        let blocked_start = Startup {
-            trusted: json!({"blockedMarketplaces":[{"source":"github","repo":"anthropics/claude-plugins-official"}]}),
-            ..Default::default()
-        };
-        let cat = Catalog::load(tmp.path(), tmp.path(), &blocked_start).unwrap();
-        let out = cat.bootstrap_with_clock(500, &mut ui, &cancel, |_, _, _| panic!());
-        assert_eq!(out.status, BootstrapStatus::PolicyBlocked);
-        let reloaded = Catalog::load(tmp.path(), tmp.path(), &Startup::default()).unwrap();
-        assert_eq!(reloaded.state["bootstrap"]["reason"], "policy_blocked");
-        assert!(!reloaded.startup_offer());
-
-        // Transient failure reports 8s notice and respects backoff clock; legacy state is retried.
-        let tmp2 = tempfile::tempdir().unwrap();
-        write_json(
-            &tmp2.path().join("settings.json"),
-            &json!({"officialMarketplaceAutoInstallAttempted": true}),
-        );
-        let cat2 = Catalog::load(tmp2.path(), tmp2.path(), &Startup::default()).unwrap();
-        assert!(cat2.startup_offer());
-        let fail = cat2.bootstrap_with_clock(1000, &mut ui, &cancel, |_, _, _| Err("gcs_unavailable"));
-        assert_eq!(fail.status, BootstrapStatus::TransientFailure);
-        assert_eq!(fail.notice_secs, Some(8));
-        let cat2_reloaded = Catalog::load(tmp2.path(), tmp2.path(), &Startup::default()).unwrap();
-        let skipped = cat2_reloaded.bootstrap_with_clock(1001, &mut ui, &cancel, |_, _, _| panic!());
-        assert_eq!(skipped.status, BootstrapStatus::Skipped);
-    }
-
-    #[test]
-    fn bootstrap_retry_clock_obeys_incremented_count_and_cap() {
-        let mut state = Value::Null;
-        for n in 1..=10 {
-            state = failure(&state, "gcs_unavailable", 10);
-            let at = 10 + ((3600u64 << n).min(7 * 86400));
-            assert!(!retry(&state, at - 1));
-            assert_eq!(retry(&state, at), n < 10);
-        }
-        assert!(!retry(&json!({"reason":"policy_blocked"}), u64::MAX));
-    }
-
-    #[test]
-    fn qualified_dependency_graph_distinguishes_two_markets_and_enforces_allowlist() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        let mkt_a = home.join("mkt-a");
-        let mkt_b = home.join("mkt-b");
-        write_json(
-            &mkt_a.join(".claude-plugin/marketplace.json"),
-            &json!({
-                "name": "market-a",
-                "plugins": [
-                    {"name": "app", "source": "./app", "dependencies": ["base@^1.0.0"]},
-                    {"name": "cross", "source": "./cross", "dependencies": [{"name": "base", "marketplace": "market-b"}]},
-                    {"name": "base", "source": "./base"}
-                ]
-            }),
-        );
-        write_json(
-            &mkt_a.join("app/.claude-plugin/plugin.json"),
-            &json!({"name":"app","dependencies":["base@^1.0.0"]}),
-        );
-        write_json(
-            &mkt_a.join("cross/.claude-plugin/plugin.json"),
-            &json!({"name":"cross","dependencies":[{"name":"base","marketplace":"market-b"}]}),
-        );
-        write_json(&mkt_a.join("base/.claude-plugin/plugin.json"), &json!({"name":"base"}));
-
-        write_json(
-            &mkt_b.join(".claude-plugin/marketplace.json"),
-            &json!({"name": "market-b", "plugins": [{"name": "base", "source": "./base"}]}),
-        );
-        write_json(&mkt_b.join("base/.claude-plugin/plugin.json"), &json!({"name":"base"}));
-
-        write_json(
-            &home.join("plugins/known_marketplaces.json"),
-            &json!({
-                "market-a": {"installLocation": mkt_a, "source": {"source":"url","url":"https://example.com/a"}},
-                "market-b": {"installLocation": mkt_b, "source": {"source":"url","url":"https://example.com/b"}}
-            }),
-        );
-        // Enable app@market-a and base@market-b (NOT base@market-a): app@market-a must be demoted!
-        write_json(
-            &home.join("plugins/installed_plugins.json"),
-            &json!({
-                "version": 2,
-                "plugins": {
-                    "app@market-a": [{"scope": "user", "installPath": mkt_a.join("app")}],
-                    "base@market-b": [{"scope": "user", "installPath": mkt_b.join("base")}]
-                }
-            }),
-        );
-        write_json(
-            &home.join("settings.json"),
-            &json!({"enabledPlugins": {"app@market-a": true, "base@market-b": true}}),
-        );
-
-        let cat = Catalog::load(home, home, &Startup::default()).unwrap();
-        assert!(!cat.plugins.iter().any(|p| p.id == "app@market-a"));
-        assert!(cat.plugins.iter().any(|p| p.id == "base@market-b"));
-        // Imported data path uses sanitized plugin ID (#757).
-        let base_b = cat.plugins.iter().find(|p| p.id == "base@market-b").unwrap();
-        assert_eq!(base_b.data, home.join("plugins/data/base-market-b"));
-
-        // Cross-market install of cross@market-a succeeds when base@market-b is already enabled (already-enabled exception).
-        let mut ui = Prompt(true);
-        let cancel = Arc::new(AtomicBool::new(false));
-        assert!(cat.install("cross@market-a", home, &mut ui, &cancel).is_ok());
-
-        // Without base@market-b enabled and without allowCrossMarketplaceDependenciesOn, cross-market auto-install is blocked.
-        write_json(&home.join("settings.json"), &json!({"enabledPlugins": {}}));
-        let cat2 = Catalog::load(home, home, &Startup::default()).unwrap();
-        assert!(cat2.install("cross@market-a", home, &mut ui, &cancel).is_err());
-    }
-
-    #[test]
-    fn install_repairs_missing_cache_folder_and_revalidates_on_concurrent_change() {
-        let tmp = tempfile::tempdir().unwrap();
-        let home = tmp.path();
-        let mkt = home.join("mkt");
-        write_json(
-            &mkt.join(".claude-plugin/marketplace.json"),
-            &json!({"name":"m","plugins":[{"name":"demo","source":"./demo"}]}),
-        );
-        write_json(&mkt.join("demo/.claude-plugin/plugin.json"), &json!({"name":"demo"}));
-        write_json(
-            &home.join("plugins/known_marketplaces.json"),
-            &json!({"m":{"installLocation":mkt,"source":{"source":"url","url":"https://example.com/m"}}}),
-        );
-
-        let mut ui = Prompt(true);
-        let cancel = Arc::new(AtomicBool::new(false));
-        let cat = Catalog::load(home, home, &Startup::default()).unwrap();
-        cat.install("demo@m", home, &mut ui, &cancel).unwrap();
-
-        // Remove only the synthetic cache folder; reinstall must repair instead of short-circuiting (#753).
-        let loaded = Catalog::load(home, home, &Startup::default()).unwrap();
-        let old_path = loaded.state["installed"]["demo@m"]["installPath"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        fs::remove_dir_all(&old_path).unwrap();
-        let broken = Catalog::load(home, home, &Startup::default()).unwrap();
-        assert!(broken.plugins.is_empty());
-        broken.install("demo@m", home, &mut ui, &cancel).unwrap();
-        let repaired = Catalog::load(home, home, &Startup::default()).unwrap();
-        assert!(repaired.plugins.iter().any(|p| p.id == "demo@m"));
-
-        // Settings change during approval callback must abort with review-again (#761).
-        struct MutatingApprove {
-            settings_path: PathBuf,
-        }
-        impl Ui for MutatingApprove {
-            fn delta(&mut self, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn approve(&mut self, _: &str, _: &Value) -> bool {
-                fs::write(&self.settings_path, r#"{"enabledPlugins":{"other@m":true}}"#).unwrap();
-                true
-            }
-        }
-        let mut mut_ui = MutatingApprove {
-            settings_path: home.join("settings.json"),
-        };
-        let err = repaired.install("demo@m", home, &mut mut_ui, &cancel).unwrap_err();
-        assert!(err.contains("review again"));
-
-        // Second scope added during uninstall approval must abort without stale commit or cleanup (#761).
-        struct AddScopeOnUninstall {
-            reg_path: PathBuf,
-            install_path: String,
-        }
-        impl Ui for AddScopeOnUninstall {
-            fn delta(&mut self, _: &str) -> Result<()> {
-                Ok(())
-            }
-            fn approve(&mut self, _: &str, _: &Value) -> bool {
-                write_json(
-                    &self.reg_path,
-                    &json!({"version":2,"plugins":{"demo@m":[{"scope":"project","projectPath":"C:/other","installPath":self.install_path}]}}),
-                );
-                true
-            }
-        }
-        let fresh_after = Catalog::load(home, home, &Startup::default()).unwrap();
-        let cur_path = fresh_after.state["installed"]["demo@m"]["installPath"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        let mut scope_ui = AddScopeOnUninstall {
-            reg_path: home.join("plugins/installed_plugins.json"),
-            install_path: cur_path.clone(),
-        };
-        let uerr = fresh_after
-            .uninstall("demo@m", &mut scope_ui, &cancel, |_| panic!())
-            .unwrap_err();
-        assert!(uerr.contains("review again"));
-        assert!(Path::new(&cur_path).exists());
-    }
-}
+#[path = "acquire_tests.rs"]
+mod tests;

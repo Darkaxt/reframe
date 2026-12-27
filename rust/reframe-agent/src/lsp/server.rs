@@ -75,13 +75,22 @@ impl Spec {
 pub(super) struct Server {
     pub spec: Spec,
     shared: Arc<Shared>,
+    pub(super) progress: Mutex<Option<super::Notice>>,
 }
 
 impl Server {
     pub fn new(spec: Spec, diagnostics: Arc<Mutex<Diagnostics>>) -> Self {
         Self {
             shared: Arc::new(Shared::new(spec.name.clone(), diagnostics)),
+            progress: Mutex::default(),
             spec,
+        }
+    }
+
+    fn transition(&self, phase: Phase) {
+        let send = self.progress.lock().unwrap().clone();
+        if let Some(send) = send {
+            send(super::safe(&format!("LSP: {} [{}]", self.spec.name, phase.label())));
         }
     }
 
@@ -189,6 +198,7 @@ impl Server {
             state = self.shared.pause(state);
         };
         drop(state);
+        self.transition(Phase::Starting);
         let launched = self.launch(generation, cancel);
         let mut state = self.shared.lock();
         state.launching = false;
@@ -209,6 +219,9 @@ impl Server {
         self.shared.wake();
         drop(state);
         self.shared.flush();
+        if result.is_ok() {
+            self.transition(Phase::Running);
+        }
         result
     }
 
@@ -490,7 +503,9 @@ impl Server {
                 return;
             }
         }
-        let gone = match self.shared.retire() {
+        let retiring = self.shared.retire();
+        self.transition(Phase::Stopping);
+        let gone = match retiring {
             Some((wire, uris)) => {
                 wire.stop(uris, deadline);
                 wire.closed(deadline + SETTLE)
@@ -507,6 +522,11 @@ impl Server {
             state.last = Some("Language server process exit is unconfirmed".into());
         }
         self.shared.wake();
+        let stopped = state.phase == Phase::Stopped;
+        drop(state);
+        if stopped {
+            self.transition(Phase::Stopped);
+        }
     }
 
     #[cfg(test)]

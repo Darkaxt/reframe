@@ -175,7 +175,7 @@ impl Session {
                 if current.state != cat.state {
                     return Err("Plugins changed. Use /lsp recommend to review again.".into());
                 }
-                let result = current.install(id.as_str().ok_or("Missing plugin ID")?, &self.root, ui, &self.cancel);
+                let result = self.install_language(&current, id.as_str().ok_or("Missing plugin ID")?, ui);
                 let message = self.refresh_after(result);
                 notice(ui, &message, 8)
             }
@@ -190,6 +190,19 @@ impl Session {
             }),
             _ => Ok(()),
         }
+    }
+
+    fn install_language(&self, cat: &Catalog, id: &str, ui: &mut dyn Ui) -> Result<String> {
+        cat.install(id, &self.root, ui, &self.cancel, |id| self.retire_plugin(id))
+            .map(|message| format!("{message}. Language support only: plugin hooks and commands are not activated"))
+    }
+
+    fn retire_plugin(&self, id: &str) {
+        let servers = self.language.0.lock().unwrap().servers.clone();
+        for server in servers.iter().filter(|s| s.spec.source == id) {
+            server.retire();
+        }
+        self.language.0.lock().unwrap().servers.retain(|s| s.spec.source != id);
     }
 
     fn refresh_after(&self, result: Result<String>) -> String {
@@ -214,6 +227,7 @@ impl Session {
             .unwrap_or((prompt.trim(), ""));
         let service = Arc::downgrade(&self.language.0);
         let send = ui.language_notice();
+        self.language.0.lock().unwrap().progress = ui.interactive().then(|| send.clone());
         self.language.0.lock().unwrap().notice = Some(Arc::new(move |message| {
             if let Some(owner) = service.upgrade() {
                 let mut state = owner.lock().unwrap();
@@ -244,7 +258,18 @@ impl Session {
                 return Ok(true);
             }
         }
+        let announce =
+            ui.interactive() && name != "/diagnostics" && (local || !self.language.0.lock().unwrap().initialized);
+        if announce {
+            notice(ui, "LSP initialization pending", 8)?;
+        }
         let cat = self.refresh_language(false);
+        if announce {
+            match &cat {
+                Ok(_) => notice(ui, "LSP initialization: success", 8)?,
+                Err(reason) => notice(ui, &format!("LSP initialization failed: {reason}"), 8)?,
+            }
+        }
         if name == "/diagnostics" {
             let text = match cat {
                 Err(e) => e,
@@ -337,14 +362,8 @@ impl Session {
                 }
                 let cat = cat?;
                 let result = match verb.as_str() {
-                    "install" => cat.install(arg, &self.root, ui, &self.cancel),
-                    "uninstall" => cat.uninstall(arg, ui, &self.cancel, |id| {
-                        let servers = self.language.0.lock().unwrap().servers.clone();
-                        for server in servers.iter().filter(|s| s.spec.source == id) {
-                            server.retire();
-                        }
-                        self.language.0.lock().unwrap().servers.retain(|s| s.spec.source != id);
-                    }),
+                    "install" => self.install_language(&cat, arg, ui),
+                    "uninstall" => cat.uninstall(arg, ui, &self.cancel, |id| self.retire_plugin(id)),
                     "configure" => cat.configure(arg, ui, &self.cancel),
                     _ => {
                         let outcome=cat.bootstrap(&self.root,ui,&self.cancel);

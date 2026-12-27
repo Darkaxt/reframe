@@ -7,7 +7,6 @@ pub(crate) mod options;
 mod package;
 mod store;
 use crate::Ui;
-pub(crate) use acquire::{BootstrapOutcome, BootstrapStatus};
 use serde_json::{json, Value};
 use std::{
     collections::{HashMap, HashSet},
@@ -455,6 +454,9 @@ impl Catalog {
             return Err("Plugin is no longer enabled; reload and review again".into());
         }
         let saved = options::values(schema, &p.settings, &p.protected, Some(&answers))?;
+        if cancel.load(Ordering::Acquire) {
+            return Err("Plugin configuration cancelled".into());
+        }
         store::update(&self.home, &self.state, |s| s["options"][&p.id] = saved)?;
         Ok(format!("Saved options for {}", p.id))
     }

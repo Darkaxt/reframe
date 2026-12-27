@@ -143,7 +143,7 @@ pub(super) fn resolve_closure<'a>(
     let mut order = Vec::new();
     walk(
         root,
-        true,
+        &root.id,
         root_market,
         allowed_cross,
         entries,
@@ -159,7 +159,7 @@ pub(super) fn resolve_closure<'a>(
 #[allow(clippy::too_many_arguments)]
 fn walk<'a>(
     entry: &'a Entry,
-    is_root: bool,
+    root_id: &str,
     root_market: &str,
     allowed_cross: Option<&HashSet<String>>,
     entries: &'a [Entry],
@@ -172,7 +172,10 @@ fn walk<'a>(
     if policy["managedPlugins"][&entry.id] == false {
         return Err(format!("{} disabled by policy", entry.id));
     }
-    if !is_root && already_enabled.contains(&entry.id) {
+    if pending.contains(&entry.id) {
+        return Err("Plugin dependency cycle or limit".into());
+    }
+    if entry.id != root_id && already_enabled.contains(&entry.id) {
         return Ok(());
     }
     if visited.contains(&entry.id) {
@@ -183,7 +186,10 @@ fn walk<'a>(
     }
     for raw_dep in deps(&entry.manifest)? {
         let qualified = qualify(&raw_dep, &entry.id);
-        if already_enabled.contains(&qualified) {
+        if pending.contains(&qualified) {
+            return Err("Plugin dependency cycle or limit".into());
+        }
+        if qualified != root_id && already_enabled.contains(&qualified) {
             continue;
         }
         let (_, dep_market) = identity(&qualified)?;
@@ -199,7 +205,7 @@ fn walk<'a>(
             .ok_or_else(|| format!("Dependency {qualified} not found in configured marketplaces"))?;
         walk(
             dep_entry,
-            false,
+            root_id,
             root_market,
             allowed_cross,
             entries,
@@ -242,5 +248,36 @@ mod tests {
         assert_eq!(qualify("base@market-b", "app@market-a"), "base@market-b");
         assert_eq!(qualify("base", "app@inline"), "base");
         assert_eq!(qualify("base@market-b", "app@inline"), "base@market-b");
+    }
+
+    #[test]
+    fn enabled_root_cycle_cannot_shortcut() {
+        let entries = vec![
+            Entry {
+                id: "a@m".into(),
+                base: std::path::PathBuf::from("C:/mkt"),
+                manifest: json!({"name": "a", "dependencies": ["b"]}),
+                official: false,
+            },
+            Entry {
+                id: "b@m".into(),
+                base: std::path::PathBuf::from("C:/mkt"),
+                manifest: json!({"name": "b", "dependencies": ["a"]}),
+                official: false,
+            },
+            Entry {
+                id: "self@m".into(),
+                base: std::path::PathBuf::from("C:/mkt"),
+                manifest: json!({"name": "self", "dependencies": ["self"]}),
+                official: false,
+            },
+        ];
+        let mut enabled = HashSet::new();
+        enabled.insert("a@m".into());
+        enabled.insert("self@m".into());
+        let allow = HashMap::new();
+        let policy = json!({});
+        assert!(resolve_closure("a@m", &entries, &allow, &enabled, &policy).is_err());
+        assert!(resolve_closure("self@m", &entries, &allow, &enabled, &policy).is_err());
     }
 }

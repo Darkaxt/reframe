@@ -528,6 +528,9 @@ impl Session {
             }
             .map(Value::String)
         };
+        if result.is_ok() && !document && matches!(name, "Write" | "Edit" | "NotebookEdit") {
+            self.invalidate_language_edit(input);
+        }
         let result = self.after_tool(name, payload, result, launched);
         if name == "Exec" {
             return process::execute::record(input, result);
