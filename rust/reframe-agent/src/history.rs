@@ -26,7 +26,7 @@ pub struct History {
     pub todos: Value,
     lists_changed: bool,
     pub plan: crate::plan::Plan,
-    parent: Option<String>,
+    pub(super) parent: Option<String>,
     cwd: String,
     pub messages: Vec<Value>,
     pub bytes: usize,

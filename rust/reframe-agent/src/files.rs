@@ -140,7 +140,7 @@ fn reparse(meta: &Metadata) -> bool {
     }
 }
 
-fn normal_component(name: &std::ffi::OsStr) -> bool {
+pub(crate) fn normal_component(name: &std::ffi::OsStr) -> bool {
     #[cfg(windows)]
     {
         let name = name.to_string_lossy();
@@ -217,7 +217,11 @@ impl<'a> Workspace<'a> {
     }
 }
 
-fn bytes(path: &Path, max: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn existing(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    Workspace::new(root)?.resolve(path, false)
+}
+
+pub(crate) fn bytes(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let meta = fs::symlink_metadata(path).map_err(io_error)?;
     if reparse(&meta) || !meta.is_file() || meta.len() > max as u64 {
         return Err("Expected a regular file within the byte limit".into());

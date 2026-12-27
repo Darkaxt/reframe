@@ -61,6 +61,19 @@ impl Snapshot {
             // Only project-independent, explicitly enabled settings may override routes.
             // Never install them into the process environment or render them in approval.
             self.config["searchSettings"] = crate::search::trusted_options(&layer["env"]);
+            for k in [
+                "pluginDirs",
+                "bare",
+                "managedPlugins",
+                "enabledPlugins",
+                "strictKnownMarketplaces",
+                "blockedMarketplaces",
+                "officialGitFallback",
+            ] {
+                if let Some(value) = layer.get(k) {
+                    self.config["pluginStartup"][k] = value.clone();
+                }
+            }
         }
         if explicit && layer.get("skipWebFetchPreflight").is_some() {
             self.config["skipWebFetchPreflight"] = json!(layer["skipWebFetchPreflight"]

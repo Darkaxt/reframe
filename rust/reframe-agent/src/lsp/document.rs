@@ -1,0 +1,185 @@
+//! Windows document identities. OpenClaude 2fb88b8 src/services/lsp/documentIdentity.ts
+use crate::{files, process};
+use std::{
+    collections::HashSet,
+    fmt::Write,
+    path::{Path, PathBuf},
+    sync::atomic::AtomicBool,
+};
+
+const MAX_FILE: usize = 10_000_000;
+
+pub(super) fn plain(path: &Path) -> Result<&str, String> {
+    let raw = path.to_str().ok_or("Non-Unicode path")?;
+    let raw = raw.strip_prefix(r"\\?\").unwrap_or(raw);
+    if raw.as_bytes().first().is_none_or(|b| !b.is_ascii_alphabetic())
+        || !raw.get(1..3).is_some_and(|s| matches!(s, ":/" | ":\\"))
+    {
+        return Err("LSP requires a local drive path".into());
+    }
+    Ok(raw)
+}
+
+pub(super) fn uri(path: &Path) -> Result<String, String> {
+    let raw = plain(path)?;
+    let mut out = format!("file:///{}:", raw[..1].to_ascii_lowercase());
+    for b in raw[2..].bytes() {
+        match b {
+            b'/' | b'\\' => out.push('/'),
+            b'-' | b'.' | b'_' | b'~' | b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' => out.push(b as char),
+            _ => write!(out, "%{b:02X}").unwrap(),
+        }
+    }
+    Ok(out)
+}
+
+fn decode(raw: &str) -> Option<String> {
+    let Some(file) = raw.strip_prefix("file:///") else {
+        return Some(raw.to_owned());
+    };
+    if file.contains(['?', '#', '\\']) {
+        return None;
+    }
+    let mut bytes = Vec::with_capacity(file.len());
+    let mut input = file.bytes();
+    while let Some(mut b) = input.next() {
+        if b == b'%' {
+            let hi = (input.next()? as char).to_digit(16)?;
+            let lo = (input.next()? as char).to_digit(16)?;
+            b = (hi * 16 + lo) as u8;
+            if matches!(b, b'/' | b'\\' | 0) {
+                return None;
+            }
+        }
+        bytes.push(b);
+    }
+    let path = String::from_utf8(bytes).ok()?;
+    plain(Path::new(&path)).ok()?;
+    Some(path)
+}
+
+fn relative(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    if raw.is_empty() || raw.starts_with(['/', '\\']) || raw.contains('\0') {
+        return Err("Invalid LSP path".into());
+    }
+    let path = Path::new(raw);
+    let base = Path::new(plain(root)?);
+    if !path.is_absolute() {
+        return Ok(path.to_owned());
+    }
+    let mut parts = path.components();
+    for parent in base.components() {
+        if parts.next().is_none_or(|p| {
+            p.as_os_str().to_string_lossy().to_lowercase() != parent.as_os_str().to_string_lossy().to_lowercase()
+        }) {
+            return Err("LSP path outside workspace".into());
+        }
+    }
+    Ok(parts.as_path().to_owned())
+}
+
+pub(super) fn resolve(root: &Path, raw: &str) -> Result<PathBuf, String> {
+    files::existing(root, &relative(root, raw)?)
+}
+
+pub(super) struct Document {
+    pub uri: String,
+    pub file: String,
+    pub text: String,
+}
+
+impl Document {
+    pub fn read(root: &Path, raw: &str) -> Result<Self, String> {
+        let path = resolve(root, raw)?;
+        let meta = path.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_file() {
+            return Err("LSP expects a regular file".into());
+        }
+        if meta.len() > MAX_FILE as u64 {
+            return Err("LSP file exceeds 10,000,000 bytes".into());
+        }
+        let text = String::from_utf8(files::bytes(&path, MAX_FILE)?).map_err(|_| "LSP requires UTF-8")?;
+        if text.contains('\0') {
+            return Err("LSP requires text".into());
+        }
+        Ok(Self {
+            uri: uri(&path)?,
+            file: name(root, &path).ok_or("Invalid LSP file name")?,
+            text,
+        })
+    }
+}
+
+fn name(root: &Path, path: &Path) -> Option<String> {
+    Some(
+        path.strip_prefix(root.canonicalize().ok()?)
+            .ok()?
+            .to_str()?
+            .replace('\\', "/"),
+    )
+}
+
+pub(super) fn location(root: &Path, raw: &str) -> Option<String> {
+    if raw.len() > 32768 {
+        return None;
+    }
+    let path = resolve(root, &decode(raw)?).ok()?;
+    if !path.is_file() {
+        return None;
+    }
+    name(root, &path)
+}
+
+pub(super) struct Allowed<'a> {
+    root: &'a Path,
+    paths: Option<HashSet<String>>,
+}
+impl<'a> Allowed<'a> {
+    pub fn new(root: &'a Path, cancel: &AtomicBool) -> Result<Self, String> {
+        let paths = if root.ancestors().any(|d| d.join(".git").try_exists().unwrap_or(true)) {
+            Some(
+                process::repo_paths(root, cancel)?
+                    .into_iter()
+                    .map(|p| p.to_lowercase())
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        Ok(Self { root, paths })
+    }
+    pub fn path(&self, raw: &str) -> Option<String> {
+        let file = location(self.root, raw)?;
+        if file.split('/').any(|p| p.eq_ignore_ascii_case(".git")) {
+            return None;
+        }
+        self.paths
+            .as_ref()
+            .is_none_or(|set| set.contains(&file.to_lowercase()))
+            .then_some(file)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn identity_round_trip_without_authority_or_encoded_separator() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("λ #%.rs");
+        std::fs::write(&path, "😀Orbit").unwrap();
+        let file = Document::read(dir.path(), "λ #%.rs").unwrap();
+        assert!(file.uri.ends_with("/%CE%BB%20%23%25.rs"));
+        assert_eq!(location(dir.path(), &file.uri).as_deref(), Some("λ #%.rs"));
+        for bad in [
+            "file://share/path",
+            "file:///c:/a%2fb",
+            "../outside",
+            r"\\server\share",
+            "NUL",
+            "a:stream",
+        ] {
+            assert!(location(dir.path(), bad).is_none());
+        }
+    }
+}

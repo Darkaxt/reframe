@@ -4,6 +4,8 @@ Static comparison: [OpenClaude `2fb88b8`](https://github.com/Twigpine/openclaude
 
 ## Changes since the registration baseline
 
+`LSP` (#400) requires a configured, recoverable language server, Read and LSP permission and an interactive approval channel. ToolSearch defers it unless ToolSearch is denied; plan and synchronous Explore expose it directly under the same checks. No registration from project-defined commands. See [language service inventory](agent-lsp.md).
+
 `WebSearch` (#399) requires an eligible provider and an interactive approval channel in main and Explore sessions. Plan mode and tool denial still apply. The local `/search` setup command is separate from the model-visible tool. See [search routes and controls](agent-search.md).
 
 `WebFetch` (#398) is an interactive main-session tool, subject to plan mode, exact domain or whole-tool policy, hooks and one-use consent. See [network and extraction boundaries](agent-client.md#webfetch).

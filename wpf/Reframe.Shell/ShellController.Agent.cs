@@ -21,6 +21,12 @@ sealed partial class ShellController
         foreach (var window in windows.Values) window.ModelChanged(id);
     }
 
+    readonly Dictionary<string, string> languageNotices = [];
+    async Task ExpireLanguageNotice(string id, string notice, int seconds)
+    {
+        await Task.Delay(TimeSpan.FromSeconds(seconds));
+        if (ReferenceEquals(languageNotices.GetValueOrDefault(id), notice)) languageNotices.Remove(id);
+    }
     readonly Dictionary<string, string> searchProgress = [];
     readonly Dictionary<string, string> agentPreviews = [];
     readonly Dictionary<string, string> jobNotices = [];
@@ -30,6 +36,7 @@ sealed partial class ShellController
     public string AgentPreview(string sessionId)
     {
         var preview = agentPreviews.GetValueOrDefault(sessionId, "");
+        if (languageNotices.TryGetValue(sessionId, out var language)) preview += "\n" + language;
         if (searchProgress.TryGetValue(sessionId, out var progress)) preview += "\n" + progress;
         if (taskWaits.TryGetValue(sessionId, out var waiting)) preview += "\n" + waiting;
         if (jobResults.TryGetValue(sessionId, out var output)) preview += "\n" + output;
@@ -103,9 +110,9 @@ sealed partial class ShellController
 
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
     {
-        if (AgentSearch.IsCommand(text))
+        if ((AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)))
             return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
-                && await SubmitAgentAsync(agent, text, localSearch: true);
+                && await SubmitAgentAsync(agent, text, localCommand: true);
         if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images);
         if (!HostSessions.TryGetValue(sessionId, out var host))
         {
@@ -154,9 +161,9 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
     }
 
-    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localSearch = false)
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false)
     {
-        if (!localSearch && AgentSearch.IsCommand(text)) return false;
+        if (!localCommand && (AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text))) return false;
         if (images is not null && text.TrimStart().StartsWith('/')) return false;
         var id = record.Id;
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
@@ -243,14 +250,29 @@ sealed partial class ShellController
                 var search = searchProgress.GetValueOrDefault(id, "") + (string?)data["text"] + "\n";
                 searchProgress[id] = search.Length <= 8192 ? search : search[^8192..];
                 break;
+            case "lsp_notice":
+                if ((string?)data["text"] is { } notice)
+                {
+                    languageNotices[id] = notice;
+                    _ = ExpireLanguageNotice(id, notice, Math.Clamp((int?)data["seconds"] ?? 8, 1, 30));
+                }
+                break;
+            case "lsp_setup":
             case "search_setup":
                 AgentStatus(record, instance, "waiting");
                 var setup = new JsonObject { ["token"] = (long?)data["token"] };
-                setup["responses"] = !Quitting && Writable && data["view"] is JsonObject view && windows.Values.FirstOrDefault(w => w.IsVisible) is { } parent
-                    ? AgentSearch.Show(parent, Label(record), view) : null;
-                if (Quitting || HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
-                AgentStatus(record, instance, "busy");
-                _ = ControlAgentAsync(id, "respond", setup);
+                void RespondSetup(JsonNode? response)
+                {
+                    if (Quitting || HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
+                    setup["responses"] = Writable ? response : null;
+                    AgentStatus(record, instance, "busy");
+                    _ = ControlAgentAsync(id, "respond", setup);
+                }
+                if (Quitting || !Writable || data["view"] is not JsonObject view || windows.Values.FirstOrDefault(w => w.IsVisible) is not { } parent)
+                    RespondSetup(null);
+                else if ((string?)data["kind"] != "lsp_setup") RespondSetup(AgentSearch.Show(parent, Label(record), view));
+                else if ((string?)view["kind"] == "recommend") AgentLanguage.ShowRecommendation(parent, Label(record), view, RespondSetup);
+                else RespondSetup(AgentLanguage.Show(parent, Label(record), view));
                 break;
             case "question":
             case "approve":

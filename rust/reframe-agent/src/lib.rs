@@ -21,6 +21,8 @@ mod interrupt;
 #[allow(unsafe_code)]
 mod job;
 mod lifecycle;
+mod lsp;
+mod plugins;
 pub use lifecycle::Lifecycle;
 pub use process::background::Jobs;
 mod approval;
@@ -65,6 +67,7 @@ pub trait Ui {
     fn interactive(&self) -> bool {
         true
     }
+    fn assistant(&mut self, _message: &Value, _session: uuid::Uuid, _id: Option<&str>) {}
     fn delta(&mut self, text: &str) -> Result<(), String>;
     fn status(&mut self, _status: Value) -> Result<(), String> {
         Ok(())
@@ -74,6 +77,9 @@ pub trait Ui {
     }
     fn ask(&mut self, _questions: &[Value]) -> Result<Value, String> {
         Err("Questions unavailable".into())
+    }
+    fn lsp_setup(&mut self, _view: Value) -> Result<Value, String> {
+        Err("Language setup requires an interactive client".into())
     }
     fn search_setup(&mut self, _view: Value) -> Result<Value, String> {
         Err("Search setup requires an interactive client".into())
@@ -97,6 +103,8 @@ pub struct Session {
     history: History,
     files: files::Files,
     maps: repomap::Cache,
+    language: lsp::Service,
+    plugins: plugins::Startup,
     web: web::Cache,
     skip_preflight: bool,
     search_settings: Value,
@@ -188,6 +196,8 @@ impl Session {
             history,
             files: Default::default(),
             maps: Default::default(),
+            language: Default::default(),
+            plugins: Default::default(),
             web: Default::default(),
             skip_preflight: false,
             search_settings: Value::Null,
@@ -211,12 +221,18 @@ impl Session {
         if explicit.is_some_and(|p| !p.is_absolute()) {
             return Err("Expected an absolute configuration path".into());
         }
-        let snapshot = settings::Snapshot::load(&self.root, &settings::home()?, explicit)?;
+        let home = settings::home()?;
+        let snapshot = settings::Snapshot::load(&self.root, &home, explicit)?;
+        self.plugins.settings_origin = Some((home, explicit.map(Path::to_owned), snapshot.config.clone()));
         self.apply_snapshot(snapshot, ui)
     }
     fn apply_snapshot(&mut self, snapshot: settings::Snapshot, ui: &mut dyn Ui) -> Result<(), String> {
         let mut config = snapshot.config;
         self.policy = permissions::Policy::parse(&config)?;
+        self.plugins.trusted = config
+            .as_object_mut()
+            .and_then(|o| o.remove("pluginStartup"))
+            .unwrap_or_default();
         self.skip_preflight = config["skipWebFetchPreflight"] == true;
         self.search_settings = config
             .as_object_mut()
@@ -370,13 +386,6 @@ impl Session {
         Ok(output)
     }
 
-    fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
-        if name == "WebSearch" {
-            self.active()?;
-            return search::invoke(self, input, id, ui, child);
-        }
-        self.invoke(name, input, id, ui, child, false)
-    }
     fn invoke(
         &mut self,
         name: &str,
@@ -452,15 +461,17 @@ impl Session {
         } else if document {
             self.history.plan.access(name, input).map(Value::String)
         } else if name == "Read" {
-            self.files
-                .media(&self.root, input, &self.cancel)
-                .and_then(|media| match media {
-                    Some(blocks) => Ok(blocks),
-                    None => self
-                        .files
-                        .run_cancellable(&self.root, name, input, &self.cancel)
-                        .map(Value::String),
-                })
+            self.read_lsp_result(input).unwrap_or_else(|| {
+                self.files
+                    .media(&self.root, input, &self.cancel)
+                    .and_then(|media| match media {
+                        Some(blocks) => Ok(blocks),
+                        None => self
+                            .files
+                            .run_cancellable(&self.root, name, input, &self.cancel)
+                            .map(Value::String),
+                    })
+            })
         } else {
             match name {
                 "AskUserQuestion" if !child && ui.interactive() => question::validate(input).and_then(|qs| {
@@ -508,7 +519,7 @@ impl Session {
                 }
                 "RepoMap" if !child => self.maps.run(&self.root, input, &self.cancel, local),
                 "snip" if !child => self.history.queue_snip(input),
-                "ToolSearch" if !child => self.extensions.search(&self.policy, input, &self.cancel),
+                "ToolSearch" if !child => self.discover(input, ui.interactive()),
                 _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
                 _ => ui.call(name, input),
             }
@@ -565,38 +576,6 @@ impl Session {
             result
         }
     }
-    fn visible(&self, schema: &Value) -> bool {
-        if schema["name"] == "Monitor" && self.policy.decide("Bash", &json!({})) == permissions::Decision::Deny {
-            return false;
-        }
-        if schema["name"] == "Exec" && self.direct_refusal(false).is_some() {
-            return false;
-        }
-        if schema["name"] == "RepoMap" && !self.can_map() {
-            return false;
-        }
-        let Some(name) = schema["name"].as_str() else {
-            return false;
-        };
-        if self.history.plan.active {
-            if !matches!(
-                name,
-                "Read" | "Write" | "Edit" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"
-            ) {
-                return false;
-            }
-        } else if name == "ExitPlanMode"
-            || name == "EnterPlanMode"
-                && (self.policy.decide("ExitPlanMode", &json!({})) == permissions::Decision::Deny
-                    || self.policy.decide("Write", &json!({})) == permissions::Decision::Deny)
-        {
-            return false;
-        }
-        if name == "WebFetch" {
-            return self.policy.web_visible();
-        }
-        self.policy.decide(name, &json!({})) != permissions::Decision::Deny
-    }
     fn attached_message(prompt: &str, context: &str, images: Attachments) -> Value {
         let mut message = Self::prompt_message(prompt, context);
         if !images.blocks.is_empty() {
@@ -626,13 +605,15 @@ impl Session {
         let path = dir.path().join(format!("{id}.jsonl"));
         let mut history = History::open(&path, &self.root, &self.provider.name, false)?;
         history.append(&self.provider.name, Self::prompt_message(prompt, &context.context), "")?;
-        let tools: Vec<_> = files::schemas(self.provider.name == "chatgpt")
-            .into_iter()
-            .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
-            .chain(ui.interactive().then(|| search::schema(self)).flatten())
-            .filter(|s| self.visible(s))
-            .collect();
         for _ in 0..8 {
+            self.refresh_language_inventory();
+            let tools: Vec<_> = files::schemas(self.provider.name == "chatgpt")
+                .into_iter()
+                .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
+                .chain(ui.interactive().then(|| search::schema(self)).flatten())
+                .chain(self.lsp_schema(ui.interactive()))
+                .filter(|s| self.visible(s))
+                .collect();
             let answer = self
                 .query(&history.messages, &tools, ui)
                 .map_err(provider::QueryError::message)?;
@@ -667,6 +648,7 @@ impl Session {
         let mut results = vec![];
         let mut images = Attachments::default();
         let mut text_left = 1024 * 1024usize;
+        let mut reserved = calls.iter().filter(|c| c["name"] == "LSP").count() * 65536;
         let initial_mode = self.history.plan.active;
         for call in calls {
             let name = permissions::canonical_name(call["name"].as_str().ok_or("Missing tool name")?);
@@ -703,7 +685,11 @@ impl Session {
                 }
             }
             let size = content.to_string().len();
-            if size > text_left {
+            if call["name"] == "LSP" {
+                reserved -= 65536;
+                ui.status(json!({"kind":"lsp_result","text":content}))?;
+            }
+            if size > text_left.saturating_sub(reserved) {
                 content = json!("[Output omitted: batch transcript limit; do not repeat side effects]");
             } else {
                 text_left -= size;
@@ -741,6 +727,12 @@ impl Session {
     }
 
     pub fn turn_with_images(&mut self, prompt: &str, images: &mut Attachments, ui: &mut dyn Ui) -> Result<(), String> {
+        self.run_turn(prompt, images, ui)?;
+        self.language_idle(ui);
+        Ok(())
+    }
+
+    fn run_turn(&mut self, prompt: &str, images: &mut Attachments, ui: &mut dyn Ui) -> Result<(), String> {
         images.validate(&self.provider.name)?;
         if !images.blocks.is_empty() && prompt.trim_start().starts_with('/') {
             return Err("Send images with a message, not a slash command".into());
@@ -759,6 +751,9 @@ impl Session {
         }
         self.hook_interrupted = false;
         self.active()?;
+        if self.language_command(prompt, ui)? {
+            return Ok(());
+        }
         if let Some(args) = prompt
             .trim()
             .strip_prefix("/search")
@@ -863,8 +858,12 @@ impl Session {
         } else {
             prompt.to_owned()
         };
+        self.submit_prompt(&prompt, images, ui)
+    }
+
+    fn submit_prompt(&mut self, prompt: &str, images: &mut Attachments, ui: &mut dyn Ui) -> Result<(), String> {
         let context = self.hook("UserPromptSubmit", json!({"prompt":prompt}))?.context;
-        let message = Self::attached_message(&prompt, &context, images.clone());
+        let message = Self::attached_message(prompt, &context, images.clone());
         if self.history.should_compact(&self.provider.model, 350_000)
             || (message["content"].is_array() && self.history.bytes + message.to_string().len() > 3500 * 1024)
         {
@@ -907,18 +906,16 @@ impl Session {
         }
         tools.extend(ui.schemas());
         let mut failures = HashMap::<String, usize>::new();
-        let mut registered_mode = None;
-        let mut available = Vec::new();
         for _ in 0..64 {
             if self.history.should_compact(&self.provider.model, 480_000) {
                 self.compact(ui, "auto")?;
             }
             // Install only complete generations at a model boundary. Calls in
             // an earlier batch can never acquire a newly advertised tool.
-            if self.extensions.refresh(&self.cancel)? || registered_mode != Some(self.history.plan.active) {
-                available = self.inventory(&tools, ui.interactive())?;
-                registered_mode = Some(self.history.plan.active);
-            }
+            self.extensions.refresh(&self.cancel)?;
+            self.refresh_language_inventory();
+            let available = self.inventory(&tools, ui.interactive())?;
+            self.feedback(&available, ui)?;
             let result = self.query(&self.history.messages, &available, ui);
             let mut answer = self.finish_query(result)?;
             answer["model"] = json!(self.provider.model);
@@ -931,6 +928,7 @@ impl Session {
                 return Err("Incomplete tool request; nothing executed".into());
             }
             self.history.append(&self.provider.name, answer.clone(), "")?;
+            ui.assistant(&answer, self.history.id, self.history.parent.as_deref());
             ui.status(self.status())?;
             if !calling {
                 if answer["stop_reason"] != "end_turn" && answer["stop_reason"] != "stop_sequence" {

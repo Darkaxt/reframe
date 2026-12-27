@@ -133,7 +133,7 @@ sealed partial class ChatView : Border
                 if (!attached) JumpToLatest();
                 historyAt = -1;
                 input.Clear();
-                if (transcriptPath is not null && AgentSearch.IsCommand(text) && input.IsUndoEnabled)
+                if (transcriptPath is not null && (AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)) && input.IsUndoEnabled)
                 {
                     input.IsUndoEnabled = false;
                     input.IsUndoEnabled = true;
@@ -796,7 +796,7 @@ sealed partial class ChatView : Border
     {
         // RepoMap returns a local result, never a user row in the transcript.
         // Other slash inputs can be skills or model prompts; don't hide those.
-        if (transcriptPath is null || !(AgentSearch.IsCommand(text) || ShellController.IsJobCommand(text) || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
+        if (transcriptPath is null || !((AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)) || ShellController.IsJobCommand(text) || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
             pending.Add((text, baseline, DateTime.UtcNow));
         Refresh(true);
         ShowPending(true);
@@ -1340,13 +1340,15 @@ sealed partial class ChatView : Border
             _ => call.Name,
         };
         var head = $"{verb} {call.Summary}".TrimEnd() + (call.IsPending ? "  …" : call.IsError ? "  (error)" : "");
+        if (call.Name == "LSP" && !call.IsError && call.Result is { } language && language.StartsWith("LSP ", StringComparison.Ordinal))
+            head = string.Join(" · ", language.Split('\n', 3).Take(2));
         return Fold("call:" + call.Id, head, () =>
         {
             var inner = new StackPanel { Margin = new Thickness(14, 2, 0, 6) };
             if (call.SearchQuery is { } query)
                 inner.Children.Add(MetaRow(null, query, HorizontalAlignment.Left, "Copy query"));
             var result = call.Result ?? "(no result yet)";
-            var shown = call.SearchQuery is not null ? AgentSearch.Render(result) :
+            var shown = call.Name == "LSP" ? result : call.SearchQuery is not null ? AgentSearch.Render(result) :
                 result.Length > MaxResult ? result[..MaxResult] + "\n… " + (result.Length - MaxResult) + " more characters" : result;
             if (call.Diff.Count > 0)
             {

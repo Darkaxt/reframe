@@ -55,7 +55,7 @@ fn inside(path: &Path, root: &Path) -> bool {
         && path.components().count() >= root.components().count()
 }
 
-fn search_path(root: &Path) -> Vec<PathBuf> {
+pub(crate) fn search_path(root: &Path) -> Vec<PathBuf> {
     std::env::var_os("PATH")
         .into_iter()
         .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
@@ -70,7 +70,11 @@ fn exe_at(path: &Path) -> Option<PathBuf> {
     (path.is_file() && path.extension()?.eq_ignore_ascii_case("exe")).then_some(path)
 }
 
-fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
+pub(crate) fn direct_command(root: &Path, exe: &Path) -> Result<Command> {
+    command(&root_path(root)?, exe)
+}
+
+pub(crate) fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
         return exe_at(path).ok_or_else(|| "configured executable is not an existing .exe".into());
@@ -233,6 +237,8 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
     Ok(())
 }
 
+pub(crate) use search::lsp_paths;
+
 pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
     let root = root_path(root)?;
     for dir in root.canonical.ancestors() {
@@ -318,12 +324,41 @@ fn run_limited(
 }
 
 fn supervise(
-    mut child: OwnedChild,
+    child: OwnedChild,
     input: Option<Vec<u8>>,
     until: Instant,
     cancel: &AtomicBool,
     limit: usize,
 ) -> Result<(String, String)> {
+    let (status, out, err) = capture_child(child, input, until, cancel, limit)?;
+    let a = String::from_utf8_lossy(&out).into_owned();
+    let b = String::from_utf8_lossy(&err).into_owned();
+    if status.success() {
+        Ok((a, b))
+    } else {
+        Err(format!("process exited with {status}\n{a}\n{b}"))
+    }
+}
+
+pub(crate) fn plugin_output(mut cmd: Command, cancel: &AtomicBool, limit: usize) -> Result<Vec<u8>> {
+    let until = Instant::now() + Duration::from_secs(60);
+    checkpoint(cancel, until)?;
+    cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let child = OwnedChild::spawn_limited(&mut cmd, 512 * 1024 * 1024).map_err(io_error)?;
+    let (status, out, _) = capture_child(child, None, until, cancel, limit)?;
+    status
+        .success()
+        .then_some(out)
+        .ok_or_else(|| format!("Plugin acquisition failed: {status}"))
+}
+
+fn capture_child(
+    mut child: OwnedChild,
+    input: Option<Vec<u8>>,
+    until: Instant,
+    cancel: &AtomicBool,
+    limit: usize,
+) -> Result<(std::process::ExitStatus, Vec<u8>, Vec<u8>)> {
     let write_error = input.map(|bytes| {
         let (tx, rx) = write_pipe(child.0.stdin.take().expect("piped stdin"));
         let _ = tx.try_send(bytes);
@@ -342,14 +377,8 @@ fn supervise(
         if let Some(status) = child.0.try_wait().map_err(io_error)? {
             // A surviving grandchild may hold either output pipe open.
             child.settle().map_err(io_error)?;
-            if let (Some(a), Some(b)) = (&stdout, &stderr) {
-                let a = String::from_utf8_lossy(a).into_owned();
-                let b = String::from_utf8_lossy(b).into_owned();
-                return if status.success() {
-                    Ok((a, b))
-                } else {
-                    Err(format!("process exited with {status}\n{a}\n{b}"))
-                };
+            if let (Some(out), Some(err)) = (&mut stdout, &mut stderr) {
+                return Ok((status, std::mem::take(out), std::mem::take(err)));
             }
         }
         thread::sleep(TICK);
@@ -543,6 +572,7 @@ struct Hook {
 #[derive(Default)]
 pub struct Extensions {
     web_search: Option<Value>,
+    pub(crate) lsp: Option<Value>,
     pending: Option<discovery::Pending>,
     selected: std::collections::HashSet<String>,
     updated: bool,

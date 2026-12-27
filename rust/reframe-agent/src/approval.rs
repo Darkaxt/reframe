@@ -1,6 +1,29 @@
 //! Common tool approval, including the direct-command hook coverage check.
 use super::*;
 impl Session {
+    pub(super) fn call(
+        &mut self,
+        name: &str,
+        input: &Value,
+        id: &str,
+        ui: &mut dyn Ui,
+        child: bool,
+    ) -> Result<Value, String> {
+        if name == "LSP" {
+            return self.lsp_invoke(input, id, ui);
+        }
+        if name == "WebSearch" {
+            self.active()?;
+            return search::invoke(self, input, id, ui, child);
+        }
+        let result = self.invoke(name, input, id, ui, child, false)?;
+        if !child && matches!(name, "Edit" | "Write" | "NotebookEdit") && !plan::document(name, input) {
+            if let Some(file) = input["file_path"].as_str().or_else(|| input["notebook_path"].as_str()) {
+                self.language_save(file, ui);
+            }
+        }
+        Ok(result)
+    }
     pub(super) fn authorize(
         &mut self,
         name: &str,
@@ -15,7 +38,11 @@ impl Session {
         let denied = if refusal.is_some() {
             refusal
         } else if self.history.plan.active
-            && !(document || matches!(name, "Read" | "Glob" | "Grep" | "AskUserQuestion" | "ExitPlanMode"))
+            && !(document
+                || matches!(
+                    name,
+                    "Read" | "Glob" | "Grep" | "LSP" | "AskUserQuestion" | "ExitPlanMode"
+                ))
         {
             Some("Plan mode forbids this operation")
         } else if policy == permissions::Decision::Deny

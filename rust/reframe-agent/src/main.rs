@@ -10,14 +10,18 @@ use std::{
 
 const HELP: &str = "reframe-agent --provider chatgpt|anthropic|gemini --model ID [--effort LEVEL]
   [--session-dir DIR] [--resume UUID.jsonl | --import-claude STOPPED.jsonl [--leaf MESSAGE_UUID] | --fork UUID.jsonl --before|--after MESSAGE_UUID] [--config TRUSTED.json] [-p PROMPT]
+  [--output-format text|stream-json] [--plugin-dir TRUSTED_DIR]... [--bare] (disable language plugins)
   [--image WORKSPACE_FILE]... (first non-command prompt; PNG/JPEG/WebP, GIF except on Gemini; 20 images and 2 MiB total)
 Start from the workspace. Default storage: %USERPROFILE%/.reframe-agent/sessions.
 ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCOUNT_ID. Anthropic: ANTHROPIC_API_KEY.
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+mod streamlined;
 struct Console {
+    stream: bool,
+    counts: Option<streamlined::Counts>,
     interactive: bool,
     notices: reframe_agent::JobNotice,
 }
@@ -75,7 +79,131 @@ fn hidden_line(prompt: &str) -> Result<Value, String> {
         }
     }
 }
+fn recommendation(view: &Value) -> Result<Value, String> {
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::{Console::*, Threading::WaitForSingleObject},
+    };
+    eprintln!(
+        "\nLSP Plugin Recommendation: {} ({})\n{}\n{}",
+        view["plugin"], view["extension"], view["description"], view["prompt"]
+    );
+    for (i, option) in view["choices"].as_array().ok_or("Missing choices")?.iter().enumerate() {
+        eprintln!("{}: {}", i + 1, option);
+    }
+    eprintln!("Press 1–4. Esc, Enter or 30 seconds without a choice means No.");
+    let deadline = Instant::now() + Duration::from_secs(30);
+    // SAFETY: single foreground consumer of the borrowed input handle. No reader survives dismissal.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        while Instant::now() < deadline {
+            match WaitForSingleObject(
+                handle,
+                deadline.saturating_duration_since(Instant::now()).as_millis() as u32,
+            ) {
+                WAIT_TIMEOUT => break,
+                WAIT_OBJECT_0 => {}
+                _ => return Err("Console unavailable".into()),
+            }
+            let mut record: INPUT_RECORD = std::mem::zeroed();
+            let mut n = 0;
+            if ReadConsoleInputW(handle, &mut record, 1, &mut n) == 0 || n != 1 {
+                return Err("Input interrupted".into());
+            }
+            if record.EventType != KEY_EVENT as u16 {
+                continue;
+            }
+            let key = record.Event.KeyEvent;
+            if key.bKeyDown == 0 {
+                continue;
+            }
+            match key.uChar.UnicodeChar {
+                3 | 13 | 27 => break,
+                c @ 49..=52 => return Ok(Value::from(c - 49)),
+                _ => {}
+            }
+        }
+    }
+    Ok(Value::from(1))
+}
 impl Ui for Console {
+    fn assistant(&mut self, message: &Value, session: uuid::Uuid, id: Option<&str>) {
+        if !self.stream {
+            return;
+        }
+        let mut row = if let Some(counts) = &mut self.counts {
+            let Some(row) = counts.transform(message) else {
+                return;
+            };
+            row
+        } else {
+            serde_json::json!({"type":"assistant","message":message})
+        };
+        row["uuid"] = Value::from(id);
+        row["session_id"] = Value::from(session.to_string());
+        println!("{row}");
+    }
+    fn local(&mut self, text: &str) -> Result<(), String> {
+        if !self.stream {
+            return self.delta(text);
+        }
+        writeln!(
+            io::stdout().lock(),
+            "{}",
+            serde_json::json!({"type":"result","result":text})
+        )
+        .map_err(|e| e.to_string())
+    }
+    fn lsp_setup(&mut self, view: Value) -> Result<Value, String> {
+        if !self.interactive {
+            return Err("Language setup requires a terminal".into());
+        }
+        if view["kind"] == "recommend" {
+            return recommendation(&view);
+        }
+        if view["kind"] != "options" {
+            return Err("Unsupported language setup".into());
+        }
+        eprintln!(
+            "Configure {}. Leave blank to keep; type /cancel to discard.",
+            view["plugin"]
+        );
+        let mut reply = serde_json::json!({});
+        for field in view["fields"].as_array().ok_or("Missing option fields")? {
+            let key = field["key"].as_str().ok_or("Missing option name")?;
+            eprintln!(
+                "{} ({}, required: {}) — {}",
+                field["title"], field["type"], field["required"], field["description"]
+            );
+            if field["multiple"] == true {
+                eprintln!("Enter a JSON array of strings.");
+            }
+            if field["options"].as_array().is_some_and(|a| !a.is_empty()) {
+                eprintln!("Choices: {}", field["options"]);
+            }
+            let value = if field["sensitive"] == true {
+                hidden_line("Hidden value:")?
+            } else {
+                eprintln!("Current: {}", field["value"]);
+                let mut line = String::new();
+                if io::stdin().read_line(&mut line).map_err(|_| "Input interrupted")? == 0 {
+                    return Ok(Value::Null);
+                }
+                let entry = line.trim_end_matches(['\r', '\n']);
+                if entry.is_empty() {
+                    field["value"].clone()
+                } else {
+                    Value::from(entry)
+                }
+            };
+            if value.is_null() || value == "/cancel" {
+                return Ok(Value::Null);
+            }
+            reply[key] = value;
+        }
+        Ok(reply)
+    }
     fn search_setup(&mut self, view: Value) -> Result<Value, String> {
         if !self.interactive {
             return Err("Search setup requires a terminal".into());
@@ -112,7 +240,10 @@ impl Ui for Console {
         Ok(Value::String(value.into()))
     }
     fn status(&mut self, data: Value) -> Result<(), String> {
-        if data["kind"] == "search" {
+        if matches!(
+            data["kind"].as_str(),
+            Some("search" | "lsp_notice" | "lsp_diagnostics" | "lsp_result")
+        ) {
             eprintln!("{}", data["text"].as_str().unwrap_or_default());
         }
         if data["kind"] == "task_wait" {
@@ -127,6 +258,9 @@ impl Ui for Console {
         self.interactive
     }
     fn delta(&mut self, text: &str) -> Result<(), String> {
+        if self.stream {
+            return Ok(());
+        }
         let safe: String = text
             .chars()
             .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
@@ -230,7 +364,14 @@ fn run() -> Result<(), String> {
     let mut prompt = None;
     let mut images = Vec::new();
     let mut config = None;
+    let mut stream = false;
+    let mut plugin_dirs = Vec::new();
+    let mut bare = false;
     while let Some(flag) = args.next() {
+        if flag == "--bare" {
+            bare = true;
+            continue;
+        }
         if matches!(flag.as_str(), "-V" | "--version") {
             println!(
                 "reframe-agent {} (Claude compatibility {})",
@@ -245,6 +386,7 @@ fn run() -> Result<(), String> {
         }
         let arg = args.next().ok_or(HELP)?;
         match flag.as_str() {
+            "--output-format" if matches!(arg.as_str(), "stream-json" | "text") => stream = arg == "stream-json",
             "--provider" => provider = Some(arg),
             "--model" => model = Some(arg),
             "--effort" => effort = Some(arg),
@@ -255,6 +397,9 @@ fn run() -> Result<(), String> {
             "--leaf" if leaf.is_none() => leaf = Some(uuid::Uuid::parse_str(&arg).map_err(|_| HELP)?),
             "--session-dir" => dir = Some(PathBuf::from(arg)),
             "--config" => config = Some(PathBuf::from(arg)),
+            "--plugin-dir" if !arg.is_empty() && !arg.starts_with('-') => {
+                plugin_dirs.push(env::current_dir().map_err(|e| e.to_string())?.join(arg))
+            }
             "--image" => images.push(PathBuf::from(arg)),
             "-p" | "--print" => prompt = Some(arg),
             _ => return Err(HELP.into()),
@@ -267,7 +412,16 @@ fn run() -> Result<(), String> {
     } else {
         Arc::new(|_, _| {})
     };
-    let mut ui = Console { interactive, notices };
+    let counts = (stream
+        && env::var("OPENCLAUDE_STREAMLINED_OUTPUT")
+            .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")))
+    .then(streamlined::Counts::default);
+    let mut ui = Console {
+        interactive,
+        notices,
+        stream,
+        counts,
+    };
     if let Some(path) = &config {
         config = Some(path.canonicalize().map_err(|e| e.to_string())?);
     }
@@ -308,6 +462,7 @@ fn run() -> Result<(), String> {
         eprintln!("Imported into {} (source unchanged)", path.display());
     }
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
+    session.language_options(plugin_dirs, bare);
     session.configure(config.as_deref(), &mut ui)?;
     let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
     lifecycle.start(&mut session)?;
@@ -323,10 +478,13 @@ fn run_console(
     mut images: reframe_agent::Attachments,
 ) -> Result<(), String> {
     let interactive = ui.interactive;
+    let stream = ui.stream;
     let mut submit = |text: &str| session.console_input(text, &mut images, &mut ui);
     if let Some(text) = prompt {
         submit(&text)?;
-        println!();
+        if !stream {
+            println!();
+        }
         return Ok(());
     }
     loop {
@@ -346,7 +504,9 @@ fn run_console(
             }
             eprintln!("\n{e:?}");
         }
-        println!();
+        if !stream {
+            println!();
+        }
     }
     Ok(())
 }

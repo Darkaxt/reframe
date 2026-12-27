@@ -14,7 +14,7 @@ use ureq::{
 // Check the addresses that the connector will actually use, not a separate DNS lookup.
 #[derive(Debug)]
 struct Public;
-pub(super) fn public(ip: IpAddr) -> bool {
+pub(crate) fn public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v) => {
             let [a, b, c, _] = v.octets();

@@ -165,6 +165,13 @@ public sealed class TranscriptModel
             case "system":
                 if (Str(root, "subtype") == "compact_boundary")
                     produced.Add(new CompactionItem { Uuid = uuid, Timestamp = ts, Text = Str(root, "content") });
+                else if (Str(root, "subtype") == "agent_diagnostics" && root.TryGetProperty("message", out var feedback)
+                    && Str(feedback, "content") is { } reminder && reminder.Split("<new-diagnostics>", 2) is [_, var payload])
+                {
+                    var details = payload.Split("</new-diagnostics>", 2)[0];
+                    produced.Add(new ToolCallItem { Uuid = uuid, Timestamp = ts, Id = "diagnostics:" + uuid,
+                        Name = "LSP diagnostics", Summary = details.Split('\n', 2)[0], Result = details });
+                }
                 else
                     produced.Add(new SystemNoticeItem { Uuid = uuid, Timestamp = ts, Text = Str(root, "content") ?? Str(root, "subtype") ?? "system", Bare = Str(root, "content") is null });
                 break;
@@ -518,6 +525,8 @@ public sealed class TranscriptModel
         string text = "";
         if (input.ValueKind == JsonValueKind.Object)
         {
+            if (tool == "LSP")
+                return $"{Str(input, "operation")} · {Str(input, "filePath")}";
             if (tool == "WebSearch" && Str(input, "query") is string query)
             {
                 var prefix = string.Concat(query.EnumerateRunes().Take(50));

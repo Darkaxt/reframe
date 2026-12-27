@@ -4,6 +4,7 @@ use super::*;
 
 pub struct Lifecycle {
     maps: repomap::Cache,
+    language: lsp::Service,
     web: web::Cache,
     jobs: process::background::Jobs,
     transcript: Option<PathBuf>,
@@ -18,6 +19,7 @@ impl Lifecycle {
     pub fn new(resume: bool) -> Self {
         Self {
             maps: Default::default(),
+            language: Default::default(),
             web: Default::default(),
             jobs: Default::default(),
             transcript: None,
@@ -69,6 +71,7 @@ impl Lifecycle {
         self.writer = Arc::downgrade(&session.writer);
         session.jobs = self.jobs.clone();
         session.maps = self.maps.clone();
+        session.language = self.language.clone();
         session.web = self.web.clone();
         self.end = session
             .extensions
@@ -86,11 +89,12 @@ impl Lifecycle {
     }
 
     pub fn needs_finish(&self) -> bool {
-        self.end.is_some() || self.jobs.occupied()
+        self.end.is_some() || self.jobs.occupied() || self.language.occupied()
     }
 
     pub fn finish(&mut self, reason: &str) -> Result<(), String> {
         self.jobs.close();
+        self.language.close();
         let Some((mut hooks, mut payload)) = self.end.take() else {
             return Ok(());
         };

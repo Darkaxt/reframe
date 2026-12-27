@@ -112,6 +112,18 @@ public class TranscriptReaderTests
 public class TranscriptModelTests
 {
     [Fact]
+    public void Language_feedback_replays_as_a_fold_not_a_user_request()
+    {
+        var model = Model(AssistantBlocks(ToolUse("s", "LSP", """{"operation":"hover","filePath":"lib.rs","line":1,"character":1}""")),
+            Result("s", "\"LSP hover · lib.rs · Orbit\\nHover available\""),
+            """{"type":"system","uuid":"d","subtype":"agent_diagnostics","message":{"role":"user","content":"<system-reminder><new-diagnostics>Found 1 new diagnostic issue in 1 file\nlib.rs: warning</new-diagnostics></system-reminder>"}}""");
+        var calls = model.Items.OfType<ToolGroupItem>().SelectMany(g => g.Calls).ToList();
+        Assert.Equal("hover · lib.rs", calls[0].Summary);
+        Assert.Equal("Found 1 new diagnostic issue in 1 file", calls[1].Summary);
+        Assert.Equal("Found 1 new diagnostic issue in 1 file\nlib.rs: warning", calls[1].Result);
+    }
+
+    [Fact]
     public void Search_replay_preserves_the_full_query_while_collapsing_to_fifty_characters()
     {
         var prefix = new string('a', 49) + "🔎";

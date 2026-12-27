@@ -61,6 +61,10 @@ Approved stdio MCP servers start alongside inference when `ToolSearch` is permit
 - The first versioned hash comparison found 18,040 unchanged, 754 replaced and 194 empty entries. All 18,988 applied hashes matched trimmed profile bodies. Of the 28 selected IDs without applied hashes, four are behavior switches (Read defaults, empty reminders, rewind header and summarize-from-here). Of the other 24 source bodies, 18 match their versioned originals, five are blank and one differs (large-PDF start-page guidance). These bodies alone do not prove application. This measures the adopted profile, not Rust parity.
 - For each batch record upstream paths and fixtures, Rust/UI counterparts, passing evidence, and deviations with reasons. Distinguish native alternatives, disabled-by-default behavior, and unimplemented work. Keep synthetic fixtures free of real tokens, instructions and conversation data. Do not copy native installer, PE or bytecode patch machinery into the Rust runtime.
 
+### Language servers
+
+Use `/lsp status`, `/lsp recommend [path-or-extension]` and `/diagnostics` in a Rust thread or the recovery console. `/lsp help` lists plugin install, configuration and restart controls. Language servers are **trusted programs**, not sandboxed parsers. Review the resolved executable, workspace and arguments before each operation. No server starts just because a plugin was discovered. See [language tool, lifecycle and verification contract](agent-lsp.md).
+
 ### WebSearch
 
 Use `/search` in an interactive Agent thread or recovery console. `/search status` shows the effective backend; `/search help` lists choices. Auto uses the current native search when supported, otherwise the configured adapter order. Approvals name possible destinations and charges. `/search test` tests adapters, not built-in search. Saved choices and keys are per Windows user, separate from model login and encrypted with DPAPI. Process configuration overrides saved choices; workspace files cannot supply endpoints. Never paste secrets into chat or slash arguments.

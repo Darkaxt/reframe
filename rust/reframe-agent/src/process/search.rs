@@ -3,6 +3,32 @@ use super::*;
 use crate::permissions::{Decision, Policy};
 use std::collections::HashSet;
 
+pub(crate) fn lsp_paths(root: &Path, scope: &str, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let root = root_path(root)?;
+    let git = resolve(&root.canonical, "git")?;
+    let mut cmd = command(&root, drive_path(&git).unwrap_or(&git))?;
+    cmd.args([
+        "-c",
+        "core.fsmonitor=false",
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--",
+    ]);
+    if !scope.is_empty() {
+        cmd.arg(scope);
+    }
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let (paths, _) = run_bounded(
+        cmd,
+        None,
+        Instant::now() + Duration::from_secs(5),
+        cancel,
+        2 * 1024 * 1024,
+    )?;
+    Ok(paths.split_terminator('\0').map(str::to_owned).collect())
+}
+
 fn matches<'a>(input: &Value, tools: &[&'a Value]) -> Result<Vec<&'a Value>> {
     let query = input["query"]
         .as_str()
@@ -91,6 +117,7 @@ impl Extensions {
             .filter(|t| self.servers[t.server].as_ref().is_some_and(|s| !s.dirty))
             .map(|t| &t.schema)
             .chain(self.web_search.iter())
+            .chain(self.lsp.iter())
             .filter(|schema| policy.decide(schema["name"].as_str().unwrap_or_default(), &json!({})) != Decision::Deny)
             .collect()
     }
@@ -98,6 +125,7 @@ impl Extensions {
         if policy.decide("ToolSearch", &json!({})) == Decision::Deny {
             let mut eager = self.schemas();
             eager.extend(self.web_search.clone());
+            eager.extend(self.lsp.clone());
             return eager;
         }
         let always: HashSet<_> = self
@@ -113,6 +141,8 @@ impl Extensions {
             let name = tool["name"].as_str().unwrap_or_default();
             if always.contains(name) || self.selected.contains(name) {
                 tools.push(tool.clone());
+            } else if name == "LSP" {
+                deferred.push("LSP (code definitions, references, symbols and hover)");
             } else if name == "WebSearch" {
                 deferred.push("WebSearch (search the web for current information)");
             } else {
@@ -122,7 +152,7 @@ impl Extensions {
         if !self.resource_servers.is_empty() {
             tools.extend(resources::schemas());
         }
-        if self.pending.is_some() || !self.tools.is_empty() || self.web_search.is_some() {
+        if self.pending.is_some() || !self.tools.is_empty() || self.web_search.is_some() || self.lsp.is_some() {
             if self.pending.is_some() {
                 deferred.push("Approved MCP servers are connecting. Search to await discovery.");
             }
