@@ -541,7 +541,8 @@ impl Diagnostics {
         }
 
         let mut capacity = MAX_TOTAL;
-        let mut merged: BTreeMap<String, (&str, Vec<(&Row, &str)>)> = BTreeMap::new();
+        type FileSnapshot<'a> = (&'a str, Vec<(&'a Row, &'a str)>);
+        let mut merged: BTreeMap<String, FileSnapshot<'_>> = BTreeMap::new();
         for (server, mut files) in servers {
             self.prioritize(&mut files, now);
             for file in limit(files, &mut capacity) {
