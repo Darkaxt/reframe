@@ -230,8 +230,7 @@ sealed partial class ShellController
                 Trace.WriteLine($"{log}: {id}: its old client (pid {hosted.Pid}) did not exit in 15 s; resuming anyway");
             if (Quitting || !State.Sessions.ContainsKey(id)) return false;
             record.Lifecycle = "open";
-            await StartOrTakeOverAsync(id, "resume", window.Id);
-            if (!HostSessions.ContainsKey(id))
+            if (!await StartedAgainAsync(id, window.Id))
             {
                 Trace.WriteLine($"{log}: {id} did not start again on {onto}: {startErrors.GetValueOrDefault(id) ?? "unknown"}");
                 return false;
@@ -253,6 +252,31 @@ sealed partial class ShellController
         {
             clientMoving.Remove(id);
             SessionChanged(id);
+        }
+    }
+
+    /// <summary>The threads whose new process the host was asked for, until it says whether that runs.</summary>
+    readonly Dictionary<string, TaskCompletionSource<bool>> spawnWaits = [];
+
+    void Spawned(string id, bool runs)
+    {
+        if (spawnWaits.Remove(id, out var wait)) wait.TrySetResult(runs);
+    }
+
+    /// <summary>Resumes a thread whose client was ended, and waits for its new process: that the host was asked for one is not it.</summary>
+    async Task<bool> StartedAgainAsync(string id, string windowId)
+    {
+        var wait = spawnWaits[id] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            await StartOrTakeOverAsync(id, "resume", windowId);
+            if (!HostSessions.TryGetValue(id, out var asked)) return false;
+            if (asked.Pid <= 0) await System.Threading.Tasks.Task.WhenAny(wait.Task, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(30)));
+            return HostSessions.TryGetValue(id, out var hosted) && hosted.Instance == asked.Instance && hosted.Pid > 0;
+        }
+        finally
+        {
+            if (spawnWaits.GetValueOrDefault(id) == wait) spawnWaits.Remove(id);
         }
     }
 

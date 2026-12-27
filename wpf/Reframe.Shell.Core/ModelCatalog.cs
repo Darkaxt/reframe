@@ -79,9 +79,7 @@ public static class ModelCatalog
         }
         if (provider == "chatgpt" && catalog.OpenAi.Count > 0)
         {
-            // -fast is the proxy's variant of a model it lists (gpt-6.2-sol-fast is gpt-6.2-sol).
-            var bare = asked.EndsWith("-fast", StringComparison.Ordinal) ? asked[..^5] : asked;
-            return catalog.OpenAi.Contains(asked) || catalog.OpenAi.Contains(bare) ? null
+            return ModelNames.ProxyRuns(catalog.OpenAi, asked) ? null
                 : $"{asked} is not available. Available OpenAI models: {string.Join(", ", OpenAiModels(catalog.OpenAi))}.";
         }
         return null;

@@ -299,7 +299,7 @@ sealed partial class ShellController
         var waiting = pendingRuns.Values.Select(r => r.Task.TargetThreadId).ToHashSet();
         var done = State.Sessions.Values.Where(r => !runThreadsDeleted.Contains(r.Id) && ScheduledTasks.IsRunThread(r, tasks)
             && !Runs(r.Id) && !startsPending.Contains(r.Id) && !startErrors.ContainsKey(r.Id) && !waiting.Contains(r.Id)
-            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id)
+            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id) && !Drafts.Holds(r.Id)
             && !windows.Values.Any(w => w.IsIn(r.Id))).Select(r => r.Id).ToList();
         if (done.Count == 0) return;
         foreach (var id in done)
@@ -703,64 +703,7 @@ sealed partial class ShellController
                 if (CanTypeInNow(record))
                 {
                     if (DropStaleReports(run)) return;
-                    typedInto[record.Id] = DateTimeOffset.Now;
-                    // The other messages waiting for this thread go in with this one, oldest first (one sent just now
-                    // does not pass those that waited, e.g. while the thread was paused). One a minute, a busy thread
-                    // with many reporting children got its reports an hour late.
-                    var waiting = run.Wake is null ? new List<PendingRun> { run } : pendingRuns.Values.Where(r => r == run || !r.Busy && r.Wake is not null
-                        && r.Task.TargetThreadId == record.Id).OrderBy(r => r.Order).ToList();
-                    var batch = new List<PendingRun>();
-                    var parts = new List<string>();
-                    var files = new List<string?>();
-                    foreach (var next in waiting)
-                    {
-                        // A message over the inline limit goes in as a short line naming its file: room for one more.
-                        if (batch.Count > 0 && parts.Sum(p => p.Length) > BatchedMessagesLimit - LongMessages.InlineLimit) break;
-                        parts.Add(ThroughFile(record, RunTextOf(next), out var file));
-                        files.Add(file);
-                        batch.Add(next);
-                        next.Busy = true;
-                        next.Typing = true;
-                        next.WaitedForUser = false;
-                    }
-                    if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
-                    var continues = batch.Any(b => b.Continues);
-                    Typed typed;
-                    try
-                    {
-                        // Checked again just before it is written (the thread may have turned busy, been paused or the
-                        // shell begun to stop while it waited for its turn).
-                        typed = await TypeInAsync(record.Id, string.Join("\n\n", parts), requeue: false, continues: continues,
-                            ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () => batch.ForEach(b =>
-                            {
-                                b.Writing = true;
-                                ArmReport(b);
-                            }));
-                    }
-                    finally
-                    {
-                        foreach (var other in batch)
-                        {
-                            other.Typing = false;
-                            other.Writing = false;
-                            if (other != run) other.Busy = false;
-                        }
-                    }
-                    if (typed != Typed.Yes) typedInto.Remove(record.Id);
-                    if (typed == Typed.No) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
-                    if (typed == Typed.Held)
-                    {
-                        // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue
-                        // is dropped).
-                        foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
-                        DiscardUnsent(files);
-                        TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
-                        return;
-                    }
-                    if (typed == Typed.Yes) foreach (var f in files) MessageFileDelivered(record.Id, f);
-                    foreach (var done in batch) Finish(done, typed == Typed.Yes, typed == Typed.Yes ? "delivered" : "could not type into its thread");
-                    if (continues && typed == Typed.Yes && !batch.Any(b => b.Continues && b.Superseded))
-                        SetPaused(record.Id, false, "its Continue was typed in", continued: true);
+                    await DeliverBatchAsync(run, task, record);
                 }
                 // Continue waits as long as the pause does (given up, it would leave the thread paused).
                 else if (!run.Continues && DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
@@ -900,47 +843,6 @@ sealed partial class ShellController
         TasksChanged?.Invoke();
         var tell = delivered ? task.NotificationPolicy == "all" : true;
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);
-    }
-
-    /// <summary>A message the user wrote in the chat view: typed into the running thread as Reframe's own messages are.</summary>
-    public async Task<bool> SendChatMessageAsync(string sessionId, string text, HostTerminalConnection? own)
-    {
-        var running = Runs(sessionId);
-        // Declined before anything changes (the pause and its Continue stay as they are; the chat view keeps the text):
-        // the shell stops, or Reframe is typing a message into the thread right now.
-        if (Quitting || running && own is not null && InputGuard.Held(sessionId))
-        {
-            TaskLog($"chat: {text.Length} characters to {sessionId} not sent: {(Quitting ? "the shell stops" : "Reframe is typing a message into it")}");
-            return false;
-        }
-        chatSentAt[sessionId] = DateTimeOffset.Now;
-        TakenOver(sessionId);
-        SetPaused(sessionId, false, "the user wrote to it in the chat view");
-        var sent = false;
-        if (running && own is not null)
-        {
-            // Through the tile's own terminal connection, as the keys the user types go (a paste, then Enter). A quit
-            // waits until the Enter is written, as for any message being written.
-            writesBeforeEnter++;
-            try
-            {
-                await own.PasteAsync(text);
-                await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-                await own.WriteInputAsync("\r");
-                sent = true;
-            }
-            catch (Exception e)
-            {
-                TaskLog($"chat: writing to {sessionId} failed: {e.Message}");
-            }
-            finally
-            {
-                WriteEntered();
-            }
-        }
-        else if (running) sent = await TypeIntoAsync(sessionId, text, queued: false);
-        TaskLog($"chat: {text.Length} characters to {sessionId}: {(sent ? "typed" : running ? "typing failed" : "not running")}");
-        return sent;
     }
 
     /// <summary>Types the text into the thread (a bracketed paste, then Enter a moment later), through a view of its own.

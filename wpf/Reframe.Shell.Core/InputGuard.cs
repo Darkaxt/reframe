@@ -325,6 +325,28 @@ public static class InputGuard
         }
     }
 
+    /// <summary>What keeps a message of the user's own (the chat view's) from being typed into a session now.</summary>
+    public enum Blocked { No, Unsent, Busy }
+
+    /// <summary>Takes the session's prompt at once for one message of the user's, without the quiet time after their last key.
+    /// Null, and why, when the prompt holds something not sent or another message is being typed.</summary>
+    public static IDisposable? TakeNow(string sessionId, out Blocked why)
+    {
+        lock (Gate)
+        {
+            if (!Turns.TryGetValue(sessionId, out var turn)) Turns[sessionId] = turn = new SemaphoreSlim(1, 1);
+            why = Drafts.TryGetValue(sessionId, out var draft) && (draft.Chars > 0 || draft.Unknown) ? Blocked.Unsent
+                : Sessions.ContainsKey(sessionId) || !turn.Wait(0) ? Blocked.Busy : Blocked.No;
+            return why == Blocked.No ? new Taken(HoldLocked(sessionId), turn) : null;
+        }
+    }
+
+    /// <summary>The user sent something in the session without its terminal (the chat view): <see cref="SentSince"/> tells it.</summary>
+    public static void NoteSent(string sessionId)
+    {
+        lock (Gate) SentAt[sessionId] = DateTimeOffset.Now;
+    }
+
     /// <summary>Starts holding the user's input to the session; dispose to let what waited go through.</summary>
     public static IDisposable Hold(string sessionId)
     {

@@ -71,6 +71,8 @@ sealed class SessionSidebar : Border
     public Func<ChatRow, bool>? TaskRunning { get; set; }
     /// <summary>The row's bell: null for none, true crossed (muted), false on.</summary>
     public Func<ChatRow, bool?>? Bell { get; set; }
+    /// <summary>Whether the chat holds a message you did not send.</summary>
+    public Func<ChatRow, bool>? Unsent { get; set; }
     /// <summary>A row's bell is clicked: mute or unmute the thread.</summary>
     public event Action<ChatRow>? BellClicked;
     const string BellTag = "bell-mark";
@@ -498,7 +500,7 @@ sealed class SessionSidebar : Border
     ListBoxItem Item(ChatRow chat)
     {
         var id = chat.Key + "|" + chat.Section;
-        var signature = $"{SidebarSections.RowSignature(chat)}|{TaskCount?.Invoke(chat)}|{TaskRunning?.Invoke(chat)}|{Bell?.Invoke(chat)}";
+        var signature = $"{SidebarSections.RowSignature(chat)}|{TaskCount?.Invoke(chat)}|{TaskRunning?.Invoke(chat)}|{Bell?.Invoke(chat)}|{Unsent?.Invoke(chat)}";
         if (reusable.Remove(id, out var kept) && kept.Signature == signature && kept.Item.Content is Border keptRow)
         {
             // Shows the same: kept as drawn, with the row's newest record (its handlers read it from the row).
@@ -641,6 +643,7 @@ sealed class SessionSidebar : Border
         titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        titleLine.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         titleLine.Children.Add(new TextBlock { Text = chat.Label, Style = S("Text13"), Foreground = B("textBrush"), TextWrapping = TextWrapping.Wrap });
         if (TaskCount?.Invoke(chat) is > 0 and var count)
         {
@@ -650,6 +653,17 @@ sealed class SessionSidebar : Border
             AutomationProperties.SetName(clock, "Scheduled tasks");
             Grid.SetColumn(clock, 1);
             titleLine.Children.Add(clock);
+        }
+        if (Unsent?.Invoke(chat) == true)
+        {
+            var pencil = new TextBlock
+            {
+                Text = "\uE70F", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Foreground = B("textBrush"),
+                Margin = new Thickness(6, 2, 0, 0), VerticalAlignment = VerticalAlignment.Top, ToolTip = "A message you did not send",
+            };
+            AutomationProperties.SetName(pencil, "A message you did not send");
+            Grid.SetColumn(pencil, 5);
+            titleLine.Children.Add(pencil);
         }
         if (Bell?.Invoke(chat) is { } muted)
         {

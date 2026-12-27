@@ -71,7 +71,15 @@ sealed partial class ShellController
 
     async Task LetInIfEmptyAsync(string sessionId, DateTimeOffset key)
     {
-        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return;
+        if (!await PromptIsEmptyAsync(sessionId) || Quitting || !InputGuard.ReleaseDraft(sessionId, key)) return;
+        TaskLog($"{sessionId}: its prompt is empty on screen: the messages held for it go in");
+        LetIn(sessionId);
+    }
+
+    /// <summary>Whether the thread's prompt is seen empty on its screen; false when that cannot be told.</summary>
+    async Task<bool> PromptIsEmptyAsync(string sessionId)
+    {
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return false;
         var view = connection.CreateView(sessionId);
         var screen = new TaskCompletionSource<(string Data, int Rows)>(TaskCreationOptions.RunContinuationsAsynchronously);
         view.Snapshot += (data, _, rows) => screen.TrySetResult((data, rows));
@@ -79,13 +87,12 @@ sealed partial class ShellController
         {
             await view.OpenAsync();
             var (data, rows) = await screen.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            if (Quitting || !PromptScreen.IsEmpty(data, rows) || !InputGuard.ReleaseDraft(sessionId, key)) return;
-            TaskLog($"{sessionId}: its prompt is empty on screen: the messages held for it go in");
-            LetIn(sessionId);
+            return PromptScreen.IsEmpty(data, rows);
         }
         catch (Exception e)
         {
             TaskLog($"{sessionId}: its prompt was not read: {e.Message}");
+            return false;
         }
         finally
         {

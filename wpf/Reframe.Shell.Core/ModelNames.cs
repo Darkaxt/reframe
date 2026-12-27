@@ -38,27 +38,48 @@ public static class ModelNames
             : StaticOpenAi;
     public static readonly IReadOnlyList<string> StaticOpenAi = ["default", "gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-astra", "gpt-6.2-astra-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-terra", "gpt-6.1-terra-fast"];
 
+    /// <summary>The proxy's variants, as MODEL_VARIANTS in spawn_plan/providers.rs has them.</summary>
+    public static readonly string[] VariantWords = ["ultrafast", "fast", "daybreak"];
+
     /// <summary>An OpenAI id split into its main model and the variant words it ends with: gpt-6-sol-daybreak is gpt-6-sol with
     /// Daybreak, gpt-6.1-sol-ultrafast gpt-6.1-sol at Ultrafast speed. Any other id is its own main model.</summary>
     public static (string Main, bool Daybreak, string Speed) Variant(string id)
     {
-        var main = id.Trim();
-        if (!main.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase)) return (main, false, "");
-        var daybreak = false;
-        var speed = "";
-        for (var changed = true; changed;)
+        var (main, words) = Split(id);
+        return (main, words.Contains("daybreak"), words.Find(w => w != "daybreak") ?? "");
+    }
+
+    /// <summary>An OpenAI id's main model and every variant word it ends with, the last first.</summary>
+    static (string Main, List<string> Words) Split(string id)
+    {
+        var (main, words) = (id.Trim(), new List<string>());
+        if (main.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase))
+            while (VariantWords.FirstOrDefault(w => main.EndsWith("-" + w, StringComparison.OrdinalIgnoreCase) && main.Length > w.Length + 5) is { } word)
+            {
+                words.Add(word);
+                main = main[..^(word.Length + 1)];
+            }
+        return (main, words);
+    }
+
+    /// <summary>Whether the proxy runs an id, by those it lists (spawn_plan/providers.rs proxy_runs): any of them as -fast too, once;
+    /// the other variants only where listed.</summary>
+    public static bool ProxyRuns(IReadOnlyList<string> listed, string id)
+    {
+        // To the letter and for any id, as the proxy takes them; what a name shows is Split's.
+        static (string Main, List<string> Words) Exact(string id)
         {
-            changed = false;
-            foreach (var word in new[] { "ultrafast", "fast", "daybreak" })
-                if (main.EndsWith("-" + word, StringComparison.OrdinalIgnoreCase) && main.Length > word.Length + 5)
-                {
-                    if (word == "daybreak") daybreak = true;
-                    else if (speed == "") speed = word;
-                    main = main[..^(word.Length + 1)];
-                    changed = true;
-                }
+            var words = new List<string>();
+            while (VariantWords.FirstOrDefault(w => id.EndsWith("-" + w, StringComparison.Ordinal)) is { } word)
+            {
+                words.Add(word);
+                id = id[..^(word.Length + 1)];
+            }
+            return (id, words);
         }
-        return (main, daybreak, speed);
+        if (listed.Contains(id)) return true;
+        var (main, words) = Exact(id);
+        return words.Remove("fast") && listed.Any(l => Exact(l) is var known && known.Main == main && known.Words.SequenceEqual(words));
     }
 
     /// <summary>The id among <paramref name="ids"/> of a main model with these variants (the words in either order), or null

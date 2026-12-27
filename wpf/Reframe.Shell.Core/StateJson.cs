@@ -198,6 +198,9 @@ public static class StateJson
             if (p.NotifySubthreads) o["notifySubthreads"] = true;
             if (!p.WeeklyCleanup) o["weeklyCleanup"] = false;
             if (p.ChatView) o["chatView"] = true;
+            if (!p.WrapCode) o["wrapCode"] = false;
+            if (p.ChatWidth != "comfortable") o["chatWidth"] = p.ChatWidth;
+            if (!p.TaskList) o["taskList"] = false;
             if (p.BrowserAnthropic is { } browserAnthropic) o["browserAnthropic"] = browserAnthropic;
             if (p.BrowserChatgpt is { } browserChatgpt) o["browserChatgpt"] = browserChatgpt;
             Opt(o, "managerThread", p.ManagerThread);

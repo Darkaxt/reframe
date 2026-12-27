@@ -25,6 +25,25 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void A_message_from_the_chat_view_takes_a_free_prompt_only()
+    {
+        var id = "now-" + Guid.NewGuid().ToString("N");
+        using (var taken = InputGuard.TakeNow(id, out var why))
+        {
+            Assert.NotNull(taken);
+            Assert.Equal(InputGuard.Blocked.No, why);
+            Assert.Null(InputGuard.TakeNow(id, out why));
+            Assert.Equal(InputGuard.Blocked.Busy, why);
+        }
+        InputGuard.NoteUser(id, "half a thought", DateTimeOffset.Now);
+        Assert.Null(InputGuard.TakeNow(id, out var held));
+        Assert.Equal(InputGuard.Blocked.Unsent, held);
+        InputGuard.NoteUser(id, "\r", DateTimeOffset.Now);
+        using var after = InputGuard.TakeNow(id, out held);
+        Assert.NotNull(after);
+    }
+
+    [Fact]
     public void A_sent_prompt_is_checked_for_a_while()
     {
         var id = "sent-" + Guid.NewGuid().ToString("N");

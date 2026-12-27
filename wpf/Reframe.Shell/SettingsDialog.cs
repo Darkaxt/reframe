@@ -261,6 +261,14 @@ sealed class SettingsDialog
         Add(Check(T("settings.wakeForTasks"), p.WakeForTasks, v => Set(new PreferencesPatch { WakeForTasks = v })));
         AddHint(T("settings.wakeForTasksHint"));
 
+        Add(Row(T("settings.chatWidth"), Select(T("settings.chatWidth"),
+            [("comfortable", T("settings.chatWidthComfortable")), ("wide", T("settings.chatWidthWide")), ("full", T("settings.chatWidthFull"))],
+            p.ChatWidth, v => Set(new PreferencesPatch { ChatWidth = v }))));
+        Add(Check(T("settings.wrapCode"), p.WrapCode, v => Set(new PreferencesPatch { WrapCode = v })));
+        AddHint(T("settings.wrapCodeHint"));
+        Add(Check(T("settings.taskList"), p.TaskList, v => Set(new PreferencesPatch { TaskList = v })));
+        AddHint(T("settings.taskListHint"));
+
         Add(Check(T("settings.weeklyCleanup"), p.WeeklyCleanup, v => Set(new PreferencesPatch { WeeklyCleanup = v })));
         AddHint(T("settings.weeklyCleanupHint"));
 

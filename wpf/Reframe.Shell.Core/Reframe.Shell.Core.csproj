@@ -4,4 +4,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
   </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="TextMateSharp" Version="3.0.2" />
+    <PackageReference Include="TextMateSharp.Grammars" Version="3.0.2" />
+  </ItemGroup>
 </Project>

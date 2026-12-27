@@ -1,0 +1,36 @@
+using System.Windows;
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+/// <summary>What a chat view knows of its thread and can ask of it. The thread's record may change under it (a model, a
+/// name, for Gemini the conversation), so each is asked for when needed.</summary>
+sealed class ChatThread
+{
+    public required string Id { get; init; }
+    public required ChatDrafts Drafts { get; init; }
+    public required Func<string> Conversation { get; init; }
+    /// <summary>The folder it works in, where relative paths start.</summary>
+    public Func<string?> Folder { get; init; } = () => null;
+    public Func<string> Title { get; init; } = () => "Thread";
+    public Func<string?> Provider { get; init; } = () => null;
+    public Func<string> Status { get; init; } = () => "";
+    public Func<string> Permission { get; init; } = () => "default";
+    public Action<FrameworkElement> PermissionMenu { get; init; } = _ => { };
+    public Func<IReadOnlyList<(string Name, string Detail)>> Scheduled { get; init; } = () => [];
+    /// <summary>The model and effort in use, and the ones it changes to while its client does not show them.</summary>
+    public Func<ThreadModelChange.InWords> Model { get; init; } = () => new("default model");
+    /// <summary>The model and effort of its record, as the menu ticks them.</summary>
+    public Func<(string? Model, string? Effort)> Launch { get; init; } = () => (null, null);
+    /// <summary>Gives it another model or effort; why not, when it cannot.</summary>
+    public Func<string?, string?, string?> ChooseModel { get; init; } = (_, _) => null;
+    /// <summary>Sends the text; what becomes of it is told by the drafts. False when it is not even tried.</summary>
+    public Func<string, bool> Send { get; init; } = _ => false;
+    public Action Interrupt { get; init; } = () => { };
+    public Action ShowTerminal { get; init; } = () => { };
+    public Action<string, bool> Fork { get; init; } = (_, _) => { };
+    public Func<bool> WrapCode { get; init; } = () => true;
+    public Func<ChatWidth> Width { get; init; } = () => ChatWidth.Comfortable;
+
+    public bool Gemini => Provider() == "gemini";
+}

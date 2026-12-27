@@ -99,6 +99,20 @@ fn chatgpt_threads_get_the_newest_tier_models_as_their_aliases() {
 }
 
 #[test]
+fn the_agents_get_their_task_list_tools_only_when_asked() {
+    for provider in [Some("anthropic"), Some("openai")] {
+        let with = |input: Value| with_task_list(provider_settings(provider, None, None), &input);
+        assert_eq!(
+            with(json!({ "taskList": true }))["env"]["CLAUDE_CODE_ENABLE_TODO_TOOLS"],
+            "1"
+        );
+        for input in [json!({ "taskList": false }), json!({})] {
+            assert!(with(input)["env"].get("CLAUDE_CODE_ENABLE_TODO_TOOLS").is_none());
+        }
+    }
+}
+
+#[test]
 fn chatgpt_threads_compact_at_their_models_codex_window() {
     let fs = FixtureFs(json!({ "files": {
         "C:\\Users\\u\\.codex\\models_cache.json": r#"{"models":[

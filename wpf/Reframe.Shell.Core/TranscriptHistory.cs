@@ -38,6 +38,37 @@ public static class TranscriptHistory
         }
     }
 
+    /// <summary>Which file a transcript is, how long, and when it was written.</summary>
+    public readonly record struct Stamp(ulong File, long Length, DateTime Written)
+    {
+        /// <summary>Whether it can be the same text gone on since <paramref name="before"/>: the client only adds to it. Another file in
+        /// its place, a shorter one, or one written at the same length is not.</summary>
+        public bool Continues(Stamp before) => File == before.File && (Length > before.Length || Length == before.Length && Written == before.Written);
+    }
+
+    public static Stamp StampOf(string transcript)
+    {
+        using var stream = Open(transcript);
+        var live = stream is Joined joined ? joined.Live : (FileStream)stream;
+        return new(GetFileInformationByHandle(live.SafeFileHandle, out var info) ? (ulong)info.IndexHigh << 32 | info.IndexLow : 0, stream.Length, Written(stream));
+    }
+
+    [StructLayout(LayoutKind.Sequential, Pack = 4)]
+    struct FileInformation
+    {
+        public uint Attributes;
+        public long Created, Accessed, Changed;
+        public uint Volume, SizeHigh, SizeLow, Links, IndexHigh, IndexLow;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    static extern bool GetFileInformationByHandle(SafeFileHandle file, out FileInformation information);
+
+    /// <summary>When an open transcript (<see cref="Open"/>) was last written.</summary>
+    public static DateTime Written(Stream transcript) =>
+        transcript is Joined joined ? joined.Written : File.GetLastWriteTimeUtc(((FileStream)transcript).SafeFileHandle);
+
     /// <summary>How long <see cref="Open"/>'s stream is.</summary>
     public static long Length(string transcript)
     {
@@ -123,6 +154,10 @@ public static class TranscriptHistory
     {
         readonly long split = first.Length;
         long position;
+
+        public FileStream Live => second;
+
+        public DateTime Written => File.GetLastWriteTimeUtc(second.SafeFileHandle);
 
         public override bool CanRead => true;
         public override bool CanSeek => true;

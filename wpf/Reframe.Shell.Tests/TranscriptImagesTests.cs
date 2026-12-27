@@ -79,7 +79,7 @@ public class TranscriptImagesTests
             var model = new TranscriptModel();
             model.Append([now[1]]);
             var user = Assert.Single(model.Items.OfType<UserMessageItem>());
-            Assert.Equal(new[] { saved }, user.Images);
+            Assert.Equal([new ChatPicture(File: saved)], user.Images);
             Assert.Contains("look at this layout", user.Text);
 
             var index = File.ReadAllText(Path.Combine(folder, TranscriptImages.IndexFile));

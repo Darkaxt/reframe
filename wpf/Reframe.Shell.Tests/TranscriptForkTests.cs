@@ -14,10 +14,20 @@ public class TranscriptForkTests
         """{"type":"user","uuid":"u3","sessionId":"old","message":{"content":[{"type":"tool_result","tool_use_id":"t1","content":"x"}]}}""",
     ];
 
+    static (TranscriptFork.Made? Made, List<string> Kept) Cut(IEnumerable<string> lines, string uuid, bool before)
+    {
+        var source = System.Text.Encoding.UTF8.GetBytes(string.Concat(lines.Select(l => l + "\n")));
+        using var output = new MemoryStream();
+        var made = TranscriptFork.Write(() => new MemoryStream(source), uuid, before, "old", "new", output);
+        return (made, [.. System.Text.Encoding.UTF8.GetString(output.ToArray()).Split('\n', StringSplitOptions.RemoveEmptyEntries)]);
+    }
+
+    static (string Text, IReadOnlyList<string> Files) Again(IEnumerable<string> lines, string uuid) => TranscriptFork.Again(Cut(lines, uuid, true).Made!.Message, p => "C:\\my files\\saved" + p.Ending);
+
     [Fact]
     public void Before_a_message_keeps_what_came_first_with_the_new_session_id()
     {
-        var cut = TranscriptFork.Cut(Lines, "u2", true, "old", "new")!;
+        var cut = Cut(Lines, "u2", true).Kept;
         Assert.Equal(2, cut.Count);
         Assert.All(cut, l => Assert.DoesNotContain("old", l));
         Assert.Contains("\"new\"", cut[0]);
@@ -26,14 +36,53 @@ public class TranscriptForkTests
     [Fact]
     public void After_a_message_includes_it()
     {
-        Assert.Equal(2, TranscriptFork.Cut(Lines, "a1", false, "old", "new")!.Count);
-        Assert.Equal(5, TranscriptFork.Cut(Lines, "u3", false, "old", "new")!.Count);
+        Assert.Equal(2, Cut(Lines, "a1", false).Kept.Count);
+        Assert.Equal(5, Cut(Lines, "u3", false).Kept.Count);
     }
 
     [Fact]
     public void A_call_without_its_result_is_dropped_and_an_unknown_message_gives_null()
     {
-        Assert.Equal(3, TranscriptFork.Cut(Lines, "a2", false, "old", "new")!.Count);
-        Assert.Null(TranscriptFork.Cut(Lines, "nope", true, "old", "new"));
+        Assert.Equal(3, Cut(Lines, "a2", false).Kept.Count);
+        Assert.Null(Cut(Lines, "nope", true).Made);
+    }
+
+    [Fact]
+    public void Before_the_first_message_nothing_is_left_to_resume_but_its_text()
+    {
+        Assert.False(Cut(Lines, "u1", true).Made!.Speaks);
+        Assert.True(Cut(Lines, "u2", true).Made!.Speaks);
+        Assert.Equal("first", Again(Lines, "u1").Text);
+        Assert.Equal("", Again(Lines, "a1").Text);
+        Assert.Equal("/loop 5m", Again(["""{"type":"user","uuid":"u9","message":{"content":"<command-name>/loop</command-name><command-args>5m</command-args>"}}"""], "u9").Text);
+    }
+
+    [Fact]
+    public void A_message_written_again_is_forked_as_it_is_shown()
+    {
+        string[] lines = [.. Lines, """{"type":"user","uuid":"u2","sessionId":"old","message":{"content":"second, corrected"}}"""];
+        Assert.Equal("second, corrected", Again(lines, "u2").Text);
+        var kept = Cut(lines, "u2", false).Kept;
+        Assert.Equal(3, kept.Count);
+        Assert.Contains("second, corrected", kept[2]);
+    }
+
+    [Fact]
+    public void Only_the_sessions_own_id_is_replaced()
+    {
+        const string line = """{"message":{"sessionId":"old","content":"see C:/x/old/images/1.png"},"uuid":"u1","type":"user","sessionId":"old"}""";
+        Assert.Equal(["""{"message":{"sessionId":"old","content":"see C:/x/old/images/1.png"},"uuid":"u1","type":"user","sessionId":"new"}"""], Cut([line], "u1", false).Kept);
+    }
+
+    [Fact]
+    public void A_messages_pictures_come_with_it()
+    {
+        const string data = """{"type":"image","source":{"type":"base64","media_type":"image/jpeg","data":"/9j/AAAA"}}""";
+        const string moved = """{"type":"text","text":"[image moved out of the transcript by Reframe: C:\\x\\1.png]"}""";
+        static string Line(string content) => """{"type":"user","uuid":"u1","sessionId":"old","message":{"content":[""" + content + "]}}";
+        var (text, files) = Again([Line(data)], "u1");
+        Assert.Equal(("\"C:\\my files\\saved.jpg\"", "C:\\my files\\saved.jpg"), (text, Assert.Single(files)));
+        Assert.Equal("look at C:\\x\\1.png and \"C:\\my files\\saved.jpg\"", Again([Line("""{"type":"text","text":"look at [Image #4] and [Image #5]"},""" + moved + "," + data)], "u1").Text);
+        Assert.Equal("look C:\\x\\1.png", Again([Line("""{"type":"text","text":"look"},""" + moved)], "u1").Text);
     }
 }

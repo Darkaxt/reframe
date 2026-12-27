@@ -74,6 +74,36 @@ public static class TranscriptReader
         return lines;
     }
 
+    /// <summary>Where the line starts that goes on at <paramref name="at"/> (at itself, when one starts there): a read from there
+    /// misses nothing. -1 when that is more than <paramref name="most"/> bytes before.</summary>
+    public static long LineStart(Stream stream, long at, long most = long.MaxValue)
+    {
+        at = Math.Min(at, stream.Length);
+        var buffer = new byte[64 * 1024];
+        for (var end = at; end > 0;)
+        {
+            if (at - end > most) return -1;
+            var from = Math.Max(0, end - buffer.Length);
+            stream.Seek(from, SeekOrigin.Begin);
+            var n = stream.ReadAtLeast(buffer.AsSpan(0, (int)(end - from)), (int)(end - from), throwOnEndOfStream: false);
+            if (buffer.AsSpan(0, n).LastIndexOf((byte)'\n') is >= 0 and var newline) return from + newline + 1;
+            end = from;
+        }
+        return 0;
+    }
+
+    /// <summary>Where the line ends that <paramref name="at"/> is in (at itself, when one ends there): the start of the next, or the
+    /// end of the file.</summary>
+    public static long LineEnd(Stream stream, long at)
+    {
+        if (at <= 0 || at >= stream.Length) return Math.Clamp(at, 0, stream.Length);
+        var buffer = new byte[64 * 1024];
+        stream.Seek(at - 1, SeekOrigin.Begin);
+        for (var from = at - 1; stream.Read(buffer) is > 0 and var n; from += n)
+            if (buffer.AsSpan(0, n).IndexOf((byte)'\n') is >= 0 and var newline) return from + newline + 1;
+        return stream.Length;
+    }
+
     /// <summary>One complete line of the file (without its terminator) and the offset it starts at.</summary>
     public delegate void LineAt(long offset, ReadOnlySpan<byte> line);
 
@@ -83,6 +113,11 @@ public static class TranscriptReader
     public static long Scan(string path, long from, long to, LineAt each)
     {
         using var stream = TranscriptHistory.Open(path);
+        return Scan(stream, from, to, each);
+    }
+
+    public static long Scan(Stream stream, long from, long to, LineAt each)
+    {
         from = Math.Max(0, from);
         to = Math.Min(to, stream.Length);
         if (to <= from) return from;

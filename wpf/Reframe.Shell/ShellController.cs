@@ -229,6 +229,7 @@ sealed partial class ShellController
                     (level, message) => Ui.InvokeAsync(() => SetStatus(Status + $" (state {level}: {message})")));
                 var loaded = await Store.LoadAsync();
                 State = loaded.State;
+                LoadDrafts(loaded.Rejected is null);
                 if (loaded.Rejected is not null) SetStatus(Status + $" (state.json set aside: {loaded.Rejected})");
             }
         }
@@ -240,6 +241,7 @@ sealed partial class ShellController
         // Before anything can type into a session (the overview, the tasks, a hook from the host): the prompts the user
         // left unsent stay theirs.
         RestoreUnsentDrafts();
+        HoldBrokenSends();
         // The wake-ups they wait on: the host's statuses came before their records were known.
         foreach (var id in HostStatus.Keys.ToList()) WakeupStatusChanged(id);
         await ConfigureOverviewAsync(services, connection);
@@ -276,6 +278,8 @@ sealed partial class ShellController
                 && changed.ClaudeSessionId is { Length: > 0 } conversation && conversation != record.ClaudeSessionId && Writable
                 && (Antigravity.TranscriptFile(record.ClaudeSessionId) is null || Antigravity.StartedBy(conversation) == ""))
             {
+                // Only of a conversation that was not begun: a message sent to another one is not in this one.
+                if (Antigravity.TranscriptFile(record.ClaudeSessionId) is null) Drafts.Moved(changed.SessionId, record.ClaudeSessionId, conversation);
                 record.ClaudeSessionId = conversation;
                 if (HostSessions.TryGetValue(changed.SessionId, out var hosted)) HostSessions[changed.SessionId] = hosted with { ClaudeSessionId = conversation };
                 Save();
@@ -291,6 +295,7 @@ sealed partial class ShellController
             BackgroundStatusChanged(changed.SessionId);
             PauseStatusChanged(changed.SessionId);
             WakeupStatusChanged(changed.SessionId);
+            _ = ConfirmChatAsync(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);
             if (changed.Notify is "done" or "waiting") Notify(changed.SessionId, changed.Notify);
             if (TurnEnd.Ended(before, changed)) _ = SyncModelAsync(changed.SessionId);
@@ -374,7 +379,11 @@ sealed partial class ShellController
         RefreshTray();
         // The tooltip follows the sessions needing the user (refreshTrayTooltip).
         trayTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(5) };
-        trayTimer.Tick += (_, _) => RefreshTray();
+        trayTimer.Tick += (_, _) =>
+        {
+            RefreshTray();
+            SweepDrafts();
+        };
         trayTimer.Start();
         StartMonitor();
         StartProxyWatch();
@@ -576,6 +585,8 @@ sealed partial class ShellController
         await DrainWritesAsync(TimeSpan.FromSeconds(3));
         StopTasks();
         StopRegistry();
+        RetireDrafts();
+        if (!Drafts.Flush(TimeSpan.FromSeconds(2))) Log("quit: an unsent message was not written in time");
         if (Store is not null)
         {
             Store.Save(State, Synthetic);
@@ -660,7 +671,11 @@ sealed partial class ShellController
         RefreshTray();
     }
 
-    void Save() => Store?.Save(State, Synthetic);
+    void Save()
+    {
+        Store?.Save(State, Synthetic);
+        RetireDrafts();
+    }
 
     /// <summary>Bounds and visibility: written once they settle (mutateWindow 'soon').</summary>
     public void SaveSoon() => Store?.SaveSoon(State, Synthetic);

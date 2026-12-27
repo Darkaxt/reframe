@@ -47,6 +47,14 @@ public class ModelNamesTests
         Assert.Equal((main, daybreak, speed), ModelNames.Variant(id));
 
     [Fact]
+    public void The_variant_words_are_the_hosts()
+    {
+        var source = File.ReadAllText(Path.Combine(TokenTestsRoot.Root, "rust", "reframe-services", "src", "spawn_plan", "providers.rs"));
+        var list = System.Text.RegularExpressions.Regex.Match(source, @"const MODEL_VARIANTS: \[&str; \d+\] = \[(.*?)\];").Groups[1].Value;
+        Assert.Equal(list.Split(',').Select(w => w.Trim().Trim('"').TrimStart('-')), ModelNames.VariantWords);
+    }
+
+    [Fact]
     public void The_openai_select_lists_main_models_and_the_toggles_find_the_variant()
     {
         string[] ids = ["gpt-6-sol", "gpt-6-sol-fast", "gpt-6-sol-daybreak", "gpt-6.1-sol-ultrafast", "gpt-6.1-sol"];

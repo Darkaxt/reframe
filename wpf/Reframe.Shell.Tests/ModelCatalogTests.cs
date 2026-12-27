@@ -62,7 +62,17 @@ public class ModelCatalogTests
         Assert.Null(ModelCatalog.Refusal(catalog, "gemini", "gemini-4-carbon"));
         Assert.Null(ModelCatalog.Refusal(catalog, "gemini", "gemini-4-neon-xhigh"));
         Assert.Null(ModelCatalog.Refusal(catalog, "chatgpt", "gpt-6.1-sol-fast"));
+        var daybreak = catalog with { OpenAi = ["gpt-6.1-sol", "gpt-6.1-sol-daybreak", "gpt-6.2-sol"] };
+        Assert.Null(ModelCatalog.Refusal(daybreak, "chatgpt", "gpt-6.1-sol-daybreak-fast"));
+        Assert.NotNull(ModelCatalog.Refusal(daybreak, "chatgpt", "gpt-6.2-sol-daybreak"));
+        Assert.NotNull(ModelCatalog.Refusal(daybreak, "chatgpt", "gpt-6.2-sol-ultrafast"));
         Assert.Null(ModelCatalog.Refusal(catalog, "chatgpt", "text-embedding-3"));
+        string[] listed = ["gpt-6.1-sol", "gpt-6.1-sol-daybreak", "gpt-6.2-sol"];
+        foreach (var id in new[] { "gpt-6.1-sol-daybreak", "gpt-6.1-sol-daybreak-fast", "gpt-6.1-sol-fast-daybreak", "gpt-6.2-sol-fast" }) Assert.True(ModelNames.ProxyRuns(listed, id), id);
+        foreach (var id in new[] { "gpt-6.2-sol-daybreak", "gpt-6.1-sol-ultrafast", "gpt-6.1-sol-fast-fast", "gpt-6.1-sol-ultrafast-fast" }) Assert.False(ModelNames.ProxyRuns(listed, id), id);
+        // As the host tells it (threads/tests.rs): any listed id, and to the letter.
+        Assert.True(ModelNames.ProxyRuns(["o3", "gpt-6.2-sol"], "o3-fast"));
+        Assert.False(ModelNames.ProxyRuns(["o3", "gpt-6.2-sol"], "gpt-6.2-sol-FAST"));
         Assert.Null(ModelCatalog.Refusal(catalog, "anthropic", "opus"));
         Assert.Equal("gemini-3.8-flash is not available. Available Gemini models: gemini-4-neon, gemini-4-carbon, gemini-4-hydrogen.",
             ModelCatalog.Refusal(catalog, "gemini", "gemini-3.8-flash"));

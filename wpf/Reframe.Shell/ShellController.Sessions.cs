@@ -100,6 +100,7 @@ sealed partial class ShellController
                 }
                 // Its tile header names the client it runs.
                 HeaderChanged(id);
+                Spawned(id, true);
                 return;
             case "spawn-failed":
                 Log($"session could not start: {id} the host could not start its process: {(string?)message["message"]}");
@@ -107,6 +108,7 @@ sealed partial class ShellController
                 break;
             case "exit":
                 Exited(id);
+                Spawned(id, false);
                 return;
             default:
                 return;
@@ -115,6 +117,7 @@ sealed partial class ShellController
         HostSessions.Remove(id);
         LeaveOlderHost(id);
         HostStatus.Remove(id);
+        Spawned(id, false);
         SessionChanged(id);
     }
 
@@ -677,6 +680,7 @@ sealed partial class ShellController
             record.Launch.Provider is "anthropic" or "gemini" ? NewSession.DefaultsFor(State.Preferences, record.Launch.Provider).Model : null);
         // The thread tools' scheduled tasks (a host without them ignores it).
         if (wsl is null) input["tasksDir"] = TasksDir;
+        input["taskList"] = State.Preferences.TaskList;
         var plan = SpawnPlans.Parse(await connection.CallAsync("launch", "spawnPlan", input));
         foreach (var warning in plan.Warnings) Log($"spawn plan: {record.Id}: {warning}");
         return plan;
