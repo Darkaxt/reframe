@@ -58,7 +58,7 @@ static class WpfThread
         var view = new ChatView(thread ?? new ChatThread
         {
             Id = "thread", Drafts = Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Status = () => status, Title = () => "Synthetic",
-            Model = () => ("Opus 5.6 · medium", null),
+            Model = () => new("Opus 5.6 · medium"),
         }) { Transcript = transcript };
         var window = new HwndSource(new HwndSourceParameters("chat test", width, height) { WindowStyle = unchecked((int)0x80000000) /* a popup: no frame, any size */ }) { RootVisual = view };
         view.Refresh(true);
@@ -93,6 +93,10 @@ sealed class SyntheticTranscript : IDisposable
     }
 
     public SyntheticTranscript You(string uuid, string text, string? at = null) => Add(Json(new { type = "user", uuid, timestamp = at ?? At(), message = new { role = "user", content = text } }));
+    /// <summary>A message with a picture of so many characters of data.</summary>
+    public SyntheticTranscript Shows(string uuid, string text, int size) => Shows(uuid, text, new { type = "image", source = new { type = "base64", media_type = "image/png", data = "iVBOR" + new string('A', size) } });
+    public SyntheticTranscript Shows(string uuid, string text, object picture) =>
+        Add(Json(new { type = "user", uuid, timestamp = At(), message = new { role = "user", content = text.Length > 0 ? new[] { new { type = "text", text }, picture } : [picture] } }));
     public SyntheticTranscript Says(string uuid, string text) => Add(Said(uuid, new { type = "text", text }));
     public SyntheticTranscript Thinks(string uuid, string thinking) => Add(Said(uuid, new { type = "thinking", thinking }));
     public SyntheticTranscript Runs(string id, string command, string why) => Calls(id, "Bash", new { command, description = why });

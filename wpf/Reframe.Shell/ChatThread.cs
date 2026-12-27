@@ -18,13 +18,13 @@ sealed class ChatThread
     public Func<string> Permission { get; init; } = () => "default";
     public Action<FrameworkElement> PermissionMenu { get; init; } = _ => { };
     public Func<IReadOnlyList<(string Name, string Detail)>> Scheduled { get; init; } = () => [];
-    /// <summary>The model and effort in use, and the ones it changes to when that has not reached it yet.</summary>
-    public Func<(string Now, string? Next)> Model { get; init; } = () => ("default model", null);
+    /// <summary>The model and effort in use, and the ones it changes to while its client does not show them.</summary>
+    public Func<ThreadModelChange.InWords> Model { get; init; } = () => new("default model");
     /// <summary>The model and effort of its record, as the menu ticks them.</summary>
     public Func<(string? Model, string? Effort)> Launch { get; init; } = () => (null, null);
     /// <summary>Gives it another model or effort; why not, when it cannot.</summary>
     public Func<string?, string?, string?> ChooseModel { get; init; } = (_, _) => null;
-    /// <summary>Sends the text; what becomes of it is told by the drafts. False when it takes none now.</summary>
+    /// <summary>Sends the text; what becomes of it is told by the drafts. False when it is not even tried.</summary>
     public Func<string, bool> Send { get; init; } = _ => false;
     public Action Interrupt { get; init; } = () => { };
     public Action ShowTerminal { get; init; } = () => { };

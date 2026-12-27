@@ -59,6 +59,25 @@ public class ThreadModelChangeTests
     }
 
     [Fact]
+    public void An_effort_a_family_does_not_have_is_the_nearest_it_has()
+    {
+        Assert.Equal("high", ThreadModelChange.GeminiEffort("gemini-4-carbon", "xhigh"));
+        Assert.Equal("xhigh", ThreadModelChange.GeminiEffort("gemini-4-neon", "xhigh"));
+        Assert.Null(ThreadModelChange.GeminiEffort("gemini-4-neon", null));
+    }
+
+    [Fact]
+    public void A_change_shows_until_the_client_has_it()
+    {
+        var (was, now) = (("opus", "medium"), ("sonnet", "high"));
+        string Text(ModelInUse? live, bool given, string? failed = null) => ThreadModelChange.Show("anthropic", now, live, was, given, failed).Text;
+        Assert.EndsWith(", pending", Text(null, false));
+        Assert.EndsWith(", pending", Text(null, true));
+        Assert.EndsWith(", the restart failed", Text(null, true, "the restart failed"));
+        Assert.DoesNotContain("→", ThreadModelChange.Show("anthropic", now, null, null, false, null).Text);
+    }
+
+    [Fact]
     public void Types_model_then_effort()
     {
         Assert.Equal(new[] { "/model gpt-6.3-astra", "/effort high" }, ThreadModelChange.Commands("gpt-6.3-astra", "high"));

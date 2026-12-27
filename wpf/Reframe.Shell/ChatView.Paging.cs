@@ -12,11 +12,13 @@ namespace Reframe.Shell;
 /// end) and the timeline of your messages.</summary>
 sealed partial class ChatView
 {
+    // What a position may be off the end and still be it: layout rounds.
+    const double Rounding = 1;
     bool timelineOpen;
     string timelineSignature = "";
     sealed record TimelineRow(string When, string Text, long Offset);
     // Your messages as last known at the end, for the Up key while the view shows an earlier part.
-    IReadOnlyList<string> sentBefore = [];
+    IReadOnlyList<SentMessage> sentBefore = [];
 
     /// <summary>The buttons at the loaded part's two ends and "Jump to latest", and the scrolling that loads more.</summary>
     (Button Earlier, Button Later, Button Latest) BuildPaging()
@@ -37,7 +39,7 @@ sealed partial class ChatView
         later.Click += (_, _) => LoadLater();
         scroll.ScrollChanged += (_, e) =>
         {
-            var atEnd = scroll.VerticalOffset >= scroll.ScrollableHeight - 24;
+            var atEnd = scroll.VerticalOffset >= scroll.ScrollableHeight - Rounding;
             // Moved by you, not by the content: that decides whether the end is followed.
             if (e.VerticalChange < 0 && e.ViewportHeightChange == 0 && e.ExtentHeightChange >= 0) following = false;
             if (e.ExtentHeightChange != 0 || e.ViewportHeightChange != 0)
@@ -65,7 +67,7 @@ sealed partial class ChatView
 
     /// <summary>"Jump to latest" shows whenever the end is not in sight.</summary>
     void ShowLatest() =>
-        latest.Visibility = attached && (following || scroll.VerticalOffset >= scroll.ScrollableHeight - 24) ? Visibility.Collapsed : Visibility.Visible;
+        latest.Visibility = attached && (following || scroll.VerticalOffset >= scroll.ScrollableHeight - Rounding) ? Visibility.Collapsed : Visibility.Visible;
 
     /// <summary>A row was opened or closed: the view stays at it instead of following the end.</summary>
     void Opened() => following = false;
@@ -171,10 +173,11 @@ sealed partial class ChatView
         ShowNow();
     }
 
-    enum Placement { Keep, First }
+    enum Placement { Keep, First, End }
 
     /// <summary>Loads the window [from, to) (to the end of the file for long.MaxValue) off the UI thread and draws it; the
-    /// view keeps the turn it showed at the top where it was, or shows the window's first turn at the top.</summary>
+    /// view keeps the turn it showed at the top where it was, or shows the window's first turn at the top, or its end. Both ends are
+    /// moved out to whole lines, so a line longer than a chunk is in it too.</summary>
     async Task LoadWindow(long from, long to, Placement placement)
     {
         if (loadingEarlier || path is not { } file) return;
@@ -187,16 +190,16 @@ sealed partial class ChatView
             {
                 var lines = new List<string>();
                 var firstAt = -1L;
-                var endAt = TranscriptReader.Scan(file, from, to, (lineAt, line) =>
+                using var stream = TranscriptHistory.Open(file);
+                var length = stream.Length;
+                var endAt = TranscriptReader.Scan(stream, TranscriptReader.LineStart(stream, from), to < length ? TranscriptReader.LineEnd(stream, to) : to, (lineAt, line) =>
                 {
                     if (firstAt < 0) firstAt = lineAt;
                     lines.Add(System.Text.Encoding.UTF8.GetString(line));
                 });
                 var loaded = new TranscriptModel();
                 loaded.Append(lines);
-                long tailAt;
-                using (var stream = TranscriptHistory.Open(file)) tailAt = LastLineEnd(stream);
-                return (loaded, firstAt < 0 ? endAt : firstAt, endAt, tailAt);
+                return (loaded, firstAt < 0 ? endAt : firstAt, endAt, TranscriptReader.LineStart(stream, length));
             });
             if (path != file) return; // another conversation meanwhile
             if (attached) sentBefore = Sent();
@@ -207,10 +210,12 @@ sealed partial class ChatView
             if (attached)
             {
                 tail = new TranscriptTail();
-                tail.Start(file, end);
+                tail.Start(file, first, end);
             }
             following = false;
-            Render(false);
+            if (placement == Placement.End) firstSize = end - first;
+            Render(placement == Placement.End);
+            if (attached) Confirm();
             scroll.UpdateLayout();
             if (anchor is { } keep && turns.FindIndex(t => t.Key == keep.Key) is var found and >= 0)
                 scroll.ScrollToVerticalOffset(scroll.VerticalOffset + Top(found) - keep.Y);

@@ -19,41 +19,36 @@ sealed partial class ShellController
             return null;
         }
         var newId = Guid.NewGuid().ToString();
-        List<string>? cut;
-        string mine;
+        var made = Path.Combine(Path.GetDirectoryName(source)!, newId + ".jsonl");
+        TranscriptFork.Made? cut;
+        var (mine, files) = ("", (IReadOnlyList<string>)[]);
         try
         {
-            (cut, mine) = await Task.Run(() =>
+            (cut, (mine, files)) = await Task.Run(() =>
             {
-                static List<string> Lines(Stream stream)
+                TranscriptFork.Made? Cut(Func<Stream> open)
                 {
-                    using var reader = new StreamReader(stream);
-                    List<string> lines = [];
-                    while (reader.ReadLine() is { } line) lines.Add(line);
-                    return lines;
+                    using var output = new FileStream(made, FileMode.Create, FileAccess.Write, FileShare.Read, 1 << 16);
+                    return TranscriptFork.Write(open, uuid, before, record.ClaudeSessionId, newId, output);
                 }
-                var lines = Lines(new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
-                var kept = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
+                var done = Cut(() => new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
                 // From before the last compaction: those lines are in the history beside it, which can be large.
-                if ((kept is null || !TranscriptFork.Speaks(kept)) && File.Exists(TranscriptHistory.FileOf(source)))
-                {
-                    lines = Lines(TranscriptHistory.Open(source));
-                    kept = TranscriptFork.Cut(lines, uuid, before, record.ClaudeSessionId, newId);
-                }
-                return (kept, before ? TranscriptFork.TextOf(lines, uuid) : "");
+                if (done is not { Speaks: true } && File.Exists(TranscriptHistory.FileOf(source))) done = Cut(() => TranscriptHistory.Open(source));
+                if (done is not { Speaks: true }) File.Delete(made);
+                return (done, before && done is not null ? TranscriptFork.Again(done.Message, p => Drops.Save("picture" + p.Ending, Convert.FromBase64String(p.Data!))) : ("", []));
             });
-            if (cut is not null && !TranscriptFork.Speaks(cut)) cut = [];
-            if (cut is { Count: > 0 })
-                await File.WriteAllLinesAsync(Path.Combine(Path.GetDirectoryName(source)!, newId + ".jsonl"), cut);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
         {
             Log($"fork failed: {e.Message}");
+            SetStatus(Status + " (fork: it could not be written)");
+            try { File.Delete(made); }
+            catch (Exception left) when (left is IOException or UnauthorizedAccessException) { Log($"fork: {left.Message}"); }
             return null;
         }
         // Before the first message there is nothing to resume: a new thread, with that message in its box.
-        var fresh = cut is { Count: 0 } && mine.Length > 0;
-        if (cut is null || cut.Count == 0 && !fresh)
+        var fresh = cut is { Speaks: false } && mine.Length > 0;
+        if (cut is null || !cut.Speaks && !fresh)
         {
             SetStatus(Status + " (fork: nothing to continue from there)");
             return null;
@@ -74,7 +69,11 @@ sealed partial class ShellController
             },
         };
         State.Sessions[copy.Id] = copy;
-        if (mine.Length > 0) Drafts.Put(copy.Id, mine);
+        if (mine.Length > 0)
+        {
+            Drafts.Put(copy.Id, mine, mine: true);
+            Drafts.Added(copy.Id, files);
+        }
         window.PlaceSession(copy.Id, null);
         Saved();
         Log($"fork: {sessionId} at {uuid} ({(before ? "before" : "after")}) -> {copy.Id}");

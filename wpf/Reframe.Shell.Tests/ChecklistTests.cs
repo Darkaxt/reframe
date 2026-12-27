@@ -74,5 +74,18 @@ public class ChecklistTests
     }
 
     [Fact]
+    public void A_finished_step_worked_on_again_brings_its_list_back()
+    {
+        string[] lines = [.. Create("1", "Alpha", 0), .. Update("1", "completed", 10), Said("once more"), .. Update("1", "in_progress", 20)];
+        Assert.Equal("", Shown(lines[..5]));
+        Assert.Equal("Alpha:Running", Shown(lines));
+        Assert.Equal("Alpha:Done:5s", Shown([.. lines, .. Update("1", "completed", 25)]));
+    }
+
+    [Fact]
+    public void Blanks_in_the_transcripts_lines_change_nothing() =>
+        Assert.Equal("", Shown([.. Create("1", "Alpha", 0), .. Update("1", "completed", 10), """{ "type" : "user", "message" : { "role" : "user", "content" : "thanks" } }"""]));
+
+    [Fact]
     public void A_subagents_list_is_its_own() => Assert.Equal("Alpha:Pending", Shown([.. Create("1", "Alpha", 0), .. Create("1", "Theirs", 5, side: true)]));
 }

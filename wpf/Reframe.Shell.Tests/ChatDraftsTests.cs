@@ -10,7 +10,7 @@ public sealed class ChatDraftsTests : IDisposable
 
     public void Dispose()
     {
-        foreach (var drafts in made) Assert.True(drafts.Written.Wait(TimeSpan.FromSeconds(10)));
+        foreach (var drafts in made) Assert.True(drafts.Written().Wait(TimeSpan.FromSeconds(10)));
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
     }
 
@@ -25,11 +25,13 @@ public sealed class ChatDraftsTests : IDisposable
     /// <summary>What another start of Reframe finds.</summary>
     ChatDrafts Restarted(ChatDrafts drafts, params string[] known)
     {
-        Assert.True(drafts.Written.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(drafts.Written().Wait(TimeSpan.FromSeconds(10)));
         var again = New();
         again.Load(known.Contains);
         return again;
     }
+
+    static IReadOnlyList<SentMessage> Sent(params string[] texts) => [.. texts.Select((t, n) => new SentMessage("k" + n, t))];
 
     static ChatDrafts.Record Shown(string key, DateTimeOffset at, string text) => new(key, at, text);
 
@@ -42,6 +44,7 @@ public sealed class ChatDraftsTests : IDisposable
             drafts.Edit("a", new string('x', n), n);
             now += TimeSpan.FromMilliseconds(200);
             if (drafts.NextWrite <= now) drafts.WriteDue();
+            Assert.True(drafts.Written().Wait(TimeSpan.FromSeconds(10)));
         }
         // A crash now: nothing more is written.
         var kept = Restarted(drafts, "a").Of("a");
@@ -81,7 +84,7 @@ public sealed class ChatDraftsTests : IDisposable
         drafts.WriteDue(all: true);
         drafts.Retire("a");
         held.Set();
-        Assert.True(drafts.Written.Wait(TimeSpan.FromSeconds(10)));
+        Assert.True(drafts.Written().Wait(TimeSpan.FromSeconds(10)));
         Assert.Null(written[^1]);
         Assert.DoesNotContain(written, t => t?.Contains("second") == true);
     }
@@ -102,7 +105,7 @@ public sealed class ChatDraftsTests : IDisposable
     public void Walking_the_sent_messages_loses_nothing()
     {
         var drafts = New();
-        string[] sent = ["old", "new"];
+        var sent = Sent("old", "new");
         drafts.Edit("a", "mine", 4);
         Assert.True(drafts.Up("a", sent));
         Assert.Equal("new", drafts.Of("a").Text);
@@ -114,12 +117,14 @@ public sealed class ChatDraftsTests : IDisposable
         drafts.WriteDue(all: true);
         drafts = Restarted(drafts, "a");
         Assert.True(drafts.Of("a").Unsent);
-        Assert.True(drafts.Down("a"));
+        Assert.True(drafts.Down("a", sent));
+        Assert.Equal(("new, changed", 3), (drafts.Of("a").Text, drafts.Of("a").Caret));
+        Assert.True(drafts.Down("a", sent));
         Assert.Equal("mine", drafts.Of("a").Text);
         Assert.True(drafts.Up("a", sent));
         Assert.Equal("new, changed", drafts.Of("a").Text);
-        Assert.True(drafts.Down("a"));
-        Assert.False(drafts.Down("a"));
+        Assert.True(drafts.Down("a", sent));
+        Assert.False(drafts.Down("a", sent));
         Assert.Equal("mine", drafts.Of("a").Text);
     }
 
@@ -127,7 +132,7 @@ public sealed class ChatDraftsTests : IDisposable
     public void A_recalled_message_is_not_an_unsent_one()
     {
         var drafts = New();
-        drafts.Up("a", ["sent before"]);
+        drafts.Up("a", Sent("sent before"));
         Assert.False(drafts.Marked("a"));
         drafts.Edit("a", "sent before!", 12);
         Assert.True(drafts.Marked("a"));
@@ -138,14 +143,130 @@ public sealed class ChatDraftsTests : IDisposable
     {
         var drafts = New();
         drafts.Edit("a", "what I was writing", 4);
-        drafts.Put("a", "! dir", ["sent before"]);
+        drafts.Put("a", "! dir", Sent("sent before"));
         Assert.Equal("! dir", drafts.Of("a").Text);
-        var id = drafts.Begin("a", "c", "! dir");
+        var id = drafts.Begin("a", "c", "! dir").Id;
         drafts.End("a", id, SendOutcome.Written);
         Assert.Equal("what I was writing", drafts.Of("a").Text);
-        drafts.Put("a", "! dir", ["sent before"]);
-        Assert.True(drafts.Down("a"));
+        drafts.Put("a", "! dir", Sent("sent before"));
+        Assert.True(drafts.Down("a", Sent("sent before")));
         Assert.Equal("what I was writing", drafts.Of("a").Text);
+    }
+
+    [Fact]
+    public void Two_equal_messages_keep_their_own_changes()
+    {
+        var drafts = New();
+        var sent = Sent("again", "again");
+        drafts.Up("a", sent);
+        drafts.Edit("a", "again, newer", 12);
+        drafts.Up("a", sent);
+        Assert.Equal("again", drafts.Of("a").Text);
+        drafts.Edit("a", "again, older", 12);
+        drafts.Down("a", sent);
+        Assert.Equal("again, newer", drafts.Of("a").Text);
+        drafts.Up("a", sent);
+        Assert.Equal("again, older", drafts.Of("a").Text);
+    }
+
+    [Fact]
+    public void A_text_put_over_a_changed_message_gives_that_back_and_then_yours()
+    {
+        var drafts = New();
+        var sent = Sent("sent before");
+        drafts.Edit("a", "mine, with C:\\x\\a.txt", 4);
+        drafts.Added("a", ["C:\\x\\a.txt"]);
+        drafts.Up("a", sent);
+        drafts.Edit("a", "sent before, changed", 5);
+        Assert.Empty(drafts.Of("a").Files);
+        drafts.Put("a", "! dir", sent);
+        Assert.True(drafts.Down("a", sent));
+        Assert.Equal(("sent before, changed", 5), (drafts.Of("a").Text, drafts.Of("a").Caret));
+        Assert.True(drafts.Down("a", sent));
+        Assert.Equal(("mine, with C:\\x\\a.txt", 4), (drafts.Of("a").Text, drafts.Of("a").Caret));
+        Assert.Equal(["C:\\x\\a.txt"], drafts.Of("a").Files);
+    }
+
+    [Fact]
+    public void The_same_words_typed_again_after_the_send_stay()
+    {
+        var drafts = New();
+        drafts.Edit("a", "hello", 5);
+        var id = drafts.Begin("a", "c", "hello").Id;
+        drafts.Edit("a", "", 0);
+        drafts.Edit("a", "hello", 5);
+        drafts.End("a", id, SendOutcome.Written);
+        Assert.Equal("hello", drafts.Of("a").Text);
+    }
+
+    [Fact]
+    public void A_write_that_hangs_holds_up_no_other_thread()
+    {
+        using var held = new ManualResetEventSlim();
+        var written = new List<string>();
+        var drafts = New((file, text) =>
+        {
+            if (Path.GetFileName(file) == "a.json") held.Wait();
+            lock (written) written.Add(Path.GetFileName(file) + text);
+        });
+        drafts.Edit("a", "first", 5);
+        drafts.WriteDue(all: true);
+        drafts.Edit("b", "second", 6);
+        drafts.WriteDue(all: true);
+        Assert.True(SpinWait.SpinUntil(() => { lock (written) return written.Exists(w => w.StartsWith("b.json") && w.Contains("second")); }, 5000));
+        Assert.False(drafts.Flush(TimeSpan.FromMilliseconds(50)));
+        held.Set();
+        Assert.True(drafts.Flush(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public void A_write_that_failed_is_told_and_made_again()
+    {
+        var full = true;
+        var told = 0;
+        var drafts = New((file, text) =>
+        {
+            if (full) throw new IOException("the disk is full");
+            ChatDrafts.WriteFile(file, text);
+        });
+        drafts.Changed += (_, _) => Interlocked.Increment(ref told);
+        drafts.Edit("a", "keep me", 7);
+        Assert.False(drafts.Flush(TimeSpan.FromSeconds(10)));
+        Assert.True(drafts.Unsaved("a"));
+        Assert.Equal(2, told);
+        Assert.InRange(drafts.NextWrite!.Value - now, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
+        full = false;
+        now += TimeSpan.FromSeconds(10);
+        drafts.WriteDue();
+        Assert.Equal("keep me", Restarted(drafts, "a").Of("a").Text);
+        Assert.False(drafts.Unsaved("a"));
+        Assert.Null(drafts.NextWrite);
+    }
+
+    [Theory]
+    [InlineData("""{"Waiting":null}""")]
+    [InlineData("""{"Text":"x","Walk":{"Aside":null}}""")]
+    [InlineData("{ not json")]
+    public void What_cannot_be_read_is_kept_beside_what_you_write_next(string there)
+    {
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "a.json"), there);
+        var drafts = New();
+        drafts.Load(_ => true);
+        drafts.Edit("a", "new", 3);
+        Assert.True(drafts.Flush(TimeSpan.FromSeconds(10)));
+        Assert.Equal(there, File.ReadAllText(Path.Combine(folder, "a.unreadable")));
+        Assert.Equal("new", Restarted(drafts, "a").Of("a").Text);
+        Restarted(drafts);
+        Assert.Empty(Directory.GetFiles(folder));
+    }
+
+    [Fact]
+    public void Another_picture_is_another_message()
+    {
+        Assert.False(ChatDrafts.Same("see C:\\x\\a.png", "see C:\\x\\b.png"));
+        Assert.False(ChatDrafts.Same("see C:\\x\\a.png now", "see [Image #1] later"));
+        Assert.True(ChatDrafts.Same("see C:\\x\\a.png now", "see [Image #1] now", 1));
     }
 
     [Fact]
@@ -153,12 +274,12 @@ public sealed class ChatDraftsTests : IDisposable
     {
         var drafts = New();
         drafts.Edit("a", "hello", 5);
-        drafts.End("a", drafts.Begin("a", "c", "hello"), SendOutcome.NotWritten, "not running");
+        drafts.End("a", drafts.Begin("a", "c", "hello").Id, SendOutcome.NotWritten, "not running");
         var draft = drafts.Of("a");
         Assert.Equal(("hello", WaitingState.NotWritten, "not running"), (draft.Text, draft.Waiting[0].State, draft.Waiting[0].Error));
         Assert.Equal("hello", Restarted(Written(drafts), "a").Of("a").Text);
         // Sent again, with success: the failure is settled.
-        drafts.End("a", drafts.Begin("a", "c", "hello"), SendOutcome.Written);
+        drafts.End("a", drafts.Begin("a", "c", "hello").Id, SendOutcome.Written);
         Assert.Equal(("", 1), (drafts.Of("a").Text, drafts.Of("a").Waiting.Count));
     }
 
@@ -173,7 +294,7 @@ public sealed class ChatDraftsTests : IDisposable
     {
         var drafts = New();
         drafts.Edit("a", "hello", 5);
-        var id = drafts.Begin("a", "c", "hello");
+        var id = drafts.Begin("a", "c", "hello").Id;
         drafts.Edit("a", "hello, and more", 15); // the other window
         drafts.End("a", id, SendOutcome.Written);
         Assert.True(drafts.Seen("a", "c", [Shown("u1", now, "hello")]));
@@ -194,7 +315,7 @@ public sealed class ChatDraftsTests : IDisposable
     public void Another_prompt_confirms_nothing()
     {
         var drafts = New();
-        drafts.End("a", drafts.Begin("a", "c", "A lost its Enter"), SendOutcome.Written);
+        drafts.End("a", drafts.Begin("a", "c", "A lost its Enter").Id, SendOutcome.Written);
         Assert.False(drafts.Seen("a", "c", [Shown("u1", now + TimeSpan.FromSeconds(1), "B was typed in the terminal")]));
         now += TimeSpan.FromMinutes(3);
         drafts.Expire();
@@ -210,9 +331,9 @@ public sealed class ChatDraftsTests : IDisposable
     {
         var drafts = New();
         var before = Shown("u0", now - TimeSpan.FromSeconds(5), "go on");
-        drafts.End("a", drafts.Begin("a", "c", "go on"), SendOutcome.Written);
+        drafts.End("a", drafts.Begin("a", "c", "go on").Id, SendOutcome.Written);
         now += TimeSpan.FromSeconds(2);
-        var second = drafts.Begin("a", "c", "go on");
+        var second = drafts.Begin("a", "c", "go on").Id;
         drafts.End("a", second, SendOutcome.Written);
         var record = Shown("u1", now + TimeSpan.FromSeconds(1), "go on");
         Assert.True(drafts.Seen("a", "c", [before, record]));
@@ -229,7 +350,7 @@ public sealed class ChatDraftsTests : IDisposable
     public void A_message_in_the_clients_queue_waits_on()
     {
         var drafts = New();
-        drafts.End("a", drafts.Begin("a", "c", "later"), SendOutcome.Written);
+        drafts.End("a", drafts.Begin("a", "c", "later").Id, SendOutcome.Written);
         drafts.Seen("a", "c", [], ["later"]);
         now += TimeSpan.FromMinutes(10);
         drafts.Expire();

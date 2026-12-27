@@ -29,6 +29,20 @@ public static partial class MarkdownLite
 
     /// <summary>The inline Markdown of a paragraph, a heading or a cell. Reading takes time linear in the text's length, also
     /// for thousands of marks that never close.</summary>
+    public static List<MdSpan> Spans(string text, bool html)
+    {
+        var was = tagsAreText;
+        tagsAreText = !html;
+        try
+        {
+            return Spans(text);
+        }
+        finally
+        {
+            tagsAreText = was;
+        }
+    }
+
     public static List<MdSpan> Spans(string text)
     {
         var pieces = new List<Piece>();

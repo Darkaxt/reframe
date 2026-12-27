@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Input;
@@ -94,17 +95,40 @@ sealed partial class ChatView
         timer.Start();
     }
 
-    internal static bool ToClipboard(string text)
+    /// <summary>What fills the clipboard (the tests put their own here).</summary>
+    internal static Action<object> FillClipboard { get; set; } = data => Clipboard.SetDataObject(data, true);
+
+    /// <summary>A text, or a DataObject with more than one form of it.</summary>
+    internal static bool ToClipboard(object data)
     {
         try
         {
-            Clipboard.SetDataObject(text, true);
+            FillClipboard(data);
             return true;
         }
         catch (ExternalException)
         {
             // Another program holds the clipboard.
             return false;
+        }
+    }
+
+    /// <summary>A message: a heading for a screen reader, which goes from one to the next by it.</summary>
+    sealed class Message : StackPanel
+    {
+        public Message(string name)
+        {
+            AutomationProperties.SetName(this, name);
+            AutomationProperties.SetHeadingLevel(this, AutomationHeadingLevel.Level2);
+        }
+
+        protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+        // A panel has none of its own: nobody would find its name.
+        sealed class Peer(Message owner) : FrameworkElementAutomationPeer(owner)
+        {
+            protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Group;
+            protected override string GetClassNameCore() => nameof(Message);
         }
     }
 

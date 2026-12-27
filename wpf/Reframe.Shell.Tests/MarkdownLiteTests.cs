@@ -39,6 +39,7 @@ public class MarkdownLiteTests
     [InlineData("###### Six ##\nUnder\n===\nAlso\n---\n---\n***", "h6(Six) h1(Under) h2(Also) rule rule")]
     [InlineData("#hashtag\n#1 is not a heading", "p(#hashtag¶#1 is not a heading)")]
     [InlineData("In\n1999. It was", "p(In¶1999. It was)")]
+    [InlineData("One\n=\nTwo\n-", "h1(One) h2(Two)")]
     public void Headings_rules_and_paragraphs(string text, string expected) => Assert.Equal(expected, Show(text));
 
     [Theory]
@@ -48,6 +49,11 @@ public class MarkdownLiteTests
     [InlineData("```inline``` is code", "p(`inline` is code)")]
     [InlineData("a:\n\n    indented\n\n      more\n\nend", "p(a:) code[](indented¶¶  more) p(end)")]
     [InlineData("```\n```", "code[]()")]
+    [InlineData("```make\nall:\n\tcc a.c\n```", "code[make](all:¶\tcc a.c)")]
+    [InlineData("\tone\n\t\ttwo", "code[](one¶\ttwo)")]
+    [InlineData("- a\n\n  ```\n  \tx\n  ```", "ul(p(a) code[](\tx))")]
+    [InlineData("    \u00A0", "code[](\u00A0)")]
+    [InlineData("    a\n    \n\u00A0", "code[](a) p(\u00A0)")]
     public void Code_blocks(string text, string expected) => Assert.Equal(expected, Show(text));
 
     [Theory]
@@ -59,6 +65,9 @@ public class MarkdownLiteTests
     [InlineData("1. First\n```sh\nls\n```\n2. Second", "ol1(p(First)) code[sh](ls) ol2(p(Second))")]
     [InlineData("- a\ngoes on\n\nend", "ul(p(a¶goes on)) p(end)")]
     [InlineData("- a\n* b", "ul(p(a)) ul(p(b))")]
+    [InlineData("- a\n\t- b", "ul(p(a) ul(p(b)))")]
+    [InlineData("0. a\n1. b", "ol0(p(a) | p(b))")]
+    [InlineData("1\u0662. a", "p(1\u0662. a)")]
     [InlineData("- > quoted\n  > more", "ul(quote(p(quoted¶more)))")]
     public void Lists(string text, string expected) => Assert.Equal(expected, Show(text));
 
@@ -68,6 +77,7 @@ public class MarkdownLiteTests
     [InlineData("> [!WARNING]\n> Mind **this**", "Warning(p(Mind <b>this</b>))")]
     [InlineData("> [!Other]\n> text", "quote(p([!Other]¶text))")]
     [InlineData("> ```\n> x > y\n> ```", "quote(code[](x > y))")]
+    [InlineData("> ```\n> \tx\n> ```", "quote(code[](\tx))")]
     public void Quotes_and_alerts(string text, string expected) => Assert.Equal(expected, Show(text));
 
     [Theory]

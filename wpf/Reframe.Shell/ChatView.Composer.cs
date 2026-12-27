@@ -10,7 +10,7 @@ namespace Reframe.Shell;
 /// <summary>The message box. Its text is the thread's draft (<see cref="ChatDrafts"/>), whatever window shows it.</summary>
 sealed partial class ChatView
 {
-    const string NotNow = "Not sent: Reframe is typing a message into the session, or stopping. Try again in a moment.";
+    const string NotNow = "Not sent: the message before it is still being sent, or Reframe is stopping. Try again in a moment.";
     readonly Border composer;
     TextBox input = null!;
     TextBlock status = null!;
@@ -83,7 +83,9 @@ sealed partial class ChatView
 
     void Edited()
     {
-        if (!filling) thread.Drafts.Edit(thread.Id, input.Text, input.CaretIndex, this);
+        if (filling) return;
+        thread.Drafts.Edit(thread.Id, input.Text, input.CaretIndex, this);
+        FindMissingFiles(false);
     }
 
     /// <summary>Follows the draft while the view lives, without keeping it alive.</summary>
@@ -109,14 +111,13 @@ sealed partial class ChatView
             input.CaretIndex = Math.Clamp(draft.Caret, 0, input.Text.Length);
         }
         filling = false;
+        FindMissingFiles(false);
         DrawCards();
         if (following && attached) scroll.ScrollToEnd();
     }
 
     /// <summary>Your messages in the loaded part, the newest last (at the end of the conversation; else as they were there).</summary>
-    IReadOnlyList<string> Sent() => !attached ? sentBefore
-        : [.. model.Items.OfType<UserMessageItem>().Where(u => TranscriptIndex.IsMine(u.Text) && ClientCommand.Parse(u.Text) is null or { Kind: ClientCommand.What.Typed })
-            .Select(u => ClientCommand.Parse(u.Text)?.Text ?? u.Text)];
+    IReadOnlyList<SentMessage> Sent() => !attached ? sentBefore : [.. ChatDrafts.Yours(model.Items).Select(u => new SentMessage(u.Key, ClientCommand.Parse(u.Text)?.Text ?? u.Text))];
 
     void PutInBox(string text)
     {
@@ -138,6 +139,7 @@ sealed partial class ChatView
         input.SelectedText = string.Join(" ", files.Select(f => f.Contains(' ') ? "\"" + f + "\"" : f)) + " ";
         input.CaretIndex = input.SelectionStart + input.SelectionLength;
         thread.Drafts.Added(thread.Id, files);
+        FindMissingFiles(false);
         input.Focus();
     }
 
@@ -168,7 +170,7 @@ sealed partial class ChatView
 
     void Send()
     {
-        var text = input.Text.Trim();
+        var text = ChatDrafts.Sendable(input.Text);
         if (text.Length == 0) return;
         if (!thread.Send(text))
         {
@@ -190,7 +192,7 @@ sealed partial class ChatView
                 break;
             // Up and Down walk the messages sent before, from the first line and the last line of the box.
             case Key.Up when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == 0 && thread.Drafts.Up(thread.Id, Sent()):
-            case Key.Down when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1 && thread.Drafts.Down(thread.Id):
+            case Key.Down when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1 && thread.Drafts.Down(thread.Id, Sent()):
                 break;
             case Key.Enter when !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift):
                 Send();
@@ -223,8 +225,7 @@ sealed partial class ChatView
     void ShowChips()
     {
         SetText((TextBlock)mode.Content, StateValues.PermissionLabel(thread.Permission()) + "  ▾");
-        var (now, next) = thread.Model();
-        var text = next is null ? now : $"{now} → {next}, pending";
+        var text = thread.Model().Text;
         SetText((TextBlock)modelChip.Content, text + "  ▾");
         System.Windows.Automation.AutomationProperties.SetName(modelChip, "Model and effort: " + text);
     }

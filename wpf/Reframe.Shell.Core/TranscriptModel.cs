@@ -16,12 +16,21 @@ public abstract class ChatItem
     public string Key { get; internal set; } = "";
 }
 
+/// <summary>A picture in a message: its base64 data, as the transcript holds it, or the file named in its place. A file is
+/// whatever the text says: where it leads has to be told (<see cref="LocalFile"/>) before it is touched.</summary>
+public sealed record ChatPicture(string? Data = null, string? File = null)
+{
+    /// <summary>The kind of picture its data is, as a file's ending.</summary>
+    public string Ending => Data is null ? "" : Data.StartsWith("/9j/", StringComparison.Ordinal) ? ".jpg" : Data.StartsWith("R0lG", StringComparison.Ordinal) ? ".gif"
+        : Data.StartsWith("UklG", StringComparison.Ordinal) ? ".webp" : ".png";
+}
+
 public sealed class UserMessageItem : ChatItem
 {
     public override TranscriptItemKind Kind => TranscriptItemKind.UserMessage;
     public string Text { get; init; } = "";
-    /// <summary>Pasted images: base64 data of each (the transcript holds them inline).</summary>
-    public IReadOnlyList<string> Images { get; init; } = [];
+    /// <summary>Its pictures, in their order.</summary>
+    public IReadOnlyList<ChatPicture> Images { get; init; } = [];
     /// <summary>It was sent while the session worked, and went into the running turn.</summary>
     public bool MidTurn { get; init; }
     /// <summary>The client's mark that the turn before it was interrupted.</summary>
@@ -77,8 +86,27 @@ public sealed class ToolCallItem : ChatItem
     public IReadOnlyList<string> Diff { get; init; } = [];
     public int Added { get; init; }
     public int Removed { get; init; }
-    public string? Result { get; internal set; }
-    public bool IsError { get; internal set; }
+    public string? Result { get; private set; }
+    public bool IsError { get; private set; }
+    /// <summary>Counts what happened to it since it was read: a result, another one, a step of its subagent.</summary>
+    public int Revision { get; private set; }
+
+    internal void End(string result, bool error)
+    {
+        if (Result == result && IsError == error) return;
+        (Result, IsError) = (result, error);
+        Revision++;
+    }
+
+    internal void Changed() => Revision++;
+
+    /// <summary>It is the same call as <paramref name="before"/>, read again.</summary>
+    internal void GoesOn(ToolCallItem before)
+    {
+        (Result, IsError, Revision) = (before.Result, before.IsError, before.Revision + 1);
+        Children.AddRange(before.Children);
+    }
+
     public bool IsPending => Result is null;
     /// <summary>It ran and did not fail: a refused or failed edit changed nothing.</summary>
     public bool Succeeded => !IsPending && !IsError;
@@ -130,6 +158,8 @@ public sealed class TranscriptModel
     // The rows of each line read, and the list they are in: a line written again under its id replaces them.
     readonly Dictionary<string, (List<ChatItem> In, List<ChatItem> Rows)> placed = new();
     readonly List<QueuedMessage> queued = new();
+    // A subagent's call -> the call that started the subagent.
+    readonly Dictionary<string, string> within = new();
     int unnamed;
 
     public int MalformedLines { get; private set; }
@@ -151,6 +181,8 @@ public sealed class TranscriptModel
         orphanResults.Clear();
         owners.Clear();
         agyPending.Clear();
+        agyEnded.Clear();
+        within.Clear();
         placed.Clear();
         queued.Clear();
         unnamed = 0;
@@ -251,6 +283,9 @@ public sealed class TranscriptModel
         if (owner is not null)
         {
             Place(uuid, owner.Children, produced);
+            owner.Changed();
+            foreach (var item in produced)
+                if (item is ToolCallItem { Id.Length: > 0 } its) within[its.Id] = owner.Id;
             if (uuid is not null) owners[uuid] = owner;
         }
         else
@@ -283,8 +318,7 @@ public sealed class TranscriptModel
         if (call.Id.Length == 0) return;
         if (calls.TryGetValue(call.Id, out var before))
         {
-            (call.Result, call.IsError) = (before.Result, before.IsError);
-            call.Children.AddRange(before.Children);
+            call.GoesOn(before);
             foreach (var (id, rows) in placed.Where(p => p.Value.In == before.Children).ToList()) placed[id] = (call.Children, rows.Rows);
             foreach (var id in owners.Where(o => o.Value == before).Select(o => o.Key).ToList()) owners[id] = call;
         }
@@ -340,10 +374,10 @@ public sealed class TranscriptModel
     }
 
     /// <summary>A message's text, with "[image]" in the place of each picture, and the pictures.</summary>
-    static (string Text, List<string> Images) UserContent(JsonElement content)
+    static (string Text, List<ChatPicture> Images) UserContent(JsonElement content)
     {
         var text = new StringBuilder();
-        var images = new List<string>();
+        var images = new List<ChatPicture>();
         if (content.ValueKind == JsonValueKind.String) return (content.GetString() ?? "", images);
         if (content.ValueKind != JsonValueKind.Array) return ("", images);
         foreach (var block in content.EnumerateArray())
@@ -352,12 +386,12 @@ public sealed class TranscriptModel
             {
                 case "text":
                     var t = Str(block, "text");
-                    // An image Reframe moved out of the transcript: shown from its file (ChatView's Picture takes either).
+                    // An image Reframe moved out of the transcript.
                     if (TranscriptImages.MovedFile(t) is { } moved)
                     {
                         if (text.Length > 0) text.Append('\n');
                         text.Append("[image]");
-                        images.Add(moved);
+                        images.Add(new ChatPicture(File: moved));
                     }
                     else if (!string.IsNullOrEmpty(t))
                     {
@@ -368,7 +402,7 @@ public sealed class TranscriptModel
                 case "image":
                     if (text.Length > 0) text.Append('\n');
                     text.Append("[image]");
-                    if (block.TryGetProperty("source", out var source) && Str(source, "data") is { Length: > 0 } data) images.Add(data);
+                    if (block.TryGetProperty("source", out var source) && Str(source, "data") is { Length: > 0 } data) images.Add(new ChatPicture(data));
                     break;
             }
         }
@@ -423,11 +457,7 @@ public sealed class TranscriptModel
                     if (id.Length > 0)
                     {
                         Known(call);
-                        if (orphanResults.Remove(id, out var early))
-                        {
-                            call.Result = early.Text;
-                            call.IsError = early.IsError;
-                        }
+                        if (orphanResults.Remove(id, out var early)) call.End(early.Text, early.IsError);
                     }
                     produced.Add(call);
                     break;
@@ -442,6 +472,8 @@ public sealed class TranscriptModel
 
     // The calls of a step waiting for their results (each GENERIC step after it answers the next one).
     readonly Queue<ToolCallItem> agyPending = new();
+    // The step that brought a call's result -> the call: written again, it is that call's result again.
+    readonly Dictionary<string, string> agyEnded = new();
 
     static readonly Dictionary<string, string> AgyTools = new()
     {
@@ -502,13 +534,13 @@ public sealed class TranscriptModel
                 produced.Add(new AssistantTextItem { Uuid = uuid, Timestamp = ts, Text = Str(root, "error") ?? content ?? "The request failed.", Error = "agy" });
                 break;
             case "GENERIC":
-                if (!agyPending.TryDequeue(out var pending)) break;
+                if (!(agyEnded.TryGetValue(uuid, out var had) && calls.TryGetValue(had, out var pending)) && !agyPending.TryDequeue(out pending)) break;
+                if (step.Length > 0) agyEnded[uuid] = pending.Id;
                 var result = string.Join('\n', (content ?? "").Replace("\r\n", "\n").Split('\n')
                     .SkipWhile(l => l.StartsWith("Created At:", StringComparison.Ordinal) || l.StartsWith("Completed At:", StringComparison.Ordinal)));
                 var error = Str(root, "status") is "ERROR" or "INVALID";
                 if (error && Str(root, "error") is { Length: > 0 } why) result = result.Length > 0 ? why + "\n" + result : why;
-                pending.Result = result;
-                pending.IsError = error;
+                pending.End(result, error);
                 break;
         }
         return uuid;
@@ -567,8 +599,8 @@ public sealed class TranscriptModel
         bool isError = Bool(block, "is_error");
         if (calls.TryGetValue(id, out var call))
         {
-            call.Result = text;
-            call.IsError = isError;
+            call.End(text, isError);
+            if (within.TryGetValue(id, out var starter) && calls.TryGetValue(starter, out var over)) over.Changed();
         }
         else
         {

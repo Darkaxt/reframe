@@ -11,7 +11,7 @@ public class TranscriptImageTests
         var m = new TranscriptModel();
         m.Append(["""{"type":"user","uuid":"u1","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}},{"type":"text","text":"look"}]}}"""]);
         var user = Assert.IsType<UserMessageItem>(Assert.Single(m.Items));
-        Assert.Equal(["AAAA"], user.Images);
+        Assert.Equal([new ChatPicture("AAAA")], user.Images);
         Assert.Contains("look", user.Text);
     }
 

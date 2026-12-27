@@ -21,6 +21,8 @@ sealed partial class ChatView : Border
     readonly ChatThread thread;
     /// <summary>The transcript to read instead of the thread's own (a test, a capture).</summary>
     internal string? Transcript { get; init; }
+    /// <summary>What finds a conversation's transcript instead of <see cref="FileOfConversation"/> (a test).</summary>
+    internal Func<string, string?>? Locate { get; init; }
     string? pathFor, path;
     TranscriptModel model = new();
     TranscriptTail tail = new();
@@ -30,7 +32,7 @@ sealed partial class ChatView : Border
     // end. While "attached" the window ends at the transcript's end and follows it as it grows; the timeline's jumps and
     // the far-end trimming detach it, and "Jump to latest" (or sending a message) brings it back.
     const int InitialTail = 512 * 1024, Chunk = 1024 * 1024, MaxWindow = 4 * 1024 * 1024;
-    long start = -1, offset;
+    long start = -1, offset, firstSize;
     bool loadingEarlier, attached = true;
     // You are at the end, and stay there as it grows. Opening a row there ends it: the row must not run away from you.
     bool following = true;
@@ -53,7 +55,7 @@ sealed partial class ChatView : Border
     readonly DispatcherTimer timer;
     List<ChatTurn> turns = [];
     bool working;
-    // The last turn has not ended: it works, or waits for you.
+    // The last turn has not ended: it works, waits for you, or has only just been asked.
     bool going;
 
     public ChatView(ChatThread thread)
@@ -95,7 +97,7 @@ sealed partial class ChatView : Border
                 return;
             }
             side.Visibility = sideOpen && !timelineOpen ? Visibility.Visible : Visibility.Collapsed;
-            FindMissingFiles();
+            FindMissingFiles(true);
             Look();
             timer.Start();
         };
@@ -174,19 +176,27 @@ sealed partial class ChatView : Border
         var id = thread.Conversation();
         if (pathFor != id && path is not null)
         {
-            // Another conversation: read it from its end.
+            // Another conversation: nothing of the one before it stays, also while its file is not there yet. It is read from its end.
             path = null;
             index = new TranscriptIndex();
             indexWanted = false;
             attached = following = true;
             timelineSignature = "";
-            start = -1;
+            (start, offset, firstSize) = (-1, 0, 0);
+            (model, tail, turns, sentBefore) = (new TranscriptModel(), new TranscriptTail(), [], []);
+            turnList.Clear();
+            open.Clear();
             NewList();
         }
         if (path is not null && File.Exists(path)) return path;
         pathFor = id;
         if (string.IsNullOrEmpty(id)) return null;
-        if (thread.Gemini) return path = Antigravity.TranscriptFile(id);
+        return path = (Locate ?? FileOfConversation)(id);
+    }
+
+    string? FileOfConversation(string id)
+    {
+        if (thread.Gemini) return Antigravity.TranscriptFile(id);
         try
         {
             var projects = Path.Combine(ClaudeRegistry.Home(), "projects");
@@ -194,7 +204,7 @@ sealed partial class ChatView : Border
             foreach (var dir in Directory.EnumerateDirectories(projects))
             {
                 var candidate = Path.Combine(dir, id + ".jsonl");
-                if (File.Exists(candidate)) return path = candidate;
+                if (File.Exists(candidate)) return candidate;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
@@ -228,8 +238,13 @@ sealed partial class ChatView : Border
             return;
         }
         UpdateIndex(file);
-        // A window away from the end stays as it is; the timeline and "Jump to latest" still see what is added.
-        if (!attached) return;
+        // A window away from the end stays as it is; the timeline, the checklist and "Jump to latest" still see what is added.
+        if (attached) Gain(file, toEnd);
+        WatchList(file);
+    }
+
+    void Gain(string file, bool toEnd)
+    {
         try
         {
             if (start >= 0)
@@ -248,51 +263,46 @@ sealed partial class ChatView : Border
                     offset = read.NewOffset;
                     model.Append(read.Lines);
                     // A long live session: while you are at the end, the window starts again from the last part instead of growing on.
-                    if (offset - start > MaxWindow && following) start = -1;
+                    if (offset - start > Math.Max(MaxWindow, 2 * firstSize) && following) start = -1;
                 }
             }
-            if (start < 0) ReadEnd(file);
+            if (start < 0 && !ReadEnd(file)) return;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return; }
         Render(toEnd);
         Confirm();
-        ReadList(file);
     }
 
-    /// <summary>The first read: only the end of the transcript.</summary>
-    void ReadEnd(string file)
+    /// <summary>The first read: only the end of the transcript, in whole lines. A line can be long (a message with a picture):
+    /// false when so much has to be read that it is done beside the window's work, and drawn then.</summary>
+    bool ReadEnd(string file)
     {
-        long end;
-        using (var stream = TranscriptHistory.Open(file)) end = LastLineEnd(stream);
         var lines = new List<string>();
         var first = -1L;
-        end = TranscriptReader.Scan(file, Math.Max(0, end - InitialTail), end, (at, line) =>
+        long end;
+        using (var stream = TranscriptHistory.Open(file))
         {
-            if (first < 0) first = at;
-            lines.Add(System.Text.Encoding.UTF8.GetString(line));
-        });
+            end = TranscriptReader.LineStart(stream, stream.Length, Chunk);
+            var from = end < 0 ? -1 : TranscriptReader.LineStart(stream, end - InitialTail, Chunk);
+            if (from < 0)
+            {
+                Notice("Reading the conversation…");
+                _ = LoadWindow((end < 0 ? stream.Length : end) - InitialTail, long.MaxValue, Placement.End);
+                return false;
+            }
+            end = TranscriptReader.Scan(stream, from, end, (at, line) =>
+            {
+                if (first < 0) first = at;
+                lines.Add(System.Text.Encoding.UTF8.GetString(line));
+            });
+        }
         (start, offset) = (first < 0 ? end : first, end);
+        firstSize = offset - start;
         tail = new TranscriptTail();
-        tail.Start(file, end);
+        tail.Start(file, start, end);
         model = new TranscriptModel();
         model.Append(lines);
-    }
-
-    /// <summary>The offset after the last complete line (where the next tail read starts).</summary>
-    static long LastLineEnd(Stream stream)
-    {
-        var length = stream.Length;
-        var buffer = new byte[64 * 1024];
-        for (var end = length; end > 0;)
-        {
-            var from = Math.Max(0, end - buffer.Length);
-            stream.Seek(from, SeekOrigin.Begin);
-            var n = stream.Read(buffer, 0, (int)(end - from));
-            var at = Array.LastIndexOf(buffer, (byte)'\n', Math.Max(0, n - 1));
-            if (n > 0 && at >= 0 && buffer[at] == (byte)'\n') return from + at + 1;
-            end = from;
-        }
-        return 0;
+        return true;
     }
 
     // ---------- what is drawn ----------
@@ -346,8 +356,12 @@ sealed partial class ChatView : Border
         if (!attached) return (false, false);
         if (thread.Status() == "waiting") return (false, true);
         var works = Works();
-        return (works, works);
+        return (works, works || JustAsked());
     }
+
+    /// <summary>Your message is in the transcript a moment before the session says that it works.</summary>
+    bool JustAsked() => turns.Count > 0 && turns[^1] is { Steps.Count: 0, Answer.Count: 0, Interrupted: false, Ask: { } ask }
+        && At(ask.Timestamp) is { } at && (DateTimeOffset.Now - at).Duration() < TimeSpan.FromSeconds(10);
 
     bool Works()
     {

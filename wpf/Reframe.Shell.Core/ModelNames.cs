@@ -45,23 +45,30 @@ public static class ModelNames
     /// Daybreak, gpt-6.1-sol-ultrafast gpt-6.1-sol at Ultrafast speed. Any other id is its own main model.</summary>
     public static (string Main, bool Daybreak, string Speed) Variant(string id)
     {
-        var main = id.Trim();
-        if (!main.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase)) return (main, false, "");
-        var daybreak = false;
-        var speed = "";
-        for (var changed = true; changed;)
-        {
-            changed = false;
-            foreach (var word in VariantWords)
-                if (main.EndsWith("-" + word, StringComparison.OrdinalIgnoreCase) && main.Length > word.Length + 5)
-                {
-                    if (word == "daybreak") daybreak = true;
-                    else if (speed == "") speed = word;
-                    main = main[..^(word.Length + 1)];
-                    changed = true;
-                }
-        }
-        return (main, daybreak, speed);
+        var (main, words) = Split(id);
+        return (main, words.Contains("daybreak"), words.Find(w => w != "daybreak") ?? "");
+    }
+
+    /// <summary>An OpenAI id's main model and every variant word it ends with, the last first.</summary>
+    static (string Main, List<string> Words) Split(string id)
+    {
+        var (main, words) = (id.Trim(), new List<string>());
+        if (main.StartsWith("gpt-", StringComparison.OrdinalIgnoreCase))
+            while (VariantWords.FirstOrDefault(w => main.EndsWith("-" + w, StringComparison.OrdinalIgnoreCase) && main.Length > w.Length + 5) is { } word)
+            {
+                words.Add(word);
+                main = main[..^(word.Length + 1)];
+            }
+        return (main, words);
+    }
+
+    /// <summary>Whether the proxy runs an id, by those it lists (spawn_plan/providers.rs proxy_runs): any of them as -fast too, once;
+    /// the other variants only where listed.</summary>
+    public static bool ProxyRuns(IReadOnlyList<string> listed, string id)
+    {
+        if (listed.Contains(id)) return true;
+        var (main, words) = Split(id);
+        return words.Remove("fast") && listed.Any(l => Split(l) is var known && known.Main == main && known.Words.SequenceEqual(words));
     }
 
     /// <summary>The id among <paramref name="ids"/> of a main model with these variants (the words in either order), or null

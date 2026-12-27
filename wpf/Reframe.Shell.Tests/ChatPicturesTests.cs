@@ -56,8 +56,6 @@ public class ChatPicturesTests
     [InlineData("one-tile", 1600, 1000, "comfortable")]
     [InlineData("one-tile-wide", 1600, 1000, "wide")]
     // A column of 736 and of 860, beside the box's margins.
-    [InlineData("two-tiles", 783, 1000, "comfortable")]
-    [InlineData("four-tiles", 783, 480, "comfortable")]
     [InlineData("cards", 907, 1000, "comfortable")]
     [InlineData("opened", 907, 1200, "comfortable")]
     public void It_can_be_drawn(string name, int width, int height, string column)
@@ -68,12 +66,12 @@ public class ChatPicturesTests
             var thread = new ChatThread
             {
                 Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader",
-                Status = () => name == "cards" ? "waiting" : "busy", Model = () => ("Opus 5.6 · medium", null), Width = () => ChatWidths.Parse(column),
+                Status = () => name == "cards" ? "waiting" : "busy", Model = () => new("Opus 5.6 · medium"), Width = () => ChatWidths.Parse(column),
             };
             if (name == "cards")
             {
-                thread.Drafts.End("thread", thread.Drafts.Begin("thread", "conversation", "And the slow ones?"), SendOutcome.Uncertain);
-                thread.Drafts.End("thread", thread.Drafts.Begin("thread", "conversation", "Stop after the first."), SendOutcome.NotWritten, "The session is not running.");
+                thread.Drafts.End("thread", thread.Drafts.Begin("thread", "conversation", "And the slow ones?").Id, SendOutcome.Uncertain);
+                thread.Drafts.End("thread", thread.Drafts.Begin("thread", "conversation", "Stop after the first.").Id, SendOutcome.NotWritten, "The session is not running.");
                 thread.Drafts.Edit("thread", "A message not sent yet", 5);
             }
             var (view, window) = WpfThread.Chat(file.File, width: width, height: height, thread: thread);
@@ -92,14 +90,55 @@ public class ChatPicturesTests
                 WpfThread.Until(() => DateTime.UtcNow > pause);
                 view.UpdateLayout();
                 Assert.Equal(width, view.ActualWidth);
-                if (Environment.GetEnvironmentVariable("REFRAME_PICTURES") is not { Length: > 0 } folder) return;
-                Directory.CreateDirectory(folder);
-                var picture = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
-                picture.Render(view);
-                var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(picture) } };
-                using var stream = File.Create(Path.Combine(folder, $"chat-{name}.png"));
-                encoder.Save(stream);
+                Save(view, name, width, height);
             }
+        });
+    }
+
+    static void Save(Visual what, string name, int width, int height)
+    {
+        if (Environment.GetEnvironmentVariable("REFRAME_PICTURES") is not { Length: > 0 } folder) return;
+        Directory.CreateDirectory(folder);
+        var picture = new RenderTargetBitmap(width, height, 96, 96, PixelFormats.Pbgra32);
+        picture.Render(what);
+        var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(picture) } };
+        using var stream = File.Create(Path.Combine(folder, $"chat-{name}.png"));
+        encoder.Save(stream);
+    }
+
+    /// <summary>A window with one, two and four tiles, each tile's column 736 and 860 wide (beside the box's margins).</summary>
+    [Theory]
+    [InlineData(736, 1)]
+    [InlineData(736, 2)]
+    [InlineData(736, 4)]
+    [InlineData(860, 1)]
+    [InlineData(860, 2)]
+    [InlineData(860, 4)]
+    public void Tiles_share_a_window(int column, int tiles)
+    {
+        using var file = Transcript();
+        WpfThread.Run(() =>
+        {
+            var (across, down) = (tiles > 1 ? 2 : 1, tiles > 2 ? 2 : 1);
+            var (width, height) = (column + 47, tiles > 2 ? 480 : 1000);
+            var window = new UniformGrid { Columns = across, Rows = down };
+            for (var n = 0; n < tiles; n++)
+                window.Children.Add(new ChatView(new ChatThread
+                {
+                    Id = "thread" + n, Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy", Model = () => new("Opus 5.6 · medium"),
+                }) { Transcript = file.File });
+            using var host = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("tiles", width * across, height * down) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = window };
+            var pause = DateTime.UtcNow.AddMilliseconds(600);
+            WpfThread.Until(() => DateTime.UtcNow > pause);
+            window.UpdateLayout();
+            foreach (ChatView view in window.Children)
+            {
+                Assert.Equal(width, view.ActualWidth);
+                // The conversation and the message box are as wide as each other, and as the column.
+                var box = WpfThread.All<TextBox>(view).Single(b => AutomationProperties.GetName(b) == "Message");
+                Assert.InRange(((FrameworkElement)VisualTreeHelper.GetParent(VisualTreeHelper.GetParent(box))).ActualWidth, column - 40, column);
+            }
+            Save(window, $"tiles-{column}-{tiles}", width * across, height * down);
         });
     }
 }

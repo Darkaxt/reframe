@@ -14,8 +14,8 @@ public sealed record MdCode(string Text, string Info, bool Closed) : MdBlock;
 
 public enum MdAlign { None, Left, Center, Right }
 
-/// <summary>A table: each cell's Markdown, the header row first, and the columns' alignment.</summary>
-public sealed record MdTable(IReadOnlyList<IReadOnlyList<string>> Rows, IReadOnlyList<MdAlign> Align) : MdBlock;
+/// <summary>A table: each cell's Markdown, the header row first, the columns' alignment, and whether HTML tags count in it.</summary>
+public sealed record MdTable(IReadOnlyList<IReadOnlyList<string>> Rows, IReadOnlyList<MdAlign> Align, bool Html = true) : MdBlock;
 
 /// <summary>A quote. Alert is "Note", "Tip", "Important", "Warning" or "Caution" for GitHub's alerts.</summary>
 public sealed record MdQuote(IReadOnlyList<MdBlock> Blocks, string? Alert = null) : MdBlock;
@@ -41,7 +41,7 @@ public static partial class MarkdownLite
     [GeneratedRegex(@"^(`{3,}|~{3,})\s*(.*?)\s*$")] private static partial Regex Fence();
     [GeneratedRegex(@"^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")] private static partial Regex Atx();
     [GeneratedRegex(@"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")] private static partial Regex RuleLine();
-    [GeneratedRegex(@"^([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*)|)$")] private static partial Regex Marker();
+    [GeneratedRegex(@"^([-*+]|[0-9]{1,9}[.)])(?:([ \t]+)(.*)|)$")] private static partial Regex Marker();
     [GeneratedRegex(@"^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")] private static partial Regex Separator();
     [GeneratedRegex(@"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$", RegexOptions.IgnoreCase)] private static partial Regex AlertLine();
     [GeneratedRegex(@"^\[([ xX])\][ \t]+(.*)$")] private static partial Regex TaskLine();
@@ -56,7 +56,7 @@ public static partial class MarkdownLite
         tagsAreText = !html;
         try
         {
-            return Blocks([.. text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(Untabbed)], 0);
+            return Blocks([.. text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n')], 0);
         }
         finally
         {
@@ -64,23 +64,27 @@ public static partial class MarkdownLite
         }
     }
 
-    /// <summary>The line with the tabs it starts with as spaces (tab stops of four).</summary>
-    static string Untabbed(string line)
+    /// <summary>How far in the line's text starts, with tab stops of four, and after how many characters.</summary>
+    static (int Columns, int Chars) Lead(string line)
     {
-        if (line.Length == 0 || line[0] is not (' ' or '\t')) return line;
         var (at, width) = (0, 0);
         for (; at < line.Length && line[at] is ' ' or '\t'; at++) width += line[at] == '\t' ? 4 - width % 4 : 1;
-        return new string(' ', width) + line[at..];
+        return (width, at);
     }
 
-    static int Indent(string line)
+    static int Indent(string line) => Lead(line).Columns;
+
+    /// <summary>The line without so many columns of its indent. A tab it cuts through becomes the blanks that are left of it;
+    /// every other one stays, as code needs them.</summary>
+    static string Unindented(string line, int by)
     {
-        var n = 0;
-        while (n < line.Length && line[n] == ' ') n++;
-        return n;
+        var (at, width) = (0, 0);
+        for (; width < by && at < line.Length && line[at] is ' ' or '\t'; at++) width += line[at] == '\t' ? 4 - width % 4 : 1;
+        return width > by ? new string(' ', width - by) + line[at..] : line[at..];
     }
 
-    static string Unindented(string line, int by) => line[Math.Min(by, Indent(line))..];
+    /// <summary>Nothing but spaces and tabs. A no-break space is text.</summary>
+    static bool Blank(string line) => Lead(line).Chars == line.Length;
 
     static List<MdBlock> Blocks(List<string> lines, int depth)
     {
@@ -100,8 +104,8 @@ public static partial class MarkdownLite
         for (var i = 0; i < lines.Count;)
         {
             var line = lines[i];
-            var indent = Indent(line);
-            var t = line[indent..];
+            var (indent, chars) = Lead(line);
+            var t = line[chars..];
             if (t.Length == 0)
             {
                 Flush();
@@ -120,11 +124,11 @@ public static partial class MarkdownLite
             else if (paragraph.Count == 0 && indent >= 4)
             {
                 var code = new List<string>();
-                for (; i < lines.Count && (Indent(lines[i]) >= 4 || lines[i].Trim().Length == 0); i++) code.Add(Unindented(lines[i], 4));
-                while (code[^1].Trim().Length == 0) code.RemoveAt(code.Count - 1);
+                for (; i < lines.Count && (Indent(lines[i]) >= 4 || Blank(lines[i])); i++) code.Add(Unindented(lines[i], 4));
+                while (Blank(code[^1])) code.RemoveAt(code.Count - 1);
                 blocks.Add(new MdCode(string.Join("\n", code), "", true));
             }
-            else if (paragraph.Count > 0 && indent < 4 && t.TrimEnd() is { Length: > 1 } under && (under.All(c => c == '=') || under.All(c => c == '-')))
+            else if (paragraph.Count > 0 && indent < 4 && t.TrimEnd() is { Length: > 0 } under && (under.All(c => c == '=') || under.All(c => c == '-')))
             {
                 blocks.Add(new MdHeading(under[0] == '=' ? 1 : 2, Spans(string.Join("\n", paragraph))));
                 paragraph.Clear();
@@ -156,13 +160,13 @@ public static partial class MarkdownLite
             {
                 Flush();
                 var rows = new List<IReadOnlyList<string>> { CellsOf(t) };
-                for (i += 2; i < lines.Count && lines[i].Contains('|') && lines[i].Trim().Length > 0; i++) rows.Add(CellsOf(lines[i]));
-                blocks.Add(new MdTable(rows, align));
+                for (i += 2; i < lines.Count && lines[i].Contains('|') && !Blank(lines[i]); i++) rows.Add(CellsOf(lines[i]));
+                blocks.Add(new MdTable(rows, align, !tagsAreText));
             }
             else if (!tagsAreText && DetailsTag().Match(t) is { Success: true, Index: 0 } tag && tag.Value[1] != '/')
             {
                 Flush();
-                blocks.Add(Details(lines, ref i, tag.Length + indent, depth));
+                blocks.Add(Details(lines, ref i, tag.Length + chars, depth));
             }
             else
             {
@@ -178,7 +182,7 @@ public static partial class MarkdownLite
 
     static (string Mark, string Info)? FenceOf(string t)
     {
-        if (t[0] is not ('`' or '~') || Fence().Match(t) is not { Success: true } m) return null;
+        if (t.Length == 0 || t[0] is not ('`' or '~') || Fence().Match(t) is not { Success: true } m) return null;
         // `code` in a line of its own is not a fence.
         return t[0] == '`' && m.Groups[2].Value.Contains('`') ? null : (m.Groups[1].Value, m.Groups[2].Value);
     }
@@ -197,9 +201,11 @@ public static partial class MarkdownLite
         for (; i < lines.Count; i++)
         {
             var t = lines[i].TrimStart();
-            if (t.StartsWith('>')) inner.Add(Untabbed(t.Length > 1 && t[1] == ' ' ? t[2..] : t[1..]));
+            if (t.StartsWith('>'))
+                // The mark takes one blank; of a tab two are left.
+                inner.Add(t.Length < 2 ? "" : t[1] == ' ' ? t[2..] : t[1] == '\t' ? "  " + t[2..] : t[1..]);
             // A line that goes on with the quote's paragraph without its mark.
-            else if (t.Length > 0 && inner[^1].Trim().Length > 0 && !Starts(lines[i]) && !Starts(inner[^1])) inner.Add(t);
+            else if (t.Length > 0 && !Blank(inner[^1]) && !Starts(lines[i]) && !Starts(inner[^1])) inner.Add(t);
             else break;
         }
         var alert = AlertLine().Match(inner[0].Trim());
@@ -223,17 +229,20 @@ public static partial class MarkdownLite
 
     static ItemLine? ItemOf(string line, bool inParagraph)
     {
-        var indent = Indent(line);
-        if (indent == line.Length || line[indent] is not ('-' or '*' or '+') && !char.IsAsciiDigit(line[indent])) return null;
-        var t = line[indent..];
+        var (indent, chars) = Lead(line);
+        if (chars == line.Length || line[chars] is not ('-' or '*' or '+') && !char.IsAsciiDigit(line[chars])) return null;
+        var t = line[chars..];
         if (Marker().Match(t) is not { Success: true } m || RuleLine().IsMatch(t)) return null;
         var mark = m.Groups[1].Value;
         var text = m.Groups[3].Value;
         var number = char.IsAsciiDigit(mark[0]) ? int.Parse(mark[..^1]) : -1;
         // "In\n1999. It was" is prose; an empty item does not break a paragraph either.
         if (inParagraph && (text.Length == 0 || number > 1)) return null;
-        var gap = text.Length == 0 || m.Groups[2].Length > 4 ? 1 : m.Groups[2].Length;
-        return new ItemLine(indent, indent + mark.Length + gap, mark[^1], number, new string(' ', text.Length == 0 ? 0 : m.Groups[2].Length - gap) + text);
+        var end = indent + mark.Length;
+        var wide = 0;
+        foreach (var c in m.Groups[2].Value) wide += c == '\t' ? 4 - (end + wide) % 4 : 1;
+        var gap = text.Length == 0 || wide > 4 ? 1 : wide;
+        return new ItemLine(indent, end + gap, mark[^1], number, new string(' ', text.Length == 0 ? 0 : wide - gap) + text);
     }
 
     static MdList ListOf(List<string> lines, ref int i, ItemLine first, int depth)
@@ -243,12 +252,12 @@ public static partial class MarkdownLite
         {
             var inner = new List<string> { item.Text };
             var strip = item.Content;
-            string? fence = FenceOf(item.Text.TrimStart() is { Length: > 0 } head ? head : " ")?.Mark;
+            string? fence = FenceOf(item.Text.TrimStart())?.Mark;
             ItemLine? next = null;
             for (i++; i < lines.Count; i++)
             {
                 var line = lines[i];
-                if (line.Trim().Length == 0)
+                if (Blank(line))
                 {
                     inner.Add("");
                     continue;
@@ -360,7 +369,7 @@ public static partial class MarkdownLite
                 if (end >= 0)
                 {
                     inner.Add(line[..end]);
-                    if (lines[i].Trim().Length == 0) i++;
+                    if (Blank(lines[i])) i++;
                     break;
                 }
             }

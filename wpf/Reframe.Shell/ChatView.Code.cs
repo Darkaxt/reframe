@@ -125,7 +125,17 @@ sealed partial class ChatView
 
     // ---------- tables ----------
 
-    FrameworkElement TableBlock(MdTable table)
+    /// <summary>The table for a program that takes formatted text, and its markup for one that does not.</summary>
+    static DataObject HtmlOf(MdTable table)
+    {
+        var html = MarkdownTable.Html(table);
+        var data = new DataObject();
+        data.SetData(DataFormats.Html, MarkdownTable.ClipboardHtml(html));
+        data.SetData(DataFormats.UnicodeText, html);
+        return data;
+    }
+
+    FrameworkElement TableBlock(MdTable table, bool mine)
     {
         var columns = table.Rows.Max(r => r.Count);
         var paths = new List<(Span, string)>();
@@ -134,7 +144,7 @@ sealed partial class ChatView
         for (var c = 0; c < columns; c++)
         {
             // As wide as its longest cell, up to where its text wraps.
-            var longest = table.Rows.Max(r => c < r.Count ? MarkdownTable.Plain(r[c]).Split('\n').Max(l => l.Length) : 0);
+            var longest = table.Rows.Max(r => c < r.Count ? MarkdownTable.Plain(table, r[c]).Split('\n').Max(l => l.Length) : 0);
             var column = Math.Clamp(longest * 7.6 + 22, 48, 360);
             made.Columns.Add(new TableColumn { Width = new GridLength(column) });
             width += column;
@@ -146,7 +156,7 @@ sealed partial class ChatView
             if (r == 0) row.FontWeight = FontWeights.SemiBold;
             for (var c = 0; c < columns; c++)
             {
-                var cell = Paragraph(c < table.Rows[r].Count ? MarkdownLite.Spans(table.Rows[r][c]) : [], new Thickness(0), false, paths);
+                var cell = Paragraph(c < table.Rows[r].Count ? MarkdownLite.Spans(table.Rows[r][c], table.Html) : [], new Thickness(0), mine, paths);
                 cell.TextAlignment = c >= table.Align.Count ? TextAlignment.Left : table.Align[c] switch { MdAlign.Center => TextAlignment.Center, MdAlign.Right => TextAlignment.Right, _ => TextAlignment.Left };
                 row.Cells.Add(new TableCell(cell) { BorderBrush = B(r == 0 ? "border-strongBrush" : "borderBrush"), BorderThickness = new Thickness(0, 0, 0, r == table.Rows.Count - 1 ? 0 : 1), Padding = new Thickness(8, 5, 8, 5) });
             }
@@ -162,7 +172,7 @@ sealed partial class ChatView
         copy = Word("Copy", () =>
         {
             var menu = ShellMenus.Build([new MenuSpec("normal", "Copy as Markdown", Action: "md"), new MenuSpec("normal", "Copy as CSV", Action: "csv"), new MenuSpec("normal", "Copy as HTML", Action: "html")], _ => true,
-                action => Say(copy, ToClipboard(action switch { "csv" => MarkdownTable.Csv(table), "html" => MarkdownTable.Html(table), _ => MarkdownTable.Markdown(table) }) ? "Copied" : "Not copied"));
+                action => Say(copy, ToClipboard(action switch { "csv" => MarkdownTable.Csv(table), "html" => HtmlOf(table), _ => MarkdownTable.Markdown(table) }) ? "Copied" : "Not copied"));
             menu.PlacementTarget = copy;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
             menu.IsOpen = true;

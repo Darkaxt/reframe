@@ -26,7 +26,7 @@ public sealed class Checklist
         var finished = !over && steps.Count > 0 && steps.TrueForAll(s => s.State == StepState.Done);
         if (line.IndexOf("\"TaskCreate\""u8) < 0 && line.IndexOf("\"TaskUpdate\""u8) < 0
             && !(asked.Count > 0 && line.IndexOf("\"tool_use_id\""u8) >= 0)
-            && !(finished && (line.IndexOf("\"type\":\"user\""u8) >= 0 || line.IndexOf("\"queued_command\""u8) >= 0))) return;
+            && !(finished && (line.IndexOf("\"user\""u8) >= 0 || line.IndexOf("\"queued_command\""u8) >= 0))) return;
         try
         {
             var reader = new Utf8JsonReader(line);
@@ -113,6 +113,8 @@ public sealed class Checklist
                 break;
         }
         steps[place] = step;
+        // A step of a finished list is worked on again: the list is back.
+        if (step.State != StepState.Done) over = false;
     }
 
     /// <summary>"Task #3 created successfully: …"</summary>

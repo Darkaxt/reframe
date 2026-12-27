@@ -158,6 +158,9 @@ public class CodeColorsTests
     [InlineData("12:40:src/app.ts", "", "src/app.ts", "src/app.ts")]
     [InlineData("C:\\work\\a.cs", "", "C:\\work\\a.cs", "C:\\work\\a.cs")]
     [InlineData("", "", null, "text")]
+    [InlineData("python src/tool.py", "python", "src/tool.py", "src/tool.py")]
+    [InlineData("ts {1,3} \"src/app.ts\" https://x.org/y", "ts", "src/app.ts", "src/app.ts")]
+    [InlineData("js showLineNumbers start=3", "js", null, "js")]
     public void A_fence_names_a_language_a_file_or_both(string info, string language, string? file, string title)
     {
         var fence = CodeFence.Of(info);
@@ -165,7 +168,12 @@ public class CodeColorsTests
     }
 
     [Theory]
-    [InlineData("bash", "$ npm test\n", true, "! npm test")]
+    [InlineData("bash", "$ npm test", true, "! npm test")]
+    [InlineData("bash", "npm test\n", true, null)]
+    [InlineData("bash", "\n\nnpm test", true, null)]
+    [InlineData("bash", "\tnpm test", true, null)]
+    [InlineData("fish", "ls", true, "Run this command in fish: ls")]
+    [InlineData("cmd", "dir", false, "Run this command in cmd: dir")]
     [InlineData("bash", "npm test", false, "Run this command: npm test")]
     [InlineData("powershell", "Get-Item x", true, "Run this command in PowerShell: Get-Item x")]
     [InlineData("bash", "one\ntwo", true, null)]
@@ -184,6 +192,26 @@ public class CodeColorsTests
         Assert.Equal("| A | B |\n| :--- | ---: |\n| x\\|y | **1,5** |\n| <z> |  |", MarkdownTable.Markdown(table));
         Assert.Equal("A,B\r\nx|y,\"1,5\"\r\n<z>,", MarkdownTable.Csv(table));
         Assert.Contains("<td>&lt;z&gt;</td><td></td>", MarkdownTable.Html(table));
+    }
+
+    [Fact]
+    public void A_table_of_yours_keeps_its_tags_as_text()
+    {
+        const string text = "| A |\n| --- |\n| x<br>y |";
+        Assert.Equal("A\r\n\"x\ny\"", MarkdownTable.Csv((MdTable)MarkdownLite.Parse(text)[0]));
+        Assert.Equal("A\r\nx<br>y", MarkdownTable.Csv((MdTable)MarkdownLite.Parse(text, html: false)[0]));
+    }
+
+    [Fact]
+    public void Html_for_the_clipboard_says_where_its_parts_are()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(MarkdownTable.ClipboardHtml("<b>ä€</b>"));
+        var said = System.Text.Encoding.UTF8.GetString(bytes);
+        int At(string name) => int.Parse(System.Text.RegularExpressions.Regex.Match(said, name + @":(\d+)").Groups[1].Value);
+        string Part(string from, string to) => System.Text.Encoding.UTF8.GetString(bytes[At(from)..At(to)]);
+        Assert.Equal("<b>ä€</b>", Part("StartFragment", "EndFragment"));
+        Assert.StartsWith("<html>", Part("StartHTML", "EndHTML"));
+        Assert.Equal(bytes.Length, At("EndHTML"));
     }
 
     [Fact]

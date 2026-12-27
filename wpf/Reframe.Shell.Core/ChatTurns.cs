@@ -1,3 +1,5 @@
+using System.Globalization;
+
 namespace Reframe.Shell.Core;
 
 /// <summary>One turn of the conversation: your message, the steps the agent took, and its answer.</summary>
@@ -38,6 +40,10 @@ public static class ChatTurns
         _ => true,
     };
 
+    static bool Together(UserMessageItem one, UserMessageItem next) =>
+        DateTimeOffset.TryParse(one.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var from)
+        && DateTimeOffset.TryParse(next.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var to) && (to - from).Duration() < TimeSpan.FromSeconds(1);
+
     public static List<ChatTurn> Build(IEnumerable<ChatItem> items)
     {
         var turns = new List<ChatTurn>();
@@ -60,7 +66,8 @@ public static class ChatTurns
                 && (said.MidTurn && InjectedMessage.Parse(said.Text) is { Body: "" } || ClientCommand.Parse(said.Text) is { Kind: ClientCommand.What.Printed });
             if (item is UserMessageItem user && !note)
             {
-                if (turns.Count > 0) turns[^1].WentOn = user.MidTurn;
+                // Two at once are one submission: the client took them together.
+                if (turns.Count > 0) turns[^1].WentOn = user.MidTurn || rest.Count == 0 && turns[^1].Ask is { } asked && Together(asked, user);
                 End();
                 turns.Add(new ChatTurn { Key = user.Key, Ask = user });
                 continue;

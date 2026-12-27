@@ -13,8 +13,8 @@ sealed partial class ShellController
     bool draftsLoaded;
     DispatcherTimer? draftTimer;
     readonly HashSet<string> marked = [];
-    // How long each transcript was when it was last looked at for a sent message.
-    readonly Dictionary<string, long> confirmedAt = [];
+    // How each thread's transcript was when it was last looked at for a sent message.
+    readonly Dictionary<string, (string Conversation, string File, long Length, DateTime At)> confirmedAt = [];
     readonly HashSet<string> confirming = [];
 
     public ChatDrafts Drafts
@@ -26,7 +26,7 @@ sealed partial class ShellController
             drafts = new ChatDrafts(Path.Combine(App.ProfileDir, "drafts"), write: (file, text) =>
             {
                 if (draftsLoaded) ChatDrafts.WriteFile(file, text);
-            }, log: TaskLog);
+            }, log: TaskLog, post: tell => Ui.BeginInvoke(tell));
             drafts.Touched += () =>
             {
                 draftTimer ??= new DispatcherTimer(TimeSpan.FromMilliseconds(200), DispatcherPriority.Background, (_, _) =>
@@ -50,101 +50,139 @@ sealed partial class ShellController
     {
         if (Fixture is not null || !Writable) return;
         Drafts.Load(id => !whole || State.Sessions.Count == 0 || State.Sessions.ContainsKey(id));
+        threadsSeen.UnionWith(State.Sessions.Keys);
         draftsLoaded = true;
         foreach (var id in State.Sessions.Keys.Where(Drafts.Marked)) marked.Add(id);
     }
+
+    // The threads there were since the start: only one of these that is gone was deleted or archived.
+    readonly HashSet<string> threadsSeen = [];
 
     /// <summary>Every few seconds: messages on their way are looked for, and drafts of threads that are gone go too.</summary>
     void SweepDrafts()
     {
         if (!draftsLoaded || Quitting) return;
-        foreach (var id in Drafts.Ids.Where(id => !State.Sessions.ContainsKey(id)).ToList()) Drafts.Retire(id);
+        threadsSeen.UnionWith(State.Sessions.Keys);
+        foreach (var id in Drafts.Ids.Where(id => threadsSeen.Contains(id) && !State.Sessions.ContainsKey(id)).ToList()) Drafts.Retire(id);
         foreach (var id in Drafts.Ids.Where(Drafts.AnyWaiting).ToList()) _ = ConfirmChatAsync(id);
         Drafts.Expire();
     }
 
     // ---------- sending ----------
 
-    /// <summary>Sends a message you wrote in the chat view, typed into the running thread as Reframe's own messages are. False
-    /// when nothing can be written just now; else the drafts tell what becomes of it.</summary>
-    public bool SendChat(string sessionId, string text, HostTerminalConnection? own)
+    /// <summary>Sends a message you wrote in the chat view. False when it is not even tried; else the drafts tell what becomes of
+    /// it, also that nothing was written and why.</summary>
+    public bool SendChat(string sessionId, string text)
     {
-        if (Quitting || !State.Sessions.TryGetValue(sessionId, out var record) || InputGuard.Held(sessionId)
-            || Drafts.Of(sessionId).Waiting.Any(w => w.State == WaitingState.Writing))
-        {
-            TaskLog($"chat: {text.Length} characters to {sessionId} not sent: {(Quitting ? "the shell stops" : "a message is being typed into it")}");
-            return false;
-        }
-        _ = SendChatAsync(sessionId, Drafts.Begin(sessionId, record.ClaudeSessionId, text), text, own);
+        if (Quitting || !State.Sessions.TryGetValue(sessionId, out var record) || Drafts.Of(sessionId).Waiting.Any(w => w.State == WaitingState.Writing)) return false;
+        var (waiting, kept) = Drafts.Begin(sessionId, record.ClaudeSessionId, text);
+        _ = SendChatAsync(sessionId, waiting, kept, text);
         return true;
     }
 
-    async System.Threading.Tasks.Task SendChatAsync(string sessionId, string waiting, string text, HostTerminalConnection? own)
+    async Task SendChatAsync(string sessionId, string waiting, Task<bool> kept, string text)
     {
-        var (outcome, error) = (SendOutcome.NotWritten, "The session is not running.");
-        if (Runs(sessionId))
-        {
-            chatSentAt[sessionId] = DateTimeOffset.Now;
-            TakenOver(sessionId);
-            SetPaused(sessionId, false, "the user wrote to it in the chat view");
-            (outcome, error) = own is not null && ConnectionOf(sessionId) is { IsOpen: true } ? await TypeInTileAsync(sessionId, text, own) : await TypeInViewAsync(sessionId, text);
-        }
-        TaskLog($"chat: {text.Length} characters to {sessionId}: {outcome}");
+        // Nothing goes to the session before the message is on the disk: a crash on the way must not lose it.
+        var (outcome, error) = await kept ? await TypeOnceAsync(sessionId, text)
+            : (SendOutcome.NotWritten, "Reframe could not save it on this computer first, so it did not send it.");
+        TaskLog($"chat: {text.Length} characters to {sessionId}: {outcome}{(outcome == SendOutcome.Written ? "" : ": " + error)}");
         Drafts.End(sessionId, waiting, outcome, outcome == SendOutcome.Written ? null : error);
         _ = ConfirmChatAsync(sessionId);
     }
 
-    /// <summary>Through the tile's own terminal connection, as the keys you type go (a paste, then Enter). A quit waits until the
-    /// Enter is written, as for any message being written.</summary>
-    async System.Threading.Tasks.Task<(SendOutcome, string)> TypeInTileAsync(string sessionId, string text, HostTerminalConnection own)
+    /// <summary>Why the session can take no message of yours now, or null.</summary>
+    string? TakesNoMessage(string sessionId)
     {
-        writesBeforeEnter++;
-        try
+        if (Quitting) return "Reframe is stopping.";
+        if (!Runs(sessionId)) return "The session is not running.";
+        if (clientMoving.Contains(sessionId) || AwaitsFirstPrompt(sessionId)) return "The session is still starting.";
+        return StatusOf(sessionId) switch
         {
-            await own.PasteAsync(text);
-            await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-            await own.WriteInputAsync("\r");
-            return (SendOutcome.Written, "");
-        }
-        catch (Exception e)
-        {
-            TaskLog($"chat: writing to {sessionId} failed: {e.Message}");
-            return (SendOutcome.Uncertain, e.Message);
-        }
-        finally
-        {
-            WriteEntered();
-        }
+            "waiting" => "The session asks something in its terminal, and a message would answer that. Answer it there first.",
+            "busy" when State.Sessions[sessionId].Launch.Provider == "gemini" => "Gemini's client takes no message while it works. Send it when it has finished.",
+            _ => null,
+        };
     }
 
-    async System.Threading.Tasks.Task<(SendOutcome, string)> TypeInViewAsync(string sessionId, string text)
+    /// <summary>Types your message into the session through a view of its own: one paste, then Enter exactly once. Nothing is written
+    /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.</summary>
+    async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string text)
     {
-        var began = false;
-        var typed = await TypeInAsync(sessionId, text, queued: false, writing: () => began = true);
-        return typed == Typed.Yes ? (SendOutcome.Written, "") : began ? (SendOutcome.Uncertain, "The session did not take it.") : (SendOutcome.NotWritten, "The session's terminal could not be reached.");
+        if (TakesNoMessage(sessionId) is { } early) return (SendOutcome.NotWritten, early);
+        var hold = InputGuard.TakeNow(sessionId, out var why);
+        // The keys can say so of an empty prompt: its screen decides.
+        if (why == InputGuard.Blocked.Unsent && State.Sessions[sessionId].Launch.Provider != "gemini" && InputGuard.LastUserKey(sessionId) is { } key
+            && await PromptIsEmptyAsync(sessionId) && InputGuard.ReleaseDraft(sessionId, key)) hold = InputGuard.TakeNow(sessionId, out why);
+        if (hold is null)
+            return (SendOutcome.NotWritten, why == InputGuard.Blocked.Busy ? "Reframe is typing another message into the session. Try again in a moment."
+                : "The session's terminal holds a text that you have not sent. Send it there or clear it (Ctrl+U), then try again.");
+        using (hold)
+        {
+            if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
+            var view = connection.CreateView(sessionId);
+            var began = false;
+            try
+            {
+                await view.OpenAsync();
+                if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
+                if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
+                chatSentAt[sessionId] = DateTimeOffset.Now;
+                TakenOver(sessionId);
+                SetPaused(sessionId, false, "the user wrote to it in the chat view");
+                writesBeforeEnter++;
+                began = true;
+                await view.InputAsync(PasteText.Prepare(text, true));
+                // A write that failed closes the connection and says nothing.
+                if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
+                await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
+                await view.InputAsync("\r");
+                if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke before its Enter was written.");
+                InputGuard.NoteSent(sessionId);
+                idleClock.Used(sessionId, DateTimeOffset.Now);
+                return (SendOutcome.Written, "");
+            }
+            catch (Exception e)
+            {
+                return (began ? SendOutcome.Uncertain : SendOutcome.NotWritten, e.Message);
+            }
+            finally
+            {
+                if (began) WriteEntered();
+                view.Close();
+            }
+        }
     }
 
     /// <summary>Looks in the conversation's own record for the messages sent to it. That the session turned busy proves nothing:
     /// another prompt may have started it.</summary>
-    async System.Threading.Tasks.Task ConfirmChatAsync(string sessionId)
+    async Task ConfirmChatAsync(string sessionId)
     {
-        const int Most = 4 * 1024 * 1024;
+        const long Some = 4 * 1024 * 1024, Most = 64 * 1024 * 1024;
         if (!Drafts.AnyWaiting(sessionId) || !State.Sessions.TryGetValue(sessionId, out var record) || !confirming.Add(sessionId)) return;
-        var (conversation, gemini, known) = (record.ClaudeSessionId, record.Launch.Provider == "gemini", confirmedAt.GetValueOrDefault(sessionId, -1));
+        var (conversation, gemini, known) = (record.ClaudeSessionId, record.Launch.Provider == "gemini", confirmedAt.GetValueOrDefault(sessionId));
+        var oldest = Drafts.Of(sessionId).Waiting.Where(w => w.State != WaitingState.NotWritten).Min(w => w.At);
         try
         {
-            var read = await System.Threading.Tasks.Task.Run(() =>
+            var read = await Task.Run(() =>
             {
                 if ((gemini ? Antigravity.TranscriptFile(conversation) : FindTranscript(conversation)) is not { } file) return default;
-                var length = new FileInfo(file).Length;
-                if (length == known) return default;
-                var whole = TranscriptHistory.Length(file);
-                var model = new TranscriptModel();
-                model.Append(TranscriptReader.ReadRange(file, Math.Max(0, whole - Most), whole));
-                return (Length: length, Records: ChatDrafts.RecordsOf(model.Items), Queued: model.Queued.Select(q => q.Text).ToList());
+                var looked = (conversation, file, TranscriptHistory.Length(file), File.GetLastWriteTimeUtc(file));
+                if (looked == known) return default;
+                TranscriptModel model;
+                using var stream = TranscriptHistory.Open(file);
+                // Further back as long as the part read starts after the message was sent.
+                for (var size = Some; ; size *= 2)
+                {
+                    var from = TranscriptReader.LineStart(stream, looked.Item3 - size);
+                    model = new TranscriptModel();
+                    model.Append(TranscriptReader.ReadRange(file, from, looked.Item3));
+                    if (from == 0 || size >= Most || model.Items.FirstOrDefault(i => i.Timestamp is not null)?.Timestamp is { } first
+                        && DateTimeOffset.TryParse(first, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at) && at < oldest) break;
+                }
+                return (Looked: looked, Records: ChatDrafts.RecordsOf(model.Items), Queued: model.Queued.Select(q => q.Text).ToList());
             });
             if (read.Records is null) return;
-            confirmedAt[sessionId] = read.Length;
+            confirmedAt[sessionId] = read.Looked;
             Drafts.Seen(sessionId, conversation, read.Records, read.Queued);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -160,18 +198,14 @@ sealed partial class ShellController
 
     // ---------- the model ----------
 
-    /// <summary>The thread's model and effort in words, and the ones it changes to when they have not reached the session.</summary>
-    public (string Now, string? Next) ChatModelOf(string sessionId)
+    /// <summary>The thread's model and effort in words, and the ones it changes to until its client shows them.</summary>
+    public ThreadModelChange.InWords ChatModelOf(string sessionId)
     {
         var launch = State.Sessions.GetValueOrDefault(sessionId)?.Launch;
-        static string Words(string? model, string? effort) => ModelNames.Label(model) is var name && effort is { Length: > 0 } ? $"{(name == "Default" ? "Default model" : name)} · {effort}" : name == "Default" ? "Default model" : name;
-        var chosen = Words(launch?.Provider == "gemini" && launch.Model is { } id ? ModelNames.GeminiFamily(id) : launch?.Model, launch?.Effort);
         var change = modelChanges.GetValueOrDefault(sessionId);
-        // Told to the client already: what it reported last is from before.
-        if (change is { Applied: true }) return (chosen, null);
-        var now = ModelInUseOf(sessionId) is { Model: { } live } used ? $"{live}{((used.Effort ?? change?.OldEffort ?? launch?.Effort) is { Length: > 0 } effort ? " · " + effort : "")}"
-            : change is not null ? Words(change.OldModel, change.OldEffort) : chosen;
-        return (now, change is null ? null : chosen);
+        var live = ModelInUseOf(sessionId);
+        return change is { Reached: true } ? ThreadModelChange.Show(launch?.Provider, (launch?.Model, launch?.Effort), null, null, true, null)
+            : ThreadModelChange.Show(launch?.Provider, (launch?.Model, launch?.Effort), live, change is null ? null : (change.OldModel, change.OldEffort), change is { Applied: true }, change?.Failed);
     }
 
     /// <summary>Another model or effort for the thread, picked in its chat view: as set_thread_model does it. Why not, or null.</summary>

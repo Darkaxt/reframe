@@ -129,7 +129,7 @@ public class ChatViewTests
                 ChatThread Thread(ChatDrafts drafts) => new() { Id = "thread", Drafts = drafts, Conversation = () => "conversation", Provider = () => "anthropic", Status = () => "busy" };
                 int Rows(ChatView view) => WpfThread.All<RichTextBox>(view).Count(b => b.IsVisible && ChatView.TextOf(b.Document.ContentStart, b.Document.ContentEnd) == "Also the docs.");
                 var drafts = new ChatDrafts(folder, () => now);
-                void Send() => drafts.End("thread", drafts.Begin("thread", "conversation", "Also the docs."), SendOutcome.Written);
+                void Send() => drafts.End("thread", drafts.Begin("thread", "conversation", "Also the docs.").Id, SendOutcome.Written);
                 var (view, window) = WpfThread.Chat(file.File, thread: Thread(drafts));
                 using (window)
                 {

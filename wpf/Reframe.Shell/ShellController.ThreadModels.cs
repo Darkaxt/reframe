@@ -13,6 +13,11 @@ sealed partial class ShellController
     sealed record ModelChange(string AskerId, string Name, string? Model, string? Effort, string? OldModel, string? OldEffort)
     {
         public bool Applied { get; set; }
+        /// <summary>A Gemini thread runs on it: its restart is what shows that.</summary>
+        public bool Reached { get; set; }
+        /// <summary>Why the restart it needs did not work, and the client that ran then (0: none): the next one starts with it.</summary>
+        public string? Failed { get; set; }
+        public int FailedPid { get; set; }
     }
 
     readonly Dictionary<string, ModelChange> modelChanges = [];
@@ -45,6 +50,8 @@ sealed partial class ShellController
     string ChangeModel(SessionRecord target, string askerId, string name, string? newModel, string? newEffort)
     {
         var gemini = target.Launch.Provider == "gemini";
+        // The family can lack the effort the thread had: the two change together.
+        if (gemini && ThreadModelChange.GeminiEffort(newModel ?? target.Launch.Model, newEffort ?? target.Launch.Effort) is { } has && has != (newEffort ?? target.Launch.Effort)) newEffort = has;
         // An earlier change its client was not told of yet goes along: a model and then an effort are both given.
         var before = modelChanges.GetValueOrDefault(target.Id) is { Applied: false } waiting ? waiting : null;
         var change = new ModelChange(askerId, name, newModel ?? before?.Model, newEffort ?? before?.Effort,
@@ -83,6 +90,11 @@ sealed partial class ShellController
         var now = DateTimeOffset.Now;
         foreach (var (id, change) in modelChanges.ToList())
         {
+            if (change.Failed is not null && State.Sessions.ContainsKey(id))
+            {
+                if (HostSessions.TryGetValue(id, out var hosted) && hosted.Pid > 0 && hosted.Pid != change.FailedPid) modelChanges.Remove(id);
+                continue;
+            }
             if (!State.Sessions.TryGetValue(id, out var record) || !Runs(id) && !clientMoving.Contains(id))
             {
                 modelChanges.Remove(id);
@@ -123,7 +135,8 @@ sealed partial class ShellController
             var onto = record.Launch.Model is { } family ? ModelNames.AgyModel(family, record.Launch.Effort) : "its default model";
             System.Diagnostics.Trace.WriteLine($"models: restarting {id} on {onto}");
             var started = await RestartAsync(id, "models", onto);
-            change.Applied = true;
+            if (started) change.Applied = change.Reached = true;
+            else (change.Failed, change.FailedPid) = ("its restart failed", HostSessions.GetValueOrDefault(id)?.Pid ?? 0);
             await ReportModelChangeAsync(change, started ? $"applied: it was restarted on {onto} and resumed its conversation"
                 : $"its client was ended but did not start again on {onto} ({startErrors.GetValueOrDefault(id) ?? "unknown"}); it takes the model when it next starts");
         }

@@ -99,6 +99,43 @@ public class ChatTurnsTests
         Assert.Equal(["two"], model.Queued.Select(q => q.Text));
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void A_change_far_before_the_end_is_noticed(bool grows)
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"reframe-tail-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            var rest = string.Concat(Enumerable.Range(0, 20_000).Select(n => $"line {n:00000}\n"));
+            File.WriteAllText(file, "first\n" + rest);
+            var tail = new TranscriptTail();
+            Assert.Equal(20_001, tail.Read(file).Lines.Count);
+            File.WriteAllText(file, "FIRST\n" + rest + (grows ? "more\n" : ""));
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddSeconds(5));
+            Assert.True(tail.Read(file).WasReset);
+            Assert.Equal("FIRST", tail.Read(file).Lines[0]);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
+    public void A_line_is_found_whole_from_any_place_in_it()
+    {
+        var text = "one\n" + new string('x', 200_000) + "\nlast\nhalf";
+        using var stream = new MemoryStream(System.Text.Encoding.UTF8.GetBytes(text));
+        Assert.Equal((0, 4, 4), (TranscriptReader.LineStart(stream, 3), TranscriptReader.LineStart(stream, 4), TranscriptReader.LineStart(stream, 150_000)));
+        Assert.Equal(-1, TranscriptReader.LineStart(stream, 150_000, most: 70_000));
+        Assert.Equal(200_010, TranscriptReader.LineStart(stream, stream.Length));
+        Assert.Equal((4, 200_005, stream.Length), (TranscriptReader.LineEnd(stream, 4), TranscriptReader.LineEnd(stream, 5), TranscriptReader.LineEnd(stream, 200_012)));
+    }
+
+    [Fact]
+    public void Two_messages_taken_together_are_one_submission() => Assert.Equal(["one went on", "two =ok"], Turns(You("u", "one"), You("v", "two"), Said("a", "ok")));
+
     [Fact]
     public void A_transcript_written_anew_at_the_same_length_is_read_again()
     {

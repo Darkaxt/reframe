@@ -1,0 +1,336 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Automation.Peers;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Documents;
+using System.Windows.Input;
+using System.Windows.Media.Imaging;
+using Reframe.Shell.Core;
+using Xunit;
+
+namespace Reframe.Shell.Tests;
+
+/// <summary>What the rows of the chat view hold, and what is copied from them.</summary>
+[Collection("theme")]
+public class ChatViewRowsTests
+{
+    static bool Has(ChatView view, string name) => WpfThread.All<FrameworkElement>(view).Any(e => e.IsVisible && AutomationProperties.GetName(e) == name);
+    static bool Says(ChatView view, string text) => WpfThread.All<TextBlock>(view).Any(t => t.IsVisible && t.Text.StartsWith(text, StringComparison.Ordinal));
+    static IEnumerable<string> Boxes(ChatView view) => WpfThread.All<RichTextBox>(view).Where(b => b.IsVisible).Select(b => ChatView.TextOf(b.Document.ContentStart, b.Document.ContentEnd));
+
+    static void Click(ChatView view, Func<string, bool> name)
+    {
+        WpfThread.All<Button>(view).First(b => b.IsVisible && name(AutomationProperties.GetName(b))).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+        view.UpdateLayout();
+    }
+
+    static void Click(ChatView view, string name) => Click(view, n => n == name);
+
+    static void Look(ChatView view)
+    {
+        view.Refresh(false);
+        view.UpdateLayout();
+    }
+
+    /// <summary>What goes to the clipboard while it runs.</summary>
+    static List<object> Copied(Action act)
+    {
+        var (copied, before) = (new List<object>(), ChatView.FillClipboard);
+        ChatView.FillClipboard = copied.Add;
+        try { act(); }
+        finally { ChatView.FillClipboard = before; }
+        return copied;
+    }
+
+    [Fact]
+    public void Selecting_and_copying_with_the_keys_takes_code_whole()
+    {
+        using var file = new SyntheticTranscript().You("u", "How?").Says("a", "Before it.\n\n```python\nprint(\"one\")\nprint(\"two\")\n```\n\nAfter it.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                const string all = "Before it.\nprint(\"one\")\nprint(\"two\")\nAfter it.";
+                var code = WpfThread.All<RichTextBox>(view).Single(b => AutomationProperties.GetName(b) == "Code: python");
+                var box = WpfThread.All<RichTextBox>(view).Single(b => b.Document.Blocks.Count > 1);
+                void Check()
+                {
+                    box.CaretPosition = box.Document.ContentStart;
+                    EditingCommands.SelectToDocumentEnd.Execute(null, box);
+                    Assert.Equal([all], Copied(() => ApplicationCommands.Copy.Execute(null, box)));
+                    box.CaretPosition = box.Document.ContentEnd;
+                    EditingCommands.SelectToDocumentStart.Execute(null, box);
+                    Assert.Equal([all], Copied(() => ApplicationCommands.Copy.Execute(null, box)));
+                }
+                Check();
+                WpfThread.Until(() => ((Paragraph)code.Document.Blocks.FirstBlock).Inlines.Count > 1);
+                Check();
+                Click(view, n => n.StartsWith("Wrap long lines", StringComparison.Ordinal));
+                Check();
+            }
+        });
+    }
+
+    [Fact]
+    public void An_edit_that_was_made_shows_all_it_asked_for_and_what_came_back()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.").Calls("1", "Edit", new { file_path = "C:\\x\\a.cs", old_string = "a", new_string = "b", replace_all = true }).Ends("1", "Replaced 7 places.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File);
+            using (window)
+            {
+                Click(view, n => n.StartsWith("Edited", StringComparison.Ordinal));
+                bool Shows(string text) => WpfThread.All<TextBox>(view).Any(b => b.IsVisible && b.Text.Contains(text, StringComparison.Ordinal));
+                Assert.True(Shows("Replaced 7 places."));
+                Assert.False(Shows("replace_all"));
+                Click(view, "The whole input");
+                Assert.True(Shows("replace_all"));
+            }
+        });
+    }
+
+    [Fact]
+    public void Each_message_is_a_heading_with_a_name()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.").Says("a", "Done.").Shows("p", "", 100).Says("b", "Seen.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                var headings = WpfThread.All<FrameworkElement>(view).Where(e => AutomationProperties.GetHeadingLevel(e) == AutomationHeadingLevel.Level2).ToList();
+                Assert.Equal(["You", "Claude", "You", "Claude"], headings.Select(h => AutomationProperties.GetName(h).Split(',')[0]));
+                foreach (var heading in headings)
+                {
+                    var peer = UIElementAutomationPeer.CreatePeerForElement(heading);
+                    Assert.Equal((AutomationControlType.Group, AutomationProperties.GetName(heading)), (peer.GetAutomationControlType(), peer.GetName()));
+                }
+            }
+        });
+    }
+
+    [Fact]
+    public void Every_failed_step_stays_in_sight()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.");
+        for (var n = 1; n <= 7; n++) file.Runs("t" + n, "try " + n, "Tries").Ends("t" + n, "Exit code 1\nno " + n, error: true);
+        file.You("v", "And now?");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File);
+            using (window)
+                for (var n = 1; n <= 7; n++) Assert.True(Has(view, $"Ran try {n}, ✕ failed, exit code 1: no {n}"), $"try {n} is hidden");
+        });
+    }
+
+    [Fact]
+    public void A_message_nothing_followed_has_ended_unless_it_was_just_asked()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                Assert.True(Says(view, "Ended without an answer"));
+                file.You("v", "Again.", DateTime.UtcNow.ToString("o"));
+                Look(view);
+                // The first one still says it, the newest does not.
+                Assert.Single(WpfThread.All<TextBlock>(view), t => t.IsVisible && t.Text == "Ended without an answer");
+            }
+        });
+    }
+
+    [Fact]
+    public void Words_and_thoughts_of_one_record_are_rows_of_their_own()
+    {
+        const string both = """{"type":"assistant","uuid":"c","timestamp":"2026-12-01T08:01:00Z","message":{"id":"m","role":"assistant","content":[{"type":"text","text":"Then there."},{"type":"thinking","thinking":"Where is it?"}]}}""";
+        using var file = new SyntheticTranscript().You("u", "Go.").Says("a", "I look first.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File);
+            using (window)
+            {
+                // The record written again, with a thought in the words' place.
+                file.Thinks("a", "Not yet.").Add(both).Runs("1", "ls", "Lists");
+                Look(view);
+                Assert.DoesNotContain("I look first.", Boxes(view));
+                Assert.True(Has(view, "Thought · Not yet."));
+                Assert.Contains("Then there.", Boxes(view));
+                Assert.True(Has(view, "Thought · Where is it?"));
+                Assert.True(Has(view, "Running ls  …"));
+            }
+        });
+    }
+
+    [Fact]
+    public void Another_conversation_leaves_nothing_of_the_one_before()
+    {
+        using var first = new SyntheticTranscript().You("u", "The first one.").Says("a", "Its answer.");
+        using var second = new SyntheticTranscript().You("w", "The second one.");
+        WpfThread.Run(() =>
+        {
+            var now = "one";
+            var thread = new ChatThread { Id = "moves", Drafts = WpfThread.Drafts(), Conversation = () => now, Status = () => "idle" };
+            var view = new ChatView(thread) { Locate = id => id switch { "one" => first.File, "three" => second.File, _ => null } };
+            using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("moves", 900, 900) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = view };
+            Look(view);
+            Assert.Contains("Its answer.", Boxes(view));
+            // Its transcript is not there yet.
+            now = "two";
+            Look(view);
+            Assert.DoesNotContain("Its answer.", Boxes(view));
+            Assert.True(Says(view, "No transcript yet."));
+            now = "three";
+            Look(view);
+            Assert.Contains("The second one.", Boxes(view));
+            Assert.DoesNotContain("The first one.", Boxes(view));
+        });
+    }
+
+    [Theory]
+    [InlineData(700_000, false)]
+    [InlineData(700_000, true)]
+    [InlineData(3_000_000, true)]
+    public void A_message_with_a_large_picture_opens(int size, bool answered)
+    {
+        using var file = new SyntheticTranscript().You("u", "Before it.").Says("a", "Yes.").Shows("p", "Look at this.", size);
+        if (answered) file.Says("b", "A picture.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                WpfThread.Until(() => Boxes(view).Contains("Look at this."));
+                Assert.Equal(answered, Boxes(view).Contains("A picture."));
+                // It goes on from there.
+                file.Says("c", "One more thing.");
+                Look(view);
+                Assert.Contains("One more thing.", Boxes(view));
+                Assert.Single(Boxes(view), "Look at this.");
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(@"\\server\share\a.png")]
+    [InlineData(@"\\?\UNC\server\share\a.png")]
+    [InlineData(@"\\.\PhysicalDrive0\a.png")]
+    [InlineData("//server/share/a.png")]
+    public void A_picture_elsewhere_is_named_and_never_opened(string path)
+    {
+        using var file = new SyntheticTranscript().Shows("u", "Look.", new { type = "text", text = $"[image moved out of the transcript by Reframe: {path}]" });
+        WpfThread.Run(() =>
+        {
+            var (opened, before) = (new List<string>(), ChatView.OpenPicture);
+            ChatView.OpenPicture = asked =>
+            {
+                lock (opened) opened.Add(asked);
+                throw new IOException("not in a test");
+            };
+            try
+            {
+                var (view, window) = WpfThread.Chat(file.File, "idle");
+                using (window)
+                {
+                    var until = DateTime.UtcNow.AddMilliseconds(200);
+                    WpfThread.Until(() => DateTime.UtcNow > until);
+                    Assert.True(Says(view, "Picture in your message: " + path));
+                    lock (opened) Assert.Empty(opened);
+                }
+            }
+            finally
+            {
+                ChatView.OpenPicture = before;
+            }
+        });
+    }
+
+    [Fact]
+    public void A_picture_is_read_no_larger_than_it_is_shown()
+    {
+        var encoder = new PngBitmapEncoder { Frames = { BitmapFrame.Create(BitmapSource.Create(4000, 3000, 96, 96, System.Windows.Media.PixelFormats.BlackWhite, null, new byte[500 * 3000], 500)) } };
+        using var png = new MemoryStream();
+        encoder.Save(png);
+        var bytes = png.ToArray();
+        MemoryStream Source() => new(bytes);
+        Assert.Equal((400, 300), Size(ChatView.Decode(Source, 300, 4e6)));
+        Assert.Equal((2000, 1500), Size(ChatView.Decode(Source, 100_000, 3e6)));
+        Assert.Equal((4000, 3000), Size(ChatView.Decode(Source, 100_000, 32e6)));
+        Assert.Null(ChatView.Decode(() => new MemoryStream(bytes[..40]), 300, 4e6));
+        // 30,000 by 30,000 by what it says of itself: refused before its picture is read.
+        var huge = (byte[])bytes.Clone();
+        foreach (var at in new[] { 16, 20 }) System.Buffers.Binary.BinaryPrimitives.WriteInt32BigEndian(huge.AsSpan(at), 30_000);
+        Assert.Null(ChatView.Decode(() => new MemoryStream(huge), 300, 4e6));
+
+        static (int, int) Size(BitmapSource? picture) => (picture!.PixelWidth, picture.PixelHeight);
+    }
+
+    [Fact]
+    public void What_is_not_saved_says_so_until_it_is()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.");
+        var folder = Path.Combine(Path.GetTempPath(), $"reframe-drafts-{Guid.NewGuid():N}");
+        WpfThread.Run(() =>
+        {
+            var (now, full, ui) = (DateTimeOffset.UtcNow, true, System.Windows.Threading.Dispatcher.CurrentDispatcher);
+            var drafts = new ChatDrafts(folder, () => now, (_, _) =>
+            {
+                if (full) throw new IOException("the disk is full");
+            }, post: tell => ui.BeginInvoke(tell));
+            var (view, window) = WpfThread.Chat(file.File, thread: new ChatThread { Id = "unsaved", Drafts = drafts, Conversation = () => "conversation", Status = () => "idle" });
+            using (window)
+            {
+                drafts.Edit("unsaved", "keep me", 7);
+                Assert.False(drafts.Flush(TimeSpan.FromSeconds(10)));
+                view.StatusChanged();
+                view.UpdateLayout();
+                Assert.True(Says(view, "What you write here is not saved yet"));
+                full = false;
+                now = now.AddSeconds(10);
+                Assert.True(drafts.Flush(TimeSpan.FromSeconds(10)));
+                view.StatusChanged();
+                view.UpdateLayout();
+                Assert.False(Says(view, "What you write here is not saved yet"));
+            }
+        });
+    }
+
+    [Fact]
+    public void A_dismissed_card_comes_back_from_its_message()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.");
+        WpfThread.Run(() =>
+        {
+            var thread = new ChatThread { Id = "dismisses", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Status = () => "idle" };
+            var error = "The session is not running. " + new string('x', 300) + " END";
+            thread.Drafts.End("dismisses", thread.Drafts.Begin("dismisses", "conversation", "Stop there.").Id, SendOutcome.NotWritten, error);
+            var (view, window) = WpfThread.Chat(file.File, thread: thread);
+            using (window)
+            {
+                Assert.True(Has(view, "Put back in the box"));
+                Click(view, "The whole error");
+                Assert.Contains(WpfThread.All<TextBox>(view), b => b.IsVisible && b.Text.EndsWith(" END", StringComparison.Ordinal));
+                Click(view, n => n.StartsWith("Dismiss", StringComparison.Ordinal));
+                Assert.False(Has(view, "Put back in the box"));
+                Assert.Single(thread.Drafts.Of("dismisses").Waiting);
+                Click(view, n => n.StartsWith("Not sent · what to do", StringComparison.Ordinal));
+                Assert.True(Has(view, "Put back in the box"));
+            }
+        });
+    }
+
+    [Fact]
+    public void A_list_from_nothing_keeps_its_numbers()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.").Says("a", "0. first\n1. second");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window) Assert.Contains("0. first\n1. second", Boxes(view));
+        });
+    }
+}

@@ -35,6 +35,24 @@ public class AgyTranscriptTests
     }
 
     [Fact]
+    public void A_result_written_again_is_the_same_calls()
+    {
+        var model = new TranscriptModel();
+        model.Append([
+            """{"step_index":1,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","args":{"CommandLine":"a"}},{"name":"run_command","args":{"CommandLine":"b"}}]}""",
+            """{"step_index":2,"type":"GENERIC","status":"RUNNING","content":"half"}""",
+            """{"step_index":2,"type":"GENERIC","status":"DONE","content":"done"}""",
+        ]);
+        var calls = model.Items.OfType<ToolGroupItem>().Single().Calls;
+        Assert.Equal(("done", null), (calls[0].Result, calls[1].Result));
+        // At the same length it is another result all the same.
+        var before = calls[0].Revision;
+        model.Append(["""{"step_index":2,"type":"GENERIC","status":"DONE","content":"gone"}""", """{"step_index":3,"type":"GENERIC","status":"DONE","content":"b's"}"""]);
+        Assert.Equal(("gone", "b's"), (calls[0].Result, calls[1].Result));
+        Assert.NotEqual(before, calls[0].Revision);
+    }
+
+    [Fact]
     public void Its_steps_become_messages_and_tool_calls()
     {
         var model = new TranscriptModel();

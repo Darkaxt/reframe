@@ -69,7 +69,7 @@ sealed partial class ChatView
                 MdParagraph p => Paragraph(p.Spans, new Thickness(0, 5, 0, 5), mine, paths),
                 MdHeading h => HeadingOf(h, mine, paths),
                 MdCode c => Embedded(CodeBlock(c), c.Text),
-                MdTable t => Embedded(TableBlock(t), MarkdownTable.Markdown(t)),
+                MdTable t => Embedded(TableBlock(t, mine), MarkdownTable.Markdown(t)),
                 MdList l => ListOf(l, mine, paths),
                 MdQuote q => QuoteOf(q, mine, paths),
                 MdDetails d => DetailsOf(d),
@@ -98,10 +98,12 @@ sealed partial class ChatView
     List ListOf(MdList list, bool mine, List<(Span, string)> paths)
     {
         var tasks = list.Items.All(i => i.Done is not null);
+        // WPF counts from 1: a list from 0 has its numbers written.
+        var zero = !tasks && list.Start == 0;
         var made = new List
         {
-            MarkerStyle = tasks ? TextMarkerStyle.None : list.Start is null ? TextMarkerStyle.Disc : TextMarkerStyle.Decimal, StartIndex = Math.Max(1, list.Start ?? 1),
-            Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(tasks ? 4 : 26, 0, 0, 0),
+            MarkerStyle = tasks || zero ? TextMarkerStyle.None : list.Start is null ? TextMarkerStyle.Disc : TextMarkerStyle.Decimal, StartIndex = Math.Max(1, list.Start ?? 1),
+            Margin = new Thickness(0, 4, 0, 4), Padding = new Thickness(tasks || zero ? 4 : 26, 0, 0, 0),
         };
         foreach (var item in list.Items)
         {
@@ -109,10 +111,11 @@ sealed partial class ChatView
             AddBlocks(row.Blocks, item.Blocks, mine, paths);
             if (row.Blocks.Count == 0) row.Blocks.Add(new Paragraph());
             Trim(row.Blocks);
-            if (item.Done is { } done)
+            if (zero) Mark(new Run($"{made.ListItems.Count}. "));
+            else if (item.Done is { } done) Mark(new Run(done ? "☑ " : "☐ ") { FontFamily = new FontFamily("Segoe UI Symbol"), Foreground = B(done ? "textBrush" : "mutedBrush") });
+            void Mark(Run mark)
             {
                 if (row.Blocks.FirstBlock is not Paragraph first) row.Blocks.InsertBefore(row.Blocks.FirstBlock, first = new Paragraph { Margin = new Thickness(0) });
-                var mark = new Run(done ? "☑ " : "☐ ") { FontFamily = new FontFamily("Segoe UI Symbol"), Foreground = B(done ? "textBrush" : "mutedBrush") };
                 if (first.Inlines.FirstInline is { } words) first.Inlines.InsertBefore(words, mark);
                 else first.Inlines.Add(mark);
             }

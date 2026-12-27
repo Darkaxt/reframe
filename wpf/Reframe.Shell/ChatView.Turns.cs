@@ -36,7 +36,7 @@ sealed partial class ChatView
             foreach (var item in items)
                 if (item is not ToolGroupItem group) hash.Add(RuntimeHelpers.GetHashCode(item));
                 else
-                    foreach (var call in group.Calls) hash.Add((RuntimeHelpers.GetHashCode(call), call.IsPending, call.IsError, call.Result?.Length, call.Children.Count));
+                    foreach (var call in group.Calls) hash.Add((RuntimeHelpers.GetHashCode(call), call.Revision));
             hash.Add(-1);
         }
         if (turn.Ask is { } ask) hash.Add(RuntimeHelpers.GetHashCode(ask));
@@ -55,7 +55,7 @@ sealed partial class ChatView
         readonly StackPanel steps = new();
         readonly StackPanel answer = new() { Background = Brushes.Transparent };
         readonly RowList stepList, answerList;
-        object? asked;
+        UserMessageItem? asked;
         bool folded;
         (ChatTurn Turn, bool Last, bool Live) shown;
 
@@ -75,9 +75,9 @@ sealed partial class ChatView
             SetValue(EndedProperty, !live);
             if (turn.Ask is { } message)
             {
-                object look = (message.Text, message.Images.Count, message.Timestamp);
-                if (!look.Equals(asked)) ask.Content = chat.Ask(message);
-                asked = look;
+                // Read again it is another object that says the same.
+                if (asked is not { } was || (was.Text, was.Timestamp, was.Uuid) != (message.Text, message.Timestamp, message.Uuid) || !was.Images.SequenceEqual(message.Images)) ask.Content = chat.Ask(message);
+                asked = message;
             }
             var fold = !last && turn.Steps.Count > 0;
             // The turn ends under your hands: what you selected or typed in stays open.
@@ -116,16 +116,13 @@ sealed partial class ChatView
         // The work is folded away and there is no answer: what failed in it stays in sight.
         if (!openSteps && turn.Answer.Count == 0)
         {
-            var failed = turn.Calls.Where(c => c.IsError).ToList();
-            foreach (var call in failed.TakeLast(5)) list.Add(CallRow(call, "failed:"));
-            if (failed.Count > 5)
-                list.Insert(0, new("failed", failed.Count - 5, () => Note($"{failed.Count - 5} more steps failed before these.")));
+            list.AddRange(turn.Calls.Where(c => c.IsError).Select(c => CallRow(c, "failed:")));
             if (turn.Steps.OfType<AssistantTextItem>().LastOrDefault(a => a.Error is not null) is { } error) list.Add(ErrorRow(error, "failed:"));
         }
         list.AddRange(turn.Answer.Select(ProseRow));
         if (turn.Interrupted) list.Add(new("interrupted", null, () => IconLine("\uE71A", "Interrupted")));
-        else if (!live && turn.Answer.Count == 0 && !turn.WentOn && turn.Steps.Count > 0 && turn.Steps[^1] is not AssistantTextItem { Error: not null }
-            && (turn.Ask is null || ClientCommand.Parse(turn.Ask.Text) is null))
+        else if (!live && turn.Answer.Count == 0 && !turn.WentOn && turn.Steps is not [.., AssistantTextItem { Error: not null }]
+            && (turn.Ask is { } ask ? ClientCommand.Parse(ask.Text) is null && (turn.Steps.Count > 0 || InjectedMessage.Parse(ask.Text) is not { Body: "" }) : turn.Calls.Any()))
             list.Add(new("unanswered", null, () => IconLine("\uE783", "Ended without an answer")));
         if (live) return list;
         if (turn.Answer.Count > 0)
@@ -146,18 +143,19 @@ sealed partial class ChatView
         return list;
     }
 
-    RowList.Row ProseRow(AssistantTextItem item) => new(item.Key, item.Text, () =>
+    RowList.Row ProseRow(AssistantTextItem item) => new("says:" + item.Key, item.Text, () =>
     {
+        var name = Said(thread.Provider() switch { "gemini" => "Gemini", "anthropic" => "Claude", _ => "ChatGPT" }, item.Timestamp);
         var text = Markdown(item.Text);
-        AutomationProperties.SetName(text, Said(thread.Provider() switch { "gemini" => "Gemini", "anthropic" => "Claude", _ => "ChatGPT" }, item.Timestamp));
-        return new Border { Margin = new Thickness(0, 6, 0, 6), Child = text };
+        AutomationProperties.SetName(text, name);
+        return new Message(name) { Margin = new Thickness(0, 6, 0, 6), Children = { text } };
     });
 
     /// <summary>"You, 14:05": how a screen reader names a message.</summary>
     static string Said(string who, string? timestamp) => At(timestamp) is { } at ? $"{who}, {at.LocalDateTime.ToString("t", CultureInfo.CurrentCulture)}" : who;
 
     /// <summary>The row under a message: its time, Copy and Fork. Its room is always there; it shows while the pointer is over
-    /// the message or the focus in the row.</summary>
+    /// the message or the focus anywhere in it.</summary>
     FrameworkElement Actions(FrameworkElement host, string? timestamp, string? uuid, Func<string> text, bool mine)
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, Height = 26, Opacity = 0, HorizontalAlignment = mine ? HorizontalAlignment.Right : HorizontalAlignment.Left };
@@ -172,23 +170,26 @@ sealed partial class ChatView
         row.Children.Add(CopyButton(text, "Copy the message"));
         if (uuid is not null && !thread.Gemini)
             row.Children.Add(Word("Fork", () => thread.Fork(uuid, mine), mine ? "Fork a new thread from before this message, with the message in its box" : "Fork a new thread from here"));
-        void Reveal() => row.Opacity = host.IsMouseOver || row.IsKeyboardFocusWithin ? 1 : 0;
+        void Reveal() => row.Opacity = host.IsMouseOver || host.IsKeyboardFocusWithin ? 1 : 0;
         void Moved(object sender, System.Windows.Input.MouseEventArgs e) => Reveal();
+        void Focused(object sender, DependencyPropertyChangedEventArgs e) => Reveal();
         // The answer's panel outlives the row: it lets go of a row that was replaced.
         row.Loaded += (_, _) =>
         {
             host.MouseEnter -= Moved;
             host.MouseLeave -= Moved;
+            host.IsKeyboardFocusWithinChanged -= Focused;
             host.MouseEnter += Moved;
             host.MouseLeave += Moved;
+            host.IsKeyboardFocusWithinChanged += Focused;
             Reveal();
         };
         row.Unloaded += (_, _) =>
         {
             host.MouseEnter -= Moved;
             host.MouseLeave -= Moved;
+            host.IsKeyboardFocusWithinChanged -= Focused;
         };
-        row.IsKeyboardFocusWithinChanged += (_, _) => Reveal();
         return row;
     }
 
@@ -196,8 +197,9 @@ sealed partial class ChatView
 
     FrameworkElement Ask(UserMessageItem user)
     {
-        var column = new StackPanel { Margin = new Thickness(60, 12, 0, 6), Background = Brushes.Transparent };
-        if (InjectedMessage.Parse(user.Text) is { } injected)
+        var injected = InjectedMessage.Parse(user.Text);
+        var column = new Message(Said(injected?.Title ?? "You", user.Timestamp)) { Margin = new Thickness(60, 12, 0, 6), Background = Brushes.Transparent };
+        if (injected is not null)
         {
             if (injected.Body.Length == 0) return Line("↩ " + injected.Title);
             return Injected(column, user, injected);
@@ -206,7 +208,7 @@ sealed partial class ChatView
         // A picture's mark stands for the picture shown with it.
         var text = command?.Text ?? string.Join("\n", user.Text.Split('\n').Where(l => l != "[image]" && !(user.Images.Count > 0 && l.Trim() is var mark && mark.StartsWith("[Image #", StringComparison.Ordinal) && mark.IndexOf(']') == mark.Length - 1))).Trim();
         var inner = new StackPanel();
-        foreach (var picture in user.Images) inner.Children.Add(Picture(picture, 260, "Picture in your message"));
+        foreach (var picture in user.Images) inner.Children.Add(PictureOf(picture, 260, "Picture in your message"));
         if (text.Length > 0)
         {
             var body = command is not null ? Long(text, MostInput, "textBrush") : Hugging(text);
@@ -274,7 +276,7 @@ sealed partial class ChatView
     {
         ToolGroupItem group => new(group.Key, CallsLook(group), () => new GroupView(this, group), view => ((GroupView)view).Show(group)),
         ToolCallItem call => CallRow(call),
-        ThinkingItem thought => new(item.Key, (thought.Text, going), () => Thought(thought, going), view => ShowThought((FoldRow)view, thought, going)),
+        ThinkingItem thought => new("thinks:" + item.Key, (thought.Text, going), () => Thought(thought, going), view => ShowThought((FoldRow)view, thought, going)),
         AssistantTextItem { Error: not null } error => ErrorRow(error),
         AssistantTextItem prose => ProseRow(prose),
         CompactionItem => new(item.Key, null, () => IconLine("\uE895", "Context automatically compacted")),
@@ -292,7 +294,7 @@ sealed partial class ChatView
         return hash.ToHashCode();
     }
 
-    static (string, string, string?, bool, int) CallLook(ToolCallItem call) => (call.Id, call.Input, call.Result, call.IsError, call.Children.Count);
+    static (string, string, string?, bool, int) CallLook(ToolCallItem call) => (call.Id, call.Input, call.Result, call.IsError, call.Children.Count == 0 ? 0 : call.Revision);
 
     /// <summary>The first words of a text, on one line.</summary>
     static string Start(string text)
@@ -317,7 +319,7 @@ sealed partial class ChatView
         row.Tag = thought.Text;
     }
 
-    RowList.Row ErrorRow(AssistantTextItem item, string where = "") => new(where + item.Key, item.Text, () =>
+    RowList.Row ErrorRow(AssistantTextItem item, string where = "") => new(where + "error:" + item.Key, item.Text, () =>
     {
         var error = ChatError.From(item.Error!, item.Text);
         var row = new FoldRow(this, where + "error:" + item.Key, () => Framed(Long(error.Raw, MostInput)), "\uE783", B("dangerBrush"));
@@ -409,7 +411,7 @@ sealed partial class ChatView
             var code = call.ExitCode is { } exit ? $", exit code {exit}" : "";
             row.Label(Verb(call) + (call.IsPending ? "  …" : ""), call.IsError ? $"✕ failed{code}" + (call.ErrorLine.Length > 0 ? ": " + Start(call.ErrorLine) : "") : null);
         }
-        return new(where + call.Key, CallLook(call), () =>
+        return new(where + "call:" + call.Key, CallLook(call), () =>
         {
             var (glyph, tint) = KindOf(call.Name);
             var row = new FoldRow(this, where + "call:" + call.Key, () => CallBody(call), glyph, tint);
@@ -425,9 +427,15 @@ sealed partial class ChatView
     FrameworkElement CallBody(ToolCallItem call)
     {
         var inner = new StackPanel { Margin = new Thickness(24, 2, 0, 6) };
-        if (call.Diff.Count > 0) inner.Children.Add(DiffCard(call));
-        else if (call.Input.Length > 0) inner.Children.Add(Framed(Long(call.Input, MostInput, "textBrush")));
-        if (call.Diff.Count == 0 || call.IsError) inner.Children.Add(Framed(Long(call.Result ?? "(no result yet)", MostInput, call.IsError ? "textBrush" : "mutedBrush"), "terminalBrush"));
+        FrameworkElement Input() => Framed(Long(call.Input, MostInput, "textBrush"));
+        if (call.Diff.Count > 0)
+        {
+            inner.Children.Add(DiffCard(call));
+            // The lines are the readable part of it: what else was asked for (every place, or one) is in the input.
+            inner.Children.Add(Fold("input:" + call.Key, "The whole input", Input));
+        }
+        else if (call.Input.Length > 0) inner.Children.Add(Input());
+        if (call.Diff.Count == 0 || call.Result is { Length: > 0 }) inner.Children.Add(Framed(Long(call.Result ?? "(no result yet)", MostInput, call.IsError ? "textBrush" : "mutedBrush"), "terminalBrush"));
         if (call.Children.Count > 0)
         {
             inner.Children.Add(Note(call.Children.Count == 1 ? "1 step of the subagent" : $"{call.Children.Count} steps of the subagent"));
