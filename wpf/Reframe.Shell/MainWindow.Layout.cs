@@ -45,6 +45,8 @@ sealed class TileView
     public TerminalBehaviour? Behaviour { get; init; }
     /// <summary>Shows the Chat view (true) or the terminal; null for a tile without a running session.</summary>
     public Action<bool>? SetChat { get; set; }
+    /// <summary>Whether its Chat view, shown or not, holds a message the user did not send.</summary>
+    public Func<bool>? HasUnsent { get; init; }
 }
 
 public partial class MainWindow
@@ -471,9 +473,11 @@ public partial class MainWindow
         body.Children.Add(content);
         // Chat / Terminal: the same session, read from its transcript (ChatView); the terminal keeps running underneath.
         Action<bool>? setChat = null;
+        Func<bool>? hasUnsent = null;
         if (control is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
         {
             ChatView? chat = null;
+            hasUnsent = () => chat?.HasUnsent() == true;
             var chatToggle = new Button
             {
                 Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Show the conversation as a chat",
@@ -543,7 +547,7 @@ public partial class MainWindow
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
-            SetChat = setChat, Model = model, Client = client,
+            SetChat = setChat, HasUnsent = hasUnsent, Model = model, Client = client,
         };
         ShowBackground(background, dot, sessionId);
         ShowModel(model, sessionId);

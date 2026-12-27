@@ -73,6 +73,7 @@ public static class StateJson
             Opt(o, "used", s.Used);
             Opt(o, "openedBy", s.OpenedBy);
             Opt(o, "runOf", s.RunOf);
+            Opt(o, "idleEndedAt", s.IdleEndedAt);
             Opt(o, "sidebarParent", s.SidebarParent);
             Opt(o, "awaitsReport", s.AwaitsReport);
             if (s.ReportWaits is { Count: > 0 } waits) o["reportWaits"] = new JsonArray(waits.Select(ReportWait).ToArray());

@@ -130,6 +130,9 @@ sealed partial class ShellController
         if (kind == Broadcast.Pause)
             foreach (var target in targets) SetPaused(target.SessionId, true, "Pause");
         var typed = targets.Where(t => !t.Quiet).ToList();
+        // The user's own words: a scheduled run's thread is theirs from now on.
+        if (kind == Broadcast.Custom)
+            foreach (var target in typed) TakenOver(target.SessionId);
         var sent = await Task.WhenAll(typed.Select(target => TypeIntoAsync(target.SessionId, text, target.Interrupt, queued: false)));
         var reached = sent.Count(s => s);
         System.Diagnostics.Trace.WriteLine($"broadcast: {kind} sent to {reached} of {typed.Count} threads{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");

@@ -214,6 +214,7 @@ public static class StateParser
         s.Used = o.OptBool("used");
         s.OpenedBy = o.OptStr("openedBy");
         s.RunOf = o.OptStr("runOf");
+        s.IdleEndedAt = o.OptNum("idleEndedAt");
         s.SidebarParent = o.OptStr("sidebarParent");
         s.AwaitsReport = o.OptBool("awaitsReport");
         s.ReportWaits = o.OptArray("reportWaits", ReadReportWait);

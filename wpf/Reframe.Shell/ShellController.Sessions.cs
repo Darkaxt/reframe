@@ -596,16 +596,22 @@ sealed partial class ShellController
             return await Task.Run(() => ClaudeRegistry.Running(home).FirstOrDefault(e => e.SessionId == record.ClaudeSessionId && !own.Contains(e.Pid)))
                 is { } entry ? new Elsewhere(entry, null, home) : null;
         }
-        if (Services is not { } services || !services.Offers("wsl")) return null;
-        var running = await services.WslRunningAsync();
-        if (!running.Any(d => string.Equals(d, where.Distro, StringComparison.OrdinalIgnoreCase))) return null;
-        if (await services.WslInfoAsync(where.Distro) is not { Claude: not null, ClaudeHome: { } linuxHome }) return null;
-        var wslHome = WslSource.WindowsPath(where.Distro, linuxHome, WslShare);
+        if (await WslHomeAsync(where.Distro) is not { } wslHome || Services is not { } services) return null;
         var last = (int)(record.LinuxPid ?? 0);
         var entries = await WithTimeout(Task.Run(() => ClaudeRegistry.Entries(wslHome)), new List<RunningClaude>());
         foreach (var entry in entries.Where(e => e.SessionId == record.ClaudeSessionId && e.Pid != last))
             if (await WithTimeout(services.WslIsClaudeAsync(where.Distro, entry.Pid), false)) return new Elsewhere(entry, where.Distro, wslHome);
         return null;
+    }
+
+    /// <summary>Claude Code's home in a WSL distribution, as Windows reaches it; null when it has none or does not run
+    /// (asking one that does not would start it).</summary>
+    async Task<string?> WslHomeAsync(string distro)
+    {
+        if (Services is not { } services || !services.Offers("wsl")) return null;
+        var running = await services.WslRunningAsync();
+        if (!running.Any(d => string.Equals(d, distro, StringComparison.OrdinalIgnoreCase))) return null;
+        return await services.WslInfoAsync(distro) is { Claude: not null, ClaudeHome: { } home } ? WslSource.WindowsPath(distro, home, WslShare) : null;
     }
 
     /// <summary>stopOutside: ends the claude the way its user would (in WSL as a signal, as from Ctrl+C); whether it went.</summary>
@@ -698,6 +704,11 @@ sealed partial class ShellController
         Synthetic.Remove(record.Id);
         Log($"session start: {record.Id} {plan.Mode} in {plan.Cwd}");
         idleClock.Used(record.Id, DateTimeOffset.Now);
+        if (record.IdleEndedAt is not null)
+        {
+            record.IdleEndedAt = null;
+            Save();
+        }
         await connection.SpawnAsync(SpawnPlans.Spawn(record.Id, instance, plan, State.Preferences.Terminal));
         AwaitToolsForFirstPrompt(record, requested);
         SessionChanged(record.Id);

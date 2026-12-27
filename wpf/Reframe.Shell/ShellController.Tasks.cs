@@ -293,7 +293,8 @@ sealed partial class ShellController
     /// one starting, failed to start (its tile says why) or about to be resumed; messages held for it are dropped.</summary>
     void DeleteFinishedRuns()
     {
-        if (Quitting || Fixture is not null || !Writable) return;
+        // Behind another batch it would wait on this look at them: a later sweep looks anew.
+        if (Quitting || Fixture is not null || !Writable || ChatBatchRunning) return;
         if (State.Windows.FirstOrDefault() is not { } home || windows.GetValueOrDefault(home.Id) is not { } shown) return;
         var waiting = pendingRuns.Values.Select(r => r.Task.TargetThreadId).ToHashSet();
         var done = State.Sessions.Values.Where(r => !runThreadsDeleted.Contains(r.Id) && ScheduledTasks.IsRunThread(r, tasks)
@@ -337,7 +338,7 @@ sealed partial class ShellController
             {
                 if (Runs(id) || startsPending.Contains(id) || startErrors.ContainsKey(id) || waiting.Contains(id)) continue;
                 if (!State.Sessions.TryGetValue(id, out var record) || record.Lifecycle != "open") continue;
-                var since = endedAt.TryGetValue(id, out var at) ? at : (long)record.LastActiveAt;
+                var since = endedAt.TryGetValue(id, out var at) ? at : (long)(record.IdleEndedAt ?? record.LastActiveAt);
                 if (since <= 0 || since > limit) continue;
                 Trace.WriteLine($"closing: {id} ended more than {hours} h ago");
                 EndSession(window.Id, id, closeIfEmpty: false);
@@ -1003,6 +1004,8 @@ sealed partial class ShellController
             await view.InputAsync("\r");
             beforeEnter = false;
             WriteEntered();
+            // A slash command (/goal) may only now start a turn.
+            idleClock.Used(sessionId, DateTimeOffset.Now);
             if (!idle) return Typed.Yes;
             for (var attempt = 1; ; attempt++)
             {

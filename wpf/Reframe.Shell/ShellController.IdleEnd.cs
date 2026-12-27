@@ -14,36 +14,70 @@ sealed partial class ShellController
 
     readonly IdleClock idleClock = new();
 
+    /// <summary>The threads whose transcript is being read (<see cref="LookAsync"/>).</summary>
+    readonly HashSet<string> looking = [];
+
     void EndIdle()
     {
         if (Quitting || Fixture is not null || !Writable) return;
         idleClock.Keep(Runs);
-        var now = DateTimeOffset.Now;
         foreach (var record in State.Sessions.Values.ToList())
+            if (IdleTooLong(record) is not null && looking.Add(record.Id)) _ = LookAsync(record, HostSessions[record.Id]);
+    }
+
+    /// <summary>The minutes after which the thread is ended, when it has been idle that long (or for a time not known yet)
+    /// and nothing needs it; else null.</summary>
+    int? IdleTooLong(SessionRecord record)
+    {
+        var (id, now) = (record.Id, DateTimeOffset.Now);
+        if (!Runs(id) || Synthetic.Contains(id) || clientMoving.Contains(id) || !HostSessions.ContainsKey(id)) return null;
+        if (InUse(id, record) is not null || StillExpects(id, record))
         {
-            var id = record.Id;
-            if (!Runs(id) || Synthetic.Contains(id) || clientMoving.Contains(id) || !HostSessions.TryGetValue(id, out var hosted)) continue;
-            if (InUse(id, record) is not null || StillExpects(id, record))
+            idleClock.Used(id, now);
+            return null;
+        }
+        // A new_chat run's own thread has nothing more to do after its run.
+        var minutes = ScheduledTasks.IsRunThread(record, tasks) ? RunThreadIdle : State.Preferences.EndAfterRun;
+        var wait = TimeSpan.FromMinutes(minutes);
+        return minutes <= 0 || idleClock.IdleFor(id, now) < wait || InputGuard.LastUserKey(id) is { } key && now - key < wait ? null : minutes;
+    }
+
+    /// <summary>Reads what only the transcript tells before the thread is ended: when it was last used, when Reframe has not
+    /// seen that itself, whether anything was said in it (else it could not be resumed), and whether it waits on a wake-up.
+    /// One whose transcript cannot be read stays. Everything else is looked at again afterwards.</summary>
+    async Task LookAsync(SessionRecord record, HostSession hosted)
+    {
+        var id = record.Id;
+        try
+        {
+            var (used, wake) = await TranscriptNowAsync(record, hosted.Pid);
+            if (Quitting || !Runs(id) || HostSessions.GetValueOrDefault(id)?.Instance != hosted.Instance) return;
+            var now = DateTimeOffset.Now;
+            if (wake is not null && WakeupOf(id) is null)
             {
-                idleClock.Used(id, now);
-                continue;
+                wakeups[id] = wake;
+                WakeupsChanged(id);
+                ScheduleWakeupExpiry();
             }
-            var key = InputGuard.LastUserKey(id);
-            // A new_chat run's own thread has nothing more to do after its run.
-            var minutes = ScheduledTasks.IsRunThread(record, tasks) ? RunThreadIdle : State.Preferences.EndAfterRun;
-            var wait = TimeSpan.FromMinutes(minutes);
-            if (minutes <= 0 || idleClock.IdleFor(id, () => LastUsed(record, hosted), now) < wait || key is { } at && now - at < wait) continue;
-            // Nothing was said in it yet: it could not be resumed. (A WSL thread's transcript is not looked for.)
-            if (WslPaths.Parse(record.Cwd, WslShare) is null && TranscriptOf(record) is null)
-            {
-                idleClock.Used(id, now);
-                continue;
-            }
+            if (used is { } at) idleClock.Start(id, at, now);
+            else idleClock.Used(id, now);
+            if (IdleTooLong(record) is not { } minutes) return;
             TaskLog($"ending {id}: idle for {minutes} min");
+            // Kept in the state: a reload shows its card again instead of starting it.
+            record.IdleEndedAt = Now();
+            Save();
             // Disposed in the host (which then reports no exit); the shell takes it as one, so the tile keeps its card.
             EndInHost(id, hosted);
             Exited(id);
             foreach (var window in windows.Values) window.HostStatusChanged(id);
+        }
+        catch (Exception e)
+        {
+            TaskLog($"{id}: not ended: {e.Message}");
+        }
+        finally
+        {
+            looking.Remove(id);
         }
     }
 
@@ -51,8 +85,9 @@ sealed partial class ShellController
     string? InUse(string id, SessionRecord record) =>
         StatusOf(id) is var status && status != "idle" ? status
         : startsPending.Contains(id) || AwaitsFirstPrompt(id) ? "starting"
-        : InputGuard.UserOwns(id) ? "the user writes in it"
-        : JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
+        : InputGuard.UserOwns(id) || windows.Values.Any(w => w.HasUnsent(id)) ? "the user writes in it"
+        // Being typed in right now (a goal, a model change, a broadcast), or waiting for its turn to be.
+        : InputGuard.Held(id) || !InputGuard.Free(id) || JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
         : HistoryBusy.Contains(record.ClaudeSessionId) ? "its history is being moved"
         : windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
         : null;
@@ -60,27 +95,40 @@ sealed partial class ShellController
     /// <summary>Idle, but something is still to come that only a running thread gets: its wake-up, the Continue after a
     /// pause, or the report of a thread at work (one that ended is given it only when it next starts).</summary>
     bool StillExpects(string id, SessionRecord record) =>
-        WakeupOf(id) is not null || record.PausedAt is not null
+        WakeupOf(id) is not null || carriedWakeups.ContainsKey(id) || record.PausedAt is not null
         || State.Sessions.Values.Any(child => child.ReportWaits is { Count: > 0 } waits && child.Id != id && Runs(child.Id)
             && waits.Any(w => (w.To ?? SidebarDrop.ShownParent(child, State.Sessions)) == id));
 
-    /// <summary>When a thread that ran before Reframe started was last at work: its transcript's last write, or the start
-    /// of its client (resumed, and nothing said since).</summary>
-    DateTimeOffset? LastUsed(SessionRecord record, HostSession hosted)
+    /// <summary>When the thread was last at work as its transcript tells (its last write, or the start of its client when
+    /// that is later: resumed, and nothing said since), and the wake-up it waits on. No time when nothing was said in it
+    /// or its transcript cannot be read, in WSL also when its distribution does not answer.</summary>
+    async Task<(DateTimeOffset? Used, Wakeup? Wake)> TranscriptNowAsync(SessionRecord record, int pid)
     {
-        DateTimeOffset? used = null;
-        try
+        var (gemini, conversation) = (record.Launch.Provider == "gemini", record.ClaudeSessionId);
+        var home = ClaudeRegistry.Home();
+        if (!gemini && WslPaths.Parse(record.Cwd, WslShare) is { } where)
         {
-            if (TranscriptOf(record) is not { } file || !File.Exists(file)) return null;
-            used = File.GetLastWriteTimeUtc(file);
-            using var client = Process.GetProcessById(hosted.Pid);
-            if (new DateTimeOffset(client.StartTime) is var started && started > used) used = started;
+            if (await WslHomeAsync(where.Distro) is not { } there) return (null, null);
+            home = there;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+        return await WithTimeout(System.Threading.Tasks.Task.Run(() => Read()), (null, null));
+
+        (DateTimeOffset?, Wakeup?) Read()
         {
-            return used;
+            try
+            {
+                if ((gemini ? Antigravity.TranscriptFile(conversation) : ClaudeRegistry.TranscriptFile(home, conversation)) is not { } file) return (null, null);
+                using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) { }
+                DateTimeOffset used = File.GetLastWriteTimeUtc(file);
+                using (var client = Process.GetProcessById(pid))
+                    if (new DateTimeOffset(client.StartTime) is var started && started > used) used = started;
+                return (used, gemini ? null : Wakeups.FromTranscript(file, DateTimeOffset.Now));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
+            {
+                return (null, null);
+            }
         }
-        return used;
     }
 
     /// <summary>A shown terminal was fitted to its tile: threads started from now on, in view or not, start at its size.</summary>

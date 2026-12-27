@@ -123,6 +123,9 @@ public sealed class SessionRecord : StateObject
     /// <summary>The new_chat task that started it for one run: it is deleted after that run (<see cref="ScheduledTasks.IsRunThread"/>).
     /// Null for any other thread, and from when the user writes in it: it is theirs then, and stays.</summary>
     public string? RunOf { get; set; }
+    /// <summary>When "End idle threads after" ended it (ms since the epoch), until it starts again: a start of Reframe
+    /// does not resume it.</summary>
+    public double? IdleEndedAt { get; set; }
     /// <summary>Where the sidebar lists it, set by dragging its row: null under <see cref="OpenedBy"/>, "" at the top level,
     /// or a thread's id. Display only: who owns it stays <see cref="OpenedBy"/>.</summary>
     public string? SidebarParent { get; set; }

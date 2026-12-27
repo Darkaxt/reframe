@@ -240,6 +240,8 @@ sealed partial class ShellController
         // Before anything can type into a session (the overview, the tasks, a hook from the host): the prompts the user
         // left unsent stay theirs.
         RestoreUnsentDrafts();
+        // The wake-ups they wait on: the host's statuses came before their records were known.
+        foreach (var id in HostStatus.Keys.ToList()) WakeupStatusChanged(id);
         await ConfigureOverviewAsync(services, connection);
         // The host's sessions that reframe's state does not know (started by a test or another client) are listed too.
         foreach (var session in HostSessions.Values.Where(s => !State.Sessions.ContainsKey(s.SessionId)))
@@ -278,7 +280,8 @@ sealed partial class ShellController
                 if (HostSessions.TryGetValue(changed.SessionId, out var hosted)) HostSessions[changed.SessionId] = hosted with { ClaudeSessionId = conversation };
                 Save();
             }
-            if (changed.Status != "idle") idleClock.Used(changed.SessionId, DateTimeOffset.Now);
+            // The moment it turns idle counts too, not the last look at it while it worked (the computer may have slept since).
+            if (changed.Status != "idle" || before is { Status: not "idle" }) idleClock.Used(changed.SessionId, DateTimeOffset.Now);
             TaskActivityChanged(changed.SessionId);
             ReportStatusChanged(changed.SessionId);
             SyncGoals();

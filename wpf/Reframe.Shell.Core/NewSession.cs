@@ -288,7 +288,7 @@ public static partial class NewSession
 
     /// <summary>resumeSessions (src/main/app.ts start): of the open sessions, those in a window that the host does not
     /// run any more (after a reboot, say) are resumed; those the host still runs are only attached; open ones in no
-    /// window are ended. Host sessions reframe's state does not know (<paramref name="synthetic"/>) are left alone.</summary>
+    /// window are ended. One ended because it was idle keeps its tile and its card. Host sessions reframe's state does not know (<paramref name="synthetic"/>) are left alone.</summary>
     public static (List<string> Resume, List<string> Ended) AtStart(IEnumerable<SessionRecord> sessions, Func<string, bool> inWindow,
         Func<string, bool> hostRuns, ISet<string> synthetic)
     {
@@ -298,7 +298,7 @@ public static partial class NewSession
         {
             if (record.Lifecycle != "open" || synthetic.Contains(record.Id)) continue;
             if (!inWindow(record.Id)) ended.Add(record.Id);
-            else if (!hostRuns(record.Id)) resume.Add(record.Id);
+            else if (!hostRuns(record.Id) && record.IdleEndedAt is null) resume.Add(record.Id);
         }
         return (resume, ended);
     }
