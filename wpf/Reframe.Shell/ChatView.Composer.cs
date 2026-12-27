@@ -24,8 +24,9 @@ sealed partial class ChatView
         var placeholder = new TextBlock { Text = "Message this session  ·  Enter sends, Shift+Enter adds a line", Foreground = B("mutedBrush"), FontSize = 14, IsHitTestVisible = false, Margin = new Thickness(8, 8, 0, 0) };
         input.TextChanged += (_, _) => placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
         var status = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
-        // A message only recalled from the history is not a draft; what was being written before it is.
-        HasUnsent = () => historyAt >= 0 && input.Text == recalled ? unsent.Trim().Length > 0 : input.Text.Trim().Length > 0;
+        // A message only recalled from the history is not a draft; what was being written before it is, whatever became of the recalled one.
+        HasUnsent = () => historyAt >= 0 && unsent.Trim().Length > 0
+            || (historyAt < 0 || input.Text != recalled) && input.Text.Trim().Length > 0;
         async Task Send()
         {
             var text = input.Text.Trim();
