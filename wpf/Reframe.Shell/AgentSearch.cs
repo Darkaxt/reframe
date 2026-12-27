@@ -8,6 +8,40 @@ namespace Reframe.Shell;
 
 static class AgentSearch
 {
+    public static string Render(string result)
+    {
+        try
+        {
+            if (JsonNode.Parse(result) is not JsonObject data || data["sources"] is not JsonArray sources)
+                return result;
+            var seconds = (double?)data["durationSeconds"] ?? 0;
+            var duration = seconds >= 1 ? $"{seconds:F0}s" : $"{seconds * 1000:F0}ms";
+            var lines = new List<string> { $"{data["provider"]} · {data["searches"]} search(es) in {duration} · {sources.Count} results" };
+            if (data["calls"] is JsonArray calls)
+                foreach (var call in calls.OfType<JsonObject>())
+                    lines.Add($"{call["id"]} · \"{call["query"]}\" · {call["found"]} results");
+            if (data["notes"] is JsonArray notes)
+                foreach (var note in notes) lines.Add(note?.ToString() ?? "");
+            if (data["message"] is { } message) lines.Add(message.ToString());
+            foreach (var source in sources.OfType<JsonObject>())
+            {
+                lines.Add($"\n{source["title"]}\n{source["url"]}");
+                if (source["description"] is { } description) lines.Add(description.ToString());
+            }
+            if (data["truncated"]?.ToString() == "true") lines.Add("Additional results omitted.");
+            if (data["commentary"] is JsonArray { Count: > 0 } claims)
+            {
+                lines.Add("\nProvider commentary");
+                foreach (var claim in claims) lines.Add(claim?.ToString() ?? "");
+            }
+            return string.Join("\n", lines);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or InvalidOperationException or FormatException)
+        {
+            return result;
+        }
+    }
+
     public static bool IsCommand(string text)
     {
         var line = text.TrimStart();

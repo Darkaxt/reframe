@@ -57,6 +57,11 @@ impl Snapshot {
         if layer.get("disableAllHooks").is_some_and(|v| v != false) {
             return Err("Hook execution disabled in settings; cannot enable enforcement hooks".into());
         }
+        if explicit {
+            // Only project-independent, explicitly enabled settings may override routes.
+            // Never install them into the process environment or render them in approval.
+            self.config["searchSettings"] = crate::search::trusted_options(&layer["env"]);
+        }
         if explicit && layer.get("skipWebFetchPreflight").is_some() {
             self.config["skipWebFetchPreflight"] = json!(layer["skipWebFetchPreflight"]
                 .as_bool()

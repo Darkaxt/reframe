@@ -10,6 +10,7 @@ mod wire;
 pub(super) use controls::command;
 pub(super) use dispatch::{invoke, schema};
 mod route;
+pub(super) use route::trusted_options;
 use route::{Config, Outcome, Request};
 
 type Result<T> = std::result::Result<T, String>;
@@ -86,6 +87,16 @@ impl Query {
                 || matches("grounding-api-redirect.google.com")
                 || matches("t.co")
                 || matches("bit.ly")
+                || (matches("duckduckgo.com") && url.path().to_string().trim_matches('/').eq_ignore_ascii_case("l"))
+                || url.query().is_some_and(|query| {
+                    query.to_string().split('&').any(|pair| {
+                        let key = pair.split('=').next().unwrap_or_default();
+                        matches!(
+                            key.to_ascii_lowercase().as_str(),
+                            "uddg" | "url" | "redirect" | "redirect_url" | "target"
+                        )
+                    })
+                })
                 || url
                     .path()
                     .to_string()
@@ -107,6 +118,14 @@ struct Evidence {
     claims: Vec<String>,
     excluded: bool,
     searches: usize,
+    calls: Vec<SearchCall>,
+}
+
+#[derive(Debug)]
+struct SearchCall {
+    id: String,
+    query: String,
+    sources: std::ops::Range<usize>,
 }
 
 impl Evidence {
@@ -242,6 +261,9 @@ mod tests {
         assert_eq!(e.claims, ["safe"]);
         assert_eq!(e.hits, [json!({"url":"https://ok.test/a#b","title":"ok.test"})]);
         assert!(e.excluded);
+        assert!(q
+            .source("https://duckduckgo.com/l/?uddg=https%3A%2F%2Fbad.test")
+            .is_none());
         assert!(q.source("https://notbad.test/").is_some());
         assert!(q.source("https://bad.test@ok.test/").is_none());
     }

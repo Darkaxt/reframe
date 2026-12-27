@@ -57,6 +57,7 @@ impl Resolver for Public {
 
 pub(crate) struct Client {
     agent: ureq::Agent,
+    pub(crate) stop: interrupt::Stop,
     cancel: Arc<AtomicBool>,
 }
 impl Client {
@@ -76,7 +77,7 @@ impl Client {
         headers: &[(String, String)],
         body: Option<&str>,
         until: Instant,
-    ) -> Result<(u16, Vec<u8>)> {
+    ) -> Result<Response<Body>> {
         let timeout = self.remaining(until)?;
         let response = if let Some(data) = body {
             let mut request = self.agent.post(url);
@@ -92,11 +93,13 @@ impl Client {
             request.config().timeout_global(Some(timeout)).build().call()
         }
         .map_err(|_| "Search connection failed or address blocked; outcome uncertain, not replayed")?;
+        Ok(response)
+    }
+    pub(crate) fn search_body(&self, response: Response<Body>, until: Instant) -> Result<Vec<u8>> {
         self.remaining(until)?;
-        let status = response.status().as_u16();
         let bytes = read(response, MAX_BYTES).map_err(|_| "Incomplete, encoded or oversized search response")?;
         self.remaining(until)?;
-        Ok((status, bytes))
+        Ok(bytes)
     }
     fn with_resolver(cancel: Arc<AtomicBool>, resolver: impl Resolver) -> Self {
         let config = ureq::Agent::config_builder()
@@ -113,8 +116,9 @@ impl Client {
             .timeout_resolve(Some(Duration::from_secs(10)))
             .timeout_connect(Some(Duration::from_secs(10)))
             .build();
-        let agent = interrupt::Stop::from_flag(cancel.clone()).with_resolver(config, resolver);
-        Self { agent, cancel }
+        let stop = interrupt::Stop::from_flag(cancel.clone());
+        let agent = stop.with_resolver(config, resolver);
+        Self { agent, cancel, stop }
     }
     // Only the operator's endpoint may be internal; this client never takes a page URL as a request target.
     pub(super) fn renderer(cancel: Arc<AtomicBool>, url: &str) -> Result<Self> {

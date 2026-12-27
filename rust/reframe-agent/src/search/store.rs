@@ -40,6 +40,10 @@ pub(super) fn read() -> Result<Value> {
 }
 
 pub(super) fn update<T>(dir: &Path, change: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
+    locked_update(dir, false, change)
+}
+
+fn locked_update<T>(dir: &Path, settling: bool, change: impl FnOnce(&mut Value) -> Result<T>) -> Result<T> {
     fs::create_dir_all(dir).map_err(|_| "Cannot create search settings directory")?;
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -47,8 +51,13 @@ pub(super) fn update<T>(dir: &Path, change: impl FnOnce(&mut Value) -> Result<T>
         .write(true)
         .open(dir.join("search.lock"))
         .map_err(|_| "Cannot open search settings lock")?;
-    lock.try_lock_exclusive()
-        .map_err(|_| "Search settings busy; no change made")?;
+    // A competing reservation may fail closed; a definite response must retire its ID.
+    if settling {
+        lock.lock_exclusive()
+    } else {
+        lock.try_lock_exclusive()
+    }
+    .map_err(|_| "Search settings busy; no change made")?;
     let path = dir.join("search.dpapi");
     let mut state = load(&path)?;
     let value = change(&mut state)?;
@@ -203,7 +212,7 @@ impl Reservation {
     }
     // Only settle after a definite response. Failure to settle remains conservatively charged.
     pub(super) fn settle(self) -> Result<()> {
-        update(&self.dir, |state| {
+        locked_update(&self.dir, true, |state| {
             let now = OffsetDateTime::now_utc().unix_timestamp();
             check_clock(&mut state["usage"], now)?;
             let ledger = &mut state["usage"][&self.name];

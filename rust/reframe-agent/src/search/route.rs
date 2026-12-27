@@ -83,19 +83,40 @@ pub(super) fn key_name(mode: &str) -> String {
     }
 }
 
-impl Config {
-    pub fn load(provider: &Provider) -> Result<Self> {
-        let saved = store::read()?;
-        let mut env = HashMap::new();
-        for name in OPTIONS
+fn option_names() -> impl Iterator<Item = String> {
+    OPTIONS.iter().map(|s| s.to_string()).chain(
+        MODES
             .iter()
-            .map(|s| s.to_string())
-            .chain(MODES.iter().map(|s| key_name(s)))
-        {
-            if let Ok(value) = std::env::var(&name) {
+            .filter(|s| !matches!(**s, "auto" | "ddg" | "native"))
+            .map(|s| key_name(s)),
+    )
+}
+
+pub(crate) fn trusted_options(layer: &Value) -> Value {
+    let mut result = json!({});
+    for key in option_names() {
+        if let Some(value) = layer[&key].as_str() {
+            result[key] = json!(value);
+        }
+    }
+    result
+}
+
+impl Config {
+    pub fn load(session: &Session) -> Result<Self> {
+        let provider = &session.provider;
+        let mut saved = store::read()?;
+        let mut env = HashMap::new();
+        let mut explicit = Vec::new();
+        for name in option_names() {
+            if let Some(value) = session.search_settings[&name].as_str() {
+                explicit.push(name.clone());
+                env.insert(name, value.to_owned());
+            } else if let Ok(value) = std::env::var(&name) {
                 env.insert(name, value);
             }
         }
+        saved["explicitOptions"] = json!(explicit);
         if !env.contains_key("WEB_GEMINI_API_KEY") && saved["keys"]["WEB_GEMINI_API_KEY"].is_null() {
             if let Ok(value) = std::env::var("GEMINI_API_KEY") {
                 env.insert("WEB_GEMINI_API_KEY".into(), value);
@@ -120,12 +141,18 @@ impl Config {
     }
     pub fn key(&self, name: &str) -> &str {
         let var = key_name(name);
-        self.env
+        let key = self
+            .env
             .get(&var)
             .map(String::as_str)
             .or_else(|| self.saved["keys"][&var].as_str())
             .unwrap_or_default()
-            .trim()
+            .trim();
+        if matches!(key.to_ascii_lowercase().as_str(), "null" | "undefined" | "sua_chave") {
+            ""
+        } else {
+            key
+        }
     }
     pub fn number(&self, name: &str, default: u64, max: u64) -> u64 {
         self.get(name)
@@ -151,12 +178,22 @@ impl Config {
     }
     pub fn local_ollama(&self) -> Option<&str> {
         let explicit = self.get("OLLAMA_BASE_URL");
-        if !explicit.is_empty() {
-            return Some(explicit);
-        }
-        let base = self.base();
+        let base = if explicit.is_empty() { self.base() } else { explicit };
         let uri = URI::try_from(base).ok()?;
         let host = uri.host()?.to_string().to_ascii_lowercase();
+        if host.is_empty()
+            || !matches!(uri.scheme().as_str(), "http" | "https")
+            || uri.username().is_some()
+            || uri.password().is_some()
+            || uri.fragment().is_some()
+            || uri.query().is_some()
+            || base.contains('\\')
+        {
+            return None;
+        }
+        if !explicit.is_empty() {
+            return Some(base);
+        }
         let marked = self.get("OPENCLAUDE_PROVIDER_ROUTE_ID").eq_ignore_ascii_case("ollama")
             || uri.port() == Some(11434)
             || host.split('.').any(|s| s == "ollama")
@@ -190,7 +227,18 @@ impl Config {
         }
     }
     pub fn toolbox_key(&self) -> Result<String> {
-        let canonical = self.base().trim_end_matches('/') == "https://api.aimlapi.com/v1";
+        let canonical = URI::try_from(self.base()).is_ok_and(|uri| {
+            uri.scheme().as_str().eq_ignore_ascii_case("https")
+                && uri
+                    .host()
+                    .is_some_and(|h| h.to_string().eq_ignore_ascii_case("api.aimlapi.com"))
+                && matches!(uri.port(), None | Some(443))
+                && uri.username().is_none()
+                && uri.password().is_none()
+                && uri.query().is_none()
+                && uri.fragment().is_none()
+                && matches!(uri.path().to_string().as_str(), "/v1" | "/v1/")
+        });
         if self.get("OPENCLAUDE_PROVIDER_ROUTE_ID") == "aimlapi" && !self.base().is_empty() && !canonical {
             return Err("Refusing proxy credentials for Toolbox".into());
         }

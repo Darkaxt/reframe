@@ -98,7 +98,8 @@ fn actual_dispatch_stops_on_grounding_denial_or_uncertainty_and_only_spends_conf
             .collect();
         let mut ui = Review::default();
         let mut sent = Vec::new();
-        let result = run(&ctx, requests, &mut ui, |r, _| {
+        let result = run(&ctx, requests, &mut ui, |r, _, uncertain| {
+            *uncertain = case == "uncertain";
             sent.push(r.name);
             let (code, data) = match r.name {
                 "gemini" => {
@@ -144,6 +145,11 @@ fn actual_dispatch_stops_on_grounding_denial_or_uncertainty_and_only_spends_conf
         assert_eq!(sent, expected, "{case}");
         assert!(ui.progress.iter().all(|e| e["tool_use_id"] == "one"));
         assert!(!format!("{result:?}").contains("synthetic-"));
+        let pending = store::update(dir.path(), |v| {
+            Ok(v["usage"]["gemini"]["pending"].as_object().unwrap().len())
+        })
+        .unwrap();
+        assert_eq!(pending, usize::from(case == "uncertain"), "{case}");
         if matches!(case, "denied" | "cancelled" | "uncertain") {
             assert!(result.is_err());
             continue;
@@ -151,11 +157,41 @@ fn actual_dispatch_stops_on_grounding_denial_or_uncertainty_and_only_spends_conf
         let text = result.unwrap();
         assert!(!text.contains("denied.test"));
         let data: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(data["searches"], 1);
         assert_eq!(data["provider"], *expected.last().unwrap());
         assert_eq!(data["sources"][0]["url"], "https://ok.test/");
         if expected.contains(&"brave") {
             assert!(store::Reservation::take(dir.path(), "brave", &cfg.saved).is_err());
         }
+    }
+}
+
+#[test]
+fn reject_private_header_values_before_clipping_or_decoding() {
+    let cfg = config("custom");
+    let mut req = Request::new("custom", "https://example.test/", &cfg);
+    req.header("Authorization", "Token synthetic-canary");
+    let body = format!(r#"{{"title":"{}synthetic-\u0063anary"}}"#, "a".repeat(508));
+    assert!(reject_echo(&req, &cfg, body.as_bytes()).is_err());
+    assert!(reject_echo(&req, &cfg, b"normal result").is_ok());
+}
+
+#[test]
+fn local_endpoint_and_toolbox_eligibility_are_independent() {
+    let mut cfg = config("ollama");
+    cfg.env.insert("OLLAMA_BASE_URL".into(), "invalid".into());
+    cfg.env.insert("OLLAMA_API_KEY".into(), "undefined".into());
+    assert!(cfg.chain().is_err());
+    cfg.env.insert("OLLAMA_API_KEY".into(), "hosted".into());
+    assert_eq!(cfg.chain().unwrap(), ["ollama"]);
+    cfg.env.insert("OPENCLAUDE_PROVIDER_ROUTE_ID".into(), "aimlapi".into());
+    cfg.env.insert("AIMLAPI_API_KEY".into(), "fixture".into());
+    for (url, ready) in [
+        ("https://API.AIMLAPI.COM:443/v1/", true),
+        ("https://api.aimlapi.com/v1//", false),
+    ] {
+        cfg.env.insert("OPENAI_BASE_URL".into(), url.into());
+        assert_eq!(cfg.ready("aimlapi"), ready);
     }
 }
 

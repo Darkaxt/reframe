@@ -1346,7 +1346,8 @@ sealed partial class ChatView : Border
             if (call.SearchQuery is { } query)
                 inner.Children.Add(MetaRow(null, query, HorizontalAlignment.Left, "Copy query"));
             var result = call.Result ?? "(no result yet)";
-            var shown = result.Length > MaxResult ? result[..MaxResult] + "\n… " + (result.Length - MaxResult) + " more characters" : result;
+            var shown = call.SearchQuery is not null ? AgentSearch.Render(result) :
+                result.Length > MaxResult ? result[..MaxResult] + "\n… " + (result.Length - MaxResult) + " more characters" : result;
             if (call.Diff.Count > 0)
             {
                 inner.Children.Add(DiffCard(call));

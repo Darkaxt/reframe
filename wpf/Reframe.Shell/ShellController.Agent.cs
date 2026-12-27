@@ -21,6 +21,7 @@ sealed partial class ShellController
         foreach (var window in windows.Values) window.ModelChanged(id);
     }
 
+    readonly Dictionary<string, string> searchProgress = [];
     readonly Dictionary<string, string> agentPreviews = [];
     readonly Dictionary<string, string> jobNotices = [];
     readonly Dictionary<string, string> taskWaits = [];
@@ -29,6 +30,7 @@ sealed partial class ShellController
     public string AgentPreview(string sessionId)
     {
         var preview = agentPreviews.GetValueOrDefault(sessionId, "");
+        if (searchProgress.TryGetValue(sessionId, out var progress)) preview += "\n" + progress;
         if (taskWaits.TryGetValue(sessionId, out var waiting)) preview += "\n" + waiting;
         if (jobResults.TryGetValue(sessionId, out var output)) preview += "\n" + output;
         return jobNotices.TryGetValue(sessionId, out var notice) ? notice + "\n" + preview : preview;
@@ -174,6 +176,7 @@ sealed partial class ShellController
             request["images"] = encoded;
         }
         agentPreviews.Remove(id);
+        searchProgress.Remove(id);
         jobNotices.Remove(id);
         jobResults.Remove(id);
         AgentStatus(record, host.Instance, "busy");
@@ -237,7 +240,8 @@ sealed partial class ShellController
                 agentPreviews[id] = text.Length <= 8192 ? text : text[^8192..];
                 break;
             case "search":
-                agentPreviews[id] = (string?)data["text"] ?? "";
+                var search = searchProgress.GetValueOrDefault(id, "") + (string?)data["text"] + "\n";
+                searchProgress[id] = search.Length <= 8192 ? search : search[^8192..];
                 break;
             case "search_setup":
                 AgentStatus(record, instance, "waiting");

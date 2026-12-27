@@ -18,8 +18,14 @@ use ureq::{
 };
 
 #[derive(Debug, Default, Clone)]
-pub struct Stop(Arc<AtomicBool>);
+pub struct Stop(Arc<AtomicBool>, Arc<AtomicBool>);
 impl Stop {
+    fn check(&self) -> Result<(), Error> {
+        if self.0.load(Ordering::Acquire) {
+            return Err(Error::Io(io::Error::other("Cancelled")));
+        }
+        Ok(())
+    }
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
@@ -27,7 +33,10 @@ impl Stop {
         self.with_resolver(config, DefaultResolver::default())
     }
     pub(crate) fn from_flag(cancel: Arc<AtomicBool>) -> Self {
-        Self(cancel)
+        Self(cancel, Arc::default())
+    }
+    pub(crate) fn transmitted(&self) -> bool {
+        self.1.load(Ordering::Acquire)
     }
     pub(crate) fn with_resolver(
         &self,
@@ -43,6 +52,7 @@ pub struct Interruptible<T>(T, Stop);
 impl<T: Transport> Connector<T> for Stop {
     type Out = Interruptible<T>;
     fn connect(&self, _: &ConnectionDetails<'_>, transport: Option<T>) -> Result<Option<Self::Out>, Error> {
+        self.check()?;
         Ok(transport.map(|tcp| Interruptible(tcp, self.clone())))
     }
 }
@@ -54,6 +64,9 @@ impl<T: Transport> Transport for Interruptible<T> {
         self.0.is_open()
     }
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), Error> {
+        self.1.check()?;
+        // Below TLS: a failed handshake is conservatively uncertain, but DNS and connect failures are not.
+        self.1 .1.store(true, Ordering::Release);
         self.0.transmit_output(amount, timeout)
     }
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, Error> {
@@ -61,9 +74,7 @@ impl<T: Transport> Transport for Interruptible<T> {
         let budget = timeout.for_read();
         let slice = Duration::from_millis(500);
         loop {
-            if self.1 .0.load(Ordering::Acquire) {
-                return Err(Error::Io(io::Error::other("Cancelled")));
-            }
+            self.1.check()?;
             let remaining = if budget.after.is_not_happening() {
                 Duration::MAX
             } else {

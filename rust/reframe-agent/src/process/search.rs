@@ -3,7 +3,7 @@ use super::*;
 use crate::permissions::{Decision, Policy};
 use std::collections::HashSet;
 
-fn matches<'a>(input: &Value, tools: &[&'a Tool]) -> Result<Vec<&'a Tool>> {
+fn matches<'a>(input: &Value, tools: &[&'a Value]) -> Result<Vec<&'a Value>> {
     let query = input["query"]
         .as_str()
         .map(str::trim)
@@ -15,7 +15,7 @@ fn matches<'a>(input: &Value, tools: &[&'a Tool]) -> Result<Vec<&'a Tool>> {
         .map_or(Some(5), Value::as_u64)
         .filter(|n| (1..=128).contains(n))
         .ok_or("Expected max_results from 1 to 128")? as usize;
-    let name = |tool: &'a Tool| tool.schema["name"].as_str().unwrap_or_default();
+    let name = |tool: &'a Value| tool["name"].as_str().unwrap_or_default();
     if let Some(requested) = query.strip_prefix("select:") {
         let mut seen = HashSet::new();
         return Ok(requested
@@ -57,7 +57,7 @@ fn matches<'a>(input: &Value, tools: &[&'a Tool]) -> Result<Vec<&'a Tool>> {
     'candidate: for &tool in tools {
         let lower = name(tool).trim_start_matches("mcp__").to_ascii_lowercase();
         let parts: Vec<_> = lower.split('_').filter(|s| !s.is_empty()).collect();
-        let description = tool.schema["description"].as_str().unwrap_or_default().to_lowercase();
+        let description = tool["description"].as_str().unwrap_or_default().to_lowercase();
         let mut score = 0;
         for (&(required, term), pattern) in terms.iter().zip(&patterns) {
             let points = if parts.contains(&term) {
@@ -82,24 +82,39 @@ fn matches<'a>(input: &Value, tools: &[&'a Tool]) -> Result<Vec<&'a Tool>> {
 }
 
 impl Extensions {
-    fn searchable(&self, policy: &Policy) -> Vec<&Tool> {
+    pub fn set_web_search(&mut self, schema: Option<Value>) {
+        self.web_search = schema;
+    }
+    fn searchable(&self, policy: &Policy) -> Vec<&Value> {
         self.tools
             .iter()
             .filter(|t| self.servers[t.server].as_ref().is_some_and(|s| !s.dirty))
-            .filter(|t| policy.decide(t.schema["name"].as_str().unwrap_or_default(), &json!({})) != Decision::Deny)
+            .map(|t| &t.schema)
+            .chain(self.web_search.iter())
+            .filter(|schema| policy.decide(schema["name"].as_str().unwrap_or_default(), &json!({})) != Decision::Deny)
             .collect()
     }
     pub fn available(&self, policy: &Policy) -> Vec<Value> {
         if policy.decide("ToolSearch", &json!({})) == Decision::Deny {
-            return self.schemas();
+            let mut eager = self.schemas();
+            eager.extend(self.web_search.clone());
+            return eager;
         }
+        let always: HashSet<_> = self
+            .tools
+            .iter()
+            .filter(|t| t.always)
+            .filter_map(|t| t.schema["name"].as_str())
+            .collect();
         let candidates = self.searchable(policy);
         let mut tools = Vec::new();
         let mut deferred = Vec::new();
         for tool in candidates {
-            let name = tool.schema["name"].as_str().unwrap_or_default();
-            if tool.always || self.selected.contains(name) {
-                tools.push(tool.schema.clone());
+            let name = tool["name"].as_str().unwrap_or_default();
+            if always.contains(name) || self.selected.contains(name) {
+                tools.push(tool.clone());
+            } else if name == "WebSearch" {
+                deferred.push("WebSearch (search the web for current information)");
             } else {
                 deferred.push(name);
             }
@@ -107,13 +122,12 @@ impl Extensions {
         if !self.resource_servers.is_empty() {
             tools.extend(resources::schemas());
         }
-        if self.pending.is_some() || !self.tools.is_empty() {
-            let names = if self.pending.is_some() {
-                "Approved MCP servers are connecting. Search to await discovery.".to_owned()
-            } else {
-                deferred.join(", ")
-            };
-            tools.push(json!({"name":"ToolSearch","description":format!("Load MCP schemas for the next request. Use select:name1,name2, keywords, or +required terms. Deferred tools: {names}"),"input_schema":{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","minimum":1,"maximum":128,"description":"Default 5"}},"required":["query"],"additionalProperties":false}}));
+        if self.pending.is_some() || !self.tools.is_empty() || self.web_search.is_some() {
+            if self.pending.is_some() {
+                deferred.push("Approved MCP servers are connecting. Search to await discovery.");
+            }
+            let names = deferred.join(", ");
+            tools.push(json!({"name":"ToolSearch","description":format!("Load deferred tool schemas for the next request. Use select:name1,name2, keywords, or +required terms. Deferred tools: {names}"),"input_schema":{"type":"object","properties":{"query":{"type":"string"},"max_results":{"type":"integer","minimum":1,"maximum":128,"description":"Default 5"}},"required":["query"],"additionalProperties":false}}));
         }
         tools
     }
@@ -126,8 +140,7 @@ impl Extensions {
         }
         let mut out = String::from("<functions>\n");
         let mut names = Vec::new();
-        for t in found {
-            let schema = &t.schema;
+        for schema in found {
             let line =
                 json!({"name":schema["name"],"description":schema["description"],"parameters":schema["input_schema"]})
                     .to_string()
@@ -148,6 +161,23 @@ impl Extensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn web_search_discovery_does_not_require_mcp() {
+        let mut ext = Extensions::default();
+        let policy = Policy::parse(&json!({})).unwrap();
+        let eager = Policy::parse(&json!({"permissions":{"deny":["ToolSearch"]}})).unwrap();
+        ext.set_web_search(Some(json!({"name":"WebSearch","description":"Search the web"})));
+        assert_eq!(ext.available(&policy)[0]["name"], "ToolSearch");
+        assert_eq!(ext.available(&eager)[0]["name"], "WebSearch");
+        let found = ext
+            .search(&policy, &json!({"query":"select:WebSearch"}), &AtomicBool::new(false))
+            .unwrap();
+        assert!(found.contains("WebSearch"));
+        assert_eq!(ext.available(&policy)[0]["name"], "WebSearch");
+        ext.set_web_search(None);
+        assert!(ext.available(&policy).is_empty());
+    }
+
     #[test]
     fn approved_discovery_search_and_policy_are_bound_to_the_current_generation() {
         let dir = tempfile::tempdir().unwrap();

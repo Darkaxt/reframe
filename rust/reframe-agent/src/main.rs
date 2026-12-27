@@ -21,7 +21,7 @@ struct Console {
     interactive: bool,
     notices: reframe_agent::JobNotice,
 }
-fn hidden_line() -> Result<Value, String> {
+fn hidden_line(prompt: &str) -> Result<Value, String> {
     use windows_sys::Win32::System::Console::*;
     struct Restore(windows_sys::Win32::Foundation::HANDLE, u32);
     impl Drop for Restore {
@@ -46,6 +46,7 @@ fn hidden_line() -> Result<Value, String> {
             return Err("Cannot disable console echo; no key accepted".into());
         }
         let _restore = Restore(handle, mode);
+        eprintln!("{prompt}");
         let mut units = Vec::new();
         loop {
             let mut unit = 0u16;
@@ -80,11 +81,11 @@ impl Ui for Console {
             return Err("Search setup requires a terminal".into());
         }
         eprintln!("\n{}", view["title"].as_str().unwrap_or_default());
+        if view["secret"] == true {
+            return hidden_line(view["prompt"].as_str().unwrap_or_default());
+        }
         if let Some(prompt) = view["prompt"].as_str() {
             eprintln!("{prompt}");
-        }
-        if view["secret"] == true {
-            return hidden_line();
         }
         if let Some(options) = view["choices"].as_array() {
             for (i, label) in options.iter().enumerate() {

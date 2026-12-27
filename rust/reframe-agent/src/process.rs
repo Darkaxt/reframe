@@ -542,6 +542,7 @@ struct Hook {
 
 #[derive(Default)]
 pub struct Extensions {
+    web_search: Option<Value>,
     pending: Option<discovery::Pending>,
     selected: std::collections::HashSet<String>,
     updated: bool,

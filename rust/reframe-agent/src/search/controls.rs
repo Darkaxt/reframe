@@ -48,9 +48,19 @@ fn status(c: &Config) -> String {
     if c.mode != c.effective() {
         lines.push("Unknown WEB_SEARCH_PROVIDER; using auto".into());
     }
+    let explicit = |key: &str| {
+        c.saved["explicitOptions"]
+            .as_array()
+            .is_some_and(|keys| keys.iter().any(|k| k == key))
+    };
     if c.env.contains_key("WEB_SEARCH_PROVIDER") {
         lines.push(format!(
-            "Environment overrides saved selection ({})",
+            "{} overrides saved selection ({})",
+            if explicit("WEB_SEARCH_PROVIDER") {
+                "Explicit settings file"
+            } else {
+                "Environment"
+            },
             c.saved["mode"].as_str().unwrap_or("auto")
         ));
     }
@@ -83,6 +93,8 @@ fn status(c: &Config) -> String {
                 if keyed(name) && !c.key(name).is_empty() {
                     let source = if name == "brave" && c.effective() == "gemini" {
                         "dedicated saved key required; external key ignored"
+                    } else if explicit(&key_name(name)) {
+                        "explicit settings key"
                     } else if c.env.contains_key(&key_name(name)) {
                         "external key"
                     } else {
@@ -197,7 +209,7 @@ pub(crate) fn command(session: &mut Session, args: &str, ui: &mut dyn Ui) -> Res
     if matches!(sub.as_str(), "help" | "--help" | "-h") {
         return Ok(format!("{HELP}\nModes: {}", MODES.join(", ")));
     }
-    let c = Config::load(&session.provider)?;
+    let c = Config::load(session)?;
     if sub == "status" {
         return Ok(status(&c));
     }
@@ -297,7 +309,17 @@ fn select(
             let note = if c.env.contains_key(&var) {
                 "External key still active."
             } else if selected == c.effective() {
-                "Selection unchanged. If a key is required use /search auto."
+                let after = Config {
+                    saved: s.clone(),
+                    env: c.env.clone(),
+                    mode: c.mode.clone(),
+                    native: c.native.clone(),
+                };
+                if after.chain().is_ok() {
+                    "Selection unchanged and available without the saved key."
+                } else {
+                    "Selection unchanged but unavailable. Add a key or use /search auto."
+                }
             } else {
                 ""
             };
@@ -307,8 +329,14 @@ fn select(
     if selected == "aimlapi" && !c.ready(selected) {
         return Err("Configure the AI/ML API provider first; search settings unchanged".into());
     }
-    let optional = matches!(selected, "exa" | "anysearch" | "keenable" | "ollama" | "gemini");
-    let mut enter = key_only || exposed || keyed(selected) && !optional && !c.ready(selected);
+    let optional = match selected {
+        "exa" => c.ready("exa-free"),
+        "ollama" => c.local_ollama().is_some(),
+        "firecrawl" => !c.get("FIRECRAWL_API_URL").is_empty(),
+        "anysearch" | "keenable" | "gemini" => true,
+        _ => false,
+    };
+    let mut enter = key_only || exposed || keyed(selected) && !optional && c.key(selected).is_empty();
     if sub.is_empty() && keyed(selected) && !enter {
         let choices = if !c.key(selected).is_empty() {
             ["Keep key", "Replace key"]
@@ -355,5 +383,5 @@ fn select(
         }
         Ok(message)
     })?;
-    Ok(format!("{saved}\n{}", status(&Config::load(&session.provider)?)))
+    Ok(format!("{saved}\n{}", status(&Config::load(session)?)))
 }

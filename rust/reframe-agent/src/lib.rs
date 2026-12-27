@@ -98,6 +98,7 @@ pub struct Session {
     maps: repomap::Cache,
     web: web::Cache,
     skip_preflight: bool,
+    search_settings: Value,
     jobs: process::background::Jobs,
     writer: Arc<()>,
     extensions: process::Extensions,
@@ -188,6 +189,7 @@ impl Session {
             maps: Default::default(),
             web: Default::default(),
             skip_preflight: false,
+            search_settings: Value::Null,
             jobs: Default::default(),
             writer: Arc::new(()),
             extensions: Default::default(),
@@ -215,6 +217,10 @@ impl Session {
         let mut config = snapshot.config;
         self.policy = permissions::Policy::parse(&config)?;
         self.skip_preflight = config["skipWebFetchPreflight"] == true;
+        self.search_settings = config
+            .as_object_mut()
+            .and_then(|o| o.remove("searchSettings"))
+            .unwrap_or_default();
         if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
             servers.retain(|name, _| !self.policy.server_denied(name));
         }
@@ -622,7 +628,7 @@ impl Session {
         let tools: Vec<_> = files::schemas(self.provider.name == "chatgpt")
             .into_iter()
             .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
-            .chain(ui.interactive().then(|| search::schema(&self.provider)).flatten())
+            .chain(ui.interactive().then(|| search::schema(self)).flatten())
             .filter(|s| self.visible(s))
             .collect();
         for _ in 0..8 {
@@ -893,9 +899,14 @@ impl Session {
         } else {
             tools.push(json!({"name":"TodoWrite","description":"Replace the conversation todo list. Include all tasks, their status, and a present continuous activeForm. Keep the list current as work proceeds.","input_schema":todo::schema()}));
         }
+        let web_search = ui
+            .interactive()
+            .then(|| search::schema(self))
+            .flatten()
+            .filter(|s| self.visible(s));
+        self.extensions.set_web_search(web_search);
         if ui.interactive() {
             tools.push(web::schema());
-            tools.extend(search::schema(&self.provider));
             tools.push(question::schema());
             tools.extend(plan::schemas());
         }
