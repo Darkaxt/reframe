@@ -65,7 +65,7 @@ sealed partial class ChatView
         DockPanel.SetDock(buttons, Dock.Right);
         head.Children.Add(buttons);
         head.Children.Add(name);
-        body.Margin = new Thickness(12, 2, 12, 10);
+        body.Margin = new Thickness(12 - Inset, 2, 12 - Inset, 10);
         // The document around it has the text cursor.
         return new Border
         {

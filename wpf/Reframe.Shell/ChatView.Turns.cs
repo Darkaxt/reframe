@@ -21,8 +21,8 @@ sealed partial class ChatView
     void DrawTurns()
     {
         var last = attached ? turns.Count - 1 : -1;
-        turnList.Show([.. turns.Select((turn, n) => new RowList.Row(turn.Key, LookOf(turn, n == last, n == last && working), () => new TurnView(this, turn, n == last, n == last && working),
-            view => ((TurnView)view).Show(turn, n == last, n == last && working)))]);
+        turnList.Show([.. turns.Select((turn, n) => new RowList.Row(turn.Key, LookOf(turn, n == last, n == last && going), () => new TurnView(this, turn, n == last, n == last && going),
+            view => ((TurnView)view).Show(turn, n == last, n == last && going)))]);
         ShowWorking();
     }
 
@@ -150,7 +150,7 @@ sealed partial class ChatView
     {
         var text = Markdown(item.Text);
         AutomationProperties.SetName(text, Said(thread.Provider() switch { "gemini" => "Gemini", "anthropic" => "Claude", _ => "ChatGPT" }, item.Timestamp));
-        return new Border { Margin = new Thickness(0, 6, 16, 6), Child = text };
+        return new Border { Margin = new Thickness(0, 6, 0, 6), Child = text };
     });
 
     /// <summary>"You, 14:05": how a screen reader names a message.</summary>
@@ -196,7 +196,7 @@ sealed partial class ChatView
 
     FrameworkElement Ask(UserMessageItem user)
     {
-        var column = new StackPanel { Margin = new Thickness(60, 12, 16, 6), Background = Brushes.Transparent };
+        var column = new StackPanel { Margin = new Thickness(60, 12, 0, 6), Background = Brushes.Transparent };
         if (InjectedMessage.Parse(user.Text) is { } injected)
         {
             if (injected.Body.Length == 0) return Line("↩ " + injected.Title);
@@ -209,7 +209,7 @@ sealed partial class ChatView
         foreach (var picture in user.Images) inner.Children.Add(Picture(picture, 260, "Picture in your message"));
         if (text.Length > 0)
         {
-            var body = command is not null ? Long(text, MostInput, "textBrush") : Markdown(text, mine: true);
+            var body = command is not null ? Long(text, MostInput, "textBrush") : Hugging(text);
             AutomationProperties.SetName(body, Said("You", user.Timestamp));
             inner.Children.Add(body);
             if (text.Length > 420 || text.Count(c => c == '\n') > 5) inner.Children.Add(ShowMore(body, "more:" + user.Key));
@@ -310,7 +310,7 @@ sealed partial class ChatView
 
     void ShowThought(FoldRow row, ThinkingItem thought, bool going)
     {
-        row.Body = () => new Border { Margin = new Thickness(24, 0, 16, 6), Child = Markdown(thought.Text, "mutedBrush") };
+        row.Body = () => new Border { Margin = new Thickness(24, 0, 0, 6), Child = Markdown(thought.Text, "mutedBrush") };
         row.Label((going ? "Thinking · " : "Thought · ") + Start(thought.Text));
         // Its end changes only its word: what you read in it stays.
         if (row.IsOpen && !Equals(row.Tag, thought.Text)) row.Draw();
@@ -489,7 +489,7 @@ sealed partial class ChatView
         return new Border
         {
             Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 4, 16, 8), Child = card,
+            Padding = new Thickness(12, 8, 12, 8), Margin = new Thickness(0, 4, 0, 8), Child = card,
         };
     }
 

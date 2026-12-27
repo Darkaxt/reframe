@@ -42,7 +42,7 @@ sealed partial class ChatView : Border
     readonly RowList turnList, waitingList;
     readonly TextBlock note = Note("");
     readonly TextBlock workingLine = Text("");
-    readonly StackPanel rows = new() { Margin = new Thickness(0, 8, 0, 12) };
+    readonly StackPanel rows = new() { Margin = new Thickness(16, 8, 16, 12) };
     readonly ScrollViewer scroll = new() { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
     readonly Button earlier, later, latest;
     readonly Border timelineCard;
@@ -53,6 +53,8 @@ sealed partial class ChatView : Border
     readonly DispatcherTimer timer;
     List<ChatTurn> turns = [];
     bool working;
+    // The last turn has not ended: it works, or waits for you.
+    bool going;
 
     public ChatView(ChatThread thread)
     {
@@ -70,7 +72,7 @@ sealed partial class ChatView : Border
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
         (earlier, later, latest) = BuildPaging();
-        workingLine.Margin = new Thickness(0, 6, 16, 6);
+        workingLine.Margin = new Thickness(0, 6, 0, 6);
         workingLine.Visibility = note.Visibility = Visibility.Collapsed;
         foreach (var part in new UIElement[] { earlier, note, turnRows, workingLine, waitingRows, later }) rows.Children.Add(part);
         scroll.Content = rows;
@@ -308,7 +310,7 @@ sealed partial class ChatView : Border
         later.Visibility = attached ? Visibility.Collapsed : Visibility.Visible;
         turns = ChatTurns.Build(model.Items);
         Notice(turns.Count == 0 ? "The transcript is empty." : null);
-        working = Working();
+        (working, going) = Working();
         DrawTurns();
         DrawCards();
         if (following && attached) scroll.ScrollToEnd();
@@ -318,9 +320,9 @@ sealed partial class ChatView : Border
     /// <summary>What changes without the transcript: the session's state, the time it has worked, the model.</summary>
     void ShowNow()
     {
-        var was = working;
-        working = Working();
-        if (was != working) DrawTurns();
+        var was = going;
+        (working, going) = Working();
+        if (was != going) DrawTurns();
         timer.Interval = working ? Busy : Idle;
         stopButton.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
         sendButton.Visibility = working ? Visibility.Collapsed : Visibility.Visible;
@@ -337,14 +339,22 @@ sealed partial class ChatView : Border
     }
 
     /// <summary>Whether the model works: the session says so. Without a status: while the last thing in the transcript is
-    /// your message, a thought or a call still waiting for its result, and the file changed in the last ten minutes.</summary>
-    bool Working()
+    /// your message, a thought or a call still waiting for its result, and the file changed in the last ten minutes. A session
+    /// that waits for you does not work, and its turn goes on.</summary>
+    (bool Working, bool Going) Working()
     {
-        if (!attached) return false;
+        if (!attached) return (false, false);
+        if (thread.Status() == "waiting") return (false, true);
+        var works = Works();
+        return (works, works);
+    }
+
+    bool Works()
+    {
         switch (thread.Status())
         {
             case "busy": return true;
-            case "idle" or "scheduled" or "waiting" or "background" or "ended" or "error" or "starting" or "detached": return false;
+            case "idle" or "scheduled" or "background" or "ended" or "error" or "starting" or "detached": return false;
         }
         if (turns.Count == 0 || turns[^1].Interrupted || path is null) return false;
         var turn = turns[^1];

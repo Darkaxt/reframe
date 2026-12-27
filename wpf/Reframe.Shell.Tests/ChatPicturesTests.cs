@@ -1,4 +1,7 @@
 using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Reframe.Shell.Core;
@@ -52,9 +55,11 @@ public class ChatPicturesTests
     [Theory]
     [InlineData("one-tile", 1600, 1000, "comfortable")]
     [InlineData("one-tile-wide", 1600, 1000, "wide")]
-    [InlineData("two-tiles", 800, 1000, "comfortable")]
-    [InlineData("four-tiles", 736, 480, "comfortable")]
-    [InlineData("cards", 860, 1000, "comfortable")]
+    // A column of 736 and of 860, beside the box's margins.
+    [InlineData("two-tiles", 783, 1000, "comfortable")]
+    [InlineData("four-tiles", 783, 480, "comfortable")]
+    [InlineData("cards", 907, 1000, "comfortable")]
+    [InlineData("opened", 907, 1200, "comfortable")]
     public void It_can_be_drawn(string name, int width, int height, string column)
     {
         using var file = Transcript();
@@ -75,6 +80,13 @@ public class ChatPicturesTests
             using (window)
             {
                 view.StatusChanged();
+                if (name == "opened")
+                    foreach (var row in new[] { "Worked for ", "Thought ", "Ran rg", "Edited C:", "Ran 2 commands", "Ran dotnet test" })
+                    {
+                        view.UpdateLayout();
+                        var button = WpfThread.All<Button>(view).FirstOrDefault(b => AutomationProperties.GetName(b).StartsWith(row, StringComparison.Ordinal));
+                        button?.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    }
                 // The colours of the code come a moment later.
                 var pause = DateTime.UtcNow.AddMilliseconds(600);
                 WpfThread.Until(() => DateTime.UtcNow > pause);

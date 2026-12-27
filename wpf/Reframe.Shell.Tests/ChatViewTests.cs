@@ -206,4 +206,65 @@ public class ChatViewTests
             }
         });
     }
+
+    [Fact]
+    public void A_turn_that_waits_for_you_has_not_ended()
+    {
+        using var file = new SyntheticTranscript().You("u", "Go.").Runs("1", "rm x", "Deletes");
+        WpfThread.Run(() =>
+        {
+            var status = "waiting";
+            var (view, window) = WpfThread.Chat(file.File, thread: new ChatThread { Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Status = () => status });
+            using (window)
+            {
+                bool Says(string text) => WpfThread.All<TextBlock>(view).Any(t => t.IsVisible && t.Text.StartsWith(text, StringComparison.Ordinal));
+                Assert.True(Says("The session is waiting for you"));
+                Assert.False(Says("Ended without an answer") || Says("Working"));
+                status = "idle";
+                view.StatusChanged();
+                view.UpdateLayout();
+                Assert.True(Says("Ended without an answer"));
+            }
+        });
+    }
+
+    [Fact]
+    public void A_link_opens_a_document_and_never_runs_a_program()
+    {
+        var folder = Directory.CreateTempSubdirectory("reframe-links-").FullName;
+        using var file = new SyntheticTranscript().You("u", "Go.");
+        var launch = ChatView.Launch;
+        try
+        {
+            foreach (var name in new[] { "notes.md", "build.ps1", "tool.exe", "short.lnk" }) File.WriteAllText(Path.Combine(folder, name), "x");
+            WpfThread.Run(() =>
+            {
+                var asked = new List<string>();
+                ChatView.Launch = info => asked.Add($"{info.FileName} {info.Arguments}".Trim());
+                var (view, window) = WpfThread.Chat(file.File, "idle");
+                using (window)
+                {
+                    List<string> Asks(string path, bool inFolder = false)
+                    {
+                        asked.Clear();
+                        var open = view.OpenAsync(path, inFolder);
+                        WpfThread.Until(() => open.IsCompleted);
+                        return [.. asked];
+                    }
+                    string At(string name) => Path.Combine(folder, name);
+                    Assert.Equal([At("notes.md")], Asks(At("notes.md")));
+                    Assert.Equal([$"explorer.exe /select,\"{At("notes.md")}\""], Asks(At("notes.md"), true));
+                    foreach (var name in new[] { "build.ps1", "tool.exe", "short.lnk" }) Assert.Equal([$"explorer.exe /select,\"{At(name)}\""], Asks(At(name)));
+                    Assert.Equal([$"explorer.exe \"{folder}\""], Asks(folder));
+                    Assert.Empty(Asks(At("gone.txt")));
+                    Assert.Contains(WpfThread.All<TextBlock>(view), t => t.Text.EndsWith("is not there (any more).", StringComparison.Ordinal));
+                }
+            });
+        }
+        finally
+        {
+            ChatView.Launch = launch;
+            Directory.Delete(folder, true);
+        }
+    }
 }

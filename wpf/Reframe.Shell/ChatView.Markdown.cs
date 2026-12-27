@@ -26,6 +26,34 @@ sealed partial class ChatView
         return Selectable(doc);
     }
 
+    /// <summary>Your message, no wider than its longest line when it is plain text.</summary>
+    FrameworkElement Hugging(string text)
+    {
+        var body = Markdown(text, mine: true);
+        var longest = 0.0;
+        foreach (var block in MarkdownLite.Parse(text, html: false))
+        {
+            if (block is not MdParagraph paragraph) return body;
+            var line = 0.0;
+            foreach (var span in paragraph.Spans)
+            {
+                if (span.Image is not null) return body;
+                var face = new Typeface(span.Code ? Mono : prose!, FontStyles.Normal, span.Bold ? FontWeights.Bold : FontWeights.Normal, FontStretches.Normal);
+                var parts = span.Text.Split('\n');
+                for (var n = 0; n < parts.Length; n++)
+                {
+                    if (n > 0) line = 0;
+                    if (parts[n].Length > 0) line += new FormattedText(parts[n], System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight, face, 14, Brushes.White, 1).WidthIncludingTrailingWhitespace;
+                    longest = Math.Max(longest, line);
+                    if (longest > 1200) return body;
+                }
+            }
+        }
+        body.MaxWidth = Math.Ceiling(longest) + 2 * Inset + 4;
+        body.HorizontalAlignment = HorizontalAlignment.Left;
+        return body;
+    }
+
     /// <summary>No space above the first block nor below the last: the rows around it have theirs.</summary>
     static void Trim(BlockCollection blocks)
     {
@@ -210,12 +238,15 @@ sealed partial class ChatView
 
     // ---------- the document's box ----------
 
+    // What a RichTextBox keeps free left and right of its document, whatever the document says.
+    const double Inset = 5;
+
     /// <summary>A read-only box around the document: its text can be selected, copied and added to the message box.</summary>
     RichTextBox Selectable(FlowDocument doc)
     {
         var box = new RichTextBox
         {
-            Document = doc, IsReadOnly = true, IsReadOnlyCaretVisible = false, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0),
+            Document = doc, IsReadOnly = true, IsReadOnlyCaretVisible = false, Background = Brushes.Transparent, BorderThickness = new Thickness(0), Padding = new Thickness(0), Margin = new Thickness(-Inset, 0, -Inset, 0),
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, IsInactiveSelectionHighlightEnabled = true,
             FocusVisualStyle = S("FocusRing"), Cursor = Cursors.IBeam, ContextMenu = SelectionMenu,
             // Links, code and tables in the document can be used (the text stays read-only).

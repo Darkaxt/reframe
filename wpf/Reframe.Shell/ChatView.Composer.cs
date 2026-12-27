@@ -67,7 +67,7 @@ sealed partial class ChatView
         var box = new Border
         {
             Background = B("boxBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(14, 8, 10, 8), Margin = new Thickness(16, 4, 28, 14),
+            Padding = new Thickness(14, 8, 10, 8), Margin = new Thickness(16, 4, 31, 14),
             Child = new StackPanel { Children = { new Grid { Children = { input, placeholder } }, bar } },
         };
         input.GotKeyboardFocus += (_, _) => box.BorderBrush = B("border-strongBrush");

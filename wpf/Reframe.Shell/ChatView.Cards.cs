@@ -11,7 +11,7 @@ namespace Reframe.Shell;
 /// checklist. And the messages on their way, at the end of the conversation.</summary>
 sealed partial class ChatView
 {
-    readonly StackPanel cards = new() { Margin = new Thickness(16, 0, 28, 0) };
+    readonly StackPanel cards = new() { Margin = new Thickness(16, 0, 31, 0) };
     readonly RowList cardList;
     // Failures you put away, by their row: until Reframe closes.
     static readonly HashSet<string> dismissed = [];
@@ -57,7 +57,7 @@ sealed partial class ChatView
         if (text.Length > 0)
         {
             var words = Markdown(text);
-            words.Margin = new Thickness(0, 2, 8, 2);
+            words.Margin = new Thickness(-Inset, 2, 8 - Inset, 2);
             words.MaxHeight = 160;
             body.Children.Add(words);
         }
@@ -138,7 +138,7 @@ sealed partial class ChatView
 
     FrameworkElement Waiting(string text, string state)
     {
-        var body = Markdown(text, mine: true);
+        var body = Hugging(text);
         body.MaxHeight = 96;
         AutomationProperties.SetName(body, "You: " + state);
         var word = Text(state);
@@ -146,7 +146,7 @@ sealed partial class ChatView
         word.Margin = new Thickness(0, 4, 4, 0);
         var bubble = Bubble(body);
         bubble.Opacity = 0.6;
-        return new StackPanel { Margin = new Thickness(60, 12, 16, 8), Children = { bubble, word } };
+        return new StackPanel { Margin = new Thickness(60, 12, 0, 8), Children = { bubble, word } };
     }
 
     /// <summary>The conversation's records confirm what was sent.</summary>
