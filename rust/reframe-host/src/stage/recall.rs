@@ -73,7 +73,7 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
     );
     push(&mut output, &mut cut, &entry.url, 300);
     push(&mut output, &mut cut, &entry.title, 150);
-    let (mut next, mut waiting, mut state) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut next, mut waiting, mut done, mut state) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut field = "";
     for line in body::current(&entry.body)
         .lines()
@@ -88,6 +88,7 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
         match field {
             "Next" => next.push(line),
             "Waiting for" => waiting.push(line),
+            "Done" if !body::is_criterion(line) => done.push(line),
             _ if !body::is_criterion(line) => state.push(line),
             _ => {}
         }
@@ -106,6 +107,7 @@ pub(super) fn render(entry: &record::Record, newer: bool) -> String {
             50,
         );
     }
+    push(&mut tail, &mut cut, &done.join("\n"), 160);
     push(&mut tail, &mut cut, state.join("\n").trim(), 160);
     let criteria = body::criteria(&entry.body)
         .filter_map(|(id, text, open)| {
@@ -166,6 +168,22 @@ fn push(output: &mut String, cut: &mut bool, part: &str, budget: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #776
+    #[test]
+    fn what_is_done_has_room_beside_long_facts() {
+        let record = record::Record {
+            url: "https://example.invalid/org/repo/issues/42".into(),
+            body: format!(
+                "## Current state\n\n**Audit:** {}\n**Next:** read\n\nProse.\n- [ ] C1 One\n**Done:** built\n",
+                "a".repeat(400)
+            ),
+            ..Default::default()
+        };
+        let note = render(&record, false);
+        assert!(note.contains("**Done:** built"), "{note}");
+        assert!(note.contains("**Next:** read") && note.contains("- C1 One"));
+    }
 
     #[test]
     fn bounds_long_multibyte_note_without_losing_link_or_newer_warning() {
