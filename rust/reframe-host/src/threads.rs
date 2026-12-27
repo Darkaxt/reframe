@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use reframe_services::usage;
+use reframe_services::{spawn_plan::proxy_runs, usage};
 use serde_json::{json, Value};
 
 use crate::statusline;
@@ -367,19 +367,15 @@ fn refusal(catalog: Option<&Catalog>, provider: &str, model: Option<&str>) -> Op
                 )
             })
         }
-        "openai" if !catalog.openai.is_empty() => {
-            // -fast is the proxy's variant of a model it lists (gpt-6.2-sol-fast is gpt-6.2-sol).
-            let bare = model.strip_suffix("-fast").unwrap_or(model);
-            (!catalog.openai.iter().any(|id| id == model || id == bare)).then(|| {
-                let gpt: Vec<&str> = catalog
-                    .openai
-                    .iter()
-                    .map(String::as_str)
-                    .filter(|id| id.starts_with("gpt-"))
-                    .collect();
-                format!("{model} is not available. Available OpenAI models: {}.", gpt.join(", "))
-            })
-        }
+        "openai" if !catalog.openai.is_empty() => (!proxy_runs(&catalog.openai, model)).then(|| {
+            let gpt: Vec<&str> = catalog
+                .openai
+                .iter()
+                .map(String::as_str)
+                .filter(|id| id.starts_with("gpt-"))
+                .collect();
+            format!("{model} is not available. Available OpenAI models: {}.", gpt.join(", "))
+        }),
         _ => None,
     }
 }

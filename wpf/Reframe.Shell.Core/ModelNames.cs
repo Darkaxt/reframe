@@ -38,6 +38,9 @@ public static class ModelNames
             : StaticOpenAi;
     public static readonly IReadOnlyList<string> StaticOpenAi = ["default", "gpt-6.2-sol", "gpt-6.2-sol-fast", "gpt-6.2-astra", "gpt-6.2-astra-fast", "gpt-6.1-sol", "gpt-6.1-sol-fast", "gpt-6.1-terra", "gpt-6.1-terra-fast"];
 
+    /// <summary>The proxy's variants, as MODEL_VARIANTS in spawn_plan/providers.rs has them.</summary>
+    public static readonly string[] VariantWords = ["ultrafast", "fast", "daybreak"];
+
     /// <summary>An OpenAI id split into its main model and the variant words it ends with: gpt-6-sol-daybreak is gpt-6-sol with
     /// Daybreak, gpt-6.1-sol-ultrafast gpt-6.1-sol at Ultrafast speed. Any other id is its own main model.</summary>
     public static (string Main, bool Daybreak, string Speed) Variant(string id)
@@ -49,7 +52,7 @@ public static class ModelNames
         for (var changed = true; changed;)
         {
             changed = false;
-            foreach (var word in new[] { "ultrafast", "fast", "daybreak" })
+            foreach (var word in VariantWords)
                 if (main.EndsWith("-" + word, StringComparison.OrdinalIgnoreCase) && main.Length > word.Length + 5)
                 {
                     if (word == "daybreak") daybreak = true;

@@ -79,9 +79,9 @@ public static class ModelCatalog
         }
         if (provider == "chatgpt" && catalog.OpenAi.Count > 0)
         {
-            // -fast is the proxy's variant of a model it lists (gpt-6.2-sol-fast is gpt-6.2-sol).
-            var bare = asked.EndsWith("-fast", StringComparison.Ordinal) ? asked[..^5] : asked;
-            return catalog.OpenAi.Contains(asked) || catalog.OpenAi.Contains(bare) ? null
+            // The proxy runs any model it lists as -fast; the other variants only where it lists them.
+            return catalog.OpenAi.Contains(asked) || ModelNames.Variant(asked) is { Speed: "fast" } v
+                && ModelNames.VariantId(catalog.OpenAi, v.Main, v.Daybreak, "") is not null ? null
                 : $"{asked} is not available. Available OpenAI models: {string.Join(", ", OpenAiModels(catalog.OpenAi))}.";
         }
         return null;

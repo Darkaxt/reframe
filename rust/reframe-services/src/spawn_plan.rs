@@ -388,6 +388,7 @@ fn cmd_command_line(script: &str, args: &[String]) -> String {
 // ----- the environment and provider settings (env.ts, providers.ts): providers.rs -----
 
 mod providers;
+pub use providers::proxy_runs;
 use providers::{claude_env, provider_env, provider_settings, thread_window};
 
 /// The tools whose calls the host's delete guard checks.

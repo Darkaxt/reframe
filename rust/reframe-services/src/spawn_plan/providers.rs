@@ -94,8 +94,30 @@ pub(super) fn model_label(id: &str) -> String {
 /// claudegpt.229 (the model's own window is then left to Claude Code).
 pub(super) const FALLBACK_CONTEXT_WINDOW: u64 = 272_000;
 
-/// The proxy's model variants, in any order after the base model (ModelNames.cs `Variant`).
+/// The proxy's model variants, in any order after the base model. The one list: ModelNames.cs `Variant` has the same
+/// words, held to it by ModelNamesTests.
 const MODEL_VARIANTS: [&str; 3] = ["-ultrafast", "-fast", "-daybreak"];
+
+/// Whether the proxy runs `model`, by the ids it lists: any of them as -fast too, the other variants only where listed.
+pub fn proxy_runs(listed: &[String], model: &str) -> bool {
+    let (base, mut variants) = split_variants(model);
+    let fast = variants.iter().position(|v| *v == "-fast");
+    listed.iter().any(|id| id == model)
+        || fast.is_some_and(|at| {
+            variants.remove(at);
+            listed.iter().any(|id| split_variants(id) == (base, variants.clone()))
+        })
+}
+
+/// A model id without the variants it ends with, and those variants, the last first.
+fn split_variants(model: &str) -> (&str, Vec<&'static str>) {
+    let (mut base, mut found) = (model, Vec::new());
+    while let Some((rest, variant)) = MODEL_VARIANTS.iter().find_map(|v| Some((base.strip_suffix(*v)?, *v))) {
+        base = rest;
+        found.push(variant);
+    }
+    (base, found)
+}
 
 /// The Codex catalog slug a ChatGPT thread's model runs on: Claude Code's `[1m]` tag and the proxy's variants
 /// stripped, a tier alias (`opus`, `sonnet`, `haiku`) resolved through `tierModels` as Claude Code resolves it.
@@ -105,10 +127,7 @@ fn catalog_slug(model: &str, tiers: Option<&Value>) -> String {
     if let Some(tier) = tiers.and_then(|t| t.get(&model)).and_then(Value::as_str) {
         model = tier.trim().to_ascii_lowercase();
     }
-    while let Some(base) = MODEL_VARIANTS.iter().find_map(|v| model.strip_suffix(*v)) {
-        model = base.to_owned();
-    }
-    model
+    split_variants(&model).0.to_owned()
 }
 
 /// A ChatGPT thread's context window: its model's `context_window` in the Codex model catalog
