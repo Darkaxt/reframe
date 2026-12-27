@@ -183,6 +183,24 @@ impl Provider {
         }
     }
 
+    pub(crate) fn search_headers(&self) -> Result<Vec<(String, String)>, String> {
+        match self.name.as_str() {
+            "chatgpt" => {
+                let (key, account) = Self::codex_login()?;
+                Ok(vec![
+                    ("originator".into(), "openclaude".into()),
+                    ("chatgpt-account-id".into(), account),
+                    ("authorization".into(), format!("Bearer {key}")),
+                ])
+            }
+            "anthropic" => Ok(vec![
+                ("anthropic-version".into(), "2023-06-01".into()),
+                ("x-api-key".into(), secret("ANTHROPIC_API_KEY")?),
+            ]),
+            _ => Err("No native search for this provider".into()),
+        }
+    }
+
     pub fn usage(&self) -> Result<Value, String> {
         if self.name != "chatgpt" {
             return Err("Usage lookup requires the direct Codex provider".into());

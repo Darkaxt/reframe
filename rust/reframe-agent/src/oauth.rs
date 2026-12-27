@@ -63,7 +63,7 @@ fn form(fields: &[(&str, &str)]) -> String {
     }
     out
 }
-fn decode(s: &str) -> Option<String> {
+pub(crate) fn decode(s: &str) -> Option<String> {
     let mut out = Vec::new();
     let mut iter = s.bytes();
     while let Some(b) = iter.next() {

@@ -38,6 +38,7 @@ mod process;
 mod provider;
 mod question;
 mod repomap;
+mod search;
 mod stream;
 mod task_list;
 mod todo;
@@ -72,6 +73,9 @@ pub trait Ui {
     }
     fn ask(&mut self, _questions: &[Value]) -> Result<Value, String> {
         Err("Questions unavailable".into())
+    }
+    fn search_setup(&mut self, _view: Value) -> Result<Value, String> {
+        Err("Search setup requires an interactive client".into())
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool;
     fn job_notice(&self) -> JobNotice {
@@ -360,6 +364,10 @@ impl Session {
     }
 
     fn call(&mut self, name: &str, input: &Value, id: &str, ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
+        if name == "WebSearch" {
+            self.active()?;
+            return search::invoke(self, input, id, ui, child);
+        }
         self.invoke(name, input, id, ui, child, false)
     }
     fn invoke(
@@ -614,6 +622,7 @@ impl Session {
         let tools: Vec<_> = files::schemas(self.provider.name == "chatgpt")
             .into_iter()
             .filter(|s| matches!(s["name"].as_str(), Some("Read" | "Glob" | "Grep")))
+            .chain(ui.interactive().then(|| search::schema(&self.provider)).flatten())
             .filter(|s| self.visible(s))
             .collect();
         for _ in 0..8 {
@@ -743,6 +752,14 @@ impl Session {
         }
         self.hook_interrupted = false;
         self.active()?;
+        if let Some(args) = prompt
+            .trim()
+            .strip_prefix("/search")
+            .filter(|s| s.is_empty() || s.starts_with(char::is_whitespace))
+        {
+            let result = search::command(self, args, ui)?;
+            return ui.local(&result);
+        }
         let effort = self.provider.effort.as_deref().unwrap_or("provider default");
         match prompt.trim() {
             "/status" | "/model" => {
@@ -878,6 +895,7 @@ impl Session {
         }
         if ui.interactive() {
             tools.push(web::schema());
+            tools.extend(search::schema(&self.provider));
             tools.push(question::schema());
             tools.extend(plan::schemas());
         }

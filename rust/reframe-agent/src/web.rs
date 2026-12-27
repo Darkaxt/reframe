@@ -7,7 +7,7 @@ use std::{
 };
 use uriparse::{URIReference, URI};
 mod browser;
-mod http;
+pub(crate) mod http;
 mod markdown;
 mod scraper;
 pub(super) use scraper::Route;

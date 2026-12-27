@@ -63,6 +63,7 @@ public sealed class ToolCallItem : ChatItem
     public string Name { get; init; } = "";
     /// <summary>Short text for the collapsed row (command, file path, pattern ...).</summary>
     public string Summary { get; init; } = "";
+    public string? SearchQuery { get; init; }
     /// <summary>For an edit or a write: the changed lines, each starting with "-" (removed) or "+" (added); empty for other calls.</summary>
     public IReadOnlyList<string> Diff { get; init; } = [];
     public string? Result { get; internal set; }
@@ -311,6 +312,7 @@ public sealed class TranscriptModel
                         Id = id,
                         Name = Str(block, "name") ?? "(tool)",
                         Summary = block.TryGetProperty("input", out var input) ? Summarize(input, Str(block, "name")) : "",
+                        SearchQuery = Str(block, "name") == "WebSearch" ? Str(input, "query") : null,
                         Diff = block.TryGetProperty("input", out var edited) ? BuildDiff(Str(block, "name"), edited) : [],
                     };
                     if (id.Length > 0)
@@ -516,6 +518,11 @@ public sealed class TranscriptModel
         string text = "";
         if (input.ValueKind == JsonValueKind.Object)
         {
+            if (tool == "WebSearch" && Str(input, "query") is string query)
+            {
+                var prefix = string.Concat(query.EnumerateRunes().Take(50));
+                return prefix.Length == query.Length ? query : prefix + "…";
+            }
             if (tool == "Exec" && Str(input, "executable") is string exe &&
                 input.TryGetProperty("args", out var args) && args.ValueKind == JsonValueKind.Array)
             {

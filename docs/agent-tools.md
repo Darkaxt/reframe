@@ -4,6 +4,8 @@ Static comparison: [OpenClaude `2fb88b8`](https://github.com/Twigpine/openclaude
 
 ## Changes since the registration baseline
 
+`WebSearch` (#399) requires an eligible provider and an interactive approval channel in main and Explore sessions. Plan mode and tool denial still apply. The local `/search` setup command is separate from the model-visible tool. See [search routes and controls](agent-search.md).
+
 `WebFetch` (#398) is an interactive main-session tool, subject to plan mode, exact domain or whole-tool policy, hooks and one-use consent. See [network and extraction boundaries](agent-client.md#webfetch).
 
 The table below is historical. For current behavior and test boundaries see [the implementation ledger](agent-client.md#parity-ledger). Since `cebe563`:

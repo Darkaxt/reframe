@@ -155,7 +155,7 @@ impl Agents {
         if t.instance != event.instance || t.conn != event.conn || !Arc::ptr_eq(&event.turn, &t.cancel) {
             return None;
         }
-        let question = event.data["kind"] == "question";
+        let question = matches!(event.data["kind"].as_str(), Some("question" | "search_setup"));
         if question || event.data["kind"] == "approve" {
             if t.cancel.load(Ordering::Acquire) || t.pending.is_some() {
                 return None;
@@ -432,6 +432,9 @@ impl Ui for Bridge {
     fn approve(&mut self, name: &str, input: &Value) -> bool {
         self.interact(json!({"kind":"approve","name":name,"input":input}))
             .is_ok_and(|v| v == true)
+    }
+    fn search_setup(&mut self, view: Value) -> Result<Value, String> {
+        self.interact(json!({"kind":"search_setup","view":view}))
     }
     fn ask(&mut self, questions: &[Value]) -> Result<Value, String> {
         self.interact(json!({"kind":"question","questions":questions}))

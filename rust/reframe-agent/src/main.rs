@@ -16,13 +16,104 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
 struct Console {
     interactive: bool,
     notices: reframe_agent::JobNotice,
 }
+fn hidden_line() -> Result<Value, String> {
+    use windows_sys::Win32::System::Console::*;
+    struct Restore(windows_sys::Win32::Foundation::HANDLE, u32);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            // SAFETY: restore the mode saved from this borrowed console handle, including on cancellation.
+            unsafe {
+                SetConsoleMode(self.0, self.1);
+            }
+            eprintln!();
+        }
+    }
+    // SAFETY: use only the console input handle. Read one UTF-16 code unit into an initialized buffer.
+    unsafe {
+        let handle = GetStdHandle(STD_INPUT_HANDLE);
+        let mut mode = 0;
+        if GetConsoleMode(handle, &mut mode) == 0
+            || SetConsoleMode(
+                handle,
+                mode & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT),
+            ) == 0
+        {
+            return Err("Cannot disable console echo; no key accepted".into());
+        }
+        let _restore = Restore(handle, mode);
+        let mut units = Vec::new();
+        loop {
+            let mut unit = 0u16;
+            let mut n = 0;
+            if ReadConsoleW(handle, (&mut unit as *mut u16).cast(), 1, &mut n, std::ptr::null()) == 0 || n != 1 {
+                return Err("Key entry interrupted".into());
+            }
+            match unit {
+                3 | 27 => return Ok(Value::Null),
+                10 | 13 => {
+                    return String::from_utf16(&units)
+                        .map(Value::String)
+                        .map_err(|_| "Invalid key text".into())
+                }
+                8 => {
+                    if units.pop().is_some() {
+                        eprint!("\x08 \x08");
+                    }
+                }
+                32.. if units.len() < 4096 => {
+                    units.push(unit);
+                    eprint!("*");
+                }
+                _ => {}
+            }
+        }
+    }
+}
 impl Ui for Console {
+    fn search_setup(&mut self, view: Value) -> Result<Value, String> {
+        if !self.interactive {
+            return Err("Search setup requires a terminal".into());
+        }
+        eprintln!("\n{}", view["title"].as_str().unwrap_or_default());
+        if let Some(prompt) = view["prompt"].as_str() {
+            eprintln!("{prompt}");
+        }
+        if view["secret"] == true {
+            return hidden_line();
+        }
+        if let Some(options) = view["choices"].as_array() {
+            for (i, label) in options.iter().enumerate() {
+                eprintln!("{}. {}", i + 1, label.as_str().unwrap_or_default());
+            }
+            eprintln!("Enter a choice number, or leave blank to cancel.");
+        }
+        let mut line = String::new();
+        io::stdin()
+            .read_line(&mut line)
+            .map_err(|_| "Search setup interrupted")?;
+        let value = line.trim();
+        if value.is_empty() || value.contains('\x1b') {
+            return Ok(Value::Null);
+        }
+        if view["choices"].is_array() {
+            return value
+                .parse::<usize>()
+                .ok()
+                .and_then(|v| v.checked_sub(1))
+                .map(Value::from)
+                .ok_or_else(|| "Invalid choice".into());
+        }
+        Ok(Value::String(value.into()))
+    }
     fn status(&mut self, data: Value) -> Result<(), String> {
+        if data["kind"] == "search" {
+            eprintln!("{}", data["text"].as_str().unwrap_or_default());
+        }
         if data["kind"] == "task_wait" {
             eprintln!("Waiting for background job {}", data["task_id"]);
         }

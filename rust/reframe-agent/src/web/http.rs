@@ -55,13 +55,48 @@ impl Resolver for Public {
     }
 }
 
-pub(super) struct Client {
+pub(crate) struct Client {
     agent: ureq::Agent,
     cancel: Arc<AtomicBool>,
 }
 impl Client {
     pub(super) fn new(cancel: Arc<AtomicBool>) -> Self {
         Self::with_resolver(cancel, Public)
+    }
+    pub(crate) fn search(cancel: Arc<AtomicBool>, private: bool) -> Self {
+        if private {
+            Self::with_resolver(cancel, DefaultResolver::default())
+        } else {
+            Self::new(cancel)
+        }
+    }
+    pub(crate) fn exchange(
+        &self,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&str>,
+        until: Instant,
+    ) -> Result<(u16, Vec<u8>)> {
+        let timeout = self.remaining(until)?;
+        let response = if let Some(data) = body {
+            let mut request = self.agent.post(url);
+            for (key, value) in headers {
+                request = request.header(key.as_str(), value.as_str());
+            }
+            request.config().timeout_global(Some(timeout)).build().send(data)
+        } else {
+            let mut request = self.agent.get(url);
+            for (key, value) in headers {
+                request = request.header(key.as_str(), value.as_str());
+            }
+            request.config().timeout_global(Some(timeout)).build().call()
+        }
+        .map_err(|_| "Search connection failed or address blocked; outcome uncertain, not replayed")?;
+        self.remaining(until)?;
+        let status = response.status().as_u16();
+        let bytes = read(response, MAX_BYTES).map_err(|_| "Incomplete, encoded or oversized search response")?;
+        self.remaining(until)?;
+        Ok((status, bytes))
     }
     fn with_resolver(cancel: Arc<AtomicBool>, resolver: impl Resolver) -> Self {
         let config = ureq::Agent::config_builder()

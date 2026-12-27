@@ -101,6 +101,9 @@ sealed partial class ShellController
 
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
     {
+        if (AgentSearch.IsCommand(text))
+            return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
+                && await SubmitAgentAsync(agent, text, localSearch: true);
         if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images);
         if (!HostSessions.TryGetValue(sessionId, out var host))
         {
@@ -149,8 +152,9 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
     }
 
-    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null)
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localSearch = false)
     {
+        if (!localSearch && AgentSearch.IsCommand(text)) return false;
         if (images is not null && text.TrimStart().StartsWith('/')) return false;
         var id = record.Id;
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
@@ -232,6 +236,18 @@ sealed partial class ShellController
                 var text = agentPreviews.GetValueOrDefault(id, "") + (string?)data["text"];
                 agentPreviews[id] = text.Length <= 8192 ? text : text[^8192..];
                 break;
+            case "search":
+                agentPreviews[id] = (string?)data["text"] ?? "";
+                break;
+            case "search_setup":
+                AgentStatus(record, instance, "waiting");
+                var setup = new JsonObject { ["token"] = (long?)data["token"] };
+                setup["responses"] = !Quitting && Writable && data["view"] is JsonObject view && windows.Values.FirstOrDefault(w => w.IsVisible) is { } parent
+                    ? AgentSearch.Show(parent, Label(record), view) : null;
+                if (Quitting || HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
+                AgentStatus(record, instance, "busy");
+                _ = ControlAgentAsync(id, "respond", setup);
+                break;
             case "question":
             case "approve":
                 AgentStatus(record, instance, "waiting");
@@ -266,6 +282,7 @@ sealed partial class ShellController
             && data["input"] is JsonObject input && input["run_in_background"] is JsonValue flag && flag.TryGetValue<bool>(out var requested) && requested;
         var title = (string?)data["name"] switch
         {
+            "WebSearch" => "Send this query to the listed search providers? Charges may apply.",
             "WebFetch" => "Fetch this URL and share content with the current model for extraction?",
             "Monitor" => "Run background Bash for up to 30 minutes and share stdout with the model?",
             "TaskStop" => "Stop this background command and its descendants?",

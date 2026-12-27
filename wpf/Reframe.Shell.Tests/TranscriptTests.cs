@@ -112,6 +112,19 @@ public class TranscriptReaderTests
 public class TranscriptModelTests
 {
     [Fact]
+    public void Search_replay_preserves_the_full_query_while_collapsing_to_fifty_characters()
+    {
+        var prefix = new string('a', 49) + "🔎";
+        var query = prefix + " more";
+        var input = System.Text.Json.JsonSerializer.Serialize(new { query });
+        var m = Model(AssistantBlocks(ToolUse("s", "WebSearch", input)), Result("s", "\"https://example.org/\""));
+        var call = Assert.Single(Assert.IsType<ToolGroupItem>(Assert.Single(m.Items)).Calls);
+        Assert.Equal(prefix + "…", call.Summary);
+        Assert.Equal(query, call.SearchQuery);
+        Assert.Equal("https://example.org/", call.Result);
+    }
+
+    [Fact]
     public void Direct_commands_show_argument_boundaries_and_resolved_result()
     {
         var m = new TranscriptModel();

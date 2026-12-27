@@ -133,6 +133,11 @@ sealed partial class ChatView : Border
                 if (!attached) JumpToLatest();
                 historyAt = -1;
                 input.Clear();
+                if (transcriptPath is not null && AgentSearch.IsCommand(text) && input.IsUndoEnabled)
+                {
+                    input.IsUndoEnabled = false;
+                    input.IsUndoEnabled = true;
+                }
                 status.Text = "";
                 if (withImages) Refresh(true); else Sent(text, baseline);
             }
@@ -791,7 +796,7 @@ sealed partial class ChatView : Border
     {
         // RepoMap returns a local result, never a user row in the transcript.
         // Other slash inputs can be skills or model prompts; don't hide those.
-        if (transcriptPath is null || !(ShellController.IsJobCommand(text) || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
+        if (transcriptPath is null || !(AgentSearch.IsCommand(text) || ShellController.IsJobCommand(text) || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
             pending.Add((text, baseline, DateTime.UtcNow));
         Refresh(true);
         ShowPending(true);
@@ -1273,14 +1278,14 @@ sealed partial class ChatView : Border
     }
 
     /// <summary>The small row under a message: its time and a button that copies its text.</summary>
-    static UIElement MetaRow(string? timestamp, string copyText, HorizontalAlignment side)
+    static UIElement MetaRow(string? timestamp, string copyText, HorizontalAlignment side, string label = "Copy")
     {
         var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = side, Margin = new Thickness(0, 4, 4, 0) };
         if (side == HorizontalAlignment.Right && DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.None, out var at))
             row.Children.Add(new TextBlock { Text = at.ToLocalTime().ToString("t", CultureInfo.CurrentCulture), Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         var copy = new Button
         {
-            Style = S("IconButton"), Width = 24, Height = 22, ToolTip = "Copy",
+            Style = S("IconButton"), Width = 24, Height = 22, ToolTip = label,
             Content = new TextBlock { Text = "\uE8C8", FontFamily = new FontFamily("Segoe MDL2 Assets"), FontSize = 12, Foreground = B("mutedBrush") },
         };
         copy.Click += (_, _) =>
@@ -1338,6 +1343,8 @@ sealed partial class ChatView : Border
         return Fold("call:" + call.Id, head, () =>
         {
             var inner = new StackPanel { Margin = new Thickness(14, 2, 0, 6) };
+            if (call.SearchQuery is { } query)
+                inner.Children.Add(MetaRow(null, query, HorizontalAlignment.Left, "Copy query"));
             var result = call.Result ?? "(no result yet)";
             var shown = result.Length > MaxResult ? result[..MaxResult] + "\n… " + (result.Length - MaxResult) + " more characters" : result;
             if (call.Diff.Count > 0)
@@ -1349,7 +1356,7 @@ sealed partial class ChatView : Border
                 inner.Children.Add(new Border
                 {
                     Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-                    Padding = new Thickness(10, 8, 10, 8), Child = Text(call.Summary + "\n\n" + shown, call.IsError ? "textBrush" : "mutedBrush", mono: true),
+                    Padding = new Thickness(10, 8, 10, 8), Child = Text((call.SearchQuery ?? call.Summary) + "\n\n" + shown, call.IsError ? "textBrush" : "mutedBrush", mono: true),
                 });
             if (call.Children.Count > 0)
             {
