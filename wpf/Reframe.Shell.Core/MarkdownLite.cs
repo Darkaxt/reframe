@@ -1,140 +1,362 @@
+using System.Text.RegularExpressions;
+
 namespace Reframe.Shell.Core;
 
-/// <summary>A run of inline text: plain, **bold**, `code`, or a link ([text](url) or a bare http(s) address; Link holds the address).</summary>
-public sealed record MdSpan(string Text, bool Bold = false, bool Code = false, string? Link = null);
+/// <summary>A block of Markdown. Blocks that hold others (quotes, lists, folds) have them as Blocks.</summary>
+public abstract record MdBlock;
 
-public enum MdBlockKind { Paragraph, Heading, Bullet, Code, Table }
+public sealed record MdParagraph(IReadOnlyList<MdSpan> Spans) : MdBlock;
 
-/// <summary>One block: a paragraph, a heading (Level 1-3), a list item (Marker is "•" or "1."), a fenced code block (Code text in
-/// Raw), or a table (Cells: the header row first, each cell's Markdown text).</summary>
-public sealed record MdBlock(MdBlockKind Kind, IReadOnlyList<MdSpan> Spans, int Level = 0, string Marker = "", string Raw = "",
-    IReadOnlyList<IReadOnlyList<string>>? Cells = null);
+public sealed record MdHeading(int Level, IReadOnlyList<MdSpan> Spans) : MdBlock;
 
-/// <summary>The small part of Markdown the chat view shows: headings, bullet and numbered items, fenced code, tables, bold, inline
-/// code and links. Anything else stays plain text, so an unknown construct is never lost.</summary>
-public static class MarkdownLite
+/// <summary>A code block: its text without the last line break, the fence's info line, and whether the fence was closed.</summary>
+public sealed record MdCode(string Text, string Info, bool Closed) : MdBlock;
+
+public enum MdAlign { None, Left, Center, Right }
+
+/// <summary>A table: each cell's Markdown, the header row first, and the columns' alignment.</summary>
+public sealed record MdTable(IReadOnlyList<IReadOnlyList<string>> Rows, IReadOnlyList<MdAlign> Align) : MdBlock;
+
+/// <summary>A quote. Alert is "Note", "Tip", "Important", "Warning" or "Caution" for GitHub's alerts.</summary>
+public sealed record MdQuote(IReadOnlyList<MdBlock> Blocks, string? Alert = null) : MdBlock;
+
+/// <summary>One item; Done is null when it is not a task.</summary>
+public sealed record MdItem(IReadOnlyList<MdBlock> Blocks, bool? Done = null);
+
+/// <summary>A list: bullets when Start is null, else numbers counting up from it.</summary>
+public sealed record MdList(int? Start, IReadOnlyList<MdItem> Items) : MdBlock;
+
+public sealed record MdRule : MdBlock;
+
+/// <summary>An HTML &lt;details&gt;: its summary and what it folds.</summary>
+public sealed record MdDetails(IReadOnlyList<MdSpan> Summary, IReadOnlyList<MdBlock> Blocks) : MdBlock;
+
+/// <summary>The Markdown agents write, in the shape t3code's chat shows it (github.com/pingdotgg/t3code, ChatMarkdown.tsx;
+/// CommonMark with GitHub's tables, tasks, alerts and strikethrough). Text it does not know stays text, an unfinished block
+/// is shown as far as it goes, and blocks nested deeper than <see cref="MaxDepth"/> stay plain.</summary>
+public static partial class MarkdownLite
 {
-    public static List<MdBlock> Parse(string text)
+    public const int MaxDepth = 32;
+
+    [GeneratedRegex(@"^(`{3,}|~{3,})\s*(.*?)\s*$")] private static partial Regex Fence();
+    [GeneratedRegex(@"^(#{1,6})(?:[ \t]+(.*?))?(?:[ \t]+#+)?[ \t]*$")] private static partial Regex Atx();
+    [GeneratedRegex(@"^(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$")] private static partial Regex RuleLine();
+    [GeneratedRegex(@"^([-*+]|\d{1,9}[.)])(?:([ \t]+)(.*)|)$")] private static partial Regex Marker();
+    [GeneratedRegex(@"^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$")] private static partial Regex Separator();
+    [GeneratedRegex(@"^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*$", RegexOptions.IgnoreCase)] private static partial Regex AlertLine();
+    [GeneratedRegex(@"^\[([ xX])\][ \t]+(.*)$")] private static partial Regex TaskLine();
+    [GeneratedRegex(@"<details(?:\s[^>]*)?>|</details\s*>", RegexOptions.IgnoreCase)] private static partial Regex DetailsTag();
+    [GeneratedRegex(@"^\s*<summary(?:\s[^>]*)?>(.*?)</summary\s*>", RegexOptions.IgnoreCase | RegexOptions.Singleline)] private static partial Regex SummaryTag();
+
+    public static List<MdBlock> Parse(string text) =>
+        Blocks([.. text.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n').Select(Untabbed)], 0);
+
+    /// <summary>The line with the tabs it starts with as spaces (tab stops of four).</summary>
+    static string Untabbed(string line)
+    {
+        if (line.Length == 0 || line[0] is not (' ' or '\t')) return line;
+        var (at, width) = (0, 0);
+        for (; at < line.Length && line[at] is ' ' or '\t'; at++) width += line[at] == '\t' ? 4 - width % 4 : 1;
+        return new string(' ', width) + line[at..];
+    }
+
+    static int Indent(string line)
+    {
+        var n = 0;
+        while (n < line.Length && line[n] == ' ') n++;
+        return n;
+    }
+
+    static string Unindented(string line, int by) => line[Math.Min(by, Indent(line))..];
+
+    static List<MdBlock> Blocks(List<string> lines, int depth)
     {
         var blocks = new List<MdBlock>();
         var paragraph = new List<string>();
         void Flush()
         {
-            if (paragraph.Count == 0) return;
-            blocks.Add(new MdBlock(MdBlockKind.Paragraph, Spans(string.Join("\n", paragraph))));
+            if (paragraph.Count > 0) blocks.Add(new MdParagraph(Spans(string.Join("\n", paragraph))));
             paragraph.Clear();
         }
-        var lines = text.Replace("\r\n", "\n").Split('\n');
-        for (var i = 0; i < lines.Length; i++)
+        if (depth > MaxDepth)
+        {
+            paragraph.AddRange(lines);
+            Flush();
+            return blocks;
+        }
+        for (var i = 0; i < lines.Count;)
         {
             var line = lines[i];
-            var trimmed = line.TrimStart();
-            if (trimmed.StartsWith("```", StringComparison.Ordinal))
+            var indent = Indent(line);
+            var t = line[indent..];
+            if (t.Length == 0)
+            {
+                Flush();
+                i++;
+            }
+            else if (FenceOf(t) is { } fence)
             {
                 Flush();
                 var code = new List<string>();
-                for (i++; i < lines.Length && !lines[i].TrimStart().StartsWith("```", StringComparison.Ordinal); i++) code.Add(lines[i]);
-                blocks.Add(new MdBlock(MdBlockKind.Code, [], Raw: string.Join("\n", code)));
+                var closed = false;
+                for (i++; i < lines.Count && !closed; i++)
+                    if (Closes(lines[i], fence.Mark)) closed = true;
+                    else code.Add(Unindented(lines[i], indent));
+                blocks.Add(new MdCode(string.Join("\n", code), fence.Info, closed));
             }
-            else if (string.IsNullOrWhiteSpace(line)) Flush();
-            else if (trimmed.StartsWith('|') && i + 1 < lines.Length && IsSeparator(lines[i + 1]))
+            else if (paragraph.Count == 0 && indent >= 4)
+            {
+                var code = new List<string>();
+                for (; i < lines.Count && (Indent(lines[i]) >= 4 || lines[i].Trim().Length == 0); i++) code.Add(Unindented(lines[i], 4));
+                while (code[^1].Trim().Length == 0) code.RemoveAt(code.Count - 1);
+                blocks.Add(new MdCode(string.Join("\n", code), "", true));
+            }
+            else if (paragraph.Count > 0 && indent < 4 && t.TrimEnd() is { Length: > 1 } under && (under.All(c => c == '=') || under.All(c => c == '-')))
+            {
+                blocks.Add(new MdHeading(under[0] == '=' ? 1 : 2, Spans(string.Join("\n", paragraph))));
+                paragraph.Clear();
+                i++;
+            }
+            else if (RuleLine().IsMatch(t))
             {
                 Flush();
-                var cells = new List<IReadOnlyList<string>> { CellsOf(trimmed) };
-                for (i += 2; i < lines.Length && lines[i].TrimStart().StartsWith('|'); i++) cells.Add(CellsOf(lines[i]));
-                i--;
-                blocks.Add(new MdBlock(MdBlockKind.Table, [], Cells: cells));
+                blocks.Add(new MdRule());
+                i++;
             }
-            else if (Heading(trimmed) is { } level)
+            else if (Atx().Match(t) is { Success: true } heading)
             {
                 Flush();
-                blocks.Add(new MdBlock(MdBlockKind.Heading, Spans(trimmed[(level + 1)..].Trim()), Math.Min(level, 3)));
+                blocks.Add(new MdHeading(heading.Groups[1].Length, Spans(heading.Groups[2].Value.Trim())));
+                i++;
             }
-            else if (Item(trimmed) is { } item)
+            else if (t[0] == '>')
             {
                 Flush();
-                blocks.Add(new MdBlock(MdBlockKind.Bullet, Spans(item.Text), Marker: item.Marker));
+                blocks.Add(Quote(lines, ref i, depth));
             }
-            else paragraph.Add(line);
+            else if (ItemOf(line, paragraph.Count > 0) is { } item)
+            {
+                Flush();
+                blocks.Add(ListOf(lines, ref i, item, depth));
+            }
+            else if (t.Contains('|') && i + 1 < lines.Count && Columns(t, lines[i + 1]) is { } align)
+            {
+                Flush();
+                var rows = new List<IReadOnlyList<string>> { CellsOf(t) };
+                for (i += 2; i < lines.Count && lines[i].Contains('|') && lines[i].Trim().Length > 0; i++) rows.Add(CellsOf(lines[i]));
+                blocks.Add(new MdTable(rows, align));
+            }
+            else if (DetailsTag().Match(t) is { Success: true, Index: 0 } tag && tag.Value[1] != '/')
+            {
+                Flush();
+                blocks.Add(Details(lines, ref i, tag.Length + indent, depth));
+            }
+            else
+            {
+                paragraph.Add(t);
+                i++;
+            }
         }
         Flush();
         return blocks;
     }
 
-    /// <summary>A table's second line: | --- | :--: |.</summary>
-    static bool IsSeparator(string line)
+    // ---------- fences ----------
+
+    static (string Mark, string Info)? FenceOf(string t)
+    {
+        if (t[0] is not ('`' or '~') || Fence().Match(t) is not { Success: true } m) return null;
+        // `code` in a line of its own is not a fence.
+        return t[0] == '`' && m.Groups[2].Value.Contains('`') ? null : (m.Groups[1].Value, m.Groups[2].Value);
+    }
+
+    static bool Closes(string line, string mark)
     {
         var t = line.Trim();
-        return t.StartsWith('|') && t.Contains('-') && t.All(c => c is '|' or '-' or ':' or ' ');
+        return t.Length >= mark.Length && t.All(c => c == mark[0]);
+    }
+
+    // ---------- quotes ----------
+
+    static MdQuote Quote(List<string> lines, ref int i, int depth)
+    {
+        var inner = new List<string>();
+        for (; i < lines.Count; i++)
+        {
+            var t = lines[i].TrimStart();
+            if (t.StartsWith('>')) inner.Add(Untabbed(t.Length > 1 && t[1] == ' ' ? t[2..] : t[1..]));
+            // A line that goes on with the quote's paragraph without its mark.
+            else if (t.Length > 0 && inner[^1].Trim().Length > 0 && !Starts(lines[i]) && !Starts(inner[^1])) inner.Add(t);
+            else break;
+        }
+        var alert = AlertLine().Match(inner[0].Trim());
+        if (!alert.Success) return new MdQuote(Blocks(inner, depth + 1));
+        inner.RemoveAt(0);
+        var name = alert.Groups[1].Value;
+        return new MdQuote(Blocks(inner, depth + 1), char.ToUpperInvariant(name[0]) + name[1..].ToLowerInvariant());
+    }
+
+    /// <summary>Whether the line starts a block of its own rather than going on with a paragraph.</summary>
+    static bool Starts(string line)
+    {
+        var t = line.TrimStart();
+        return t.Length > 0 && (t[0] == '>' || FenceOf(t) is not null || RuleLine().IsMatch(t) || Atx().IsMatch(t) || ItemOf(line, true) is not null);
+    }
+
+    // ---------- lists ----------
+
+    /// <summary>A list item's line: where its mark is, where its content starts, the kind of list, its number, its text.</summary>
+    readonly record struct ItemLine(int Indent, int Content, char Kind, int Number, string Text);
+
+    static ItemLine? ItemOf(string line, bool inParagraph)
+    {
+        var indent = Indent(line);
+        if (indent == line.Length || line[indent] is not ('-' or '*' or '+') && !char.IsAsciiDigit(line[indent])) return null;
+        var t = line[indent..];
+        if (Marker().Match(t) is not { Success: true } m || RuleLine().IsMatch(t)) return null;
+        var mark = m.Groups[1].Value;
+        var text = m.Groups[3].Value;
+        var number = char.IsAsciiDigit(mark[0]) ? int.Parse(mark[..^1]) : -1;
+        // "In\n1999. It was" is prose; an empty item does not break a paragraph either.
+        if (inParagraph && (text.Length == 0 || number > 1)) return null;
+        var gap = text.Length == 0 || m.Groups[2].Length > 4 ? 1 : m.Groups[2].Length;
+        return new ItemLine(indent, indent + mark.Length + gap, mark[^1], number, new string(' ', text.Length == 0 ? 0 : m.Groups[2].Length - gap) + text);
+    }
+
+    static MdList ListOf(List<string> lines, ref int i, ItemLine first, int depth)
+    {
+        var items = new List<MdItem>();
+        for (var item = first; ;)
+        {
+            var inner = new List<string> { item.Text };
+            var strip = item.Content;
+            string? fence = FenceOf(item.Text.TrimStart() is { Length: > 0 } head ? head : " ")?.Mark;
+            ItemLine? next = null;
+            for (i++; i < lines.Count; i++)
+            {
+                var line = lines[i];
+                if (line.Trim().Length == 0)
+                {
+                    inner.Add("");
+                    continue;
+                }
+                var indent = Indent(line);
+                if (fence is not null)
+                {
+                    if (Closes(line, fence)) fence = null;
+                    inner.Add(Unindented(line, strip));
+                    continue;
+                }
+                if (indent < item.Content)
+                {
+                    var found = ItemOf(line, false);
+                    // Agents often indent a nested list by two under "1. ": more than the mark's own place is nested.
+                    if (found is { } sibling && indent <= item.Indent + 1)
+                    {
+                        if (sibling.Kind == first.Kind) next = sibling;
+                        break;
+                    }
+                    if (found is not null) strip = Math.Min(strip, indent);
+                    else if (inner[^1].Length == 0 || Starts(line)) break;
+                }
+                var added = Unindented(line, strip);
+                inner.Add(added);
+                fence = FenceOf(added.TrimStart())?.Mark;
+            }
+            while (inner.Count > 1 && inner[^1].Length == 0) inner.RemoveAt(inner.Count - 1);
+            bool? done = null;
+            if (TaskLine().Match(inner[0]) is { Success: true } task)
+            {
+                done = task.Groups[1].Value != " ";
+                inner[0] = task.Groups[2].Value;
+            }
+            items.Add(new MdItem(Blocks(inner, depth + 1), done));
+            if (next is not { } following) break;
+            item = following;
+        }
+        return new MdList(first.Number < 0 ? null : first.Number, items);
+    }
+
+    // ---------- tables ----------
+
+    /// <summary>The alignment of each column when <paramref name="line"/> is the line under a table's header; else null.</summary>
+    static List<MdAlign>? Columns(string header, string line)
+    {
+        var t = line.Trim();
+        if (t.Length == 0 || !t.Contains('|') || !t.Contains('-') || !Separator().IsMatch(t)) return null;
+        var align = CellsOf(t).Select(c => (c.StartsWith(':'), c.EndsWith(':')) switch
+        {
+            (true, true) => MdAlign.Center,
+            (true, false) => MdAlign.Left,
+            (false, true) => MdAlign.Right,
+            _ => MdAlign.None,
+        }).ToList();
+        return align.Count == CellsOf(header).Count ? align : null;
     }
 
     static List<string> CellsOf(string line)
     {
         var t = line.Trim();
-        if (t.StartsWith('|')) t = t[1..];
-        if (t.EndsWith('|')) t = t[..^1];
-        return [.. t.Split('|').Select(c => c.Trim())];
-    }
-
-    static int? Heading(string line)
-    {
-        var n = 0;
-        while (n < line.Length && line[n] == '#') n++;
-        return n is >= 1 and <= 6 && line.Length > n && line[n] == ' ' ? n : null;
-    }
-
-    static (string Marker, string Text)? Item(string line)
-    {
-        if (line.Length > 2 && line[0] is '-' or '*' or '+' && line[1] == ' ') return ("•", line[2..]);
-        var digits = 0;
-        while (digits < line.Length && char.IsDigit(line[digits])) digits++;
-        return digits is > 0 and < 4 && line.Length > digits + 1 && line[digits] == '.' && line[digits + 1] == ' ' ? (line[..(digits + 1)], line[(digits + 2)..]) : null;
-    }
-
-    public static List<MdSpan> Spans(string text)
-    {
-        var spans = new List<MdSpan>();
-        var plain = new System.Text.StringBuilder();
-        void Plain()
+        var cells = new List<string>();
+        var cell = new System.Text.StringBuilder();
+        for (var i = t.StartsWith('|') ? 1 : 0; i < t.Length; i++)
         {
-            if (plain.Length == 0) return;
-            spans.Add(new MdSpan(plain.ToString()));
-            plain.Clear();
+            if (t[i] == '\\' && i + 1 < t.Length && t[i + 1] == '|')
+            {
+                cell.Append('|');
+                i++;
+            }
+            else if (t[i] == '|')
+            {
+                cells.Add(cell.ToString().Trim());
+                cell.Clear();
+                if (i == t.Length - 1) return cells;
+            }
+            else cell.Append(t[i]);
         }
-        for (var i = 0; i < text.Length; i++)
+        cells.Add(cell.ToString().Trim());
+        return cells;
+    }
+
+    // ---------- <details> ----------
+
+    static MdDetails Details(List<string> lines, ref int i, int skip, int depth)
+    {
+        var inner = new List<string>();
+        var level = 1;
+        string? fence = null;
+        for (var line = lines[i][skip..]; ; line = lines[i])
         {
-            if (text[i] == '`' && text.IndexOf('`', i + 1) is var end and > 0)
+            var t = line.TrimStart();
+            if (fence is not null)
             {
-                Plain();
-                spans.Add(new MdSpan(text[(i + 1)..end], Code: true));
-                i = end;
+                if (Closes(line, fence)) fence = null;
             }
-            else if (text[i] == '*' && i + 1 < text.Length && text[i + 1] == '*' && text.IndexOf("**", i + 2, StringComparison.Ordinal) is var close and > 0)
+            else if (t.Length > 0 && FenceOf(t) is { } opened) fence = opened.Mark;
+            else
             {
-                Plain();
-                spans.Add(new MdSpan(text[(i + 2)..close], Bold: true));
-                i = close + 1;
+                var end = -1;
+                foreach (Match tag in DetailsTag().Matches(line))
+                    if ((level += tag.Value[1] == '/' ? -1 : 1) == 0)
+                    {
+                        end = tag.Index;
+                        // What follows the end on its line is shown after the fold.
+                        lines[i] = line[(tag.Index + tag.Length)..];
+                        break;
+                    }
+                if (end >= 0)
+                {
+                    inner.Add(line[..end]);
+                    if (lines[i].Trim().Length == 0) i++;
+                    break;
+                }
             }
-            else if (text[i] == '[' && text.IndexOf("](", i + 1, StringComparison.Ordinal) is var mid and > 0 && text.IndexOf(')', mid + 2) is var shut and > 0
-                && text.IndexOf('\n', i, mid - i) < 0 && text[(mid + 2)..shut] is { Length: > 0 } target && !target.Any(char.IsWhiteSpace))
-            {
-                Plain();
-                spans.Add(new MdSpan(text[(i + 1)..mid], Link: target));
-                i = shut;
-            }
-            else if ((i == 0 || !char.IsLetterOrDigit(text[i - 1])) && (string.CompareOrdinal(text, i, "https://", 0, 8) == 0 || string.CompareOrdinal(text, i, "http://", 0, 7) == 0))
-            {
-                var stop = i;
-                while (stop < text.Length && !char.IsWhiteSpace(text[stop]) && text[stop] is not ('<' or '>' or '"' or '`')) stop++;
-                // A sentence's full stop or a closing bracket after the address is not part of it.
-                while (stop > i && (text[stop - 1] is '.' or ',' or ';' or ':' or '!' or '?' || text[stop - 1] == ')' && !text[i..stop].Contains('('))) stop--;
-                Plain();
-                spans.Add(new MdSpan(text[i..stop], Link: text[i..stop]));
-                i = stop - 1;
-            }
-            else plain.Append(text[i]);
+            inner.Add(line);
+            if (++i >= lines.Count) break;
         }
-        Plain();
-        return spans;
+        var text = string.Join("\n", inner);
+        var summary = SummaryTag().Match(text);
+        if (summary.Success) text = text[summary.Length..];
+        return new MdDetails(summary.Success ? Spans(summary.Groups[1].Value.Trim()) : [new MdSpan("Details")], Blocks([.. text.Split('\n')], depth + 1));
     }
 }

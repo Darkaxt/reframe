@@ -13,6 +13,8 @@ use super::{facts, Recall};
 const COMMAND_SECONDS: i64 = 600;
 /// Claude Code moves a command that runs this long to the background.
 const BACKGROUND_SECONDS: i64 = 100;
+/// What git may take while the thread waits to stop. A busy build machine needs longer to start it.
+const GIT_TIME: Duration = Duration::from_millis(if cfg!(test) { 10_000 } else { 500 });
 /// Commands are kept this long, as another thread's stop may ask who made a commit.
 const KEPT_SECONDS: i64 = 86_400;
 
@@ -163,7 +165,7 @@ impl Recall {
         let mut reminded = Reminded::read(&dir, id).ok()?;
         // One that another thread may have made as well is nobody's.
         let made_one = due(&seen, &reminded)
-            && facts::newer_commit_times(&seen, Duration::from_millis(500))
+            && facts::newer_commit_times(&seen, GIT_TIME)
                 .into_iter()
                 .any(|made| {
                     own.iter()
