@@ -209,6 +209,35 @@ impl Config {
             ))
         .then_some(base)
     }
+    pub fn firecrawl_base(&self) -> Result<(&str, bool)> {
+        let base = self.get("FIRECRAWL_API_URL").trim_end_matches('/');
+        let cloud = "https://api.firecrawl.dev";
+        if base.is_empty() {
+            return Ok((cloud, false));
+        }
+        let uri = URI::try_from(base).map_err(|_| "Invalid Firecrawl base")?;
+        let host = uri.host().ok_or("Missing Firecrawl host")?.to_string();
+        if host.is_empty()
+            || !matches!(uri.scheme().as_str(), "http" | "https")
+            || uri.username().is_some()
+            || uri.password().is_some()
+            || uri.fragment().is_some()
+            || uri.query().is_some()
+            || base.contains('\\')
+        {
+            return Err("Invalid Firecrawl base".into());
+        }
+        if host.trim_end_matches('.').eq_ignore_ascii_case("api.firecrawl.dev") {
+            if uri.scheme().as_str() != "https"
+                || !matches!(uri.port(), None | Some(443))
+                || !matches!(uri.path().to_string().as_str(), "" | "/")
+            {
+                return Err("Invalid Firecrawl cloud base".into());
+            }
+            return Ok((cloud, false));
+        }
+        Ok((base, true))
+    }
     pub fn ready(&self, name: &str) -> bool {
         match name {
             "native" => self.native.is_some(),
@@ -218,7 +247,9 @@ impl Config {
                 "0" | "false" | "no" | "off"
             ),
             "ollama" => self.local_ollama().is_some() || !self.key(name).is_empty(),
-            "firecrawl" => !self.get("FIRECRAWL_API_URL").is_empty() || !self.key(name).is_empty(),
+            "firecrawl" => self
+                .firecrawl_base()
+                .is_ok_and(|(_, private)| private == self.key(name).is_empty()),
             "custom" => ["WEB_PROVIDER", "WEB_SEARCH_API", "WEB_URL_TEMPLATE"]
                 .iter()
                 .any(|k| !self.get(k).is_empty()),

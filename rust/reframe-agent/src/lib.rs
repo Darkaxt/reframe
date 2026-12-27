@@ -34,6 +34,7 @@ mod skills;
 pub use history::{import_native, import_native_branch};
 mod preview;
 pub use preview::preview_worker;
+mod inventory;
 mod process;
 mod provider;
 mod question;
@@ -899,12 +900,6 @@ impl Session {
         } else {
             tools.push(json!({"name":"TodoWrite","description":"Replace the conversation todo list. Include all tasks, their status, and a present continuous activeForm. Keep the list current as work proceeds.","input_schema":todo::schema()}));
         }
-        let web_search = ui
-            .interactive()
-            .then(|| search::schema(self))
-            .flatten()
-            .filter(|s| self.visible(s));
-        self.extensions.set_web_search(web_search);
         if ui.interactive() {
             tools.push(web::schema());
             tools.push(question::schema());
@@ -921,16 +916,7 @@ impl Session {
             // Install only complete generations at a model boundary. Calls in
             // an earlier batch can never acquire a newly advertised tool.
             if self.extensions.refresh(&self.cancel)? || registered_mode != Some(self.history.plan.active) {
-                available = tools
-                    .iter()
-                    .cloned()
-                    .chain(self.extensions.available(&self.policy))
-                    .filter(|t| self.visible(t))
-                    .collect();
-                let mut names = HashSet::new();
-                if !available.iter().all(|t| names.insert(&t["name"])) {
-                    return Err("Conflicting tool names".into());
-                }
+                available = self.inventory(&tools, ui.interactive())?;
                 registered_mode = Some(self.history.plan.active);
             }
             let result = self.query(&self.history.messages, &available, ui);

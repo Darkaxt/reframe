@@ -110,6 +110,14 @@ fn record(e: &mut Evidence, q: &Query, id: &str, query: Option<&str>, start: usi
     Ok(())
 }
 
+fn sources(e: &mut Evidence, q: &Query, item: &Value) {
+    for list in [&item["action"]["sources"], &item["sources"], &item["result"]["sources"]] {
+        for hit in list.as_array().into_iter().flatten() {
+            source(e, q, hit);
+        }
+    }
+}
+
 fn codex(q: &Query, data: &Value) -> Result<Evidence> {
     if data["status"] != "completed" || !data["error"].is_null() {
         return Err("Incomplete native web search".into());
@@ -123,11 +131,7 @@ fn codex(q: &Query, data: &Value) -> Result<Evidence> {
                 }
                 e.searches += 1;
                 let start = e.hits.len();
-                for list in [&item["action"]["sources"], &item["sources"], &item["result"]["sources"]] {
-                    for hit in list.as_array().into_iter().flatten() {
-                        source(&mut e, q, hit);
-                    }
-                }
+                sources(&mut e, q, item);
                 record(
                     &mut e,
                     q,
@@ -141,9 +145,7 @@ fn codex(q: &Query, data: &Value) -> Result<Evidence> {
                     if part["type"] == "refusal" {
                         return Err("Native web search refused".into());
                     }
-                    for hit in part["sources"].as_array().into_iter().flatten() {
-                        source(&mut e, q, hit);
-                    }
+                    sources(&mut e, q, part);
                     for hit in part["annotations"].as_array().into_iter().flatten() {
                         if hit["type"] == "url_citation" {
                             source(&mut e, q, hit);
@@ -177,16 +179,26 @@ fn codex(q: &Query, data: &Value) -> Result<Evidence> {
 
 #[cfg(test)]
 fn decode(q: &Query, provider: &str, bytes: &[u8]) -> Result<Evidence> {
-    stream(q, provider, bytes, |_| Ok(()), |_, _| Ok(()))
+    stream(q, provider, bytes, |_| Ok(()), |_, _, _| Ok(()))
 }
 
 fn codex_progress(
     q: &Query,
     event: &Value,
     result: &mut Evidence,
-    progress: &mut impl FnMut(&SearchCall, usize) -> Result<()>,
+    progress: &mut impl FnMut(&SearchCall, usize, bool) -> Result<()>,
 ) -> Result<bool> {
     match event["type"].as_str() {
+        Some("response.output_item.added") if event["item"]["type"] == "web_search_call" => {
+            let item = &event["item"];
+            announce(
+                q,
+                item["id"].as_str().unwrap_or_default(),
+                item["action"]["query"].as_str(),
+                result.searches + 1,
+                progress,
+            )?;
+        }
         Some("response.output_item.done") if event["item"]["type"] == "web_search_call" => {
             let item = &event["item"];
             let call = codex(q, &json!({"status":"completed","output":[item]}))?;
@@ -195,13 +207,13 @@ fn codex_progress(
             }
             result.searches += 1;
             if item["id"].as_str().is_some_and(|s| !s.is_empty()) && !call.hits.is_empty() {
-                progress(&call.calls[0], result.searches)?;
+                progress(&call.calls[0], result.searches, true)?;
             }
         }
         Some("response.completed") => {
             *result = codex(q, &event["response"])?;
             for (i, call) in result.calls.iter().enumerate() {
-                progress(call, i + 1)?;
+                progress(call, i + 1, true)?;
             }
             return Ok(true);
         }
@@ -210,23 +222,28 @@ fn codex_progress(
     Ok(false)
 }
 
-pub(super) fn stream(
+fn announce(
     q: &Query,
-    provider: &str,
-    reader: impl std::io::Read,
-    check: impl Fn(&[u8]) -> Result<()>,
-    mut progress: impl FnMut(&SearchCall, usize) -> Result<()>,
-) -> Result<Evidence> {
-    use std::io::{BufRead, BufReader};
-    const LIMIT: u64 = 10 * 1024 * 1024;
-    let mut reader = BufReader::new(reader.take(LIMIT + 1));
-    let mut result = Evidence::default();
-    let mut calls = HashMap::new();
-    let mut inputs = HashMap::<u64, String>::new();
-    let mut seen = HashSet::new();
-    let mut stop = false;
-    let mut done = false;
-    let mut text = String::new();
+    id: &str,
+    query: Option<&str>,
+    step: usize,
+    progress: &mut impl FnMut(&SearchCall, usize, bool) -> Result<()>,
+) -> Result<()> {
+    if let Some(query) = query {
+        let mut preview = Evidence::default();
+        record(&mut preview, q, id, Some(query), 0)?;
+        if preview.calls[0].id == id {
+            progress(&preview.calls[0], step, false)?;
+        }
+    }
+    Ok(())
+}
+
+fn next_event(
+    reader: &mut std::io::BufReader<std::io::Take<impl std::io::Read>>,
+    check: &impl Fn(&[u8]) -> Result<()>,
+) -> Result<Option<Value>> {
+    use std::io::BufRead;
     let mut buffer = String::new();
     let mut line = String::new();
     loop {
@@ -238,7 +255,7 @@ pub(super) fn stream(
             return Err("Oversized native search stream".into());
         }
         if n == 0 && buffer.is_empty() {
-            break;
+            return Ok(None);
         }
         let line = line.trim_end_matches(['\r', '\n']);
         if let Some(fragment) = line.strip_prefix("data:") {
@@ -254,8 +271,30 @@ pub(super) fn stream(
             continue;
         }
         check(buffer.as_bytes())?;
-        let event: Value = serde_json::from_str(&buffer).map_err(|_| "Malformed native search event")?;
-        buffer.clear();
+        return serde_json::from_str(&buffer)
+            .map(Some)
+            .map_err(|_| "Malformed native search event".into());
+    }
+}
+
+pub(super) fn stream(
+    q: &Query,
+    provider: &str,
+    reader: impl std::io::Read,
+    check: impl Fn(&[u8]) -> Result<()>,
+    mut progress: impl FnMut(&SearchCall, usize, bool) -> Result<()>,
+) -> Result<Evidence> {
+    use std::io::BufReader;
+    const LIMIT: u64 = 10 * 1024 * 1024;
+    let mut reader = BufReader::new(reader.take(LIMIT + 1));
+    let mut result = Evidence::default();
+    let mut calls = HashMap::new();
+    let mut inputs = HashMap::<u64, String>::new();
+    let mut seen = HashSet::new();
+    let mut stop = false;
+    let mut done = false;
+    let mut text = String::new();
+    while let Some(event) = next_event(&mut reader, &check)? {
         let kind = event["type"].as_str().ok_or("Missing search event type")?;
         if done
             || matches!(
@@ -289,6 +328,7 @@ pub(super) fn stream(
                             (block["input"]["query"].as_str().map(str::to_owned), String::new()),
                         );
                         result.searches += 1;
+                        announce(q, id, block["input"]["query"].as_str(), result.searches, &mut progress)?;
                     }
                     Some("web_search_tool_result") => {
                         let id = block["tool_use_id"].as_str().unwrap_or_default();
@@ -312,7 +352,7 @@ pub(super) fn stream(
                             source(&mut result, q, hit);
                         }
                         record(&mut result, q, id, query.as_deref(), start)?;
-                        progress(result.calls.last().unwrap(), result.calls.len())?;
+                        progress(result.calls.last().unwrap(), result.calls.len(), true)?;
                     }
                     Some("text") => text.push_str(block["text"].as_str().unwrap_or_default()),
                     Some("thinking" | "redacted_thinking") => {}
@@ -332,6 +372,18 @@ pub(super) fn stream(
                 );
                 if fragments.len() > 32768 {
                     return Err("Oversized native query".into());
+                }
+                if fragments.trim_end().ends_with('}') {
+                    if let Ok(input) = serde_json::from_str::<Value>(fragments) {
+                        check(fragments.as_bytes())?;
+                        announce(
+                            q,
+                            &inputs[&index],
+                            input["query"].as_str(),
+                            result.searches,
+                            &mut progress,
+                        )?;
+                    }
                 }
             }
             "content_block_delta" if event["delta"]["type"] == "text_delta" => {
@@ -371,15 +423,20 @@ fn native_progress_precedes_terminal_validation_and_keeps_each_query() {
         "anthropic",
         bytes.as_bytes(),
         |_| Ok(()),
-        |call, step| {
-            seen.push((step, call.query.clone(), call.sources.len()));
+        |call, step, complete| {
+            seen.push((step, call.query.clone(), complete));
             Ok(())
         },
     );
     assert!(result.is_err());
     assert_eq!(
         seen,
-        [(1, "query first".to_owned(), 1), (2, "query second".to_owned(), 1)]
+        [
+            (1, "query first".to_owned(), false),
+            (1, "query first".to_owned(), true),
+            (2, "query second".to_owned(), false),
+            (2, "query second".to_owned(), true)
+        ]
     );
     let e=codex(&q,&json!({"status":"completed","output_text":"summary","output":[{"type":"web_search_call","status":"completed"},{"type":"message","content":[{"sources":[{"url":"https://example.org/"}]}]}]})).unwrap();
     assert_eq!(e.claims, ["summary"]);

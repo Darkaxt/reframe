@@ -109,7 +109,13 @@ pub(super) fn approved_search(
         session.active()?;
         let response = client
             .exchange(&req.url, &req.headers, req.body.as_deref(), until)
-            .inspect_err(|_| *uncertain = client.stop.transmitted())?;
+            .inspect_err(|_| {
+                *uncertain = if client.stop.transmitted() {
+                    Transmission::Uncertain
+                } else {
+                    Transmission::NotSent
+                }
+            })?;
         Ok((response.status().as_u16(), client.search_body(response, until)?))
     })
     .map(Value::String);
@@ -118,6 +124,12 @@ pub(super) fn approved_search(
 
 fn update(ui: &mut dyn Ui, id: &Value, step: usize, text: &str) -> Result<()> {
     ui.status(json!({"kind":"search","tool_use_id":id,"step":step,"text":text}))
+}
+
+enum Transmission {
+    Definite,
+    NotSent,
+    Uncertain,
 }
 
 struct Run<'a> {
@@ -131,17 +143,21 @@ fn run(
     ctx: &Run<'_>,
     requests: Vec<Request>,
     ui: &mut dyn Ui,
-    mut send: impl FnMut(&Request, Instant, &mut bool) -> Result<(u16, Vec<u8>)>,
+    mut send: impl FnMut(&Request, Instant, &mut Transmission) -> Result<(u16, Vec<u8>)>,
 ) -> Result<String> {
     let (session, cfg, q, payload) = (ctx.session, ctx.cfg, ctx.q, ctx.payload);
     let start = Instant::now();
     let id = &payload["tool_use_id"];
     let mut notes = Vec::new();
     let mut fallback = None;
+    let mut local_filtered = false;
     let mut sent = 0;
     for (i, mut req) in requests.into_iter().enumerate() {
         session.active()?;
         let name = req.name;
+        if name == "ollama" && local_filtered {
+            continue;
+        }
         let step = i + 1;
         let budget = cfg.effective() == "gemini" && matches!(name, "gemini" | "brave");
         if budget
@@ -190,7 +206,7 @@ fn run(
         } else {
             None
         };
-        let mut uncertain = false;
+        let mut uncertain = Transmission::Definite;
         let answer = if matches!(name, "anthropic" | "chatgpt") {
             native_stream(ctx, &req, ui, until).map(Outcome::Found)
         } else {
@@ -203,10 +219,14 @@ fn run(
                 || session.active(),
             )
         };
-        if let Some(reservation) = reservation.filter(|_| !uncertain) {
+        if let Some(reservation) = reservation.filter(|_| !matches!(uncertain, Transmission::Uncertain)) {
             reservation.settle()?;
         }
         session.active()?;
+        if matches!(uncertain, Transmission::NotSent) && name == "ollama-local" {
+            notes.push("Local Ollama unavailable before transmission".into());
+            continue;
+        }
         let answer = answer.map_err(|reason| {
             notes.push(reason);
             notes.join("; ")
@@ -216,6 +236,7 @@ fn run(
                 sent += e.searches.max(1);
                 if cfg.effective() == "auto" && e.excluded && e.hits.is_empty() {
                     update(ui, id, step, &format!("Found 0 results for {:?} via {name}", q.text))?;
+                    local_filtered = name == "ollama-local";
                     fallback.get_or_insert((name, e));
                     continue;
                 }
@@ -283,14 +304,19 @@ fn native_stream(ctx: &Run<'_>, req: &Request, ui: &mut dyn Ui, until: Instant) 
             }
             reject_echo(req, ctx.cfg, bytes)
         },
-        |call, step| {
-            if !announced.insert(call.id.clone()) {
-                return Ok(());
-            }
-            for line in [
-                format!("Searching: {:?}", call.query),
-                format!("Found {} results for {:?}", call.sources.len(), call.query),
-            ] {
+        |call, step, complete| {
+            for found in [false, true] {
+                if (found && !complete) || !announced.insert((call.id.clone(), found)) {
+                    continue;
+                }
+                if announced.len() > 128 {
+                    return Err("Too many search updates".into());
+                }
+                let line = if found {
+                    format!("Found {} results for {:?}", call.sources.len(), call.query)
+                } else {
+                    format!("Searching: {:?}", call.query)
+                };
                 ctx.session.active()?;
                 ui.status(json!({"kind":"search","tool_use_id":ctx.payload["tool_use_id"],"search_id":call.id,"step":step,"text":line}))?;
             }
@@ -305,6 +331,12 @@ fn reject_echo(req: &Request, cfg: &Config, bytes: &[u8]) -> Result<()> {
         if !matches!(
             name.as_str(),
             "accept"
+                | "accept-language"
+                | "accept-encoding"
+                | "cache-control"
+                | "if-modified-since"
+                | "if-none-match"
+                | "user-agent"
                 | "content-type"
                 | "originator"
                 | "anthropic-version"
@@ -397,6 +429,10 @@ fn render(
         if value["truncated"] == true {
             break;
         }
+    }
+    let retained = value["sources"].as_array().unwrap().len();
+    for (i, call) in e.calls.iter().enumerate() {
+        value["calls"][i]["found"] = json!(call.sources.end.min(retained).saturating_sub(call.sources.start));
     }
     let text = value.to_string();
     if json!(text).to_string().len() > budget || (value["truncated"] == true && value["sources"][0].is_null()) {

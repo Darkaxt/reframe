@@ -204,7 +204,7 @@ fn collect_path<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
 pub(super) fn decode(cfg: &Config, q: &Query, body: &Value) -> Result<Evidence> {
     let mut evidence = Evidence::default();
     let path = cfg.get("WEB_JSON_PATH");
-    if !path.is_empty() {
+    if !path.is_empty() && !matches!(cfg.get("WEB_PROVIDER"), "searxng" | "google" | "brave" | "serpapi") {
         let node = path
             .split('.')
             .try_fold(body, |v, k| v.get(k).or_else(|| v.get(k.parse::<usize>().ok()?)))
@@ -298,12 +298,12 @@ pub(super) fn decode(cfg: &Config, q: &Query, body: &Value) -> Result<Evidence> 
             return Ok(evidence);
         }
         if let Some(map) = node.as_object() {
-            for sub in map.values() {
-                if let Some(arr) = sub.as_array() {
-                    push_generic(q, arr, &mut evidence);
-                }
-            }
-            if !evidence.hits.is_empty() {
+            if let Some(arr) = map
+                .get("results")
+                .and_then(Value::as_array)
+                .or_else(|| map.values().find_map(Value::as_array))
+            {
+                push_generic(q, arr, &mut evidence);
                 return Ok(evidence);
             }
         }
@@ -343,7 +343,12 @@ fn custom_preset_projection_aliases_and_fractional_limits() {
         saved: json!({}),
         mode: "custom".into(),
         native: None,
-        env: [("WEB_PROVIDER".into(), "serpapi".into())].into_iter().collect(),
+        env: [
+            ("WEB_PROVIDER".into(), "serpapi".into()),
+            ("WEB_JSON_PATH".into(), "data".into()),
+        ]
+        .into_iter()
+        .collect(),
     };
     let mixed = json!({
         "data": [{"url": "https://wrong.test/1", "title": "Wrong"}],
@@ -360,6 +365,10 @@ fn custom_preset_projection_aliases_and_fractional_limits() {
         env: Default::default(),
     };
     let alias_body = json!({"entries": [{"headline": "H", "permalink": "https://alias.test/p", "preview": "Prev"}]});
+    let filtered = Query::parse(&json!({"query":"rust","blocked_domains":["wrong.test"]})).unwrap();
+    let nested = json!({"web":{"results":[{"url":"https://wrong.test/"}]},"entries":[{"url":"https://other.test/"}]});
+    let empty = decode(&generic, &filtered, &nested).unwrap();
+    assert!(empty.hits.is_empty() && empty.excluded);
     let ev = decode(&generic, &q, &alias_body).unwrap();
     assert_eq!(
         ev.hits[0],

@@ -68,23 +68,21 @@ pub(super) fn cap_excerpt(raw: &str, max_chars: usize) -> String {
     format!("{trimmed} …")
 }
 
-fn iso_date(raw: &str) -> Option<&str> {
-    let s = raw.trim();
-    let date = s.get(..10)?;
-    let b = date.as_bytes();
-    if b[4] != b'-' || b[7] != b'-' {
-        return None;
-    }
-    let y: u32 = date[0..4].parse().ok()?;
-    let m: u32 = date[5..7].parse().ok()?;
-    let d: u32 = date[8..10].parse().ok()?;
-    if !(1000..=9999).contains(&y) || !(1..=12).contains(&m) || !(1..=31).contains(&d) {
-        return None;
-    }
-    if s.len() > 10 && !matches!(s.as_bytes()[10], b'T' | b't' | b' ') {
-        return None;
-    }
-    Some(date)
+fn iso_date(raw: &str) -> Option<String> {
+    use time::{format_description::well_known::Rfc3339, OffsetDateTime, UtcOffset};
+    let raw = raw.trim();
+    let input = if raw.len() == 10 {
+        format!("{raw}T00:00:00Z")
+    } else {
+        raw.to_owned()
+    };
+    Some(
+        OffsetDateTime::parse(&input, &Rfc3339)
+            .ok()?
+            .checked_to_offset(UtcOffset::UTC)?
+            .date()
+            .to_string(),
+    )
 }
 
 pub(super) fn build(name: &'static str, cfg: &Config, q: &Query) -> Result<Request> {
@@ -148,18 +146,13 @@ pub(super) fn build(name: &'static str, cfg: &Config, q: &Query) -> Result<Reque
             req.post(json!({"query":q.text,"max_results":10}));
         }
         "firecrawl" => {
-            let base = cfg.get("FIRECRAWL_API_URL").trim_end_matches('/');
-            let base = if base.is_empty() {
-                "https://api.firecrawl.dev"
-            } else {
-                base
-            };
-            req.private = base != "https://api.firecrawl.dev";
+            let (base, private) = cfg.firecrawl_base()?;
+            req.private = private;
             req.url = format!("{base}/v2/search");
-            if req.origin()? != "https://api.firecrawl.dev" && !key.is_empty() {
+            if private && !key.is_empty() {
                 return Err("Remove the cloud Firecrawl key before using a self-hosted search endpoint".into());
             }
-            if req.origin()? == "https://api.firecrawl.dev" && key.is_empty() {
+            if !private && key.is_empty() {
                 return Err("Firecrawl cloud requires a key".into());
             }
             req.post(json!({"query":q.terms(false),"limit":15}));
@@ -396,7 +389,7 @@ pub(super) fn decode(req: &Request, cfg: &Config, q: &Query, bytes: &[u8]) -> Re
     if req.name == "mojeek" && data["response"].get("status").is_some_and(|s| s != "OK") {
         return Err("Mojeek reported an error".into());
     }
-    if req.name == "ollama-local" && data.is_object() && data["results"].is_null() {
+    if req.name == "ollama-local" && data.is_object() && !data["results"].is_array() {
         return Ok(Outcome::Unavailable("Local Ollama search not available".into()));
     }
     let paths: &[&str] = match req.name {
@@ -412,7 +405,12 @@ pub(super) fn decode(req: &Request, cfg: &Config, q: &Query, bytes: &[u8]) -> Re
         .find_map(|p| data.pointer(p).and_then(Value::as_array))
         .ok_or("Missing search results array")?;
     let evidence = hits(q, rows.iter().collect());
-    if req.name == "ollama-local" && evidence.hits.is_empty() {
+    if req.name == "ollama-local"
+        && !cfg.key("ollama").is_empty()
+        && !rows
+            .iter()
+            .any(|row| row["url"].as_str().is_some_and(|url| !url.is_empty()))
+    {
         return Ok(Outcome::Unavailable("No usable local Ollama results".into()));
     }
     Ok(Outcome::Found(evidence))
@@ -549,6 +547,8 @@ mod tests {
         let cfg = cfg_with(&[("AIMLAPI_API_KEY", "k")]);
         let req = build("aimlapi", &cfg, &q).unwrap();
         let body: Value = serde_json::from_str(req.body.as_deref().unwrap()).unwrap();
+        assert_eq!(iso_date("2026-03-15T00:30:00+02:00").as_deref(), Some("2026-03-14"));
+        assert_eq!(iso_date("2026-02-31"), None);
         assert_eq!(body["wait_ms"], 13000);
 
         let resp = br#"{"status":"completed","output":{"results":[{"url":"https://example.org/p","title":"Post","snippet":"Summary","published_at":"2026-03-15T10:20:30Z"}]}}"#;

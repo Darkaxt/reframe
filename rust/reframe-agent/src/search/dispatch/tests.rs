@@ -99,7 +99,9 @@ fn actual_dispatch_stops_on_grounding_denial_or_uncertainty_and_only_spends_conf
         let mut ui = Review::default();
         let mut sent = Vec::new();
         let result = run(&ctx, requests, &mut ui, |r, _, uncertain| {
-            *uncertain = case == "uncertain";
+            if case == "uncertain" {
+                *uncertain = Transmission::Uncertain;
+            }
             sent.push(r.name);
             let (code, data) = match r.name {
                 "gemini" => {
@@ -173,7 +175,8 @@ fn reject_private_header_values_before_clipping_or_decoding() {
     req.header("Authorization", "Token synthetic-canary");
     let body = format!(r#"{{"title":"{}synthetic-\u0063anary"}}"#, "a".repeat(508));
     assert!(reject_echo(&req, &cfg, body.as_bytes()).is_err());
-    assert!(reject_echo(&req, &cfg, b"normal result").is_ok());
+    req.header("accept-language", "en");
+    assert!(reject_echo(&req, &cfg, b"Open data").is_ok());
 }
 
 #[test]
@@ -193,6 +196,69 @@ fn local_endpoint_and_toolbox_eligibility_are_independent() {
         cfg.env.insert("OPENAI_BASE_URL".into(), url.into());
         assert_eq!(cfg.ready("aimlapi"), ready);
     }
+}
+
+#[test]
+fn local_ollama_falls_back_only_before_send_or_without_usable_rows() {
+    let dir = tempfile::tempdir().unwrap();
+    let session = session(dir.path());
+    let mut cfg = config("ollama");
+    cfg.env
+        .insert("OLLAMA_BASE_URL".into(), "http://localhost:11434".into());
+    let q = Query::parse(&json!({"query":"fixture","blocked_domains":["bad.test"]})).unwrap();
+    let payload = json!({"tool_use_id":"local"});
+    for (case, hosted) in [
+        ("empty", false),
+        ("offline", true),
+        ("filtered", false),
+        ("unusable", true),
+        ("uncertain", false),
+    ] {
+        if case != "empty" {
+            cfg.env.insert("OLLAMA_API_KEY".into(), "synthetic-hosted".into());
+        }
+        let ctx = Run {
+            session: &session,
+            cfg: &cfg,
+            q: &q,
+            payload: &payload,
+            dir: dir.path().to_owned(),
+        };
+        let requests = cfg
+            .chain()
+            .unwrap()
+            .into_iter()
+            .map(|name| adapters::build(name, &cfg, &q).unwrap())
+            .collect();
+        let mut used = false;
+        let result = run(&ctx, requests, &mut Review::default(), |r, _, tx| {
+            if r.name == "ollama" {
+                used = true;
+                return Ok((200, br#"{"results":[]}"#.to_vec()));
+            }
+            match case {
+                "offline" | "uncertain" => {
+                    *tx = if case == "offline" {
+                        Transmission::NotSent
+                    } else {
+                        Transmission::Uncertain
+                    };
+                    Err("offline".into())
+                }
+                "filtered" => Ok((200, br#"{"results":[{"url":"https://bad.test/"}]}"#.to_vec())),
+                "unusable" => Ok((200, b"{}".to_vec())),
+                _ => Ok((200, br#"{"results":[]}"#.to_vec())),
+            }
+        });
+        assert_eq!(used, hosted, "{case}");
+        assert_eq!(result.is_err(), case == "uncertain", "{case}");
+    }
+    cfg.env
+        .insert("FIRECRAWL_API_URL".into(), "https://api.firecrawl.dev/".into());
+    assert!(!cfg.ready("firecrawl"));
+    cfg.env
+        .insert("FIRECRAWL_API_URL".into(), "http://localhost:3000".into());
+    assert!(cfg.ready("firecrawl"));
 }
 
 #[test]

@@ -332,7 +332,7 @@ fn select(
     let optional = match selected {
         "exa" => c.ready("exa-free"),
         "ollama" => c.local_ollama().is_some(),
-        "firecrawl" => !c.get("FIRECRAWL_API_URL").is_empty(),
+        "firecrawl" => c.firecrawl_base()?.1,
         "anysearch" | "keenable" | "gemini" => true,
         _ => false,
     };
