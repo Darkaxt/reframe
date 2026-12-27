@@ -103,28 +103,36 @@ fn same_path(a: &Path, b: &str) -> bool {
     )
 }
 
-fn path_referenced(registrations: &Value, installed: &Value, removed: &Value, path: &Path) -> bool {
-    if let Some(map) = registrations["plugins"].as_object() {
-        for (id, data) in map {
-            for row in data
-                .as_array()
-                .map(Vec::as_slice)
-                .unwrap_or_else(|| std::slice::from_ref(data))
-            {
-                let scope = row["scope"].as_str().unwrap_or("user");
-                if removed[id] == true && scope == "user" {
-                    continue;
-                }
-                if row["installPath"].as_str().is_some_and(|p| same_path(path, p)) {
+// Removal is recursive. Even disabled or shadowed external registrations still own their files.
+fn path_referenced(catalog: &Catalog, installed: &Value, path: &Path) -> bool {
+    let normalized = |p: &Path| {
+        let local = store::local(p).unwrap_or_else(|_| p.to_owned());
+        PathBuf::from(
+            local
+                .to_string_lossy()
+                .trim_start_matches(r"\\?\")
+                .replace('\\', "/")
+                .to_lowercase(),
+        )
+    };
+    let parent = normalized(path);
+    let inside = |p: &Path| normalized(p).starts_with(&parent);
+    if catalog.start.dirs.iter().any(|dir| inside(&catalog.root.join(dir))) {
+        return true;
+    }
+    for records in [&catalog.registrations["plugins"], installed] {
+        if let Some(map) = records.as_object() {
+            for data in map.values() {
+                let rows = data
+                    .as_array()
+                    .map(Vec::as_slice)
+                    .unwrap_or_else(|| std::slice::from_ref(data));
+                if rows
+                    .iter()
+                    .any(|row| row["installPath"].as_str().is_some_and(|p| inside(Path::new(p))))
+                {
                     return true;
                 }
-            }
-        }
-    }
-    if let Some(map) = installed.as_object() {
-        for row in map.values() {
-            if row["installPath"].as_str().is_some_and(|p| same_path(path, p)) {
-                return true;
             }
         }
     }
@@ -342,10 +350,14 @@ impl Catalog {
             }
             Ok(())
         });
+        // Both a successful install and a retry record commit the reviewed snapshot.
+        if let Err(outcome) = self.revalidate_bootstrap(&source, cancel) {
+            return outcome;
+        }
+        if cancel.load(Ordering::Acquire) {
+            return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
+        }
         if let Err(reason) = result {
-            if cancel.load(Ordering::Acquire) {
-                return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
-            }
             if store::update(&self.home, &self.state, |s| {
                 s["bootstrap"] = failure(&previous, reason, at)
             })
@@ -362,12 +374,6 @@ impl Catalog {
                 format!("Marketplace installation failed ({reason}); retry at eligible startup"),
                 Some(8),
             );
-        }
-        if let Err(outcome) = self.revalidate_bootstrap(&source, cancel) {
-            return outcome;
-        }
-        if cancel.load(Ordering::Acquire) {
-            return BootstrapOutcome::new(BootstrapStatus::Cancelled, "Catalog acquisition cancelled", None);
         }
         if store::update(&self.home, &self.state, |s| {
             s["markets"][OFFICIAL] = json!({"installLocation":dir.path(),"source":source});
@@ -497,7 +503,6 @@ impl Catalog {
             .collect();
 
         let mut after_installed = fresh.state["installed"].clone();
-        let mut after_removed = fresh.state["removed"].clone();
         store::update(&self.home, &self.state, |state| {
             for (dir, plugin, values) in &staged {
                 let record =
@@ -506,7 +511,6 @@ impl Catalog {
                 state["removed"].as_object_mut().map(|m| m.remove(&plugin.id));
                 state["options"][&plugin.id] = values.clone();
                 after_installed[&plugin.id] = record;
-                after_removed.as_object_mut().map(|m| m.remove(&plugin.id));
             }
         })?;
         for (dir, _, _) in staged {
@@ -514,7 +518,7 @@ impl Catalog {
         }
         let mut failed_cleanups = Vec::new();
         for (plugin_id, old) in old_caches {
-            if path_referenced(&fresh.registrations, &after_installed, &after_removed, Path::new(&old)) {
+            if path_referenced(&fresh, &after_installed, Path::new(&old)) {
                 continue;
             }
             match owned_cache_dir(&self.home, &old) {
@@ -619,12 +623,10 @@ impl Catalog {
         }
         let owned = self.state["installed"][id]["installPath"].as_str();
         let mut after_installed = fresh.state["installed"].clone();
-        let mut after_removed = fresh.state["removed"].clone();
         store::update(&self.home, &self.state, |s| {
             s["installed"].as_object_mut().unwrap().remove(id);
             s["removed"][id] = json!(true);
             after_installed.as_object_mut().unwrap().remove(id);
-            after_removed[id] = json!(true);
             if last {
                 s["options"].as_object_mut().unwrap().remove(id);
             }
@@ -632,7 +634,7 @@ impl Catalog {
         retire(id);
         if last {
             if let Some(path) = owned {
-                if !path_referenced(&fresh.registrations, &after_installed, &after_removed, Path::new(path))
+                if !path_referenced(&fresh, &after_installed, Path::new(path))
                     && remove_owned_cache(&self.home, path).is_err()
                 {
                     record_pending_cleanup(&self.home, &[path.to_owned()]);
@@ -640,6 +642,7 @@ impl Catalog {
                 }
                 let data = self.home.join("plugins/reframe-data").join(id);
                 if self.state["installed"][id]["ownedData"] == true
+                    && !path_referenced(&fresh, &after_installed, &data)
                     && data
                         .try_exists()
                         .map_err(|_| "Uninstalled; cannot inspect owned plugin data")?

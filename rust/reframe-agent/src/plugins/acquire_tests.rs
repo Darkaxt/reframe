@@ -169,6 +169,48 @@ fn bootstrap_revalidates_before_git_fallback_and_at_commit() {
 }
 
 #[test]
+fn final_bootstrap_failure_cannot_publish_stale_backoff() {
+    for registered in [false, true] {
+        let tmp = tempfile::tempdir().unwrap();
+        let home = tmp.path();
+        let cat = Catalog::load(home, home, &Startup::default()).unwrap();
+        let mut calls = Vec::new();
+        let outcome = cat.bootstrap_with_clock(100, &mut Prompt(true), &AtomicBool::new(false), |git, source, _| {
+            calls.push(git);
+            if !git {
+                return Err("gcs_unavailable");
+            }
+            if registered {
+                let other = home.join("external");
+                write_json(
+                    &other.join(".claude-plugin/marketplace.json"),
+                    &json!({"name":OFFICIAL,"plugins":[]}),
+                );
+                write_json(
+                    &home.join("plugins/known_marketplaces.json"),
+                    &json!({(OFFICIAL):{"installLocation":other,"source":source}}),
+                );
+                Err("git_unavailable")
+            } else {
+                write_json(&home.join("settings.json"), &json!({"blockedMarketplaces":[source]}));
+                Ok(()) // missing manifest
+            }
+        });
+        assert_eq!(calls, [false, true]);
+        assert_eq!(
+            outcome.status,
+            if registered {
+                BootstrapStatus::AlreadyInstalled
+            } else {
+                BootstrapStatus::Cancelled
+            }
+        );
+        assert_eq!(outcome.should_retry_lookup(), registered);
+        assert!(!home.join("plugins/reframe.dpapi").exists());
+    }
+}
+
+#[test]
 fn bootstrap_retry_clock_obeys_incremented_count_and_cap() {
     let mut state = Value::Null;
     for n in 1..=10 {
@@ -360,7 +402,7 @@ fn install_revalidates_before_every_package_and_compares_full_manifest() {
         &mkt.join("dep/.claude-plugin/plugin.json"),
         &json!({
             "name": "dep",
-            "userConfig": {"mode": {"type": "string", "title": "Mode", "default": "fast"}}
+            "userConfig": {"mode": {"type": "string", "title": "Mode", "description": "Choose fixture mode", "default": "fast"}}
         }),
     );
     write_json(
@@ -406,6 +448,7 @@ fn install_revalidates_before_every_package_and_compares_full_manifest() {
             },
         )
         .unwrap_err();
+    assert!(opt_ui.settings_path.is_file(), "options callback did not run");
     assert!(err.contains("review again"));
     assert_eq!(fetches, 1);
 
@@ -527,6 +570,21 @@ fn install_preserves_shared_cache_retires_before_exclusive_cleanup_and_surfaces_
         .unwrap();
     assert!(Path::new(&second_path).exists());
 
+    // A project may register a distinct plugin nested inside the replaced package.
+    let nested = Catalog::load(home, home, &Startup::default()).unwrap();
+    let child = Path::new(nested.state["installed"]["demo@m"]["installPath"].as_str().unwrap()).join("child");
+    let manifest = child.join(".claude-plugin/plugin.json");
+    write_json(&manifest, &json!({"name":"child"}));
+    write_json(
+        &home.join("plugins/installed_plugins.json"),
+        &json!({"version":2,"plugins":{"child@m":[{"scope":"project","projectPath":other_project,"installPath":child}]}}),
+    );
+    Catalog::load(home, home, &Startup::default())
+        .unwrap()
+        .install("demo@m", home, &mut ui, &cancel, |_| panic!())
+        .unwrap();
+    assert!(manifest.is_file());
+
     // Exclusive replacement retires affected plugin BEFORE removing the superseded cache.
     write_json(
         &home.join("plugins/installed_plugins.json"),
@@ -552,7 +610,8 @@ fn install_preserves_shared_cache_retires_before_exclusive_cleanup_and_surfaces_
         .as_str()
         .unwrap()
         .to_owned();
-    let lock_file = Path::new(&locked_old).join(".claude-plugin/plugin.json");
+    let lock_file = Path::new(&locked_old).join("held-for-cleanup.txt");
+    fs::write(&lock_file, b"fixture").unwrap();
     let hold = {
         use std::os::windows::fs::OpenOptionsExt;
         fs::OpenOptions::new()
@@ -571,4 +630,18 @@ fn install_preserves_shared_cache_retires_before_exclusive_cleanup_and_surfaces_
         .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(locked_old.as_str()))));
     assert!(after_fail.plugins.iter().any(|p| p.id == "demo@m"));
     drop(hold);
+
+    // Relative session plugin directories have an independent identity and no registration.
+    let package = Path::new(after_fail.state["installed"]["demo@m"]["installPath"].as_str().unwrap());
+    let child = package.join("inline");
+    let manifest = child.join(".claude-plugin/plugin.json");
+    write_json(&manifest, &json!({"name":"inline"}));
+    let start = Startup {
+        dirs: vec![PathBuf::from("inline")],
+        ..Default::default()
+    };
+    let inline = Catalog::load(home, package, &start).unwrap();
+    assert!(inline.plugins.iter().any(|p| p.name == "inline"));
+    inline.uninstall("demo@m", &mut ui, &cancel, |_| {}).unwrap();
+    assert!(manifest.is_file());
 }
