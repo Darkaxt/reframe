@@ -411,7 +411,7 @@ fn model_description(catalog: Option<&Catalog>) -> String {
          explicitly: {openai}, each also as -fast (e.g. gpt-6.2-sol-fast), with the effort set by reasoning_effort. openai \
          threads run through the local proxy, so Codex app settings do not reach them; never change ~/.codex/config.toml. \
          Daybreak mode (Codex's daybreak_blue access program) is the proxy's -daybreak variant of a model that offers it: \
-         \"GPT 6 Daybreak\" is gpt-6-sol-daybreak (not gpt-daybreak-blue-latest, a different model); if no -daybreak id is \
+         \"GPT Daybreak\" is gpt-6.1-sol-daybreak (not gpt-daybreak-blue-latest, a different model); if no -daybreak id is \
          listed, say Daybreak is unavailable instead of picking another model. Other ids the proxy lists (its /v1/models) work \
          too. Left out, the user's saved default is used; it can be outdated, and an unknown model makes the thread fail at \
          its first request (Reframe then tells you). For claude: opus, sonnet or haiku."
