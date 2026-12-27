@@ -99,6 +99,13 @@ sealed partial class ChatView
         return (timelineCard, timelineList, timelineFilter, timelineCount);
     }
 
+    /// <summary>Another conversation, or the transcript written anew: its messages are listed from the start.</summary>
+    void NewIndex()
+    {
+        (index, timelineSignature) = (new TranscriptIndex(), "");
+        RefreshTimeline();
+    }
+
     /// <summary>Brings the index up to the file's end (off the UI thread), once the timeline or a load has wanted it.</summary>
     async void UpdateIndex(string file)
     {
@@ -136,9 +143,8 @@ sealed partial class ChatView
     {
         if (loadingEarlier || attached || path is not { } file) return;
         indexWanted = true;
-        long length;
-        try { length = TranscriptHistory.Length(file); }
-        catch (IOException) { return; }
+        var length = LengthOf(file);
+        if (length == 0) return;
         // Up to the next turn a chunk on (or a chunk on while the index has not got there yet), or the end.
         var to = index.Scanned < offset + Chunk && offset + Chunk < length ? offset + Chunk
             : index.TurnAtOrAfter(offset + Chunk) is { } next && next < length ? next : long.MaxValue;
@@ -152,7 +158,7 @@ sealed partial class ChatView
     void JumpTo(long mark)
     {
         if (loadingEarlier) return;
-        var to = index.TurnAtOrAfter(mark + 2L * Chunk) is { } next && path is { } file && next < TranscriptHistory.Length(file) ? next : long.MaxValue;
+        var to = index.TurnAtOrAfter(mark + 2L * Chunk) is { } next && path is { } file && next < LengthOf(file) ? next : long.MaxValue;
         _ = LoadWindow(mark, to, Placement.First);
     }
 
@@ -226,6 +232,7 @@ sealed partial class ChatView
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            loadedAt = 0;
         }
         finally
         {
@@ -265,10 +272,17 @@ sealed partial class ChatView
         timelineFilter.Focus();
     }
 
+    /// <summary>How long the transcript is now; 0 when it is gone (a thread can be deleted at any moment).</summary>
+    static long LengthOf(string file)
+    {
+        try { return TranscriptHistory.Length(file); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return 0; }
+    }
+
     string TimelineCountText()
     {
         var mine = index.Marks.Count(m => m.Mine);
-        var reading = indexing || path is { } file && File.Exists(file) && index.Scanned < TranscriptHistory.Length(file) - 1;
+        var reading = indexing || path is { } file && index.Scanned < LengthOf(file) - 1;
         return (mine == 1 ? "1 message" : $"{mine} messages") + (reading ? " so far, reading the conversation…" : "");
     }
 

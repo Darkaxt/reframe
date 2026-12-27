@@ -191,6 +191,108 @@ public class ChatViewRowsTests
         });
     }
 
+    static ChatThread Idle(string id, Func<string> conversation) => new() { Id = id, Drafts = WpfThread.Drafts(), Conversation = conversation, Provider = () => "anthropic", Status = () => "idle" };
+
+    [Fact]
+    public void An_open_timeline_goes_on_with_the_conversation_there_is_now()
+    {
+        using var first = new SyntheticTranscript().You("u", "The first one.").Says("a", "Its answer.");
+        using var second = new SyntheticTranscript().You("w", "The second one.");
+        WpfThread.Run(() =>
+        {
+            var now = "one";
+            var view = new ChatView(Idle("timeline", () => now)) { Locate = id => id switch { "one" => first.File, "three" => second.File, _ => null } };
+            using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("timeline", 900, 900) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = view };
+            Look(view);
+            Click(view, "Timeline");
+            bool Lists(string text) => WpfThread.All<ListBoxItem>(view).Any(i => i.IsVisible && WpfThread.All<TextBlock>(i).Any(t => t.Text == text));
+            void Until(Func<bool> holds) => WpfThread.Until(() =>
+            {
+                Look(view);
+                return holds();
+            });
+            Until(() => Lists("The first one."));
+            now = "two";
+            Look(view);
+            Assert.False(Lists("The first one."));
+            now = "three";
+            Until(() => Lists("The second one."));
+            Assert.False(Lists("The first one."));
+        });
+    }
+
+    [Fact]
+    public void A_transcript_written_anew_is_read_anew_wherever_it_differs()
+    {
+        using var file = new SyntheticTranscript().You("u", "The older words.").Says("a", "Yes.")
+            .Shows("p", "Caption one.", 5_000_000).Says("b", "Seen.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                void Until(Func<bool> holds) => WpfThread.Until(() =>
+                {
+                    Look(view);
+                    return holds();
+                });
+                Until(() => Boxes(view).Contains("Caption one."));
+                // The same length, and what is different is more than 4 MB from the end.
+                File.WriteAllText(file.File, File.ReadAllText(file.File).Replace("Caption one.", "Caption two."));
+                File.SetLastWriteTimeUtc(file.File, DateTime.UtcNow.AddSeconds(5));
+                Until(() => Boxes(view).Contains("Caption two."));
+                Click(view, "Timeline");
+                bool Lists(string text) => WpfThread.All<ListBoxItem>(view).Any(i => i.IsVisible && WpfThread.All<TextBlock>(i).Any(t => t.Text == text));
+                Until(() => Lists("The older words."));
+                // Another file in its place, longer, and different only before the part that is shown.
+                var other = file.File + ".new";
+                File.WriteAllText(other, File.ReadAllText(file.File).Replace("The older words.", "The other words."));
+                File.Move(other, file.File, overwrite: true);
+                file.Says("c", "One more thing.");
+                Until(() => Lists("The other words."));
+                Assert.False(Lists("The older words."));
+                Until(() => Boxes(view).Contains("One more thing."));
+            }
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_very_large_message_shows_in_a_chat_that_is_open(bool inPieces)
+    {
+        using var file = new SyntheticTranscript().You("u", "Before it.").Says("a", "Yes.");
+        WpfThread.Run(() =>
+        {
+            var (view, window) = WpfThread.Chat(file.File, "idle");
+            using (window)
+            {
+                using var large = new SyntheticTranscript().Shows("p", "Look at this.", 9_000_000);
+                var text = File.ReadAllText(large.File);
+                if (inPieces)
+                {
+                    File.AppendAllText(file.File, text[..2_000_000]);
+                    for (var n = 0; n < 5; n++) Look(view);
+                    Assert.Contains("Before it.", Boxes(view));
+                    text = text[2_000_000..];
+                }
+                File.AppendAllText(file.File, text);
+                WpfThread.Until(() =>
+                {
+                    Look(view);
+                    return Boxes(view).Contains("Look at this.");
+                });
+                file.Says("b", "Seen.");
+                WpfThread.Until(() =>
+                {
+                    Look(view);
+                    return Boxes(view).Contains("Seen.");
+                });
+                Assert.Single(Boxes(view), "Look at this.");
+            }
+        });
+    }
+
     [Theory]
     [InlineData(700_000, false)]
     [InlineData(700_000, true)]

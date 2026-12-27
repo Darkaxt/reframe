@@ -66,9 +66,20 @@ public static class ModelNames
     /// the other variants only where listed.</summary>
     public static bool ProxyRuns(IReadOnlyList<string> listed, string id)
     {
+        // To the letter and for any id, as the proxy takes them; what a name shows is Split's.
+        static (string Main, List<string> Words) Exact(string id)
+        {
+            var words = new List<string>();
+            while (VariantWords.FirstOrDefault(w => id.EndsWith("-" + w, StringComparison.Ordinal)) is { } word)
+            {
+                words.Add(word);
+                id = id[..^(word.Length + 1)];
+            }
+            return (id, words);
+        }
         if (listed.Contains(id)) return true;
-        var (main, words) = Split(id);
-        return words.Remove("fast") && listed.Any(l => Split(l) is var known && known.Main == main && known.Words.SequenceEqual(words));
+        var (main, words) = Exact(id);
+        return words.Remove("fast") && listed.Any(l => Exact(l) is var known && known.Main == main && known.Words.SequenceEqual(words));
     }
 
     /// <summary>The id among <paramref name="ids"/> of a main model with these variants (the words in either order), or null

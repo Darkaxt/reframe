@@ -40,6 +40,11 @@ public static class ThreadModelChange
     public static bool StaleEffort(string? before, string? wanted, string seen) =>
         before is not null && wanted is not null && seen != wanted && seen == before;
 
+    /// <summary>Whether a change given to the client is done with: turns showed each thing it changed. Of a client that never tells its
+    /// effort (<paramref name="effortTold"/>) no turn can show that one.</summary>
+    public static bool Settled(string? model, string? effort, bool modelSeen, bool effortSeen, bool effortTold) =>
+        (model is null || modelSeen) && (effort is null || effortSeen || !effortTold);
+
     /// <summary>The effort a Gemini thread really runs with: agy has a model of its own for each, so one that the family does not
     /// have becomes the nearest it has (Carbon has no xhigh). Any other effort stays as it is.</summary>
     public static string? GeminiEffort(string? model, string? effort)

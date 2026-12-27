@@ -34,6 +34,9 @@ sealed partial class ChatView : Border
     const int InitialTail = 512 * 1024, Chunk = 1024 * 1024, MaxWindow = 4 * 1024 * 1024;
     long start = -1, offset, firstSize;
     bool loadingEarlier, attached = true;
+    // How the file was at the last look, and how long when a large gain was last loaded.
+    TranscriptHistory.Stamp? stamp;
+    long loadedAt;
     // You are at the end, and stay there as it grows. Opening a row there ends it: the row must not run away from you.
     bool following = true;
     // The turns of the whole transcript (the timeline), built on first need, then kept up to date as the file grows.
@@ -177,12 +180,11 @@ sealed partial class ChatView : Border
         if (pathFor != id && path is not null)
         {
             // Another conversation: nothing of the one before it stays, also while its file is not there yet. It is read from its end.
-            path = null;
-            index = new TranscriptIndex();
-            indexWanted = false;
+            (path, stamp) = (null, null);
+            indexWanted = timelineOpen;
+            NewIndex();
             attached = following = true;
-            timelineSignature = "";
-            (start, offset, firstSize) = (-1, 0, 0);
+            (start, offset, firstSize, loadedAt) = (-1, 0, 0, 0);
             (model, tail, turns, sentBefore) = (new TranscriptModel(), new TranscriptTail(), [], []);
             turnList.Clear();
             open.Clear();
@@ -237,10 +239,28 @@ sealed partial class ChatView : Border
             Notice("No transcript yet.");
             return;
         }
+        if (WrittenAnew(file))
+        {
+            // The part shown looks for itself whether it changed (its tail).
+            NewIndex();
+            NewList();
+        }
         UpdateIndex(file);
         // A window away from the end stays as it is; the timeline, the checklist and "Jump to latest" still see what is added.
         if (attached) Gain(file, toEnd);
         WatchList(file);
+    }
+
+    /// <summary>Whether the transcript is no longer the one of the last look gone on.</summary>
+    bool WrittenAnew(string file)
+    {
+        try
+        {
+            var (before, now) = (stamp, TranscriptHistory.StampOf(file));
+            stamp = now;
+            return before is { } was && !now.Continues(was);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return false; }
     }
 
     void Gain(string file, bool toEnd)
@@ -253,9 +273,16 @@ sealed partial class ChatView : Border
                 if (read.WasReset)
                 {
                     start = -1;
-                    index = new TranscriptIndex();
-                    timelineSignature = "";
+                    NewIndex();
                     NewList();
+                }
+                else if (tail.Behind > 0)
+                {
+                    // A lot at once: it is loaded beside the window's work, once for each length (its last line may not be whole yet).
+                    if (loadedAt == tail.Behind) return;
+                    loadedAt = tail.Behind;
+                    _ = LoadWindow(following ? loadedAt - InitialTail : start, long.MaxValue, following ? Placement.End : Placement.Keep);
+                    return;
                 }
                 else if (read.Lines.Count == 0 && !toEnd) return;
                 else

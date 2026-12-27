@@ -100,6 +100,7 @@ sealed partial class ShellController
                 }
                 // Its tile header names the client it runs.
                 HeaderChanged(id);
+                Spawned(id, true);
                 return;
             case "spawn-failed":
                 Log($"session could not start: {id} the host could not start its process: {(string?)message["message"]}");
@@ -107,6 +108,7 @@ sealed partial class ShellController
                 break;
             case "exit":
                 Exited(id);
+                Spawned(id, false);
                 return;
             default:
                 return;
@@ -115,6 +117,7 @@ sealed partial class ShellController
         HostSessions.Remove(id);
         LeaveOlderHost(id);
         HostStatus.Remove(id);
+        Spawned(id, false);
         SessionChanged(id);
     }
 

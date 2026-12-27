@@ -29,7 +29,8 @@ public sealed partial class ChatDrafts
     public bool Seen(string id, string conversation, IEnumerable<Record> records, IEnumerable<string>? queued = null)
     {
         if (!drafts.TryGetValue(id, out var draft)) return false;
-        List<WaitingMessage> open = [.. draft.Waiting.Where(w => w.State != WaitingState.NotWritten && w.Conversation == conversation).OrderBy(w => w.At)];
+        List<WaitingMessage> open = [.. draft.Waiting.Where(w => w.State != WaitingState.NotWritten && (w.State != WaitingState.Writing || w.Dispatched)
+            && w.Conversation == conversation).OrderBy(w => w.At)];
         if (open.Count == 0) return false;
         var changed = false;
         foreach (var record in records.OrderBy(r => r.At))
@@ -45,7 +46,8 @@ public sealed partial class ChatDrafts
             changed = true;
         }
         List<string> held = [.. queued ?? []];
-        foreach (var waiting in open)
+        // While one is still written, its Enter is not in: an equal one in the queue is an older one.
+        foreach (var waiting in open.Where(w => w.State != WaitingState.Writing))
         {
             var at = held.FindIndex(q => Same(waiting.Text, q));
             if (at >= 0) held.RemoveAt(at);

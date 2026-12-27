@@ -161,11 +161,41 @@ public class CodeColorsTests
     [InlineData("python src/tool.py", "python", "src/tool.py", "src/tool.py")]
     [InlineData("ts {1,3} \"src/app.ts\" https://x.org/y", "ts", "src/app.ts", "src/app.ts")]
     [InlineData("js showLineNumbers start=3", "js", null, "js")]
+    [InlineData("ts title=\"   \" app.ts", "ts", "app.ts", "app.ts")]
+    [InlineData("title=\"   \" app.ts", "", "app.ts", "app.ts")]
+    [InlineData("ts .NET app.cs", "ts", "app.cs", "app.cs")]
+    [InlineData(".NET app.cs", "", "app.cs", "app.cs")]
+    [InlineData("ts src\\app.ts", "ts", "src\\app.ts", "src\\app.ts")]
+    [InlineData("ts {path=src/app.ts}", "ts", "src/app.ts", "src/app.ts")]
     public void A_fence_names_a_language_a_file_or_both(string info, string language, string? file, string title)
     {
         var fence = CodeFence.Of(info);
         Assert.Equal((language, file, title), (fence.Language, fence.File, fence.Title));
     }
+
+    /// <summary>t3code's own table (MarkdownCodeBlock.logic.test.ts).</summary>
+    [Theory]
+    [InlineData("title=\"   \" app.ts", "app.ts")]
+    [InlineData("title=' ' file=src/main.ts", "src/main.ts")]
+    [InlineData("title=\"\" app.ts", "app.ts")]
+    [InlineData("title=\"My file\"", "My file")]
+    [InlineData("./src/index.ts", "./src/index.ts")]
+    [InlineData("../../package.json", "../../package.json")]
+    [InlineData("/home/me/app/src/index.ts", "/home/me/app/src/index.ts")]
+    [InlineData("/Users/me/app/package.json {1,3}", "/Users/me/app/package.json")]
+    [InlineData("src/日本語.ts", "src/日本語.ts")]
+    [InlineData("docs/cafe\u0301.md", "docs/cafe\u0301.md")]
+    [InlineData(".gitignore", ".gitignore")]
+    [InlineData("./.npmrc {2}", "./.npmrc")]
+    [InlineData(".github/workflows/ci.yml", ".github/workflows/ci.yml")]
+    [InlineData(".NET app.cs", "app.cs")]
+    [InlineData("(auth)/[slug]/page.tsx", "(auth)/[slug]/page.tsx")]
+    [InlineData("[[...slug]].tsx", "[[...slug]].tsx")]
+    [InlineData("+page.svelte", "+page.svelte")]
+    [InlineData("$postId.tsx", "$postId.tsx")]
+    [InlineData("(Next.js 15) [Node.js 22] +1.5 $1.5M app/page.tsx", "app/page.tsx")]
+    [InlineData("... metadata", null)]
+    public void What_follows_the_language_names_a_file(string meta, string? file) => Assert.Equal(("ts", file), (CodeFence.Of("ts " + meta).Language, CodeFence.Of("ts " + meta).File));
 
     [Theory]
     [InlineData("bash", "$ npm test", true, "! npm test")]

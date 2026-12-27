@@ -22,6 +22,8 @@ public sealed class WaitingMessage
     public long Revision { get; set; } = -1;
     /// <summary>The recalled message, or the text put in the box, that it was.</summary>
     public string From { get; set; } = "";
+    /// <summary>It goes to the session now: before that nothing the conversation or the client's queue shows can be it.</summary>
+    [JsonIgnore] public bool Dispatched { get; set; }
 }
 
 /// <summary>A message you sent before, or a text put in the box, by what names it: two equal ones are two.</summary>
@@ -42,6 +44,8 @@ public sealed class DraftWalk
 {
     /// <summary>The messages walked, the newest last. After a restart it is filled again by the next step.</summary>
     [JsonIgnore] public List<SentMessage> List { get; set; } = [];
+    /// <summary>The conversation its messages were sent in; "" when that is not known.</summary>
+    public string Conversation { get; set; } = "";
     /// <summary>0 is the newest; -1 what you were writing.</summary>
     public int At { get; set; } = -1;
     public string Key { get; set; } = "";
@@ -50,6 +54,9 @@ public sealed class DraftWalk
     public Dictionary<string, BoxState> Edits { get; set; } = [];
     /// <summary>The texts put in the box (a command from an answer, a message that was not sent): steps of the walk too.</summary>
     public List<SentMessage> Puts { get; set; } = [];
+    /// <summary>For a put its key names, the step it was put over: the one Down, or its sending, gives back. None for what you
+    /// were writing. Kept, so a restart walks the same way.</summary>
+    public Dictionary<string, SentMessage> Over { get; set; } = [];
 }
 
 /// <summary>A record of the conversation that confirmed a message: it confirms no other.</summary>
@@ -96,8 +103,8 @@ public sealed class ChatDraft
             return Text is not null && Files is not null && Files.TrueForAll(f => f is not null)
                 && Waiting is not null && Waiting.TrueForAll(w => w is { Id: not null, Text: not null, Conversation: not null, From: not null } && Enum.IsDefined(w.State))
                 && Claimed is not null && Claimed.TrueForAll(c => c is { Key: not null, Conversation: not null })
-                && (Walk is null || Walk is { At: >= -1, Key: not null, Original: not null, Edits: not null, Puts: not null } && Box(Walk.Aside)
-                    && Walk.Edits.Values.All(Box) && Walk.Puts.TrueForAll(Sent));
+                && (Walk is null || Walk is { At: >= -1, Key: not null, Original: not null, Edits: not null, Puts: not null, Over: not null, Conversation: not null } && Box(Walk.Aside)
+                    && Walk.Edits.Values.All(Box) && Walk.Puts.TrueForAll(Sent) && Walk.Over.Values.All(Sent));
         }
     }
 
@@ -110,7 +117,12 @@ public sealed class ChatDraft
     void ShowStep()
     {
         var walk = Walk!;
-        (walk.Key, walk.Original) = walk.List[^(walk.At + 1)];
+        Show(walk, walk.List[^(walk.At + 1)]);
+    }
+
+    void Show(DraftWalk walk, SentMessage step)
+    {
+        (walk.Key, walk.Original) = step;
         Show(walk.Edits.GetValueOrDefault(walk.Key) ?? new BoxState { Text = walk.Original, Caret = walk.Original.Length, Revision = ++Edits });
     }
 
@@ -123,13 +135,44 @@ public sealed class ChatDraft
 
     // ---------- the walk ----------
 
-    /// <summary>Where the walk is in its list, -1 when its message is not in it (a restart, with that part not loaded).</summary>
+    /// <summary>The steps of the walk: the messages sent, each text put in the box before the step it was put over, the others last.</summary>
+    static List<SentMessage> Listed(DraftWalk walk, IEnumerable<SentMessage> sent)
+    {
+        List<SentMessage> list = [.. sent];
+        // In the order they were put: one put over another finds that one.
+        foreach (var put in walk.Puts)
+        {
+            if (!walk.Over.TryGetValue(put.Key, out var over)) list.Add(put);
+            else if (list.FindIndex(m => m.Key == over.Key) is >= 0 and var at) list.Insert(at, put);
+            // A message from a part that is not loaded: it is older than all of these.
+            else list.InsertRange(0, [put, over]);
+        }
+        return list;
+    }
+
+    /// <summary>Where the walk is in its list, which is made again after a restart.</summary>
     static int Resume(DraftWalk walk, IEnumerable<SentMessage> sent)
     {
         if (walk.List.Count > 0) return walk.At;
-        walk.List = [.. sent, .. walk.Puts];
+        walk.List = Listed(walk, sent);
         var at = walk.List.FindIndex(m => m.Key == walk.Key);
-        return at < 0 ? -1 : walk.List.Count - 1 - at;
+        if (at < 0) walk.List.Insert(at = 0, new SentMessage(walk.Key, walk.Original));
+        return walk.At = walk.List.Count - 1 - at;
+    }
+
+    /// <summary>A text put in the box goes. What was put over it is over what it was put over itself. False when it is none.</summary>
+    static bool RemovePut(DraftWalk walk, string key)
+    {
+        if (walk.Puts.RemoveAll(p => p.Key == key) == 0) return false;
+        var at = walk.List.FindIndex(m => m.Key == key);
+        // A newer step than the one shown is gone.
+        if (walk.At > 0 && at > walk.List.Count - 1 - walk.At) walk.At--;
+        if (at >= 0) walk.List.RemoveAt(at);
+        var had = walk.Over.Remove(key, out var below);
+        foreach (var put in walk.Over.Where(o => o.Value.Key == key).Select(o => o.Key).ToList())
+            if (had) walk.Over[put] = below;
+            else walk.Over.Remove(put);
+        return true;
     }
 
     /// <summary>Remembers what the box holds before the walk goes on. True when its step is gone from the list: a text that was
@@ -146,9 +189,7 @@ public sealed class ChatDraft
         if (blank || Text == walk.Original) walk.Edits.Remove(walk.Key);
         else walk.Edits[walk.Key] = Box();
         if (!blank && (Text != walk.Original || walk.Key.StartsWith(Kept, StringComparison.Ordinal))) return false;
-        if (walk.Puts.RemoveAll(p => p.Key == walk.Key) == 0) return false;
-        walk.List.RemoveAll(p => p.Key == walk.Key);
-        return true;
+        return RemovePut(walk, walk.Key);
     }
 
     /// <summary>The end of the walk: what you were writing is in the box again.</summary>
@@ -157,6 +198,8 @@ public sealed class ChatDraft
         var walk = Walk!;
         Show(walk.Aside);
         (walk.At, walk.Key, walk.Original, walk.Aside, walk.List) = (-1, "", "", new BoxState(), []);
+        // What is left of them comes first in the next walk.
+        walk.Over.Clear();
         if (walk.Edits.Count == 0 && walk.Puts.Count == 0) Walk = null;
     }
 
@@ -174,7 +217,7 @@ public sealed class ChatDraft
         {
             if (sent.Count + (Walk?.Puts.Count ?? 0) == 0) return false;
             walk = Walk ??= new DraftWalk();
-            walk.List = [.. sent, .. walk.Puts];
+            walk.List = Listed(walk, sent);
             Leave();
         }
         walk.At = next;
@@ -212,11 +255,12 @@ public sealed class ChatDraft
         }
         else
         {
-            walk.List = [.. sent, .. walk.Puts];
+            walk.List = Listed(walk, sent);
             Leave();
         }
         var put = new SentMessage((mine ? Kept : Offered) + Guid.NewGuid().ToString("N"), text);
         walk.Puts.Add(put);
+        if (newer > 0) walk.Over[put.Key] = walk.List[^newer];
         walk.List.Insert(walk.List.Count - newer, put);
         walk.At = newer;
         ShowStep();
@@ -235,21 +279,58 @@ public sealed class ChatDraft
                 return;
             }
             walk.Edits.Remove(walk.Key);
-            var put = walk.Puts.RemoveAll(p => p.Key == walk.Key) > 0;
-            walk.List.RemoveAll(p => p.Key == walk.Key && put);
-            if (put && walk.At > 0 && walk.List.Count >= walk.At)
+            var under = walk.Over.TryGetValue(walk.Key, out var over);
+            RemovePut(walk, walk.Key);
+            if (!under)
             {
-                walk.At--;
-                ShowStep();
+                Back();
+                return;
             }
-            else Back();
+            // After a restart the list is not there yet: the next step makes it.
+            walk.At = Math.Max(0, walk.List.Count - 1 - walk.List.FindIndex(m => m.Key == over.Key));
+            Show(walk, over);
             return;
         }
         if (Walk is not { } on) return;
         if (on.Aside.Revision == sent.Revision) on.Aside = new BoxState();
         var edited = on.Edits.TryGetValue(sent.From, out var left);
         if (edited && left!.Revision == sent.Revision) on.Edits.Remove(sent.From);
-        if (sent.From != on.Key && (!edited || left!.Revision == sent.Revision)) on.Puts.RemoveAll(p => p.Key == sent.From);
+        if (sent.From != on.Key && (!edited || left!.Revision == sent.Revision)) RemovePut(on, sent.From);
         if (on is { At: < 0, Edits.Count: 0, Puts.Count: 0 }) Walk = null;
+    }
+
+    /// <summary>The thread went on in another conversation: the messages recalled are not of that one. One you changed stays as a text
+    /// of yours, one you did not gives way to what you were writing. True when anything of it changed.</summary>
+    public bool Rebase(string conversation)
+    {
+        if (Walk is not { } walk || walk.Conversation == conversation) return false;
+        var known = walk.Conversation.Length > 0;
+        walk.Conversation = conversation;
+        if (!known) return false;
+        bool IsPut(string key) => walk.Puts.Exists(p => p.Key == key);
+        var recalled = walk.At >= 0 && !IsPut(walk.Key);
+        if (recalled)
+        {
+            if (string.IsNullOrWhiteSpace(Text) || Text == walk.Original) walk.Edits.Remove(walk.Key);
+            else walk.Edits[walk.Key] = Box();
+        }
+        var kept = new Dictionary<string, SentMessage>();
+        foreach (var (key, box) in walk.Edits.Where(e => !IsPut(e.Key)).ToList())
+        {
+            kept[key] = new SentMessage(Kept + Guid.NewGuid().ToString("N"), box.Text);
+            walk.Edits.Remove(key);
+            walk.Edits[kept[key].Key] = box;
+        }
+        // First, as others can be put over them.
+        walk.Puts.InsertRange(0, kept.Values);
+        foreach (var (put, over) in walk.Over.ToList())
+            if (kept.TryGetValue(over.Key, out var now)) walk.Over[put] = now;
+            else if (!IsPut(over.Key)) walk.Over.Remove(put);
+        foreach (var waiting in Waiting)
+            if (kept.TryGetValue(waiting.From, out var now)) waiting.From = now.Key;
+        walk.List = [];
+        if (recalled && kept.TryGetValue(walk.Key, out var mine)) (walk.Key, walk.Original) = mine;
+        else if (recalled) Back();
+        return true;
     }
 }

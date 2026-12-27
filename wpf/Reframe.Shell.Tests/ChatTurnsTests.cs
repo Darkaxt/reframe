@@ -123,6 +123,30 @@ public class ChatTurnsTests
     }
 
     [Fact]
+    public void Another_file_or_another_text_does_not_continue_the_one_before()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"reframe-stamp-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            File.WriteAllText(file, "one\n");
+            var before = TranscriptHistory.StampOf(file);
+            Assert.True(TranscriptHistory.StampOf(file).Continues(before));
+            File.AppendAllText(file, "two\n");
+            var longer = TranscriptHistory.StampOf(file);
+            Assert.True(longer.Continues(before));
+            File.SetLastWriteTimeUtc(file, DateTime.UtcNow.AddSeconds(5));
+            Assert.False(TranscriptHistory.StampOf(file).Continues(longer));
+            File.WriteAllText(file + ".new", "ONE\ntwo\nthree\n");
+            File.Move(file + ".new", file, overwrite: true);
+            Assert.False(TranscriptHistory.StampOf(file).Continues(longer));
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    }
+
+    [Fact]
     public void A_line_is_found_whole_from_any_place_in_it()
     {
         var text = "one\n" + new string('x', 200_000) + "\nlast\nhalf";

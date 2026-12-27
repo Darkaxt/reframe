@@ -100,8 +100,7 @@ sealed partial class ShellController
             if (running && window is not null)
             {
                 target.Lifecycle = "open";
-                await StartOrTakeOverAsync(id, "resume", window.Id);
-                if (HostSessions.ContainsKey(id) && wake is not null) carriedWakeups[id] = wake;
+                if (await StartedAgainAsync(id, window.Id) && wake is not null) carriedWakeups[id] = wake;
             }
             SessionChanged(id);
             if (failure is not null) return $"not moved: {failure}; it {(running ? "runs" : "stays")} where it was";

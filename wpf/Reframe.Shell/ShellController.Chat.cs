@@ -49,21 +49,33 @@ sealed partial class ShellController
     void LoadDrafts(bool whole)
     {
         if (Fixture is not null || !Writable) return;
-        Drafts.Load(id => !whole || State.Sessions.Count == 0 || State.Sessions.ContainsKey(id));
-        threadsSeen.UnionWith(State.Sessions.Keys);
+        brokenSends = Drafts.Load(id => !whole || State.Sessions.Count == 0 || State.Sessions.ContainsKey(id));
         draftsLoaded = true;
+        RetireDrafts();
         foreach (var id in State.Sessions.Keys.Where(Drafts.Marked)) marked.Add(id);
     }
 
-    // The threads there were since the start: only one of these that is gone was deleted or archived.
-    readonly HashSet<string> threadsSeen = [];
+    IReadOnlyList<string> brokenSends = [];
+
+    /// <summary>The sessions a message was being written into when Reframe stopped: their prompts may hold it without its Enter, so they
+    /// count as holding a text of yours until it is sent, cleared or seen gone.</summary>
+    void HoldBrokenSends()
+    {
+        foreach (var id in brokenSends.Where(id => HostSessions.TryGetValue(id, out var hosted) && hosted.ExitCode is null)) InputGuard.Restore(id);
+        brokenSends = [];
+    }
+
+    /// <summary>The drafts of threads that were deleted or archived go with them, at every save and at the end.</summary>
+    void RetireDrafts()
+    {
+        if (draftsLoaded) Drafts.Keep(State.Sessions.Keys);
+    }
 
     /// <summary>Every few seconds: messages on their way are looked for, and drafts of threads that are gone go too.</summary>
     void SweepDrafts()
     {
         if (!draftsLoaded || Quitting) return;
-        threadsSeen.UnionWith(State.Sessions.Keys);
-        foreach (var id in Drafts.Ids.Where(id => threadsSeen.Contains(id) && !State.Sessions.ContainsKey(id)).ToList()) Drafts.Retire(id);
+        RetireDrafts();
         foreach (var id in Drafts.Ids.Where(Drafts.AnyWaiting).ToList()) _ = ConfirmChatAsync(id);
         Drafts.Expire();
     }
@@ -83,10 +95,12 @@ sealed partial class ShellController
     async Task SendChatAsync(string sessionId, string waiting, Task<bool> kept, string text)
     {
         // Nothing goes to the session before the message is on the disk: a crash on the way must not lose it.
-        var (outcome, error) = await kept ? await TypeOnceAsync(sessionId, text)
+        var (outcome, error) = await kept ? await TypeOnceAsync(sessionId, waiting, text)
             : (SendOutcome.NotWritten, "Reframe could not save it on this computer first, so it did not send it.");
         TaskLog($"chat: {text.Length} characters to {sessionId}: {outcome}{(outcome == SendOutcome.Written ? "" : ": " + error)}");
         Drafts.End(sessionId, waiting, outcome, outcome == SendOutcome.Written ? null : error);
+        // What was seen while it was written is looked at again.
+        confirmedAt.Remove(sessionId);
         _ = ConfirmChatAsync(sessionId);
     }
 
@@ -98,6 +112,7 @@ sealed partial class ShellController
         if (clientMoving.Contains(sessionId) || AwaitsFirstPrompt(sessionId)) return "The session is still starting.";
         return StatusOf(sessionId) switch
         {
+            "starting" => "The session is still starting.",
             "waiting" => "The session asks something in its terminal, and a message would answer that. Answer it there first.",
             "busy" when State.Sessions[sessionId].Launch.Provider == "gemini" => "Gemini's client takes no message while it works. Send it when it has finished.",
             _ => null,
@@ -105,8 +120,9 @@ sealed partial class ShellController
     }
 
     /// <summary>Types your message into the session through a view of its own: one paste, then Enter exactly once. Nothing is written
-    /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.</summary>
-    async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string text)
+    /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.
+    /// A message whose Enter may be missing can be in the prompt: nothing else is written there until it is sent, cleared or seen gone.</summary>
+    async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string waiting, string text)
     {
         if (TakesNoMessage(sessionId) is { } early) return (SendOutcome.NotWritten, early);
         var hold = InputGuard.TakeNow(sessionId, out var why);
@@ -120,7 +136,7 @@ sealed partial class ShellController
         {
             if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
             var view = connection.CreateView(sessionId);
-            var began = false;
+            var (began, entered) = (false, false);
             try
             {
                 await view.OpenAsync();
@@ -131,12 +147,14 @@ sealed partial class ShellController
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
                 writesBeforeEnter++;
                 began = true;
+                Drafts.Dispatch(sessionId, waiting, State.Sessions[sessionId].ClaudeSessionId);
                 await view.InputAsync(PasteText.Prepare(text, true));
                 // A write that failed closes the connection and says nothing.
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
                 await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
                 await view.InputAsync("\r");
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke before its Enter was written.");
+                entered = true;
                 InputGuard.NoteSent(sessionId);
                 idleClock.Used(sessionId, DateTimeOffset.Now);
                 return (SendOutcome.Written, "");
@@ -147,6 +165,7 @@ sealed partial class ShellController
             }
             finally
             {
+                if (began && !entered && Runs(sessionId)) InputGuard.Restore(sessionId);
                 if (began) WriteEntered();
                 view.Close();
             }

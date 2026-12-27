@@ -68,6 +68,20 @@ public sealed class ChatDraftsTests : IDisposable
     }
 
     [Fact]
+    public void The_draft_of_the_last_thread_goes_as_it_is_deleted()
+    {
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "b.json"), "{ not json");
+        var drafts = New();
+        drafts.Load(_ => true);
+        drafts.Keep(["a", "b"]);
+        drafts.Edit("a", "one", 3);
+        drafts.Keep([]);
+        Assert.True(drafts.Flush(TimeSpan.FromSeconds(10)));
+        Assert.Empty(Directory.GetFiles(folder));
+    }
+
+    [Fact]
     public void A_write_that_waited_does_not_bring_a_retired_draft_back()
     {
         using var held = new ManualResetEventSlim();
@@ -126,6 +140,93 @@ public sealed class ChatDraftsTests : IDisposable
         Assert.True(drafts.Down("a", sent));
         Assert.False(drafts.Down("a", sent));
         Assert.Equal("mine", drafts.Of("a").Text);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Texts_put_over_changed_messages_come_back_the_same_way(bool restart)
+    {
+        var sent = Sent("older", "newest");
+        ChatDrafts Again(ChatDrafts d) => restart ? Restarted(Written(d), "a") : d;
+        void Step(ChatDrafts d, Func<string, IReadOnlyList<SentMessage>, string, bool> step, string text)
+        {
+            Assert.True(step("a", sent, "c"));
+            Assert.Equal(text, d.Of("a").Text);
+        }
+        var drafts = New();
+        drafts.Edit("a", "mine", 4);
+        Step(drafts, drafts.Up, "newest");
+        drafts.Edit("a", "newest, changed", 6);
+        drafts.Put("a", "first put", sent, mine: true, "c");
+        drafts.Put("a", "second put", sent, conversation: "c");
+        drafts = Again(drafts);
+        Step(drafts, drafts.Down, "first put");
+        drafts = Again(drafts);
+        Step(drafts, drafts.Down, "newest, changed");
+        Step(drafts, drafts.Up, "first put");
+        Step(drafts, drafts.Up, "older");
+        Step(drafts, drafts.Down, "first put");
+        // It is sent: what it was put over is in the box again.
+        drafts = Again(drafts);
+        drafts.End("a", drafts.Begin("a", "c", "first put").Id, SendOutcome.Written);
+        Assert.Equal(("newest, changed", 6), (drafts.Of("a").Text, drafts.Of("a").Caret));
+        drafts = Again(drafts);
+        Step(drafts, drafts.Down, "mine");
+        Step(drafts, drafts.Up, "newest, changed");
+        Step(drafts, drafts.Up, "older");
+        Assert.False(drafts.Up("a", sent, "c"));
+    }
+
+    [Fact]
+    public void A_text_put_over_a_message_that_is_not_loaded_any_more_gives_it_back()
+    {
+        var drafts = New();
+        drafts.Edit("a", "mine", 4);
+        drafts.Up("a", Sent("long ago"), "c");
+        drafts.Edit("a", "long ago, changed", 0);
+        drafts.Put("a", "! dir", Sent("long ago"), conversation: "c");
+        drafts = Restarted(Written(drafts), "a");
+        IReadOnlyList<SentMessage> now = [new("later", "said since")];
+        foreach (var text in new[] { "long ago, changed", "said since", "mine" })
+        {
+            Assert.True(drafts.Down("a", now, "c"));
+            Assert.Equal(text, drafts.Of("a").Text);
+        }
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Another_conversation_recalls_its_own_messages_and_keeps_what_you_changed(bool restart)
+    {
+        var (first, second) = (Sent("one", "two"), (IReadOnlyList<SentMessage>)[new("z", "of the second")]);
+        var drafts = New();
+        drafts.Edit("a", "mine", 4);
+        drafts.Up("a", first, "c");
+        drafts.Edit("a", "two, changed", 3);
+        drafts.Up("a", first, "c");
+        Assert.Equal("one", drafts.Of("a").Text);
+        if (restart) drafts = Restarted(Written(drafts), "a");
+        // Only recalled, it gives way; the changed one and yours stay.
+        Assert.True(drafts.Up("a", second, "d"));
+        Assert.Equal("two, changed", drafts.Of("a").Text);
+        Assert.True(drafts.Up("a", second, "d"));
+        Assert.Equal("of the second", drafts.Of("a").Text);
+        Assert.False(drafts.Up("a", second, "d"));
+        drafts.Down("a", second, "d");
+        drafts.Down("a", second, "d");
+        Assert.Equal("mine", drafts.Of("a").Text);
+        // The changed one is in the box as the conversation changes.
+        drafts.Up("a", second, "d");
+        drafts.Up("a", second, "d");
+        drafts.Edit("a", "of the second, changed", 2);
+        Assert.True(drafts.Down("a", first, "e"));
+        Assert.True(drafts.Of("a").Unsent);
+        var seen = new HashSet<string> { drafts.Of("a").Text };
+        while (drafts.Up("a", first, "e")) seen.Add(drafts.Of("a").Text);
+        while (drafts.Down("a", first, "e")) seen.Add(drafts.Of("a").Text);
+        Assert.Equal(new HashSet<string> { "mine", "one", "two", "two, changed", "of the second, changed" }, seen);
     }
 
     [Fact]
@@ -307,8 +408,32 @@ public sealed class ChatDraftsTests : IDisposable
         var drafts = New();
         drafts.Edit("a", "hello", 5);
         drafts.Begin("a", "c", "hello");
-        var draft = Restarted(drafts, "a").Of("a");
+        Assert.True(drafts.Written().Wait(TimeSpan.FromSeconds(10)));
+        var again = New();
+        // Its session's prompt may hold it.
+        Assert.Equal(["a"], again.Load(_ => true));
+        var draft = again.Of("a");
         Assert.Equal(("", WaitingState.Uncertain, "hello"), (draft.Text, draft.Waiting[0].State, draft.Waiting[0].Text));
+    }
+
+    [Fact]
+    public void A_send_that_was_refused_was_not_sent_whatever_was_seen_meanwhile()
+    {
+        var drafts = New();
+        drafts.Edit("a", "go on", 5);
+        var id = drafts.Begin("a", "c", "go on").Id;
+        // An equal one of before, from the terminal: this one has not left yet.
+        Assert.False(drafts.Seen("a", "c", [Shown("u1", now, "go on")], ["go on"]));
+        drafts.End("a", id, SendOutcome.NotWritten, "not running");
+        Assert.Equal(("go on", WaitingState.NotWritten), (drafts.Of("a").Text, drafts.Of("a").Waiting[0].State));
+        Assert.Equal("go on", Restarted(Written(drafts), "a").Of("a").Text);
+        // It goes to the conversation the thread has as it is written.
+        id = drafts.Begin("a", "c", "go on").Id;
+        drafts.Dispatch("a", id, "d");
+        Assert.False(drafts.Seen("a", "c", [Shown("u2", now, "go on")]));
+        Assert.True(drafts.Seen("a", "d", [Shown("u3", now, "go on")], ["go on"]));
+        drafts.End("a", id, SendOutcome.Written);
+        Assert.Equal(("", 0), (drafts.Of("a").Text, drafts.Of("a").Waiting.Count));
     }
 
     [Fact]

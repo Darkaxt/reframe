@@ -56,6 +56,12 @@ public class ThreadModelChangeTests
         Assert.True(ThreadModelChange.StaleEffort("high", "medium", "high"));
         Assert.False(ThreadModelChange.StaleEffort("high", "medium", "medium"));
         Assert.False(ThreadModelChange.StaleEffort(null, "medium", "high"));
+        // A turn that shows only the model says nothing of an effort that was changed.
+        Assert.False(ThreadModelChange.Settled(null, "medium", modelSeen: true, effortSeen: false, effortTold: true));
+        Assert.False(ThreadModelChange.Settled("sonnet", "medium", modelSeen: true, effortSeen: false, effortTold: true));
+        Assert.False(ThreadModelChange.Settled("sonnet", "medium", modelSeen: false, effortSeen: true, effortTold: true));
+        Assert.True(ThreadModelChange.Settled("sonnet", "medium", modelSeen: true, effortSeen: true, effortTold: true));
+        Assert.True(ThreadModelChange.Settled(null, "medium", modelSeen: true, effortSeen: false, effortTold: false));
     }
 
     [Fact]

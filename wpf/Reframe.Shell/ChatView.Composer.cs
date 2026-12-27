@@ -121,7 +121,7 @@ sealed partial class ChatView
 
     void PutInBox(string text)
     {
-        thread.Drafts.Put(thread.Id, text, Sent());
+        thread.Drafts.Put(thread.Id, text, Sent(), conversation: thread.Conversation());
         input.Focus();
     }
 
@@ -191,8 +191,8 @@ sealed partial class ChatView
                 AddFiles([pasted]);
                 break;
             // Up and Down walk the messages sent before, from the first line and the last line of the box.
-            case Key.Up when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == 0 && thread.Drafts.Up(thread.Id, Sent()):
-            case Key.Down when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1 && thread.Drafts.Down(thread.Id, Sent()):
+            case Key.Up when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == 0 && thread.Drafts.Up(thread.Id, Sent(), thread.Conversation()):
+            case Key.Down when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1 && thread.Drafts.Down(thread.Id, Sent(), thread.Conversation()):
                 break;
             case Key.Enter when !Keyboard.Modifiers.HasFlag(ModifierKeys.Shift):
                 Send();

@@ -56,19 +56,20 @@ public sealed partial class ChatDrafts
     string FileOf(string id) => Path.Combine(folder, id + ".json");
 
     /// <summary>Reads the kept drafts. Only after the threads were loaded: a file of a thread that is no more goes. One that cannot
-    /// be read stays, and is moved aside before anything is written in its place.</summary>
-    public void Load(Func<string, bool> known)
+    /// be read stays, and is moved aside before anything is written in its place. Tells the threads into which a message was being
+    /// written when Reframe stopped.</summary>
+    public IReadOnlyList<string> Load(Func<string, bool> known)
     {
-        List<string> files, aside;
+        List<string> files, aside, broken = [];
         try
         {
-            if (!Directory.Exists(folder)) return;
+            if (!Directory.Exists(folder)) return broken;
             (files, aside) = ([.. Directory.EnumerateFiles(folder, "*.json")], [.. Directory.EnumerateFiles(folder, "*" + Aside)]);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             log($"the unsent messages could not be read: {e.Message}");
-            return;
+            return broken;
         }
         foreach (var file in aside)
             if (!known(Path.GetFileNameWithoutExtension(file).Split('~')[0])) Gone(file);
@@ -84,7 +85,11 @@ public sealed partial class ChatDrafts
             {
                 if (JsonSerializer.Deserialize<ChatDraft>(File.ReadAllText(file)) is not { Whole: true } draft) throw new JsonException("a part of it is missing");
                 // Reframe stopped while it was written: whether it went in is not known.
-                foreach (var waiting in draft.Waiting.Where(w => w.State == WaitingState.Writing)) waiting.State = WaitingState.Uncertain;
+                foreach (var waiting in draft.Waiting.Where(w => w.State == WaitingState.Writing))
+                {
+                    waiting.State = WaitingState.Uncertain;
+                    broken.Add(id);
+                }
                 foreach (var waiting in draft.Waiting.Where(w => w.State != WaitingState.NotWritten)) draft.Clear(waiting);
                 drafts[id] = draft;
             }
@@ -94,6 +99,22 @@ public sealed partial class ChatDrafts
                 lock (gate) unreadable.Add(id);
             }
         }
+        return broken;
+    }
+
+    // The threads there were since the start.
+    readonly HashSet<string> threads = new(StringComparer.Ordinal);
+
+    /// <summary>The threads there are now. One that was there before was deleted or archived: its draft goes with it, also one that
+    /// could not be read.</summary>
+    public void Keep(ICollection<string> now)
+    {
+        foreach (var id in threads.Where(id => !now.Contains(id)).ToList())
+        {
+            threads.Remove(id);
+            Retire(id);
+        }
+        threads.UnionWith(now);
     }
 
     void Gone(string file)
@@ -153,30 +174,30 @@ public sealed partial class ChatDrafts
         Touch(id);
     }
 
-    /// <summary>Up: the message sent before. False when there is none.</summary>
-    public bool Up(string id, IReadOnlyList<SentMessage> sent)
+    /// <summary>One step through the messages of a conversation ("": not known which); false when nothing changed.</summary>
+    bool Step(string id, string conversation, Func<ChatDraft, bool> step)
     {
         var draft = Of(id);
-        if (!draft.Up(sent)) return false;
+        var moved = conversation.Length > 0 && draft.Rebase(conversation);
+        if (!step(draft) && !moved) return false;
+        if (draft.Walk is { } walk && conversation.Length > 0) walk.Conversation = conversation;
         drafts[id] = draft;
         Told(id, null);
         return true;
     }
 
+    /// <summary>Up: the message sent before. False when there is none.</summary>
+    public bool Up(string id, IReadOnlyList<SentMessage> sent, string conversation = "") => Step(id, conversation, d => d.Up(sent));
+
     /// <summary>Down: the next newer one, and after the newest what you were writing.</summary>
-    public bool Down(string id, IReadOnlyList<SentMessage> sent)
-    {
-        if (!Of(id).Down(sent)) return false;
-        Told(id, null);
-        return true;
-    }
+    public bool Down(string id, IReadOnlyList<SentMessage> sent, string conversation = "") => Step(id, conversation, d => d.Down(sent));
 
     /// <summary>Puts a text in the box (<see cref="ChatDraft.Put"/>).</summary>
-    public void Put(string id, string text, IReadOnlyList<SentMessage>? sent = null, bool mine = false)
+    public void Put(string id, string text, IReadOnlyList<SentMessage>? sent = null, bool mine = false, string conversation = "") => Step(id, conversation, d =>
     {
-        Mine(id).Put(text, mine, sent ?? []);
-        Told(id, null);
-    }
+        d.Put(text, mine, sent ?? []);
+        return true;
+    });
 
     // ---------- sending ----------
 
@@ -198,22 +219,33 @@ public sealed partial class ChatDrafts
         return (waiting.Id, kept);
     }
 
-    /// <summary>How the send went. The box is emptied only of the message that was sent.</summary>
+    /// <summary>The message goes to the session now, in the conversation it has now: from here on a record there can be it.</summary>
+    public void Dispatch(string id, string waitingId, string conversation)
+    {
+        if (!drafts.TryGetValue(id, out var draft) || draft.Waiting.Find(w => w.Id == waitingId) is not { } waiting) return;
+        (waiting.Dispatched, waiting.Conversation) = (true, conversation);
+        Touch(id);
+    }
+
+    /// <summary>How the send went. The box is emptied only of the message that was sent. That nothing was written is certain, whatever
+    /// was seen meanwhile.</summary>
     public void End(string id, string waitingId, SendOutcome outcome, string? error = null)
     {
         if (!drafts.TryGetValue(id, out var draft) || draft.Waiting.Find(w => w.Id == waitingId) is not { } waiting) return;
-        if (waiting.State == WaitingState.Writing)
-            waiting.State = outcome switch { SendOutcome.Written => WaitingState.Written, SendOutcome.Uncertain => WaitingState.Uncertain, _ => WaitingState.NotWritten };
+        if (outcome == SendOutcome.NotWritten) waiting.State = WaitingState.NotWritten;
+        else if (waiting.State == WaitingState.Writing) waiting.State = outcome == SendOutcome.Written ? WaitingState.Written : WaitingState.Uncertain;
         waiting.Error = error;
         if (outcome != SendOutcome.NotWritten) draft.Clear(waiting);
         Told(id, null);
     }
 
-    /// <summary>The thread's client named its conversation itself: messages on their way are looked for in that one.</summary>
+    /// <summary>The thread's client gave the conversation, which had only a name of Reframe's, its own: messages on their way are looked
+    /// for in that one.</summary>
     public void Moved(string id, string from, string to)
     {
         if (!drafts.TryGetValue(id, out var draft)) return;
         foreach (var waiting in draft.Waiting.Where(w => w.Conversation == from)) waiting.Conversation = to;
+        if (draft.Walk is { } walk && walk.Conversation == from) walk.Conversation = to;
         Touch(id);
     }
 
@@ -230,11 +262,11 @@ public sealed partial class ChatDrafts
     }
 
     /// <summary>You settle a message yourself: it goes from the list, or back in the box.</summary>
-    public void Settle(string id, string waitingId, bool putBack, IReadOnlyList<SentMessage>? sent = null)
+    public void Settle(string id, string waitingId, bool putBack, IReadOnlyList<SentMessage>? sent = null, string conversation = "")
     {
         if (!drafts.TryGetValue(id, out var draft) || draft.Waiting.Find(w => w.Id == waitingId) is not { } waiting) return;
         draft.Waiting.Remove(waiting);
-        if (putBack && Sendable(draft.Text) != waiting.Text) Put(id, waiting.Text, sent, mine: true);
+        if (putBack && Sendable(draft.Text) != waiting.Text) Put(id, waiting.Text, sent, mine: true, conversation);
         else Told(id, null);
     }
 

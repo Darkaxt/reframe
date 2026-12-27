@@ -13,6 +13,9 @@ sealed partial class ShellController
     sealed record ModelChange(string AskerId, string Name, string? Model, string? Effort, string? OldModel, string? OldEffort)
     {
         public bool Applied { get; set; }
+        /// <summary>A turn since showed the model, the effort: each is looked for on its own.</summary>
+        public bool ModelSeen { get; set; }
+        public bool EffortSeen { get; set; }
         /// <summary>A Gemini thread runs on it: its restart is what shows that.</summary>
         public bool Reached { get; set; }
         /// <summary>Why the restart it needs did not work, and the client that ran then (0: none): the next one starts with it.</summary>
@@ -153,14 +156,20 @@ sealed partial class ShellController
     }
 
     /// <summary>Whether the model or effort a finished turn showed is the one from before a change that has not reached
-    /// the client yet (not to be synced back into the record). A turn showing the new ones (or another the user typed)
-    /// ends the watch.</summary>
+    /// the client yet (not to be synced back into the record). Once turns showed all it changed (or another the user typed)
+    /// the watch ends.</summary>
     (bool Model, bool Effort) StaleAfterChange(string id, string? model, string? effort)
     {
         if (!modelChanges.TryGetValue(id, out var change)) return (false, false);
         var staleModel = model is not null && ThreadModelChange.Stale(change.OldModel, change.Model, model);
         var staleEffort = effort is not null && ThreadModelChange.StaleEffort(change.OldEffort, change.Effort, effort);
-        if (change.Applied && !staleModel && !staleEffort && (model is not null || effort is not null)) modelChanges.Remove(id);
+        if (change.Applied && (model is not null || effort is not null))
+        {
+            change.ModelSeen |= model is not null && !staleModel;
+            change.EffortSeen |= effort is not null && !staleEffort;
+            var told = seenEfforts.ContainsKey(id) || ModelInUseOf(id)?.Effort is not null;
+            if (ThreadModelChange.Settled(change.Model, change.Effort, change.ModelSeen, change.EffortSeen, told)) modelChanges.Remove(id);
+        }
         return (staleModel, staleEffort);
     }
 }

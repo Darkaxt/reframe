@@ -3,10 +3,20 @@ using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
-/// <summary>What the line that opens a code block names: a language, a file, or both.</summary>
+/// <summary>What the line that opens a code block names: a language, a file, or both. The file's rules are t3code's
+/// (https://github.com/pingdotgg/t3code, MarkdownCodeBlock.logic.ts), with Windows paths and "path=" besides.</summary>
 public sealed partial record CodeFence(string Language, string? File)
 {
-    [GeneratedRegex(@"\b(?:title|file|filename|path)=(?:""([^""]+)""|'([^']+)'|(\S+))", RegexOptions.IgnoreCase)] private static partial Regex Named();
+    // A blank name in quotes is none, and a quote starts no name without them.
+    [GeneratedRegex(@"(?:^|[\s{,])(?:title|file(?:name)?|path)=(?:""(?!\s*"")([^""]+)""|'(?!\s*')([^']+)'|([^\s""'][^\s}]*))", RegexOptions.IgnoreCase)] private static partial Regex Named();
+    [GeneratedRegex(@"^\{?(?:title|file(?:name)?|path)=", RegexOptions.IgnoreCase)] private static partial Regex Attribute();
+    const string NameChar = @"[\p{L}\p{M}\p{N}_@./+$\-]";
+    // Brackets pair up, and a signed or priced number is no name: "(Next.js 15)" or "$1.5M" hides no file after it. A leading dot
+    // only opens a folder, as in ".github/workflows/ci.yml".
+    [GeneratedRegex(@"^(?:/|(?:\.{1,2}/)*)(?!\.(?!\p{L}[\p{L}\p{M}\p{N}_.-]*/)|[/\-]|[+$]\$?[0-9]+\.[0-9])(?:" + NameChar + @"|\[" + NameChar + @"+\]|\[\[" + NameChar + @"+\]\]|\(" + NameChar + @"+\))+\.[A-Za-z0-9]+$")] private static partial Regex FileName();
+    // Only without an ordinary one, so ".NET" hides no "app.cs".
+    [GeneratedRegex(@"^(?:/|(?:\.{1,2}/)*)\.\p{L}[\p{L}\p{M}\p{N}_.-]*$")] private static partial Regex DotFile();
+    [GeneratedRegex(@"^(?!.*://)[^={}]*\\[^={}]*$")] private static partial Regex WindowsPath();
     [GeneratedRegex(@"^\d+:\d+:(.+)$")] private static partial Regex Lines();
     [GeneratedRegex(@"[/\\]|\.[A-Za-z][A-Za-z0-9]{0,9}$")] private static partial Regex Pathlike();
 
@@ -29,15 +39,20 @@ public sealed partial record CodeFence(string Language, string? File)
         string? file = null;
         if (Named().Match(text) is { Success: true } named) file = named.Groups.Values.Skip(1).First(g => g.Success).Value;
         var word = text.Split([' ', '\t', '{', ','], 2)[0];
-        if (Named().IsMatch(word)) word = "";
-        // "python src/tool.py": a file among the words after the language.
-        else if (!Pathlike().IsMatch(word)) file ??= text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Skip(1).Select(w => w.Trim('"', '\''))
-            .FirstOrDefault(w => w.IndexOfAny(['=', '{', '}']) < 0 && !w.Contains("://") && Pathlike().IsMatch(w));
+        List<string> words = [.. text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(Bare)];
+        if (Attribute().IsMatch(word)) word = "";
+        else if (words.Count > 0) words.RemoveAt(0);
+        // "python src/tool.py": a file among the words after the language, or after a word that is only a dot file's name.
+        if (!Pathlike().IsMatch(word) || DotFile().IsMatch(word))
+            file ??= words.Find(FileName().IsMatch) ?? words.Find(WindowsPath().IsMatch) ?? (Pathlike().IsMatch(word) ? null : words.Find(DotFile().IsMatch));
+        if (file is not null && DotFile().IsMatch(word)) return new("", file);
         if (Lines().Match(word) is { Success: true } lines) return new("", file ?? lines.Groups[1].Value);
         // "ts:src/app.ts", but not the drive of "C:\app.ts".
         if (word.IndexOf(':') is > 1 and var colon && Pathlike().IsMatch(word[(colon + 1)..])) return new(word[..colon], file ?? word[(colon + 1)..]);
         return file is null && Pathlike().IsMatch(word) ? new("", word) : new(word, file);
     }
+
+    static string Bare(string word) => word.Length > 2 && word[0] is '"' or '\'' && word[^1] == word[0] ? word[1..^1] : word;
 
     /// <summary>What to put in the message box so the session runs a shell block: null unless it is one closed line without a
     /// continuation and without control or invisible characters. A client that has no "!" is asked in words.</summary>

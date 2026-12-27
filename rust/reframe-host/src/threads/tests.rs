@@ -506,7 +506,7 @@ fn names_and_checks_the_models_of_models_json() {
     assert_eq!(refusal(Some(&catalog), "openai", Some("gpt-6.1-sol-fast")), None);
     assert_eq!(refusal(Some(&catalog), "openai", None), None);
     // Any listed id runs as -fast, a listed Daybreak one too; Daybreak and Ultrafast only where listed.
-    let listed = catalog_from(r#"{"openai":["gpt-6.1-sol","gpt-6.1-sol-daybreak","gpt-6.2-sol"]}"#).unwrap();
+    let listed = catalog_from(r#"{"openai":["gpt-6.1-sol","gpt-6.1-sol-daybreak","gpt-6.2-sol","o3"]}"#).unwrap();
     for (model, runs) in [
         ("gpt-6.1-sol-daybreak", true),
         ("gpt-6.1-sol-daybreak-fast", true),
@@ -514,6 +514,8 @@ fn names_and_checks_the_models_of_models_json() {
         ("gpt-6.2-sol-daybreak", false),
         ("gpt-6.2-sol-ultrafast", false),
         ("gpt-6.2-sol-fast-fast", false),
+        ("o3-fast", true),
+        ("gpt-6.2-sol-FAST", false),
     ] {
         assert_eq!(refusal(Some(&listed), "openai", Some(model)).is_none(), runs, "{model}");
     }
