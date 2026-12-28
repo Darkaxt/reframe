@@ -346,7 +346,7 @@ before.
 ## Hooks
 
 `POST /hook/<encodeURIComponent(sessionId)>/<event>` with `X-Reframe-Token: <hooks.token>`, where `event` is
-`UserPromptSubmit`, `Stop`, `Notification`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
+`UserPromptSubmit`, `Stop`, `Notification`, `PreCompact`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
 answer is `{}` with 200, 404 (not POST or not that path, or another event), 403 (token) or 400 (an id that does not
 decode). The hook goes to the attached reframe; without one, up to 200 (status lines and `OpenThread` excepted) are held for the next.
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that

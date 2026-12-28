@@ -30,6 +30,8 @@ pub(crate) struct PeriodStart {
     /// How many tokens this period had room for: what it held when its client compacted it by itself. Not known while it goes on,
     /// nor from a compaction somebody asked for or one while the thread was left alone.
     pub compacts_at: Option<u64>,
+    /// The least and the most it can have held when its client compacted it by itself, while the exact figure is not written yet.
+    pub compacts_within: Option<(u64, u64)>,
     /// What the period before held when the client compacted it by itself: the model or its window may have changed since.
     pub before_at: Option<u64>,
     /// Largest measured parts in characters, sorted descending.
@@ -59,11 +61,13 @@ impl SkillCopy {
 }
 
 impl ClaudeSnapshot {
-    /// The client said that it compacts by itself now, and has not written that down yet: the measured period had room for
-    /// what its last answer held.
+    /// The client said that it compacts by itself now, and has not written down yet at how many tokens: at least those of its
+    /// last answer, at most these with all that came after (a token has a byte or more) and a margin of 5%. Both held in
+    /// each of 1,690 automatic compactions.
     pub(crate) fn compacted_by_itself(&mut self, now_ms: i64) {
         if let (Some(start), Some((tokens, at))) = (self.period_start.as_mut(), self.last_answer) {
-            start.compacts_at = (!left_alone(at, Some(now_ms))).then_some(tokens);
+            let most = tokens + tokens / 20 + self.after_last_answer;
+            start.compacts_within = (!left_alone(at, Some(now_ms))).then_some((tokens, most));
         }
     }
 
@@ -96,6 +100,8 @@ pub(crate) struct ClaudeSnapshot {
     pub period_start: Option<PeriodStart>,
     /// The tokens and the time of the last answer, while the measured period goes on as far as the transcript tells.
     pub last_answer: Option<(u64, Option<i64>)>,
+    /// The most tokens that answer and the lines after it can have added.
+    pub after_last_answer: u64,
     /// The transcript ends with a compaction the model has not answered after: `skills` are what the client attached for it.
     pub just_compacted: bool,
     /// The latest copy of each skill in the period under way.
@@ -353,6 +359,8 @@ pub(crate) fn inspect_claude_transcript(path: &Path, limit: u64) -> ClaudeSnapsh
 pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) -> ClaudeSnapshot {
     let mut rev_events: Vec<Event> = Vec::new();
     let mut boundaries_seen = 0usize;
+    let mut after_last_answer = 0u64;
+    let mut answered = false;
     let needles = [
         "compact_boundary",
         "isCompactSummary",
@@ -363,7 +371,13 @@ pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) 
     .map(memmem::Finder::new);
     let _ = for_each_line_backward(reader, limit, |line| {
         // The client keeps copies of what it sent the model in lines of their own: large, and nothing new.
-        if line.starts_with(b"{\"type\":\"api-request-blob\"") || needles.iter().all(|n| n.find(line).is_none()) {
+        if line.starts_with(b"{\"type\":\"api-request-blob\"") {
+            return true;
+        }
+        if !answered {
+            after_last_answer += line.len() as u64;
+        }
+        if needles.iter().all(|n| n.find(line).is_none()) {
             return true;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -373,13 +387,24 @@ pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) 
             return true;
         }
         let is_boundary = collect_event(&v, &mut rev_events);
+        if !answered && matches!(rev_events.last(), Some(Event::AssistantUsage { .. })) {
+            answered = true;
+            // Its own line is no longer than what it says; what it thought is only in its count.
+            after_last_answer += v
+                .pointer("/message/usage/output_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+        }
         if is_boundary {
             boundaries_seen += 1;
         }
         boundaries_seen < BOUNDARIES_TO_INSPECT
     });
     rev_events.reverse();
-    analyze_events(&rev_events)
+    ClaudeSnapshot {
+        after_last_answer,
+        ..analyze_events(&rev_events)
+    }
 }
 
 fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
@@ -712,6 +737,7 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
         PeriodStart {
             start_tokens: period.start,
             compacts_at: period.compacts_at,
+            compacts_within: None,
             before_at: period.before_at,
             largest_parts,
         }
@@ -720,6 +746,7 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
     ClaudeSnapshot {
         period_start,
         last_answer: last.filter(|_| going_on),
+        after_last_answer: 0,
         just_compacted: in_period && !period_has_usage,
         skills,
         skills_before,

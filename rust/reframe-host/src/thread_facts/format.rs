@@ -113,6 +113,16 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
                     format_number(at)
                 ));
             }
+            None if start.compacts_within.is_some_and(|(least, _)| least > 0) => {
+                let (least, most) = start.compacts_within.unwrap_or_default();
+                // The warning takes the share that is certain.
+                start_pct = Some(start.start_tokens.saturating_mul(100) / most.max(1));
+                s.push_str(&format!(
+                    "at most {}% of its room (it held at least {} when it compacted by itself)",
+                    start.start_tokens.saturating_mul(100).div_ceil(least),
+                    format_number(least)
+                ));
+            }
             None => {
                 s.push_str("and at how many it compacts by itself is not known");
                 if let Some(at) = start.before_at {

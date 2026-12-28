@@ -246,6 +246,7 @@ fn many_or_long_named_skills_never_cut_the_facts() {
         period_start: Some(PeriodStart {
             start_tokens: 146_000,
             compacts_at: Some(363_000),
+            compacts_within: None,
             before_at: None,
             largest_parts: vec![
                 ("skills", 111_000),
@@ -462,9 +463,23 @@ fn a_compaction_the_client_announced_as_its_own_gives_the_share() {
     };
     let auto = || Some(json!({ "trigger": "auto" }));
     let last = || used(250_000, None);
-    let share = "100,000 tokens, 40% of the 250,000 it held when it compacted by itself";
+    let share = "100,000 tokens, at most 40% of its room (it held at least 250,000 when it compacted by itself)";
     let own = note("own", auto(), last());
-    assert!(own.contains(share) && own.contains("high context pressure"), "{own}");
+    // What came after the last answer is not counted yet: 38% if that was 10,000 tokens.
+    assert!(own.contains(share) && !own.contains("high context pressure"), "{own}");
+    // Too much even with the most there can have been.
+    let sure = note("sure", auto(), used(200_000, None));
+    assert!(
+        sure.contains("at most 50%") && sure.contains("a start with 47%"),
+        "{sure}"
+    );
+    let result = json!({ "type": "user", "message": { "role": "user", "content": "x".repeat(60_000) } });
+    let mut text = format!("{}\n{result}\n", used(200_000, None));
+    text.insert_str(0, &format!("{boundary}\n{}\n", used(100_000, None)));
+    let mut snapshot = inspect_claude_reader(&mut Cursor::new(text.as_bytes()), TAIL_READ_LIMIT);
+    snapshot.compacted_by_itself(0);
+    let (least, most) = snapshot.period_start.unwrap().compacts_within.unwrap();
+    assert!(least == 200_000 && (270_000..271_000).contains(&most), "{most}");
     for (id, announced, last) in [
         ("asked", Some(json!({ "trigger": "manual" })), last()),
         ("unannounced", None, last()),
@@ -737,6 +752,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
     let start = PeriodStart {
         start_tokens: 146_000,
         compacts_at: Some(363_000),
+        compacts_within: None,
         before_at: None,
         largest_parts: vec![("skills", 111_000), ("summary", 93_000), ("instructions", 45_000)],
     };
