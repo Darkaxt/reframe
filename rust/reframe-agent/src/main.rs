@@ -26,6 +26,9 @@ struct Console {
     counts: Option<streamlined::Counts>,
     interactive: bool,
     notices: reframe_agent::JobNotice,
+    /// Esc cancels an independent review only between its send and `review_finished` or the next plan view.
+    reviewing: bool,
+    review_cancelled: std::cell::Cell<bool>,
 }
 fn hidden_line(prompt: &str) -> Result<Value, String> {
     use windows_sys::Win32::System::Console::*;
@@ -309,7 +312,25 @@ impl Ui for Console {
         if !self.interactive {
             return Err("Plan review requires a terminal".into());
         }
-        interview::plan(&view)
+        self.review_finished();
+        let reply = interview::plan(&view)?;
+        self.reviewing = view["action"] == "audit-preview" && reply["outcome"] == "send";
+        Ok(reply)
+    }
+    fn review_cancelled(&self) -> bool {
+        if self.reviewing && !self.review_cancelled.get() && interview::escape_waiting() {
+            self.review_cancelled.set(true);
+            let _ = writeln!(io::stderr(), "Cancelling the review; any late result is discarded.");
+        }
+        self.review_cancelled.get()
+    }
+    fn review_finished(&mut self) {
+        self.reviewing = false;
+        self.review_cancelled.set(false);
+    }
+    fn interview_notice(&mut self, text: &str) {
+        // Not eprintln: a closed stderr must not undo an outcome that is already saved.
+        let _ = writeln!(io::stderr().lock(), "\n{}", interview::inline(text));
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool {
         if !self.interactive || matches!(name, "EnterPlanMode" | "ExitPlanMode") {
@@ -409,6 +430,8 @@ fn run() -> Result<(), String> {
         outcome: String::new(),
         stream,
         counts,
+        reviewing: false,
+        review_cancelled: std::cell::Cell::new(false),
     };
     if let Some(path) = &config {
         config = Some(path.canonicalize().map_err(|e| e.to_string())?);

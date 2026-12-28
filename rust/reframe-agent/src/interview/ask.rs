@@ -3,8 +3,6 @@ use super::*;
 use serde_json::json;
 
 const PAGE: usize = 20;
-/// Engine limit for the text returned to the model. Checked here so that a refusal does not lose the answers.
-const MAX_RESULT: usize = 100_000;
 
 const HELP: &str = "Commands (nothing is sent until submit, chat, more or finish):
   1, 2 ...       choose; toggles in multiple choice (1,3 works); only focuses when choices have previews
@@ -157,14 +155,12 @@ impl Row {
         parts.join(", ")
     }
 
-    /// The reply row and an upper estimate of the text it adds to the result.
-    fn reply(&self, q: &Value) -> Result<(Value, usize), String> {
-        let mut size = q["question"].to_string().len() + 64;
+    fn reply(&self, q: &Value) -> Result<Value, String> {
         if !self.answered(q) {
             if !self.images.is_empty() || !self.notes.is_empty() {
                 return Err("has notes or images but no answer. Answer it, or use clear to remove them".into());
             }
-            return Ok((Value::Null, size));
+            return Ok(Value::Null);
         }
         if [&self.value, &self.notes]
             .into_iter()
@@ -176,11 +172,7 @@ impl Row {
                 "contains control or text-direction characters (shown as \\u{..}). Write that text again".into(),
             );
         }
-        size += json!(self.summary(q)).to_string().len() + self.notes.len() + 24 * self.images.len();
         let mut row = if kind(q) == "choice" {
-            if let [only] = self.selected[..] {
-                size += options(q)[only]["preview"].as_str().map_or(0, str::len);
-            }
             json!({"selected": self.selected})
         } else {
             if kind(q) == "number" {
@@ -197,7 +189,7 @@ impl Row {
         if !self.images.is_empty() {
             row["images"] = encoded(&self.images);
         }
-        Ok((row, size))
+        Ok(row)
     }
 }
 
@@ -413,25 +405,23 @@ impl<'v> Ask<'_, '_, 'v> {
     /// Build the reply, or explain which question holds something that would be lost or refused.
     fn send(&mut self, outcome: &str) -> Step<Next> {
         let mut rows = Vec::new();
-        let mut size = 512;
         for (i, (q, row)) in self.questions.iter().zip(&self.rows).enumerate() {
             match row.reply(q) {
-                Ok((value, bytes)) => {
-                    rows.push(value);
-                    size += bytes;
-                }
+                Ok(value) => rows.push(value),
                 Err(e) => {
                     self.screen.say(&format!("Not sent: question {} {e}.", i + 1))?;
                     return Ok(Next::Stay);
                 }
             }
         }
-        if size > MAX_RESULT {
+        let reply = json!({"outcome": outcome, "rows": rows});
+        // The engine's own check, so a refusal is explained here instead of losing the answers.
+        if let Err(e) = reframe_agent::check_question_reply(self.questions, &reply, self.view["planning"] == true) {
             self.screen
-                .say("Not sent: the answers together exceed about 100,000 bytes. Shorten them; nothing was removed.")?;
+                .say(&format!("Not sent: {}. Nothing was removed.", inline(&e)))?;
             return Ok(Next::Stay);
         }
-        Ok(Next::Done(json!({"outcome": outcome, "rows": rows})))
+        Ok(Next::Done(reply))
     }
 
     /// Commands that change only the current question.

@@ -164,6 +164,12 @@ impl Extensions {
             let name = tool["name"].as_str().unwrap_or_default();
             if always.contains(name) || self.selected.contains(name) {
                 tools.push(tool.clone());
+            } else if name == "AskUserQuestion" {
+                deferred.push("AskUserQuestion (ask the user a multiple-choice or custom question)");
+            } else if name == "EnterPlanMode" {
+                deferred.push("EnterPlanMode (design an approach before coding)");
+            } else if name == "ExitPlanMode" {
+                deferred.push("ExitPlanMode (present a saved plan for approval)");
             } else if name == "LSP" {
                 deferred.push("LSP (code definitions, references, symbols and hover)");
             } else if name == "WebSearch" {
@@ -219,6 +225,21 @@ impl Extensions {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn deferred_interviews_explain_their_purpose() {
+        let ext = Extensions {
+            interactions: ["AskUserQuestion", "EnterPlanMode", "ExitPlanMode"]
+                .map(|name| json!({"name":name}))
+                .to_vec(),
+            ..Default::default()
+        };
+        let policy = Policy::parse(&json!({})).unwrap();
+        let tools = ext.available(&policy);
+        let hint = tools[0]["description"].as_str().unwrap();
+        for purpose in ["custom question", "before coding", "saved plan"] {
+            assert!(hint.contains(purpose), "{hint}");
+        }
+    }
     #[test]
     fn web_search_discovery_does_not_require_mcp() {
         let mut ext = Extensions::default();

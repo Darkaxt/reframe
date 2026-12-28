@@ -21,6 +21,8 @@ struct Review<'s, 't, 'v> {
     view: &'v Value,
     saved: &'v str,
     draft: String,
+    /// The draft was changed at least once in this view, even if the change was undone.
+    touched: bool,
     /// False when only the draft is being edited (/plan open).
     deciding: bool,
     feedback: String,
@@ -41,7 +43,12 @@ pub(super) fn run(screen: &mut Screen, view: &Value) -> Step<Value> {
             {
                 return Ok(Value::Null);
             }
-            screen.say("Checking quota and reviewing. No tool permissions granted. Ctrl+C stops the console.")?;
+            // An Esc typed before this notice must not cancel the review it announces.
+            screen.terminal.discard_pending()?;
+            screen.say(
+                "Checking quota and reviewing. No tool permissions granted.
+Press Esc to cancel only this review and decide manually; the saved draft is kept. Ctrl+C stops the console.",
+            )?;
             return Ok(json!({"outcome":"send"}));
         }
         Some("leave") => {
@@ -58,16 +65,29 @@ pub(super) fn run(screen: &mut Screen, view: &Value) -> Step<Value> {
         _ => return Err("Invalid plan view".into()),
     };
     let saved = view["plan"].as_str().ok_or("Missing plan")?;
+    // After a failed save the engine hands the unsaved draft back.
+    let draft = view["draft"].as_str().unwrap_or(saved).to_owned();
     let mut review = Review {
         screen,
         view,
         saved,
-        draft: saved.to_owned(),
+        touched: draft != saved,
+        draft,
         deciding,
         feedback: String::new(),
         images: Vec::new(),
     };
     review.render()?;
+    if let Some(error) = view["saveError"].as_str() {
+        let kept = if review.edited() {
+            " Your unsaved draft is shown above: save tries again, edit changes it, discard drops it."
+        } else {
+            ""
+        };
+        review
+            .screen
+            .say(&format!("Not saved: {}.{kept}", inline(error.trim_end_matches('.'))))?;
+    }
     let label = if deciding { "plan review" } else { "plan editor" };
     loop {
         let line = review.screen.prompt(label)?;
@@ -135,13 +155,15 @@ fn plan_problem(text: &str) -> Option<String> {
             text.len()
         ));
     }
-    let bad = |c: char| {
-        c.is_control() && !matches!(c, '\n' | '\t') || matches!(c, '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
-    };
     source_lines(text)
         .iter()
-        .position(|l| l.contains(bad))
-        .map(|i| format!("line {} contains control or text-direction characters", i + 1))
+        .position(|l| l.contains(reframe_agent::unsafe_plan_char))
+        .map(|i| {
+            format!(
+                "line {} contains control or text-direction characters (shown as \\u{{..}}); write that line again without them",
+                i + 1
+            )
+        })
 }
 
 fn feedback_problem(text: &str) -> Option<&'static str> {
@@ -180,7 +202,12 @@ impl Review<'_, '_, '_> {
             if let Some(mode) = view["auditSettings"]["effective"].as_str() {
                 self.screen.say(&format!("Independent review ({mode}): audit or audit-and-revise (up to three saved drafts; never approves). Settings: /plan audit-mode"))?;
                 if let Some(report) = view["auditReport"].as_str().filter(|s| !s.is_empty()) {
-                    self.screen.body("Advisory findings", report, None, false)?;
+                    let title = if self.touched {
+                        "Outdated advisory findings (you changed the draft; audit again for current ones)"
+                    } else {
+                        "Advisory findings"
+                    };
+                    self.screen.body(title, report, None, false)?;
                 }
             }
             if !self.feedback.is_empty() {
@@ -265,7 +292,7 @@ impl Review<'_, '_, '_> {
             "edit" | "e" | "\u{7}" | "insert" | "append" | "delete" => return self.change(&name, rest),
             "discard" => {
                 self.draft = self.saved.to_owned();
-                return Ok(Next::Redraw);
+                return self.reverted();
             }
             "audit" | "audit-and-revise"
                 if self.deciding && rest.is_empty() && self.view["auditSettings"].is_object() =>
@@ -295,6 +322,18 @@ impl Review<'_, '_, '_> {
                 .say("Not a command here; nothing changed or decided. Type help.")?,
         }
         Ok(Next::Stay)
+    }
+
+    /// The draft equals the saved text again. An edit outdates earlier findings even when undone, so the engine
+    /// is told and opens a fresh decision. That reply cannot carry feedback or images, so with those it waits.
+    fn reverted(&mut self) -> Step<Next> {
+        if !self.deciding || !self.touched || !self.feedback.is_empty() || !self.images.is_empty() {
+            return Ok(Next::Redraw);
+        }
+        self.screen.say(
+            "The draft is the saved text again. Findings from before the edit are outdated; nothing was decided.",
+        )?;
+        Ok(Next::Done(json!({"outcome": "invalidate"})))
     }
 
     fn change(&mut self, name: &str, rest: &str) -> Step<Next> {
@@ -329,7 +368,11 @@ impl Review<'_, '_, '_> {
             self.screen.say("The draft would exceed 1 MiB. Unchanged.")?;
             return Ok(Next::Stay);
         }
+        self.touched |= next != self.draft;
         self.draft = next;
+        if self.touched && !self.edited() {
+            return self.reverted();
+        }
         self.render()?;
         if let Some(problem) = plan_problem(&self.draft).filter(|_| self.edited()) {
             self.screen
@@ -389,6 +432,10 @@ impl Review<'_, '_, '_> {
             ("images", _) => self.screen.list_images(&self.images)?,
             _ => self.screen.remove_image(&mut self.images, rest)?,
         }
+        // Removing the last feedback or image releases an invalidation that waited for it.
+        if self.touched && !self.edited() && self.feedback.is_empty() && self.images.is_empty() {
+            return self.reverted();
+        }
         Ok(Next::Stay)
     }
 
@@ -412,6 +459,10 @@ impl Review<'_, '_, '_> {
             feedback_problem(&self.feedback)
         };
         if let Some(problem) = problem {
+            self.screen.say(&format!("Nothing decided: {problem}."))?;
+            return Ok(Next::Stay);
+        }
+        if let Some(problem) = plan_problem(self.saved).filter(|_| approving) {
             self.screen.say(&format!("Nothing decided: {problem}."))?;
             return Ok(Next::Stay);
         }

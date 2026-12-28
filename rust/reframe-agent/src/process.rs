@@ -691,6 +691,7 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
 pub struct HookOutput {
     pub context: String,
     pub ask: bool,
+    pub ask_reason: Option<String>,
     pub denied: bool,
     pub interrupt: bool,
 }
@@ -742,7 +743,26 @@ fn hook_decision(event: &str, stdout: &str, output: &mut HookOutput) -> Result<(
     }
     // A later hook can add a restriction, never erase an earlier one.
     let specific = &response["hookSpecificOutput"];
-    output.ask |= specific["permissionDecision"] == "ask";
+    if specific["permissionDecision"] == "ask" {
+        output.ask = true;
+        if output.ask_reason.is_none() {
+            output.ask_reason = specific["permissionDecisionReason"]
+                .as_str()
+                .map(|text| {
+                    text.chars()
+                        .map(|c| {
+                            if c.is_control() || crate::unsafe_plan_char(c) {
+                                ' '
+                            } else {
+                                c
+                            }
+                        })
+                        .take(512)
+                        .collect::<String>()
+                })
+                .filter(|reason| !reason.trim().is_empty());
+        }
+    }
     output.denied |= specific["permissionDecision"] == "deny" || specific["decision"]["behavior"] == "deny";
     output.interrupt |= specific["decision"]["interrupt"] == true;
     let context = &mut output.context;
@@ -930,63 +950,4 @@ impl Extensions {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn hook_policy_fails_closed() {
-        for output in [
-            "",
-            "{}",
-            r#"{"continue":true}"#,
-            r#"{"hookSpecificOutput":{"permissionDecision":"allow"}}"#,
-        ] {
-            assert!(
-                hook_decision("PreToolUse", output, &mut HookOutput::default()).is_ok(),
-                "{output}"
-            );
-        }
-        for output in [
-            "not JSON",
-            "null",
-            r#"{"continue":false}"#,
-            r#"{"decision":"block"}"#,
-            r#"{"async":true}"#,
-            r#"{"hookSpecificOutput":{"permissionDecision":"unknown"}}"#,
-            r#"{"hookSpecificOutput":{"permissionDecision":"allow","updatedInput":{}}}"#,
-        ] {
-            assert!(
-                hook_decision("PreToolUse", output, &mut HookOutput::default()).is_err(),
-                "{output}"
-            );
-        }
-    }
-
-    #[test]
-    fn hook_config_rejects_unsupported_matchers_and_actions() {
-        for (matcher, action) in [
-            ("Bash|PowerShell", "command"),
-            (".*", "command"),
-            ("B.*", "command"),
-            ("[", "command"),
-            ("Bash", "http"),
-        ] {
-            let config =
-                json!({"hooks":{"PreToolUse":[{"matcher":matcher,"hooks":[{"type":action,"command":"true"}]}]}});
-            assert_eq!(hook_list(&config).is_ok(), (matcher != "[") && action == "command");
-        }
-    }
-
-    #[test]
-    fn frame_bound_and_line_end() {
-        let valid = read_frames(&b"{\"id\":1}\r\n"[..]);
-        assert_eq!(valid.recv().unwrap().unwrap()["id"], 1);
-        assert!(read_frames(&b"{}"[..]).recv().unwrap().is_err());
-        assert!(read_frames(std::io::Cursor::new(vec![b' '; OUTPUT + 1]))
-            .recv()
-            .unwrap()
-            .is_err());
-        assert!(message_bytes(&json!("X".repeat(INPUT - 2))).is_ok());
-        assert!(message_bytes(&json!("X".repeat(INPUT))).is_err());
-    }
-}
+mod tests;

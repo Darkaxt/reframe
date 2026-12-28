@@ -16,6 +16,7 @@ struct Client {
     change: Option<&'static str>,
     stop: Arc<AtomicBool>,
     report: String,
+    reads: usize,
 }
 impl Ui for Client {
     fn delta(&mut self, _: &str) -> Result<(), String> {
@@ -23,10 +24,19 @@ impl Ui for Client {
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool {
         match name {
-            "Read" => true,
+            "Read" => {
+                self.reads += 1;
+                !(self.reads > 2 && self.change == Some("deny recheck"))
+            }
             "Write" => input["file_path"] == "session://plan.md",
             _ => panic!("Unexpected authority: {name}"),
         }
+    }
+    fn review_cancelled(&self) -> bool {
+        self.change == Some("late cancel") && self.captured.len() == 3
+    }
+    fn review_broker(&self) -> bool {
+        self.broker
     }
     fn review_seat(&self) -> Result<Option<Box<dyn ReviewSeat>>, String> {
         if self.change == Some("busy") {
@@ -58,7 +68,7 @@ impl Ui for Client {
                 Some("stop") => self.stop.store(true, Ordering::Release),
                 Some(file @ ("spec.md" | "file.rs")) => fs::write(self.root.join(file), "changed").unwrap(),
                 Some("dispute") => return Ok(json!({"disputed":true,"changes":"not applicable"})),
-                Some("repeat") => return Ok(json!({"disputed":false,"plan":"Initial"})),
+                Some("repeat") => return Ok(json!({"disputed":false,"plan":"Initial","changes":"No changes"})),
                 _ => (),
             }
             return Ok(
@@ -89,7 +99,8 @@ fn exercise(broker: bool, change: Option<&'static str>) -> (String, usize, Strin
     .unwrap();
     session.history.plan.transition(true);
     session.history.plan.save("Initial").unwrap();
-    session.review_task = Some("Plan a fixture".into());
+    session.history.plan.bind_task(Some("Plan a fixture"));
+    session.review_task = Some("Use option two".into());
     session
         .history
         .append("chatgpt", json!({"role":"user","content":"unrelated history"}), "")
@@ -120,6 +131,7 @@ fn exercise(broker: bool, change: Option<&'static str>) -> (String, usize, Strin
         change,
         stop: cancel,
         report: String::new(),
+        reads: 0,
     };
     assert!(session
         .call("ExitPlanMode", &json!({}), "exit", &mut client, false)
@@ -129,6 +141,24 @@ fn exercise(broker: bool, change: Option<&'static str>) -> (String, usize, Strin
         assert_eq!(fs::read_to_string(root.join(file)).unwrap(), "unchanged");
     }
     let saved = session.history.plan.text.clone();
+    if saved == "Revised 2" {
+        let record = session.history.plan.review_record.as_ref().unwrap();
+        assert_eq!(record["reviewer"]["model"], "gpt-6.3-astra");
+        assert_eq!(record["planDigest"], digest(&saved));
+        let pending = fs::read_to_string(&path)
+            .unwrap()
+            .lines()
+            .map(|line| serde_json::from_str::<Value>(line).unwrap())
+            .find(|row| row["agentPlan"]["review"]["candidateDigest"].is_string())
+            .unwrap();
+        let marker = &pending["agentPlan"]["review"];
+        assert_eq!(marker["revision"], 1);
+        assert_eq!(marker["attempt"], 2);
+        assert_eq!(marker["planDigest"], digest(&saved));
+        if let Some(recheck) = client.captured.get(2) {
+            assert_eq!(marker["candidateDigest"], recheck["binding"]["digest"]);
+        }
+    }
     drop(session);
     let resumed = Session::open(
         root,
@@ -159,11 +189,23 @@ fn broker_and_direct_recheck_saved_candidates_without_approving() {
     }
 }
 #[test]
+fn recheck_denial_or_late_cancellation_preserves_findings_and_manual_choice() {
+    for (change, count, status) in [("deny recheck", 2, "Incomplete"), ("late cancel", 3, "Cancelled")] {
+        let (saved, sends, report) = exercise(true, Some(change));
+        assert_eq!(sends, count);
+        assert_eq!(saved, "Revised 2");
+        assert!(
+            report.contains(status) && report.contains("Missing check 1") && report.contains("Added coverage"),
+            "{report}"
+        );
+    }
+}
+#[test]
 fn no_send_without_permission_evidence_or_seat() {
     for change in ["cancel", "excluded", "busy", "no consent"] {
         let (draft, count, report) = exercise(change != "no consent", Some(change));
         assert_eq!(draft, "Initial");
         assert_eq!(count, 0, "{change}");
-        assert!(report.contains("Incomplete"));
+        assert!(report.contains(if change == "cancel" { "Cancelled" } else { "Incomplete" }));
     }
 }

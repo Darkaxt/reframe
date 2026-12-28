@@ -21,6 +21,11 @@ $provider = 'reframe-agent/src/provider.rs'
 Replace-Body $provider '        self.query_with_limit(request, ui, Duration::from_secs(600))' '    }' '        offline::answer(request, ui)'
 Replace-Body $provider '        let login = crate::oauth::credentials()?;' '    fn dispatch(' @'
         let _seat = admit(&offline::allowance())?;
+        if request["messages"][0]["content"].as_str().is_some_and(|text|text.contains("fixture cancel")) {
+            let deadline = std::time::Instant::now()+Duration::from_secs(60);
+            while !cancelled() && std::time::Instant::now()<deadline {std::thread::park_timeout(Duration::from_millis(100));}
+            return Err("Fixture review ended".into());
+        }
         offline::review(request)
     }
 '@

@@ -42,6 +42,7 @@ struct Turn {
     instance: u64,
     conn: u64,
     cancel: Arc<AtomicBool>,
+    review_cancel: Arc<std::sync::atomic::AtomicU64>,
     pending: Option<(u64, Interaction)>,
     answers: mpsc::SyncSender<(u64, Value)>,
     interrupt: Box<dyn Fn() + Send + Sync>,
@@ -272,6 +273,12 @@ impl Agents {
             }
             match method {
                 "cancel" => t.stop(),
+                "cancelReview" => {
+                    let token = p["token"].as_u64().filter(|n| *n > 0).ok_or("Missing review token")?;
+                    t.review_cancel
+                        .compare_exchange(token, 0, Ordering::AcqRel, Ordering::Acquire)
+                        .map_err(|_| "Review already finished")?;
+                }
                 "answer" | "respond" | "review" => {
                     let token = p["token"].as_u64().ok_or("Missing interaction token")?;
                     let (expected, kind) = t.pending.ok_or("No pending interaction")?;
@@ -347,9 +354,11 @@ impl Agents {
             rx,
             token: 0,
             local: None,
+            review_cancel: Arc::default(),
             interactive: p["interactive"] == true,
         };
         let turn = Turn {
+            review_cancel: ui.review_cancel.clone(),
             instance,
             conn,
             cancel: cancel.clone(),
@@ -404,6 +413,7 @@ struct Bridge {
     instance: u64,
     tasks: Tasks,
     cancel: Arc<AtomicBool>,
+    review_cancel: Arc<std::sync::atomic::AtomicU64>,
     rx: mpsc::Receiver<(u64, Value)>,
     token: u64,
     local: Option<String>,
@@ -415,6 +425,9 @@ impl Bridge {
         self.token = NEXT.fetch_add(1, Ordering::Relaxed);
         data["token"] = json!(self.token);
         let kind = Interaction::from_event(&data).ok_or("Unknown interaction")?;
+        if data["view"]["action"] == "audit-preview" {
+            self.review_cancel.store(self.token, Ordering::Release);
+        }
         self.event(data)?;
         // Stop sends a sentinel, and disposing the session disconnects the sender.
         let reply = match kind.timeout() {
@@ -450,6 +463,16 @@ impl reframe_agent::ReviewSeat for crate::audit::PlanSeat {
 impl Ui for Bridge {
     fn interviews_allowed(&self) -> bool {
         self.interactive
+    }
+    fn review_cancelled(&self) -> bool {
+        self.review_cancel.load(Ordering::Acquire) != self.token
+    }
+    fn review_finished(&mut self) {
+        self.review_cancel.store(0, Ordering::Release);
+        let _ = self.event(json!({"kind":"review_finished","token":self.token}));
+    }
+    fn review_broker(&self) -> bool {
+        true
     }
     fn review_seat(&self) -> Result<Option<Box<dyn reframe_agent::ReviewSeat>>, String> {
         let profile = self.tasks.dir.parent().ok_or("Missing review profile")?;
@@ -572,6 +595,7 @@ mod tests {
                 instance: 1,
                 conn: 2,
                 cancel: cancel.clone(),
+                review_cancel: Arc::default(),
                 pending: None,
                 answers,
                 interrupt: Box::new(|| {}),
@@ -619,7 +643,20 @@ mod tests {
         assert!(agents.request(2, "respond", &review, tx.clone()).is_err());
         assert!(agents.request(2, "review", &review, tx.clone()).is_ok());
         assert_eq!(rx.try_recv().unwrap(), (19, review["responses"].clone()));
-        assert!(agents.request(2, "review", &review, tx).is_err());
+        assert!(agents.request(2, "review", &review, tx.clone()).is_err());
+        agents.turns["tile"].review_cancel.store(20, Ordering::Release);
+        let cancel_review = |agents: &mut Agents, token: u64| {
+            agents.request(
+                2,
+                "cancelReview",
+                &json!({"sessionId":"tile","instance":1,"token":token}),
+                tx.clone(),
+            )
+        };
+        assert!(cancel_review(&mut agents, 19).is_err());
+        assert!(cancel_review(&mut agents, 20).is_ok());
+        assert!(cancel_review(&mut agents, 20).is_err());
+        assert!(!agents.turns["tile"].cancel.load(Ordering::Acquire));
         assert!(rx.try_recv().is_err());
         for kind in [Interaction::Plan, Interaction::Question] {
             assert_eq!(kind.timeout(), None);

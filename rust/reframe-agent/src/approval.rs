@@ -71,6 +71,22 @@ impl Session {
             // OpenClaude hooks.ts: PreToolUse can require a prompt even for
             // normally automatic tools. Neither hook can mint UI consent.
             let pre = self.hook("PreToolUse", payload.clone())?;
+            if matches!(name, "AskUserQuestion" | "EnterPlanMode" | "ExitPlanMode") {
+                let rule = self.policy.explicit_ask(name, input);
+                payload["requireConfirmation"] = json!(pre.ask || rule);
+                payload["reviewReason"] = json!(if pre.ask {
+                    pre.ask_reason.as_deref().map_or_else(
+                        || "Review requested by PreToolUse".to_owned(),
+                        |reason| format!("PreToolUse: {reason}"),
+                    )
+                } else if rule {
+                    format!("Permission rule requests review of {name}")
+                } else if name == "AskUserQuestion" {
+                    "Only you can answer. A response never grants tool permission.".into()
+                } else {
+                    "Interactive plan decision required".into()
+                });
+            }
             // Only the internal review path can mark a user-selected file or a draft save.
             // Explicit Allow is still required; an Ask rule or hook always prompts.
             let selected = payload["reviewSelection"] == true && (name == "Read" || document && name == "Write");
@@ -84,12 +100,6 @@ impl Session {
                 Some("Tool denied by PermissionRequest hook")
             } else if matches!(name, "EnterPlanMode" | "ExitPlanMode") {
                 // The caller must collect a typed decision after the hook gate.
-                payload["requireConfirmation"] = json!(pre.ask);
-                payload["reviewReason"] = json!(if pre.ask {
-                    "Review requested by PreToolUse"
-                } else {
-                    "Interactive plan decision required"
-                });
                 None
             } else {
                 self.active()?;

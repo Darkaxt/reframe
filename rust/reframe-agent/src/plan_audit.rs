@@ -9,7 +9,7 @@ mod transport;
 pub trait ReviewSeat: Send {
     fn destination(&self) -> (&str, &str);
 }
-fn digest(text: &str) -> String {
+pub(super) fn digest(text: &str) -> String {
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }
 fn excluded(text: &str) -> bool {
@@ -42,10 +42,7 @@ fn excluded(text: &str) -> bool {
         ]
         .iter()
         .any(|marker| lower.contains(marker))
-        || text.chars().any(|c| {
-            c.is_control() && !matches!(c, '\n' | '\r' | '\t')
-                || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
-        })
+        || text.chars().any(|c| c != '\r' && plan::unsafe_plan_char(c))
 }
 
 // A fresh instance is created only for a new model submission. Redisplay and user edits never restart automation.
@@ -100,6 +97,10 @@ impl ReviewLoop {
         };
         session.active()?;
         let action = reply["outcome"].as_str().unwrap_or_default();
+        if reply == json!({"outcome":"invalidate"}) {
+            self.invalidate();
+            return Ok(None);
+        }
         if action == "audit-mode" {
             let scope = reply["scope"]
                 .as_str()
@@ -141,10 +142,12 @@ impl ReviewLoop {
                 self.current = Some(snapshot);
                 report
             }
+            Err(e) if e.starts_with("Cancelled") => format!("Cancelled: {e}. No implementation approved."),
             Err(e) => format!(
                 "Incomplete: {e}. No implementation approved. Review manually or explicitly request another audit."
             ),
         };
+        self.report.push_str(&run.trail());
         if session.history.plan.text != run.initial {
             self.report.push_str(&format!(
                 "\nBefore the {} saved revision(s):\n{}",
@@ -171,7 +174,9 @@ impl Session {
             .filter(|a| (2..=9).contains(&a.len()))
             .ok_or("Missing criteria or evidence. Set /plan audit-inputs criteria.md | source.rs before submission")?;
         let task = self
-            .review_task
+            .history
+            .plan
+            .task
             .as_deref()
             .ok_or("Missing original text-only task; review manually")?;
         if excluded(task) || excluded(&self.history.plan.text) {
@@ -206,9 +211,7 @@ impl Session {
     }
     fn record_audit(&mut self, run: &Run, report: &str) -> Result<(), String> {
         let before = self.history.plan.clone();
-        self.history.plan.review_record = Some(
-            json!({"review":run.id,"attempt":run.attempt,"revision":run.revisions,"planDigest":digest(&self.history.plan.text),"report":report}),
-        );
+        self.history.plan.review_record = Some(run.record(&self.history.plan.text, report));
         self.history.plan.changed = true;
         self.persist_plan(before, Value::Null, "agent_plan_review")
     }
@@ -221,6 +224,10 @@ struct Run {
     attempt: usize,
     revisions: usize,
     seen: HashSet<String>,
+    binding: Value,
+    reviewer: Value,
+    last: Value,
+    changes: Vec<String>,
 }
 impl Run {
     fn new(session: &Session) -> Self {
@@ -231,8 +238,22 @@ impl Run {
             initial,
             attempt: 0,
             previous: None,
+            binding: Value::Null,
+            reviewer: Value::Null,
+            last: Value::Null,
+            changes: Vec::new(),
             revisions: 0,
         }
+    }
+    fn trail(&self) -> String {
+        format!(
+            "\nLast confirmed findings (historical unless rechecked): {}\nSaved changes: {}",
+            self.last,
+            json!(self.changes)
+        )
+    }
+    fn record(&self, text: &str, report: &str) -> Value {
+        json!({"review":self.id,"attempt":self.attempt,"revision":self.revisions,"planDigest":digest(text),"binding":self.binding,"reviewer":self.reviewer,"report":report})
     }
     fn execute(
         &mut self,
@@ -245,23 +266,40 @@ impl Run {
         if &session.audit_settings()? != settings {
             return Err("Review settings changed".into());
         }
-        for file in settings["inputs"].as_array().into_iter().flatten() {
-            let input = json!({"file_path":file});
-            let mut payload =
-                json!({"tool_name":"Read","tool_input":input,"tool_use_id":uuid::Uuid::new_v4().to_string()});
-            payload["reviewSelection"] = json!(true);
-            session.authorize("Read", &input, &mut payload, None, ui)?;
-            session.after_tool(
-                "Read",
-                payload,
-                Ok(json!("Selected plan review evidence; preview before disclosure")),
-                None,
-            )?;
-        }
         let mut findings = Value::Null;
-        let mut changes = Vec::<Value>::new();
         loop {
+            // Every new reviewer round obtains fresh Read decisions. Never report success
+            // to a hook until its actual file read succeeds. Compare again after hooks.
+            let mut selected = Vec::new();
+            for file in settings["inputs"].as_array().into_iter().flatten() {
+                let path = file.as_str().ok_or("Invalid evidence path")?;
+                if excluded(&path.replace('\\', "/"))
+                    || Path::new(path)
+                        .components()
+                        .any(|c| !matches!(c, std::path::Component::Normal(_)))
+                {
+                    return Err("Excluded evidence path".into());
+                }
+                let input = json!({"file_path":file});
+                let mut payload = json!({"tool_name":"Read","tool_input":input,"reviewSelection":true,"tool_use_id":uuid::Uuid::new_v4().to_string()});
+                session.authorize("Read", &input, &mut payload, None, ui)?;
+                let result = files::read_raw_text(&session.root, Path::new(path)).and_then(|text| {
+                    if excluded(&text) || text.trim().is_empty() || text.len() > 128 * 1024 {
+                        return Err("Empty, excluded or oversized evidence".into());
+                    }
+                    selected.push(digest(&text));
+                    Ok(json!("Selected review evidence read"))
+                });
+                session.after_tool("Read", payload, result, None)?;
+            }
             let snapshot = session.audit_snapshot(settings)?;
+            if !std::iter::once(&snapshot["criteria"])
+                .chain(snapshot["evidence"].as_array().unwrap())
+                .map(|v| digest(v["content"].as_str().unwrap()))
+                .eq(selected)
+            {
+                return Err("Evidence changed after permission; start another review".into());
+            }
             let review = self.send(session, ui, &snapshot, false, &findings, auto)?;
             let status = review["status"].as_str().ok_or("Missing verdict")?;
             let rows = review["findings"].as_array().ok_or("Missing findings")?;
@@ -275,6 +313,7 @@ impl Run {
             {
                 return Err("Malformed independent review".into());
             }
+            self.last = review.clone();
             let repeated = review == findings;
             if status != "changes requested" || !revise || repeated || self.revisions >= 3 {
                 let stop = if repeated {
@@ -286,16 +325,18 @@ impl Run {
                 };
                 return Ok((
                     snapshot,
-                    format!(
-                        "{status} · {} saved revisions. {stop}\nFindings: {}\nChanges: {}",
-                        self.revisions,
-                        review,
-                        Value::Array(changes)
-                    ),
+                    format!("{status} · {} saved revisions. {stop}", self.revisions),
                 ));
             }
             findings = review;
             let author = self.send(session, ui, &snapshot, true, &findings, auto)?;
+            let explanation = author["changes"]
+                .as_str()
+                .filter(|v| !v.trim().is_empty())
+                .ok_or("Author did not explain the revision or disagreement")?;
+            if !author["disputed"].is_boolean() {
+                return Err("Missing dispute decision".into());
+            }
             if author["disputed"] != false {
                 return Ok((snapshot, format!("Disputed; decide manually. {findings}\n{author}")));
             }
@@ -303,10 +344,12 @@ impl Run {
             if !self.seen.insert(digest(&candidate.replace("\r\n", "\n"))) {
                 return Ok((snapshot, format!("Repeated proposal; review manually. {findings}")));
             }
-            session.save_review_draft(candidate, ui, Some(&snapshot))?;
+            let mut pending = self.record(candidate,&format!("Saved candidate awaiting recheck. Interrupted attempts are not replayed.{}\nCandidate changes: {explanation}",self.trail()));
+            pending["revision"] = json!(self.revisions + 1);
+            session.save_review_draft(candidate, ui, Some((&snapshot, pending)))?;
             self.previous = Some(snapshot);
             self.revisions += 1;
-            changes.push(author["changes"].clone());
+            self.changes.push(explanation.to_owned());
         }
     }
     fn send(
@@ -329,6 +372,13 @@ impl Run {
             return Err("No isolated subscription route with a verified cost ceiling for this provider".into());
         }
         let binding = json!({"project":settings::project(&session.root),"session":session.history.id.to_string(),"review":self.id,"attempt":self.attempt,"role":role,"model":model,"digest":digest(&snapshot.to_string())});
+        if !author {
+            self.reviewer = binding.clone();
+        }
+        self.binding = binding.clone();
+        if !ui.review_broker() && snapshot["settings"]["direct"] != true {
+            return Err("No broker. Explicitly configure /plan audit-direct codex-subscription for this thread".into());
+        }
         let previous = self.previous.as_ref().filter(|old| {
             !author
                 && ["task", "criteria", "evidence"]
@@ -343,8 +393,29 @@ impl Run {
             return Err("Excluded or oversized review packet".into());
         }
         let view = json!({"action":"audit-preview","provider":"chatgpt","author":model,"role":role,"packet":content,"automatic":auto,"attempt":self.attempt});
+        let result = Self::dispatch(session, ui, view, model, content, author, snapshot);
+        let cancelled = ui.review_cancelled();
+        ui.review_finished();
+        if cancelled {
+            return Err("Cancelled independent review".into());
+        }
+        session.ensure_current(snapshot)?;
+        result
+    }
+    fn dispatch(
+        session: &Session,
+        ui: &mut dyn Ui,
+        view: Value,
+        model: &str,
+        content: String,
+        author: bool,
+        snapshot: &Value,
+    ) -> Result<Value, String> {
         let response = ui.plan_review(view)?;
         if response["outcome"] != "send" {
+            return Err("Cancelled before dispatch".into());
+        }
+        if ui.review_cancelled() {
             return Err("Cancelled before dispatch".into());
         }
         let admit = || -> Result<Option<Box<dyn ReviewSeat>>, String> {
@@ -362,14 +433,12 @@ impl Run {
             Ok(seat)
         };
         #[cfg(test)]
-        let result = {
+        {
             let _seat = admit()?;
             ui.review_fixture(&content, author)
-        };
+        }
         #[cfg(not(test))]
-        let result = transport::query(session, model, content, author, admit);
-        session.ensure_current(snapshot)?;
-        result
+        transport::query(session, model, content, author, ui, admit)
     }
 }
 impl Session {

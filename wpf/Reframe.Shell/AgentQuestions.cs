@@ -7,10 +7,11 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-static class AgentQuestions
+static partial class AgentQuestions
 {
     internal static Window Create(Window owner, string thread, JsonObject view, Action<JsonObject?> complete)
     {
@@ -30,9 +31,12 @@ static class AgentQuestions
         readonly bool hasReviewTab;
         readonly List<QuestionPage> pages = [];
         readonly List<Button> navChips = [];
+        readonly AgentAttachments sharedAttachments = new();
         readonly Action<JsonObject?> finish;
 
         readonly StackPanel navBar = new() { Orientation = Orientation.Horizontal };
+        readonly TextBlock validationBanner = AgentInterviewCommon.ErrorText("QuestionsValidationError");
+        readonly TextBlock skipNotice = AgentInterviewCommon.Text("", muted: true);
         readonly ContentControl pageHost = new();
         readonly Border editorOverlay = new() { Visibility = Visibility.Collapsed, Padding = new Thickness(16) };
         readonly TextBox editorBox = AgentInterviewCommon.ExactSourceBox("", "InlineEditorBox", "Expanded text editor", readOnly: false);
@@ -40,6 +44,7 @@ static class AgentQuestions
         Action<string>? editorApply;
         UIElement? editorReturnFocus;
 
+        readonly Button cancelBtn;
         readonly Button backBtn;
         readonly Button nextBtn;
         readonly Button skipBtn;
@@ -66,10 +71,11 @@ static class AgentQuestions
             for (var i = 0; i < questions.Count; i++)
             {
                 if (questions[i] is JsonObject q)
-                    pages.Add(new QuestionPage(this, i, q));
+                    pages.Add(new QuestionPage(this, i, q, sharedAttachments));
             }
             hasReviewTab = !(pages.Count == 1 && pages[0].IsSingleSelectChoice);
 
+            cancelBtn = AgentInterviewCommon.LiteralButton("Cancel", "QuestionsCancel", "Cancel and decline");
             backBtn = AgentInterviewCommon.LiteralButton("← Back", "QuestionsBack", "Previous question");
             nextBtn = AgentInterviewCommon.LiteralButton("Next →", "QuestionsNext", "Next question");
             skipBtn = AgentInterviewCommon.LiteralButton("Skip", "QuestionsSkip", "Skip current question");
@@ -77,7 +83,25 @@ static class AgentQuestions
 
             BuildLayout();
             WireKeyboard();
-            NavigateTo(0);
+            var initialPage = RestoreRetryState(view);
+            NavigateTo(initialPage);
+        }
+
+        int RestoreRetryState(JsonObject view)
+        {
+            if ((string?)view["validationError"] is { Length: > 0 } err)
+                AgentInterviewCommon.SetError(validationBanner, err);
+
+            if (view["retry"] is not JsonObject retry) return 0;
+            var outcome = (string?)retry["outcome"];
+            if (retry["rows"] is JsonArray retryRows)
+            {
+                for (var i = 0; i < pages.Count && i < retryRows.Count; i++)
+                    pages[i].RestoreFromRow(retryRows[i], allowSingleSkip: !hasReviewTab && outcome == "submit");
+            }
+            for (var i = 0; i < pages.Count; i++)
+                if (pages[i].ValidateForSubmit(out _, out _) is not null) return i;
+            return hasReviewTab ? pages.Count : 0;
         }
 
         void BuildLayout()
@@ -135,6 +159,12 @@ static class AgentQuestions
                 navBar.Children.Add(reviewChip);
             }
             stack.Children.Add(navScroll);
+            validationBanner.Margin = new Thickness(0, 8, 0, 0);
+            stack.Children.Add(validationBanner);
+            skipNotice.Margin = new Thickness(0, 6, 0, 0);
+            skipNotice.Visibility = Visibility.Collapsed;
+            AutomationProperties.SetAutomationId(skipNotice, "QuestionsSkipNotice");
+            stack.Children.Add(skipNotice);
             return stack;
         }
 
@@ -173,7 +203,6 @@ static class AgentQuestions
                 HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 12, 0, 0),
             };
-            var cancelBtn = AgentInterviewCommon.LiteralButton("Cancel", "QuestionsCancel", "Cancel and decline");
             cancelBtn.Margin = new Thickness(0, 4, 8, 0);
             cancelBtn.Click += (_, _) => finish(null);
 
@@ -279,10 +308,14 @@ static class AgentQuestions
                 }
                 if (e.Key == Key.Escape)
                 {
-                    if (AgentInterviewCommon.IsTextInputFocused() && currentIndex < pages.Count)
+                    if (AgentInterviewCommon.IsTextInputFocused())
                     {
                         e.Handled = true;
-                        pages[currentIndex].FocusPrimaryChoice();
+                        if (currentIndex >= pages.Count || !pages[currentIndex].TryExitTextInputToChoices())
+                        {
+                            if (currentIndex < navChips.Count) navChips[currentIndex].Focus();
+                            else cancelBtn.Focus();
+                        }
                     }
                     else
                     {
@@ -318,17 +351,24 @@ static class AgentQuestions
         {
             if (currentIndex < pages.Count)
             {
-                pages[currentIndex].ClearAnswer();
+                pages[currentIndex].MarkSkipped();
+                ClearValidationBanner();
                 if (currentIndex < navChips.Count - 1) NavigateTo(currentIndex + 1);
                 else RefreshState();
             }
+        }
+
+        internal void ClearValidationBanner()
+        {
+            if (!string.IsNullOrEmpty(validationBanner.Text))
+                AgentInterviewCommon.SetError(validationBanner, "");
         }
 
         UIElement BuildReviewPage()
         {
             var stack = new StackPanel();
             stack.Children.Add(AgentInterviewCommon.Text("Review your answers", bold: true, fontSize: 15));
-            var unansweredCount = pages.Count(p => p.BuildRow() is null);
+            var unansweredCount = pages.Count(p => !p.HasValidAnswer);
             if (unansweredCount > 0)
             {
                 var warn = AgentInterviewCommon.Text(
@@ -373,8 +413,7 @@ static class AgentQuestions
         {
             for (var i = 0; i < pages.Count; i++)
             {
-                var answered = pages[i].BuildRow() is not null;
-                var mark = answered ? "✓ " : "";
+                var mark = pages[i].HasValidAnswer ? "✓ " : (pages[i].ExplicitlySkipped ? "⊘ " : "");
                 var prefix = i == currentIndex ? "▸ " : "";
                 navChips[i].Content = new TextBlock { Text = $"{prefix}{mark}{i + 1}. {pages[i].Header}", FontWeight = i == currentIndex ? FontWeights.Bold : FontWeights.Normal };
             }
@@ -387,477 +426,39 @@ static class AgentQuestions
             backBtn.IsEnabled = currentIndex > 0;
             nextBtn.IsEnabled = currentIndex < navChips.Count - 1;
             skipBtn.Visibility = currentIndex < pages.Count ? Visibility.Visible : Visibility.Collapsed;
+            var singleSkipped = !hasReviewTab && pages.Count == 1 && pages[0].ExplicitlySkipped;
+            skipNotice.Text = singleSkipped ? "Question skipped. Click Send answer to submit as unanswered, or select an option." : "";
+            skipNotice.Visibility = singleSkipped ? Visibility.Visible : Visibility.Collapsed;
             submitBtn.IsEnabled = hasReviewTab
                 ? currentIndex == pages.Count
-                : pages.Count == 1 && pages[0].BuildRow() is not null;
+                : pages.Count == 1 && (pages[0].HasValidAnswer || pages[0].ExplicitlySkipped);
         }
 
         void SubmitOutcome(string outcome)
         {
+            var validated = new List<(QuestionPage Page, QuestionPage.PreparedRow? Prepared)>(pages.Count);
+            for (var i = 0; i < pages.Count; i++)
+            {
+                var err = pages[i].ValidateForSubmit(out var prepared, out _);
+                if (err is not null)
+                {
+                    AgentInterviewCommon.SetError(validationBanner, err);
+                    if (currentIndex != i) NavigateTo(i);
+                    return;
+                }
+                validated.Add((pages[i], prepared));
+            }
+
+            // Serialize images only after every validation check passes.
             var rows = new JsonArray();
-            foreach (var page in pages) rows.Add(page.BuildRow());
+            foreach (var (page, prepared) in validated)
+                rows.Add(prepared is null ? null : page.SerializeRow(prepared));
+
             finish(new JsonObject { ["outcome"] = outcome, ["rows"] = rows });
         }
 
         internal bool HighlightCode { get => highlightCode; set { highlightCode = value; foreach (var p in pages) p.RefreshPreview(); } }
         internal bool IsHtmlFormat => isHtmlFormat;
         internal string Provider => provider;
-    }
-
-    sealed class QuestionPage
-    {
-        readonly Controller owner;
-        readonly int index;
-        readonly string kind;
-        readonly bool multiSelect;
-        readonly bool hasPreview;
-        readonly List<JsonObject> options = [];
-        readonly List<ToggleButton> choiceButtons = [];
-        readonly ToggleButton? otherToggle;
-        readonly TextBox? otherBox;
-        readonly TextBox? notesBox;
-        readonly TextBox? textBox;
-        readonly TextBox? numberBox;
-        readonly TextBlock? numberError;
-        readonly double numMin, numMax;
-        readonly double? numStep;
-        readonly string? numUnit;
-        readonly InterviewImageBar imageBar;
-        readonly ContentControl? previewHost;
-        readonly TextBlock? previewMeta;
-        readonly CheckBox? highlightToggle;
-        readonly CheckBox? sourceToggle;
-        int focusedOption;
-
-        public string Header { get; }
-        public string QuestionText { get; }
-        public bool IsSingleSelectChoice => kind == "choice" && !multiSelect;
-        public FrameworkElement Root { get; }
-
-        public QuestionPage(Controller owner, int index, JsonObject q)
-        {
-            this.owner = owner;
-            this.index = index;
-            Header = (string?)q["header"] ?? $"Q{index + 1}";
-            QuestionText = (string?)q["question"] ?? "";
-            kind = (string?)q["kind"] ?? "choice";
-            multiSelect = (bool?)q["multiSelect"] == true;
-            imageBar = new InterviewImageBar(owner.Provider, $"Q{index}", owner.RefreshState);
-
-            if (kind == "choice" && q["options"] is JsonArray opts)
-            {
-                foreach (var o in opts.OfType<JsonObject>()) options.Add(o);
-                hasPreview = !multiSelect && options.Any(o => !string.IsNullOrEmpty((string?)o["preview"]));
-            }
-            if (kind == "number")
-            {
-                numMin = (double?)q["min"] ?? 0;
-                numMax = (double?)q["max"] ?? 0;
-                numStep = (double?)q["step"];
-                numUnit = (string?)q["unit"];
-            }
-
-            if (kind == "text")
-            {
-                textBox = BuildTextQuestion(out var root);
-                Root = root;
-            }
-            else if (kind == "number")
-            {
-                numberBox = BuildNumberQuestion(q, out numberError, out var root);
-                Root = root;
-            }
-            else if (hasPreview)
-            {
-                Root = BuildPreviewChoiceQuestion(out notesBox, out previewHost, out previewMeta, out highlightToggle, out sourceToggle);
-                RefreshPreview();
-            }
-            else
-            {
-                Root = BuildStandardChoiceQuestion(out otherToggle, out otherBox, out notesBox);
-            }
-        }
-
-        TextBox BuildTextQuestion(out FrameworkElement root)
-        {
-            var stack = new StackPanel();
-            stack.Children.Add(AgentInterviewCommon.Text(QuestionText, bold: true, fontSize: 14));
-            var box = new TextBox
-            {
-                AcceptsReturn = true,
-                TextWrapping = TextWrapping.Wrap,
-                MinHeight = 100,
-                MaxLength = 8192,
-                Margin = new Thickness(0, 8, 0, 4),
-                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            };
-            AutomationProperties.SetAutomationId(box, $"Q{index}_TextInput");
-            AutomationProperties.SetName(box, $"Answer for {Header}");
-            box.TextChanged += (_, _) => owner.RefreshState();
-            WireCtrlG(box, $"Edit answer — {Header}");
-            imageBar.AttachPasteHandler(box);
-            stack.Children.Add(box);
-            stack.Children.Add(imageBar.Root);
-            root = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            return box;
-        }
-
-        TextBox BuildNumberQuestion(JsonObject q, out TextBlock errorBlock, out FrameworkElement root)
-        {
-            var stack = new StackPanel();
-            stack.Children.Add(AgentInterviewCommon.Text(QuestionText, bold: true, fontSize: 14));
-            var hints = new List<string> { $"Range: {numMin.ToString(CultureInfo.InvariantCulture)} to {numMax.ToString(CultureInfo.InvariantCulture)}" };
-            if (numStep is { } s) hints.Add($"step: {s.ToString(CultureInfo.InvariantCulture)}");
-            if (!string.IsNullOrWhiteSpace(numUnit)) hints.Add($"unit: {numUnit}");
-            if ((double?)q["defaultValue"] is { } dv) hints.Add($"suggested: {dv.ToString(CultureInfo.InvariantCulture)}");
-            stack.Children.Add(AgentInterviewCommon.Text(string.Join("  ·  ", hints), muted: true));
-
-            var box = new TextBox { MaxLength = 64, Margin = new Thickness(0, 8, 0, 4) };
-            AutomationProperties.SetAutomationId(box, $"Q{index}_NumberInput");
-            AutomationProperties.SetName(box, $"Numeric answer for {Header}");
-            errorBlock = AgentInterviewCommon.Text("", muted: true);
-            AutomationProperties.SetAutomationId(errorBlock, $"Q{index}_NumberError");
-            var err = errorBlock;
-            box.TextChanged += (_, _) =>
-            {
-                err.Text = ValidateNumber(box.Text, out _) ?? "";
-                owner.RefreshState();
-            };
-            imageBar.AttachPasteHandler(box);
-            stack.Children.Add(box);
-            stack.Children.Add(errorBlock);
-            stack.Children.Add(imageBar.Root);
-            root = new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            return box;
-        }
-
-        FrameworkElement BuildStandardChoiceQuestion(out ToggleButton otherBtn, out TextBox otherInput, out TextBox notesInput)
-        {
-            var stack = new StackPanel();
-            stack.Children.Add(AgentInterviewCommon.Text(QuestionText, bold: true, fontSize: 14));
-            var groupName = $"Q{index}_Group_{Guid.NewGuid():N}";
-            for (var i = 0; i < options.Count; i++)
-            {
-                var opt = options[i];
-                var btn = CreateChoiceButton(i, opt, groupName);
-                choiceButtons.Add(btn);
-                stack.Children.Add(btn);
-            }
-
-            otherBtn = multiSelect ? new CheckBox() : new RadioButton { GroupName = groupName };
-            otherBtn.Content = AgentInterviewCommon.Text($"{options.Count + 1}. Other");
-            otherBtn.Margin = new Thickness(0, 6, 0, 2);
-            AutomationProperties.SetAutomationId(otherBtn, $"Q{index}_OtherToggle");
-            AutomationProperties.SetName(otherBtn, "Other");
-
-            otherInput = new TextBox { MaxLength = 1000, IsEnabled = false, Margin = new Thickness(22, 2, 0, 6) };
-            AutomationProperties.SetAutomationId(otherInput, $"Q{index}_OtherInput");
-            AutomationProperties.SetName(otherInput, "Other custom answer");
-            var localOther = otherInput;
-            otherBtn.Checked += (_, _) => { localOther.IsEnabled = true; owner.RefreshState(); };
-            otherBtn.Unchecked += (_, _) => { localOther.IsEnabled = false; owner.RefreshState(); };
-            otherInput.TextChanged += (_, _) => owner.RefreshState();
-            WireCtrlG(otherInput, $"Edit Other — {Header}");
-            imageBar.AttachPasteHandler(otherInput);
-
-            stack.Children.Add(otherBtn);
-            stack.Children.Add(otherInput);
-            notesInput = BuildNotesBlock(stack);
-            stack.Children.Add(imageBar.Root);
-            return new ScrollViewer { Content = stack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-        }
-
-        FrameworkElement BuildPreviewChoiceQuestion(out TextBox notesInput, out ContentControl pHost, out TextBlock pMeta, out CheckBox hlToggle, out CheckBox srcToggle)
-        {
-            var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 200 });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(12) });
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.2, GridUnitType.Star), MinWidth = 240 });
-
-            var left = new StackPanel();
-            left.Children.Add(AgentInterviewCommon.Text(QuestionText, bold: true, fontSize: 14));
-            var groupName = $"Q{index}_PreviewGroup_{Guid.NewGuid():N}";
-            for (var i = 0; i < options.Count; i++)
-            {
-                var idx = i;
-                var btn = CreateChoiceButton(i, options[i], groupName);
-                btn.GotFocus += (_, _) => { focusedOption = idx; RefreshPreview(); };
-                btn.Checked += (_, _) => { focusedOption = idx; RefreshPreview(); };
-                choiceButtons.Add(btn);
-                left.Children.Add(btn);
-            }
-            notesInput = BuildNotesBlock(left);
-            left.Children.Add(imageBar.Root);
-            var leftScroll = new ScrollViewer { Content = left, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-            Grid.SetColumn(leftScroll, 0);
-            grid.Children.Add(leftScroll);
-
-            var right = new DockPanel();
-            var bar = new WrapPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
-            pMeta = AgentInterviewCommon.Text("Preview", bold: true);
-            pMeta.Margin = new Thickness(0, 0, 10, 0);
-            hlToggle = new CheckBox { Content = AgentInterviewCommon.Text("Highlight"), IsChecked = owner.HighlightCode, Margin = new Thickness(0, 0, 10, 0) };
-            AutomationProperties.SetAutomationId(hlToggle, $"Q{index}_PreviewHighlight");
-            var localHl = hlToggle;
-            hlToggle.Click += (_, _) => owner.HighlightCode = localHl.IsChecked == true;
-            srcToggle = new CheckBox { Content = AgentInterviewCommon.Text("Source"), IsChecked = owner.IsHtmlFormat };
-            AutomationProperties.SetAutomationId(srcToggle, $"Q{index}_PreviewSource");
-            srcToggle.Click += (_, _) => RefreshPreview();
-            bar.Children.Add(pMeta);
-            if (!owner.IsHtmlFormat) bar.Children.Add(hlToggle);
-            bar.Children.Add(srcToggle);
-            DockPanel.SetDock(bar, Dock.Top);
-            right.Children.Add(bar);
-
-            pHost = new ContentControl();
-            var previewBorder = new Border
-            {
-                BorderThickness = new Thickness(1),
-                BorderBrush = SystemColors.ActiveBorderBrush,
-                Child = pHost,
-            };
-            right.Children.Add(previewBorder);
-            Grid.SetColumn(right, 2);
-            grid.Children.Add(right);
-            return grid;
-        }
-
-        ToggleButton CreateChoiceButton(int i, JsonObject opt, string groupName)
-        {
-            ToggleButton btn = multiSelect ? new CheckBox() : new RadioButton { GroupName = groupName };
-            btn.Content = AgentInterviewCommon.Text($"{i + 1}. {opt["label"]} — {opt["description"]}");
-            btn.Margin = new Thickness(0, 5, 0, 2);
-            btn.HorizontalContentAlignment = HorizontalAlignment.Stretch;
-            AutomationProperties.SetAutomationId(btn, $"Q{index}_Option_{i}");
-            AutomationProperties.SetName(btn, $"{i + 1}. {opt["label"]}");
-            btn.Checked += (_, _) => owner.RefreshState();
-            btn.Unchecked += (_, _) => owner.RefreshState();
-            return btn;
-        }
-
-        TextBox BuildNotesBlock(Panel parent)
-        {
-            var row = new DockPanel { Margin = new Thickness(0, 8, 0, 2) };
-            var expandBtn = AgentInterviewCommon.LiteralButton("Edit (Ctrl+G)", $"Q{index}_NotesExpand", "Expand notes editor");
-            expandBtn.Padding = new Thickness(6, 1, 6, 1);
-            DockPanel.SetDock(expandBtn, Dock.Right);
-            row.Children.Add(expandBtn);
-            row.Children.Add(AgentInterviewCommon.Text("Notes (optional, press n)", muted: true));
-            parent.Children.Add(row);
-
-            var box = new TextBox { MaxLength = 1000, TextWrapping = TextWrapping.Wrap, AcceptsReturn = true, MinHeight = 42 };
-            AutomationProperties.SetAutomationId(box, $"Q{index}_NotesInput");
-            AutomationProperties.SetName(box, $"Notes for {Header}");
-            expandBtn.Click += (_, _) => owner.OpenInlineEditor($"Notes — {Header}", box.Text, t => box.Text = t, box);
-            WireCtrlG(box, $"Notes — {Header}");
-            imageBar.AttachPasteHandler(box);
-            parent.Children.Add(box);
-            return box;
-        }
-
-        void WireCtrlG(TextBox box, string title)
-        {
-            box.PreviewKeyDown += (_, e) =>
-            {
-                if (e.Key == Key.G && Keyboard.Modifiers == ModifierKeys.Control)
-                {
-                    e.Handled = true;
-                    owner.OpenInlineEditor(title, box.Text, t => box.Text = t, box);
-                }
-            };
-        }
-
-        public void RefreshPreview()
-        {
-            if (previewHost is null || previewMeta is null) return;
-            if (highlightToggle is not null) highlightToggle.IsChecked = owner.HighlightCode;
-            if (focusedOption < 0 || focusedOption >= options.Count) { previewHost.Content = null; return; }
-            var preview = (string?)options[focusedOption]["preview"];
-            if (string.IsNullOrEmpty(preview))
-            {
-                previewMeta.Text = $"Preview ({options[focusedOption]["label"]}) — none";
-                previewHost.Content = AgentInterviewCommon.Text("No preview for this option.", muted: true);
-                return;
-            }
-            var lines = preview.Split('\n').Length;
-            previewMeta.Text = $"Preview: {options[focusedOption]["label"]} ({lines} line{(lines == 1 ? "" : "s")})";
-            previewHost.Content = AgentInterviewCommon.InertPreview(
-                preview,
-                owner.HighlightCode,
-                owner.IsHtmlFormat,
-                sourceToggle?.IsChecked == true,
-                $"Q{index}_PreviewContent");
-        }
-
-        public void FocusPrimaryChoice()
-        {
-            if (choiceButtons.Count > 0) choiceButtons[Math.Clamp(focusedOption, 0, choiceButtons.Count - 1)].Focus();
-            else if (textBox is not null) textBox.Focus();
-            else if (numberBox is not null) numberBox.Focus();
-        }
-
-        public void HandleKeyDown(KeyEventArgs e)
-        {
-            if (choiceButtons.Count == 0) return;
-            var down = e.Key == Key.Down || (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control);
-            var up = e.Key == Key.Up || (e.Key == Key.P && Keyboard.Modifiers == ModifierKeys.Control);
-            if (down)
-            {
-                e.Handled = true;
-                focusedOption = (focusedOption + 1) % choiceButtons.Count;
-                choiceButtons[focusedOption].Focus();
-                RefreshPreview();
-            }
-            else if (up)
-            {
-                e.Handled = true;
-                focusedOption = (focusedOption - 1 + choiceButtons.Count) % choiceButtons.Count;
-                choiceButtons[focusedOption].Focus();
-                RefreshPreview();
-            }
-            else if (e.Key == Key.Space && focusedOption >= 0 && focusedOption < choiceButtons.Count)
-            {
-                e.Handled = true;
-                var btn = choiceButtons[focusedOption];
-                btn.IsChecked = multiSelect ? btn.IsChecked != true : true;
-            }
-        }
-
-        public void HandleTextInput(TextCompositionEventArgs e)
-        {
-            if (e.Text == "j" && choiceButtons.Count > 0)
-            {
-                e.Handled = true;
-                focusedOption = (focusedOption + 1) % choiceButtons.Count;
-                choiceButtons[focusedOption].Focus();
-                RefreshPreview();
-                return;
-            }
-            if (e.Text == "k" && choiceButtons.Count > 0)
-            {
-                e.Handled = true;
-                focusedOption = (focusedOption - 1 + choiceButtons.Count) % choiceButtons.Count;
-                choiceButtons[focusedOption].Focus();
-                RefreshPreview();
-                return;
-            }
-            if (e.Text == "n" && notesBox is not null)
-            {
-                e.Handled = true;
-                notesBox.Focus();
-                return;
-            }
-            var digit = AgentInterviewCommon.DigitIndex(e.Text);
-            if (digit >= 0 && digit < choiceButtons.Count)
-            {
-                e.Handled = true;
-                focusedOption = digit;
-                choiceButtons[digit].Focus();
-                choiceButtons[digit].IsChecked = multiSelect ? choiceButtons[digit].IsChecked != true : true;
-                RefreshPreview();
-            }
-            else if (digit == choiceButtons.Count && otherToggle is not null)
-            {
-                e.Handled = true;
-                otherToggle.IsChecked = multiSelect ? otherToggle.IsChecked != true : true;
-                if (otherToggle.IsChecked == true) otherBox?.Focus();
-            }
-        }
-
-        public void ClearAnswer()
-        {
-            foreach (var btn in choiceButtons) btn.IsChecked = false;
-            if (otherToggle is not null) otherToggle.IsChecked = false;
-            if (otherBox is not null) otherBox.Text = "";
-            if (notesBox is not null) notesBox.Text = "";
-            if (textBox is not null) textBox.Text = "";
-            if (numberBox is not null) numberBox.Text = "";
-            imageBar.Clear();
-        }
-
-        public JsonObject? BuildRow()
-        {
-            var images = imageBar.ToBase64Array();
-            if (kind == "text")
-            {
-                var val = textBox?.Text.Trim() ?? "";
-                if (string.IsNullOrEmpty(val)) return null;
-                var obj = new JsonObject { ["value"] = val };
-                if (images is not null) obj["images"] = images;
-                return obj;
-            }
-            if (kind == "number")
-            {
-                var raw = numberBox?.Text.Trim() ?? "";
-                if (ValidateNumber(raw, out _) is not null) return null;
-                var obj = new JsonObject { ["value"] = raw };
-                if (images is not null) obj["images"] = images;
-                return obj;
-            }
-
-            var selected = new JsonArray();
-            for (var i = 0; i < choiceButtons.Count; i++)
-                if (choiceButtons[i].IsChecked == true) selected.Add(i);
-
-            var other = otherToggle?.IsChecked == true ? otherBox?.Text.Trim() : null;
-            if (string.IsNullOrWhiteSpace(other)) other = null;
-
-            if (selected.Count == 0 && other is null && (hasPreview || images is null))
-                return null;
-            if (!multiSelect && selected.Count + (other is not null ? 1 : 0) > 1)
-                return null;
-
-            var row = new JsonObject { ["selected"] = selected };
-            if (other is not null) row["other"] = other;
-            var notes = notesBox?.Text.Trim();
-            if (!string.IsNullOrWhiteSpace(notes)) row["notes"] = notes;
-            if (images is not null) row["images"] = images;
-            return row;
-        }
-
-        public string SummaryText()
-        {
-            var row = BuildRow();
-            if (row is null) return "(unanswered)";
-            if (kind == "text") return (string?)row["value"] ?? "(unanswered)";
-            if (kind == "number")
-            {
-                var v = (string?)row["value"] ?? "";
-                return string.IsNullOrWhiteSpace(numUnit) ? v : $"{v} {numUnit}";
-            }
-            var parts = new List<string>();
-            if (row["selected"] is JsonArray sel)
-            {
-                foreach (var idx in sel)
-                {
-                    if ((int?)idx is { } i && i >= 0 && i < options.Count)
-                        parts.Add((string?)options[i]["label"] ?? $"#{i + 1}");
-                }
-            }
-            if ((string?)row["other"] is { Length: > 0 } o) parts.Add($"Other: {o}");
-            else if (parts.Count == 0 && imageBar.Count > 0) parts.Add("[Other: attached image]");
-            var text = string.Join(", ", parts);
-            if ((string?)row["notes"] is { Length: > 0 } n) text += $"\nNotes: {n}";
-            if (imageBar.Count > 0) text += $"\nAttached images: {imageBar.Count}";
-            return text;
-        }
-
-        string? ValidateNumber(string raw, out double value)
-        {
-            value = 0;
-            var trimmed = raw.Trim();
-            if (string.IsNullOrEmpty(trimmed)) return "Enter a number.";
-            if (!double.TryParse(trimmed, NumberStyles.Float, CultureInfo.InvariantCulture, out value) || !double.IsFinite(value))
-                return "Enter a finite number.";
-            if (value < numMin || value > numMax)
-                return $"Value must be between {numMin.ToString(CultureInfo.InvariantCulture)} and {numMax.ToString(CultureInfo.InvariantCulture)}.";
-            if (numStep is > 0 and { } s)
-            {
-                var ratio = (value - numMin) / s;
-                if (!double.IsFinite(ratio) || Math.Abs(ratio - Math.Round(ratio)) > 1e-9)
-                    return $"Value must align with step {s.ToString(CultureInfo.InvariantCulture)} from {numMin.ToString(CultureInfo.InvariantCulture)}.";
-            }
-            return null;
-        }
     }
 }

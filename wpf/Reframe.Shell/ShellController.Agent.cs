@@ -215,11 +215,18 @@ sealed partial class ShellController
         }
     }
 
-    readonly Dictionary<(string Id, int Instance), Window> interviews = [];
+    readonly Dictionary<(string Id, int Instance), (Window Dialog, HostConnection? Owner, long? Token)> interviews = [];
+
+    void RetireInterviews(HostConnection owner)
+    {
+        foreach (var (key, pending) in interviews.ToArray())
+            if (ReferenceEquals(pending.Owner, owner) && ReferenceEquals(interviews.GetValueOrDefault(key).Dialog, pending.Dialog))
+                CloseInterview(key.Id, key.Instance);
+    }
 
     void CloseInterview(string id, int instance)
     {
-        if (interviews.Remove((id, instance), out var window)) window.Close();
+        if (interviews.Remove((id, instance), out var window)) window.Dialog.Close();
     }
 
     void ShowInterview(SessionRecord record, int instance, JsonObject data)
@@ -233,12 +240,12 @@ sealed partial class ShellController
         AgentStatus(record, instance, "waiting");
         Window? dialog = null;
         bool dispatched = false;
-        bool Current() => !Quitting && ReferenceEquals(Connection, connection) && HostSessions.GetValueOrDefault(id)?.Instance == instance;
+        bool Current() => !Quitting && connection is { IsOpen: true } && ReferenceEquals(Connection, connection) && HostSessions.GetValueOrDefault(id)?.Instance == instance;
         void Reply(JsonObject? response)
         {
-            if (dialog != null && (!ReferenceEquals(interviews.GetValueOrDefault(key), dialog) || !interviews.Remove(key))) return;
+            if (dialog != null && (!ReferenceEquals(interviews.GetValueOrDefault(key).Dialog, dialog) || !interviews.Remove(key))) return;
             if (!Current()) return;
-            if (dispatched) { StopAgent(id); return; }
+            if (dispatched) { _ = ControlAgentAsync(id, "cancelReview", new JsonObject { ["token"] = token }); return; }
             if (StatusOf(id) != "waiting") return;
             AgentStatus(record, instance, "busy");
             _ = ControlAgentAsync(id, plan ? "review" : "respond", new JsonObject { ["token"] = token, ["responses"] = Writable ? response : null });
@@ -250,21 +257,19 @@ sealed partial class ShellController
         }
         try
         {
-            dialog = plan ? AgentPlanReview.Create(owner, Label(record), view, Reply) : AgentQuestions.Create(owner, Label(record), view, Reply);
-            interviews[key] = dialog;
-            if (plan && (string?)view["action"] == "audit-preview" && (bool?)view["automatic"] == true)
+            void SendAudit()
             {
-                // Leave the actual outbound text on screen until the next round or terminal event.
-                dialog.ContentRendered += (_, _) =>
-                {
-                    if (dispatched || !Current() || !Writable || StatusOf(id) != "waiting" ||
-                        !ReferenceEquals(interviews.GetValueOrDefault(key), dialog)) return;
-                    dispatched = true;
-                    AgentStatus(record, instance, "busy");
-                    _ = ControlAgentAsync(id, "review", new JsonObject { ["token"] = token,
-                        ["responses"] = new JsonObject { ["outcome"] = "send" } });
-                };
+                if (dispatched || !Current() || !Writable || StatusOf(id) != "waiting" ||
+                    !ReferenceEquals(interviews.GetValueOrDefault(key).Dialog, dialog)) return;
+                dispatched = true;
+                AgentStatus(record, instance, "busy");
+                _ = ControlAgentAsync(id, "review", new JsonObject { ["token"] = token,
+                    ["responses"] = new JsonObject { ["outcome"] = "send" } });
             }
+            dialog = plan ? AgentPlanReview.Create(owner, Label(record), view, Reply, SendAudit) : AgentQuestions.Create(owner, Label(record), view, Reply);
+            interviews[key] = (dialog, connection, token);
+            if (plan && (string?)view["action"] == "audit-preview" && (bool?)view["automatic"] == true)
+                dialog.ContentRendered += (_, _) => SendAudit();
             dialog.Show();
         }
         catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException)
@@ -368,6 +373,10 @@ sealed partial class ShellController
                     _ = ExpireOfferAsync(id, instance, done);
                 }
                 else RespondSetup(AgentLanguage.Show(parent, Label(record), view));
+                break;
+            case "review_finished":
+                if (interviews.TryGetValue((id, instance), out var activeReview) && activeReview.Token == (long?)data["token"])
+                    CloseInterview(id, instance);
                 break;
             case "question":
             case "plan_review":

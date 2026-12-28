@@ -9,6 +9,10 @@ const MAX_BODY_BYTES: usize = 256 * 1024;
 /// Fetch usage with the direct-turn agent and credentials. Returned reset times
 /// are Unix seconds, as used by Reframe quota consumers.
 pub fn usage(agent: &ureq::Agent, key: &str, account: &str) -> Result<Value, String> {
+    fetch(agent, key, account).map(|p| normalize(&p))
+}
+
+pub(crate) fn fetch(agent: &ureq::Agent, key: &str, account: &str) -> Result<Value, String> {
     if key.trim().is_empty() || account.trim().is_empty() {
         return Err("Codex usage credentials are missing".into());
     }
@@ -41,7 +45,7 @@ pub fn usage(agent: &ureq::Agent, key: &str, account: &str) -> Result<Value, Str
     if !payload.is_object() && !payload.is_array() {
         return Err("Invalid Codex usage response".into());
     }
-    Ok(normalize(&payload))
+    Ok(payload)
 }
 
 fn get<'a>(value: &'a Value, names: &[&str]) -> Option<&'a Value> {

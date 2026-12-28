@@ -10,24 +10,19 @@ pub(super) fn budget(usage: &Value) -> Result<(), String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())?
         .as_secs_f64();
-    let checks = usage["snapshots"]
-        .as_array()
-        .and_then(|a| a.iter().find(|s| s["limitName"] == "codex"))
-        .ok_or("Missing subscription limits")?;
-    if !matches!(usage["planType"].as_str(), Some("plus" | "pro" | "go" | "free"))
-        || checks["credits"]["hasCredits"] != false
-        || checks["credits"]["unlimited"] != false
-        || checks["credits"]["balance"]
-            .as_str()
-            .and_then(|v| v.parse::<f64>().ok())
-            != Some(0.0)
+    // Admission consumes the raw response, never the lossy display projection.
+    let checks = &usage["rate_limit"];
+    if !matches!(usage["plan_type"].as_str(), Some("plus" | "pro" | "go" | "free"))
+        || usage["credits"]["has_credits"] != false
+        || usage["credits"]["unlimited"] != false
+        || usage["credits"]["balance"].as_str().and_then(|v| v.parse::<f64>().ok()) != Some(0.0)
     {
         return Err("A credit-backed send cannot be ruled out; no billed review is permitted".into());
     }
-    for (window, max) in [("primary", 90.0), ("secondary", 75.0)] {
+    for (window, max) in [("primary_window", 90.0), ("secondary_window", 75.0)] {
         let w = &checks[window];
-        if !w["usedPercent"].as_f64().is_some_and(|p| (0.0..=max).contains(&p))
-            || !w["resetsAt"].as_f64().is_some_and(|at| at > now)
+        if !w["used_percent"].as_f64().is_some_and(|p| (0.0..=max).contains(&p))
+            || !w["reset_at"].as_f64().is_some_and(|at| at > now)
         {
             return Err("Subscription allowance unknown, stale or below the review floor".into());
         }
@@ -59,16 +54,21 @@ pub(super) fn query(
     model: &str,
     content: String,
     author: bool,
+    ui: &dyn Ui,
     admit: impl FnOnce() -> Result<Option<Box<dyn ReviewSeat>>, String>,
 ) -> Result<Value, String> {
     session.active()?;
     let body = request(model, content, author);
-    let out = session
-        .provider
-        .review_dispatch(body, &mut Isolated(session.cancel.clone()), |usage| {
+    let target = Provider::new("chatgpt", model, Some("high".into()))?;
+    let out = target.review_dispatch(
+        body,
+        Isolated(session.cancel.clone()),
+        |usage| {
             budget(usage)?;
             admit()
-        })?;
+        },
+        || session.cancel.load(Ordering::Acquire) || ui.review_cancelled(),
+    )?;
     if out["stop_reason"] != "end_turn"
         || out["content"]
             .as_array()
@@ -90,5 +90,12 @@ fn isolated_packet_has_one_message_and_no_tools() {
         assert!(body.get("tools").is_none());
         assert!(!Isolated(Arc::default()).approve("Write", &Value::Null));
     }
-    assert!(budget(&json!({"snapshots":[{"limitName":"codex","primary":{"usedPercent":0,"resetsAt":1}}]})).is_err());
+    let window = json!({"used_percent":10,"reset_at":4102444800u64});
+    let mut raw = json!({"plan_type":"plus","credits":{"balance":"0"},"rate_limit":{"primary_window":window,"secondary_window":window}});
+    assert!(budget(&raw).is_err());
+    raw["credits"]["has_credits"] = json!(false);
+    raw["credits"]["unlimited"] = json!(false);
+    assert!(budget(&raw).is_ok());
+    raw["rate_limit"]["primary_window"]["used_percent"] = json!(-1);
+    assert!(budget(&raw).is_err());
 }

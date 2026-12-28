@@ -1,5 +1,6 @@
 // Shared helpers for native modeless interview and plan review windows (#401).
 using System.IO;
+using System.Text;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Automation;
@@ -16,6 +17,59 @@ static class AgentInterviewCommon
 {
     internal static readonly Thickness ButtonPadding = new(12, 6, 12, 6);
     internal static readonly FontFamily MonoFont = new("Consolas");
+    internal const int MaxPlanBytes = 32 * 1024;
+    internal const int MaxFeedbackBytes = 8192;
+
+    internal static string NormalizeLineEndings(string text) => text.Replace("\r\n", "\n");
+
+    internal static int Utf8ByteCount(string text) => Encoding.UTF8.GetByteCount(text);
+
+    /// <summary>Matches the strict Rust display/packet control predicate (including U+061C, U+200E, U+200F, bidi controls).</summary>
+    internal static bool IsUnsafeDisplayChar(char c) =>
+        (char.IsControl(c) && c is not ('\n' or '\t'))
+        || c is '\u061C' or '\u200E' or '\u200F'
+        || c is >= '\u202A' and <= '\u202E'
+        || c is >= '\u2066' and <= '\u2069';
+
+    internal static bool ContainsUnsafeDisplayChar(string normalizedText)
+    {
+        foreach (var c in normalizedText)
+            if (IsUnsafeDisplayChar(c)) return true;
+        return false;
+    }
+
+    /// <summary>Returns the 1-based line number of the first unsafe character in normalized LF text, or null.</summary>
+    internal static int? FindUnsafeDisplayCharLine(string normalizedText)
+    {
+        var line = 1;
+        foreach (var c in normalizedText)
+        {
+            if (c == '\n') { line++; continue; }
+            if (IsUnsafeDisplayChar(c)) return line;
+        }
+        return null;
+    }
+
+    internal static TextBlock ErrorText(string automationId)
+    {
+        var tb = new TextBlock
+        {
+            Text = "",
+            TextWrapping = TextWrapping.Wrap,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = Brushes.Firebrick,
+            Visibility = Visibility.Collapsed,
+        };
+        AutomationProperties.SetAutomationId(tb, automationId);
+        return tb;
+    }
+
+    internal static void SetError(TextBlock block, string? message)
+    {
+        var text = message ?? "";
+        block.Text = text;
+        block.Visibility = string.IsNullOrEmpty(text) ? Visibility.Collapsed : Visibility.Visible;
+    }
 
     internal static Window CreateWindow(Window owner, string title, double width, double height, double minWidth, double minHeight, string automationId)
     {
@@ -138,18 +192,20 @@ static class AgentInterviewCommon
 sealed class InterviewImageBar
 {
     readonly string provider;
-    readonly AgentAttachments attachments = new();
+    readonly AgentAttachments attachments;
     readonly List<(string Name, byte[] Data)> items = [];
     readonly WrapPanel tray = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 4, 0, 0) };
     readonly TextBlock status = AgentInterviewCommon.Text("", muted: true);
     readonly Action onChanged;
+    int nextChipId;
 
     public FrameworkElement Root { get; }
     public int Count => items.Count;
 
-    public InterviewImageBar(string provider, string automationPrefix, Action onChanged)
+    public InterviewImageBar(string provider, string automationPrefix, Action onChanged, AgentAttachments? sharedAttachments = null)
     {
         this.provider = provider;
+        this.attachments = sharedAttachments ?? new();
         this.onChanged = onChanged;
 
         var panel = new StackPanel { Margin = new Thickness(0, 6, 0, 0) };
@@ -201,11 +257,29 @@ sealed class InterviewImageBar
 
     public void Clear()
     {
-        attachments.Clear();
+        foreach (var (_, data) in items) attachments.Remove(data);
         items.Clear();
         tray.Children.Clear();
         status.Text = "";
         onChanged();
+    }
+
+    public void RestoreBase64Images(JsonArray? encoded)
+    {
+        if (encoded is null) return;
+        foreach (var node in encoded)
+        {
+            if ((string?)node is not { Length: > 0 } b64) continue;
+            try
+            {
+                var data = Convert.FromBase64String(b64);
+                AddBytes($"Image #{items.Count + 1}", data, notify: false);
+            }
+            catch (Exception ex) when (ex is FormatException or InvalidDataException)
+            {
+                status.Text = "Some previous image attachments could not be restored.";
+            }
+        }
     }
 
     void PickFiles()
@@ -266,12 +340,12 @@ sealed class InterviewImageBar
         }
     }
 
-    void AddBytes(string name, byte[] data)
+    void AddBytes(string name, byte[] data, bool notify = true)
     {
         attachments.Add(data, provider);
         var entry = (name, data);
         items.Add(entry);
-        var chip = AgentInterviewCommon.LiteralButton($"{name}  ×", $"RemoveImage_{items.Count}", $"Remove {name}");
+        var chip = AgentInterviewCommon.LiteralButton($"{name}  ×", $"RemoveImage_{++nextChipId}", $"Remove {name}");
         chip.Padding = new Thickness(6, 2, 6, 2);
         chip.Margin = new Thickness(0, 2, 4, 2);
         chip.ToolTip = $"Remove {name}";
@@ -284,7 +358,7 @@ sealed class InterviewImageBar
             onChanged();
         };
         tray.Children.Add(chip);
-        onChanged();
+        if (notify) onChanged();
     }
 
     void ReportLimitError()

@@ -8,6 +8,10 @@ pub(super) fn answer(request: Value, ui: &mut dyn Ui) -> Result<Value, QueryErro
         .and_then(|m| m.last())
         .ok_or_else(|| "No prompt".to_string())?;
     let (name, input) = match last["content"].as_str() {
+        Some("fixture skip") => (
+            "AskUserQuestion",
+            json!({"questions":[{"header":"Details","question":"Any details?","kind":"text"}]}),
+        ),
         Some("fixture questions") => (
             "AskUserQuestion",
             json!({"questions":[
@@ -18,7 +22,9 @@ pub(super) fn answer(request: Value, ui: &mut dyn Ui) -> Result<Value, QueryErro
                     {"label":"CLI","description":"Terminal"},{"label":"WPF","description":"Window"}]}
             ]}),
         ),
-        Some("fixture review" | "fixture dispute") => ("ExitPlanMode", json!({})),
+        Some("fixture review" | "fixture dispute" | "fixture cancel") => {
+            ("ExitPlanMode", json!({}))
+        }
         _ => {
             ui.delta("Offline fixture ended")?;
             return Ok(
@@ -32,7 +38,8 @@ pub(super) fn answer(request: Value, ui: &mut dyn Ui) -> Result<Value, QueryErro
 }
 
 pub(super) fn allowance() -> Value {
-    json!({"planType":"plus","snapshots":[{"limitName":"codex","credits":{"hasCredits":false,"unlimited":false,"balance":"0"},"primary":{"usedPercent":10,"resetsAt":4102444800u64},"secondary":{"usedPercent":10,"resetsAt":4102444800u64}}]})
+    let window = json!({"used_percent":10,"reset_at":4102444800u64});
+    json!({"plan_type":"plus","credits":{"has_credits":false,"unlimited":false,"balance":"0"},"rate_limit":{"primary_window":window,"secondary_window":window}})
 }
 
 pub(super) fn review(request: Value) -> Result<Value, String> {

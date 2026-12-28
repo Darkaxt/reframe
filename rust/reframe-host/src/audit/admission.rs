@@ -242,7 +242,23 @@ mod tests {
 
     static COUNTER: AtomicUsize = AtomicUsize::new(0);
 
-    fn temp_profile() -> PathBuf {
+    struct Profile(PathBuf);
+    impl std::ops::Deref for Profile {
+        type Target = PathBuf;
+        fn deref(&self) -> &PathBuf {
+            &self.0
+        }
+    }
+    impl Drop for Profile {
+        fn drop(&mut self) {
+            if let Err(e) = std::fs::remove_dir_all(&self.0) {
+                if !std::thread::panicking() {
+                    panic!("Cannot clean admission fixture: {e}");
+                }
+            }
+        }
+    }
+    fn temp_profile() -> Profile {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -250,7 +266,7 @@ mod tests {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let dir = std::env::temp_dir().join(format!("reframe-admission-{}-{nanos}-{n}", std::process::id()));
         std::fs::create_dir_all(dir.join("tasks")).unwrap();
-        dir
+        Profile(dir)
     }
 
     fn write_threads(dir: &Path, extra: Value) {

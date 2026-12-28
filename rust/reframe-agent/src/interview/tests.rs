@@ -212,7 +212,17 @@ fn images_are_checked_retained_and_sent_only_when_submitted() {
 #[test]
 fn oversize_answers_stay_editable_instead_of_being_refused_after_sending() {
     let view = batch(json!([{"question":"Name?","header":"Name","kind":"text"}]));
-    let long = "x".repeat(101_000);
+    let frame =
+        "User has answered your questions: \"Name?\"=\"\". You can now continue with the user's answers in mind.";
+    let fits = "x".repeat(100_000 - frame.len());
+    let cjk = "\u{6F22}".repeat(34_000);
+    for text in [&fits, &cjk] {
+        assert_eq!(
+            ask(&view, &["edit", text, ".", "submit", "submit"]).0["rows"][0]["value"],
+            text.as_str()
+        );
+    }
+    let long = format!("{fits}x");
     let (reply, output) = ask(
         &view,
         &[
@@ -220,15 +230,19 @@ fn oversize_answers_stay_editable_instead_of_being_refused_after_sending() {
         ],
     );
     assert_eq!(reply["rows"][0]["value"], "short");
-    assert!(output.contains("Not sent: the answers together exceed"));
+    assert!(output.contains("Not sent: Answers exceed the tool result limit: 100001 of 100000"));
 }
 
 #[test]
 fn plan_decisions_are_explicit_and_pasted_text_never_approves() {
     let view = proposal("Step\n\n--- end ---\n\u{1b}[2J");
+    let (reply, output) = review(&view, &["approve", "cancel"]);
+    assert_eq!(reply, Value::Null);
+    assert!(output.contains("Nothing decided: line 4 contains control") && !output.contains('\u{1b}'));
+    let view = proposal("Step\n\n--- end ---\n");
     let (reply, output) = review(&view, &["", "yes", "revise", "approve-clear", "approve now", "approve"]);
     assert_eq!(reply, json!({"outcome":"approve"}));
-    assert!(output.contains("   1| Step\n   2| \n   3| --- end ---\n") && !output.contains('\u{1b}'));
+    assert!(output.contains("   1| Step\n   2| \n   3| --- end ---\n"));
     assert!(output.contains("Bash: run tests") && output.contains("changes no tool privileges"));
 
     // The dot inside a paste ends the entry; the rest of that paste must not become a decision.
@@ -282,6 +296,97 @@ fn edited_plan_is_only_saved_and_an_unsaved_draft_is_not_lost_by_a_decision() {
         review(&proposal("a\nb"), &["edit 2", "c", ".", "save"]).0["plan"],
         "a\nc"
     );
+}
+
+#[test]
+fn an_undone_edit_still_invalidates_the_review_of_a_decision() {
+    let mut view = proposal("one\ntwo\n");
+    view["auditSettings"] = json!({"effective":"manual"});
+    view["auditReport"] = json!("reviewed");
+    let invalid = json!({"outcome":"invalidate"});
+    let (reply, output) = review(&view, &["append", "x", ".", "discard"]);
+    assert_eq!(reply, invalid);
+    assert!(output.contains("--- Advisory findings") && output.contains("--- Outdated advisory findings"));
+    assert_eq!(review(&view, &["append", "x", ".", "delete 3"]).0, invalid);
+    // Typing the same line again, or discarding nothing, changes nothing.
+    assert_eq!(
+        review(&view, &["edit 1", "one", ".", "discard", "approve"]).0,
+        json!({"outcome":"approve"})
+    );
+    // Feedback is not dropped by the invalidation: it waits, and is still sent with a decision.
+    let kept = ["feedback", "why", ".", "append", "x", ".", "discard"];
+    assert_eq!(review(&view, &[&kept[..], &["feedback clear"]].concat()).0, invalid);
+    assert_eq!(
+        review(&view, &[&kept[..], &["revise"]].concat()).0,
+        json!({"outcome":"revise","feedback":"why"})
+    );
+    // /plan open has no decision to invalidate.
+    view["action"] = json!("edit");
+    assert_eq!(review(&view, &["append", "x", ".", "discard", "cancel"]).0, Value::Null);
+}
+
+#[test]
+fn a_failed_save_restores_the_draft_and_shows_the_error() {
+    for action in ["review", "edit"] {
+        let mut view = proposal("one\n");
+        view["action"] = json!(action);
+        view["draft"] = json!("one\nmine\n");
+        view["saveError"] = json!("Disk full\u{1b}");
+        let (reply, output) = review(&view, &["cancel", "save"]);
+        assert_eq!(reply, json!({"outcome":"save","plan":"one\nmine\n"}));
+        assert!(output.contains("UNSAVED EDITS") && output.contains("2| mine"));
+        assert!(output.contains("Not saved: Disk full\\u{1b}. Your unsaved draft") && !output.contains('\u{1b}'));
+        assert!(output.contains("You have unsaved edits"));
+    }
+    let mut view = proposal("one\n");
+    view["draft"] = json!("one\nmine\n");
+    assert_eq!(review(&view, &["discard"]).0, json!({"outcome":"invalidate"}));
+}
+
+#[test]
+fn direction_marks_are_refused_in_a_plan() {
+    for mark in ['\u{061C}', '\u{200E}', '\u{200F}', '\u{202E}'] {
+        let line = format!("a{mark}b");
+        let (reply, output) = review(
+            &proposal("one\n"),
+            &["edit 1", &line, ".", "save", "edit 1", "ab", ".", "save"],
+        );
+        assert_eq!(reply, json!({"outcome":"save","plan":"ab\n"}));
+        assert!(output.contains("Not saved: line 1 contains control or text-direction"));
+        assert_eq!(review(&proposal(&line), &["approve", "cancel"]).0, Value::Null);
+    }
+}
+
+#[test]
+fn a_sent_review_announces_its_own_cancellation() {
+    let mut view = json!({"action":"audit-preview","provider":"chatgpt","author":"m","role":"reviewer",
+        "packet":"{}","automatic":true,"attempt":1});
+    // Input from before the notice is dropped, so it cannot cancel.
+    let (reply, output) = review(&view, &["PASTED:\u{1b}"]);
+    assert_eq!(reply, json!({"outcome":"send"}));
+    assert!(output.contains("Press Esc to cancel only this review"));
+    view["automatic"] = json!(false);
+    assert_eq!(review(&view, &["send"]).0, json!({"outcome":"send"}));
+    let (reply, output) = review(&view, &["no"]);
+    assert_eq!(reply, Value::Null);
+    assert!(!output.contains("Press Esc"));
+}
+
+#[test]
+fn only_a_pressed_escape_key_cancels() {
+    use windows_sys::Win32::System::Console::{INPUT_RECORD, KEY_EVENT, MOUSE_EVENT};
+    let record = |kind: u32, down: i32, key: u16| {
+        // SAFETY: plain data for which zero is valid.
+        let mut record: INPUT_RECORD = unsafe { std::mem::zeroed() };
+        record.EventType = kind as u16;
+        record.Event.KeyEvent.bKeyDown = down;
+        record.Event.KeyEvent.wVirtualKeyCode = key;
+        record
+    };
+    assert!(is_escape(&record(KEY_EVENT, 1, 27)));
+    assert!(!is_escape(&record(KEY_EVENT, 0, 27)));
+    assert!(!is_escape(&record(KEY_EVENT, 1, 65)));
+    assert!(!is_escape(&record(MOUSE_EVENT, 1, 27)));
 }
 
 #[test]

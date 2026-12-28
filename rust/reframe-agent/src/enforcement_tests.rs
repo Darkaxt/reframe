@@ -253,6 +253,9 @@ fn planning_survives_resume_and_requires_approval_of_exact_document_before_works
         .unwrap();
     assert_eq!(results["content"][1]["is_error"], true);
     assert!(!session.history.plan.active);
+    // The refused second call was never shown, so only the decision is reported.
+    let notices = session.interview_outcomes(&answer, &results, false);
+    assert_eq!(notices, ["Plan approved. Tool permissions did not change."]);
     assert!(!root.join("fixture").exists());
     session.call("Write", &write, "new", &mut Approved, false).unwrap();
     assert_eq!(fs::read_to_string(root.join("fixture")).unwrap(), "yes");
@@ -574,4 +577,206 @@ fn matching_pretool_hook_blocks_write_before_the_prompt() {
     assert_eq!(observed["tool_input"], input);
     assert!(!root.join("wrong").exists());
     assert!(!root.join("forbidden.txt").exists());
+}
+
+/// Interactive console, or a queued host turn that has approvals but no interview channel.
+struct Planner {
+    queued: bool,
+}
+impl Ui for Planner {
+    fn interviews_allowed(&self) -> bool {
+        !self.queued
+    }
+    fn approve(&mut self, _: &str, _: &Value) -> bool {
+        false
+    }
+    fn delta(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+fn planning_session(root: &Path, path: &Path, resume: bool, config: Option<&Path>, ui: &mut dyn Ui) -> Session {
+    let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+    let mut session = Session::open(root, path, resume, provider, Arc::default()).unwrap();
+    // Every model request fails before the network, after the prompt was saved.
+    session.provider.test_error = Some((429, "{}".into()));
+    let snapshot = settings::Snapshot::load(root, root, config).unwrap();
+    session.apply_snapshot(snapshot, ui).unwrap();
+    session
+}
+
+#[test]
+fn audit_prefix_is_a_description_and_entering_is_visible() {
+    struct Notices(String);
+    impl Ui for Notices {
+        fn approve(&mut self, _: &str, _: &Value) -> bool {
+            false
+        }
+        fn delta(&mut self, s: &str) -> Result<(), String> {
+            self.0.push_str(s);
+            Ok(())
+        }
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let mut ui = Notices(String::new());
+    let mut session = planning_session(root, &path, false, None, &mut ui);
+    let description = "audit-log review";
+    assert_eq!(
+        session.plan_command(description, &mut ui).unwrap().as_deref(),
+        Some(description)
+    );
+    assert!(ui.0.contains("Enabled plan mode"));
+}
+#[test]
+fn planning_task_survives_later_turns_resume_and_compaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let ui = &mut Planner { queued: false };
+    let request = "design a read-only report";
+    let mut s = planning_session(root, &path, false, None, ui);
+    assert!(s.turn(&format!("/plan {request}"), ui).is_err());
+    drop(s);
+    let mut s = planning_session(root, &path, true, None, ui);
+    assert!(s.turn("use the second option", ui).is_err());
+    assert!(s.history.plan.task.as_deref().unwrap().ends_with(request));
+    s.save_compaction("summary", "").unwrap();
+    drop(s);
+    let mut s = planning_session(root, &path, true, None, ui);
+    assert!(s.history.plan.task.as_deref().unwrap().ends_with(request));
+
+    // A bare /plan takes the first prompt. An image prompt leaves no shareable task.
+    for (image, expected) in [(false, Some("first request")), (true, None)] {
+        s.turn("/clear", ui).unwrap();
+        s.turn("/plan", ui).unwrap();
+        assert!(s.history.plan.task.is_none());
+        let mut images = Attachments::default();
+        if image {
+            fs::write(root.join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
+            images = Attachments::from_paths(root, &["a.png".into()]).unwrap();
+        }
+        assert!(s.turn_with_images("first request", &mut images, ui).is_err());
+        drop(s);
+        s = planning_session(root, &path, true, None, ui);
+        assert!(s.turn("use the second option", ui).is_err());
+        assert_eq!(s.history.plan.task.as_deref(), expected);
+    }
+}
+
+#[test]
+fn queued_turns_keep_the_static_plan_policy_before_and_after_a_manual_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let config = root.join("plan.json");
+    fs::write(&config, json!({"permissions":{"defaultMode":"plan"}}).to_string()).unwrap();
+    let queued = |resume| {
+        let ui = &mut Planner { queued: true };
+        let mut s = planning_session(root, &path, resume, Some(&config), ui);
+        assert!(!s.history.plan.active);
+        assert_eq!(s.policy.mode_name(), "plan");
+        assert_eq!(s.policy.decide("Write", &json!({})), permissions::Decision::Deny);
+        assert!(s.turn("scheduled work", ui).is_err());
+    };
+    queued(false);
+    let ui = &mut Planner { queued: false };
+    let mut s = planning_session(root, &path, true, Some(&config), ui);
+    assert!(s.history.plan.active);
+    s.turn("/plan leave", ui).unwrap();
+    drop(s);
+    queued(true);
+    let s = planning_session(root, &path, true, Some(&config), ui);
+    assert!(!s.history.plan.active);
+    assert_eq!(s.policy.mode_name(), "default");
+}
+
+#[test]
+fn clear_drops_the_goal_with_the_context_but_compaction_keeps_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let ui = &mut Planner { queued: false };
+    let mut s = planning_session(root, &path, false, None, ui);
+    let seed = json!({"role":"user","content":"approved plan"});
+    for approval in [false, true] {
+        assert!(s.turn("/goal old objective", ui).is_err());
+        s.save_compaction("summary", "").unwrap();
+        drop(s);
+        s = planning_session(root, &path, true, None, ui);
+        assert_eq!(s.history.goal.as_deref(), Some("old objective"));
+        if approval {
+            // A record that cannot be saved leaves the goal in place.
+            let oversized = json!({"role":"user","content":"x".repeat(5 * 1024 * 1024)});
+            assert!(s.save_clear(s.history.plan.clone(), oversized).is_err());
+            assert_eq!(s.history.goal.as_deref(), Some("old objective"));
+            s.save_clear(s.history.plan.clone(), seed.clone()).unwrap();
+        } else {
+            s.turn("/clear", ui).unwrap();
+        }
+        assert!(s.history.goal.is_none());
+        drop(s);
+        s = planning_session(root, &path, true, None, ui);
+        assert!(s.history.goal.is_none());
+    }
+    assert_eq!(s.history.messages, [seed]);
+    assert!(fs::read_to_string(&path).unwrap().contains("old objective"));
+}
+
+#[test]
+fn compaction_makes_the_full_planning_reminder_due_again_even_after_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let ui = &mut Planner { queued: false };
+    let mut s = planning_session(root, &path, false, None, ui);
+    s.turn("/plan", ui).unwrap();
+    let reply = json!({"role":"assistant","content":[{"type":"text","text":"exploring"}]});
+    s.history.append("chatgpt", reply.clone(), "").unwrap();
+    assert!(s.history.plan.reminder(false).is_empty());
+    s.save_compaction("summary", "").unwrap();
+    assert!(s.history.plan.reminder(false).contains("end-to-end"));
+    drop(s);
+    let mut s = planning_session(root, &path, true, None, ui);
+    assert!(s.history.plan.reminder(false).contains("end-to-end"));
+    s.history.append("chatgpt", reply, "").unwrap();
+    assert!(s.history.plan.reminder(false).is_empty());
+}
+
+#[test]
+fn interview_notices_separate_recorded_decisions_from_failures() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let mut s = planning_session(root, &path, false, None, &mut Approved);
+    let batch = |calls: &[(&str, Value)]| {
+        let calls: Vec<_> = calls
+            .iter()
+            .map(|(name, input)| json!({"type":"tool_use","id":name,"name":name,"input":input}))
+            .collect();
+        json!({"content":calls})
+    };
+    let tools = ["EnterPlanMode", "ExitPlanMode", "Write"].map(|name| json!({"name":name}));
+    let draft = |text: &str| json!({"file_path":"session://plan.md","content":text});
+    for (calls, expected) in [
+        (vec![("EnterPlanMode", json!({}))], vec!["Entered plan mode."]),
+        (
+            vec![("Write", draft("Step one")), ("ExitPlanMode", json!({}))],
+            vec!["Plan draft saved. Not approved.", "Plan not approved: "],
+        ),
+        (
+            vec![("Write", draft("left\u{200e}right"))],
+            vec!["Plan draft not saved: "],
+        ),
+    ] {
+        let answer = batch(&calls);
+        let result = s.results(&answer, &tools, &mut Approved, false).unwrap();
+        let notices = s.interview_outcomes(&answer, &result, false);
+        assert_eq!(notices.len(), expected.len(), "{notices:?}");
+        for (notice, start) in notices.iter().zip(expected) {
+            assert!(notice.starts_with(start), "{notice}");
+        }
+    }
+    assert!(s.history.plan.active);
+    assert_eq!(s.history.plan.text, "Step one");
 }

@@ -221,22 +221,44 @@ impl Provider {
         self.dispatch(request, ui, limit, None)
     }
 
-    // Reuse only the turn's cancellable transport. Bind allowance and dispatch to one login.
+    // Isolate cancellation and bind allowance and dispatch to one login.
     #[cfg(not(test))]
     pub(crate) fn review_dispatch(
-        &self,
+        self,
         request: Value,
-        ui: &mut dyn Ui,
+        mut stream: impl Ui + Send,
         admit: impl FnOnce(&Value) -> Result<Option<Box<dyn crate::ReviewSeat>>, String>,
+        cancelled: impl Fn() -> bool,
     ) -> Result<Value, String> {
         if self.name != "chatgpt" || env::var_os("CODEX_API_KEY").is_some() {
             return Err("Independent review requires a direct subscription login".into());
         }
         let login = crate::oauth::credentials()?;
-        let usage = crate::usage::usage(&self.agent, &login.0, &login.1)?;
+        let usage = crate::usage::fetch(&self.agent, &login.0, &login.1)?;
         let _seat = admit(&usage)?;
-        self.dispatch(request, ui, Duration::from_secs(120), Some(login))
-            .map_err(|_| "Review request failed or interrupted; outcome uncertain, not replayed".into())
+        if cancelled() {
+            return Err("Cancelled before dispatch".into());
+        }
+        let interrupt = self.interrupt();
+        std::thread::scope(|scope| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            scope.spawn(move || {
+                let result = self.dispatch(request, &mut stream, Duration::from_secs(120), Some(login));
+                let _ = tx.send(result);
+            });
+            loop {
+                let reply = rx.recv_timeout(Duration::from_millis(100));
+                if cancelled() {
+                    interrupt();
+                    return Err("Cancelled independent review; any late response discarded".into());
+                }
+                match reply {
+                    Ok(Ok(out)) => return Ok(out),
+                    Err(std::sync::mpsc::RecvTimeoutError::Timeout) => continue,
+                    _ => return Err("Review request failed or interrupted; outcome uncertain, not replayed".into()),
+                }
+            }
+        })
     }
 
     fn dispatch(

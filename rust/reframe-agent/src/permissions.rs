@@ -112,6 +112,9 @@ impl Policy {
 
     /// `name` must be the trusted dispatch identifier, including the MCP
     /// namespace for external tools. The dispatcher still validates schemas.
+    pub fn explicit_ask(&self, name: &str, input: &Value) -> bool {
+        self.ask.iter().any(|rule| rule.matches(canonical_name(name), input))
+    }
     pub fn decide(&self, name: &str, input: &Value) -> Decision {
         if !input.is_object() || name.len() > MAX_RULE_BYTES || !identifier(name) {
             return Decision::Deny;

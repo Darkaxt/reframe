@@ -204,7 +204,11 @@ sealed partial class ShellController
         var connection = Connection = result.Connection;
         shellLock = result.Lock;
         connection.Closed += replaced => Ui.InvokeAsync(() =>
-            SetStatus(replaced ? "Another client took the profile over: detached." : "The pty host connection closed."));
+        {
+            RetireInterviews(connection);
+            if (ReferenceEquals(Connection, connection))
+                SetStatus(replaced ? "Another client took the profile over: detached." : "The pty host connection closed.");
+        });
         if (connection.IsObserver) SetStatus(Status + " Terminals are read-only (start with --take-over to type in them).");
         var services = Services = new HostServices(connection);
         await FollowHostAsync(connection, services);
@@ -612,8 +616,12 @@ sealed partial class ShellController
     public async Task DetachAsync()
     {
         await LetGoOfOlderHostsAsync();
-        if (Connection is not null) await Connection.DisposeAsync();
-        Connection = null;
+        if (Connection is { } primary)
+        {
+            RetireInterviews(primary);
+            await primary.DisposeAsync();
+            if (ReferenceEquals(Connection, primary)) Connection = null;
+        }
         shellLock?.Dispose();
         shellLock = null;
     }

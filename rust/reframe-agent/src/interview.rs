@@ -109,6 +109,36 @@ impl Terminal for Console {
     }
 }
 
+/// Whether Esc waits in the console input. Only looks: other typed keys stay for the next prompt, and no
+/// reader is left behind. Nothing else reads the console while a review is sent.
+pub fn escape_waiting() -> bool {
+    use windows_sys::Win32::System::Console::*;
+    let mut count = 0;
+    // SAFETY: borrowed console input handle; a failed call reports no key.
+    let handle = unsafe { GetStdHandle(STD_INPUT_HANDLE) };
+    if unsafe { GetNumberOfConsoleInputEvents(handle, &mut count) } == 0 || count == 0 {
+        return false;
+    }
+    // SAFETY: INPUT_RECORD is plain data for which zero is valid.
+    let mut records = vec![unsafe { std::mem::zeroed::<INPUT_RECORD>() }; count as usize];
+    let mut read = 0;
+    // SAFETY: the buffer holds `count` records.
+    if unsafe { PeekConsoleInputW(handle, records.as_mut_ptr(), count, &mut read) } == 0 {
+        return false;
+    }
+    records.iter().take(read as usize).any(is_escape)
+}
+
+fn is_escape(record: &windows_sys::Win32::System::Console::INPUT_RECORD) -> bool {
+    const VK_ESCAPE: u16 = 27;
+    if u32::from(record.EventType) != windows_sys::Win32::System::Console::KEY_EVENT {
+        return false;
+    }
+    // SAFETY: EventType says that the union holds a key event.
+    let key = unsafe { record.Event.KeyEvent };
+    key.bKeyDown != 0 && key.wVirtualKeyCode == VK_ESCAPE
+}
+
 struct Image {
     name: String,
     data: String,
@@ -301,7 +331,7 @@ fn clean(text: &str) -> String {
 }
 
 /// Safe text inside a menu. Continuation lines are indented so they cannot pose as entries.
-fn inline(text: &str) -> String {
+pub fn inline(text: &str) -> String {
     clean(&text.replace("\r\n", "\n")).replace('\n', "\n        ")
 }
 

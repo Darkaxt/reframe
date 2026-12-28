@@ -36,7 +36,7 @@ pub struct History {
     pub bytes: usize,
     pub input_tokens: Option<u64>,
     budget: ContextBudget,
-    broken: bool,
+    pub(super) broken: bool,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -181,7 +181,7 @@ impl History {
                     history.tasks = lists["tasks"].take();
                     history.todos = lists["todos"].take();
                 }
-                if row["subtype"] == "agent_goal" {
+                if row["subtype"] == "agent_goal" || row["subtype"] == "compact_boundary" && row.get("goal").is_some() {
                     history.goal = row["goal"].as_str().map(str::to_owned);
                 }
                 if row["subtype"] == "snip_boundary" {
@@ -311,7 +311,8 @@ impl History {
         if !subtype.is_empty() {
             row["subtype"] = json!(subtype);
         }
-        if subtype == "agent_goal" {
+        // /clear drops the goal in the same record as the context. Ordinary compaction keeps an active one.
+        if subtype == "agent_goal" || compact && self.goal.is_none() {
             row["goal"] = json!(self.goal);
         }
         if subtype == "snip_boundary" {

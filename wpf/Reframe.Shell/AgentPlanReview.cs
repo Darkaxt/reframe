@@ -9,9 +9,9 @@ namespace Reframe.Shell;
 
 static class AgentPlanReview
 {
-    internal static Window Create(Window owner, string thread, JsonObject view, Action<JsonObject?> complete)
+    public static Window Create(Window owner, string thread, JsonObject view, Action<JsonObject?> complete, Action? sendAudit = null)
     {
-        var controller = new Controller(owner, thread, view, complete);
+        var controller = new Controller(owner, thread, view, complete, sendAudit);
         return controller.Window;
     }
 
@@ -30,23 +30,29 @@ static class AgentPlanReview
         readonly string? reason;
         readonly bool isEmptyPlan;
         readonly Action<JsonObject?> finish;
+        readonly Action? sendAudit;
 
         readonly ContentControl viewHost = new();
         TextBox? draftEditor;
+        TextBlock? editError;
         TextBox? feedbackBox;
+        TextBlock? feedbackError;
         InterviewImageBar? imageBar;
         Button? reviseBtn;
         ContentControl? planBodyHost;
         CheckBox? highlightToggle;
         CheckBox? sourceToggle;
         bool inEditMode;
+        bool draftTouchedInReviewEdit;
+        bool auditSent;
         bool highlightCode = true;
 
         public Window Window { get; }
 
-        public Controller(Window owner, string thread, JsonObject view, Action<JsonObject?> complete)
+        public Controller(Window owner, string thread, JsonObject view, Action<JsonObject?> complete, Action? sendAudit)
         {
             this.view = view;
+            this.sendAudit = sendAudit;
             action = (string?)view["action"] ?? "review";
             plan = (string?)view["plan"] ?? "";
             path = (string?)view["path"] ?? "session://plan.md";
@@ -63,12 +69,15 @@ static class AgentPlanReview
             {
                 "enter" => $"Enter Plan Mode — {thread}",
                 "edit" => $"Edit Plan Draft — {thread}",
+                "audit-preview" => $"Plan Audit Preview — {thread}",
                 _ => $"Plan Review — {thread}",
             };
             Window = AgentInterviewCommon.CreateWindow(owner, title, 820, 680, 500, 400, "AgentPlanReviewWindow");
             finish = AgentInterviewCommon.AttachCompletion(Window, complete);
 
             Window.Content = viewHost;
+            var retryDraft = (string?)view["draft"];
+            var saveError = (string?)view["saveError"];
             if (action == "audit-preview") viewHost.Content = BuildAuditPreview();
             else if (action == "leave")
             {
@@ -83,7 +92,8 @@ static class AgentPlanReview
                 viewHost.Content = panel;
             }
             else if (action == "enter") viewHost.Content = BuildEnterView();
-            else if (action == "edit") ShowDraftEditor();
+            else if (action == "edit" || retryDraft is not null || !string.IsNullOrWhiteSpace(saveError))
+                ShowDraftEditor(retryDraft ?? plan, saveError, dirtyFromStart: action == "review" && (retryDraft is not null || !string.IsNullOrWhiteSpace(saveError)));
             else ShowReviewView();
 
             WireKeyboard();
@@ -98,18 +108,29 @@ static class AgentPlanReview
             panel.Children.Add(title);
             var actions = new WrapPanel { Margin = new Thickness(0, 10, 0, 0) };
             var cancel = AgentInterviewCommon.LiteralButton("Cancel audit", "PlanAuditCancel", "Cancel audit");
+            cancel.Margin = new Thickness(0, 0, 8, 0);
             cancel.Click += (_, _) => finish(null);
             actions.Children.Add(cancel);
-            if (automatic)
-            {
-                actions.Children.Add(AgentInterviewCommon.Text("Automatic review · Close to stop this turn."));
-            }
-            else
+            var status = AgentInterviewCommon.Text(
+                automatic ? "Automatic review · Cancel audit or close to stop this review." : "",
+                muted: true);
+            status.VerticalAlignment = VerticalAlignment.Center;
+            status.Margin = new Thickness(8, 0, 0, 0);
+            AutomationProperties.SetAutomationId(status, "PlanAuditStatus");
+            if (!automatic)
             {
                 var send = AgentInterviewCommon.LiteralButton("Send this packet", "PlanAuditSend", "Send this packet for advisory review");
-                send.Click += (_, _) => finish(new JsonObject { ["outcome"] = "send" });
+                send.Click += (_, _) =>
+                {
+                    if (auditSent) return;
+                    auditSent = true;
+                    send.IsEnabled = false;
+                    status.Text = "Packet sent. Review in progress… Cancel audit or close to cancel this review.";
+                    sendAudit?.Invoke();
+                };
                 actions.Children.Add(send);
             }
+            actions.Children.Add(status);
             DockPanel.SetDock(actions, Dock.Bottom);
             panel.Children.Add(actions);
             panel.Children.Add(AgentInterviewCommon.ExactSourceBox((string?)view["packet"] ?? "", "PlanAuditPacket", "Exact outbound packet", readOnly: true));
@@ -301,7 +322,6 @@ static class AgentPlanReview
             {
                 AcceptsReturn = true,
                 TextWrapping = TextWrapping.Wrap,
-                MaxLength = 8192,
                 MinHeight = 48,
                 MaxHeight = 110,
                 VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
@@ -309,10 +329,22 @@ static class AgentPlanReview
             };
             AutomationProperties.SetAutomationId(feedbackBox, "PlanFeedbackInput");
             AutomationProperties.SetName(feedbackBox, "Plan review feedback");
-            feedbackBox.TextChanged += (_, _) => RefreshReviewButtons();
+            feedbackError = AgentInterviewCommon.ErrorText("PlanFeedbackError");
+            feedbackError.Margin = new Thickness(0, 2, 0, 4);
+            feedbackBox.TextChanged += (_, _) =>
+            {
+                AgentInterviewCommon.SetError(feedbackError, ValidateFeedback(feedbackBox.Text));
+                RefreshReviewButtons();
+            };
             stack.Children.Add(feedbackBox);
+            stack.Children.Add(feedbackError);
 
-            imageBar = new InterviewImageBar(provider, "PlanReview", RefreshReviewButtons);
+            imageBar = new InterviewImageBar(provider, "PlanReview", () =>
+            {
+                if (feedbackError is not null && imageBar?.Count == 0 && ValidateFeedback(feedbackBox?.Text ?? "") is null)
+                    AgentInterviewCommon.SetError(feedbackError, "");
+                RefreshReviewButtons();
+            });
             imageBar.AttachPasteHandler(feedbackBox);
             stack.Children.Add(imageBar.Root);
             stack.Children.Add(AgentInterviewCommon.Text("Attached images are sent only with Keep planning (revise).", muted: true));
@@ -333,7 +365,12 @@ static class AgentPlanReview
             leaveBtn.Margin = new Thickness(0, 4, 8, 0);
             leaveBtn.Click += (_, _) =>
             {
-                if (HasPendingInput) { feedbackBox?.Focus(); return; }
+                if (HasPendingInput)
+                {
+                    if (feedbackError is not null) AgentInterviewCommon.SetError(feedbackError, "Clear feedback and attachments before leaving without approval.");
+                    feedbackBox?.Focus();
+                    return;
+                }
                 finish(new JsonObject { ["outcome"] = "leave" });
             };
             actions.Children.Add(leaveBtn);
@@ -364,41 +401,99 @@ static class AgentPlanReview
             return stack;
         }
 
-        void ShowDraftEditor()
+        void ShowDraftEditor(string? initialText = null, string? initialError = null, bool dirtyFromStart = false)
         {
-            if (HasPendingInput) return;
+            if (initialText is null && initialError is null && HasPendingInput)
+            {
+                if (feedbackError is not null) AgentInterviewCommon.SetError(feedbackError, "Clear feedback and attachments before editing the draft.");
+                feedbackBox?.Focus();
+                return;
+            }
             inEditMode = true;
+            draftTouchedInReviewEdit = dirtyFromStart;
             var dock = new DockPanel { Margin = new Thickness(16) };
 
             var top = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
             top.Children.Add(AgentInterviewCommon.Text($"Edit draft — {path}", bold: true, fontSize: 15));
             top.Children.Add(AgentInterviewCommon.Text("Saving persists the draft and requests a fresh review before any approval.", muted: true));
+            editError = AgentInterviewCommon.ErrorText("PlanEditError");
+            editError.Margin = new Thickness(0, 6, 0, 0);
+            AgentInterviewCommon.SetError(editError, initialError);
+            top.Children.Add(editError);
             DockPanel.SetDock(top, Dock.Top);
             dock.Children.Add(top);
 
             var footer = new WrapPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 0, 0) };
             var cancelEdit = AgentInterviewCommon.LiteralButton(action == "edit" ? "Cancel" : "Back to review", "PlanEditCancel", "Cancel draft edit");
             cancelEdit.Margin = new Thickness(0, 4, 8, 0);
-            cancelEdit.Click += (_, _) =>
-            {
-                if (action == "edit") finish(null);
-                else ShowReviewView();
-            };
+            cancelEdit.Click += (_, _) => LeaveDraftEditor();
 
             var saveBtn = AgentInterviewCommon.LiteralButton("Save draft", "PlanEditSave", "Save plan draft");
             saveBtn.Margin = new Thickness(0, 4, 0, 0);
-            saveBtn.Click += (_, _) => finish(new JsonObject { ["outcome"] = "save", ["plan"] = draftEditor?.Text ?? "" });
+            saveBtn.Click += (_, _) => TrySaveDraft();
 
             footer.Children.Add(cancelEdit);
             footer.Children.Add(saveBtn);
             DockPanel.SetDock(footer, Dock.Bottom);
             dock.Children.Add(footer);
 
-            draftEditor = AgentInterviewCommon.ExactSourceBox(plan, "PlanDraftEditor", "Plan draft text editor", readOnly: false);
+            draftEditor = AgentInterviewCommon.ExactSourceBox(initialText ?? plan, "PlanDraftEditor", "Plan draft text editor", readOnly: false);
+            draftEditor.TextChanged += (_, _) =>
+            {
+                if (action == "review") draftTouchedInReviewEdit = true;
+                if (editError is not null && !string.IsNullOrEmpty(editError.Text))
+                    AgentInterviewCommon.SetError(editError, "");
+            };
             dock.Children.Add(draftEditor);
             viewHost.Content = dock;
             draftEditor.Focus();
             draftEditor.CaretIndex = draftEditor.Text.Length;
+        }
+
+        void LeaveDraftEditor()
+        {
+            if (action == "edit") finish(null);
+            else if (draftTouchedInReviewEdit) finish(new JsonObject { ["outcome"] = "invalidate" });
+            else ShowReviewView();
+        }
+
+        void TrySaveDraft()
+        {
+            var normalized = AgentInterviewCommon.NormalizeLineEndings(draftEditor?.Text ?? "");
+            var error = ValidateDraft(normalized);
+            if (error is not null)
+            {
+                if (editError is not null) AgentInterviewCommon.SetError(editError, error);
+                draftEditor?.Focus();
+                return;
+            }
+            finish(new JsonObject { ["outcome"] = "save", ["plan"] = normalized });
+        }
+
+        string? ValidateDraft(string normalized)
+        {
+            if (string.IsNullOrWhiteSpace(normalized))
+                return "The draft is empty. Write a plan before saving.";
+            if (normalized == AgentInterviewCommon.NormalizeLineEndings(plan))
+                return "The draft is unchanged. Edit the draft before saving, or go back.";
+            var bytes = AgentInterviewCommon.Utf8ByteCount(normalized);
+            if (bytes > AgentInterviewCommon.MaxPlanBytes)
+                return $"Draft is {bytes:N0} UTF-8 bytes; the limit is {AgentInterviewCommon.MaxPlanBytes:N0} bytes (32 KiB). Shorten it before saving.";
+            if (AgentInterviewCommon.FindUnsafeDisplayCharLine(normalized) is { } badLine)
+                return $"Line {badLine} contains unsupported control or text-direction characters. Remove them before saving.";
+            return null;
+        }
+
+        static string? ValidateFeedback(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            var normalized = AgentInterviewCommon.NormalizeLineEndings(raw);
+            var bytes = AgentInterviewCommon.Utf8ByteCount(normalized);
+            if (bytes > AgentInterviewCommon.MaxFeedbackBytes)
+                return $"Feedback is {bytes:N0} UTF-8 bytes; the limit is {AgentInterviewCommon.MaxFeedbackBytes:N0} bytes (8 KiB). Shorten it before sending.";
+            if (AgentInterviewCommon.ContainsUnsafeDisplayChar(normalized))
+                return "Feedback contains unsupported control or text-direction characters. Remove them before sending.";
+            return null;
         }
 
         void RefreshPlanBody()
@@ -422,7 +517,15 @@ static class AgentPlanReview
 
         void SubmitRevise()
         {
-            var feedback = feedbackBox?.Text ?? "";
+            var rawFeedback = feedbackBox?.Text ?? "";
+            var err = ValidateFeedback(rawFeedback);
+            if (err is not null)
+            {
+                if (feedbackError is not null) AgentInterviewCommon.SetError(feedbackError, err);
+                feedbackBox?.Focus();
+                return;
+            }
+            var feedback = AgentInterviewCommon.NormalizeLineEndings(rawFeedback);
             var images = imageBar?.ToBase64Array();
             if (string.IsNullOrWhiteSpace(feedback) && images is null) return;
             var reply = new JsonObject { ["outcome"] = "revise" };
@@ -433,9 +536,22 @@ static class AgentPlanReview
 
         void SubmitApprove(bool clear)
         {
-            if (isEmptyPlan || imageBar?.Count > 0) return;
+            if (isEmptyPlan) return;
+            if (imageBar?.Count > 0)
+            {
+                if (feedbackError is not null) AgentInterviewCommon.SetError(feedbackError, "Remove attached images before approving; images are sent only with Keep planning (revise).");
+                return;
+            }
+            var rawFeedback = feedbackBox?.Text ?? "";
+            var err = ValidateFeedback(rawFeedback);
+            if (err is not null)
+            {
+                if (feedbackError is not null) AgentInterviewCommon.SetError(feedbackError, err);
+                feedbackBox?.Focus();
+                return;
+            }
+            var feedback = AgentInterviewCommon.NormalizeLineEndings(rawFeedback);
             var reply = new JsonObject { ["outcome"] = clear ? "clear" : "approve" };
-            var feedback = feedbackBox?.Text ?? "";
             if (!string.IsNullOrEmpty(feedback)) reply["feedback"] = feedback;
             finish(reply);
         }
@@ -453,7 +569,7 @@ static class AgentPlanReview
                 if (e.Key == Key.Escape)
                 {
                     e.Handled = true;
-                    if (inEditMode && action == "review") ShowReviewView();
+                    if (inEditMode) LeaveDraftEditor();
                     else finish(null);
                 }
             };
