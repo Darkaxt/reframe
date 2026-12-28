@@ -100,6 +100,7 @@ struct Inner {
     wake: Condvar,
     gemini_reader: Arc<dyn GeminiDbReader>,
     threads_loader: Arc<dyn Fn() -> ThreadsSnapshot + Send + Sync>,
+    quota_loader: Arc<dyn Fn() -> ProviderQuotaReadings + Send + Sync>,
     on_start: fn(),
 }
 
@@ -113,6 +114,7 @@ impl UsageLedger {
     pub fn new(
         gemini_reader: Arc<dyn GeminiDbReader>,
         threads_loader: Arc<dyn Fn() -> ThreadsSnapshot + Send + Sync>,
+        quota_loader: Arc<dyn Fn() -> ProviderQuotaReadings + Send + Sync>,
         on_start: fn(),
     ) -> Self {
         Self {
@@ -128,6 +130,7 @@ impl UsageLedger {
                 wake: Condvar::new(),
                 gemini_reader,
                 threads_loader,
+                quota_loader,
                 on_start,
             }),
         }
@@ -231,16 +234,17 @@ impl UsageLedger {
 
             let now_sec = now_unix_sec();
             let threads = (self.inner.threads_loader)();
+            let resets = (self.inner.quota_loader)().all_resets(now_sec);
 
             if do_fill {
-                let updated = self.refresh_all(&cfg, &[], &threads, now_sec, true);
+                let updated = self.refresh_all(&cfg, &resets, &threads, now_sec, true);
                 let mut state = self.lock();
                 if state.config.as_ref() == Some(&cfg) {
                     state.ledger = updated;
                     state.filling = false;
                 }
             } else if !sessions.is_empty() {
-                let updated = self.refresh_sessions(&cfg, &sessions, &threads, now_sec);
+                let updated = self.refresh_sessions(&cfg, &sessions, &resets, &threads, now_sec);
                 let mut state = self.lock();
                 if state.config.as_ref() == Some(&cfg) {
                     state.ledger = updated;
@@ -314,6 +318,7 @@ impl UsageLedger {
         &self,
         cfg: &LedgerConfig,
         sessions: &[String],
+        resets: &[i64],
         threads: &ThreadsSnapshot,
         now_sec: i64,
     ) -> Ledger {
@@ -327,7 +332,7 @@ impl UsageLedger {
 
         for file in list_claude_files(&cfg.homes) {
             if wanted.contains(file.session_id.as_str())
-                && refresh_claude_file(&mut working, &file, default_cutoff, &[], threads, now_sec)
+                && refresh_claude_file(&mut working, &file, default_cutoff, resets, threads, now_sec)
             {
                 changed = true;
             }
@@ -342,7 +347,7 @@ impl UsageLedger {
                         &db_path,
                         self.inner.gemini_reader.as_ref(),
                         default_cutoff,
-                        &[],
+                        resets,
                         threads,
                         now_sec,
                     )
@@ -636,9 +641,14 @@ pub fn build_usage_response(
     let from = to - hours * 3600;
 
     // Aggregate buckets by (provider, hour, since, session_id, model) across all files (main + subagents).
+    // Track which conversation ids still have a main transcript or database on disk (for `gone`).
     type CellKey = (&'static str, i64, i64, String, String);
     let mut all_cells: BTreeMap<CellKey, Bucket> = BTreeMap::new();
-    for file in ledger.files.values() {
+    let mut existing_main_sessions: BTreeSet<&str> = BTreeSet::new();
+    for (path, file) in &ledger.files {
+        if !file.is_subagent && Path::new(path).is_file() {
+            existing_main_sessions.insert(file.session_id.as_str());
+        }
         for (slice_str, models) in &file.buckets {
             let Some((hour, since)) = decode_slice_key(slice_str) else {
                 continue;
@@ -720,10 +730,11 @@ pub fn build_usage_response(
                 let name = live
                     .and_then(|t| t.name.clone())
                     .or_else(|| ledger.threads.get(sid).and_then(|r| r.name.clone()));
+                let gone = live.is_none() && !existing_main_sessions.contains(sid.as_str());
                 json!({
                     "name": name,
                     "sessionId": sid,
-                    "gone": live.is_none(),
+                    "gone": gone,
                 })
             });
 

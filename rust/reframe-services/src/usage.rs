@@ -43,8 +43,12 @@ const ANTIGRAVITY_INBOX: &str = "antigravity-statusline.json";
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 /// How long quota change readings are kept (U7: 35 days).
 const HISTORY_SECONDS: f64 = 35.0 * 86_400.0;
-/// A reset time moving forward by more than this counts as a new window (U7).
+/// A reset time moving forward (or backward) by more than this counts as a different window (U7).
 const RESET_JUMP_SECONDS: f64 = 3600.0;
+/// Minimum used-share increase (in percentage points) to record a new history sample (keeps quota.json small).
+const HISTORY_MIN_STEP: f64 = 0.5;
+/// Minimum drop (in percentage points) required alongside falling below half to count as a reset (U7).
+const RESET_MIN_DROP: f64 = 2.0;
 /// How long a writer waits for the store's lock.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long a caller waits for another's Codex read: its whole deadline and more.
@@ -179,13 +183,21 @@ pub struct QuotaSample {
     pub reset: f64,
 }
 
-/// Whether `next` starts a new window after `prev` (U7: use fell, or reset time moved more than an hour later).
+/// Whether `candidate_reset` belongs to an earlier window than `known_reset` (more than an hour before it, U7).
+pub fn is_earlier_window(known_reset: f64, candidate_reset: f64) -> bool {
+    candidate_reset < known_reset - RESET_JUMP_SECONDS
+}
+
+/// Whether `next` starts a new window after `prev` (U7): a reset time more than an hour later, or a use that fell
+/// by 2 points or more to less than half (idle threads repeat old readings, so a small fall is no reset).
 pub fn is_reset(prev: &QuotaSample, next: &QuotaSample) -> bool {
-    next.used < prev.used - 1e-6 || next.reset - prev.reset > RESET_JUMP_SECONDS
+    next.reset - prev.reset > RESET_JUMP_SECONDS
+        || (prev.used - next.used >= RESET_MIN_DROP && next.used < prev.used * 0.5)
 }
 
 /// The recorded readings of `window_key` (e.g. `codex:10080`) for `provider_id`, oldest first.
-/// Falls back to the current window reading when no history has been recorded yet.
+/// Appends the current window reading when it is newer than the last recorded history entry (and not an earlier
+/// window), so `used` and `at` stay up to date even for sub-0.5% increments.
 pub fn window_history(store: &Value, provider_id: &str, window_key: &str) -> Vec<QuotaSample> {
     let data = &store["providers"][provider_id];
     let mut samples: Vec<QuotaSample> = data["history"][window_key]
@@ -200,17 +212,22 @@ pub fn window_history(store: &Value, provider_id: &str, window_key: &str) -> Vec
             })
         })
         .collect();
-    if samples.is_empty() {
-        let current = &data["windows"][window_key];
-        if let (Some(at), Some(used), Some(reset)) = (
-            number(&current["at"]),
-            number(&current["used"]),
-            number(&current["reset"]),
-        ) {
-            samples.push(QuotaSample { at, used, reset });
+    samples.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let current = &data["windows"][window_key];
+    if let (Some(at), Some(used), Some(reset)) = (
+        number(&current["at"]),
+        number(&current["used"]),
+        number(&current["reset"]),
+    ) {
+        let cur = QuotaSample { at, used, reset };
+        let append = match samples.last() {
+            None => true,
+            Some(last) => cur.at > last.at && !is_earlier_window(last.reset, cur.reset),
+        };
+        if append {
+            samples.push(cur);
         }
     }
-    samples.sort_by(|a, b| a.at.total_cmp(&b.at));
     samples
 }
 
@@ -233,7 +250,8 @@ fn observe(store: &mut Value, id: &str, bucket: &str, window: i64, reset: f64, u
     true
 }
 
-/// Appends to `history[key]` when the used share changed or the reset jumped >1 h, pruning entries older than 35 days.
+/// Appends to `history[key]` when the used share rose by at least 0.5 points or a reset occurred, ignoring readings
+/// from an earlier window (reset >1 h before the last known one) and pruning entries older than 35 days.
 fn record_history(prov: &mut Map<String, Value>, key: &str, at: f64, used: f64, reset: f64) {
     if !prov.get("history").is_some_and(Value::is_object) {
         prov.insert("history".into(), json!({}));
@@ -245,15 +263,23 @@ fn record_history(prov: &mut Map<String, Value>, key: &str, at: f64, used: f64, 
     let list = history.get_mut(key).and_then(Value::as_array_mut).expect("list");
     let cutoff = at - HISTORY_SECONDS;
     list.retain(|row| number(&row["at"]).is_some_and(|t| t >= cutoff));
-    let changed = match list.last() {
+    let next = QuotaSample { at, used, reset };
+    let record = match list.last() {
         None => true,
         Some(last) => {
-            let prev_used = number(&last["used"]).unwrap_or(-1.0);
-            let prev_reset = number(&last["reset"]).unwrap_or(0.0);
-            (prev_used - used).abs() > 1e-6 || reset - prev_reset > RESET_JUMP_SECONDS
+            let prev = QuotaSample {
+                at: number(&last["at"]).unwrap_or(0.0),
+                used: number(&last["used"]).unwrap_or(0.0),
+                reset: number(&last["reset"]).unwrap_or(0.0),
+            };
+            if is_earlier_window(prev.reset, next.reset) {
+                false
+            } else {
+                is_reset(&prev, &next) || next.used >= prev.used + HISTORY_MIN_STEP
+            }
         }
     };
-    if changed {
+    if record {
         list.push(json!({ "at": at, "used": used, "reset": reset }));
     }
 }

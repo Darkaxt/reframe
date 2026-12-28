@@ -1,6 +1,7 @@
 //! Protobuf decoding and incremental scanning for agy Gemini conversation databases (U3).
 
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::store::{slice_key, Bucket, SliceKey};
@@ -14,13 +15,15 @@ pub enum GeminiDbError {
 
 /// Abstract read-only SQLite access so `reframe-transcripts` stays free of unsafe code and testable without DLLs.
 pub trait GeminiDbReader: Send + Sync {
-    /// Calls `on_gen_meta` for every `gen_metadata.data` blob, then `on_step(idx, metadata)` in descending `idx`
-    /// order, stopping early when `on_step` returns `false`.
+    /// Reads `steps` in descending `idx` order first (stopping early when `on_step` returns `false`), then if
+    /// `need_gen_meta()` is true, reads `gen_metadata` in descending `idx` order (at most 200 rows, stopping early
+    /// when `on_gen_meta` returns `false`).
     fn read_db(
         &self,
         path: &Path,
-        on_gen_meta: &mut dyn FnMut(&[u8]),
         on_step: &mut dyn FnMut(i64, &[u8]) -> bool,
+        need_gen_meta: &mut dyn FnMut() -> bool,
+        on_gen_meta: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), GeminiDbError>;
 }
 
@@ -31,8 +34,9 @@ impl GeminiDbReader for NullGeminiDbReader {
     fn read_db(
         &self,
         _path: &Path,
-        _on_gen_meta: &mut dyn FnMut(&[u8]),
         _on_step: &mut dyn FnMut(i64, &[u8]) -> bool,
+        _need_gen_meta: &mut dyn FnMut() -> bool,
+        _on_gen_meta: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), GeminiDbError> {
         Ok(())
     }
@@ -46,8 +50,8 @@ pub struct GeminiScan {
     pub newest_idx: Option<i64>,
 }
 
-/// Reads `gen_metadata` and `steps` (newest `idx` first) from `path`, stopping once step timestamps fall before
-/// `cutoff_sec`.
+/// Reads `steps` (newest `idx` first) from `path` until timestamps fall before `cutoff_sec`, then reads
+/// `gen_metadata` (newest `idx` first, at most 200 rows) only until every model number seen in the steps is resolved.
 pub fn scan_gemini_db(
     path: &Path,
     reader: &dyn GeminiDbReader,
@@ -56,9 +60,10 @@ pub fn scan_gemini_db(
 ) -> Result<GeminiScan, GeminiDbError> {
     let mut models: BTreeMap<u64, String> = BTreeMap::new();
     let mut raw_steps: Vec<(i64, StepInfo)> = Vec::new();
+    let needed: RefCell<BTreeSet<u64>> = RefCell::new(BTreeSet::new());
+    let mut gen_rows_read = 0usize;
     reader.read_db(
         path,
-        &mut |blob| parse_gen_metadata(blob, &mut models),
         &mut |idx, blob| {
             let Some(step) = parse_step_metadata(blob) else {
                 return true;
@@ -66,8 +71,20 @@ pub fn scan_gemini_db(
             if step.timestamp_sec < cutoff_sec {
                 return false;
             }
+            {
+                let mut set = needed.borrow_mut();
+                for u in &step.usages {
+                    set.insert(u.model_num);
+                }
+            }
             raw_steps.push((idx, step));
             true
+        },
+        &mut || !needed.borrow().is_empty(),
+        &mut |blob| {
+            gen_rows_read += 1;
+            parse_gen_metadata(blob, &mut models);
+            gen_rows_read < 200 && needed.borrow().iter().any(|num| !models.contains_key(num))
         },
     )?;
     let mut scan = GeminiScan::default();

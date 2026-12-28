@@ -21,10 +21,11 @@ impl GeminiDbReader for ConptyGeminiReader {
     fn read_db(
         &self,
         path: &Path,
-        on_gen_meta: &mut dyn FnMut(&[u8]),
         on_step: &mut dyn FnMut(i64, &[u8]) -> bool,
+        need_gen_meta: &mut dyn FnMut() -> bool,
+        on_gen_meta: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), GeminiDbError> {
-        read_agy_db(path, on_gen_meta, on_step).map_err(|e| match e {
+        read_agy_db(path, on_step, need_gen_meta, on_gen_meta).map_err(|e| match e {
             SqliteError::Busy => GeminiDbError::Busy,
             SqliteError::Unavailable => GeminiDbError::Other("winsqlite3.dll unavailable".into()),
             SqliteError::Other(msg) => GeminiDbError::Other(msg),
@@ -32,11 +33,13 @@ impl GeminiDbReader for ConptyGeminiReader {
     }
 }
 
-/// Builds a `UsageLedger` backed by `winsqlite3.dll`, `<profile>/threads.json` and background thread priority.
-pub fn new_ledger(profile_dir: PathBuf) -> UsageLedger {
+/// Builds a `UsageLedger` backed by `winsqlite3.dll`, `<profile>/threads.json`, `<profile>/quota.json`
+/// and background thread priority.
+pub fn new_ledger(profile_dir: PathBuf, quota_file: PathBuf) -> UsageLedger {
     UsageLedger::new(
         Arc::new(ConptyGeminiReader),
         Arc::new(move || load_threads(&profile_dir)),
+        Arc::new(move || load_quota_readings(&quota_file)),
         || {
             reframe_conpty::background_thread();
         },

@@ -1,17 +1,11 @@
 //! Weekly quota window reconstruction and reset detection from recorded quota readings (U7, U9, U10).
+//! Shares the single reset and earlier-window rules in `reframe_services::usage`.
+
+pub use reframe_services::usage::QuotaSample as QuotaReading;
+use reframe_services::usage::{is_earlier_window, is_reset};
 
 /// Weekly window length in seconds (10080 minutes = 7 days).
 pub const WEEKLY_WINDOW_SECS: i64 = 10_080 * 60;
-/// A reset time moving forward by more than this counts as a new window (U7).
-const RESET_JUMP_SECS: f64 = 3600.0;
-
-/// One recorded quota reading for a weekly window (mirrors `reframe_services::usage::QuotaSample`).
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct QuotaReading {
-    pub at: f64,
-    pub used: f64,
-    pub reset: f64,
-}
 
 /// One reconstructed weekly quota window.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -31,8 +25,11 @@ pub struct ProviderWindows {
 }
 
 /// Reconstructs window segments and reset timestamps from `readings` (which need not be pre-sorted).
-/// A window's start is `reset - window_secs`, unless a reset came early (use fell before the previous reset),
-/// in which case it starts at the reading where the use fell.
+/// Uses `reframe_services::usage::{is_reset, is_earlier_window}` as the single rule:
+/// - A reading whose reset is more than an hour before the known window's reset is passed over.
+/// - Within a window, the highest reading counts (`used` never decreases without a reset).
+/// - A window starts at `reset - window_secs`, unless a reset came early (use fell before the scheduled reset),
+///   in which case it starts at the reading where the use fell.
 pub fn build_windows(readings: &[QuotaReading], window_secs: i64, now_sec: i64) -> ProviderWindows {
     if readings.is_empty() {
         return ProviderWindows::default();
@@ -54,37 +51,46 @@ pub fn build_windows(readings: &[QuotaReading], window_secs: i64, now_sec: i64) 
     });
     resets.push(first_start);
 
-    for pair in sorted.windows(2) {
-        let (prev, next) = (pair[0], pair[1]);
-        let fell = next.used < prev.used - 1e-6;
-        let jumped = next.reset - prev.reset > RESET_JUMP_SECS;
+    for &next in &sorted[1..] {
+        let last = segments.last().expect("non-empty");
+        if is_earlier_window(last.reset as f64, next.reset) {
+            continue;
+        }
+        let prev_sample = QuotaReading {
+            at: last.at as f64,
+            used: last.used,
+            reset: last.reset as f64,
+        };
         let next_reset = next.reset.round() as i64;
         let next_at = next.at.round() as i64;
-        if fell || jumped {
+        let next_used = next.used.clamp(0.0, 100.0);
+
+        if is_reset(&prev_sample, &next) {
             let scheduled_start = next_reset - window_secs;
-            // Early reset (e.g. reset credit): the scheduled start predates the previous reading, so the new
-            // window starts at the reading where the use fell.
-            let new_start = if fell && scheduled_start <= prev.at.round() as i64 {
+            // Early reset (e.g. reset credit): scheduled start predates the previous reading, so the new window
+            // starts at the reading where the use fell.
+            let new_start = if scheduled_start <= last.at {
                 next_at
             } else {
                 scheduled_start
             };
-            if let Some(last) = segments.last_mut() {
-                if last.reset > new_start {
-                    last.reset = new_start;
+            if let Some(last_mut) = segments.last_mut() {
+                if last_mut.reset > new_start {
+                    last_mut.reset = new_start;
                 }
             }
             resets.push(new_start);
             segments.push(WindowSegment {
                 start: new_start,
                 reset: next_reset,
-                used: next.used.clamp(0.0, 100.0),
+                used: next_used,
                 at: next_at,
             });
-        } else if let Some(last) = segments.last_mut() {
-            last.reset = next_reset;
-            last.used = next.used.clamp(0.0, 100.0);
-            last.at = next_at;
+        } else if let Some(last_mut) = segments.last_mut() {
+            // Within a window, the highest reading counts (U7).
+            last_mut.used = last_mut.used.max(next_used);
+            last_mut.reset = next_reset;
+            last_mut.at = next_at;
         }
     }
 

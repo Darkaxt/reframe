@@ -97,6 +97,9 @@ pub struct FileLedger {
     pub history_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_hour: Option<i64>,
+    /// Start hour (UTC unix seconds) of the most recent scan applied to this entry.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scanned_from: Option<i64>,
     pub updated_at: i64,
     /// In-hour reset timestamps already applied to this file so we do not rescan when one side is empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -108,6 +111,7 @@ pub struct FileLedger {
 impl FileLedger {
     /// Replaces all slices with `hour >= cutoff_hour` with `scanned`.
     pub fn apply_scan(&mut self, cutoff_hour: i64, scanned: BTreeMap<SliceKey, BTreeMap<String, Bucket>>) {
+        self.scanned_from = Some(cutoff_hour);
         self.buckets
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff_hour));
         for (slice, models) in scanned {
@@ -123,20 +127,43 @@ impl FileLedger {
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h >= min_hour));
     }
 
-    /// Merges another host's `FileLedger` for the same file without losing earlier or newer hours (U6).
+    /// Merges another host's `FileLedger` for the same file without losing earlier hours or doubling split hours (U6).
+    /// When `incoming` is newer, every slice of every hour from `incoming.scanned_from` onward is replaced wholesale
+    /// (never slice by slice, so stale `"h"` / `"h:r"` pairs cannot coexist).
     pub fn merge_from(&mut self, incoming: &FileLedger) {
         let incoming_newer = incoming.updated_at >= self.updated_at;
-        for (k, models) in &incoming.buckets {
-            if incoming_newer || !self.buckets.contains_key(k) {
-                self.buckets.insert(k.clone(), models.clone());
-            }
-        }
         if incoming_newer {
+            let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
+            self.buckets
+                .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
+            for (k, models) in &incoming.buckets {
+                let hour = decode_slice_key(k).map_or(i64::MIN, |(h, _)| h);
+                if hour >= cutoff || !self.buckets.contains_key(k) {
+                    self.buckets.insert(k.clone(), models.clone());
+                }
+            }
             self.mtime_ms = incoming.mtime_ms;
             self.size = incoming.size;
             self.history_mtime_ms = incoming.history_mtime_ms;
             self.history_size = incoming.history_size;
             self.updated_at = incoming.updated_at;
+            self.scanned_from = incoming.scanned_from;
+            self.resets_applied.clone_from(&incoming.resets_applied);
+        } else {
+            // `self` is newer: only take whole hours strictly older than `self.scanned_from` that `self` lacks.
+            let self_cutoff = self.scanned_from.unwrap_or(i64::MAX);
+            let existing_hours: std::collections::BTreeSet<i64> = self
+                .buckets
+                .keys()
+                .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
+                .collect();
+            for (k, models) in &incoming.buckets {
+                if let Some((hour, _)) = decode_slice_key(k) {
+                    if hour < self_cutoff && !existing_hours.contains(&hour) {
+                        self.buckets.insert(k.clone(), models.clone());
+                    }
+                }
+            }
         }
         self.last_hour = match (self.last_hour, incoming.last_hour) {
             (Some(a), Some(b)) => Some(a.max(b)),

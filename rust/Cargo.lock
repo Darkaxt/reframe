@@ -392,6 +392,8 @@ dependencies = [
 name = "reframe-transcripts"
 version = "0.10.1"
 dependencies = [
+ "memchr",
+ "reframe-services",
  "serde",
  "serde_json",
 ]

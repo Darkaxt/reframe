@@ -339,21 +339,38 @@ fn history_records_changes_detects_resets_and_prunes_after_35_days() {
     let reset1 = NOW + 7.0 * 86_400.0;
     // First reading is recorded.
     ingest_codex(&mut store, &codex_answer(10.0, reset1), NOW).unwrap();
-    // Same used share and reset: not duplicated in history.
-    ingest_codex(&mut store, &codex_answer(10.0, reset1), NOW + 60.0).unwrap();
-    assert_eq!(window_history(&store, "codex", "codex:10080").len(), 1);
-    // Used share increases: recorded.
-    ingest_codex(&mut store, &codex_answer(25.0, reset1), NOW + 120.0).unwrap();
-    // Early reset (used fell): recorded and detected as reset.
-    ingest_codex(&mut store, &codex_answer(2.0, reset1), NOW + 180.0).unwrap();
+    // Sub-0.5% increment: not added to stored history, but window_history includes it as latest.
+    ingest_codex(&mut store, &codex_answer(10.3, reset1), NOW + 60.0).unwrap();
+    assert_eq!(
+        store["providers"]["codex"]["history"]["codex:10080"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let with_latest = window_history(&store, "codex", "codex:10080");
+    assert_eq!(with_latest.len(), 2);
+    assert_eq!(with_latest[1].used, 10.3);
+    assert_eq!(with_latest[1].at, NOW + 60.0);
+    // Small fall (idle thread repeating old reading) is neither recorded nor a reset.
+    ingest_codex(&mut store, &codex_answer(40.0, reset1), NOW + 100.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(41.0, reset1), NOW + 110.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(40.0, reset1), NOW + 120.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(41.0, reset1), NOW + 130.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(42.0, reset1), NOW + 140.0).unwrap();
+    // Earlier-window reading (reset >1h before known) is passed over by history.
+    ingest_codex(&mut store, &codex_answer(50.0, reset1 - 7200.0), NOW + 150.0).unwrap();
+    // Early reset (fell by >=2 points to less than half at same reset): recorded and detected as reset.
+    ingest_codex(&mut store, &codex_answer(60.0, reset1), NOW + 160.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(0.0, reset1), NOW + 180.0).unwrap();
     // Scheduled reset with same used share (reset jumped > 1h): recorded and detected as reset.
     let reset2 = reset1 + 7.0 * 86_400.0;
-    ingest_codex(&mut store, &codex_answer(2.0, reset2), NOW + 240.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(0.0, reset2), NOW + 240.0).unwrap();
     let hist = window_history(&store, "codex", "codex:10080");
-    assert_eq!(hist.len(), 4);
-    assert!(!is_reset(&hist[0], &hist[1]));
-    assert!(is_reset(&hist[1], &hist[2]));
-    assert!(is_reset(&hist[2], &hist[3]));
+    assert!(!hist.iter().any(|s| s.used == 50.0));
+    let sixty = hist.iter().position(|s| s.used == 60.0).unwrap();
+    assert!(is_reset(&hist[sixty], &hist[sixty + 1]));
+    assert!(is_reset(&hist[sixty + 1], &hist[sixty + 2]));
     // 36 days later: older readings are pruned.
     let later = NOW + 36.0 * 86_400.0;
     ingest_codex(&mut store, &codex_answer(5.0, later + 86_400.0), later).unwrap();

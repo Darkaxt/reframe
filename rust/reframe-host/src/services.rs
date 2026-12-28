@@ -80,7 +80,7 @@ impl Services {
             overview: Overview::new(Box::new(OffsetFn(reframe_conpty::local_offset_minutes)), || {
                 reframe_conpty::background_thread();
             }),
-            usage_ledger: quota_usage::new_ledger(profile_dir),
+            usage_ledger: quota_usage::new_ledger(profile_dir, quota_file.clone()),
             jobs: Jobs::default(),
             quota_file,
         }

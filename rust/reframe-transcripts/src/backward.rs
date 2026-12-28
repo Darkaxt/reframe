@@ -3,6 +3,8 @@
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use memchr::memrchr;
+
 const CHUNK_SIZE: usize = 256 * 1024;
 
 /// Companion history file for a Claude Code transcript `<dir>/<session>.jsonl` -> `<dir>/<session>/history/history.jsonl`.
@@ -38,7 +40,7 @@ pub fn for_each_line_backward<R: Read + Seek>(
         reader.read_exact(&mut buf)?;
         total_read += buf.len() as u64;
         let mut end = buf.len();
-        while let Some(nl) = buf[..end].iter().rposition(|&b| b == b'\n') {
+        while let Some(nl) = memrchr(b'\n', &buf[..end]) {
             if !emit(&buf[nl + 1..end], &mut open, &mut on_line) {
                 return Ok(total_read);
             }

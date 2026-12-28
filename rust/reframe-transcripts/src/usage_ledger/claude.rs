@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
+use memchr::memmem;
 use serde_json::Value;
 
 use crate::backward::{for_each_line_backward, history_path};
@@ -111,8 +112,10 @@ pub fn scan_claude_transcript(transcript: &Path, cutoff_sec: i64, resets: &[i64]
     let hit_cutoff = scan_one_file(transcript, cutoff_sec, &mut records, &mut unnamed_seq)?;
     if !hit_cutoff {
         if let Some(history) = history_path(transcript) {
-            if history.is_file() {
-                let _ = scan_one_file(&history, cutoff_sec, &mut records, &mut unnamed_seq);
+            match scan_one_file(&history, cutoff_sec, &mut records, &mut unnamed_seq) {
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
             }
         }
     }
@@ -146,9 +149,10 @@ fn scan_one_file(
     unnamed_seq: &mut u64,
 ) -> io::Result<bool> {
     let mut file = File::open(path)?;
+    let usage_finder = memmem::Finder::new(b"\"usage\"");
     let mut hit_cutoff = false;
     for_each_line_backward(&mut file, u64::MAX, |line| {
-        if !contains_usage(line) {
+        if usage_finder.find(line).is_none() {
             return true;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -251,10 +255,4 @@ fn cache_writes(usage: &Value) -> (u64, u64) {
         .and_then(Value::as_u64)
         .unwrap_or(0);
     (fallback, 0)
-}
-
-/// Fast byte check for `"usage"` before parsing JSON (most transcript lines are large tool results).
-fn contains_usage(line: &[u8]) -> bool {
-    const NEEDLE: &[u8] = b"\"usage\"";
-    line.windows(NEEDLE.len()).any(|w| w == NEEDLE)
 }

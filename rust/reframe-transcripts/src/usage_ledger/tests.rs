@@ -110,30 +110,38 @@ fn encode_step(ts_sec: i64, usage: Option<(u64, u64, u64, u64)>) -> Vec<u8> {
 }
 
 struct MockGeminiReader {
+    /// Descending by idx.
     gen_metas: Vec<Vec<u8>>,
     /// Descending by idx.
     steps: Vec<(i64, Vec<u8>)>,
     busy: bool,
     steps_seen: Mutex<Vec<i64>>,
+    gen_metas_seen: Mutex<usize>,
 }
 
 impl GeminiDbReader for MockGeminiReader {
     fn read_db(
         &self,
         _path: &Path,
-        on_gen_meta: &mut dyn FnMut(&[u8]),
         on_step: &mut dyn FnMut(i64, &[u8]) -> bool,
+        need_gen_meta: &mut dyn FnMut() -> bool,
+        on_gen_meta: &mut dyn FnMut(&[u8]) -> bool,
     ) -> Result<(), GeminiDbError> {
         if self.busy {
             return Err(GeminiDbError::Busy);
-        }
-        for m in &self.gen_metas {
-            on_gen_meta(m);
         }
         for (idx, blob) in &self.steps {
             self.steps_seen.lock().unwrap().push(*idx);
             if !on_step(*idx, blob) {
                 break;
+            }
+        }
+        if need_gen_meta() {
+            for m in &self.gen_metas {
+                *self.gen_metas_seen.lock().unwrap() += 1;
+                if !on_gen_meta(m) {
+                    break;
+                }
             }
         }
         Ok(())
@@ -200,6 +208,7 @@ fn u2_subagents_counted_for_parent_thread_and_synthetic_model_excluded() {
     let ul = UsageLedger::new(
         Arc::new(super::gemini::NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
         || {},
     );
     ul.configure(LedgerConfig {
@@ -234,7 +243,10 @@ fn u2_subagents_counted_for_parent_thread_and_synthetic_model_excluded() {
 #[test]
 fn u3_gemini_protobuf_decodes_steps_stops_early_and_handles_busy() {
     let reader = MockGeminiReader {
-        gen_metas: vec![encode_gen_meta(42, "gemini-4-neon-high")],
+        gen_metas: vec![
+            encode_gen_meta(42, "gemini-4-neon-high"),
+            encode_gen_meta(99, "gemini-4-carbon-high"), // must not be read once 42 is resolved
+        ],
         steps: vec![
             (3, encode_step(HOUR_13 + 100, Some((42, 500, 120, 300)))),
             (2, encode_step(HOUR_13 + 50, None)), // no field 9 -> not a request
@@ -243,20 +255,36 @@ fn u3_gemini_protobuf_decodes_steps_stops_early_and_handles_busy() {
         ],
         busy: false,
         steps_seen: Mutex::new(Vec::new()),
+        gen_metas_seen: Mutex::new(0),
     };
     let scan = scan_gemini_db(Path::new("fake.db"), &reader, HOUR_13, &[]).unwrap();
     assert_eq!(*reader.steps_seen.lock().unwrap(), vec![3, 2, 1]);
+    // Stopped after resolving model 42 from the first gen_metadata row.
+    assert_eq!(*reader.gen_metas_seen.lock().unwrap(), 1);
     let b = &scan.buckets[&(HOUR_13, HOUR_13)]["gemini-4-neon-high"];
     assert_eq!(b.requests, 1);
     assert_eq!(b.input, 500);
     assert_eq!(b.output, 120);
     assert_eq!(b.cached, 300);
 
+    // No steps after cutoff: gen_metadata is never read at all.
+    let no_new_steps = MockGeminiReader {
+        gen_metas: vec![encode_gen_meta(42, "gemini-4-neon-high")],
+        steps: vec![(1, encode_step(HOUR_12 + 50, Some((42, 10, 10, 0))))],
+        busy: false,
+        steps_seen: Mutex::new(Vec::new()),
+        gen_metas_seen: Mutex::new(0),
+    };
+    let empty_scan = scan_gemini_db(Path::new("fake.db"), &no_new_steps, HOUR_13, &[]).unwrap();
+    assert!(empty_scan.buckets.is_empty());
+    assert_eq!(*no_new_steps.gen_metas_seen.lock().unwrap(), 0);
+
     let busy_reader = MockGeminiReader {
         gen_metas: vec![],
         steps: vec![],
         busy: true,
         steps_seen: Mutex::new(Vec::new()),
+        gen_metas_seen: Mutex::new(0),
     };
     assert_eq!(
         scan_gemini_db(Path::new("fake.db"), &busy_reader, HOUR_13, &[]).unwrap_err(),
@@ -527,7 +555,15 @@ fn u9_pricing_weights_unknown_models_and_small_used_percent() {
 
     let (neon, known_n) = rates_for("gemini", "gemini-4-neon-xhigh");
     assert!(known_n);
+    assert!((neon.cached - 0.15).abs() < 1e-9);
     assert!((neon.output - 15.0).abs() < 1e-9);
+    assert!(!rates_for("gemini", "gemini-4-argon").1);
+    assert!((rates_for("openai", "gpt-6-astra").0.input - 10.0).abs() < 1e-9);
+    assert!(!rates_for("openai", "gpt-6-terra").1);
+    assert!(!rates_for("openai", "gpt-6.1-luna").1);
+    assert!((rates_for("claude", "claude-opus-4-6-20260205").0.input - 5.0).abs() < 1e-9);
+    assert!((rates_for("claude", "claude-haiku-4-5").0.input - 1.0).abs() < 1e-9);
+    assert!(!rates_for("claude", "claude-opus-4-1").1);
 
     let (opus, _) = rates_for("claude", "claude-opus-5-6[1m]");
     assert!((cost_units(&opus, 1_000_000, 0, 0, 0, 0) - 4.0).abs() < 1e-9);
@@ -636,4 +672,185 @@ fn u10_without_quota_reading_window_and_percent_are_null_and_wsl_missing_reporte
     assert_eq!(claude["cells"][0]["written"], 500);
     assert!(claude["cells"][0]["units"].as_f64().unwrap() > 0.0);
     assert_eq!(claude["threads"]["s1"]["gone"], false);
+}
+
+#[test]
+fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
+    let reset_at = HOUR_13 + 1800;
+    let bucket = |req: u64| {
+        BTreeMap::from([(
+            "gpt-6.2-sol".into(),
+            Bucket {
+                requests: req,
+                input: req * 100,
+                ..Bucket::default()
+            },
+        )])
+    };
+
+    // Disk has split hour ("h" and "h:r"); newer incoming scan from cutoff HOUR_13 has only "h".
+    let mut disk = FileLedger {
+        provider_hint: "openai".into(),
+        session_id: "s1".into(),
+        updated_at: HOUR_13 + 100,
+        scanned_from: Some(HOUR_13),
+        ..FileLedger::default()
+    };
+    disk.buckets.insert(HOUR_12.to_string(), bucket(1));
+    disk.buckets.insert(HOUR_13.to_string(), bucket(2));
+    disk.buckets.insert(format!("{HOUR_13}:{reset_at}"), bucket(3));
+
+    let mut newer = FileLedger {
+        provider_hint: "openai".into(),
+        session_id: "s1".into(),
+        updated_at: HOUR_13 + 200,
+        scanned_from: Some(HOUR_13),
+        ..FileLedger::default()
+    };
+    newer.buckets.insert(HOUR_13.to_string(), bucket(5));
+
+    disk.merge_from(&newer);
+    assert_eq!(disk.buckets.len(), 2); // HOUR_12 preserved, HOUR_13 replaced, stale "HOUR_13:reset_at" removed
+    assert_eq!(disk.buckets[&HOUR_12.to_string()]["gpt-6.2-sol"].requests, 1);
+    assert_eq!(disk.buckets[&HOUR_13.to_string()]["gpt-6.2-sol"].requests, 5);
+    assert!(!disk.buckets.contains_key(&format!("{HOUR_13}:{reset_at}")));
+
+    // Reverse direction: disk is newer with split ("h" and "h:r"), older incoming has unsplit "h" and older HOUR_12.
+    let mut newer_split = FileLedger {
+        provider_hint: "openai".into(),
+        session_id: "s1".into(),
+        updated_at: HOUR_13 + 300,
+        scanned_from: Some(HOUR_13),
+        ..FileLedger::default()
+    };
+    newer_split.buckets.insert(HOUR_13.to_string(), bucket(2));
+    newer_split.buckets.insert(format!("{HOUR_13}:{reset_at}"), bucket(3));
+
+    let mut older_unsplit = FileLedger {
+        provider_hint: "openai".into(),
+        session_id: "s1".into(),
+        updated_at: HOUR_13 + 200,
+        scanned_from: Some(HOUR_12),
+        ..FileLedger::default()
+    };
+    older_unsplit.buckets.insert(HOUR_12.to_string(), bucket(4));
+    older_unsplit.buckets.insert(HOUR_13.to_string(), bucket(99));
+
+    newer_split.merge_from(&older_unsplit);
+    assert_eq!(newer_split.buckets[&HOUR_12.to_string()]["gpt-6.2-sol"].requests, 4);
+    assert_eq!(newer_split.buckets[&HOUR_13.to_string()]["gpt-6.2-sol"].requests, 2);
+    assert_eq!(
+        newer_split.buckets[&format!("{HOUR_13}:{reset_at}")]["gpt-6.2-sol"].requests,
+        3
+    );
+}
+
+#[test]
+fn false_resets_ignored_and_real_reset_at_same_time_detected() {
+    let reset = (HOUR_13 + WEEKLY_WINDOW_SECS) as f64;
+    // Idle threads repeating 40, 41, 40, 41, 42 must stay one window with highest reading 42.
+    let noisy: Vec<QuotaReading> = [40.0, 41.0, 40.0, 41.0, 42.0]
+        .iter()
+        .enumerate()
+        .map(|(i, &used)| QuotaReading {
+            at: (HOUR_12 + (i as i64) * 60) as f64,
+            used,
+            reset,
+        })
+        .collect();
+    let pw = build_windows(&noisy, WEEKLY_WINDOW_SECS, HOUR_13);
+    assert_eq!(pw.segments.len(), 1);
+    assert_eq!(pw.segments[0].used, 42.0);
+
+    // 60 then 0 at the same reset time is a real early reset; an earlier-window reading is passed over.
+    let mut with_reset = noisy;
+    with_reset.push(QuotaReading {
+        at: (HOUR_12 + 400) as f64,
+        used: 90.0,
+        reset: reset - 7200.0, // earlier window -> passed over
+    });
+    with_reset.push(QuotaReading {
+        at: (HOUR_12 + 500) as f64,
+        used: 60.0,
+        reset,
+    });
+    with_reset.push(QuotaReading {
+        at: (HOUR_12 + 600) as f64,
+        used: 0.0,
+        reset,
+    });
+    let pw2 = build_windows(&with_reset, WEEKLY_WINDOW_SECS, HOUR_13);
+    assert_eq!(pw2.segments.len(), 2);
+    assert_eq!(pw2.segments[0].used, 60.0);
+    assert_eq!(pw2.segments[1].used, 0.0);
+    assert_eq!(pw2.segments[1].start, HOUR_12 + 600);
+}
+
+#[test]
+fn external_thread_with_existing_transcript_is_not_gone() {
+    let dir = TestDir::new();
+    let main_path = dir.write(
+        "projects/p1/ext-thread.jsonl",
+        assistant_line("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 0, 0, 0, 50) + "\n",
+    );
+    let mut ledger = Ledger {
+        initial_fill_complete: true,
+        updated_at: HOUR_13,
+        ..Ledger::default()
+    };
+    let mut fl = FileLedger {
+        provider_hint: "claude".into(),
+        session_id: "ext-thread".into(),
+        is_subagent: false,
+        updated_at: HOUR_13,
+        ..FileLedger::default()
+    };
+    fl.buckets.insert(
+        HOUR_12.to_string(),
+        BTreeMap::from([(
+            "claude-opus-5-6".into(),
+            Bucket {
+                requests: 1,
+                input: 100,
+                output: 50,
+                ..Bucket::default()
+            },
+        )]),
+    );
+    ledger.files.insert(main_path.to_string_lossy().into_owned(), fl);
+
+    // Not in threads.json, but main transcript exists on disk -> gone is false.
+    let resp = build_usage_response(
+        &ledger,
+        24,
+        false,
+        &ProviderQuotaReadings::default(),
+        &ThreadsSnapshot::default(),
+        HOUR_13,
+    );
+    assert_eq!(provider(&resp, "claude")["threads"]["ext-thread"]["gone"], false);
+
+    // Once the transcript is deleted -> gone becomes true.
+    std::fs::remove_file(&main_path).unwrap();
+    let resp_after = build_usage_response(
+        &ledger,
+        24,
+        false,
+        &ProviderQuotaReadings::default(),
+        &ThreadsSnapshot::default(),
+        HOUR_13,
+    );
+    assert_eq!(provider(&resp_after, "claude")["threads"]["ext-thread"]["gone"], true);
+}
+
+#[test]
+fn unreadable_history_returns_error_instead_of_truncating() {
+    let dir = TestDir::new();
+    let transcript = dir.write(
+        "projects/p1/s1.jsonl",
+        assistant_line("2026-12-28T13:05:00Z", "m1", "claude-opus-5-6", 100, 0, 0, 0, 50) + "\n",
+    );
+    // A directory at history/history.jsonl exists (not NotFound) and cannot be opened as a file.
+    std::fs::create_dir_all(dir.path().join("projects/p1/s1/history/history.jsonl")).unwrap();
+    assert!(scan_claude_transcript(&transcript, HOUR_12, &[]).is_err());
 }
