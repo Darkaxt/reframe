@@ -366,7 +366,7 @@ fn transcript_inspection_reads_previous_start_size_and_parts() {
         "\n",
     );
     let snap = inspect_claude_reader(&mut Cursor::new(log.as_bytes()), TAIL_READ_LIMIT);
-    let start = snap.period_start.expect("previous period start");
+    let start = snap.period_start.as_ref().expect("previous period start");
     assert_eq!(start.start_tokens, 146_000);
     assert_eq!(start.compacts_at, Some(363_000));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "skills"));
