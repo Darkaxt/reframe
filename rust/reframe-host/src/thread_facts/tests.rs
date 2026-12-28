@@ -108,7 +108,7 @@ fn transcript_inspection_reads_previous_start_size_peak_window_and_parts() {
         "\n",
         r#"{"type":"attachment","attachment":{"type":"invoked_skills","skills":[{"name":"alpha","content":"Base directory for this skill: /a\n\nalpha body"}]}}"#,
         "\n",
-        r#"{"type":"attachment","attachment":{"type":"instructions","rendered":"instructions block"}}"#,
+        r#"{"type":"attachment","attachment":{"type":"instructions","files":[]},"rendered":"instructions block"}"#,
         "\n",
         r#"{"type":"assistant","message":{"usage":{"input_tokens":6000,"cache_read_input_tokens":120000,"cache_creation_input_tokens":20000}}}"#,
         "\n",

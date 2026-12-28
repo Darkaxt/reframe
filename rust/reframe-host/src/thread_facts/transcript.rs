@@ -306,7 +306,11 @@ fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
 fn collect_attachment(v: &Value, out: &mut Vec<Event>) {
     let att = &v["attachment"];
     let atype = att["type"].as_str().unwrap_or("");
-    let rendered = v["rendered"].as_str().unwrap_or("");
+    let rendered = v["rendered"]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .or_else(|| att["rendered"].as_str())
+        .unwrap_or("");
     match atype {
         "invoked_skills" => {
             let mut skills = Vec::new();
