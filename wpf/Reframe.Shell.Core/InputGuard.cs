@@ -34,6 +34,9 @@ public static class InputGuard
         /// <summary>A key other than text since the last Enter (an arrow, a deletion, Ctrl or Alt with a key): what Enter
         /// then sends, if anything, is not known from the keys.</summary>
         public bool Edited;
+        /// <summary>The prompt's text may take more than one row, the cursor may not be at its end, and the last character
+        /// is a backslash: what Ctrl+U or Enter leaves is then not known. Void once the prompt is empty.</summary>
+        public bool Several, Moved, Backslash;
         /// <summary>The user typed or pasted text or sent something since the process started, also when it was deleted
         /// again (<see cref="UserWrote"/>).</summary>
         public bool Wrote;
@@ -47,8 +50,12 @@ public static class InputGuard
         public TaskCompletionSource Changed = new(TaskCreationOptions.RunContinuationsAsynchronously);
     }
 
-    /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.</summary>
-    public static void NoteUser(string sessionId, string data) => NoteUser(sessionId, data, DateTimeOffset.Now);
+    /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.
+    /// <paramref name="columns"/>: how wide the session's terminal is; 0 when that is not known.</summary>
+    public static void NoteUser(string sessionId, string data, int columns = 80) => NoteUser(sessionId, data, DateTimeOffset.Now, columns);
+
+    /// <summary>The columns of a row the prompt's text does not get: its mark, the cursor and a margin.</summary>
+    const int PromptMargin = 8;
 
     /// <summary>The user sent a prompt in a session (typed or pasted, then Enter): raised on the thread that noted it, after
     /// the note. Enter on an empty prompt sends nothing.</summary>
@@ -58,7 +65,7 @@ public static class InputGuard
     /// only the thread's next turn tells. Raised as <see cref="Sent"/> is.</summary>
     public static event Action<string>? MaybeSent;
 
-    public static void NoteUser(string sessionId, string data, DateTimeOffset now)
+    public static void NoteUser(string sessionId, string data, DateTimeOffset now, int columns = 80)
     {
         TaskCompletionSource? changed = null;
         bool sent = false, maybe = false;
@@ -73,6 +80,7 @@ public static class InputGuard
             for (var i = 0; i < data.Length; i++)
             {
                 var c = data[i];
+                if (draft.Chars == 0 && !draft.Unknown) draft.Several = draft.Moved = draft.Backslash = false;
                 if (c == '\u001b' && i + 1 < data.Length)
                 {
                     var next = data[i + 1];
@@ -88,6 +96,8 @@ public static class InputGuard
                             var text = close < 0 ? data[(end + 1)..] : data[(end + 1)..close];
                             draft.Chars += text.Length;
                             draft.Wrote |= text.Length > 0;
+                            draft.Several |= text.Any(t => t is '\r' or '\n' or >= Wide);
+                            draft.Backslash = text.EndsWith('\\');
                             keyed = true;
                             i = close < 0 ? data.Length : close + 5;
                             continue;
@@ -117,6 +127,8 @@ public static class InputGuard
                         keyed = true;
                         draft.Edited = true;
                         draft.Wrote |= KeyEventWrites(sequence);
+                        // Delete, Shift+Tab (the client's mode) and Esc leave the cursor where it is.
+                        draft.Moved |= sequence is not ("3~" or "Z" or "9;2u" or "27u");
                         if (sequence is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
                         else if (sequence == "3~") draft.Chars = Math.Max(0, draft.Chars - 1);
                         i = end;
@@ -142,6 +154,8 @@ public static class InputGuard
                     }
                     keyed = true;
                     draft.Edited |= next != '\r';
+                    draft.Moved |= next != '\r';
+                    draft.Backslash = false;
                     if (next == 'O')
                     {
                         if (i + 2 < data.Length && data[i + 2] is 'A' or 'B') draft.Unknown = true;
@@ -152,7 +166,7 @@ public static class InputGuard
                     if (next == '\r')
                     {
                         draft.Chars++;
-                        draft.Wrote = true;
+                        draft.Wrote = draft.Several = true;
                     }
                     // Alt+V pastes an image (PasteText.ImagePasteKey): a prompt of its own.
                     else if (next is 'v' or 'V') draft.Unknown = draft.Wrote = true;
@@ -162,6 +176,9 @@ public static class InputGuard
                 keyed = true;
                 if (c == '\u001b') draft.Split = "\u001b";
                 draft.Edited |= c < ' ' && c is not ('\r' or '\n') || c == '\u007f';
+                draft.Moved |= c < ' ' && c is not ('\r' or '\n' or '\b' or '\u001b' or '\u0015');
+                var backslash = draft.Backslash;
+                draft.Backslash = c == '\\';
                 switch (c)
                 {
                     case '\r':
@@ -170,31 +187,45 @@ public static class InputGuard
                         if (unsure || draft.Chars > 0) SentAt[sessionId] = now;
                         sent |= !unsure && draft.Chars > 0;
                         maybe |= unsure;
+                        // After a backslash Claude Code adds a line instead: nothing is sent, and the prompt stays.
+                        if (backslash)
+                        {
+                            sent = false;
+                            maybe = draft.Unknown = draft.Several = true;
+                            break;
+                        }
                         draft.Chars = 0;
                         draft.Unknown = false;
                         draft.Edited = false;
                         break;
+                    case '\u0015' when draft.Unknown || draft.Several || draft.Moved || draft.Chars > columns - PromptMargin:
+                        // Ctrl+U clears the cursor's row up to the cursor, also of one long line that wraps: the other rows
+                        // and what is after the cursor stay.
+                        draft.Unknown |= draft.Chars > 0;
+                        break;
                     case '\u0003' or '\u0015':
-                        // Ctrl+C clears Claude Code's prompt, Ctrl+U what is before the cursor.
+                        // Ctrl+C clears Claude Code's whole prompt, Ctrl+U its only row.
                         draft.Chars = 0;
                         draft.Unknown = false;
                         break;
                     case '\u007f' or '\b':
                         draft.Chars = Math.Max(0, draft.Chars - 1);
                         break;
-                    case '\u0017' or '\u0016':
+                    case '\u0017' or '\u0016' or '\u0019' or '\u001f' or '\u0010' or '\u000e' or '\u0012' or '\u0013' or '\u0007':
                         draft.Unknown = true;
-                        // Ctrl+V pastes an image; Ctrl+W deletes a word.
+                        // Ctrl+V pastes an image; Ctrl+W deletes a word; Ctrl+Y and Ctrl+_ bring back what was cleared, Ctrl+P
+                        // and Ctrl+N an old prompt, Ctrl+R a found one, Ctrl+S a stashed one, Ctrl+G the editor's text.
                         draft.Wrote |= c == '\u0016';
                         break;
                     case '\n':
                         draft.Chars++;
-                        draft.Wrote = true;
+                        draft.Wrote = draft.Several = true;
                         break;
                     default:
                         if (c < ' ') break;
                         draft.Chars++;
                         draft.Wrote = true;
+                        draft.Several |= c >= Wide;
                         break;
                 }
             }
@@ -208,6 +239,9 @@ public static class InputGuard
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
     }
+
+    /// <summary>From here on a character can take two columns: how many rows the prompt takes is not known from its count.</summary>
+    const char Wide = '\u1100';
 
     /// <summary>What a key of the client's keyboard mode (ESC[>5u: code:shifted:base;modifiers u) sends without that mode, so
     /// that it means the same here; null for one that only moves or edits (Esc, Tab, Alt with a letter). Letters, Enter,
@@ -225,6 +259,8 @@ public static class InputGuard
             127 when !alt => ctrl ? "\b" : "\u007f",
             'v' when alt && !ctrl => "\u001bv",
             >= 'a' and <= 'z' when ctrl && !alt => ((char)(code & 0x1f)).ToString(),
+            // Ctrl with a sign may be the client's undo (Ctrl+_), whichever key the layout has it on.
+            > ' ' and < 127 when ctrl && !alt => "\u001f",
             >= 57399 and <= 57413 when !alt && !ctrl => "0123456789./*-+"[code - 57399].ToString(),
             57419 when modifiers == 0 => "\u001b[A",
             57420 when modifiers == 0 => "\u001b[B",
