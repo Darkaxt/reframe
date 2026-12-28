@@ -67,9 +67,10 @@ pub fn build_windows(readings: &[QuotaReading], window_secs: i64, now_sec: i64) 
 
         if is_reset(&prev_sample, &next) {
             let scheduled_start = next_reset - window_secs;
-            // Early reset (e.g. reset credit): scheduled start predates the previous reading, so the new window
-            // starts at the reading where the use fell.
-            let new_start = if scheduled_start <= last.at {
+            // Early reset (e.g. reset credit): reset time did not jump forward or its scheduled start predates the
+            // previous reading, so the new window starts at the reading where the use fell.
+            let same_reset = next.reset - prev_sample.reset <= 3600.0;
+            let new_start = if same_reset || scheduled_start <= last.at {
                 next_at
             } else {
                 scheduled_start
