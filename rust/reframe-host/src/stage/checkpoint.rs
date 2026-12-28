@@ -5,7 +5,7 @@ use std::path::Path;
 
 const MAX_TAIL: u64 = 256 * 1024;
 
-pub(super) fn latest(path: &Path) -> Option<u64> {
+pub(crate) fn latest(path: &Path) -> Option<u64> {
     scan(std::fs::File::open(path).ok()?, MAX_TAIL).ok().flatten()
 }
 

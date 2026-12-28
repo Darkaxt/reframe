@@ -32,6 +32,7 @@ sealed class TileView
     /// <summary>The Claude client the thread runs, between the title and the model (yellow when an update waits); hidden
     /// for Gemini, WSL and ended threads.</summary>
     public required Border Client { get; init; }
+    public required StageMark Stage { get; init; }
     public required VectorIcon ZoomIcon { get; init; }
     public required Button Zoom { get; init; }
     /// <summary>The CPU, GPU and RAM meters of the header (shown once the host tells what the session uses).</summary>
@@ -348,68 +349,27 @@ public partial class MainWindow
             };
         }
 
-        // .tile-header: 30px, 0 4px padding, 6px gaps, surface, border-bottom.
-        var header = new DockPanel { LastChildFill = true };
-        void Left(UIElement element, double gap = 6)
-        {
-            if (element is FrameworkElement f && header.Children.Count > 0) f.Margin = new Thickness(gap, 0, 0, 0);
-            DockPanel.SetDock(element, Dock.Left);
-            header.Children.Add(element);
-        }
-        void Right(UIElement element)
-        {
-            ((FrameworkElement)element).Margin = new Thickness(6, 0, 0, 0);
-            DockPanel.SetDock(element, Dock.Right);
-            header.Children.Add(element);
-        }
-        Left(new VectorIcon { Kind = "grip", Size = 14, Foreground = B("mutedBrush"), Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
-        var dot = new StatusDot { Status = StatusOf(sessionId), VerticalAlignment = VerticalAlignment.Center };
-        Left(dot);
-        Left(new VectorIcon
-        {
-            Kind = provider is "anthropic" or "gemini" ? provider : "chatgpt", Size = 16, VerticalAlignment = VerticalAlignment.Center,
-            Foreground = B(provider switch { "anthropic" => "providerAnthropicBrush", "gemini" => "providerGeminiBrush", _ => "providerChatgptBrush" }),
-        });
-        var title = new TextBlock
-        {
-            Text = label, Style = S("Text13"), Foreground = B("textBrush"), FontWeight = FontWeights.SemiBold,
-            TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Double-click to rename",
-        };
-        Left(title);
+        var header = new TileHeader(provider, label, StatusOf(sessionId), new StageMark(StageFileOf(sessionId)));
+        var (dot, title, stage) = (header.Dot, header.Title, header.Stage);
         // The Claude client ("Claude 2.1.336 · tweakcc 2.9.44 · prompts cc50afbbe"): yellow while a newer one waits for it.
-        var client = new Border
-        {
-            CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 1), VerticalAlignment = VerticalAlignment.Center,
-            Background = B("surfaceBrush"), Visibility = Visibility.Collapsed,
-            Child = new TextBlock { Style = S("Text12"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 300 },
-        };
-        Left(client, 8);
+        var client = header.AddPill(300);
         // The model and reasoning effort ("Opus 5.6 · high effort"): a low effort stands out.
-        var model = new Border
-        {
-            CornerRadius = new CornerRadius(4), Padding = new Thickness(6, 0, 6, 1), VerticalAlignment = VerticalAlignment.Center,
-            Background = B("surfaceBrush"), Visibility = Visibility.Collapsed,
-            Child = new TextBlock { Style = S("Text12"), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 260 },
-        };
-        Left(model, 8);
-        var background = new TextBlock
-        {
-            Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
-            VerticalAlignment = VerticalAlignment.Center, MaxWidth = 360, Visibility = Visibility.Collapsed,
-        };
-        Left(background, 8);
+        var model = header.AddPill(260);
+        var background = header.AddText(8);
+        background.MaxWidth = 360;
+        background.Visibility = Visibility.Collapsed;
         var close = TileButton("close", "End session", "End session");
         close.Click += (_, _) => CloseTile(sessionId);
-        Right(close);
+        header.AddButton(close);
         // Minimize beside the close button, as a window has them (the user's choice; Electron had it at the far left).
         var collapse = TileButton("collapse", "Collapse to the side bar", "Collapse to the side bar (Ctrl+Shift+M)");
         collapse.Click += (_, _) => Act(new LayoutAction.TileCollapse(sessionId));
-        Right(collapse);
+        header.AddButton(collapse);
         var zoomIcon = new VectorIcon { Kind = "zoom", Size = 14 };
         var zoomButton = new Button { Style = S("IconButton"), Content = zoomIcon, VerticalAlignment = VerticalAlignment.Center };
         zoomButton.Click += (_, _) => ToggleZoom(sessionId);
-        Right(zoomButton);
-        Right(noticePill);
+        header.AddButton(zoomButton);
+        header.AddExtra(noticePill, whole: false);
         // Reframe's messages held for this thread while its prompt seems to hold the user's unsent text: shown, with a
         // click that lets them in (the key count can be wrong; the user sees the prompt).
         var held = new Button
@@ -419,21 +379,17 @@ public partial class MainWindow
             ToolTip = Strings.T("tile.heldTooltip"),
         };
         held.Click += (_, _) => shell.ReleaseUserHold(sessionId);
-        Right(held);
+        header.AddButton(held);
         var tasksButton = new Button { Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         AutomationProperties.SetName(tasksButton, "Scheduled tasks");
         tasksButton.Click += (_, _) => TasksDialog.OpenFor(this, shell, sessionId, tasksButton);
-        Right(tasksButton);
+        header.AddButton(tasksButton);
         var meters = new UsageMeters();
-        Right(meters.Element);
+        header.AddExtra(meters.Element, whole: true);
         // .tile-cwd: cut off at the start, read left to right.
-        var cwdText = new TextBlock
-        {
-            Text = RelativeTime.HomeRelative(cwd, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile)), Style = S("Text12"),
-            Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center, ToolTip = cwd,
-        };
-        header.Children.Add(cwdText);
+        var cwdText = header.AddText(6);
+        cwdText.Text = RelativeTime.HomeRelative(cwd, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        cwdText.ToolTip = cwd;
 
         var head = new Border
         {
@@ -441,8 +397,6 @@ public partial class MainWindow
             BorderThickness = new Thickness(0, 0, 0, 1), CornerRadius = new CornerRadius(5, 5, 0, 0), Child = header,
             ToolTip = "Drag to move", Cursor = Cursors.SizeAll,
         };
-        // .tile-label: max-width 40% of the header.
-        head.SizeChanged += (_, _) => title.MaxWidth = Math.Max(0, head.ActualWidth * 0.4);
         DockPanel.SetDock(head, Dock.Top);
         head.MouseRightButtonUp += (_, e) =>
         {
@@ -470,11 +424,10 @@ public partial class MainWindow
         if (control is not null && terminal is not null && record?.ClaudeSessionId is { Length: > 0 })
         {
             (setChat, chat, var chatToggle) = ChatOf(sessionId, control, terminal, terminalHost, content);
-            Right(chatToggle);
+            header.AddButton(chatToggle);
+            var chatShown = chat;
+            stage.InChat = () => chatShown() is { Visibility: Visibility.Visible };
             if (state.Preferences.ChatView) setChat(true);
-            // The header's last child fills what is left (the folder text); the button must stay before it.
-            header.Children.Remove(chatToggle);
-            header.Children.Insert(header.Children.IndexOf(cwdText), chatToggle);
         }
         var frame = new Border
         {
@@ -488,7 +441,7 @@ public partial class MainWindow
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
-            SetChat = setChat, Chat = chat, Model = model, Client = client,
+            SetChat = setChat, Chat = chat, Model = model, Client = client, Stage = stage,
         };
         ShowBackground(background, dot, sessionId);
         ShowModel(model, sessionId);

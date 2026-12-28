@@ -3,6 +3,10 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
+/// <summary>A scheduled task of the thread, as the column at the right shows it.</summary>
+/// <param name="Waiting">A run of it waits for the thread.</param>
+sealed record ChatTask(string Id, string Name, string Schedule, string Next, bool Active, bool Watch, bool Waiting);
+
 /// <summary>What a chat view knows of its thread and can ask of it. The thread's record may change under it (a model, a
 /// name, for Gemini the conversation), so each is asked for when needed.</summary>
 sealed class ChatThread
@@ -17,7 +21,14 @@ sealed class ChatThread
     public Func<string> Status { get; init; } = () => "";
     public Func<string> Permission { get; init; } = () => "default";
     public Action<FrameworkElement> PermissionMenu { get; init; } = _ => { };
-    public Func<IReadOnlyList<(string Name, string Detail)>> Scheduled { get; init; } = () => [];
+    public Func<IReadOnlyList<ChatTask>> Scheduled { get; init; } = () => [];
+    /// <summary>Opens the thread's scheduled tasks at this one, below the element.</summary>
+    public Action<string, FrameworkElement> OpenTask { get; init; } = (_, _) => { };
+    public Action<string> RunTask { get; init; } = _ => { };
+    /// <summary>Pauses the task, or resumes a paused one.</summary>
+    public Action<string> PauseTask { get; init; } = _ => { };
+    /// <summary>The GitHub stage it works on, as its record last saw the issue.</summary>
+    public Func<ThreadStage?> Stage { get; init; } = () => null;
     /// <summary>The model and effort in use, and the ones it changes to while its client does not show them.</summary>
     public Func<ThreadModelChange.InWords> Model { get; init; } = () => new("default model");
     /// <summary>The model and effort of its record, as the menu ticks them.</summary>

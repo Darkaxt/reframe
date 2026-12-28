@@ -18,25 +18,30 @@ pub(super) fn load_issue(
     let metadata = match issue.read(gh) {
         Err(error) => {
             if is_gone(&error) {
-                entry.open = false;
+                no_stage(entry);
             }
             return Err(error);
         }
         Ok(metadata) => metadata,
     };
     if let Err(error) = validate_stage_metadata(&metadata) {
-        entry.open = false;
+        no_stage(entry);
         return Err(error);
     }
     let author = metadata["user"]["login"].as_str().unwrap_or_default();
     let association = metadata["author_association"].as_str();
     if !issue.has_write_access(gh, author, association, perms)? {
-        entry.open = false;
+        no_stage(entry);
         return Err(Error::Refused(
             "Stage issue author does not have write access to the repository".into(),
         ));
     }
     Ok(metadata)
+}
+
+/// GitHub answered that the issue can no longer be used: neither open nor completed.
+fn no_stage(entry: &mut Record) {
+    (entry.open, entry.closed) = (false, false);
 }
 
 fn validate_stage_metadata(metadata: &Value) -> Result<(), Error> {
@@ -56,6 +61,8 @@ fn cache_issue(entry: &mut Record, metadata: &Value) {
     entry.title = metadata["title"].as_str().unwrap_or_default().into();
     entry.url = metadata["html_url"].as_str().unwrap_or_default().into();
     entry.open = metadata["state"] == "open";
+    let dropped = matches!(metadata["state_reason"].as_str(), Some("not_planned" | "duplicate"));
+    entry.closed = metadata["state"] == "closed" && !dropped;
     entry.blocked = metadata["labels"]
         .as_array()
         .is_some_and(|labels| labels.iter().any(|label| label["name"] == "stage:blocked"));
@@ -234,6 +241,7 @@ pub(super) fn apply(
             };
             set_status(gh, issue, entry, status, &mut perms)?;
             entry.open = status != Status::Done;
+            entry.closed = status == Status::Done;
             entry.blocked = status == Status::Blocked;
             written.append(&mut planned);
             Ok(())

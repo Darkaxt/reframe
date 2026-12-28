@@ -4,6 +4,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 
 const CURRENT: &str = "## Current state";
+/// The fields Reframe writes. They stand together at the top of the section, which without a next heading
+/// reaches to the end of the issue.
+const FIELDS: [&str; 10] = [
+    "Audit",
+    "Branch",
+    "CI",
+    "Commit",
+    "Done",
+    "Next",
+    "Remaining",
+    "Scheduled task",
+    "Updated",
+    "Waiting for",
+];
 pub(super) const RECEIPT: &str = "<!-- reframe-stage:";
 
 fn outside_fences(body: &str) -> impl Iterator<Item = (usize, &str)> {
@@ -58,6 +72,12 @@ pub(super) fn is_receipt(line: &str) -> bool {
         .starts_with(RECEIPT)
 }
 
+enum Rest {
+    Stays,
+    Goes,
+    Moves,
+}
+
 pub(super) fn replace(body: &str, updates: &BTreeMap<String, String>, ticks: &BTreeSet<String>) -> String {
     let marked = mark_criteria(body, ticks);
     if updates.is_empty() {
@@ -66,36 +86,84 @@ pub(super) fn replace(body: &str, updates: &BTreeMap<String, String>, ticks: &BT
     let nl = if marked.contains("\r\n") { "\r\n" } else { "\n" };
     let mut pending = updates.clone();
     let receipt = pending.remove("Update receipt");
+    let text = current(&marked);
+    // Fenced text is an example: none of its lines is a field or a receipt, and it stays as it is.
+    let outside: BTreeSet<usize> = outside_fences(text).map(|(at, _)| at).collect();
     let mut lines = Vec::new();
-    let mut skipping = false;
-    for line in current(&marked).lines() {
-        if receipt.is_some() && is_receipt(line) {
+    // What becomes of a field's further lines.
+    let mut rest = Rest::Stays;
+    // Known fields that stood after other text: they go back to the block, with their values.
+    let mut displaced = Vec::new();
+    let mut seen = BTreeSet::new();
+    // Where the block of fields ends, whether the line belongs to one, and whether other text followed the block.
+    let mut end = None;
+    let mut own = false;
+    let mut past = false;
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let fenced = !outside.contains(&offset);
+        offset += line.len();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if !fenced && receipt.is_some() && is_receipt(line) {
             continue;
         }
-        if let Some((key, _)) = key(line) {
-            skipping = false;
+        if let Some((key, _)) = key(line).filter(|_| !fenced) {
+            let known = FIELDS.contains(&key);
+            rest = Rest::Stays;
+            own = !past && known;
+            if past && (updates.contains_key(key) || known && !seen.contains(key)) {
+                // An updated one gets its new value there.
+                rest = Rest::Goes;
+                if !updates.contains_key(key) {
+                    rest = Rest::Moves;
+                    seen.insert(key);
+                    displaced.push(line.to_owned());
+                }
+                continue;
+            }
+            seen.insert(key);
             if let Some(value) = pending.remove(key) {
                 if !value.is_empty() {
                     lines.push(format!("**{key}:** {value}"));
                 }
-                skipping = true;
+                end = Some(lines.len());
+                rest = Rest::Goes;
                 continue;
             }
         }
-        if line.trim().is_empty() || criterion(line).is_some() {
-            skipping = false;
+        let blank = line.trim().is_empty();
+        if fenced || blank || criterion(line).is_some() {
+            rest = Rest::Stays;
+            own = false;
         }
-        if !skipping {
-            lines.push(line.to_owned());
+        match rest {
+            Rest::Goes => {}
+            Rest::Moves => displaced.push(line.to_owned()),
+            Rest::Stays => {
+                lines.push(line.to_owned());
+                if own {
+                    end = Some(lines.len());
+                } else if !blank {
+                    past |= end.is_some();
+                }
+            }
         }
     }
-    lines.extend(
-        pending
-            .into_iter()
-            .filter(|(_, value)| !value.is_empty())
-            .map(|(key, value)| format!("**{key}:** {value}")),
-    );
-    lines.extend(receipt);
+    let mut added: Vec<String> = displaced
+        .into_iter()
+        .chain(
+            pending
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(key, value)| format!("**{key}:** {value}")),
+        )
+        .chain(receipt)
+        .collect();
+    let end = end.unwrap_or(0);
+    if !added.is_empty() && lines.get(end).is_some_and(|line| !line.trim().is_empty()) {
+        added.push(String::new());
+    }
+    lines.splice(end..end, added);
     let text = format!("{CURRENT}{nl}{nl}{}{nl}{nl}", lines.join(nl));
     if let Some((start, range)) = section(&marked) {
         format!("{}{text}{}", &marked[..start], &marked[range.end..])
@@ -226,8 +294,57 @@ mod tests {
         );
         assert_eq!(
             current(&updated),
-            "**Next:** read\n\npreserve prose\n<!-- reframe-stage:new -->"
+            "**Next:** read\n<!-- reframe-stage:new -->\n\npreserve prose"
         );
+    }
+
+    // #776
+    #[test]
+    fn a_body_without_headings_keeps_the_fields_together_at_the_top() {
+        let edit = |body: &str, fields: &[(&str, &str)]| {
+            let fields = fields.iter().map(|&(key, value)| (key.into(), value.into())).collect();
+            replace(body, &fields, &BTreeSet::new())
+        };
+        let rest = "**Acceptance**\n\n- [ ] C1 One\n\nSynthetic examples only.";
+        let first = edit(
+            rest,
+            &[("Next", "read"), ("Update receipt", "<!-- reframe-stage:1 -->")],
+        );
+        let second = edit(
+            &first,
+            &[("Done", "built"), ("Update receipt", "<!-- reframe-stage:2 -->")],
+        );
+        assert_eq!(
+            current(&second),
+            format!("**Next:** read\n**Done:** built\n<!-- reframe-stage:2 -->\n\n{rest}")
+        );
+        let stray =
+            format!("## Current state\n\n**Next:** read\n\n{rest}\n**Done:** old\nold too\n<!-- reframe-stage:1 -->\n");
+        assert_eq!(
+            current(&edit(
+                &stray,
+                &[("Done", "built"), ("Update receipt", "<!-- reframe-stage:2 -->")]
+            )),
+            current(&second)
+        );
+    }
+
+    // #794, #819
+    #[test]
+    fn a_displaced_field_goes_back_unasked_and_an_example_stays() {
+        let edit = |body: &str, key: &str, value: &str| {
+            replace(body, &BTreeMap::from([(key.into(), value.into())]), &BTreeSet::new())
+        };
+        let body = "## Current state\n\n**Next:** old\n\n- [ ] C1 Check\n**Done:** built\nand tested\n\nProse.\n";
+        assert_eq!(
+            current(&edit(body, "Next", "new")),
+            "**Next:** new\n**Done:** built\nand tested\n\n- [ ] C1 Check\n\nProse."
+        );
+        let example = "- [ ] C1 One\n\n```md\n**Done:** sample\n<!-- reframe-stage:sample -->\n```\n- [ ] C2 Two";
+        let once = edit(example, "Next", "read");
+        let twice = edit(&once, "Done", "built");
+        assert_eq!(current(&twice), format!("**Next:** read\n**Done:** built\n\n{example}"));
+        assert_eq!(criteria(&twice).count(), 2);
     }
 
     #[test]

@@ -34,6 +34,7 @@ mod size_report;
 mod stage;
 mod statusline;
 mod tasks;
+mod thread_facts;
 mod threads;
 mod transcripts;
 mod warnings;

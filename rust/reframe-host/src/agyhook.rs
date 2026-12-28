@@ -113,13 +113,36 @@ pub fn guard_answer(host: &Value, fallback: &str) -> Value {
     json!({ "decision": fallback })
 }
 
-/// The host's note as agy takes it: put before the model call, or the reason to go on instead of stopping.
+/// The host's note(s) as agy takes them: put before the model call (one ephemeralMessage per item), or the reason to
+/// go on instead of stopping.
 fn recall_answer(event: &str, reply: &Value) -> Value {
+    if event == "Stop" {
+        return match reply
+            .pointer("/hookSpecificOutput/additionalContext")
+            .and_then(Value::as_str)
+        {
+            Some(note) => json!({"decision": "continue", "reason": note}),
+            None => json!({}),
+        };
+    }
+    if let Some(items) = reply
+        .pointer("/hookSpecificOutput/additionalContexts")
+        .and_then(Value::as_array)
+    {
+        let steps: Vec<Value> = items
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map(|note| json!({"ephemeralMessage": note}))
+            .collect();
+        if !steps.is_empty() {
+            return json!({"injectSteps": steps});
+        }
+    }
     match reply
         .pointer("/hookSpecificOutput/additionalContext")
         .and_then(Value::as_str)
     {
-        Some(note) if event == "Stop" => json!({"decision": "continue", "reason": note}),
         Some(note) => json!({"injectSteps": [{"ephemeralMessage": note}]}),
         None => json!({}),
     }
@@ -147,7 +170,7 @@ pub fn run(args: &[String]) -> i32 {
             }
         } else if let Some((host_event, body)) = translate(event, &parsed).filter(|_| !is_subagent(&parsed)) {
             let url = format!("{base}{host_event}");
-            if matches!(event.as_str(), "PreInvocation" | "Stop") {
+            if matches!(event.as_str(), "SessionStart" | "PreInvocation" | "Stop") {
                 if let Some(reply) = crate::statusline::post_for_answer(&url, token, body.to_string().as_bytes()) {
                     answer = recall_answer(event, &serde_json::from_str(&reply).unwrap_or(Value::Null));
                 }
@@ -172,6 +195,15 @@ mod tests {
         assert_eq!(
             recall_answer("PreInvocation", &payload),
             json!({"injectSteps":[{"ephemeralMessage":"Stage: synthetic"}]})
+        );
+        let multi = json!({"hookSpecificOutput":{"additionalContexts":["Stage: synthetic","Facts: synthetic"]}});
+        assert_eq!(
+            recall_answer("PreInvocation", &multi),
+            json!({"injectSteps":[{"ephemeralMessage":"Stage: synthetic"},{"ephemeralMessage":"Facts: synthetic"}]})
+        );
+        assert_eq!(
+            recall_answer("SessionStart", &multi),
+            json!({"injectSteps":[{"ephemeralMessage":"Stage: synthetic"},{"ephemeralMessage":"Facts: synthetic"}]})
         );
         assert_eq!(
             recall_answer("Stop", &payload),

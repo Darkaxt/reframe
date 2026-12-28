@@ -174,6 +174,17 @@ public class TranscriptModelTests
     }
 
     [Fact]
+    public void ALongTargetIsKeptWholeBesideItsShortSummary()
+    {
+        string Path(string name) => "C:/" + new string('d', 240) + "/" + name;
+        var m = Model(AssistantBlocks(ToolUse("t1", "Edit", $"{{\"file_path\":\"{Path("a.cs")}\"}}"), "a1"), AssistantBlocks(ToolUse("t2", "Edit", $"{{\"file_path\":\"{Path("b.cs")}\"}}"), "a2"),
+            AssistantBlocks(ToolUse("t3", "Bash", $"{{\"command\":\"{Path("c")}\"}}"), "a3"), AssistantBlocks(ToolUse("t4", "Read", "{\"file_path\":\"d.cs\"}"), "a4"));
+        var calls = m.Items.OfType<ToolGroupItem>().SelectMany(g => g.Calls).ToList();
+        Assert.Equal(calls[0].Summary, calls[1].Summary);
+        Assert.Equal([Path("a.cs"), Path("b.cs"), calls[2].Summary, "d.cs"], calls.Select(c => c.Target));
+    }
+
+    [Fact]
     public void ResultInLaterAppendUpdatesPendingCall()
     {
         var m = new TranscriptModel();

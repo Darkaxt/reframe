@@ -8,6 +8,49 @@ namespace Reframe.Shell;
 /// resumed and ends again after its run), each after the one before has stopped, so a round never starts a crowd.</summary>
 sealed partial class ShellController
 {
+    /// <summary>What the Disk pane, the cleanup round and the weekly sizes read (on the UI thread; the reading runs off it).</summary>
+    public LedgerPlaces LedgerPlaces() => Core.LedgerPlaces.Of(App.ProfileDir, State.Preferences.LedgerFolders);
+
+    public List<DiskThreadInfo> DiskThreads() => [.. State.Sessions.Values
+        .Select(s => new DiskThreadInfo(s.Id, s.ClaudeSessionId, StateValues.SessionLabel(s.Name, s.ClaudeName, s.Cwd), s.Lifecycle, s.Launch.Provider, s.Cwd))];
+
+    /// <summary>Tells the host which folders were added to the ledger's roots.</summary>
+    public void WriteLedgerRoots()
+    {
+        if (Fixture is not null || !Writable) return;
+        try
+        {
+            LedgerRoots.Write(HostFiles.HostDir(App.ProfileDir), State.Preferences.LedgerFolders);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"ledger roots not written: {e.Message}");
+        }
+    }
+
+    /// <summary>When to look again whether the ledger's weekly sizes are due.</summary>
+    DateTimeOffset nextSizes;
+
+    /// <summary>Takes the ledger's sizes once a week (<see cref="FolderSizes"/>), whether or not threads are asked to tidy up.</summary>
+    async Task TickSizesAsync(DateTimeOffset now)
+    {
+        if (now < nextSizes || Fixture is not null || !Writable) return;
+        nextSizes = now + TimeSpan.FromHours(1);
+        var (places, threads) = (LedgerPlaces(), DiskThreads());
+        try
+        {
+            await System.Threading.Tasks.Task.Run(() =>
+            {
+                if (FolderSizes.Due(FolderSizes.Load(places.Sizes), now)) FolderSizes.Add(places.Sizes, FolderLedger.Read(places, threads, now, FolderIndex.Installed()), now);
+            });
+        }
+        catch (Exception e)
+        {
+            // A tick started it: nothing may escape into the dispatcher.
+            TaskLog($"folder sizes not taken: {e.GetType().Name}: {e.Message}");
+        }
+    }
+
     /// <summary>How long one thread may take before the round goes on to the next.</summary>
     static readonly TimeSpan CleanupTurnLimit = TimeSpan.FromMinutes(45);
 
@@ -17,6 +60,7 @@ sealed partial class ShellController
 
     void TickCleanup(DateTimeOffset now)
     {
+        _ = TickSizesAsync(now);
         if (CleanupRunning || Fixture is not null || !Writable || !State.Preferences.WeeklyCleanup) return;
         if (TempCleanup.Due(CleanupFile, now)) _ = CleanupRoundAsync();
     }
@@ -28,10 +72,11 @@ sealed partial class ShellController
         try
         {
             TempCleanup.Ran(CleanupFile, DateTimeOffset.Now);
-            var store = Path.Combine(HostFiles.HostDir(App.ProfileDir), "scratch-owners.json");
             var threads = State.Sessions.Keys.ToHashSet(StringComparer.Ordinal);
             var manager = State.Preferences.ManagerThread is { } m && threads.Contains(m) ? m : null;
-            var round = await System.Threading.Tasks.Task.Run(() => TempCleanup.Round(store, threads, manager, DateTimeOffset.Now));
+            var (places, all, at) = (LedgerPlaces(), DiskThreads(), DateTimeOffset.Now);
+            var round = await System.Threading.Tasks.Task.Run(() =>
+                TempCleanup.Round(FolderLedger.Read(places, all, at, FolderIndex.Installed(), FolderReleases.Published), threads, manager, at));
             TaskLog($"cleanup: {round.Count} thread(s) to ask");
             foreach (var (id, text) in round)
             {

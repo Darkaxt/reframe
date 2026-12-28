@@ -14,7 +14,9 @@
 //!
 //! Scratch ownership: the first session that creates, writes into, works in or names a not-yet-existing Temp child
 //! claims it (never `llm-coordinator*`, the Coordinator's gate folders); ownership is kept in `scratch-owners.json` in
-//! the host's folder and never moves.
+//! the host's folder and never moves. The folder ledger (ledger.rs) is recorded in the same step.
+
+mod ledger;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
@@ -129,6 +131,7 @@ pub struct Guard {
     vars: HashMap<String, String>,
     owners: Mutex<BTreeMap<String, String>>,
     store: Option<PathBuf>,
+    ledger: Option<ledger::Ledger>,
     log: Option<Files>,
 }
 
@@ -154,6 +157,7 @@ impl Guard {
             roots,
             vars,
             owners: Mutex::new(owners),
+            ledger: store.as_deref().and_then(Path::parent).map(ledger::Ledger::new),
             store,
             log,
         }
@@ -220,16 +224,16 @@ impl Guard {
                 .filter(|k| !k.rsplit('/').next().unwrap_or("").contains(char::is_whitespace)),
         );
         let Ok(mut owners) = self.owners.lock() else { return };
-        let mut changed = false;
+        let mut claimed = Vec::new();
         for key in wanted {
             let name = key.rsplit('/').next().unwrap_or("");
             if name.starts_with(NEVER_CLAIMED) || has_glob(name) || !plausible_name(name) || owners.contains_key(&key) {
                 continue;
             }
-            owners.insert(key, session.to_string());
-            changed = true;
+            owners.insert(key.clone(), session.to_string());
+            claimed.push(key);
         }
-        if changed {
+        if !claimed.is_empty() {
             if let Some(store) = &self.store {
                 let temp = store.with_extension("json.tmp");
                 let text = json!({ "owners": &*owners }).to_string();
@@ -237,6 +241,10 @@ impl Guard {
                     let _ = std::fs::rename(&temp, store);
                 }
             }
+        }
+        drop(owners);
+        if let Some(ledger) = &self.ledger {
+            ledger.record(session, &claimed, &scan.claims, &scan.mentions);
         }
     }
 
@@ -1090,10 +1098,10 @@ fn glob_match(pattern: &str, name: &str) -> bool {
 mod tests {
     use super::*;
 
-    struct Fixture {
-        dir: PathBuf,
+    pub(super) struct Fixture {
+        pub(super) dir: PathBuf,
         guard: Guard,
-        dtemp: String,
+        pub(super) dtemp: String,
         etemp: String,
     }
 
@@ -1103,7 +1111,7 @@ mod tests {
         }
     }
 
-    fn fixture(tag: &str) -> Fixture {
+    pub(super) fn fixture(tag: &str) -> Fixture {
         let dir = std::env::temp_dir().join(format!("reframe-deleteguard-{tag}-{}", crate::files::random_hex(6)));
         let slash = |p: PathBuf| p.to_string_lossy().replace('\\', "/");
         let dtemp = slash(dir.join("dtemp"));
@@ -1130,7 +1138,7 @@ mod tests {
         }
     }
 
-    fn bash(command: &str, cwd: &str) -> Value {
+    pub(super) fn bash(command: &str, cwd: &str) -> Value {
         json!({ "tool_name": "Bash", "tool_input": { "command": command }, "cwd": cwd })
     }
 

@@ -169,12 +169,27 @@ fn stage_recall_command_hook_only_matches_compaction_and_needs_a_relay() {
         .unwrap()
     };
     let configured = settings(Some(relay));
+    assert_eq!(
+        configured["hooks"]["PreCompact"][0]["hooks"][0]["url"],
+        "http://127.0.0.1:4100/hook/thread/PreCompact"
+    );
     let start = &configured["hooks"]["SessionStart"][0];
     assert_eq!(start["matcher"], "compact");
     assert_eq!(start["hooks"][0]["type"], "command");
     assert_eq!(
         start["hooks"][0]["command"],
         "\"C:/h/reframe-host.exe\" --stage-recall http://127.0.0.1:4100/hook/thread/SessionStart tok"
+    );
+    assert_eq!(
+        start["hooks"][1]["command"],
+        "\"C:/h/reframe-host.exe\" --stage-recall http://127.0.0.1:4100/hook/thread/SessionStart tok facts"
+    );
+    let skills = &configured["hooks"]["SessionStart"][1];
+    assert_eq!(skills["matcher"], "startup|resume|clear|compact");
+    assert_eq!(skills["hooks"].as_array().unwrap().len(), 6);
+    assert_eq!(
+        skills["hooks"][0]["command"],
+        "\"C:/h/reframe-host.exe\" --stage-recall http://127.0.0.1:4100/hook/thread/SessionStart tok skill-0"
     );
     assert!(settings(None)["hooks"].get("SessionStart").is_none());
 }

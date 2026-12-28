@@ -634,6 +634,39 @@ fn takeover_retires_former_owner_so_switch_does_not_revert_ownership() {
     assert_eq!(record::read(&record::dir(&profile.0), "first").unwrap().owner_epoch, 1);
 }
 
+// #809
+#[test]
+fn only_a_closed_issue_is_recorded_as_closed() {
+    let profile = Profile::new();
+    let state = || {
+        let rec = record::read(&record::dir(&profile.0), "first").unwrap();
+        (rec.owner_epoch > 0, rec.open, rec.closed)
+    };
+    let gh = ScriptedGh::default();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"issue":ISSUE,"next":"Later"}), &gh).unwrap();
+    assert_eq!(state(), (true, false, false), "claimed without an answer from GitHub");
+    gh.offline.set(false);
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    assert_eq!(state(), (true, true, false));
+    let labels = std::mem::take(&mut *gh.labels.borrow_mut());
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap_err();
+    assert_eq!(state(), (true, false, false), "no stage any more");
+    *gh.labels.borrow_mut() = labels;
+    gh.closed.set(true);
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
+    assert_eq!(state(), (true, false, true));
+    // No answer changes nothing; an answer that it is no stage any more does.
+    gh.offline.set(true);
+    let _ = handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh);
+    assert_eq!(state(), (true, false, true));
+    gh.offline.set(false);
+    gh.closed.set(false);
+    gh.labels.borrow_mut().clear();
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap_err();
+    assert_eq!(state(), (true, false, false));
+}
+
 // #614
 #[test]
 fn moved_issue_before_body_write_and_deleted_issue_on_flush_are_invalidated() {

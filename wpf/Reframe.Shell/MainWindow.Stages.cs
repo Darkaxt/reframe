@@ -39,6 +39,8 @@ public partial class MainWindow
         Closed += (_, _) => stages.Close();
     }
 
+    static string StageFileOf(string sessionId) => Path.Combine(App.ProfileDir, "stages", sessionId + ".json");
+
     void ShowStages(bool show)
     {
         if (show)
@@ -62,6 +64,27 @@ public partial class MainWindow
         ShowStages(true);
         await DiagCapture.SettleAsync(Dispatcher, 500);
         DiagCapture.Save(popup, root, dir, "stages");
+    }
+
+    /// <summary>--diag-capture sessions: the stage in the tiles' headers (active, blocked, without an update for days,
+    /// finished) and the detail a click opens.</summary>
+    async Task CaptureStageMarksAsync(HwndSource popup, string dir)
+    {
+        var now = DateTimeOffset.UtcNow;
+        ThreadStage Stage(StagePhase phase, int met, double hoursAgo) => new(42, "Query planner reads the index", "https://github.com/Acme/Alpha/issues/42", phase,
+            [.. Enumerable.Range(1, 8).Select(n => new StageCriterion($"Q{n} A synthetic criterion that says what a user can check once this part of the work is done", n <= met))],
+            "Finish the index pushdown tests", phase == StagePhase.Blocked ? "the upstream schema freeze" : null, "Parser and storage", "success", now.AddHours(-hoursAgo));
+        ThreadStage[] samples = [Stage(StagePhase.Active, 3, 1.5), Stage(StagePhase.Blocked, 5, 20), Stage(StagePhase.Active, 1, 100), Stage(StagePhase.Done, 8, 200)];
+        var marks = tiles.Values.Select(t => t.Stage).ToList();
+        for (var i = 0; i < marks.Count; i++) marks[i].Show(samples[i % samples.Length]);
+        await DiagCapture.SettleAsync(Dispatcher, 500);
+        DiagCapture.Save(popup, root, dir, "stage-marks");
+        var detail = new Border { Width = 480, Padding = new Thickness(16), Background = (System.Windows.Media.Brush)FindResource("surfaceBrush"), Child = StageMark.Detail(samples[0], now) };
+        System.Windows.Documents.TextElement.SetForeground(detail, (System.Windows.Media.Brush)FindResource("textBrush"));
+        detail.Measure(new Size(480, double.PositiveInfinity));
+        detail.Arrange(new Rect(detail.DesiredSize));
+        DiagCapture.SaveElement(detail, dir, "stage-detail");
+        foreach (var mark in marks) mark.Show(null);
     }
 
     public static (List<StageRepoSnapshot> Snapshots, Dictionary<string, string> Threads, int AttemptMinutesAgo)
@@ -113,6 +136,8 @@ public partial class MainWindow
             i["next"]?.GetValue<string>(),
             i["waitingFor"]?.GetValue<string>(),
             now.AddHours(-hoursAgo),
-            i["ownerThreadId"]?.GetValue<string>());
+            i["ownerThreadId"]?.GetValue<string>(),
+            i["met"]?.GetValue<int>() ?? 0,
+            i["criteria"]?.GetValue<int>() ?? 0);
     }
 }

@@ -17,6 +17,8 @@ public sealed record PreferencesPatch
     public bool? WakeForTasks { get; init; }
     public bool? NotifySubthreads { get; init; }
     public bool? WeeklyCleanup { get; init; }
+    /// <summary>All the folders added to the ledger's roots; those that cannot be one are left out.</summary>
+    public IReadOnlyList<string>? LedgerFolders { get; init; }
     public bool? WrapCode { get; init; }
     public string? ChatWidth { get; init; }
     public bool? TaskList { get; init; }
@@ -98,6 +100,7 @@ public static class Settings
         if (patch.WakeForTasks is { } wake) p.WakeForTasks = wake;
         if (patch.NotifySubthreads is { } subs) p.NotifySubthreads = subs;
         if (patch.WeeklyCleanup is { } cleanup) p.WeeklyCleanup = cleanup;
+        if (patch.LedgerFolders is { } ledger) p.LedgerFolders = LedgerRoots.Clean(ledger) is { Count: > 0 } roots ? roots : null;
         if (patch.WrapCode is { } wrap) p.WrapCode = wrap;
         if (patch.ChatWidth is { } chatWidth && ChatWidths.Names.Contains(chatWidth)) p.ChatWidth = chatWidth;
         if (patch.TaskList is { } list) p.TaskList = list;
@@ -178,7 +181,7 @@ public static class Settings
 
     static string Snapshot(Preferences p) => string.Join('\u0001', p.ArchiveRoot, p.Language, p.FontSize, p.SidebarWidth,
         p.SnapToGrid, p.CheckForUpdates, p.LookInWsl, p.GpuAcceleration, p.CloseWindow, p.ClaudeBin, p.DefaultModel,
-        p.DefaultEffort, p.DefaultPermissionMode, p.WakeForTasks, p.CloseEndedAfterHours, p.EndAfterRunMinutes, p.NotifySubthreads, p.WeeklyCleanup, p.WrapCode, p.ChatWidth, p.TaskList, p.BrowserAnthropic, p.BrowserChatgpt, ProfilesText(p),
+        p.DefaultEffort, p.DefaultPermissionMode, p.WakeForTasks, p.CloseEndedAfterHours, p.EndAfterRunMinutes, p.NotifySubthreads, p.WeeklyCleanup, string.Join('\u0002', p.LedgerFolders ?? []), p.WrapCode, p.ChatWidth, p.TaskList, p.BrowserAnthropic, p.BrowserChatgpt, ProfilesText(p),
         DefaultsText(p.ProviderDefaults?.Anthropic), DefaultsText(p.ProviderDefaults?.Chatgpt));
 
     /// <summary>The claude sessions would run, as Settings shows it (findClaude's source, resolve.ts): the chosen one

@@ -14,6 +14,8 @@ pub(super) struct Record {
     pub title: String,
     pub url: String,
     pub open: bool,
+    /// GitHub said the stage was completed. `open` is also false when the issue cannot be used, or was never read.
+    pub closed: bool,
     pub blocked: bool,
     pub private: Option<bool>,
     pub body: String,

@@ -405,6 +405,7 @@ public static class StateParser
         p.WakeForTasks = o.OptBool("wakeForTasks") ?? false;
         p.NotifySubthreads = o.OptBool("notifySubthreads") ?? false;
         p.WeeklyCleanup = o.OptBool("weeklyCleanup") ?? true;
+        p.LedgerFolders = o.OptStrings("ledgerFolders");
         p.ChatView = o.OptBool("chatView") ?? false;
         p.WrapCode = o.OptBool("wrapCode") ?? true;
         p.ChatWidth = o.OptStr("chatWidth") is { } width && ChatWidths.Names.Contains(width) ? width : "comfortable";

@@ -9,6 +9,37 @@ namespace Reframe.Shell.Tests;
 public class StageBoardTests
 {
     [Fact]
+    public void AThreadsRecordGivesItsStageWithEveryCriterion()
+    {
+        const string body = "## Current state\r\n\r\n**Next:** Wire it\r\n**Done:** Parser\r\n**CI:** success\r\n\r\n## Criteria\r\n"
+            + "- [x] T1 `First` one\r\n  1. [ ] T2 **nested**\r\n- [X] T3 third\r\n- [] not one\r\n```\r\n- [ ] in a fence\r\n```\r\n";
+        string Record(string extra) => $$"""{"issue":"acme/alpha#42","title":"Planner","url":"https://github.com/Acme/Alpha/issues/42","body":{{System.Text.Json.JsonSerializer.Serialize(body)}},{{extra}}}""";
+        var updated = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
+        var ms = updated.ToUnixTimeMilliseconds();
+
+        var stage = StageBoard.ParseThread(Record($"\"open\":true,\"blocked\":false,\"owner_epoch\":2,\"updated_ms\":{ms}"))!;
+        Assert.Equal((42, "Planner", StagePhase.Active, "2 of 3"), (stage.Number, stage.Title, stage.Phase, stage.Count));
+        Assert.Equal(["T1 First one", "T2 nested", "T3 third"], stage.Criteria.Select(c => c.Text));
+        Assert.Equal(("Wire it", "Parser", "success"), (stage.Next, stage.Done, stage.Ci));
+        Assert.Null(stage.Stale(updated.AddDays(2)));
+        Assert.Equal("No update for 4 days", stage.Stale(updated.AddDays(4)));
+
+        Assert.Equal(StagePhase.Blocked, StageBoard.ParseThread(Record("\"open\":true,\"blocked\":true,\"owner_epoch\":1"))!.Phase);
+        // Finished: shown as done, and never as out of date.
+        var done = StageBoard.ParseThread(Record($"\"open\":false,\"closed\":true,\"owner_epoch\":1,\"updated_ms\":{ms}"))!;
+        Assert.Equal(StagePhase.Done, done.Phase);
+        Assert.Null(done.Stale(updated.AddDays(9)));
+        // Neither open nor closed as completed: GitHub never confirmed it, or it can no longer be used.
+        Assert.Null(StageBoard.ParseThread(Record($"\"open\":false,\"owner_epoch\":1,\"updated_ms\":{ms}")));
+        Assert.Null(StageBoard.ParseThread(Record("\"open\":false,\"closed\":false,\"owner_epoch\":1")));
+        // Handed over, without a stage, half written.
+        Assert.Null(StageBoard.ParseThread(Record("\"open\":false,\"owner_epoch\":0")));
+        Assert.Null(StageBoard.ParseThread("""{"issue":"","owner_epoch":1}"""));
+        Assert.Null(StageBoard.ParseThread("{\"issue\":"));
+        Assert.Null(StageBoard.ParseThread("""{"issue":"acme/alpha#1","open":true,"owner_epoch":1,"body":"No boxes."}""")!.Count);
+    }
+
+    [Fact]
     public void Scans_records_for_owners_epoch_zero_broken_files_and_shared_repos()
     {
         var root = Directory.CreateTempSubdirectory("reframe-stages-").FullName;

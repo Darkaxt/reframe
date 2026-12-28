@@ -86,11 +86,21 @@ pub fn tool() -> Value {
 }
 
 /// What every brief says about the owner's request and the original the work is based on, so that no brief can leave it
-/// out: a specification narrower than the request passes all of its own criteria (auditor skill, "Work based on an
-/// original").
-fn intent(asked: &str, reference: &str, waiting: &str) -> String {
+/// out: a specification narrower than the request passes all of its own criteria (auditor-role skill, "Work based on an
+/// original"). `role_skill`: that skill's file where it is installed; its rules are then not repeated here.
+fn intent(asked: &str, reference: &str, waiting: &str, role_skill: Option<&Path>) -> String {
+    let given = format!(
+        "What the owner asked for, as the manager quotes it: {asked}\nOriginal it is based on: {reference}{waiting}"
+    );
+    if let Some(file) = role_skill {
+        return format!(
+            "\n\nBefore anything else, and in every follow-up round, read the auditor-role skill in full ({}): it holds your \
+             limits, what to check and the reply format.\n\n{given}",
+            file.to_string_lossy().replace('\\', "/")
+        );
+    }
     format!(
-        "\n\nWhat the owner asked for, as the manager quotes it: {asked}\nOriginal it is based on: {reference}{waiting}\n\n\
+        "\n\n{given}\n\n\
          Check every change in the range against its own request and original, before the specification:\n\
          - A specification narrower than the request is a blocker, whatever its rulings say.\n\
          - Where the original is \"none\": if the request, the specification or the code shows that this change ports, \
@@ -174,19 +184,18 @@ pub(crate) fn field<'a>(thread: &'a Value, key: &str) -> &'a str {
     thread[key].as_str().unwrap_or("")
 }
 
-/// Whether a thread another one opened stands at the sidebar's top level: the user moved it there, or the thread it was
-/// under is gone. threads.json then gives its `parent` as null (a list without `parent`, from before .252, does not say).
-fn promoted(thread: &Value) -> bool {
-    !field(thread, "openedBy").is_empty() && thread.get("parent").is_some_and(Value::is_null)
-}
-
-/// A thread the user opened, or moved to the top level.
-fn is_manager(thread: &Value) -> bool {
-    field(thread, "openedBy").is_empty() || promoted(thread)
+/// A thread at the sidebar's top level: the user opened it there or moved it there, or the thread it was under is gone.
+/// One he moved under another thread is that thread's, whoever opened it. A list without `parent` (from before .252) does
+/// not say where a thread stands: there it is one the user opened.
+pub(crate) fn is_manager(thread: &Value) -> bool {
+    match thread.get("parent") {
+        Some(parent) => parent.is_null(),
+        None => field(thread, "openedBy").is_empty(),
+    }
 }
 
 /// The manager above a thread: up the threads it is listed under (its opener in a list without `parent`).
-fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
+pub(crate) fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
     let mut seen = std::collections::HashSet::new();
     while !is_manager(thread) {
         let up = thread["parent"].as_str().unwrap_or(field(thread, "openedBy"));
@@ -205,7 +214,12 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
 /// ignoring case and spaces only, opened by the owner or listed under this manager (its opener's, in a list without
 /// `parent`). Not the manager itself, nor one the user moved away: to the top level, that one is a manager now, and may
 /// have written the change; under another thread, only that one may set its model.
-fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
+pub(crate) fn find_auditor<'a>(
+    threads: &'a [Value],
+    provider: &str,
+    names: &[&str],
+    manager_id: &str,
+) -> Option<&'a Value> {
     let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
         let wanted = key(name) + "auditor";
@@ -686,7 +700,8 @@ pub fn request(
     let reference = text("reference").ok_or(
         "Give reference: the original this work ports, replaces, integrates or is inspired by, with its version, where its source is and where it runs, and the path of the list of what it offers; or \"none\".",
     )?;
-    let intent = intent(asked, reference, &waiting(&past));
+    let role_skill = crate::thread_facts::user_skill("auditor-role");
+    let intent = intent(asked, reference, &waiting(&past), role_skill.as_deref());
     let Some(base) = text("base").map(str::to_owned).or_else(|| last_authorized(&past)) else {
         return Err(format!(
             "No authorized audit of {project} is recorded yet: give base, the last deployed commit."
@@ -843,12 +858,12 @@ pub fn request(
         },
         None => String::new(),
     };
-    // The size ratchet (auditor skill), measured at base and head through git, so the brief carries it ready.
+    // The size ratchet (auditor-role skill), measured at base and head through git, so the brief carries it ready.
     let sizes = match text("repo_dir") {
         Some(repo) => match crate::size_report::report(Path::new(repo), Some(base.as_str()), head) {
             Ok(report) => format!("\n\n{report}"),
             Err(why) => format!(
-                "\n\nSize report: not run ({why}); follow the auditor skill's \"Size ratchet\" git steps yourself."
+                "\n\nSize report: not run ({why}); follow the auditor-role skill's \"Size ratchet\" git steps yourself."
             ),
         },
         None => String::new(),

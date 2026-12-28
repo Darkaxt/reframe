@@ -29,20 +29,35 @@ pub fn relay(args: &[String]) -> i32 {
 }
 
 pub(crate) fn stage_recall(args: &[String]) -> i32 {
-    if let [url, token] = args {
-        let mut input = Vec::new();
-        if std::io::stdin().take(MAX_INPUT).read_to_end(&mut input).is_ok() {
-            if let Some(answer) = post_for_answer(url, token, &input) {
-                if serde_json::from_str::<serde_json::Value>(&answer)
-                    .ok()
-                    .is_some_and(|json| json["hookSpecificOutput"]["additionalContext"].is_string())
-                {
-                    let _ = writeln!(std::io::stdout().lock(), "{answer}");
-                }
+    let (url, token, part) = match args {
+        [url, token] => (url, token, None),
+        [url, token, part] => (url, token, Some(part.as_str())),
+        _ => return 0,
+    };
+    let mut input = Vec::new();
+    if std::io::stdin().take(MAX_INPUT).read_to_end(&mut input).is_ok() {
+        let body = match part {
+            Some(part) => inject_part(&input, part),
+            None => input,
+        };
+        if let Some(answer) = post_for_answer(url, token, &body) {
+            if serde_json::from_str::<serde_json::Value>(&answer)
+                .ok()
+                .is_some_and(|json| json["hookSpecificOutput"]["additionalContext"].is_string())
+            {
+                let _ = writeln!(std::io::stdout().lock(), "{answer}");
             }
         }
     }
     0
+}
+
+fn inject_part(input: &[u8], part: &str) -> Vec<u8> {
+    let mut value = serde_json::from_slice::<serde_json::Value>(input).unwrap_or_else(|_| serde_json::json!({}));
+    if let Some(map) = value.as_object_mut() {
+        map.insert("reframe_part".into(), serde_json::json!(part));
+    }
+    value.to_string().into_bytes()
 }
 
 /// `http://127.0.0.1:<port><path>` only: the host's own hook server.

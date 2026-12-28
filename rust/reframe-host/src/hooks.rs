@@ -20,7 +20,15 @@ use crate::protocol::same_token;
 
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
 /// SessionStart: agy's (relayed by `reframe-host --agy-hook`, agyhook.rs), naming its conversation.
-pub const HOOK_EVENTS: [&str; 4] = ["UserPromptSubmit", "Stop", "Notification", "SessionStart"];
+/// PreCompact: why a Claude or ChatGPT thread is about to be compacted (thread_facts.rs).
+pub const HOOK_EVENTS: [&str; 5] = [
+    "UserPromptSubmit",
+    "Stop",
+    "Notification",
+    "SessionStart",
+    PRE_COMPACT_EVENT,
+];
+const PRE_COMPACT_EVENT: &str = "PreCompact";
 pub const STATUS_LINE_EVENT: &str = "StatusLine";
 /// A session's thread tools asking reframe to open another thread (threads.rs).
 pub const OPEN_THREAD_EVENT: &str = "OpenThread";
@@ -90,6 +98,17 @@ impl QuotaNotes {
     }
 }
 
+/// The answer to a prompt, with `note` before what it already says.
+fn with_note(note: Option<String>, answer: Option<Value>) -> Option<Value> {
+    let Some(mut text) = note else {
+        return answer;
+    };
+    if let Some(more) = answer.as_ref().and_then(note_in) {
+        text = format!("{text}\n{more}");
+    }
+    Some(json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text } }))
+}
+
 /// How long a Stop may wait for the stage reminder: less than the two seconds agy's relay waits (statusline.rs).
 const REMINDER_DEADLINE: Duration = Duration::from_millis(1_500);
 
@@ -104,6 +123,7 @@ pub async fn start(
     profile: PathBuf,
 ) -> std::io::Result<u16> {
     let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
+    let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
@@ -112,9 +132,9 @@ pub async fn start(
                 continue;
             };
             let (token, sink, attached, quota) = (token.clone(), sink.clone(), attached.clone(), quota.clone());
-            let (recall, profile) = (recall.clone(), profile.clone());
+            let (recall, facts, profile) = (recall.clone(), facts.clone(), profile.clone());
             tokio::spawn(async move {
-                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall).await {
+                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall, &facts).await {
                     if message.event == "Stop" {
                         // The reply is already on the wire. GitHub never gates a client hook.
                         tokio::task::spawn_blocking(move || crate::stage::flush(&profile));
@@ -134,6 +154,7 @@ async fn serve(
     attached: &AtomicBool,
     quota: Option<&QuotaNotes>,
     recall: &Arc<crate::stage::Recall>,
+    facts: &Arc<crate::thread_facts::ThreadFacts>,
 ) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -212,6 +233,12 @@ async fn serve(
             payload,
         });
     }
+    if event == PRE_COMPACT_EVENT {
+        facts.compacting(&session_id, &payload);
+        // Without a body: a text would be taken for instructions to the summary.
+        reply_with(&mut stream, 200, "").await;
+        return None;
+    }
     // The delete guard (deleteguard.rs) refuses a delete of a protected path or another thread's scratch.
     if event == PRE_TOOL_USE_EVENT {
         if let Some(answer) = deleteguard::check(&session_id, &payload) {
@@ -240,23 +267,7 @@ async fn serve(
             })
         }
         None => {
-            let answer = if recall.handles(&event, &payload) {
-                let recall = Arc::clone(recall);
-                let sid = session_id.clone();
-                let ev = event.clone();
-                let pl = payload.clone();
-                tokio::task::spawn_blocking(move || recall.answer(&sid, &ev, &pl))
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            }
-            .or_else(|| {
-                quota
-                    .filter(|_| event == "UserPromptSubmit" && payload["reframe_agy"] != true)
-                    .and_then(|q| q.answer(&session_id))
-            });
+            let answer = given_to_model(facts, recall, quota, &session_id, &event, &payload).await;
             match answer {
                 Some(answer) => {
                     reply_with(&mut stream, 200, &answer.to_string()).await;
@@ -273,6 +284,51 @@ async fn serve(
             })
         }
     }
+}
+
+/// What a hook's answer gives the model: the stage, the thread's facts and skills, a move, the quota.
+async fn given_to_model(
+    facts: &Arc<crate::thread_facts::ThreadFacts>,
+    recall: &Arc<crate::stage::Recall>,
+    quota: Option<&QuotaNotes>,
+    id: &str,
+    event: &str,
+    payload: &Value,
+) -> Option<Value> {
+    let is_agy = payload["reframe_agy"] == true;
+    let agy_facts = is_agy && matches!(event, "SessionStart" | "UserPromptSubmit");
+    let claude_facts = facts.handles_claude(event, payload);
+    let stage = recall.handles(event, payload);
+    let mut answer = None;
+    if agy_facts || claude_facts || stage {
+        let (facts, recall) = (Arc::clone(facts), Arc::clone(recall));
+        let (id, event, payload) = (id.to_owned(), event.to_owned(), payload.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            if claude_facts {
+                return facts.answer_claude(&id, &payload);
+            }
+            let reply = stage.then(|| recall.answer(&id, &event, &payload)).flatten();
+            if !agy_facts {
+                return reply;
+            }
+            let note = reply.as_ref().and_then(note_in).map(str::to_owned);
+            facts.answer_agy(&id, &event, &payload, note).or(reply)
+        });
+        answer = read.await.ok().flatten();
+    }
+    if answer.is_some() || event != "UserPromptSubmit" || is_agy {
+        return answer;
+    }
+    let quota = quota.and_then(|q| q.answer(id));
+    let taken = quota.as_ref().and_then(note_in).map_or(0, |n| n.chars().count() + 1);
+    let room = crate::thread_facts::HOOK_TEXT_LIMIT.saturating_sub(taken);
+    let (facts, id) = (Arc::clone(facts), id.to_owned());
+    let moved = tokio::task::spawn_blocking(move || facts.moved(&id, room)).await;
+    with_note(moved.ok().flatten(), quota)
+}
+
+fn note_in(answer: &Value) -> Option<&str> {
+    answer["hookSpecificOutput"]["additionalContext"].as_str()
 }
 
 async fn read_chunked(stream: &mut TcpStream, mut raw: Vec<u8>) -> Option<Vec<u8>> {

@@ -95,6 +95,151 @@ public class ChatPicturesTests
         });
     }
 
+    /// <summary>The stage's line under the title, and the column: each task and file does something at a click.</summary>
+    [Fact]
+    public void The_column_shows_progress_and_its_rows_work()
+    {
+        using var file = Transcript();
+        WpfThread.Run(() =>
+        {
+            var done = new List<string>();
+            var stage = new ThreadStage(42, "Folder ledger on the Disk page", "https://github.com/Acme/Alpha/issues/42", StagePhase.Active,
+                [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], "Measure the added folders through the index", null, null, null, DateTimeOffset.UtcNow);
+            ThreadStage? now = stage;
+            var thread = new ChatThread
+            {
+                Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy",
+                Model = () => new("Opus 5.6 · medium"), Folder = () => @"C:\work", Stage = () => now,
+                Scheduled = () => [new("t1", "Watch the new release", "Every 30 minutes", "next Mon 28 Dec 05:30", true, true, false), new("t2", "Morning report", "Every day at 09:00", "paused", false, false, false),
+                    new("t3", "Evening report", "Every day at 19:00", "a run waits for this thread", true, false, true)],
+                OpenTask = (id, _) => done.Add("open " + id), RunTask = id => done.Add("run " + id), PauseTask = id => done.Add("pause " + id),
+            };
+            var (view, window) = WpfThread.Chat(file.File, width: 1100, height: 900, thread: thread);
+            using (window)
+            {
+                Button Named(string name) => WpfThread.All<Button>(view).First(b => b.IsVisible && AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal));
+                void Click(string name) => Named(name).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                void Look()
+                {
+                    view.StatusChanged();
+                    view.UpdateLayout();
+                }
+                Click("Side column");
+                try
+                {
+                    Look();
+                    Assert.Equal(2, WpfThread.All<Button>(view).Count(b => b.IsVisible && AutomationProperties.GetName(b) == "Stage Folder ledger on the Disk page, Active, 3 of 9 criteria met"));
+                    Save(view, "column", 1100, 900);
+                    Click("Morning report");
+                    var menu = Named("Morning report").ContextMenu!.Items.OfType<MenuItem>().ToList();
+                    Assert.Equal(["Run now", "Resume"], menu.Select(m => m.Header as string));
+                    foreach (var item in menu) item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    Assert.Equal(["open t2", "run t2", "pause t2"], done);
+                    Assert.Equal(["Pause"], Named("Evening report").ContextMenu!.Items.OfType<MenuItem>().Select(m => m.Header as string)); // it waits already
+                    Assert.NotNull(Named("Parser.cs").ContextMenu);
+                    // Finished: the header's mark says so, and the line under the title goes.
+                    now = stage with { Phase = StagePhase.Done };
+                    Look();
+                    Assert.Single(WpfThread.All<Button>(view), b => b.IsVisible && AutomationProperties.GetName(b).StartsWith("Stage ", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    // Shared by all views.
+                    Click("Side column");
+                }
+            }
+        });
+    }
+
+    /// <summary>However long the stage's texts: a narrow tile shows its state, name and count, and the detail reaches its last button.</summary>
+    [Fact]
+    public void A_stage_with_long_texts_fits()
+    {
+        using var file = Transcript();
+        WpfThread.Run(() =>
+        {
+            var text = string.Join(' ', Enumerable.Repeat("A long line of the stage.", 300));
+            var stage = new ThreadStage(42, "A stage with a name that is longer than any narrow tile is wide, by far", "https://github.com/Acme/Alpha/issues/42", StagePhase.Blocked,
+                [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], text, text, text, null, DateTimeOffset.UtcNow);
+            var thread = new ChatThread
+            {
+                Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy",
+                Model = () => new("Opus 5.6 · medium"), Stage = () => stage,
+            };
+            var (view, window) = WpfThread.Chat(file.File, width: 400, height: 700, thread: thread);
+            using (window)
+            {
+                view.StatusChanged();
+                view.UpdateLayout();
+                Save(view, "narrow-stage", 400, 700);
+                foreach (var part in new[] { "■ Blocked", stage.Title, "3 of 9" })
+                {
+                    var shown = WpfThread.All<TextBlock>(view).First(t => t.IsVisible && t.Text == part);
+                    Assert.InRange(shown.ActualWidth, 30, 400);
+                    Assert.InRange(shown.TranslatePoint(new Point(shown.ActualWidth, 0), view).X, 30, 400);
+                }
+
+                var popup = StageMark.OpenDetail(view, stage);
+                try
+                {
+                    popup.Child.UpdateLayout();
+                    Assert.True(((FrameworkElement)popup.Child).ActualHeight < SystemParameters.WorkArea.Height);
+                    var scroll = WpfThread.All<ScrollViewer>(popup.Child).First();
+                    Assert.True(scroll.ScrollableHeight > 0);
+                    scroll.ScrollToEnd();
+                    scroll.UpdateLayout();
+                    var open = WpfThread.All<Button>(popup.Child).Last();
+                    Assert.InRange(open.TranslatePoint(new Point(0, open.ActualHeight), scroll).Y, 1, scroll.ActualHeight + 1);
+                }
+                finally
+                {
+                    popup.IsOpen = false;
+                }
+            }
+        });
+    }
+
+    /// <summary>The header over a terminal, 400 wide, with all it can hold: the stage keeps its state, its count and a piece of its
+    /// name, the buttons stay whole, and the meters show whole or not at all.</summary>
+    [Theory]
+    [InlineData(StagePhase.Active, 0, "▶", "Active", 400)]
+    [InlineData(StagePhase.Active, 9, "▶", "Active ⚠", 400)]
+    [InlineData(StagePhase.Blocked, 9, "■", "Blocked ⚠", 400)]
+    [InlineData(StagePhase.Active, 9, "▶", "Active · ⚠ No update for 9 days", 1400)]
+    [InlineData(StagePhase.Blocked, 9, "■", "Blocked · ⚠ No update for 9 days", 1400)]
+    public void A_tile_header_keeps_the_stage(StagePhase phase, int days, string icon, string state, int width) => WpfThread.Run(() =>
+    {
+        var mark = new StageMark(Path.Combine(Path.GetTempPath(), "reframe-no-stage.json"));
+        var header = new TileHeader("anthropic", "A thread with a long name of its own, longer than its tile", "busy", mark) { Background = (Brush)Application.Current.FindResource("surfaceBrush") };
+        header.AddPill(300).Visibility = Visibility.Visible;
+        var buttons = Enumerable.Range(0, 4).Select(_ => new Button { Style = (Style)Application.Current.FindResource("IconButton") }).ToList();
+        buttons.Add(new Button { Content = "Chat", Width = 34 });
+        buttons.ForEach(header.AddButton);
+        var meters = new UsageMeters();
+        header.AddExtra(meters.Element, whole: true);
+        meters.Show(new SessionUsage(37, 2_400_000_000, 12, []));
+        header.AddText(6).Text = @"~\projects\a folder with a long name";
+        using var window = new System.Windows.Interop.HwndSource(new System.Windows.Interop.HwndSourceParameters("header", width, 30) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = header };
+        header.UpdateLayout();
+        var titleAlone = header.Title.ActualWidth;
+        mark.Show(new ThreadStage(42, "Query planner reads the index", "https://github.com/Acme/Alpha/issues/42", phase,
+            [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], null, null, null, null, DateTimeOffset.UtcNow.AddDays(-days).AddHours(-1)));
+        header.UpdateLayout();
+        Save(header, $"header-{width}-{phase}-{days}", width, 30);
+
+        double Right(FrameworkElement e) => e.TranslatePoint(new Point(e.ActualWidth, 0), header).X;
+        TextBlock Text(string text) => WpfThread.All<TextBlock>(mark).Single(t => t.IsVisible && t.Text == text);
+        double Whole(TextBlock t) => new FormattedText(t.Text, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
+            new Typeface(t.FontFamily, t.FontStyle, t.FontWeight, t.FontStretch), t.FontSize, Brushes.Black, 1).Width;
+        foreach (var part in new[] { icon, state, "3 of 9" }) Assert.InRange(Text(part).ActualWidth, Whole(Text(part)) - 3, width);
+        Assert.InRange(Text("Query planner reads the index").ActualWidth, 24, 260);
+        Assert.InRange(header.Title.ActualWidth, 24, titleAlone);
+        Assert.True(Right(header.Title) <= mark.TranslatePoint(default, header).X);
+        Assert.True(Right(Text("3 of 9")) <= Right(mark) + 0.5);
+        Assert.All(buttons, b => Assert.True(b.ActualWidth >= 22 && Right(b) <= width && b.TranslatePoint(default, header).X >= Right(mark)));
+        Assert.Equal(width > 1000, ((FrameworkElement)meters.Element.Parent).ActualWidth > 0);
+    });
+
     static void Save(Visual what, string name, int width, int height)
     {
         if (Environment.GetEnvironmentVariable("REFRAME_PICTURES") is not { Length: > 0 } folder) return;

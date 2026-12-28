@@ -197,6 +197,7 @@ public static class StateJson
             if (p.WakeForTasks) o["wakeForTasks"] = true;
             if (p.NotifySubthreads) o["notifySubthreads"] = true;
             if (!p.WeeklyCleanup) o["weeklyCleanup"] = false;
+            if (p.LedgerFolders is { Count: > 0 } ledger) o["ledgerFolders"] = new JsonArray(ledger.Select(f => (JsonNode?)f).ToArray());
             if (p.ChatView) o["chatView"] = true;
             if (!p.WrapCode) o["wrapCode"] = false;
             if (p.ChatWidth != "comfortable") o["chatWidth"] = p.ChatWidth;

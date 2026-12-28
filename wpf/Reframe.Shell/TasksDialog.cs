@@ -17,6 +17,8 @@ sealed class TasksDialog : Window
     readonly ShellController shell;
     /// <summary>The thread whose tasks the panel shows (opened from its clock), or null for all of them.</summary>
     readonly string? threadId;
+    /// <summary>The tasks whose prompt is open, kept while the list is drawn again.</summary>
+    readonly HashSet<string> prompts = [];
     /// <summary>A question of the panel is open: losing the focus to it does not close the panel.</summary>
     bool asking;
     bool closing;
@@ -27,8 +29,9 @@ sealed class TasksDialog : Window
     static Style S(string key) => (Style)Application.Current.FindResource(key);
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
 
-    TasksDialog(Window owner, ShellController shell, string? threadId = null)
+    TasksDialog(Window owner, ShellController shell, string? threadId = null, string? taskId = null)
     {
+        if (taskId is not null) prompts.Add(taskId);
         this.shell = shell;
         this.threadId = threadId;
         Owner = owner;
@@ -98,10 +101,12 @@ sealed class TasksDialog : Window
     public static void Open(Window owner, ShellController shell) => new TasksDialog(owner, shell).ShowDialog();
 
     /// <summary>The floating panel of one thread's tasks, below <paramref name="anchor"/> (a clock), or over the window
-    /// (from the thread's menu).</summary>
-    public static void OpenFor(Window owner, ShellController shell, string threadId, FrameworkElement? anchor)
+    /// (from the thread's menu), with the prompt of <paramref name="taskId"/> open.</summary>
+    public static void OpenFor(Window owner, ShellController shell, string threadId, FrameworkElement? anchor, string? taskId = null)
     {
-        var panel = new TasksDialog(owner, shell, threadId);
+        var panel = new TasksDialog(owner, shell, threadId, taskId);
+        if (taskId is not null)
+            panel.Loaded += (_, _) => panel.list.Children.OfType<FrameworkElement>().FirstOrDefault(r => r.Tag as string == taskId)?.BringIntoView();
         if (anchor is null)
         {
             panel.Show();
@@ -135,12 +140,16 @@ sealed class TasksDialog : Window
         if (threadId is null) import.IsEnabled = shell.CodexTasks().Count > 0;
     }
 
+    /// <summary>When it runs next, as the scheduler takes it: a watch whose source fails waits longer.</summary>
+    internal static DateTimeOffset? NextOf(ScheduledTask task, TaskRuns runs) =>
+        !task.Active ? null
+        : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
+        : ScheduledTasks.NextDue(task, runs);
+
     UIElement Row(ScheduledTask task)
     {
         var runs = ScheduledTasks.ReadRuns(ShellController.TasksDir, task.Id);
-        var next = !task.Active ? null
-            : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
-            : ScheduledTasks.NextDue(task, runs);
+        var next = NextOf(task, runs);
         var when = shell.IsRunPending(task.Id) ? (task.IsWatch ? "new items waiting for its thread" : "run waiting for its thread")
             : !task.Active ? "paused"
             : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs";
@@ -171,13 +180,13 @@ sealed class TasksDialog : Window
         {
             Text = task.Prompt, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, MaxHeight = 220,
             Background = B("bgBrush"), Foreground = B("textBrush"), BorderBrush = B("borderBrush"), Padding = new Thickness(8, 6, 8, 6),
-            FontSize = 12, Margin = new Thickness(0, 6, 0, 0), Visibility = Visibility.Collapsed,
+            FontSize = 12, Margin = new Thickness(0, 6, 0, 0), Visibility = prompts.Contains(task.Id) ? Visibility.Visible : Visibility.Collapsed,
         };
         AutomationProperties.SetName(prompt, $"Prompt of {task.Name}");
-        var showPrompt = new TextBlock { Style = S("Text12"), Foreground = B("accentBrush"), Text = "Show prompt", Cursor = Cursors.Hand, Margin = new Thickness(0, 4, 0, 0), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left };
+        var showPrompt = new TextBlock { Style = S("Text12"), Foreground = B("accentBrush"), Text = prompts.Contains(task.Id) ? "Hide prompt" : "Show prompt", Cursor = Cursors.Hand, Margin = new Thickness(0, 4, 0, 0), Background = Brushes.Transparent, HorizontalAlignment = HorizontalAlignment.Left };
         showPrompt.MouseLeftButtonUp += (_, _) =>
         {
-            var open = prompt.Visibility != Visibility.Visible;
+            var open = prompts.Add(task.Id) || !prompts.Remove(task.Id);
             prompt.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             showPrompt.Text = open ? "Hide prompt" : "Show prompt";
         };
@@ -209,7 +218,7 @@ sealed class TasksDialog : Window
         DockPanel.SetDock(actions, Dock.Right);
         row.Children.Add(actions);
         row.Children.Add(info);
-        return new Border { Child = row, BorderBrush = B("borderBrush"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 8), Margin = new Thickness(0, 0, 0, 8) };
+        return new Border { Tag = task.Id, Child = row, BorderBrush = B("borderBrush"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 0, 0, 8), Margin = new Thickness(0, 0, 0, 8) };
     }
 
     /// <summary>A tidy tooltip for a long text: wrapped, at most 420 wide, cut after about eight lines.</summary>

@@ -1,6 +1,7 @@
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
@@ -28,11 +29,7 @@ public partial class MainWindow
         disk.Inputs = () =>
         {
             var runtime = Environment.GetEnvironmentVariable("REFRAME_RUNTIME") is { Length: > 0 } r ? r : Path.GetTempPath();
-            var places = new DiskPlaces(home, Antigravity.Home(), runtime, Path.Combine(HostFiles.HostDir(App.ProfileDir), "scratch-owners.json"));
-            var threads = state.Sessions.Values
-                .Select(s => new DiskThreadInfo(s.Id, s.ClaudeSessionId, StateValues.SessionLabel(s.Name, s.ClaudeName, s.Cwd), s.Lifecycle, s.Launch.Provider))
-                .ToList();
-            return (places, threads);
+            return (new DiskPlaces(home, Antigravity.Home(), runtime, shell.LedgerPlaces()), shell.DiskThreads());
         };
         disk.CanShow = CanShow;
         disk.TidyUp = shell.CleanupRoundAsync;
@@ -64,6 +61,32 @@ public partial class MainWindow
             ShowDisk(false);
             ShowSession(id);
         };
+    }
+
+    /// <summary>The Disk pane with a synthetic ledger: a folder in every state.</summary>
+    async Task CaptureDiskAsync(HwndSource popup, string dir)
+    {
+        const long mb = 1L << 20;
+        var now = DateTimeOffset.UtcNow;
+        var (temp, projects) = (new LedgerRoot(@"D:\Temp", true), new LedgerRoot(@"D:\Projects", false));
+        LedgerFolder Folder(LedgerRoot root, string name, string? thread, string? project, double madeDays, long bytes, double untouchedDays, string file, FolderState state, string end, long? growth) =>
+            new(root.Path + "\\" + name, root, thread is null ? null : "id-" + thread, thread, project, now.UtcDateTime.AddDays(-madeDays), bytes, now.UtcDateTime.AddDays(-untouchedDays),
+                file.Length > 0 ? FolderTerm.Parse(file) : FolderTerm.None, state, end, growth);
+        var ledger = new LedgerReport(
+        [
+            Folder(projects, "alpha-release-1.4.0", "Release notes", @"D:\Projects\Alpha", 40, 5200 * mb, 21, "until: release 1.4.0\nThe signed build, until it can be downloaded.", FolderState.Expired, "until release 1.4.0 of Acme/Alpha, which is published", 0),
+            Folder(temp, "parser-worktree", "Parser rewrite", @"D:\Projects\Alpha", 30, 2300 * mb, 16, "", FolderState.Forgotten, "disposable", 0),
+            Folder(projects, "beta-experiment", null, null, 90, 760 * mb, 3, "", FolderState.Undeclared, "", 310 * mb),
+            Folder(temp, "query-bench", "Query planner", @"D:\Projects\Beta", 2, 9400 * mb, 0, "", FolderState.Disposable, "disposable", 9400 * mb),
+            Folder(projects, "alpha", null, null, 400, 4100 * mb, 0, "The main checkout.", FolderState.Kept, "permanent", -120 * mb),
+            Folder(projects, "alpha-nightly-20261227", "Nightly builds", @"D:\Projects\Alpha", 1, 900 * mb, 1, "keep: last 3\nNightly builds to compare with.", FolderState.Kept, "the last 3 of its kind are kept", 900 * mb),
+        ], [new(temp, 118_000 * mb, 9100 * mb, true), new(projects, 64_000 * mb, 1090 * mb, true)], now.AddDays(-7));
+        // Before the page shows: without a report it would measure this computer.
+        disk.Show(new DiskReport([], ledger, now));
+        ShowDisk(true);
+        await DiagCapture.SettleAsync(Dispatcher, 500);
+        DiagCapture.Save(popup, root, dir, "disk");
+        ShowDisk(false);
     }
 
     void ShowDisk(bool show)

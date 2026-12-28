@@ -80,6 +80,10 @@ public sealed class ToolCallItem : ChatItem
     public string Name { get; init; } = "";
     /// <summary>Short text for the collapsed row (command, file path, pattern ...).</summary>
     public string Summary { get; init; } = "";
+    /// <summary>The file, address or search it is about, where <see cref="Summary"/> has only the start of it.</summary>
+    internal string? Whole { get; init; }
+    /// <summary>What it is about, in full: to open, copy and tell apart from others.</summary>
+    public string Target => Whole ?? Summary;
     /// <summary>The whole command or input, to read: a command first, then the other values by name.</summary>
     public string Input { get; init; } = "";
     /// <summary>For an edit or a write: the changed lines, each starting with "-" (removed) or "+" (added); empty for other calls.</summary>
@@ -452,6 +456,7 @@ public sealed class TranscriptModel
                         Id = id,
                         Name = Str(block, "name") ?? "(tool)",
                         Summary = block.TryGetProperty("input", out var input) ? Summarize(input) : "",
+                        Whole = WholeTarget(input, SummaryKeys),
                         Input = InputText(input),
                         Diff = diff.Lines,
                         Added = diff.Added,
@@ -518,7 +523,7 @@ public sealed class TranscriptModel
                         var call = new ToolCallItem
                         {
                             Uuid = uuid, Timestamp = ts, Id = $"agy-{step}-{i++}", Name = AgyTools.GetValueOrDefault(name, name),
-                            Summary = AgySummary(args), Input = InputText(args), Diff = diff.Lines, Added = diff.Added, Removed = diff.Removed,
+                            Summary = AgySummary(args), Whole = WholeTarget(args, AgySummaryKeys), Input = InputText(args), Diff = diff.Lines, Added = diff.Added, Removed = diff.Removed,
                         };
                         if (calls.TryGetValue(call.Id, out var before))
                         {
@@ -556,7 +561,7 @@ public sealed class TranscriptModel
             if (Str(args, key) is { Length: > 0 } s)
             {
                 s = s.Replace("\r", " ").Replace("\n", " ");
-                return s.Length > 200 ? s[..200] + "..." : s;
+                return s.Length > SummaryLength ? s[..SummaryLength] + "..." : s;
             }
         return Summarize(args);
     }
@@ -652,6 +657,16 @@ public sealed class TranscriptModel
 
     static readonly string[] SummaryKeys = { "command", "file_path", "notebook_path", "path", "pattern", "url", "query", "description", "prompt" };
 
+    /// <summary>The target of a call when its summary is cut; a command or a prompt is no target.</summary>
+    static string? WholeTarget(JsonElement input, string[] keys)
+    {
+        if (input.ValueKind != JsonValueKind.Object || keys.FirstOrDefault(k => !string.IsNullOrWhiteSpace(Str(input, k))) is not { } key) return null;
+        if (key.ToLowerInvariant() is "command" or "commandline" or "prompt" or "description" or "pattern") return null;
+        return Str(input, key) is { Length: > SummaryLength } whole ? whole.Replace('\r', ' ').Replace('\n', ' ') : null;
+    }
+
+    const int SummaryLength = 200;
+
     static string Summarize(JsonElement input)
     {
         string text = "";
@@ -669,7 +684,7 @@ public sealed class TranscriptModel
             text = input.GetString() ?? "";
         }
         text = text.Replace("\r", " ").Replace("\n", " ");
-        return text.Length > 200 ? text.Substring(0, 200) + "..." : text;
+        return text.Length > SummaryLength ? text[..SummaryLength] + "..." : text;
     }
 
     /// <summary>A call's whole input as text: a command first and without its name, then each value under its name.</summary>

@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -11,7 +9,7 @@ namespace Reframe.Shell.Core;
 public sealed record StageRecords(IReadOnlyList<string> Repositories, IReadOnlyDictionary<string, string> Owners);
 
 /// <summary>Fields parsed from an issue body's <c>## Current state</c> section.</summary>
-public sealed record StageState(string? Next, string? WaitingFor, DateTimeOffset? Updated);
+public sealed record StageState(string? Next, string? WaitingFor, DateTimeOffset? Updated, string? Done = null, string? Ci = null);
 
 /// <summary>An active or blocked stage issue shown in the Stages pane.</summary>
 public sealed record StageItem(
@@ -22,7 +20,13 @@ public sealed record StageItem(
     string? Next,
     string? WaitingFor,
     DateTimeOffset LastUpdated,
-    string? OwnerThreadId);
+    string? OwnerThreadId,
+    int Met = 0,
+    int Criteria = 0)
+{
+    /// <summary>"3 of 8", or null for an issue without criteria.</summary>
+    public string? Count => StageBoard.CountText(Met, Criteria);
+}
 
 /// <summary>An open bug issue listed under a repository.</summary>
 public sealed record StageBug(int Number, string Title, string Url);
@@ -58,8 +62,6 @@ public static partial class StageBoard
     public static readonly TimeSpan StaleAfter = TimeSpan.FromDays(3);
     public static readonly TimeSpan GhTimeout = TimeSpan.FromSeconds(20);
     public const int MaxConcurrency = 3;
-    const int StdoutCap = 4 * 1024 * 1024;
-    const int StderrCap = 4 * 1024;
 
     public const string GraphQlQuery = """
         query($owner: String!, $name: String!) {
@@ -167,45 +169,17 @@ public static partial class StageBoard
         return new StageRecords(sorted, owners);
     }
 
-    /// <summary>Extracts <c>**Next:**</c>, <c>**Waiting for:**</c> and <c>**Updated:**</c> from the
+    /// <summary>Extracts <c>**Next:**</c>, <c>**Waiting for:**</c>, <c>**Updated:**</c>, <c>**Done:**</c> and <c>**CI:**</c> from the
     /// <c>## Current state</c> section outside code fences (CRLF or LF).</summary>
     public static StageState ParseState(string? body)
     {
-        if (string.IsNullOrEmpty(body)) return new StageState(null, null, null);
-        char fenceChar = '\0';
-        var fenceLen = 0;
         var inSection = false;
-        string? next = null;
-        string? waitingFor = null;
+        string? next = null, waitingFor = null, done = null, ci = null;
         DateTimeOffset? updated = null;
 
-        foreach (var raw in body.Split('\n'))
+        foreach (var line in OutsideFences(body))
         {
-            var line = raw.TrimEnd('\r');
             var trimmed = line.Trim();
-            if (trimmed.Length > 0 && (trimmed[0] == '`' || trimmed[0] == '~'))
-            {
-                var ch = trimmed[0];
-                var run = 0;
-                while (run < trimmed.Length && trimmed[run] == ch) run++;
-                if (fenceChar != '\0')
-                {
-                    if (fenceChar == ch && run >= fenceLen && trimmed[run..].Trim().Length == 0)
-                    {
-                        fenceChar = '\0';
-                        fenceLen = 0;
-                    }
-                    continue;
-                }
-                if (run >= 3 && (ch == '~' || !trimmed[run..].Contains('`')))
-                {
-                    fenceChar = ch;
-                    fenceLen = run;
-                    continue;
-                }
-            }
-            if (fenceChar != '\0') continue;
-
             var leadingSpaces = 0;
             while (leadingSpaces < line.Length && line[leadingSpaces] == ' ') leadingSpaces++;
             var afterSpaces = line[leadingSpaces..];
@@ -223,6 +197,8 @@ public static partial class StageBoard
                 {
                     case "Next": next = value; break;
                     case "Waiting for": waitingFor = value; break;
+                    case "Done": done = value; break;
+                    case "CI": ci = value; break;
                     case "Updated":
                         if (DateTimeOffset.TryParseExact(value, "yyyy-MM-dd HH:mm 'UTC'", CultureInfo.InvariantCulture,
                             DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
@@ -232,7 +208,7 @@ public static partial class StageBoard
             }
         }
 
-        return new StageState(next, waitingFor, updated);
+        return new StageState(next, waitingFor, updated, done, ci);
     }
 
     static bool TryParseField(string line, out string key, out string value)
@@ -287,8 +263,10 @@ public static partial class StageBoard
                         ? NullIfEmpty(Str(msEl, "title")) : null;
                     if (HasLabel(node, "stage:blocked")) alsoBlocked.Add(number);
                     var state = ParseState(Str(node, "body"));
+                    var criteria = ParseCriteria(Str(node, "body"));
                     items.Add(new StageItem(number, Str(node, "title"), Str(node, "url"), milestone, state.Next, state.WaitingFor,
-                        state.Updated ?? ParseIso(Str(node, "updatedAt")), FindOwner(owners, nameWithOwner, repo, number)));
+                        state.Updated ?? ParseIso(Str(node, "updatedAt")), FindOwner(owners, nameWithOwner, repo, number),
+                        criteria.Count(c => c.Met), criteria.Count));
                 }
                 return items;
             }
@@ -465,65 +443,10 @@ public static partial class StageBoard
         var slash = repo.IndexOf('/');
         var owner = repo[..slash];
         var name = repo[(slash + 1)..];
-        var info = new ProcessStartInfo("gh")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        foreach (var arg in GraphQlArgs(owner, name)) info.ArgumentList.Add(arg);
-
-        ct.ThrowIfCancellationRequested();
-        Process? process;
-        try
-        {
-            process = Process.Start(info);
-        }
-        catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
-        {
-            return new StageRepoResult(null, GhProblem(null, e.Message));
-        }
-        if (process is null) return new StageRepoResult(null, GhProblem(null, ""));
-
-        using (process)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // Stopped where the cancellation is asked for, as nothing goes on after it when reframe quits.
-            using var stop = timeout.Token.Register(() => Stop(process));
-            process.StandardInput.Close();
-            var stdoutTask = ReadCappedAsync(process.StandardOutput, StdoutCap);
-            var stderrTask = ReadCappedAsync(process.StandardError, StderrCap);
-            timeout.CancelAfter(GhTimeout);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                if (ct.IsCancellationRequested) throw;
-                return new StageRepoResult(null, GhProblem(null, "", timedOut: true));
-            }
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            if (process.ExitCode != 0) return new StageRepoResult(null, GhProblem(process.ExitCode, stderr));
-            return ParseGraphQl(repo, stdout, owners);
-        }
-    }
-
-    static void Stop(Process process)
-    {
-        try
-        {
-            process.Kill(entireProcessTree: true);
-        }
-        catch (Exception e) when (e is InvalidOperationException or Win32Exception or AggregateException)
-        {
-            // It ended by itself.
-        }
+        var answer = await ToolProcess.RunAsync("gh", GraphQlArgs(owner, name), GhTimeout, ct);
+        return answer.ExitCode == 0
+            ? ParseGraphQl(repo, answer.Output, owners)
+            : new StageRepoResult(null, GhProblem(answer.ExitCode, answer.Error, answer.TimedOut));
     }
 
     /// <summary>A file the host may replace meanwhile: reading it must not make that fail.</summary>
@@ -532,19 +455,5 @@ public static partial class StageBoard
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
-    }
-
-    static async Task<string> ReadCappedAsync(StreamReader reader, int cap)
-    {
-        var sb = new StringBuilder();
-        var buffer = new char[4096];
-        int read;
-        while ((read = await reader.ReadAsync(buffer, 0, buffer.Length)) > 0)
-        {
-            var room = cap - sb.Length;
-            if (room <= 0) continue;
-            sb.Append(buffer, 0, Math.Min(read, room));
-        }
-        return sb.ToString();
     }
 }

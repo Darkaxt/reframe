@@ -152,7 +152,7 @@ public class TranscriptImagesTests
 
             var groups = ThreadFiles.Measure(dir, "s3");
             Assert.Equal(["Transcript", ThreadFiles.MovedImages, ThreadFiles.ArchivedLines], groups.Select(g => g.Name));
-            var report = new DiskReport([new DiskThread(new DiskThreadInfo("t", "s3", "T", "ended", "claude"), groups, [])], [], DateTimeOffset.Now);
+            var report = new DiskReport([new DiskThread(new DiskThreadInfo("t", "s3", "T", "ended", "claude"), groups, [])], LedgerReport.Empty, DateTimeOffset.Now);
             Assert.Equal(moved.BytesBefore - moved.BytesAfter, report.SavedBytes);
             Assert.Equal(groups[1].Bytes + groups[2].Bytes, report.MovedBytes);
 

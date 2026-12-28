@@ -82,6 +82,7 @@ public partial class MainWindow
         if (!Writable || !Settings.Apply(state.Preferences, patch)) return false;
         shell.FollowDefaults(before);
         Saved();
+        if (patch.LedgerFolders is not null) shell.WriteLedgerRoots();
         // The terminals take the new text size at once (S6's path for a saved size).
         if (patch.FontSize is not null) FontSizeLoaded();
         PreferencesApplied?.Invoke(state.Preferences);

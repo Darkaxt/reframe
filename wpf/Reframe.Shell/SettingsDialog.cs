@@ -272,6 +272,8 @@ sealed class SettingsDialog
         Add(Check(T("settings.weeklyCleanup"), p.WeeklyCleanup, v => Set(new PreferencesPatch { WeeklyCleanup = v })));
         AddHint(T("settings.weeklyCleanupHint"));
 
+        BuildLedger(p);
+
         Add(Check(T("inline.notifySubthreads"), p.NotifySubthreads, v => Set(new PreferencesPatch { NotifySubthreads = v })));
         AddHint(T("inline.notifySubthreadsHint"));
     }
@@ -634,6 +636,42 @@ sealed class SettingsDialog
         ThreadSection(T("settings.excluded"), T("settings.excludedRemoveAll"), T("settings.excludedHint"), T("settings.excludedNone"), T("settings.excludedRemove"),
             [.. excluded.Select(x => (x.ClaudeSessionId, x.Label, x.Cwd, T("settings.excludedAt", ("date", RelativeTime.Exact(x.ExcludedAt)))))],
             context.Unexclude);
+
+    string? ledgerRefusal;
+
+    /// <summary>The roots of the Disk page's ledger: the Temp folders, then those added, each with Remove.</summary>
+    void BuildLedger(Preferences p)
+    {
+        var added = p.LedgerFolders ?? [];
+        Add(Row(T("settings.ledger"), Button(T("settings.ledgerAdd"), () =>
+        {
+            if (context.Capture) return;
+            var dialog = new Microsoft.Win32.OpenFolderDialog();
+            if (dialog.ShowDialog(Window.GetWindow(Frame)) != true) return;
+            ledgerRefusal = LedgerRoots.Refusal(dialog.FolderName, added);
+            if (ledgerRefusal is null) Set(new PreferencesPatch { LedgerFolders = [.. added, dialog.FolderName] });
+            else Refresh();
+        })));
+        if (ledgerRefusal is { } refusal)
+        {
+            var said = Hint(refusal);
+            said.FontWeight = FontWeights.SemiBold;
+            Add(said, 6);
+            ledgerRefusal = null;
+        }
+        foreach (var root in LedgerRoots.All(added))
+        {
+            var row = new DockPanel();
+            FrameworkElement right = root.Temp ? Hint(T("settings.ledgerAlways"))
+                : Button(T("settings.ledgerRemove"), () => Set(new PreferencesPatch { LedgerFolders = [.. added.Where(a => a != root.Path)] }));
+            System.Windows.Automation.AutomationProperties.SetName(right, $"{T("settings.ledgerRemove")} {root.Path}");
+            DockPanel.SetDock(right, Dock.Right);
+            row.Children.Add(right);
+            row.Children.Add(new TextBlock { Text = root.Path, VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis, ToolTip = root.Path });
+            Add(row, 6);
+        }
+        AddHint(T("settings.ledgerHint"));
+    }
 
     void ChooseArchiveRoot()
     {

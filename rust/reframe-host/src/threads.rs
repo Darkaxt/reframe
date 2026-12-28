@@ -165,26 +165,7 @@ fn answer_with_pending(
         }
         "ping" => json!({}),
         "tools/list" => {
-            let mut tools = vec![
-                tool(catalog(tasks).as_ref()),
-                message_tool(),
-                wake_tool(),
-                read_tool(),
-                close_tool(),
-                move_tool(),
-                rename_tool(),
-                goal_tool(),
-                model_tool(),
-            ];
-            if tasks.is_some() {
-                tools.push(list_tool());
-                tools.push(inbox_tool());
-                tools.push(crate::worker::tool());
-                tools.push(crate::audit::tool());
-                tools.push(crate::stage::tool());
-                tools.extend(tasks::tools());
-            }
-            json!({ "tools": tools })
+            json!({ "tools": tool_list(tasks) })
         }
         "tools/call" if message["params"]["name"] == "open_thread" => {
             call(&message["params"]["arguments"], catalog(tasks).as_ref(), post)
@@ -271,6 +252,9 @@ fn answer_with_pending(
             }
             None => text_result(true, "Reframe gave this thread no audit ledger."),
         },
+        "tools/call" if message["params"]["name"] == "thread_facts" => {
+            crate::thread_facts::call_mcp(tasks, &message["params"]["arguments"])
+        }
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
             None => text_result(true, "Reframe gave this thread no thread list."),
@@ -290,6 +274,30 @@ fn answer_with_pending(
         }
     };
     Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+}
+
+fn tool_list(tasks: Option<&Tasks>) -> Vec<Value> {
+    let mut tools = vec![
+        tool(catalog(tasks).as_ref()),
+        message_tool(),
+        wake_tool(),
+        read_tool(),
+        close_tool(),
+        move_tool(),
+        rename_tool(),
+        goal_tool(),
+        model_tool(),
+    ];
+    if tasks.is_some() {
+        tools.push(list_tool());
+        tools.push(inbox_tool());
+        tools.push(crate::worker::tool());
+        tools.push(crate::audit::tool());
+        tools.push(crate::stage::tool());
+        tools.push(crate::thread_facts::tool());
+        tools.extend(tasks::tools());
+    }
+    tools
 }
 
 /// The models the subscriptions offer, as the shell last found them (ModelCatalog.cs writes `models.json` beside the

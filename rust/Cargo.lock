@@ -358,6 +358,7 @@ name = "reframe-host"
 version = "0.10.1"
 dependencies = [
  "getrandom 0.3.4",
+ "memchr",
  "notify",
  "proptest",
  "reframe-conpty",

@@ -15,6 +15,7 @@ mod reminder;
 mod tests;
 mod update;
 
+pub(crate) use checkpoint::latest as latest_agy_checkpoint;
 pub(crate) use recall::Recall;
 
 use std::collections::{BTreeMap, HashMap};
@@ -475,6 +476,7 @@ fn copy_cache(entry: &mut Record, refreshed: Record) {
     entry.title = refreshed.title;
     entry.url = refreshed.url;
     entry.open = refreshed.open;
+    entry.closed = refreshed.closed;
     entry.blocked = refreshed.blocked;
     entry.private = refreshed.private;
     entry.body = refreshed.body;
