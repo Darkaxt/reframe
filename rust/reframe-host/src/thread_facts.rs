@@ -156,7 +156,7 @@ impl ThreadFacts {
                     None,
                     DEFAULT_HOURS,
                     now_ms,
-                    &reframe_conpty::local_offset_minutes,
+                    &host_local_offset,
                 );
                 notes.push(facts);
                 notes.extend(build_agy_management_notes(&self.profile, id, cwd));
@@ -244,7 +244,7 @@ impl ThreadFacts {
                 period_start: snapshot.period_start.as_ref(),
                 attached_skills: &attached_checked,
                 unlabelled_must_invoke: &unlabelled,
-                local_offset: &reframe_conpty::local_offset_minutes,
+                local_offset: &host_local_offset,
             }))
         } else {
             None
@@ -486,8 +486,12 @@ pub(crate) fn call(tasks: &Tasks, arguments: &Value) -> Result<String, String> {
         &tasks.session_id,
         arguments,
         tasks::now_ms(),
-        &reframe_conpty::local_offset_minutes,
+        &host_local_offset,
     )
+}
+
+fn host_local_offset(ms: i64) -> i32 {
+    reframe_conpty::local_offset_minutes(ms).unwrap_or(0)
 }
 
 fn call_at(

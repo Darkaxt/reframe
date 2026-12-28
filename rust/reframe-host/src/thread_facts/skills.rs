@@ -341,20 +341,16 @@ fn parse_metadata_block(lines: &[&str], mut i: usize, fm: &mut Frontmatter) -> u
 }
 
 fn parse_inline_list_or_scalar(val: &str) -> Vec<String> {
-    if let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
-        inner
-            .split(',')
-            .map(|item| unquote(item.trim()))
-            .filter(|s| !s.is_empty())
-            .collect()
-    } else {
-        let v = unquote(val);
-        if v.is_empty() {
-            Vec::new()
-        } else {
-            vec![v]
-        }
-    }
+    let inner = val
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .map(str::to_owned)
+        .unwrap_or_else(|| unquote(val));
+    inner
+        .split(',')
+        .map(|item| unquote(item.trim()))
+        .filter(|s| !s.is_empty())
+        .collect()
 }
 
 fn parse_block_list(lines: &[&str], mut i: usize, parent_indent: usize) -> (Vec<String>, usize) {
@@ -478,13 +474,13 @@ pub(crate) fn management_skills_for_role<'a>(skills: &'a HashMap<String, SkillDo
     out
 }
 
-/// Returns names of unlabelled skills whose description says they must be invoked, sorted by name.
-pub(crate) fn unlabelled_must_invoke(skills: &HashMap<String, SkillDoc>) -> Vec<String> {
-    let mut out: Vec<String> = skills
+/// Returns `(name, path)` of unlabelled skills whose description says they must be invoked, sorted by name.
+pub(crate) fn unlabelled_must_invoke(skills: &HashMap<String, SkillDoc>) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = skills
         .values()
         .filter(|doc| doc.unlabelled_must_invoke)
-        .map(|doc| doc.name.clone())
+        .map(|doc| (doc.name.clone(), doc.path.clone()))
         .collect();
-    out.sort_by_key(|a| a.to_ascii_lowercase());
+    out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
     out
 }

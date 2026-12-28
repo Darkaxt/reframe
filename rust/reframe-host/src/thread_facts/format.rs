@@ -1,5 +1,7 @@
 //! Formatting of the thread-facts note, warning line, and management-skill delivery payloads.
 
+use std::path::PathBuf;
+
 use super::role::ThreadIdentity;
 use super::skills::{AttachedStatus, SkillDoc};
 use super::transcript::PeriodStart;
@@ -29,7 +31,7 @@ pub(crate) struct FactsInput<'a> {
     pub counting_since_ms: Option<i64>,
     pub period_start: Option<&'a PeriodStart>,
     pub attached_skills: &'a [(String, AttachedStatus)],
-    pub unlabelled_must_invoke: &'a [String],
+    pub unlabelled_must_invoke: &'a [(String, PathBuf)],
     pub local_offset: &'a dyn Fn(i64) -> i32,
 }
 
@@ -127,23 +129,37 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
     parts.push(
         "Operative skills are known by name and must be read in full before the first work in their field after a compaction, also when an old copy is attached.".to_owned(),
     );
-    if !input.unlabelled_must_invoke.is_empty() {
-        let names = join_capped(input.unlabelled_must_invoke, 160);
-        parts.push(format!("Unlabelled skills (treated as operative): {names}."));
+    let mut extra_lines: Vec<String> = Vec::new();
+    for (name, path) in input.unlabelled_must_invoke {
+        let p = path.to_string_lossy().replace('\\', "/");
+        extra_lines.push(format!(
+            "Unlabelled skill {name} ({p}): read in full before any work it covers."
+        ));
     }
 
     let warning = build_warning(input.compaction_count, input.hours, start_pct);
+    if let Some(w) = warning {
+        extra_lines.push(w);
+    }
     let mut main = format!("{}]", parts.join(" "));
-    let warning_len = warning.as_ref().map_or(0, |w| w.chars().count() + 1);
-    let main_budget = FACTS_NOTE_LIMIT.saturating_sub(warning_len);
+    let suffix = if extra_lines.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", extra_lines.join("\n"))
+    };
+    let main_budget = FACTS_NOTE_LIMIT.saturating_sub(suffix.chars().count());
     if main.chars().count() > main_budget && main_budget > 20 {
         let mut trimmed: String = main.chars().take(main_budget - 2).collect();
         trimmed.push_str("…]");
         main = trimmed;
     }
-    match warning {
-        Some(w) => format!("{main}\n{w}"),
-        None => main,
+    let combined = format!("{main}{suffix}");
+    if combined.chars().count() <= FACTS_NOTE_LIMIT {
+        combined
+    } else {
+        let mut cut: String = combined.chars().take(FACTS_NOTE_LIMIT - 1).collect();
+        cut.push('…');
+        cut
     }
 }
 
@@ -217,13 +233,19 @@ fn build_warning(compactions: usize, hours: u64, start_pct: Option<u64>) -> Opti
     ))
 }
 
-/// Formats a management skill for a Claude Code hook entry: inline text when it fits within [`CLAUDE_HOOK_TEXT_LIMIT`],
-/// otherwise a pointer to read the file in full.
+/// Formats a management skill for a Claude Code hook entry: inline text when it fits within [`CLAUDE_HOOK_TEXT_LIMIT`]
+/// characters (including the heading line naming the skill and its absolute folder), otherwise a pointer naming the
+/// file to read in full before any other work.
 pub(crate) fn render_claude_management_skill(skill: &SkillDoc) -> String {
     let path = skill.path.to_string_lossy().replace('\\', "/");
+    let folder = skill
+        .path
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| path.clone());
     let heading = format!(
-        "[Reframe: management skill {} ({}) — {}]\n",
-        skill.name, skill.hash8, path
+        "[Reframe: management skill {} ({}) — folder: {}]\n",
+        skill.name, skill.hash8, folder
     );
     let full = format!("{heading}{}", skill.raw);
     if full.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT {

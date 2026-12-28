@@ -195,13 +195,21 @@ fn resolves_roles_for_manager_moved_up_auditor_worker_and_unknown() {
 fn parses_skill_metadata_roles_and_respects_10000_char_limit_and_role_isolation() {
     let dir = TempDir::new("skills");
     dir.write(
-        "user/mgr-inline/SKILL.md",
-        "---\nname: mgr-inline\ndescription: Manager rules\nmetadata:\n  kind: management\n  roles: [manager, service]\n---\nShort body.\n",
+        "user/mgr-only/SKILL.md",
+        "---\nname: mgr-only\ndescription: Manager rules\nmetadata:\n  kind: management\n  roles: \"manager\"\n---\nShort body.\n",
     );
     dir.write(
-        "user/mgr-block/SKILL.md",
+        "user/shared-mgmt/SKILL.md",
+        "---\nname: shared-mgmt\ndescription: Shared rules\nmetadata:\n  kind: management\n  roles: \"manager, service, reviewer\"\n---\nShared body.\n",
+    );
+    dir.write(
+        "user/auditor-only/SKILL.md",
+        "---\nname: auditor-only\ndescription: Auditor rules\nmetadata:\n  kind: management\n  roles: \"auditor\"\n---\nAudit body.\n",
+    );
+    dir.write(
+        "user/mgr-oversized/SKILL.md",
         &format!(
-            "---\nname: mgr-block\ndescription: Huge manager guide\nmetadata:\n  kind: management\n  roles:\n    - manager\n---\n{}\n",
+            "---\nname: mgr-oversized\ndescription: Huge manager guide\nmetadata:\n  kind: management\n  roles: \"manager, service\"\n---\n{}\n",
             "a".repeat(CLAUDE_HOOK_TEXT_LIMIT + 200)
         ),
     );
@@ -216,36 +224,59 @@ fn parses_skill_metadata_roles_and_respects_10000_char_limit_and_role_isolation(
         cwd: None,
     };
     let all = load_all(&roots);
-    assert_eq!(unlabelled_must_invoke(&all), vec!["unlabelled".to_owned()]);
+    let unlabelled = unlabelled_must_invoke(&all);
+    assert_eq!(unlabelled.len(), 1);
+    assert_eq!(unlabelled[0].0, "unlabelled");
+    assert!(unlabelled[0].1.ends_with("unlabelled/SKILL.md") || unlabelled[0].1.ends_with(r"unlabelled\SKILL.md"));
 
-    // Manager gets both management skills; worker gets neither (C16).
-    let mgr_skills = management_skills_for_role(&all, Role::Manager);
-    assert_eq!(mgr_skills.len(), 2);
+    // Role filtering (C16): manager gets 3, service gets 2, reviewer gets 1, auditor gets 1, worker gets 0.
+    assert_eq!(management_skills_for_role(&all, Role::Manager).len(), 3);
+    assert_eq!(management_skills_for_role(&all, Role::Service).len(), 2);
+    assert_eq!(management_skills_for_role(&all, Role::Reviewer).len(), 1);
+    assert_eq!(management_skills_for_role(&all, Role::Auditor).len(), 1);
     assert!(management_skills_for_role(&all, Role::Worker).is_empty());
-    assert!(management_skills_for_role(&all, Role::Reviewer).is_empty());
 
-    // Inline fits in 10,000 chars; oversized becomes a pointer naming the file.
-    let small = render_claude_management_skill(all.get("mgr-inline").unwrap());
+    // Inline fits in 10,000 chars and includes the skill's folder; oversized becomes a pointer naming the file.
+    let small = render_claude_management_skill(all.get("mgr-only").unwrap());
     assert!(small.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT);
+    assert!(small.contains("folder:"));
+    assert!(small.contains("mgr-only"));
     assert!(small.contains("Short body."));
 
-    let huge = render_claude_management_skill(all.get("mgr-block").unwrap());
+    // Multibyte characters count as characters, not bytes, for the 10,000 limit.
+    let multibyte = parse_skill(
+        &format!(
+            "---\nname: mb\nmetadata:\n  kind: management\n  roles: \"manager\"\n---\n{}\n",
+            "é".repeat(5000)
+        ),
+        Path::new("/abs/skills/mb/SKILL.md"),
+        "mb",
+    )
+    .unwrap();
+    let mb_rendered = render_claude_management_skill(&multibyte);
+    assert!(mb_rendered.len() > CLAUDE_HOOK_TEXT_LIMIT, "byte length exceeds 10,000");
+    assert!(mb_rendered.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT, "char count fits");
+    assert!(mb_rendered.contains("é"));
+
+    let huge = render_claude_management_skill(all.get("mgr-oversized").unwrap());
     assert!(huge.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT);
     assert!(huge.contains("exceeds the hook text limit"));
-    assert!(huge.contains("mgr-block/SKILL.md"));
+    assert!(huge.contains("read "));
+    assert!(huge.contains("in full before any other work."));
+    assert!(huge.contains("mgr-oversized/SKILL.md"));
 
     // Current attached copy or already-delivered resume copy is not sent twice (C14).
-    let inline_doc = all.get("mgr-inline").unwrap();
+    let inline_doc = all.get("mgr-only").unwrap();
     let mut delivered = HashSet::new();
-    delivered.insert(("mgr-inline".to_owned(), inline_doc.hash8.clone()));
+    delivered.insert(("mgr-only".to_owned(), inline_doc.hash8.clone()));
     let hooks_resume = build_claude_skill_hooks(Role::Manager, "resume", &all, &[], &delivered);
-    assert_eq!(hooks_resume.len(), 1);
-    assert!(hooks_resume[0].contains("mgr-block"));
+    assert_eq!(hooks_resume.len(), 2);
+    assert!(hooks_resume.iter().all(|h| !h.contains("mgr-only")));
 
-    let attached = vec![("mgr-inline".to_owned(), AttachedStatus::Current)];
+    let attached = vec![("mgr-only".to_owned(), AttachedStatus::Current)];
     let hooks_compact = build_claude_skill_hooks(Role::Manager, "compact", &all, &attached, &HashSet::new());
-    assert_eq!(hooks_compact.len(), 1);
-    assert!(hooks_compact[0].contains("mgr-block"));
+    assert_eq!(hooks_compact.len(), 2);
+    assert!(hooks_compact.iter().all(|h| !h.contains("mgr-only")));
 }
 
 #[test]
@@ -298,17 +329,21 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
         counting_since_ms: None,
         period_start: Some(&start),
         attached_skills: &[],
-        unlabelled_must_invoke: &[],
+        unlabelled_must_invoke: &[("pipeline-x".to_owned(), PathBuf::from("/skills/pipeline-x/SKILL.md"))],
         local_offset: &utc_zero,
     });
     assert!(note.contains("146,000 of 363,000 tokens (40%)"));
     assert!(note.contains("skills 111,000 characters, summary 93,000, instructions 45,000"));
+    assert!(note.contains(
+        "Unlabelled skill pipeline-x (/skills/pipeline-x/SKILL.md): read in full before any work it covers."
+    ));
     assert!(note.contains("high context pressure"));
     assert!(note.contains("Work in small steps, save findings as you go"));
     assert!(note.chars().count() <= FACTS_NOTE_LIMIT);
 
     // Tool description is <= 400 characters.
-    let desc = tool()["description"].as_str().unwrap();
+    let schema = tool();
+    let desc = schema["description"].as_str().unwrap();
     assert!(desc.chars().count() <= 400, "tool description too long: {}", desc.len());
     assert_eq!(format_number(146_000), "146,000");
     let threads = crate::audit::read_threads(&dir.0).unwrap();
