@@ -130,6 +130,7 @@ sealed partial class ShellController
         modelsInUse.Remove(id);
         agentContexts.Remove(id);
         agentPreviews.Remove(id);
+        planNotices.Remove(id);
         searchProgress.Remove(id);
         jobNotices.Remove(id);
         taskWaits.Remove(id);

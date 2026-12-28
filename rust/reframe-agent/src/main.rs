@@ -268,7 +268,7 @@ impl Ui for Console {
     fn status(&mut self, data: Value) -> Result<(), String> {
         if matches!(
             data["kind"].as_str(),
-            Some("search" | "lsp_notice" | "lsp_diagnostics" | "lsp_result")
+            Some("plan_notice" | "search" | "lsp_notice" | "lsp_diagnostics" | "lsp_result")
         ) {
             eprintln!("{}", data["text"].as_str().unwrap_or_default());
         }
@@ -324,9 +324,11 @@ impl Ui for Console {
         }
         self.review_cancelled.get()
     }
-    fn review_finished(&mut self) {
+    fn review_finished(&mut self) -> bool {
+        let completed = !self.review_cancelled();
         self.reviewing = false;
         self.review_cancelled.set(false);
+        completed
     }
     fn interview_notice(&mut self, text: &str) {
         // Not eprintln: a closed stderr must not undo an outcome that is already saved.

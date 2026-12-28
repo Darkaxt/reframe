@@ -65,8 +65,13 @@ impl ReviewLoop {
         view: &mut Value,
         ui: &mut dyn Ui,
     ) -> Result<Option<Value>, String> {
-        if view["action"] != "review" || session.history.plan.text.is_empty() {
+        if view["action"] != "review" {
             return ui.plan_review(view.clone()).map(Some);
+        }
+        if session.history.plan.text.is_empty() {
+            let reply = ui.plan_review(view.clone())?;
+            session.active()?;
+            return Ok((reply != json!({"outcome":"invalidate"})).then_some(reply));
         }
         let settings = session
             .audit_settings()
@@ -313,6 +318,7 @@ impl Run {
             {
                 return Err("Malformed independent review".into());
             }
+            self.reviewer = self.binding.clone();
             self.last = review.clone();
             let repeated = review == findings;
             if status != "changes requested" || !revise || repeated || self.revisions >= 3 {
@@ -372,9 +378,6 @@ impl Run {
             return Err("No isolated subscription route with a verified cost ceiling for this provider".into());
         }
         let binding = json!({"project":settings::project(&session.root),"session":session.history.id.to_string(),"review":self.id,"attempt":self.attempt,"role":role,"model":model,"digest":digest(&snapshot.to_string())});
-        if !author {
-            self.reviewer = binding.clone();
-        }
         self.binding = binding.clone();
         if !ui.review_broker() && snapshot["settings"]["direct"] != true {
             return Err("No broker. Explicitly configure /plan audit-direct codex-subscription for this thread".into());
@@ -394,9 +397,7 @@ impl Run {
         }
         let view = json!({"action":"audit-preview","provider":"chatgpt","author":model,"role":role,"packet":content,"automatic":auto,"attempt":self.attempt});
         let result = Self::dispatch(session, ui, view, model, content, author, snapshot);
-        let cancelled = ui.review_cancelled();
-        ui.review_finished();
-        if cancelled {
+        if !ui.review_finished() {
             return Err("Cancelled independent review".into());
         }
         session.ensure_current(snapshot)?;

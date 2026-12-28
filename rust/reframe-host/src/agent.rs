@@ -467,9 +467,13 @@ impl Ui for Bridge {
     fn review_cancelled(&self) -> bool {
         self.review_cancel.load(Ordering::Acquire) != self.token
     }
-    fn review_finished(&mut self) {
-        self.review_cancel.store(0, Ordering::Release);
+    fn review_finished(&mut self) -> bool {
+        let completed = self
+            .review_cancel
+            .compare_exchange(self.token, 0, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok();
         let _ = self.event(json!({"kind":"review_finished","token":self.token}));
+        completed
     }
     fn review_broker(&self) -> bool {
         true

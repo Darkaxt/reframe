@@ -1,5 +1,7 @@
 //! Interactive main-session tools. OpenClaude 2fb88b8 AskUserQuestion and ExitPlanModeV2.
 use super::*;
+#[cfg(test)]
+mod tests;
 
 #[derive(Debug, PartialEq)]
 enum Decision {
@@ -329,10 +331,11 @@ impl Session {
                 self.history.plan.bind_task(self.review_task.as_ref().map(|_| args));
             }
             self.persist_plan(before, Value::Null, "agent_plan")?;
-            ui.local(message)?;
             if enter && !args.is_empty() && args != "open" {
+                ui.status(json!({"kind":"plan_notice","text":message}))?;
                 return Ok(Some(args.to_owned()));
             }
+            ui.local(message)?;
         } else if args.split_whitespace().next() == Some("open") {
             let mut view = self.plan_view("edit");
             loop {

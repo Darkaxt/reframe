@@ -924,7 +924,7 @@ impl Extensions {
             || payload["tool_input"]["file_path"] == "session://plan.md";
         let mut bytes = bounded_message(
             &Value::Object(input.clone()),
-            if interview { 512 * 1024 } else { INPUT },
+            if interview { crate::question::HOOK_BYTES } else { INPUT },
         )?;
         bytes.push(b'\n');
         let mut bash_bytes = Vec::new();

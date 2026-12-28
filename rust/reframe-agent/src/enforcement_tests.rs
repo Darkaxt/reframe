@@ -611,8 +611,13 @@ fn audit_prefix_is_a_description_and_entering_is_visible() {
         fn approve(&mut self, _: &str, _: &Value) -> bool {
             false
         }
-        fn delta(&mut self, s: &str) -> Result<(), String> {
-            self.0.push_str(s);
+        fn delta(&mut self, _: &str) -> Result<(), String> {
+            panic!("must not buffer a local result")
+        }
+        fn status(&mut self, value: Value) -> Result<(), String> {
+            if value["kind"] == "plan_notice" {
+                self.0.push_str(value["text"].as_str().unwrap());
+            }
             Ok(())
         }
     }
@@ -622,10 +627,8 @@ fn audit_prefix_is_a_description_and_entering_is_visible() {
     let mut ui = Notices(String::new());
     let mut session = planning_session(root, &path, false, None, &mut ui);
     let description = "audit-log review";
-    assert_eq!(
-        session.plan_command(description, &mut ui).unwrap().as_deref(),
-        Some(description)
-    );
+    assert!(session.turn(&format!("/plan {description}"), &mut ui).is_err());
+    assert_eq!(session.history.plan.task.as_deref(), Some(description));
     assert!(ui.0.contains("Enabled plan mode"));
 }
 #[test]

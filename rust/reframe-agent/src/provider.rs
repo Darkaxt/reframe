@@ -279,11 +279,7 @@ impl Provider {
                 &[],
             ));
         }
-        let effort = if review_login.is_some() {
-            Some("high")
-        } else {
-            self.effort.as_deref()
-        };
+        let effort = self.effort.as_deref();
         let (key, account) = match self.name.as_str() {
             "gemini" => (secret("GEMINI_API_KEY")?, String::new()),
             "anthropic" => (secret("ANTHROPIC_API_KEY")?, String::new()),

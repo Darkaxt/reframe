@@ -35,11 +35,14 @@ impl Ui for Client {
     fn review_cancelled(&self) -> bool {
         self.change == Some("late cancel") && self.captured.len() == 3
     }
+    fn review_finished(&mut self) -> bool {
+        !(self.review_cancelled() || self.change == Some("cancel at completion") && self.captured.len() == 2)
+    }
     fn review_broker(&self) -> bool {
         self.broker
     }
     fn review_seat(&self) -> Result<Option<Box<dyn ReviewSeat>>, String> {
-        if self.change == Some("busy") {
+        if self.change == Some("busy") || (self.change == Some("busy recheck") && self.captured.len() == 2) {
             return Err("Deployment pending".into());
         }
         Ok(if self.broker { Some(Box::new(Seat)) } else { None })
@@ -145,6 +148,11 @@ fn exercise(broker: bool, change: Option<&'static str>) -> (String, usize, Strin
         let record = session.history.plan.review_record.as_ref().unwrap();
         assert_eq!(record["reviewer"]["model"], "gpt-6.3-astra");
         assert_eq!(record["planDigest"], digest(&saved));
+        if matches!(change, Some("late cancel" | "busy recheck")) {
+            assert_eq!(record["reviewer"], client.captured[0]["binding"]);
+            assert_eq!(record["binding"]["attempt"], 3);
+            assert_ne!(record["binding"]["digest"], record["reviewer"]["digest"]);
+        }
         let pending = fs::read_to_string(&path)
             .unwrap()
             .lines()
@@ -190,7 +198,11 @@ fn broker_and_direct_recheck_saved_candidates_without_approving() {
 }
 #[test]
 fn recheck_denial_or_late_cancellation_preserves_findings_and_manual_choice() {
-    for (change, count, status) in [("deny recheck", 2, "Incomplete"), ("late cancel", 3, "Cancelled")] {
+    for (change, count, status) in [
+        ("deny recheck", 2, "Incomplete"),
+        ("busy recheck", 2, "Incomplete"),
+        ("late cancel", 3, "Cancelled"),
+    ] {
         let (saved, sends, report) = exercise(true, Some(change));
         assert_eq!(sends, count);
         assert_eq!(saved, "Revised 2");
@@ -199,6 +211,12 @@ fn recheck_denial_or_late_cancellation_preserves_findings_and_manual_choice() {
             "{report}"
         );
     }
+}
+#[test]
+fn cancellation_winning_at_completion_discards_the_author_candidate() {
+    let (saved, sends, report) = exercise(true, Some("cancel at completion"));
+    assert_eq!((saved.as_str(), sends), ("Initial", 2));
+    assert!(report.contains("Cancelled"));
 }
 #[test]
 fn no_send_without_permission_evidence_or_seat() {

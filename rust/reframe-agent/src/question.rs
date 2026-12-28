@@ -6,6 +6,11 @@ use std::collections::HashSet;
 const MAX_INPUT_BYTES: usize = 32 * 1024;
 /// The reference compares `content.length` of the finished result text, so this counts UTF-16 units.
 const MAX_RESULT_CHARS: usize = 100_000;
+// JSON can use up to six bytes per UTF-16 unit. Include the text-block wrapper;
+// images are counted separately and are never copied into hooks.
+pub(super) const RESULT_BYTES: usize = MAX_RESULT_CHARS * 6 + 1024;
+// Rendered response plus structured answers/notes, bounded input and hook metadata.
+pub(super) const HOOK_BYTES: usize = RESULT_BYTES * 2 + MAX_INPUT_BYTES * 3 + 65536;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewFormat {

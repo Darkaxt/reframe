@@ -63,13 +63,13 @@ impl Session {
         let initial_mode = self.history.plan.active;
         for call in calls {
             let name = permissions::canonical_name(call["name"].as_str().ok_or("Missing tool name")?);
+            let interactive = matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode");
+            // An interview ends this batch. Later LSP calls can only emit short refusals.
             let result = if self.history.plan.active != initial_mode || self.interview_boundary {
                 Err("Review the interaction result before requesting further actions".into())
             } else if self.history.plan.more_questions && name != "AskUserQuestion" {
                 Err("Ask the requested follow-up questions before doing work".into())
-            } else if matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode")
-                && (!images.blocks.is_empty() || text_left.saturating_sub(reserved) < 256 * 1024)
-            {
+            } else if interactive && (!images.blocks.is_empty() || text_left < question::RESULT_BYTES) {
                 self.interview_boundary = true;
                 Err("Request the interview in a separate batch to preserve answers and images".into())
             } else if tools.iter().any(|s| s["name"] == name) || name == "Exec" && self.direct_refusal(child).is_some()
@@ -86,7 +86,9 @@ impl Session {
             };
             let mut error = result.is_err();
             let mut content = result.unwrap_or_else(Value::String);
-            let interactive = matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode");
+            if self.interview_boundary {
+                reserved = 0;
+            }
             if name == "Read" || interactive {
                 if let Err(reason) = images.collect_read(&self.provider.name, &mut content) {
                     error = true;
@@ -104,11 +106,12 @@ impl Session {
                 }
             }
             if call["name"] == "LSP" {
-                reserved -= 65536;
+                reserved = reserved.saturating_sub(65536);
                 Self::project_language(ui, &mut content, &mut metadata, &call["id"], child)?;
             }
             let size = content.to_string().len();
             if size > text_left.saturating_sub(reserved) {
+                error = true;
                 content = json!("[Output omitted: batch transcript limit; do not repeat side effects]");
             } else {
                 text_left -= size;

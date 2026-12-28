@@ -48,6 +48,14 @@ impl Ui for Isolated {
 fn request(model: &str, content: String, author: bool) -> Value {
     json!({"model":model,"stream":true,"max_tokens":16384,"system":if author {AUTHOR}else{REVIEW},"messages":[{"role":"user","content":content}]})
 }
+fn recipient(session_provider: &Provider, model: &str, author: bool) -> Result<Provider, String> {
+    let effort = if author {
+        session_provider.effort.clone()
+    } else {
+        Some("high".into())
+    };
+    Provider::new("chatgpt", model, effort)
+}
 #[cfg(not(test))]
 pub(super) fn query(
     session: &Session,
@@ -59,7 +67,7 @@ pub(super) fn query(
 ) -> Result<Value, String> {
     session.active()?;
     let body = request(model, content, author);
-    let target = Provider::new("chatgpt", model, Some("high".into()))?;
+    let target = recipient(&session.provider, model, author)?;
     let out = target.review_dispatch(
         body,
         Isolated(session.cancel.clone()),
@@ -81,6 +89,20 @@ pub(super) fn query(
         return Err("Oversized or excluded response".into());
     }
     serde_json::from_str(&answer).map_err(|_| "Invalid structured review response".into())
+}
+#[test]
+fn spark_author_omits_reasoning_and_only_reviewer_forces_high() {
+    let spark = Provider::new("chatgpt", "codexspark", None).unwrap();
+    for (model, author, expected) in [
+        (spark.model.as_str(), true, None),
+        ("gpt-6.3-astra", false, Some("high")),
+    ] {
+        let target = recipient(&spark, model, author).unwrap();
+        let body = crate::codex::request(&request(model, "packet".into(), author), target.effort.as_deref()).unwrap();
+        assert_eq!(body["model"], model);
+        assert_eq!(body["reasoning"]["effort"].as_str(), expected);
+        assert_eq!(body.get("reasoning").is_none(), author);
+    }
 }
 #[test]
 fn isolated_packet_has_one_message_and_no_tools() {

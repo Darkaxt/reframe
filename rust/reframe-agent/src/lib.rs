@@ -100,7 +100,10 @@ pub trait Ui {
     fn review_cancelled(&self) -> bool {
         false
     }
-    fn review_finished(&mut self) {}
+    /// Claim completion before consuming the result. False means cancellation won.
+    fn review_finished(&mut self) -> bool {
+        !self.review_cancelled()
+    }
     #[cfg(test)]
     fn review_fixture(&mut self, _packet: &str, _author: bool) -> Result<Value, String> {
         Err("No synthetic reviewer configured".into())

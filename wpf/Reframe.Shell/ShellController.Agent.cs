@@ -22,6 +22,7 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<string, string> languageNotices = [];
+    readonly Dictionary<string, string> planNotices = [];
     async Task ExpireLanguageNotice(string id, string notice, int seconds)
     {
         await Task.Delay(TimeSpan.FromSeconds(seconds));
@@ -36,6 +37,7 @@ sealed partial class ShellController
     public string AgentPreview(string sessionId)
     {
         var preview = agentPreviews.GetValueOrDefault(sessionId, "");
+        if (planNotices.TryGetValue(sessionId, out var notice)) preview = notice + "\n" + preview;
         if (languageNotices.TryGetValue(sessionId, out var language)) preview += "\n" + language;
         if (searchProgress.TryGetValue(sessionId, out var progress)) preview += "\n" + progress;
         if (taskWaits.TryGetValue(sessionId, out var waiting)) preview += "\n" + waiting;
@@ -101,6 +103,7 @@ sealed partial class ShellController
         endedAt.Remove(record.Id);
         startErrors.Remove(record.Id);
         agentPreviews.Remove(record.Id);
+        planNotices.Remove(record.Id);
         jobNotices.Remove(record.Id);
         taskWaits.Remove(record.Id);
         jobResults.Remove(record.Id);
@@ -195,6 +198,7 @@ sealed partial class ShellController
             request["images"] = encoded;
         }
         agentPreviews.Remove(id);
+        planNotices.Remove(id);
         searchProgress.Remove(id);
         jobNotices.Remove(id);
         jobResults.Remove(id);
@@ -340,6 +344,9 @@ sealed partial class ShellController
             case "search":
                 var search = searchProgress.GetValueOrDefault(id, "") + (string?)data["text"] + "\n";
                 searchProgress[id] = search.Length <= 8192 ? search : search[^8192..];
+                break;
+            case "plan_notice":
+                if ((string?)data["text"] is { } planNotice) planNotices[id] = planNotice;
                 break;
             case "lsp_notice":
                 if ((string?)data["text"] is { } languageText)
