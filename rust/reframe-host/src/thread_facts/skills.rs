@@ -26,6 +26,8 @@ pub(crate) struct SkillDoc {
     pub name: String,
     pub kind: SkillKind,
     pub unlabelled_must_invoke: bool,
+    /// The folders of the projects it is for (`metadata.projects`); none: every project.
+    pub projects: Vec<PathBuf>,
     pub path: PathBuf,
     pub raw: String,
     pub body: String,
@@ -160,7 +162,7 @@ fn plugin_skill_dirs(plugins_file: &Path, cwd: Option<&Path>) -> Vec<(String, Pa
 }
 
 /// Whether `path` is `folder` or below it: `app-old` is not in `app`.
-fn is_in(path: &Path, folder: &Path) -> bool {
+pub(crate) fn is_in(path: &Path, folder: &Path) -> bool {
     let (path, folder) = (normalize_path_cmp(path), normalize_path_cmp(folder));
     path.strip_prefix(&folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -197,7 +199,8 @@ fn load_skills_dir(dir: &Path, plugin: Option<&str>, out: &mut HashMap<String, S
     }
 }
 
-/// Parses a `SKILL.md` file's frontmatter (`name`, `description`, `metadata.kind`, `metadata.roles`) and body.
+/// Parses a `SKILL.md` file's frontmatter (`name`, `description`, `metadata.kind`, `metadata.roles`,
+/// `metadata.projects`) and body.
 pub(crate) fn parse_skill(raw: &str, path: &Path, fallback_name: &str) -> Option<SkillDoc> {
     let normalized = normalize_newlines(raw);
     let (front, body) = split_frontmatter(&normalized);
@@ -219,6 +222,7 @@ pub(crate) fn parse_skill(raw: &str, path: &Path, fallback_name: &str) -> Option
         name,
         kind,
         unlabelled_must_invoke,
+        projects: parsed.projects.into_iter().map(PathBuf::from).collect(),
         path: path.to_path_buf(),
         raw: raw.to_owned(),
         body: body.to_owned(),
@@ -260,6 +264,7 @@ struct Frontmatter {
     description: String,
     kind: Option<String>,
     roles: Vec<String>,
+    projects: Vec<String>,
 }
 
 fn parse_frontmatter(front: &str) -> Frontmatter {
@@ -332,15 +337,18 @@ fn parse_metadata_block(lines: &[&str], mut i: usize, fm: &mut Frontmatter) -> u
                         }
                         i += 1;
                     }
-                    "roles" => {
-                        if !val.is_empty() {
-                            fm.roles = parse_inline_list_or_scalar(val);
-                            i += 1;
+                    "roles" | "projects" => {
+                        let (list, next_i) = if val.is_empty() {
+                            parse_block_list(lines, i + 1, indent)
                         } else {
-                            let (list, next_i) = parse_block_list(lines, i + 1, indent);
+                            (parse_inline_list_or_scalar(val), i + 1)
+                        };
+                        if key == "roles" {
                             fm.roles = list;
-                            i = next_i;
+                        } else {
+                            fm.projects = list;
                         }
+                        i = next_i;
                     }
                     _ => i += 1,
                 }

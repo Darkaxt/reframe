@@ -183,6 +183,8 @@ fn scene(profile: &Path, id: &str, docs: Vec<SkillDoc>) -> Scene {
         id: id.to_owned(),
         is_agy: false,
         identity: resolve(profile, &threads, id),
+        cwd: None,
+        opened: Default::default(),
         skills: docs.into_iter().map(|d| (d.name.to_ascii_lowercase(), d)).collect(),
         held: Default::default(),
     }
@@ -229,6 +231,49 @@ fn an_earlier_copy_is_checked_again_after_a_compaction() {
     // Once the period is under way, a current copy counts and one of the period before does not.
     assert_eq!(scene.claude_skill_hooks("resume", &old).len(), 1);
     assert_eq!(scene.claude_skill_hooks("resume", &after_boundary).len(), 2);
+}
+
+/// A project's own pipeline skill goes to the threads that work on it; the others are only told its file.
+#[test]
+fn a_projects_skill_is_given_only_where_the_thread_works_on_it() {
+    let dir = TempDir::new("projects");
+    let raw = "---\nname: atlas-pipeline\nmetadata:\n  kind: management\n  roles: \"manager\"\n  projects: \"D:/projects/atlas, D:/projects/maps\"\n---\nAtlas rules.\n";
+    let skill = || parse_skill(raw, Path::new("C:/s/atlas-pipeline/SKILL.md"), "x").unwrap();
+    let listed = raw.replace(
+        "\"D:/projects/atlas, D:/projects/maps\"",
+        "\n    - D:/projects/atlas\n    - D:/projects/maps",
+    );
+    let listed = parse_skill(&listed, Path::new("C:/s/a/SKILL.md"), "x").unwrap();
+    assert_eq!(listed.projects, skill().projects);
+    let opened = ClaudeSnapshot {
+        skills: vec![copy("atlas-pipeline", "Old rules.")],
+        ..ClaudeSnapshot::default()
+    };
+    let before = ClaudeSnapshot {
+        skills_before: opened.skills.clone(),
+        ..ClaudeSnapshot::default()
+    };
+    let nothing = ClaudeSnapshot::default();
+    for (folder, snapshot, given) in [
+        ("D:\\projects\\other", &nothing, false),
+        ("D:\\projects\\atlas-old", &nothing, false),
+        ("D:\\Projects\\Atlas\\tools", &nothing, true),
+        ("D:\\projects\\maps", &nothing, true),
+        ("D:\\projects\\other", &opened, true),
+        ("D:\\projects\\other", &before, true),
+    ] {
+        let mut scene = scene(&dir.0, "m1", vec![management("alpha", "Rules."), skill()]);
+        scene.cwd = Some(PathBuf::from(folder));
+        scene.note_opened(snapshot);
+        let hooks = scene.claude_skill_hooks("compact", snapshot);
+        assert_eq!(hooks.iter().any(|h| h.contains("Atlas rules.")), given, "{folder}");
+        assert!(hooks.iter().any(|h| h.contains("management skill alpha")));
+        let log = store::ThreadLog::default();
+        let note = scene.facts(&log, Some(snapshot), true, 24, 1_798_425_600_000, &utc_zero);
+        let named =
+            "skills to read in full before any work they cover:\n- atlas-pipeline: C:/s/atlas-pipeline/SKILL.md]";
+        assert_eq!(note.contains(named), !given, "{note}");
+    }
 }
 
 #[test]
@@ -768,15 +813,15 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
         at_compaction: true,
         skills: &[],
         unconfirmed: &[],
-        unlabelled_must_invoke: &[("pipeline-x".to_owned(), PathBuf::from("/skills/pipeline-x/SKILL.md"))],
+        read_first: &[("pipeline-x".to_owned(), PathBuf::from("/skills/pipeline-x/SKILL.md"))],
         list_file: "C:/p/m1-skills.md",
         local_offset: &utc_zero,
     });
     assert!(note.contains("146,000 tokens, 40% of the 363,000 it held when it compacted by itself"));
     assert!(note.contains("skills 111,000 characters, summary 93,000, instructions 45,000"));
-    assert!(note.contains(
-        "unlabelled skills, each read in full before any work it covers:\n- pipeline-x: /skills/pipeline-x/SKILL.md]"
-    ));
+    assert!(
+        note.contains("skills to read in full before any work they cover:\n- pipeline-x: /skills/pipeline-x/SKILL.md]")
+    );
     assert!(note.contains("high context pressure"));
     assert!(note.contains("Work in small steps, save findings as you go"));
     assert!(note.chars().count() <= FACTS_NOTE_LIMIT);
