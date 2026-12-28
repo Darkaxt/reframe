@@ -333,6 +333,9 @@ public class QuotaUseCardTests
         thread.SetApartmentState(ApartmentState.STA);
         thread.Start();
         thread.Join();
+        Assert.Null(failure);
+    }
+
     sealed class ControlledUsageSource(IOverviewSource inner) : IOverviewSource
     {
         public TaskCompletionSource<JsonNode?> First24h { get; } = new();
