@@ -462,7 +462,7 @@ fn strip_base_dir_header(text: &str) -> &str {
 }
 
 /// Returns management skills applicable to `role`, sorted by skill name.
-pub(crate) fn management_skills_for_role<'a>(skills: &'a HashMap<String, SkillDoc>, role: Role) -> Vec<&'a SkillDoc> {
+pub(crate) fn management_skills_for_role(skills: &HashMap<String, SkillDoc>, role: Role) -> Vec<&SkillDoc> {
     let mut out: Vec<&SkillDoc> = skills
         .values()
         .filter(|doc| match &doc.kind {
@@ -470,7 +470,7 @@ pub(crate) fn management_skills_for_role<'a>(skills: &'a HashMap<String, SkillDo
             SkillKind::Operative => false,
         })
         .collect();
-    out.sort_by(|a, b| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()));
+    out.sort_by_key(|a| a.name.to_ascii_lowercase());
     out
 }
 
