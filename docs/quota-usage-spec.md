@@ -18,23 +18,28 @@ use gets a ledger of its own.
 - **U1** Per UTC hour, thread and model: requests, new input, cached input, cache writes (5 minutes and 1 hour apart) and
   output tokens. A request counts once, however many lines it takes (the last line of a message id has its figures).
 - **U2** Claude and ChatGPT threads: from the transcript, its moved `history/history.jsonl` and every transcript under
-  `<session id>/subagents/` (counted for the thread they belong to). `<synthetic>` models are left out.
+  `<session id>/subagents/` (counted for the thread they belong to). `<synthetic>` models are left out. A conversation counts once wherever its files are: a thread
+  moved to another folder keeps one set of figures, and what a fork copied from its original is not counted again.
 - **U3** Gemini threads: from agy's conversation database `<agy home>/conversations/<conversation id>.db`, opened read only.
   `steps.metadata` is a protobuf: field 1.1 is the time (unix seconds); field 9 the request's use: 9.1 the model's number, 9.2
   new input, 9.3 output, 9.5 cached input. The model's name is field 1.19 of `gen_metadata.data` (its number: 1.4.1). A step without
   field 9 is no request. Windows' own `winsqlite3.dll` reads it; no new dependency.
 - **U4** Nothing is counted twice or lost when a transcript is moved to the history, rewritten or read again. A file is
-  read backwards from its end, only as far as the start of the last hour read before, and those hours are replaced.
+  read backwards from its end, only as far as the start of the last hour read before, and those hours are replaced. A compaction leaves some
+  old lines in the transcript, so one old line does not end the reading; what was moved is looked for in the history too. A file that changed
+  in another way than by growing is read again over the first reading's range.
 - **U5** A thread's use is read when it stops working and when its process ends, so a thread deleted afterwards keeps
-  its figures and its name. Everything else is brought up to date when the page asks. No polling, no watcher.
+  its figures and its name: ending a thread counts as stopping, and a deletion first has its last use read (`overview.capture`, at most 10 seconds;
+  the deletion then goes on). Everything else is brought up to date when the page asks. No polling, no watcher.
 - **U6** The first time, the last 8 days are read in the background at background priority; the answer says so meanwhile. 35 days
   are kept, in one file in the profile, written whole through a temporary file. Two hosts at once never lose each
-  other's figures. A damaged file is started again, not an error.
+  other's figures: the later reading of a file wins. A failed write is tried again. A damaged file is started again, not an error; one that cannot be
+  read just now is not taken for damaged.
 - **U7** The quota's own readings are kept: each change of a window's used share, with its time and reset, for 35 days, in the
   store the readings are already in (`usage.rs`). A reset is a reset time more than an
   hour later, or a use that fell by 2 points or more to less than half: idle threads repeat old readings, so a small fall is no reset. Within
   a window the highest reading counts, and a reading of an earlier window (its reset more than an hour before the known one) is passed over.
-- **U8** No prompt text, no account identity.
+- **U8** No prompt text, no account identity, no paths: the file's keys are the conversation's and the helper's ids.
 
 **The estimate**
 
@@ -42,15 +47,16 @@ use gets a ledger of its own.
   provider's published price ratios, per model); a window's used share divided by all units in that window gives the share per unit. The
   figure is called an estimate wherever it is shown. A model without a known price counts as its provider's regular
   top model, and the answer names it.
-- **U10** Without a reading for a window there is no percentage, only tokens. Never a zero or a guess.
+- **U10** Without a reading for a window there is no percentage, only tokens. Never a zero or a guess. Use after a window's end and before the
+  next one's start has none either. A figure that covers only a part of its hours says so ("at least 12%").
 
 **The page (WPF)**
 
 - **U11** A card "Quota use" at the top of the Overview, above the activity calendar: provider (ChatGPT, Claude, Gemini),
-  range (24 hours, 7 days, this week's window) and rows by thread or by model.
+  range (24 hours, 7 days, this week's window from its exact start) and rows by thread or by model.
 - **U12** One row per thread or model, largest first, the first ten and then "Other"; one column per hour (7 days and the
   window: per hour still, scrolled sideways, opened at the newest). A first row "All". A cell is darker the more was used; it is one
-  accent scale, so it reads without colour vision. At the right of each row its share of the weekly quota ("16%") and its share of the total.
+  accent scale for the whole card, "All" included (the same use has the same shade), so it reads without colour vision. At the right of each row its share of the weekly quota ("16%") and its share of the total.
 - **U13** A cell's tooltip and screen reader text: the row, the hour in local time, the estimated share of the quota, requests, new,
   cached and written tokens. A thread's row names its model or models; a model's row how many threads used it.
 - **U14** A row of a thread that is open shows it when clicked, as the thread cards do; a deleted one says so.
@@ -82,12 +88,18 @@ use gets a ledger of its own.
     "unknownModels": [],
     "threads": { "<thread key>": { "name": "…", "sessionId": "…", "gone": false } },
     "cells": [ { "hour": 1798416000, "thread": "<thread key>", "model": "gpt-6.3-astra", "requests": 12, "input": 1, "cached": 1,
-                 "written": 1, "output": 1, "units": 1.0, "percent": 0.4 } ] } ] }
+                 "written": 1, "output": 1, "units": 1.0, "percent": 0.4, "since": 1798417165 } ] } ] }
 ```
 
 Times are unix seconds; `hour` is the hour's start in UTC. `from` is the start of an hour. `id` is `openai`, `claude` or `gemini`.
 `window` is the weekly one, null without a reading. `percent` is the share of the weekly quota of the window the hour is in, null when unknown.
-An hour with a reset in it gives the cells after and before the reset apart (two cells of one hour, thread and model may occur; the page adds them).
+An hour with a reset in it gives the cells after and before the reset apart (two cells of one hour, thread and model may occur; the page adds them, except in "this week", which leaves out what is before the
+window's start). `since` is where the cell's part of the hour starts, left out when that is the hour itself. A window's end divides an hour in the same
+way, but only a start is listed in `resets`.
+
+`overview.capture { sessionId }` (not for observers) reads that conversation's use now and answers `{ "saved": true }` once it is written; the host goes on
+meanwhile.
+
 `sessionId` is what the page's "show this thread" uses today (the client's own conversation id).
 
 ## Plan
