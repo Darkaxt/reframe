@@ -54,6 +54,21 @@ jobs:
           path: rust/target/release/examples/fake-coordinator.exe
           if-no-files-found: error
 
+  offline-interviews:
+    if: github.ref == 'refs/heads/agent-client'
+    needs: rust
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - run: ./maintenance/Build-InterviewFixture.ps1
+        shell: pwsh
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: offline-interviews-test-only
+          path: ${{ runner.temp }}/interview-fixture/
+          if-no-files-found: error
+          retention-days: 2
+
   # The native WPF shell (wpf/): a client of the same PTY host, and since the cutover (S14) the release's app.
   # Its tests start the real Rust host (the rust job's artifact) once: start, welcome, primary attach.
   wpf:

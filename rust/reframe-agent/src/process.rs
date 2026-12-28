@@ -536,10 +536,13 @@ impl Server {
 }
 
 fn message_bytes(value: &Value) -> Result<Vec<u8>> {
-    struct Limited(Vec<u8>);
+    bounded_message(value, INPUT)
+}
+fn bounded_message(value: &Value, limit: usize) -> Result<Vec<u8>> {
+    struct Limited(Vec<u8>, usize);
     impl Write for Limited {
         fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-            if bytes.len() > INPUT - self.0.len() {
+            if bytes.len() > self.1 - self.0.len() {
                 return Err(std::io::Error::other("process input exceeded limit"));
             }
             self.0.extend_from_slice(bytes);
@@ -549,7 +552,7 @@ fn message_bytes(value: &Value) -> Result<Vec<u8>> {
             Ok(())
         }
     }
-    let mut output = Limited(Vec::new());
+    let mut output = Limited(Vec::new(), limit);
     serde_json::to_writer(&mut output, value).map_err(|e| e.to_string())?;
     Ok(output.0)
 }
@@ -573,6 +576,7 @@ struct Hook {
 pub struct Extensions {
     web_search: Option<Value>,
     pub(crate) lsp: Option<Value>,
+    pub(crate) interactions: Vec<Value>,
     pending: Option<discovery::Pending>,
     selected: std::collections::HashSet<String>,
     updated: bool,
@@ -895,7 +899,13 @@ impl Extensions {
         }
         let mut input = payload.as_object().cloned().ok_or("expected hook payload object")?;
         input.insert("hook_event_name".into(), json!(event));
-        let mut bytes = message_bytes(&Value::Object(input.clone()))?;
+        // Interview hooks include the trusted input and derived text/annotations, never image bytes.
+        let interview = matches!(payload["tool_name"].as_str(), Some("AskUserQuestion" | "ExitPlanMode"))
+            || payload["tool_input"]["file_path"] == "session://plan.md";
+        let mut bytes = bounded_message(
+            &Value::Object(input.clone()),
+            if interview { 512 * 1024 } else { INPUT },
+        )?;
         bytes.push(b'\n');
         let mut bash_bytes = Vec::new();
         if hooks.iter().any(|(_, bash)| *bash) {

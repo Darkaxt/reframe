@@ -1147,7 +1147,7 @@ sealed partial class ShellController
             if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } held) return held;
             if (StatusOf(sessionId) != "idle") return notWritten;
             writing?.Invoke();
-            return await SubmitAgentAsync(agent, text, images) ? Typed.Yes : Typed.No;
+            return await SubmitAgentAsync(agent, text, images, interactive: !queued) ? Typed.Yes : Typed.No;
         }
         if (images is not null) return notWritten;
         var view = connection.CreateView(sessionId);

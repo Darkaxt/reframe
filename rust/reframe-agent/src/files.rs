@@ -217,6 +217,23 @@ impl<'a> Workspace<'a> {
     }
 }
 
+pub(crate) fn export_plan(root: &Path, relative: &Path, text: &str, cancel: &AtomicBool) -> Result<String, String> {
+    let workspace = Workspace::new(root)?;
+    let parent = relative.parent().ok_or("Missing export directory")?;
+    let mut directory = PathBuf::new();
+    for component in parent.components() {
+        directory.push(component);
+        let resolved = workspace.resolve(&directory, true)?;
+        active(cancel)?;
+        if !resolved.try_exists().map_err(io_error)? {
+            fs::create_dir(&resolved).map_err(io_error)?;
+        }
+        workspace.resolve(&directory, false)?;
+    }
+    let path = workspace.resolve(relative, true)?;
+    replace(&workspace, &path, text, None, cancel)
+}
+
 pub(crate) fn existing(root: &Path, path: &Path) -> Result<PathBuf, String> {
     Workspace::new(root)?.resolve(path, false)
 }

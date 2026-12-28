@@ -164,7 +164,22 @@ public sealed class TranscriptModel
                 break;
             case "system":
                 if (Str(root, "subtype") == "compact_boundary")
+                {
+                    if (root.TryGetProperty("agentReviewResults", out var results) && results.ValueKind == JsonValueKind.Object &&
+                        results.TryGetProperty("content", out var blocks) && blocks.ValueKind == JsonValueKind.Array)
+                        foreach (var result in blocks.EnumerateArray())
+                            if (Str(result, "type") == "tool_result") AttachResult(result, root);
                     produced.Add(new CompactionItem { Uuid = uuid, Timestamp = ts, Text = Str(root, "content") });
+                }
+                else if (Str(root, "subtype") == "agent_plan_review" && root.TryGetProperty("agentPlan", out var snapshot)
+                    && snapshot.ValueKind == JsonValueKind.Object && snapshot.TryGetProperty("review", out var review)
+                    && Str(review, "report") is { } report)
+                {
+                    produced.Add(new ToolCallItem { Uuid = uuid, Timestamp = ts, Id = uuid ?? "", Name = "Plan review (advisory)",
+                        Summary = report.Split('\n', 2)[0], Result = report });
+                }
+                else if (Str(root, "subtype") == "agent_plan" && root.TryGetProperty("agentPlan", out var planState))
+                    produced.Add(new SystemNoticeItem { Uuid = uuid, Timestamp = ts, Text = Bool(planState, "active") ? "Planning · session://plan.md" : "Left planning without approval" });
                 else if (Str(root, "subtype") == "agent_diagnostics" && root.TryGetProperty("message", out var feedback)
                     && Str(feedback, "content") is { } reminder && reminder.Split("<new-diagnostics>", 2) is [_, var payload])
                 {

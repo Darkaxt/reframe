@@ -2,6 +2,13 @@ use super::*;
 
 struct Approved;
 impl Ui for Approved {
+    fn plan_review(&mut self, view: Value) -> Result<Value, String> {
+        if view["action"] == "enter" {
+            Ok(json!({"outcome":"enter"}))
+        } else {
+            Ok(Value::Null)
+        }
+    }
     fn approve(&mut self, _: &str, _: &Value) -> bool {
         true
     }
@@ -171,10 +178,17 @@ fn explore_hook_matches_agent_type_and_keeps_context_separate_from_user_text() {
 fn planning_survives_resume_and_requires_approval_of_exact_document_before_workspace_changes() {
     struct Review(bool);
     impl Ui for Review {
-        fn approve(&mut self, name: &str, input: &Value) -> bool {
-            assert_eq!(name, "ExitPlanMode");
-            assert_eq!(input["plan"], "Check the fixture");
-            self.0
+        fn approve(&mut self, _: &str, _: &Value) -> bool {
+            panic!("Plan decisions must not use a general approval")
+        }
+        fn plan_review(&mut self, view: Value) -> Result<Value, String> {
+            assert_eq!(view["action"], "review");
+            assert_eq!(view["plan"], "Check the fixture");
+            Ok(if self.0 {
+                json!({"outcome":"approve"})
+            } else {
+                Value::Null
+            })
         }
         fn delta(&mut self, _: &str) -> Result<(), String> {
             unreachable!()
@@ -373,7 +387,7 @@ fn rejected_images_are_removed_on_resume_without_splitting_or_replaying_tools() 
             (400, "Immediate action required"),
         ] {
             s.provider.test_error = Some((code, json!({"error":{"message":message}}).to_string()));
-            let result = s.query(&s.history.messages, &[], &mut Approved);
+            let result = s.query(&s.history.messages, &[], &mut Approved, false);
             assert!(s.finish_query(result).unwrap_err().contains(&format!("HTTP {code}")));
             assert_eq!(s.history.messages, messages);
             assert_eq!(fs::read(&path).unwrap(), disk);

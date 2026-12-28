@@ -211,14 +211,18 @@ fn local_install_to_two_turns_fresh_consent_and_external_removal() {
         );
     }
     assert!(s.language_selection(true, crate::inventory::Surface::Wrapper).is_some());
-    let tools = s.inventory(&[], true).unwrap();
+    let tools = s.inventory(&[], true, false).unwrap();
     assert!(tools.iter().any(|t| t["name"] == "ToolSearch"));
     assert!(!tools.iter().any(|t| t["name"] == "LSP"));
     assert!(s
         .discover(&json!({"query":"select:LSP"}), true)
         .unwrap()
         .contains("LSP"));
-    assert!(s.inventory(&[], true).unwrap().iter().any(|t| t["name"] == "LSP"));
+    assert!(s
+        .inventory(&[], true, false)
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "LSP"));
     assert!(lifecycle.needs_finish());
     assert!(!log.exists());
     for file in ["../outside.rs", r"\\host\share\outside.rs", "source.rs:bad.rs"] {

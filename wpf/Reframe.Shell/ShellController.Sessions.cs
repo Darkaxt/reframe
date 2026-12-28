@@ -115,7 +115,7 @@ sealed partial class ShellController
                 return;
         }
         // The tile shows the card over the ended session (its terminal stays readable until then).
-        HostSessions.Remove(id);
+        if (HostSessions.Remove(id, out var retiredHost)) CloseInterview(id, retiredHost.Instance);
         LeaveOlderHost(id);
         HostStatus.Remove(id);
         SessionChanged(id);
@@ -134,7 +134,7 @@ sealed partial class ShellController
         jobNotices.Remove(id);
         taskWaits.Remove(id);
         jobResults.Remove(id);
-        HostSessions.Remove(id);
+        if (HostSessions.Remove(id, out var retiredHost)) CloseInterview(id, retiredHost.Instance);
         LeaveOlderHost(id);
         HostStatus.Remove(id);
         HeaderChanged(id);

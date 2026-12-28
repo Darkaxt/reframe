@@ -139,6 +139,7 @@ impl Extensions {
             .map(|t| &t.schema)
             .chain(self.web_search.iter())
             .chain(self.lsp.iter())
+            .chain(self.interactions.iter())
             .filter(|schema| policy.decide(schema["name"].as_str().unwrap_or_default(), &json!({})) != Decision::Deny)
             .collect()
     }
@@ -147,6 +148,7 @@ impl Extensions {
             let mut eager = self.schemas();
             eager.extend(self.web_search.clone());
             eager.extend(self.lsp.clone());
+            eager.extend(self.interactions.iter().cloned());
             return eager;
         }
         let always: HashSet<_> = self
@@ -173,7 +175,12 @@ impl Extensions {
         if !self.resource_servers.is_empty() {
             tools.extend(resources::schemas());
         }
-        if self.pending.is_some() || !self.tools.is_empty() || self.web_search.is_some() || self.lsp.is_some() {
+        if self.pending.is_some()
+            || !self.tools.is_empty()
+            || self.web_search.is_some()
+            || self.lsp.is_some()
+            || !self.interactions.is_empty()
+        {
             if self.pending.is_some() {
                 deferred.push("Approved MCP servers are connecting. Search to await discovery.");
             }

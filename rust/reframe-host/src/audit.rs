@@ -13,6 +13,9 @@ use serde_json::{json, Value};
 
 use crate::tasks::Tasks;
 
+mod admission;
+pub(crate) use admission::{admit_plan, PlanSeat};
+
 /// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too. Not
 /// while the provider reports rate-limit reset credits (`resetCredits`, Codex only): the owner can reset the limits
 /// when they run out, so the seat stays eligible. Reframe never spends a credit itself.
@@ -546,6 +549,7 @@ pub fn request(
             "No authorized audit of {project} is recorded yet: give base, the last deployed commit."
         ));
     };
+    let _deploy_guard = admission::acquire_deployment(&dir)?;
     let id = format!("{}-{now_ms}", squash(project));
     let now = now_ms as f64 / 1000.0;
     let reading = quota();

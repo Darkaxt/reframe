@@ -98,7 +98,12 @@ impl Session {
         self.extensions.lsp = self.language_selection(interactive, Surface::Parent);
         self.extensions.search(&self.policy, input, &self.cancel)
     }
-    pub(super) fn inventory(&mut self, tools: &[Value], interactive: bool) -> Result<Vec<Value>, String> {
+    pub(super) fn inventory(
+        &mut self,
+        tools: &[Value],
+        interactive: bool,
+        interviews: bool,
+    ) -> Result<Vec<Value>, String> {
         let web_search = interactive
             .then(|| search::schema(self))
             .flatten()
@@ -107,9 +112,24 @@ impl Session {
         let language = self.language_selection(interactive, Surface::Parent);
         let plan = self.history.plan.active;
         self.extensions.lsp = if plan { None } else { language.clone() };
+        let mut eager = Vec::new();
+        self.extensions.interactions.clear();
+        if interactive && interviews {
+            for schema in plan::schemas().into_iter().chain([question::schema()]) {
+                if !self.visible(&schema) {
+                    continue;
+                }
+                if plan || self.history.plan.more_questions {
+                    eager.push(schema);
+                } else {
+                    self.extensions.interactions.push(schema);
+                }
+            }
+        }
         let available: Vec<_> = tools
             .iter()
             .cloned()
+            .chain(eager)
             .chain(self.extensions.available(&self.policy))
             .chain(language.filter(|_| plan))
             .filter(|t| self.visible(t))

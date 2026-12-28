@@ -42,9 +42,43 @@ struct Turn {
     instance: u64,
     conn: u64,
     cancel: Arc<AtomicBool>,
-    pending: Option<(u64, bool)>, // token and whether this is a question, not an approval
+    pending: Option<(u64, Interaction)>,
     answers: mpsc::SyncSender<(u64, Value)>,
     interrupt: Box<dyn Fn() + Send + Sync>,
+}
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Interaction {
+    Approval,
+    Question,
+    Plan,
+    Setup,
+    Recommendation,
+}
+impl Interaction {
+    fn from_event(data: &Value) -> Option<Self> {
+        match data["kind"].as_str()? {
+            "approve" => Some(Self::Approval),
+            "question" => Some(Self::Question),
+            "plan_review" => Some(Self::Plan),
+            "lsp_setup" if data["view"]["kind"] == "recommend" => Some(Self::Recommendation),
+            "lsp_setup" | "search_setup" => Some(Self::Setup),
+            _ => None,
+        }
+    }
+    fn method(self) -> &'static str {
+        match self {
+            Self::Approval => "answer",
+            Self::Plan => "review",
+            _ => "respond",
+        }
+    }
+    fn timeout(self) -> Option<Duration> {
+        match self {
+            Self::Question | Self::Plan => None,
+            Self::Recommendation => Some(Duration::from_secs(30)),
+            Self::Approval | Self::Setup => Some(Duration::from_secs(300)),
+        }
+    }
 }
 impl Turn {
     fn stop(&self) {
@@ -155,11 +189,7 @@ impl Agents {
         if t.instance != event.instance || t.conn != event.conn || !Arc::ptr_eq(&event.turn, &t.cancel) {
             return None;
         }
-        let question = matches!(
-            event.data["kind"].as_str(),
-            Some("question" | "search_setup" | "lsp_setup")
-        );
-        if question || event.data["kind"] == "approve" {
+        if let Some(question) = Interaction::from_event(&event.data) {
             if t.cancel.load(Ordering::Acquire) || t.pending.is_some() {
                 return None;
             }
@@ -242,13 +272,13 @@ impl Agents {
             }
             match method {
                 "cancel" => t.stop(),
-                "answer" | "respond" => {
-                    let question = method == "respond";
+                "answer" | "respond" | "review" => {
                     let token = p["token"].as_u64().ok_or("Missing interaction token")?;
-                    if t.pending != Some((token, question)) || t.cancel.load(Ordering::Acquire) {
+                    let (expected, kind) = t.pending.ok_or("No pending interaction")?;
+                    if expected != token || kind.method() != method || t.cancel.load(Ordering::Acquire) {
                         return Err("Stale or mismatched interaction".into());
                     }
-                    let reply = if question {
+                    let reply = if kind != Interaction::Approval {
                         p["responses"].clone()
                     } else {
                         json!(p["approved"] == true)
@@ -317,6 +347,7 @@ impl Agents {
             rx,
             token: 0,
             local: None,
+            interactive: p["interactive"] == true,
         };
         let turn = Turn {
             instance,
@@ -376,20 +407,23 @@ struct Bridge {
     rx: mpsc::Receiver<(u64, Value)>,
     token: u64,
     local: Option<String>,
+    interactive: bool,
 }
 impl Bridge {
     fn interact(&mut self, mut data: Value) -> Result<Value, String> {
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.token = NEXT.fetch_add(1, Ordering::Relaxed);
         data["token"] = json!(self.token);
-        let passive = data["kind"] == "lsp_setup" && data["view"]["kind"] == "recommend";
+        let kind = Interaction::from_event(&data).ok_or("Unknown interaction")?;
         self.event(data)?;
-        match self
-            .rx
-            .recv_timeout(Duration::from_secs(if passive { 30 } else { 300 }))
-        {
-            Err(mpsc::RecvTimeoutError::Timeout) if passive => Ok(Value::Null),
-            Ok((token, response)) if self.token == token => Ok(response),
+        // Stop sends a sentinel, and disposing the session disconnects the sender.
+        let reply = match kind.timeout() {
+            Some(wait) => self.rx.recv_timeout(wait),
+            None => self.rx.recv().map_err(|_| mpsc::RecvTimeoutError::Disconnected),
+        };
+        match reply {
+            Err(mpsc::RecvTimeoutError::Timeout) if kind == Interaction::Recommendation => Ok(Value::Null),
+            Ok((token, response)) if self.token == token && !self.cancel.load(Ordering::Acquire) => Ok(response),
             _ => {
                 self.cancel.store(true, Ordering::Release);
                 Err("Interaction cancelled or timed out".into())
@@ -408,7 +442,20 @@ impl Bridge {
             .map_err(|_| "Host closed".into())
     }
 }
+impl reframe_agent::ReviewSeat for crate::audit::PlanSeat {
+    fn destination(&self) -> (&str, &str) {
+        (self.provider, self.model)
+    }
+}
 impl Ui for Bridge {
+    fn interviews_allowed(&self) -> bool {
+        self.interactive
+    }
+    fn review_seat(&self) -> Result<Option<Box<dyn reframe_agent::ReviewSeat>>, String> {
+        let profile = self.tasks.dir.parent().ok_or("Missing review profile")?;
+        let seat = crate::audit::admit_plan(profile, &self.tasks.session_id)?;
+        Ok(Some(Box::new(seat)))
+    }
     fn language_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
         let inputs = self.inputs.downgrade();
         let event = Event {
@@ -469,8 +516,11 @@ impl Ui for Bridge {
     fn search_setup(&mut self, view: Value) -> Result<Value, String> {
         self.interact(json!({"kind":"search_setup","view":view}))
     }
-    fn ask(&mut self, questions: &[Value]) -> Result<Value, String> {
-        self.interact(json!({"kind":"question","questions":questions}))
+    fn interview(&mut self, view: Value) -> Result<Value, String> {
+        self.interact(json!({"kind":"question","view":view}))
+    }
+    fn plan_review(&mut self, view: Value) -> Result<Value, String> {
+        self.interact(json!({"kind":"plan_review","view":view}))
     }
     fn schemas(&self) -> Vec<Value> {
         let response = threads::answer(&json!({"id":1,"method":"tools/list"}), Some(&self.tasks), &mut |_| {
@@ -560,6 +610,22 @@ mod tests {
         assert!(agents.request(2, "respond", &response, tx.clone()).is_ok());
         assert_eq!(rx.try_recv().unwrap(), (18, response["responses"].clone()));
         assert!(agents.request(2, "respond", &response, tx.clone()).is_err());
+        let current = agents.turns["tile"].cancel.clone();
+        assert!(agents
+            .event(event(current, json!({"kind":"plan_review","token":19})))
+            .is_some());
+        let review = json!({"sessionId":"tile","instance":1,"token":19,"responses":{"outcome":"leave"}});
+        assert!(answer(&mut agents, 19).is_err());
+        assert!(agents.request(2, "respond", &review, tx.clone()).is_err());
+        assert!(agents.request(2, "review", &review, tx.clone()).is_ok());
+        assert_eq!(rx.try_recv().unwrap(), (19, review["responses"].clone()));
+        assert!(agents.request(2, "review", &review, tx).is_err());
         assert!(rx.try_recv().is_err());
+        for kind in [Interaction::Plan, Interaction::Question] {
+            assert_eq!(kind.timeout(), None);
+        }
+        assert_eq!(Interaction::Approval.timeout(), Some(Duration::from_secs(300)));
+        agents.dispose("tile", Some(1));
+        assert_eq!(rx.try_recv().unwrap(), (0, Value::Null));
     }
 }

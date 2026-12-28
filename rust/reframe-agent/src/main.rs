@@ -17,7 +17,8 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+mod interview;
 mod streamlined;
 struct Console {
     outcome: String,
@@ -292,65 +293,29 @@ impl Ui for Console {
             .and_then(|_| out.flush())
             .map_err(|e| e.to_string())
     }
-    fn ask(&mut self, questions: &[Value]) -> Result<Value, String> {
+    fn interview(&mut self, view: Value) -> Result<Value, String> {
         if !self.interactive {
             return Err("Questions require a terminal".into());
         }
-        let mut rows = Vec::new();
-        for q in questions {
-            eprintln!("\n{}: {}", q["header"], q["question"]);
-            for (index, option) in q["options"].as_array().ok_or("Missing choices")?.iter().enumerate() {
-                eprintln!("{}. {} — {}", index + 1, option["label"], option["description"]);
-                if q["multiSelect"] != true && option["preview"].is_string() {
-                    eprintln!("{}", option["preview"]);
-                }
-            }
-            eprintln!(
-                "Enter {} or type other: TEXT. Empty cancels.",
-                if q["multiSelect"] == true {
-                    "comma-separated numbers"
-                } else {
-                    "one number"
-                }
-            );
-            let mut line = String::new();
-            io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
-            let answer = line.trim();
-            if answer.is_empty() {
-                return Ok(Value::Null);
-            }
-            if let Some(other) = answer.strip_prefix("other:") {
-                rows.push(serde_json::json!({"selected":[],"other":other.trim()}));
-            } else {
-                let selected = answer
-                    .split(',')
-                    .map(|s| {
-                        s.trim()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|n| n.checked_sub(1))
-                            .ok_or("Expected a choice number")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                rows.push(serde_json::json!({"selected":selected}));
-            }
+        interview::questions(&view)
+    }
+    fn review_seat(&self) -> Result<Option<Box<dyn reframe_agent::ReviewSeat>>, String> {
+        if !self.interactive {
+            return Err("An interactive terminal is required".into());
         }
-        Ok(Value::Array(rows))
+        Ok(None)
+    }
+    fn plan_review(&mut self, view: Value) -> Result<Value, String> {
+        if !self.interactive {
+            return Err("Plan review requires a terminal".into());
+        }
+        interview::plan(&view)
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool {
-        if !self.interactive {
+        if !self.interactive || matches!(name, "EnterPlanMode" | "ExitPlanMode") {
             return false;
         }
-        if name == "ExitPlanMode" {
-            let Some(plan) = input["plan"].as_str() else {
-                return false;
-            };
-            let safe: String = plan
-                .chars()
-                .filter(|c| !c.is_control() || matches!(c, '\n' | '\t'))
-                .collect();
-            eprintln!("\nProposed plan:\n{safe}\n\nApprove this plan and leave plan mode? Tool permissions remain unchanged. Type yes:");
-        } else {
+        {
             if name == "WebFetch" {
                 eprintln!(
                     "Fetch this URL and share page content with the current model for a separate extraction request?"

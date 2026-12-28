@@ -711,6 +711,7 @@ dependencies = [
 name = "reframe-host"
 version = "0.10.1"
 dependencies = [
+ "fs2",
  "getrandom 0.3.4",
  "notify",
  "proptest",

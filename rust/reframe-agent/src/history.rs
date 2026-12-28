@@ -171,6 +171,9 @@ impl History {
                 if let Some(plan) = row.get("agentPlan") {
                     history.plan = crate::plan::Plan::restore(plan)?;
                 }
+                if row["type"] == "assistant" {
+                    history.plan.queried();
+                }
                 if let Some(mut lists) = row.get_mut("agentLists").map(Value::take) {
                     if !lists.is_object() || serde_json::to_vec(&lists).map_err(err)?.len() > 132 * 1024 {
                         return Err("Invalid checklist snapshot".into());
@@ -200,20 +203,47 @@ impl History {
             if history.parent.is_none() {
                 return Err("Empty transcript".into());
             }
-            history.recover_tools()?;
+            history.recover_tools(provider)?;
         } else {
             history.append(provider, Value::Null, "init")?;
         }
         Ok(history)
     }
 
-    fn recover_tools(&mut self) -> Result<(), String> {
+    fn recover_tools(&mut self, provider: &str) -> Result<(), String> {
         if let Some(last) = self.messages.last() {
             if last["role"] == "assistant"
                 && last["content"]
                     .as_array()
                     .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"))
             {
+                // A lost interview response is never permission. Only close a pure interview
+                // batch; other tools could have effects that require inspection first.
+                let mut results = Vec::new();
+                let mut ids = std::collections::HashSet::new();
+                for call in last["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|b| b["type"] == "tool_use")
+                {
+                    let id = call["id"].as_str().unwrap_or_default();
+                    if id.is_empty()
+                        || !ids.insert(id)
+                        || !matches!(
+                            call["name"].as_str(),
+                            Some("EnterPlanMode" | "ExitPlanMode" | "AskUserQuestion")
+                        )
+                    {
+                        results.clear();
+                        break;
+                    }
+                    results.push(json!({"type":"tool_result","tool_use_id":id,"is_error":true,
+                        "content":"Interview interrupted. No answer or approval recovered. Nothing replayed; inspect the saved draft before continuing."}));
+                }
+                if !results.is_empty() {
+                    return self.append(provider, json!({"role":"user","content":results}), "");
+                }
                 let note = if last["content"]
                     .as_array()
                     .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use" && b["name"] == "Exec"))
@@ -287,6 +317,9 @@ impl History {
         if subtype == "snip_boundary" {
             row["snipMetadata"] = message;
         } else if !message.is_null() {
+            if let Some(results) = message.as_object_mut().and_then(|map| map.remove("agentReviewResults")) {
+                row["agentReviewResults"] = results;
+            }
             if let Some(language) = message.as_object_mut().and_then(|map| map.remove("agentLanguage")) {
                 row["agentLanguage"] = language;
             }
@@ -310,6 +343,9 @@ impl History {
             .write_all(&data)
             .and_then(|_| self.file.sync_data())
             .map_err(err)?;
+        if row["type"] == "assistant" {
+            self.plan.queried();
+        }
         self.plan.changed = false;
         self.lists_changed = false;
         self.parent = Some(id);
@@ -755,6 +791,33 @@ mod tests {
         let bad = root.join(format!("{}.jsonl", Uuid::new_v4()));
         assert!(import_native_branch(&source, &bad, root, "chatgpt", Some(leaf)).is_err());
         assert!(!bad.exists());
+    }
+
+    #[test]
+    fn interrupted_review_restores_only_the_synced_draft_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(format!("{}.jsonl", Uuid::new_v4()));
+        let mut h = History::open(&path, dir.path(), "chatgpt", false).unwrap();
+        h.plan.transition(true);
+        h.append("chatgpt", json!({"role":"user","content":"review"}), "")
+            .unwrap();
+        h.append(
+            "chatgpt",
+            json!({"role":"assistant","content":[{"type":"tool_use","id":"pending","name":"ExitPlanMode","input":{}}]}),
+            "",
+        )
+        .unwrap();
+        h.plan.save("Saved\n").unwrap();
+        h.append("chatgpt", Value::Null, "agent_plan").unwrap();
+        drop(h);
+        for _ in 0..2 {
+            let h = History::open(&path, dir.path(), "chatgpt", true).unwrap();
+            assert!(h.plan.active);
+            assert_eq!(h.plan.text, "Saved\n");
+            assert_eq!(h.messages.len(), 3);
+            assert_eq!(h.messages[2]["content"][0]["tool_use_id"], "pending");
+            assert_eq!(h.messages[2]["content"][0]["is_error"], true);
+        }
     }
 
     #[test]

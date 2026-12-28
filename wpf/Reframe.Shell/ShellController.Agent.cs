@@ -109,6 +109,9 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<(string Id, int Instance), (Action Close, TaskCompletionSource Done)> languageOffers = [];
+    static bool IsLocalAgentCommand(string text) => AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)
+        || text.Trim() is "/plan" or "/clear" || text.TrimStart().StartsWith("/plan ", StringComparison.Ordinal);
+
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
     {
         if (HostSessions.TryGetValue(sessionId, out var current) && languageOffers.TryGetValue((sessionId, current.Instance), out var offer))
@@ -118,7 +121,7 @@ sealed partial class ShellController
             catch (TimeoutException) { return false; }
             if (HostSessions.GetValueOrDefault(sessionId)?.Instance != current.Instance || !Writable || Quitting) return false;
         }
-        if ((AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)))
+        if (IsLocalAgentCommand(text))
             return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
                 && await SubmitAgentAsync(agent, text, localCommand: true);
         if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images);
@@ -169,9 +172,9 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
     }
 
-    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false)
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false, bool interactive = false)
     {
-        if (!localCommand && (AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text))) return false;
+        if (!localCommand && IsLocalAgentCommand(text)) return false;
         if (images is not null && text.TrimStart().StartsWith('/')) return false;
         var id = record.Id;
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
@@ -184,6 +187,7 @@ sealed partial class ShellController
         }
         var request = AgentRequest(record, host.Instance);
         request["text"] = text;
+        request["interactive"] = localCommand || interactive;
         if (images is not null)
         {
             var encoded = new JsonArray();
@@ -211,7 +215,70 @@ sealed partial class ShellController
         }
     }
 
-    public void StopAgent(string sessionId) => _ = ControlAgentAsync(sessionId, "cancel", new JsonObject());
+    readonly Dictionary<(string Id, int Instance), Window> interviews = [];
+
+    void CloseInterview(string id, int instance)
+    {
+        if (interviews.Remove((id, instance), out var window)) window.Close();
+    }
+
+    void ShowInterview(SessionRecord record, int instance, JsonObject data)
+    {
+        var id = record.Id;
+        var key = (id, instance);
+        var connection = Connection;
+        var token = (long?)data["token"];
+        var plan = (string?)data["kind"] == "plan_review";
+        CloseInterview(id, instance);
+        AgentStatus(record, instance, "waiting");
+        Window? dialog = null;
+        bool dispatched = false;
+        bool Current() => !Quitting && ReferenceEquals(Connection, connection) && HostSessions.GetValueOrDefault(id)?.Instance == instance;
+        void Reply(JsonObject? response)
+        {
+            if (dialog != null && (!ReferenceEquals(interviews.GetValueOrDefault(key), dialog) || !interviews.Remove(key))) return;
+            if (!Current()) return;
+            if (dispatched) { StopAgent(id); return; }
+            if (StatusOf(id) != "waiting") return;
+            AgentStatus(record, instance, "busy");
+            _ = ControlAgentAsync(id, plan ? "review" : "respond", new JsonObject { ["token"] = token, ["responses"] = Writable ? response : null });
+        }
+        if (!Writable || Quitting || data["view"] is not JsonObject view || windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner)
+        {
+            Reply(null);
+            return;
+        }
+        try
+        {
+            dialog = plan ? AgentPlanReview.Create(owner, Label(record), view, Reply) : AgentQuestions.Create(owner, Label(record), view, Reply);
+            interviews[key] = dialog;
+            if (plan && (string?)view["action"] == "audit-preview" && (bool?)view["automatic"] == true)
+            {
+                // Leave the actual outbound text on screen until the next round or terminal event.
+                dialog.ContentRendered += (_, _) =>
+                {
+                    if (dispatched || !Current() || !Writable || StatusOf(id) != "waiting" ||
+                        !ReferenceEquals(interviews.GetValueOrDefault(key), dialog)) return;
+                    dispatched = true;
+                    AgentStatus(record, instance, "busy");
+                    _ = ControlAgentAsync(id, "review", new JsonObject { ["token"] = token,
+                        ["responses"] = new JsonObject { ["outcome"] = "send" } });
+                };
+            }
+            dialog.Show();
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or FormatException)
+        {
+            Log($"Cannot display interview: {ex.Message}");
+            Reply(null);
+        }
+    }
+
+    public void StopAgent(string sessionId)
+    {
+        if (HostSessions.TryGetValue(sessionId, out var host)) CloseInterview(sessionId, host.Instance);
+        _ = ControlAgentAsync(sessionId, "cancel", new JsonObject());
+    }
 
     async Task ControlAgentAsync(string id, string method, JsonObject request)
     {
@@ -303,21 +370,18 @@ sealed partial class ShellController
                 else RespondSetup(AgentLanguage.Show(parent, Label(record), view));
                 break;
             case "question":
+            case "plan_review":
+                ShowInterview(record, instance, data);
+                break;
             case "approve":
                 AgentStatus(record, instance, "waiting");
-                var question = (string?)data["kind"] == "question";
-                var reply = new JsonObject { ["token"] = (long?)data["token"] };
-                if (question)
-                {
-                    reply["responses"] = !Quitting && data["questions"] is JsonArray questions && windows.Values.FirstOrDefault(w => w.IsVisible) is { } owner
-                        ? AgentQuestions.Show(owner, Label(record), questions) : null;
-                }
-                else reply["approved"] = !Quitting && ConfirmAgentTool(record, data);
+                var reply = new JsonObject { ["token"] = (long?)data["token"], ["approved"] = !Quitting && Writable && ConfirmAgentTool(record, data) };
                 if (Quitting || HostSessions.GetValueOrDefault(id)?.Instance != instance || StatusOf(id) != "waiting") return;
                 AgentStatus(record, instance, "busy");
-                _ = ControlAgentAsync(id, question ? "respond" : "answer", reply);
+                _ = ControlAgentAsync(id, "answer", reply);
                 break;
             case "done":
+                CloseInterview(id, instance);
                 taskWaits.Remove(id);
                 if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
                 else if ((string?)data["local"] is { } local) agentPreviews[id] = local;
@@ -332,7 +396,7 @@ sealed partial class ShellController
     bool ConfirmAgentTool(SessionRecord record, JsonObject data)
     {
         if (windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner) return false;
-        var plan = (string?)data["name"] == "ExitPlanMode" ? (string?)data["input"]?["plan"] : null;
+        if ((string?)data["name"] is "ExitPlanMode" or "EnterPlanMode") return false;
         var background = (string?)data["name"] is "Bash" or "PowerShell" or "Exec"
             && data["input"] is JsonObject input && input["run_in_background"] is JsonValue flag && flag.TryGetValue<bool>(out var requested) && requested;
         var title = (string?)data["name"] switch
@@ -342,16 +406,16 @@ sealed partial class ShellController
             "Monitor" => "Run background Bash for up to 30 minutes and share stdout with the model?",
             "TaskStop" => "Stop this background command and its descendants?",
             "TaskOutput" => "Share background output with the model?",
-            _ => background ? "Allow background command once?" : plan is null ? "Allow agent action once?" : "Approve plan and leave plan mode?",
+            _ => background ? "Allow background command once?" : "Allow agent action once?",
         };
         var dialog = new Window { Owner = owner, Title = title, Width = 680, Height = 460, WindowStartupLocation = WindowStartupLocation.CenterOwner };
         var panel = new DockPanel { Margin = new Thickness(16) };
         var buttons = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
-        var deny = new Button { Content = plan is null ? "Deny" : "Keep planning", IsCancel = true, IsDefault = true, Padding = new Thickness(12, 6, 12, 6) };
-        var allow = new Button { Content = plan is null ? "Allow once" : "Approve plan", Padding = deny.Padding, Margin = new Thickness(12, 0, 0, 0) };
+        var deny = new Button { Content = "Deny", IsCancel = true, IsDefault = true, Padding = new Thickness(12, 6, 12, 6) };
+        var allow = new Button { Content = "Allow once", Padding = deny.Padding, Margin = new Thickness(12, 0, 0, 0) };
         allow.Click += (_, _) => dialog.DialogResult = true;
         buttons.Children.Add(deny); buttons.Children.Add(allow); DockPanel.SetDock(buttons, Dock.Bottom); panel.Children.Add(buttons);
-        var detail = plan is null ? data["input"]?.ToJsonString() : "Approval leaves plan mode. Tool permissions remain unchanged.\n\n" + plan;
+        var detail = data["input"]?.ToJsonString();
         panel.Children.Add(new TextBox { IsReadOnly = true, TextWrapping = TextWrapping.Wrap, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Text = $"{Label(record)}\n{record.Cwd}\nTool: {data["name"]}\n\n{detail}" });
         dialog.Content = panel;

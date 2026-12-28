@@ -214,9 +214,37 @@ impl Provider {
     }
     pub(crate) fn query_with_limit(
         &self,
+        request: Value,
+        ui: &mut dyn Ui,
+        limit: Duration,
+    ) -> Result<Value, QueryError> {
+        self.dispatch(request, ui, limit, None)
+    }
+
+    // Reuse only the turn's cancellable transport. Bind allowance and dispatch to one login.
+    #[cfg(not(test))]
+    pub(crate) fn review_dispatch(
+        &self,
+        request: Value,
+        ui: &mut dyn Ui,
+        admit: impl FnOnce(&Value) -> Result<Option<Box<dyn crate::ReviewSeat>>, String>,
+    ) -> Result<Value, String> {
+        if self.name != "chatgpt" || env::var_os("CODEX_API_KEY").is_some() {
+            return Err("Independent review requires a direct subscription login".into());
+        }
+        let login = crate::oauth::credentials()?;
+        let usage = crate::usage::usage(&self.agent, &login.0, &login.1)?;
+        let _seat = admit(&usage)?;
+        self.dispatch(request, ui, Duration::from_secs(120), Some(login))
+            .map_err(|_| "Review request failed or interrupted; outcome uncertain, not replayed".into())
+    }
+
+    fn dispatch(
+        &self,
         mut request: Value,
         ui: &mut dyn Ui,
         limit: Duration,
+        review_login: Option<(String, String)>,
     ) -> Result<Value, QueryError> {
         use std::io::Read;
         #[cfg(test)]
@@ -229,10 +257,18 @@ impl Provider {
                 &[],
             ));
         }
+        let effort = if review_login.is_some() {
+            Some("high")
+        } else {
+            self.effort.as_deref()
+        };
         let (key, account) = match self.name.as_str() {
             "gemini" => (secret("GEMINI_API_KEY")?, String::new()),
             "anthropic" => (secret("ANTHROPIC_API_KEY")?, String::new()),
-            "chatgpt" => Self::codex_login()?,
+            "chatgpt" => match review_login {
+                Some(login) => login,
+                None => Self::codex_login()?,
+            },
             _ => return Err(QueryError::Other("Unknown provider".into())),
         };
         let post = match self.name.as_str() {
@@ -251,7 +287,7 @@ impl Provider {
                 .header("anthropic-version", "2023-06-01")
                 .header("x-api-key", key.as_str()),
             "chatgpt" => {
-                request = codex::request(&request, self.effort.as_deref())?;
+                request = codex::request(&request, effort)?;
                 self.agent
                     .post("https://chatgpt.com/backend-api/codex/responses")
                     .header("originator", "openclaude")

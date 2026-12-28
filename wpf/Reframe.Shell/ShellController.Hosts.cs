@@ -18,6 +18,7 @@ sealed partial class ShellController
     /// <summary>Ends a session in its host (protocol <c>dispose</c>); an older host left with none is let go after that.</summary>
     void EndInHost(string sessionId, HostSession hosted)
     {
+        CloseInterview(sessionId, hosted.Instance);
         var host = ConnectionOf(sessionId);
         var lastInOlder = olderHosts.Remove(sessionId) && !olderHosts.ContainsValue(host!);
         if (host is not { IsOpen: true }) return;

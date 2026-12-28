@@ -37,6 +37,17 @@ impl Session {
         refusal: Option<&'static str>,
         ui: &mut dyn Ui,
     ) -> Result<(), String> {
+        self.authorize_route(name, input, payload, refusal, ui, false)
+    }
+    pub(super) fn authorize_route(
+        &mut self,
+        name: &str,
+        input: &Value,
+        payload: &mut Value,
+        refusal: Option<&'static str>,
+        ui: &mut dyn Ui,
+        local_export: bool,
+    ) -> Result<(), String> {
         let checklist = matches!(name, "TaskCreate" | "TaskList" | "TaskGet" | "TaskUpdate" | "TodoWrite");
         let document = plan::document(name, input);
         let policy = self.policy.decide(name, input);
@@ -44,6 +55,7 @@ impl Session {
             refusal
         } else if self.history.plan.active
             && !(document
+                || local_export && name == "Write"
                 || matches!(
                     name,
                     "Read" | "Glob" | "Grep" | "LSP" | "AskUserQuestion" | "ExitPlanMode"
@@ -59,13 +71,26 @@ impl Session {
             // OpenClaude hooks.ts: PreToolUse can require a prompt even for
             // normally automatic tools. Neither hook can mint UI consent.
             let pre = self.hook("PreToolUse", payload.clone())?;
-            let automatic = checklist && policy == permissions::Decision::Allow || name == "AskUserQuestion";
+            // Only the internal review path can mark a user-selected file or a draft save.
+            // Explicit Allow is still required; an Ask rule or hook always prompts.
+            let selected = payload["reviewSelection"] == true && (name == "Read" || document && name == "Write");
+            let automatic =
+                (checklist || selected) && policy == permissions::Decision::Allow || name == "AskUserQuestion";
             if pre.denied {
                 Some("Tool denied by PreToolUse hook")
             } else if automatic && !pre.ask {
                 None
             } else if self.hook("PermissionRequest", payload.clone())?.denied {
                 Some("Tool denied by PermissionRequest hook")
+            } else if matches!(name, "EnterPlanMode" | "ExitPlanMode") {
+                // The caller must collect a typed decision after the hook gate.
+                payload["requireConfirmation"] = json!(pre.ask);
+                payload["reviewReason"] = json!(if pre.ask {
+                    "Review requested by PreToolUse"
+                } else {
+                    "Interactive plan decision required"
+                });
+                None
             } else {
                 self.active()?;
                 (!ui.approve(name, input)).then_some("User rejected tool use")

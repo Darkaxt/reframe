@@ -80,6 +80,13 @@ impl Snapshot {
                 .as_bool()
                 .ok_or("Expected boolean skipWebFetchPreflight")?);
         }
+        if let Some(value) = layer.get("showClearContextOnPlanAccept") {
+            self.config["showClearContextOnPlanAccept"] =
+                json!(value.as_bool().ok_or("Expected boolean showClearContextOnPlanAccept")?);
+        }
+        if let Some(value) = layer.get("plansDirectory") {
+            self.config["plansDirectory"] = json!(value.as_str().ok_or("Expected string plansDirectory")?);
+        }
         if let Some(permissions) = layer.get("permissions") {
             for key in ["deny", "ask", "allow"] {
                 if let Some(rules) = permissions.get(key).and_then(Value::as_array) {

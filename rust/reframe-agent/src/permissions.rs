@@ -50,6 +50,16 @@ impl Policy {
             && (self.decide("WebFetch", &serde_json::json!({})) != Decision::Deny
                 || self.allow.iter().chain(&self.ask).any(|r| matches!(r, Rule::Domain(_))))
     }
+    /// The interactive session owns plan restrictions and the durable exit.
+    /// Keep the static restriction on unattended paths without a review UI.
+    pub fn take_initial_plan(&mut self) -> bool {
+        if matches!(self.mode, Mode::Plan) {
+            self.mode = Mode::Default;
+            true
+        } else {
+            false
+        }
+    }
     pub fn mode_name(&self) -> &'static str {
         match self.mode {
             Mode::Default => "default",

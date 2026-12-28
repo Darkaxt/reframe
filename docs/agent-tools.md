@@ -4,6 +4,8 @@ Static comparison: [OpenClaude `2fb88b8`](https://github.com/Twigpine/openclaude
 
 ## Changes since the registration baseline
 
+`AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode` (#401) require an interactive main turn. Defer via ToolSearch when available outside planning; expose eligible questions and exit directly while planning. No interview tools for Explore, queued automation or redirected recovery. `/plan` controls and the independent reviewer are not provider tools. See [interaction inventory](agent-planning.md).
+
 `LSP` (#400) requires a configured, recoverable language server, Read and LSP permission and an interactive approval channel. ToolSearch defers it unless ToolSearch is denied; plan and synchronous Explore expose it directly under the same checks. No registration from project-defined commands. See [language service inventory](agent-lsp.md).
 
 `WebSearch` (#399) requires an eligible provider and an interactive approval channel in main and Explore sessions. Plan mode and tool denial still apply. The local `/search` setup command is separate from the model-visible tool. See [search routes and controls](agent-search.md).
