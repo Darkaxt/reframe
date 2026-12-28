@@ -239,12 +239,40 @@ fn a_projects_skill_is_given_only_where_the_thread_works_on_it() {
     let dir = TempDir::new("projects");
     let raw = "---\nname: atlas-pipeline\nmetadata:\n  kind: management\n  roles: \"manager\"\n  projects: \"D:/projects/atlas, D:/projects/maps\"\n---\nAtlas rules.\n";
     let skill = || parse_skill(raw, Path::new("C:/s/atlas-pipeline/SKILL.md"), "x").unwrap();
-    let listed = raw.replace(
+    let projects = |written: &str| {
+        let raw = raw.replace("\"D:/projects/atlas, D:/projects/maps\"", written);
+        let skill = parse_skill(&raw, Path::new("C:/s/a/SKILL.md"), "x").unwrap();
+        let paths = |list: Vec<PathBuf>| {
+            list.iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect::<Vec<_>>()
+        };
+        skill.projects.map(paths).unwrap()
+    };
+    for written in [
         "\"D:/projects/atlas, D:/projects/maps\"",
         "\n    - D:/projects/atlas\n    - D:/projects/maps",
+        "\n  - D:/projects/atlas\n  - D:/projects/maps\n  version: 1",
+        "[D:/projects/atlas, 'D:/projects/maps']",
+    ] {
+        assert_eq!(
+            projects(written),
+            ["D:/projects/atlas", "D:/projects/maps"],
+            "{written}"
+        );
+    }
+    assert_eq!(projects("[\"D:/a, b\", D:/c]"), ["D:/a, b", "D:/c"]);
+    // A field that says nothing readable is not a skill for every project.
+    assert!(projects("").is_empty());
+    assert!(management("alpha", "Rules.").applies_in(None));
+    let unread = parse_skill(
+        &raw.replace("\"D:/projects/atlas, D:/projects/maps\"", ""),
+        Path::new("C:/s/a/SKILL.md"),
+        "x",
     );
-    let listed = parse_skill(&listed, Path::new("C:/s/a/SKILL.md"), "x").unwrap();
-    assert_eq!(listed.projects, skill().projects);
+    assert!(!unread.unwrap().applies_in(Some(Path::new("D:/projects/atlas"))));
+    let unlabelled = "---\nname: zeta\ndescription: MUST be invoked before maps.\n---\nZeta.\n";
+    let unlabelled = || parse_skill(unlabelled, Path::new("C:/s/zeta/SKILL.md"), "x").unwrap();
     let opened = ClaudeSnapshot {
         skills: vec![copy("atlas-pipeline", "Old rules.")],
         ..ClaudeSnapshot::default()
@@ -253,16 +281,22 @@ fn a_projects_skill_is_given_only_where_the_thread_works_on_it() {
         skills_before: opened.skills.clone(),
         ..ClaudeSnapshot::default()
     };
+    // A skill of the same name in another folder, which is not there any more.
+    let mut gone = opened.clone();
+    gone.skills[0].folder = Some("C:\\gone\\atlas-pipeline".to_owned());
     let nothing = ClaudeSnapshot::default();
     for (folder, snapshot, given) in [
         ("D:\\projects\\other", &nothing, false),
+        ("D:\\projects\\other", &gone, false),
+        ("D:/projects/atlas/../other", &nothing, false),
+        ("D:/projects/./other/../atlas/tools", &nothing, true),
         ("D:\\projects\\atlas-old", &nothing, false),
         ("D:\\Projects\\Atlas\\tools", &nothing, true),
         ("D:\\projects\\maps", &nothing, true),
         ("D:\\projects\\other", &opened, true),
         ("D:\\projects\\other", &before, true),
     ] {
-        let mut scene = scene(&dir.0, "m1", vec![management("alpha", "Rules."), skill()]);
+        let mut scene = scene(&dir.0, "m1", vec![management("alpha", "Rules."), skill(), unlabelled()]);
         scene.cwd = Some(PathBuf::from(folder));
         scene.note_opened(snapshot);
         let hooks = scene.claude_skill_hooks("compact", snapshot);
@@ -270,16 +304,27 @@ fn a_projects_skill_is_given_only_where_the_thread_works_on_it() {
         assert!(hooks.iter().any(|h| h.contains("management skill alpha")));
         let log = store::ThreadLog::default();
         let note = scene.facts(&log, Some(snapshot), true, 24, 1_798_425_600_000, &utc_zero);
-        let named =
-            "skills to read in full before any work they cover:\n- atlas-pipeline: C:/s/atlas-pipeline/SKILL.md]";
-        assert_eq!(note.contains(named), !given, "{note}");
+        let named = if given {
+            "before any work they cover:\n- zeta (unlabelled): C:/s/zeta/SKILL.md]"
+        } else {
+            "before any work they cover:\n- atlas-pipeline: C:/s/atlas-pipeline/SKILL.md\n- zeta (unlabelled): C:/s/zeta/SKILL.md]"
+        };
+        assert!(note.contains(named), "{note}");
         // The client drops copies that take too much room: what the thread opened is kept.
         let kept = Scene::new(&dir.0, "m1", false, Some("D:\\projects\\other"));
-        assert_eq!(
-            kept.opened.contains("atlas-pipeline"),
-            !snapshot.expected_after_compaction().is_empty()
-        );
+        let was_opened = [&opened, &before].iter().any(|s| std::ptr::eq(*s, snapshot));
+        assert_eq!(kept.opened.contains(&skill().identity()), was_opened);
     }
+    // Another skill of that name was not opened.
+    let other = parse_skill(
+        raw,
+        Path::new("D:/projects/other/.claude/skills/atlas-pipeline/SKILL.md"),
+        "x",
+    )
+    .unwrap();
+    let mut scene = scene(&dir.0, "m1", vec![other]);
+    scene.opened = store::read(&dir.0, "m1").unwrap().project_skills;
+    assert!(scene.opened.len() == 1 && scene.management().is_empty());
 }
 
 #[test]

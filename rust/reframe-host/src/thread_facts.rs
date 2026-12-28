@@ -373,7 +373,7 @@ struct Scene {
     identity: ThreadIdentity,
     cwd: Option<PathBuf>,
     skills: HashMap<String, SkillDoc>,
-    /// The skills with projects of their own that it opened, in lower case.
+    /// The skills with projects of their own that it opened ([`SkillDoc::identity`]).
     opened: BTreeSet<String>,
     /// Its copies of skills, for the file with the whole lists.
     held: RefCell<Vec<format::HeldSkill>>,
@@ -406,16 +406,15 @@ impl Scene {
 
     /// Remembers the project skills the thread has copies of, which it opened itself.
     fn note_opened(&mut self, snapshot: &ClaudeSnapshot) {
-        let copies = self.compare(&snapshot.expected_after_compaction());
-        let known = self.opened.len();
-        for (name, _) in copies {
-            let name = name.to_ascii_lowercase();
-            if self.skills.get(&name).is_some_and(|skill| !skill.projects.is_empty()) {
-                self.opened.insert(name);
-            }
-        }
-        if self.opened.len() > known {
-            let opened = self.opened.clone();
+        let copies = snapshot.expected_after_compaction();
+        let docs = copies.iter().filter_map(|copy| skills::source_doc(copy, &self.skills));
+        let opened: Vec<String> = docs
+            .filter(|doc| doc.is_for_projects())
+            .map(SkillDoc::identity)
+            .filter(|identity| !self.opened.contains(identity))
+            .collect();
+        if !opened.is_empty() {
+            self.opened.extend(opened.iter().cloned());
             let _ = store::update(&self.profile, &self.id, |log| log.project_skills.extend(opened));
         }
     }
@@ -430,20 +429,16 @@ impl Scene {
     fn role_skills(&self) -> (Vec<&SkillDoc>, Vec<&SkillDoc>) {
         skills::management_skills_for_role(&self.skills, self.identity.role)
             .into_iter()
-            .partition(|skill| {
-                skill.projects.is_empty()
-                    || self.opened.contains(&skill.name.to_ascii_lowercase())
-                    || self
-                        .cwd
-                        .as_deref()
-                        .is_some_and(|cwd| skill.projects.iter().any(|p| skills::is_in(cwd, p)))
-            })
+            .partition(|skill| skill.applies_in(self.cwd.as_deref()) || self.opened.contains(&skill.identity()))
     }
 
     /// The skills it is only told to read before the work they cover.
     fn read_first(&self) -> Vec<(String, PathBuf)> {
         let elsewhere = self.role_skills().1.into_iter();
-        let mut out = skills::unlabelled_must_invoke(&self.skills);
+        let mut out: Vec<(String, PathBuf)> = skills::unlabelled_must_invoke(&self.skills)
+            .into_iter()
+            .map(|(name, path)| (format!("{name} (unlabelled)"), path))
+            .collect();
         out.extend(elsewhere.map(|skill| (skill.name.clone(), skill.path.clone())));
         out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
         out

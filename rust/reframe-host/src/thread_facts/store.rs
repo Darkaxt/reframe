@@ -38,7 +38,7 @@ pub(crate) struct ThreadLog {
     pub agy_checkpoint: Option<AgyCheckpoint>,
     /// Where the thread stood in the sidebar when it was last told (or first seen).
     pub listed: Option<Listed>,
-    /// The skills with projects of their own that the thread opened, in lower case. Kept, as the client drops copies when
+    /// The skills with projects of their own that the thread opened, each with its file. Kept, as the client drops copies when
     /// they take too much room.
     pub project_skills: BTreeSet<String>,
 }

@@ -26,12 +26,31 @@ pub(crate) struct SkillDoc {
     pub name: String,
     pub kind: SkillKind,
     pub unlabelled_must_invoke: bool,
-    /// The folders of the projects it is for (`metadata.projects`); none: every project.
-    pub projects: Vec<PathBuf>,
+    /// The folders of the projects it is for (`metadata.projects`); None without that field: every project. A field that
+    /// cannot be read gives an empty list: no folder counts.
+    pub projects: Option<Vec<PathBuf>>,
     pub path: PathBuf,
     pub raw: String,
     pub body: String,
     pub hash8: String,
+}
+
+impl SkillDoc {
+    /// Its name and file: another folder may have another skill of the same name.
+    pub(crate) fn identity(&self) -> String {
+        format!("{} {}", self.name.to_ascii_lowercase(), normalize_path_cmp(&self.path))
+    }
+
+    pub(crate) fn is_for_projects(&self) -> bool {
+        self.projects.is_some()
+    }
+
+    /// Whether `cwd` is in one of its projects; true for a skill of every project.
+    pub(crate) fn applies_in(&self, cwd: Option<&Path>) -> bool {
+        self.projects
+            .as_ref()
+            .is_none_or(|projects| cwd.is_some_and(|cwd| projects.iter().any(|p| is_in(cwd, p))))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -162,17 +181,33 @@ fn plugin_skill_dirs(plugins_file: &Path, cwd: Option<&Path>) -> Vec<(String, Pa
 }
 
 /// Whether `path` is `folder` or below it: `app-old` is not in `app`.
-pub(crate) fn is_in(path: &Path, folder: &Path) -> bool {
+fn is_in(path: &Path, folder: &Path) -> bool {
     let (path, folder) = (normalize_path_cmp(path), normalize_path_cmp(folder));
     path.strip_prefix(&folder)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
 }
 
+/// A path to compare by its text: one case, one separator, and without `.` and `..`, which do not leave the drive or share.
 pub(crate) fn normalize_path_cmp(path: &Path) -> String {
-    path.to_string_lossy()
-        .replace('\\', "/")
-        .trim_end_matches('/')
-        .to_ascii_lowercase()
+    let text = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let share = text.starts_with("//");
+    let root = if share { 2 } else { 1 };
+    let mut parts: Vec<&str> = Vec::new();
+    for part in text.split('/').filter(|p| !p.is_empty() && *p != ".") {
+        if part != ".." {
+            parts.push(part);
+        } else if parts.len() > root {
+            parts.pop();
+        }
+    }
+    let lead = if share {
+        "//"
+    } else if text.starts_with('/') {
+        "/"
+    } else {
+        ""
+    };
+    format!("{lead}{}", parts.join("/"))
 }
 
 fn load_skills_dir(dir: &Path, plugin: Option<&str>, out: &mut HashMap<String, SkillDoc>) {
@@ -222,7 +257,9 @@ pub(crate) fn parse_skill(raw: &str, path: &Path, fallback_name: &str) -> Option
         name,
         kind,
         unlabelled_must_invoke,
-        projects: parsed.projects.into_iter().map(PathBuf::from).collect(),
+        projects: parsed
+            .projects
+            .map(|list| list.into_iter().map(PathBuf::from).collect()),
         path: path.to_path_buf(),
         raw: raw.to_owned(),
         body: body.to_owned(),
@@ -264,7 +301,7 @@ struct Frontmatter {
     description: String,
     kind: Option<String>,
     roles: Vec<String>,
-    projects: Vec<String>,
+    projects: Option<Vec<String>>,
 }
 
 fn parse_frontmatter(front: &str) -> Frontmatter {
@@ -346,7 +383,7 @@ fn parse_metadata_block(lines: &[&str], mut i: usize, fm: &mut Frontmatter) -> u
                         if key == "roles" {
                             fm.roles = list;
                         } else {
-                            fm.projects = list;
+                            fm.projects = Some(list);
                         }
                         i = next_i;
                     }
@@ -361,13 +398,22 @@ fn parse_metadata_block(lines: &[&str], mut i: usize, fm: &mut Frontmatter) -> u
 }
 
 fn parse_inline_list_or_scalar(val: &str) -> Vec<String> {
-    let inner = val
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .map(str::to_owned)
-        .unwrap_or_else(|| unquote(val));
-    inner
-        .split(',')
+    let Some(inner) = val.strip_prefix('[').and_then(|s| s.strip_suffix(']')) else {
+        let scalar = unquote(val);
+        let items = scalar.split(',').map(|item| unquote(item.trim()));
+        return items.filter(|s| !s.is_empty()).collect();
+    };
+    // A comma in quotes belongs to its item.
+    let mut quote = None;
+    let items = inner.split(|c: char| {
+        match quote {
+            Some(open) if c == open => quote = None,
+            None if matches!(c, '"' | '\'') => quote = Some(c),
+            _ => {}
+        }
+        c == ',' && quote.is_none()
+    });
+    items
         .map(|item| unquote(item.trim()))
         .filter(|s| !s.is_empty())
         .collect()
@@ -383,7 +429,8 @@ fn parse_block_list(lines: &[&str], mut i: usize, parent_indent: usize) -> (Vec<
             continue;
         }
         let indent = leading_spaces(line);
-        if indent <= parent_indent {
+        // A list may stand as deep as its key.
+        if indent < parent_indent || (indent == parent_indent && !trimmed.starts_with('-')) {
             break;
         }
         if let Some(item) = trimmed.strip_prefix('-') {
@@ -464,6 +511,14 @@ pub(crate) fn find_doc<'a>(copy: &SkillCopy, skills: &'a HashMap<String, SkillDo
             .then(|| skills.get(&copy.name.to_ascii_lowercase()))
             .flatten()
     })
+}
+
+/// The file a copy is known to come from: when it names its folder, only the skill in it.
+pub(crate) fn source_doc<'a>(copy: &SkillCopy, skills: &'a HashMap<String, SkillDoc>) -> Option<&'a SkillDoc> {
+    let doc = find_doc(copy, skills)?;
+    let own = doc.path.parent().map(normalize_path_cmp);
+    let named = copy.folder.as_deref().map(|f| normalize_path_cmp(Path::new(f)));
+    (named.is_none() || named == own).then_some(doc)
 }
 
 /// Compares a client-attached skill copy against the current disk file.
