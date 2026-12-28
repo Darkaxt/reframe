@@ -77,7 +77,7 @@ public sealed class StageMark : Button
     /// <summary>Reads the record when it changed. Nothing while the tile or its window cannot be seen.</summary>
     void Look()
     {
-        if (Parent is not UIElement { IsVisible: true } || Window.GetWindow(this) is not { } window || window.WindowState == WindowState.Minimized) return;
+        if (Parent is not UIElement { IsVisible: true } || Window.GetWindow(this) is not { } window || window.WindowState == System.Windows.WindowState.Minimized) return;
         var at = File.GetLastWriteTimeUtc(file); // 1601 without a file
         if (at != written)
         {
