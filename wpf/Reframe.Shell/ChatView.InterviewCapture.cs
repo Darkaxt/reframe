@@ -17,6 +17,28 @@ sealed partial class ShellController
         AgentStatus(State.Sessions[id], HostSessions[id].Instance, "busy");
     }
 
+    internal void CheckAgentDisconnect(string id)
+    {
+        if (Fixture is null) throw new InvalidOperationException("Expected a capture fixture");
+        const string terminal = "unrelated-pty";
+        HostSessions[terminal] = new HostSession(terminal, 3, 42, null, null, null);
+        foreach (var instance in new[] { 1, 2 })
+        {
+            HostSessions[id] = new HostSession(id, instance, 0, null, null, null);
+            var turn = new AgentSubmission();
+            CaptureSubmit(id, turn);
+            if (instance == 2) AgentStatus(State.Sessions[id], instance, "waiting");
+            CaptureDone(id, instance - 1, null, null);
+            if (!turn.Pending || StatusOf(id) != (instance == 1 ? "busy" : "waiting"))
+                throw new InvalidOperationException("Late event retired the new agent instance.");
+            DisconnectPrimaryAgents();
+            CaptureDone(id, instance, null, null);
+            if (turn.Pending || StatusOf(id) != "ended" || HostStatus.ContainsKey(id) || HostSessions.ContainsKey(id) ||
+                !HostSessions.ContainsKey(terminal) || !AgentPreview(id).Contains("disconnected", StringComparison.Ordinal))
+                throw new InvalidOperationException("Disconnected agent retained live state or affected a terminal.");
+        }
+    }
+
     internal Task<bool> CaptureQueuedSend(string id)
     {
         if (Fixture is null) throw new InvalidOperationException("Expected a capture fixture");
@@ -114,6 +136,7 @@ sealed partial class ChatView
             Sent(control, 0, new AgentSubmission()); // handled without agent.submit
             Expect(null);
         }
+        shell.CheckAgentDisconnect(id);
     }
 
     // --diag-capture only. Drive the same pending rows and preview controls as the agent composer.

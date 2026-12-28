@@ -205,7 +205,7 @@ sealed partial class ShellController
         shellLock = result.Lock;
         connection.Closed += replaced => Ui.InvokeAsync(() =>
         {
-            RetireInterviews(connection);
+            RetireAgents(connection);
             if (ReferenceEquals(Connection, connection))
                 SetStatus(replaced ? "Another client took the profile over: detached." : "The pty host connection closed.");
         });
@@ -618,7 +618,7 @@ sealed partial class ShellController
         await LetGoOfOlderHostsAsync();
         if (Connection is { } primary)
         {
-            RetireInterviews(primary);
+            RetireAgents(primary);
             await primary.DisposeAsync();
             if (ReferenceEquals(Connection, primary)) Connection = null;
         }

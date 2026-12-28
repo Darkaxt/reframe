@@ -254,13 +254,33 @@ sealed partial class ShellController
 
     readonly Dictionary<(string Id, int Instance), (Window Dialog, HostConnection? Owner, long? Token)> interviews = [];
 
-    void RetireInterviews(HostConnection owner)
+    void RetireAgents(HostConnection owner)
     {
         if (ReferenceEquals(owner, Connection))
-            foreach (var key in agentTurns.Keys.ToArray()) FinishAgentTurn(key.Id, key.Instance);
+            DisconnectPrimaryAgents();
         foreach (var (key, pending) in interviews.ToArray())
             if (ReferenceEquals(pending.Owner, owner) && ReferenceEquals(interviews.GetValueOrDefault(key).Dialog, pending.Dialog))
                 CloseInterview(key.Id, key.Instance);
+    }
+
+    // Unlike a PTY, a Rust agent cannot outlive its primary connection. Update the
+    // existing tile rather than rebuilding it: its composer can hold an unsent draft.
+    void DisconnectPrimaryAgents()
+    {
+        foreach (var (id, host) in HostSessions.ToArray())
+        {
+            if (olderHosts.ContainsKey(id) || State.Sessions.GetValueOrDefault(id)?.Launch.UseRustAgent != true ||
+                HostSessions.GetValueOrDefault(id)?.Instance != host.Instance) continue;
+            HostSessions.Remove(id);
+            HostStatus.Remove(id);
+            FinishAgentTurn(id, host.Instance);
+            taskWaits.Remove(id);
+            searchProgress.Remove(id);
+            agentPreviews[id] = "Agent disconnected. Check the transcript before resuming.";
+            if (languageOffers.Remove((id, host.Instance), out var offer)) { offer.Close(); offer.Done.TrySetResult(); }
+            foreach (var window in windows.Values) window.HostStatusChanged(id);
+        }
+        RefreshTray();
     }
 
     void CloseInterview(string id, int instance)
