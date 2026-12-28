@@ -5,7 +5,8 @@ using System.Text.RegularExpressions;
 namespace Reframe.Shell.Core;
 
 /// <summary>Forking a thread at a point of the conversation: a new session whose history is the old transcript up to that point.
-/// The old transcript is only read, line by line; its start is written as the new session's own transcript.</summary>
+/// The old transcript is only read, line by line; its start is written as the new session's own transcript, each message with
+/// where it was copied from, as Claude Code's own /branch writes it: its use is the old session's.</summary>
 public static partial class TranscriptFork
 {
     /// <param name="Message">The message's line, as the conversation shows it: the last one written under its id.</param>
@@ -48,16 +49,33 @@ public static partial class TranscriptFork
         return new Made(message, spoke < output.Length);
     }
 
-    /// <summary>The line with its own session id replaced: what the messages say stays, also where they name the old one.</summary>
+    /// <summary>The line with its own session id replaced (what the messages say stays, also where they name the old one), and a
+    /// message's with <c>forkedFrom</c>; one copied into the old session keeps its first origin.</summary>
     static void Write(Stream output, ReadOnlySpan<byte> line, byte[] from, byte[] to)
     {
-        if (Place(line, "sessionId"u8) is { } at && line[at].SequenceEqual(from))
+        Range? session = Place(line, "sessionId"u8) is { } own && line[own].SequenceEqual(from) ? own : null;
+        var end = line.LastIndexOf((byte)'}');
+        ReadOnlySpan<byte> rest = default;
+        byte[] origin = [];
+        if (end > 0 && Field(line, "uuid"u8) is { } message && Value(line, "forkedFrom"u8) is null)
+        {
+            origin = JsonSerializer.SerializeToUtf8Bytes(new Dictionary<string, string> { ["sessionId"] = Encoding.UTF8.GetString(from), ["messageUuid"] = message });
+            rest = line[end..];
+            line = line[..end];
+        }
+        if (session is { } at)
         {
             output.Write(line[..at.Start]);
             output.Write(to);
             output.Write(line[at.End..]);
         }
         else output.Write(line);
+        if (origin.Length > 0)
+        {
+            output.Write(",\"forkedFrom\":"u8);
+            output.Write(origin);
+            output.Write(rest);
+        }
         output.WriteByte((byte)'\n');
     }
 
@@ -78,9 +96,9 @@ public static partial class TranscriptFork
 
     [GeneratedRegex(@"\[Image #\d+\]")] private static partial Regex Mark();
 
-    /// <summary>Where the text of one of the line's own values is, without its quotes. Null when it has none, or one written
-    /// with escapes.</summary>
-    static Range? Place(ReadOnlySpan<byte> line, ReadOnlySpan<byte> name)
+    /// <summary>One of the line's own values: its kind, where it is, and whether it is a text written with escapes. Null when it has
+    /// none.</summary>
+    static (JsonTokenType Kind, Range At, bool Escaped)? Value(ReadOnlySpan<byte> line, ReadOnlySpan<byte> name)
     {
         try
         {
@@ -90,13 +108,18 @@ public static partial class TranscriptFork
             {
                 var found = reader.ValueTextEquals(name);
                 reader.Read();
-                if (found) return reader.TokenType == JsonTokenType.String && !reader.ValueIsEscaped ? new Range((int)reader.TokenStartIndex + 1, (int)reader.BytesConsumed - 1) : null;
+                if (found) return (reader.TokenType, new Range((int)reader.TokenStartIndex, (int)reader.BytesConsumed), reader.ValueIsEscaped);
                 reader.Skip();
             }
         }
         catch (JsonException) { }
         return null;
     }
+
+    /// <summary>Where the text of one of the line's own values is, without its quotes. Null when it has none, or one written
+    /// with escapes.</summary>
+    static Range? Place(ReadOnlySpan<byte> line, ReadOnlySpan<byte> name) =>
+        Value(line, name) is (JsonTokenType.String, var at, false) ? new Range(at.Start.Value + 1, at.End.Value - 1) : null;
 
     static string? Field(ReadOnlySpan<byte> line, ReadOnlySpan<byte> name) => Place(line, name) is { } at ? Encoding.UTF8.GetString(line[at]) : null;
 

@@ -29,8 +29,24 @@ public class TranscriptForkTests
     {
         var cut = Cut(Lines, "u2", true).Kept;
         Assert.Equal(2, cut.Count);
-        Assert.All(cut, l => Assert.DoesNotContain("old", l));
-        Assert.Contains("\"new\"", cut[0]);
+        Assert.All(cut, l => Assert.Contains("\"sessionId\":\"new\"", l));
+    }
+
+    [Fact]
+    public void A_copied_message_says_where_it_came_from_as_Claude_Codes_own_branch_does()
+    {
+        const string title = """{"type":"custom-title","customTitle":"T","sessionId":"old"}""";
+        var cut = Cut([title, .. Lines], "u2", false).Kept;
+        // What is no message has no origin.
+        Assert.Equal("""{"type":"custom-title","customTitle":"T","sessionId":"new"}""", cut[0]);
+        Assert.Equal("""{"type":"user","uuid":"u1","sessionId":"new","message":{"content":"first"},"forkedFrom":{"sessionId":"old","messageUuid":"u1"}}""", cut[1]);
+        Assert.Equal(["u1", "a1", "u2"], cut.Skip(1).Select(l => (string)System.Text.Json.Nodes.JsonNode.Parse(l)!["forkedFrom"]!["messageUuid"]!));
+        // A fork of a fork: once, with its first origin. A message that only quotes the field is marked.
+        const string quoting = """{"type":"user","uuid":"q1","sessionId":"old","message":{"content":[{"type":"x","input":{"forkedFrom":{"sessionId":"z"}}}]}}""";
+        var again = Cut([cut[1].Replace("\"sessionId\":\"new\"", "\"sessionId\":\"old\"").Replace("\"forkedFrom\":{\"sessionId\":\"old\"", "\"forkedFrom\":{\"sessionId\":\"first\""), quoting], "q1", false).Kept;
+        Assert.EndsWith(""","forkedFrom":{"sessionId":"first","messageUuid":"u1"}}""", again[0]);
+        Assert.Equal(2, again[0].Split("forkedFrom").Length);
+        Assert.EndsWith(""","forkedFrom":{"sessionId":"old","messageUuid":"q1"}}""", again[1]);
     }
 
     [Fact]
@@ -71,7 +87,7 @@ public class TranscriptForkTests
     public void Only_the_sessions_own_id_is_replaced()
     {
         const string line = """{"message":{"sessionId":"old","content":"see C:/x/old/images/1.png"},"uuid":"u1","type":"user","sessionId":"old"}""";
-        Assert.Equal(["""{"message":{"sessionId":"old","content":"see C:/x/old/images/1.png"},"uuid":"u1","type":"user","sessionId":"new"}"""], Cut([line], "u1", false).Kept);
+        Assert.Equal(["""{"message":{"sessionId":"old","content":"see C:/x/old/images/1.png"},"uuid":"u1","type":"user","sessionId":"new","forkedFrom":{"sessionId":"old","messageUuid":"u1"}}"""], Cut([line], "u1", false).Kept);
     }
 
     [Fact]
