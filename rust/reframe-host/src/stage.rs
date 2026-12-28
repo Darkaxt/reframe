@@ -15,6 +15,7 @@ mod reminder;
 mod tests;
 mod update;
 
+pub(crate) use checkpoint::latest as latest_agy_checkpoint;
 pub(crate) use recall::Recall;
 
 use std::collections::{BTreeMap, HashMap};

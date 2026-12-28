@@ -1,0 +1,358 @@
+use std::collections::HashSet;
+use std::io::Cursor;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use serde_json::json;
+
+use super::format::{
+    format_number, render_claude_management_skill, render_facts, FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT,
+    FREQUENT_COMPACTIONS_24H,
+};
+use super::role::{can_query, resolve, Role};
+use super::skills::{
+    compare_attached, load_all, management_skills_for_role, parse_skill, unlabelled_must_invoke, AttachedStatus,
+    SkillRoots, TRUNCATED_SUFFIX,
+};
+use super::store;
+use super::transcript::{
+    for_each_line_backward, inspect_claude_reader, seed_claude_compactions, PeriodStart, TAIL_READ_LIMIT,
+};
+use super::{build_claude_skill_hooks, call_at, tool, ThreadFacts};
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(tag: &str) -> Self {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "reframe-thread-facts-{tag}-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    fn write(&self, rel: &str, content: &str) -> PathBuf {
+        let p = self.0.join(rel);
+        if let Some(parent) = p.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        std::fs::write(&p, content).unwrap();
+        p
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn utc_zero(_ms: i64) -> i32 {
+    0
+}
+
+#[test]
+fn bounded_backward_read_stops_at_limit_and_skips_partial_edge_line() {
+    let mut data = Vec::new();
+    for i in 0..50 {
+        data.extend_from_slice(format!("line-{i:04}-{}\n", "x".repeat(40)).as_bytes());
+    }
+    let mut seen = Vec::new();
+    let read = for_each_line_backward(&mut Cursor::new(&data), 200, |line| {
+        seen.push(String::from_utf8_lossy(line).into_owned());
+        true
+    })
+    .unwrap();
+    assert_eq!(read, 200);
+    assert_eq!(seen[0], format!("line-0049-{}", "x".repeat(40)));
+    assert!(seen.iter().all(|l| l.starts_with("line-00")));
+    assert!(seen.len() >= 3 && seen.len() <= 5);
+}
+
+#[test]
+fn moved_history_compactions_are_seeded_together_with_main_transcript() {
+    let dir = TempDir::new("history");
+    let main = dir.write(
+        "sess-1.jsonl",
+        concat!(
+            r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{"preTokens":300000}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"compact_boundary","isSidechain":true,"timestamp":"2026-12-28T02:05:00Z","compactMetadata":{"preTokens":50000}}"#,
+            "\n",
+        ),
+    );
+    dir.write(
+        "sess-1/history/history.jsonl",
+        concat!(
+            r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T00:30:00Z","compactMetadata":{"preTokens":280000}}"#,
+            "\n",
+            r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T01:15:00Z","compactMetadata":{"preTokens":310000}}"#,
+            "\n",
+        ),
+    );
+    let times = seed_claude_compactions(&main, 1024 * 1024);
+    assert_eq!(times.len(), 3, "sidechain boundary must be excluded");
+    assert!(times[0] < times[1] && times[1] < times[2]);
+}
+
+#[test]
+fn transcript_inspection_reads_previous_start_size_peak_window_and_parts() {
+    let log = concat!(
+        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T01:00:00Z","compactMetadata":{"preTokens":363000,"postTokens":12000}}"#,
+        "\n",
+        r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary text here"}}"#,
+        "\n",
+        r#"{"type":"attachment","attachment":{"type":"invoked_skills","skills":[{"name":"alpha","content":"Base directory for this skill: /a\n\nalpha body"}]}}"#,
+        "\n",
+        r#"{"type":"attachment","attachment":{"type":"instructions","rendered":"instructions block"}}"#,
+        "\n",
+        r#"{"type":"assistant","message":{"usage":{"input_tokens":6000,"cache_read_input_tokens":120000,"cache_creation_input_tokens":20000}}}"#,
+        "\n",
+        // Sidechain assistant after boundary must not replace the main start size.
+        r#"{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":999999}}}"#,
+        "\n",
+        // A newer boundary without an assistant line yet: figures still come from the previous period.
+        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{"preTokens":320000,"postTokens":9000}}"#,
+        "\n",
+    );
+    let snap = inspect_claude_reader(&mut Cursor::new(log.as_bytes()), TAIL_READ_LIMIT);
+    let start = snap.period_start.expect("previous period start");
+    assert_eq!(start.start_tokens, 146_000);
+    assert_eq!(start.window_tokens, Some(363_000));
+    assert!(start.largest_parts.iter().any(|(k, _)| *k == "skills"));
+    assert!(start.largest_parts.iter().any(|(k, _)| *k == "instructions"));
+    assert!(start.largest_parts.iter().any(|(k, _)| *k == "summary"));
+    assert_eq!(snap.attached_skills.len(), 1);
+    assert_eq!(snap.attached_skills[0].0, "alpha");
+}
+
+#[test]
+fn compares_current_outdated_cut_and_uncomparable_skill_copies() {
+    let disk = parse_skill(
+        "---\r\nname: alpha\r\ndescription: test\r\n---\r\n# Alpha\r\nLine two.\r\n",
+        Path::new("skills/alpha/SKILL.md"),
+        "alpha",
+    )
+    .unwrap();
+    let attached_current = "Base directory for this skill: /skills/alpha\n\n# Alpha\nLine two.\n";
+    assert_eq!(compare_attached(attached_current, Some(&disk)), AttachedStatus::Current);
+
+    let attached_outdated = "Base directory for this skill: /skills/alpha\n\n# Alpha\nOld version.\n";
+    assert_eq!(
+        compare_attached(attached_outdated, Some(&disk)),
+        AttachedStatus::Outdated
+    );
+
+    let attached_cut = format!("Base directory for this skill: /skills/alpha\n\n# Alpha\n{TRUNCATED_SUFFIX}");
+    assert_eq!(compare_attached(&attached_cut, Some(&disk)), AttachedStatus::Cut);
+
+    assert_eq!(compare_attached(attached_current, None), AttachedStatus::Uncomparable);
+}
+
+#[test]
+fn resolves_roles_for_manager_moved_up_auditor_worker_and_unknown() {
+    let dir = TempDir::new("roles");
+    let threads = vec![
+        json!({ "id": "mgr-1", "name": "Alpha", "provider": "claude", "openedBy": null, "parent": null, "role": null, "named": true }),
+        json!({ "id": "wrk-1", "name": "Build worker", "provider": "gemini", "openedBy": "mgr-1", "parent": "mgr-1", "role": "worker", "named": true }),
+        // Opened by mgr-1 as a worker, then dragged to the top level -> becomes manager.
+        json!({ "id": "moved-1", "name": "Promoted", "provider": "claude", "openedBy": "mgr-1", "parent": null, "role": "worker", "named": true }),
+        // Auditor found via audit::find_auditor ("Alpha Auditor").
+        json!({ "id": "aud-1", "name": "Alpha Auditor", "provider": "openai", "openedBy": "mgr-1", "parent": "mgr-1", "role": null, "named": true }),
+        // Child with no role -> unknown.
+        json!({ "id": "unk-1", "name": "Mystery", "provider": "claude", "openedBy": "mgr-1", "parent": "mgr-1", "role": null, "named": true }),
+    ];
+    let mgr = resolve(&dir.0, &threads, "mgr-1");
+    assert_eq!(mgr.role, Role::Manager);
+    assert_eq!(mgr.parent_name, None);
+
+    let wrk = resolve(&dir.0, &threads, "wrk-1");
+    assert_eq!(wrk.role, Role::Worker);
+    assert_eq!(wrk.parent_name.as_deref(), Some("Alpha"));
+
+    let moved = resolve(&dir.0, &threads, "moved-1");
+    assert_eq!(moved.role, Role::Manager);
+    assert_eq!(moved.parent_name, None);
+
+    let aud = resolve(&dir.0, &threads, "aud-1");
+    assert_eq!(aud.role, Role::Auditor);
+    assert_eq!(aud.parent_name.as_deref(), Some("Alpha"));
+
+    let unk = resolve(&dir.0, &threads, "unk-1");
+    assert_eq!(unk.role, Role::Unknown);
+    assert_eq!(unk.parent_name.as_deref(), Some("Alpha"));
+
+    let missing = resolve(&dir.0, &threads, "does-not-exist");
+    assert_eq!(missing.role, Role::Unknown);
+    assert_eq!(missing.parent_name, None);
+}
+
+#[test]
+fn parses_skill_metadata_roles_and_respects_10000_char_limit_and_role_isolation() {
+    let dir = TempDir::new("skills");
+    dir.write(
+        "user/mgr-inline/SKILL.md",
+        "---\nname: mgr-inline\ndescription: Manager rules\nmetadata:\n  kind: management\n  roles: [manager, service]\n---\nShort body.\n",
+    );
+    dir.write(
+        "user/mgr-block/SKILL.md",
+        &format!(
+            "---\nname: mgr-block\ndescription: Huge manager guide\nmetadata:\n  kind: management\n  roles:\n    - manager\n---\n{}\n",
+            "a".repeat(CLAUDE_HOOK_TEXT_LIMIT + 200)
+        ),
+    );
+    dir.write(
+        "user/unlabelled/SKILL.md",
+        "---\nname: unlabelled\ndescription: MUST be invoked before editing foo.\n---\nBody.\n",
+    );
+    let roots = SkillRoots {
+        user_skills_dir: Some(dir.0.join("user")),
+        project_skills_dirs: Vec::new(),
+        installed_plugins_json: None,
+        cwd: None,
+    };
+    let all = load_all(&roots);
+    assert_eq!(unlabelled_must_invoke(&all), vec!["unlabelled".to_owned()]);
+
+    // Manager gets both management skills; worker gets neither (C16).
+    let mgr_skills = management_skills_for_role(&all, Role::Manager);
+    assert_eq!(mgr_skills.len(), 2);
+    assert!(management_skills_for_role(&all, Role::Worker).is_empty());
+    assert!(management_skills_for_role(&all, Role::Reviewer).is_empty());
+
+    // Inline fits in 10,000 chars; oversized becomes a pointer naming the file.
+    let small = render_claude_management_skill(all.get("mgr-inline").unwrap());
+    assert!(small.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT);
+    assert!(small.contains("Short body."));
+
+    let huge = render_claude_management_skill(all.get("mgr-block").unwrap());
+    assert!(huge.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT);
+    assert!(huge.contains("exceeds the hook text limit"));
+    assert!(huge.contains("mgr-block/SKILL.md"));
+
+    // Current attached copy or already-delivered resume copy is not sent twice (C14).
+    let inline_doc = all.get("mgr-inline").unwrap();
+    let mut delivered = HashSet::new();
+    delivered.insert(("mgr-inline".to_owned(), inline_doc.hash8.clone()));
+    let hooks_resume = build_claude_skill_hooks(Role::Manager, "resume", &all, &[], &delivered);
+    assert_eq!(hooks_resume.len(), 1);
+    assert!(hooks_resume[0].contains("mgr-block"));
+
+    let attached = vec![("mgr-inline".to_owned(), AttachedStatus::Current)];
+    let hooks_compact = build_claude_skill_hooks(Role::Manager, "compact", &all, &attached, &HashSet::new());
+    assert_eq!(hooks_compact.len(), 1);
+    assert!(hooks_compact[0].contains("mgr-block"));
+}
+
+#[test]
+fn renders_facts_note_warning_and_handles_thread_without_transcript() {
+    let dir = TempDir::new("notranscript");
+    dir.write(
+        "threads.json",
+        &json!({
+            "threads": [
+                { "id": "m1", "name": "Top", "provider": "claude", "openedBy": null, "parent": null, "role": null },
+                { "id": "w1", "name": "Sub", "provider": "claude", "openedBy": "m1", "parent": "m1", "role": "worker" },
+                { "id": "m2", "name": "Other", "provider": "claude", "openedBy": null, "parent": null, "role": null }
+            ]
+        })
+        .to_string(),
+    );
+    // Thread without any transcript still answers cleanly.
+    let text = call_at(&dir.0, "m1", &json!({}), 1_798_425_600_000, &utc_zero).unwrap();
+    assert!(text.contains("Role: manager, at the top level."));
+    assert!(text.contains("Compacted 0 times in the last 24 hours"));
+    assert!(text.chars().count() <= FACTS_NOTE_LIMIT);
+
+    // Manager can inspect child; sibling manager is refused.
+    let child = call_at(
+        &dir.0,
+        "m1",
+        &json!({ "name": "Sub", "hours": 12 }),
+        1_798_425_600_000,
+        &utc_zero,
+    )
+    .unwrap();
+    assert!(child.contains("Role: worker, listed under \"Top\"."));
+    assert!(child.contains("last 12 hours"));
+    assert!(call_at(&dir.0, "m1", &json!({ "name": "Other" }), 1_798_425_600_000, &utc_zero).is_err());
+
+    // Warning triggers on >= 10 compactions or >= 40% start.
+    let id = resolve(&dir.0, &crate::audit::read_threads(&dir.0).unwrap(), "m1");
+    let start = PeriodStart {
+        start_tokens: 146_000,
+        window_tokens: Some(363_000),
+        largest_parts: vec![("skills", 111_000), ("summary", 93_000), ("instructions", 45_000)],
+    };
+    let note = render_facts(&FactsInput {
+        identity: &id,
+        is_agy: false,
+        hours: 24,
+        compaction_count: FREQUENT_COMPACTIONS_24H,
+        last_five_ms: &[1_798_425_600_000],
+        seeded: true,
+        counting_since_ms: None,
+        period_start: Some(&start),
+        attached_skills: &[],
+        unlabelled_must_invoke: &[],
+        local_offset: &utc_zero,
+    });
+    assert!(note.contains("146,000 of 363,000 tokens (40%)"));
+    assert!(note.contains("skills 111,000 characters, summary 93,000, instructions 45,000"));
+    assert!(note.contains("high context pressure"));
+    assert!(note.contains("Work in small steps, save findings as you go"));
+    assert!(note.chars().count() <= FACTS_NOTE_LIMIT);
+
+    // Tool description is <= 400 characters.
+    let desc = tool()["description"].as_str().unwrap();
+    assert!(desc.chars().count() <= 400, "tool description too long: {}", desc.len());
+    assert_eq!(format_number(146_000), "146,000");
+    let threads = crate::audit::read_threads(&dir.0).unwrap();
+    assert!(can_query(&threads, "m1", "w1"));
+    assert!(!can_query(&threads, "w1", "m1"));
+}
+
+#[test]
+fn agy_hook_records_checkpoint_and_notes_unavailable_client_fields() {
+    let dir = TempDir::new("agy");
+    dir.write(
+        "threads.json",
+        &json!({
+            "threads": [
+                { "id": "g1", "name": "Gem", "provider": "gemini", "openedBy": null, "parent": null, "role": null }
+            ]
+        })
+        .to_string(),
+    );
+    let transcript = dir.write(
+        "transcript_full.jsonl",
+        "{\"type\":\"CHECKPOINT\",\"source\":\"SYSTEM\",\"status\":\"DONE\",\"step_index\":7}\n",
+    );
+    let facts = ThreadFacts::new(dir.0.clone());
+    let payload = json!({
+        "reframe_agy": true,
+        "transcript_path": transcript.to_string_lossy(),
+    });
+    let reply = facts
+        .answer_agy("g1", "UserPromptSubmit", &payload, Some("Stage note".into()))
+        .expect("agy reply on new checkpoint");
+    let list = reply["hookSpecificOutput"]["additionalContexts"]
+        .as_array()
+        .expect("additionalContexts array");
+    assert_eq!(list[0], "Stage note");
+    let text = list[1].as_str().unwrap();
+    assert!(text.contains("Role: manager, at the top level."));
+    assert!(text.contains("Start size is not available for this client."));
+    assert!(text.contains("This client does not attach skills again after a compaction."));
+
+    // Same checkpoint step does not fire again.
+    assert!(facts.answer_agy("g1", "UserPromptSubmit", &payload, None).is_none());
+
+    // Store persisted the compaction.
+    let log = store::read(&dir.0, "g1").unwrap();
+    assert_eq!(log.compactions.len(), 1);
+}

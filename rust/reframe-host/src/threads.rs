@@ -182,6 +182,7 @@ fn answer_with_pending(
                 tools.push(crate::worker::tool());
                 tools.push(crate::audit::tool());
                 tools.push(crate::stage::tool());
+                tools.push(crate::thread_facts::tool());
                 tools.extend(tasks::tools());
             }
             json!({ "tools": tools })
@@ -271,6 +272,9 @@ fn answer_with_pending(
             }
             None => text_result(true, "Reframe gave this thread no audit ledger."),
         },
+        "tools/call" if message["params"]["name"] == "thread_facts" => {
+            crate::thread_facts::call_mcp(tasks, &message["params"]["arguments"])
+        }
         "tools/call" if message["params"]["name"] == "list_threads" => match tasks {
             Some(tasks) => list(&tasks.dir),
             None => text_result(true, "Reframe gave this thread no thread list."),

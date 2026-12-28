@@ -181,7 +181,7 @@ fn promoted(thread: &Value) -> bool {
 }
 
 /// A thread the user opened, or moved to the top level.
-fn is_manager(thread: &Value) -> bool {
+pub(crate) fn is_manager(thread: &Value) -> bool {
     field(thread, "openedBy").is_empty() || promoted(thread)
 }
 
@@ -205,7 +205,12 @@ fn root_manager<'a>(threads: &'a [Value], mut thread: &'a Value) -> &'a Value {
 /// ignoring case and spaces only, opened by the owner or listed under this manager (its opener's, in a list without
 /// `parent`). Not the manager itself, nor one the user moved away: to the top level, that one is a manager now, and may
 /// have written the change; under another thread, only that one may set its model.
-fn find_auditor<'a>(threads: &'a [Value], provider: &str, names: &[&str], manager_id: &str) -> Option<&'a Value> {
+pub(crate) fn find_auditor<'a>(
+    threads: &'a [Value],
+    provider: &str,
+    names: &[&str],
+    manager_id: &str,
+) -> Option<&'a Value> {
     let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
         let wanted = key(name) + "auditor";

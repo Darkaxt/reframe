@@ -418,11 +418,20 @@ fn hook_settings_json(
     }
     if let Some(relay) = relay {
         let url = format!("http://127.0.0.1:{port}/hook/{id}/SessionStart");
+        let hook = |part: Option<&str>| {
+            let command = match part {
+                Some(p) => format!("\"{relay}\" {STAGE_RECALL_ARG} {url} {token} {p}"),
+                None => format!("\"{relay}\" {STAGE_RECALL_ARG} {url} {token}"),
+            };
+            json!({ "type": "command", "command": command, "timeout": 5 })
+        };
+        let skill_hooks: Vec<Value> = (0..6).map(|i| hook(Some(&format!("skill-{i}")))).collect();
         hooks.insert(
             "SessionStart".into(),
-            json!([{ "matcher": "compact", "hooks": [{
-            "type": "command", "command": format!("\"{relay}\" {STAGE_RECALL_ARG} {url} {token}"), "timeout": 5,
-        }] }]),
+            json!([
+                { "matcher": "compact", "hooks": [hook(None), hook(Some("facts"))] },
+                { "matcher": "startup|resume|clear|compact", "hooks": skill_hooks },
+            ]),
         );
     }
     // CronCreate: the host tags each job with this thread, and hands one fired in another thread to its own

@@ -104,6 +104,7 @@ pub async fn start(
     profile: PathBuf,
 ) -> std::io::Result<u16> {
     let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
+    let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
     tokio::spawn(async move {
@@ -112,9 +113,9 @@ pub async fn start(
                 continue;
             };
             let (token, sink, attached, quota) = (token.clone(), sink.clone(), attached.clone(), quota.clone());
-            let (recall, profile) = (recall.clone(), profile.clone());
+            let (recall, facts, profile) = (recall.clone(), facts.clone(), profile.clone());
             tokio::spawn(async move {
-                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall).await {
+                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall, &facts).await {
                     if message.event == "Stop" {
                         // The reply is already on the wire. GitHub never gates a client hook.
                         tokio::task::spawn_blocking(move || crate::stage::flush(&profile));
@@ -134,6 +135,7 @@ async fn serve(
     attached: &AtomicBool,
     quota: Option<&QuotaNotes>,
     recall: &Arc<crate::stage::Recall>,
+    facts: &Arc<crate::thread_facts::ThreadFacts>,
 ) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -240,7 +242,39 @@ async fn serve(
             })
         }
         None => {
-            let answer = if recall.handles(&event, &payload) {
+            let is_agy = payload["reframe_agy"] == true;
+            let answer = if is_agy && matches!(event.as_str(), "SessionStart" | "UserPromptSubmit") {
+                let recall = Arc::clone(recall);
+                let facts = Arc::clone(facts);
+                let sid = session_id.clone();
+                let ev = event.clone();
+                let pl = payload.clone();
+                tokio::task::spawn_blocking(move || {
+                    let stage_reply = recall
+                        .handles(&ev, &pl)
+                        .then(|| recall.answer(&sid, &ev, &pl))
+                        .flatten();
+                    let stage_note = stage_reply
+                        .as_ref()
+                        .and_then(|v| {
+                            v.pointer("/hookSpecificOutput/additionalContext")
+                                .and_then(Value::as_str)
+                        })
+                        .map(str::to_owned);
+                    facts.answer_agy(&sid, &ev, &pl, stage_note).or(stage_reply)
+                })
+                .await
+                .ok()
+                .flatten()
+            } else if facts.handles_claude(&event, &payload) {
+                let facts = Arc::clone(facts);
+                let sid = session_id.clone();
+                let pl = payload.clone();
+                tokio::task::spawn_blocking(move || facts.answer_claude(&sid, &pl))
+                    .await
+                    .ok()
+                    .flatten()
+            } else if recall.handles(&event, &payload) {
                 let recall = Arc::clone(recall);
                 let sid = session_id.clone();
                 let ev = event.clone();
@@ -254,7 +288,7 @@ async fn serve(
             }
             .or_else(|| {
                 quota
-                    .filter(|_| event == "UserPromptSubmit" && payload["reframe_agy"] != true)
+                    .filter(|_| event == "UserPromptSubmit" && !is_agy)
                     .and_then(|q| q.answer(&session_id))
             });
             match answer {
