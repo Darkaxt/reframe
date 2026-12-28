@@ -27,6 +27,10 @@ public sealed class StageMark : Button
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
     readonly TextBlock icon = Part(), word = Part(), name = Part(), count = Part();
     Popup? detail;
+    /// <summary>The chat view is shown: it has the stage under its title, so the header does not repeat it.</summary>
+    public Func<bool> InChat { get; set; } = () => false;
+    /// <summary>The stage as last read, or null.</summary>
+    public ThreadStage? Current => stage;
     DateTime written = DateTime.MinValue;
     ThreadStage? stage;
     string shown = "";
@@ -105,6 +109,7 @@ public sealed class StageMark : Button
         {
             $"Stage #{next.Number} {next.Title}", next.Word.ToLowerInvariant(), next.Count is { } c ? c + " criteria met" : null, stale,
         }.OfType<string>());
+        Place();
         if (!changed && line == shown) return;
         shown = line;
         icon.Text = stale is null ? next.Icon : "⚠";
@@ -114,9 +119,11 @@ public sealed class StageMark : Button
         ToolTip = line;
         AutomationProperties.SetName(this, line);
         ShowParts();
-        Visibility = Visibility.Visible;
         if (detail is { IsOpen: true }) ((Border)detail.Child).Child = Detail(next, now);
     }
+
+    /// <summary>Shown while there is a stage and the chat view does not show it.</summary>
+    public void Place() => Visibility = stage is null || (InChat() && ChatView.ShowsProgress(stage)) ? Visibility.Collapsed : Visibility.Visible;
 
     void ShowParts()
     {
@@ -134,7 +141,12 @@ public sealed class StageMark : Button
             CloseDetail();
             return;
         }
-        if (stage is null) return;
+        if (stage is not null) detail = OpenDetail(this, stage);
+    }
+
+    /// <summary>Opens a stage's detail below <paramref name="target"/>; it closes at a click elsewhere or Escape.</summary>
+    public static Popup OpenDetail(UIElement target, ThreadStage stage)
+    {
         var frame = new Border
         {
             Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
@@ -142,19 +154,20 @@ public sealed class StageMark : Button
         };
         TextElement.SetForeground(frame, B("textBrush"));
         AutomationProperties.SetName(frame, "Stage detail");
-        detail = new Popup
+        var popup = new Popup
         {
-            PlacementTarget = this, Placement = PlacementMode.Bottom, VerticalOffset = 4, StaysOpen = false, AllowsTransparency = true, Child = frame,
+            PlacementTarget = target, Placement = PlacementMode.Bottom, VerticalOffset = 4, StaysOpen = false, AllowsTransparency = true, Child = frame,
         };
         frame.KeyDown += (_, e) =>
         {
             if (e.Key != Key.Escape) return;
             e.Handled = true;
-            CloseDetail();
-            Focus();
+            popup.IsOpen = false;
+            target.Focus();
         };
-        detail.Opened += (_, _) => frame.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
-        detail.IsOpen = true;
+        popup.Opened += (_, _) => frame.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+        popup.IsOpen = true;
+        return popup;
     }
 
     void CloseDetail()

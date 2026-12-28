@@ -1,5 +1,3 @@
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -64,8 +62,6 @@ public static partial class StageBoard
     public static readonly TimeSpan StaleAfter = TimeSpan.FromDays(3);
     public static readonly TimeSpan GhTimeout = TimeSpan.FromSeconds(20);
     public const int MaxConcurrency = 3;
-    const int StdoutCap = 4 * 1024 * 1024;
-    const int StderrCap = 4 * 1024;
 
     public const string GraphQlQuery = """
         query($owner: String!, $name: String!) {
@@ -447,65 +443,10 @@ public static partial class StageBoard
         var slash = repo.IndexOf('/');
         var owner = repo[..slash];
         var name = repo[(slash + 1)..];
-        var info = new ProcessStartInfo("gh")
-        {
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            RedirectStandardInput = true,
-            StandardOutputEncoding = Encoding.UTF8,
-            StandardErrorEncoding = Encoding.UTF8,
-        };
-        foreach (var arg in GraphQlArgs(owner, name)) info.ArgumentList.Add(arg);
-
-        ct.ThrowIfCancellationRequested();
-        Process? process;
-        try
-        {
-            process = Process.Start(info);
-        }
-        catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
-        {
-            return new StageRepoResult(null, GhProblem(null, e.Message));
-        }
-        if (process is null) return new StageRepoResult(null, GhProblem(null, ""));
-
-        using (process)
-        {
-            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            // Stopped where the cancellation is asked for, as nothing goes on after it when reframe quits.
-            using var stop = timeout.Token.Register(() => Stop(process));
-            process.StandardInput.Close();
-            var stdoutTask = ReadCappedAsync(process.StandardOutput, StdoutCap);
-            var stderrTask = ReadCappedAsync(process.StandardError, StderrCap);
-            timeout.CancelAfter(GhTimeout);
-            try
-            {
-                await process.WaitForExitAsync(timeout.Token);
-            }
-            catch (OperationCanceledException)
-            {
-                if (ct.IsCancellationRequested) throw;
-                return new StageRepoResult(null, GhProblem(null, "", timedOut: true));
-            }
-            var stdout = await stdoutTask;
-            var stderr = await stderrTask;
-            if (process.ExitCode != 0) return new StageRepoResult(null, GhProblem(process.ExitCode, stderr));
-            return ParseGraphQl(repo, stdout, owners);
-        }
-    }
-
-    static void Stop(Process process)
-    {
-        try
-        {
-            process.Kill(entireProcessTree: true);
-        }
-        catch (Exception e) when (e is InvalidOperationException or Win32Exception or AggregateException)
-        {
-            // It ended by itself.
-        }
+        var answer = await ToolProcess.RunAsync("gh", GraphQlArgs(owner, name), GhTimeout, ct);
+        return answer.ExitCode == 0
+            ? ParseGraphQl(repo, answer.Output, owners)
+            : new StageRepoResult(null, GhProblem(answer.ExitCode, answer.Error, answer.TimedOut));
     }
 
     /// <summary>A file the host may replace meanwhile: reading it must not make that fail.</summary>
@@ -514,19 +455,5 @@ public static partial class StageBoard
         using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
         using var reader = new StreamReader(stream);
         return reader.ReadToEnd();
-    }
-
-    static async Task<string> ReadCappedAsync(StreamReader reader, int cap)
-    {
-        var sb = new StringBuilder();
-        var buffer = new char[4096];
-        int read;
-        while ((read = await reader.ReadAsync(buffer, 0, buffer.Length)) > 0)
-        {
-            var room = cap - sb.Length;
-            if (room <= 0) continue;
-            sb.Append(buffer, 0, Math.Min(read, room));
-        }
-        return sb.ToString();
     }
 }

@@ -83,6 +83,9 @@ sealed partial class ChatView : Border
         var header = Header();
         DockPanel.SetDock(header, Dock.Top);
         layout.Children.Add(header);
+        DockPanel.SetDock(progress, Dock.Top);
+        layout.Children.Add(progress);
+        progress.Click += (_, _) => OpenStage(progress);
         (earlier, later, latest) = BuildPaging();
         workingLine.Margin = new Thickness(0, 6, 0, 6);
         workingLine.Visibility = note.Visibility = Visibility.Collapsed;
@@ -135,7 +138,7 @@ sealed partial class ChatView : Border
             menu.Placement = PlacementMode.Bottom;
             menu.IsOpen = true;
         };
-        var toggle = HeaderButton("\uE8A0", "Side column", "Scheduled tasks, changes, subagents and sources");
+        var toggle = HeaderButton("\uE8A0", "Side column", "Progress, scheduled tasks, changes, subagents and sources");
         toggle.Click += (_, _) => ToggleSide();
         var timeline = HeaderButton("\uE81C", "Timeline", "Timeline of your messages: jump to any point of the conversation");
         timeline.Click += (_, _) => ShowTimeline(!timelineOpen);
@@ -248,6 +251,7 @@ sealed partial class ChatView : Border
     void Look()
     {
         Refresh(false);
+        ShowProgress();
         RefreshSide();
         ShowNow();
     }

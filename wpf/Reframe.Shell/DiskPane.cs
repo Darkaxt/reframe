@@ -12,11 +12,11 @@ namespace Reframe.Shell;
 
 /// <summary>
 /// The Disk pane, beside the Overview: what each thread takes on disk (<see cref="ThreadDisk"/>), not only its
-/// transcript, largest first, and the Temp folders that look forgotten. Measured off the UI thread when shown (again
+/// transcript, largest first, and the ledger of the folders threads make (DiskPane.Ledger.cs). Measured off the UI thread when shown (again
 /// when older than <see cref="Stale"/>, or on Refresh); nothing is deleted from here. A thread's card opens its
 /// places; an open thread can be shown from there.
 /// </summary>
-public sealed class DiskPane : Border
+public sealed partial class DiskPane : Border
 {
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
     static Style S(string key) => (Style)Application.Current.FindResource(key);
@@ -68,7 +68,7 @@ public sealed class DiskPane : Border
         try
         {
             var (places, threads) = Inputs();
-            report = await Task.Run(() => ThreadDisk.Measure(places, threads, DateTimeOffset.Now));
+            report = await Task.Run(() => ThreadDisk.Measure(places, threads, DateTimeOffset.Now, FolderIndex.Installed(), FolderReleases.Published));
             error = null;
         }
         catch (Exception e)
@@ -101,7 +101,7 @@ public sealed class DiskPane : Border
             {
                 Style = S("ToolbarButton"), Content = new TextBlock { Text = tidying ? "Asking threads…" : "Ask threads to tidy up", Style = S("Text12") },
                 Padding = new Thickness(10, 3, 10, 3), Margin = new Thickness(0, 0, 8, 0), IsEnabled = !tidying,
-                ToolTip = "Runs the weekly cleanup round now: each thread with Temp folders untouched for a week is woken in turn and asked to tidy them up",
+                ToolTip = "Runs the weekly cleanup round now: each thread with Temp folders untouched for a week, or folders past their end, is woken in turn and asked to tidy them up",
             };
             ask.Click += async (_, _) =>
             {
@@ -121,9 +121,7 @@ public sealed class DiskPane : Border
         body.Children.Add(head);
         if (report is null) return;
 
-        var forgotten = report.Threads.SelectMany(t => t.Scratch.Where(s => s.Forgotten).Select(s => (Owner: t.Thread.Name, Folder: s)))
-            .Concat(report.Orphaned.Select(s => (Owner: "a deleted thread", Folder: s))).OrderByDescending(f => f.Folder.Bytes).ToList();
-        if (forgotten.Count > 0) body.Children.Add(ForgottenSection(forgotten));
+        if (report.Ledger.Roots.Count > 0) body.Children.Add(LedgerSection(report.Ledger));
 
         body.Children.Add(OverviewPane.Heading("Threads"));
         var largest = report.Threads.Count > 0 ? report.Threads[0].Bytes : 1;
@@ -144,22 +142,8 @@ public sealed class DiskPane : Border
         if (report.MovedBytes > 0)
             line += $" · {ThreadFiles.Bytes(report.MovedBytes)} moved out of transcripts"
                 + (report.SavedBytes > 0 ? $", which are {ThreadFiles.Bytes(report.SavedBytes)} smaller for it" : "");
+        if (report.ExpiredBytes > 0) line += $" · {ThreadFiles.Bytes(report.ExpiredBytes)} in folders past their end";
         return report.ForgottenBytes > 0 ? line + $" · {ThreadFiles.Bytes(report.ForgottenBytes)} in Temp folders that look forgotten" : line;
-    }
-
-    FrameworkElement ForgottenSection(List<(string Owner, ScratchFolder Folder)> folders)
-    {
-        var stack = new StackPanel { Margin = new Thickness(0, 0, 0, 16) };
-        stack.Children.Add(OverviewPane.Heading("Temp folders that look forgotten"));
-        var inner = new StackPanel();
-        var intro = OverviewPane.Muted("Their thread is deleted, ended with the folder untouched for 3 days, or open with it untouched for 14 days. The weekly cleanup round asks their threads to tidy them up; a folder with a " + TempCleanup.KeepFile + " file in it is kept out.");
-        intro.TextWrapping = TextWrapping.Wrap;
-        intro.Margin = new Thickness(0, 0, 0, 4);
-        inner.Children.Add(intro);
-        foreach (var (owner, folder) in folders)
-            inner.Children.Add(Row(folder.Path, $"{owner} · untouched {Untouched(folder.NewestUtc)}", ThreadFiles.Bytes(folder.Bytes)));
-        stack.Children.Add(OverviewPane.Card(inner));
-        return stack;
     }
 
     FrameworkElement ThreadCard(DiskThread thread, long largest)
@@ -195,7 +179,7 @@ public sealed class DiskPane : Border
             foreach (var group in thread.Files)
                 places.Children.Add(Row(group.Path, $"{group.Name}{(group.Files > 1 ? $" · {group.Files} files" : "")}{MovedDetail(group)}", ThreadFiles.Bytes(group.Bytes)));
             foreach (var folder in thread.Scratch)
-                places.Children.Add(Row(folder.Path, $"Temp folder · untouched {Untouched(folder.NewestUtc)}{(folder.Kept ? " · kept (" + TempCleanup.KeepFile + ")" : folder.Forgotten ? " · looks forgotten" : "")}", ThreadFiles.Bytes(folder.Bytes)));
+                places.Children.Add(Row(folder.Path, $"Temp folder · untouched {Untouched(folder.NewestUtc)}{(folder.State == FolderState.Disposable ? "" : " · " + StateWord(folder.State).ToLowerInvariant())}", ThreadFiles.Bytes(folder.Bytes)));
             if (CanShow(id) && thread.Thread.Lifecycle == "open")
             {
                 var show = new Button { Style = S("ToolbarButton"), Content = new TextBlock { Text = "Show thread", Style = S("Text12") }, Padding = new Thickness(10, 3, 10, 3), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };

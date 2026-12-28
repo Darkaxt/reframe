@@ -95,6 +95,60 @@ public class ChatPicturesTests
         });
     }
 
+    /// <summary>The stage's line under the title, and the column: each task and file does something at a click.</summary>
+    [Fact]
+    public void The_column_shows_progress_and_its_rows_work()
+    {
+        using var file = Transcript();
+        WpfThread.Run(() =>
+        {
+            var done = new List<string>();
+            var stage = new ThreadStage(42, "Folder ledger on the Disk page", "https://github.com/Acme/Alpha/issues/42", StagePhase.Active,
+                [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], "Measure the added folders through the index", null, null, null, DateTimeOffset.UtcNow);
+            ThreadStage? now = stage;
+            var thread = new ChatThread
+            {
+                Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy",
+                Model = () => new("Opus 5.6 · medium"), Folder = () => @"C:\work", Stage = () => now,
+                Scheduled = () => [new("t1", "Watch the new release", "Every 30 minutes", "next Mon 28 Dec 05:30", true, true, false), new("t2", "Morning report", "Every day at 09:00", "paused", false, false, false)],
+                OpenTask = (id, _) => done.Add("open " + id), RunTask = id => done.Add("run " + id), PauseTask = id => done.Add("pause " + id),
+            };
+            var (view, window) = WpfThread.Chat(file.File, width: 1100, height: 900, thread: thread);
+            using (window)
+            {
+                Button Named(string name) => WpfThread.All<Button>(view).First(b => b.IsVisible && AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal));
+                void Click(string name) => Named(name).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                void Look()
+                {
+                    view.StatusChanged();
+                    view.UpdateLayout();
+                }
+                Click("Side column");
+                try
+                {
+                    Look();
+                    Assert.Equal(2, WpfThread.All<Button>(view).Count(b => b.IsVisible && AutomationProperties.GetName(b) == "Stage Folder ledger on the Disk page, Active, 3 of 9 criteria met"));
+                    Save(view, "column", 1100, 900);
+                    Click("Morning report");
+                    var menu = Named("Morning report").ContextMenu!.Items.OfType<MenuItem>().ToList();
+                    Assert.Equal(["Run now", "Resume"], menu.Select(m => m.Header as string));
+                    foreach (var item in menu) item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
+                    Assert.Equal(["open t2", "run t2", "pause t2"], done);
+                    Assert.NotNull(Named("Parser.cs").ContextMenu);
+                    // Finished: the header's mark says so, and the line under the title goes.
+                    now = stage with { Phase = StagePhase.Done };
+                    Look();
+                    Assert.Single(WpfThread.All<Button>(view), b => b.IsVisible && AutomationProperties.GetName(b).StartsWith("Stage ", StringComparison.Ordinal));
+                }
+                finally
+                {
+                    // Shared by all views.
+                    Click("Side column");
+                }
+            }
+        });
+    }
+
     static void Save(Visual what, string name, int width, int height)
     {
         if (Environment.GetEnvironmentVariable("REFRAME_PICTURES") is not { Length: > 0 } folder) return;

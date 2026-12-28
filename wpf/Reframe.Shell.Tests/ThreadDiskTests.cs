@@ -13,13 +13,17 @@ public class ThreadDiskTests
         if (at is { } when) File.SetLastWriteTimeUtc(path, when);
     }
 
+    /// <summary>A Temp root in <paramref name="root"/>, with the host's and the profile's files beside it.</summary>
+    static LedgerPlaces Ledger(string root) => new([new LedgerRoot(Path.Combine(root, "Temp"), true)],
+        Path.Combine(root, "scratch-owners.json"), Path.Combine(root, "folder-ledger.json"), Path.Combine(root, "folder-sizes.json"));
+
     [Fact]
     public void Measures_every_place_a_thread_uses_and_flags_forgotten_scratch()
     {
         var root = Directory.CreateTempSubdirectory("reframe-threaddisk-").FullName;
         try
         {
-            var places = new DiskPlaces(Path.Combine(root, "claude"), Path.Combine(root, "agy"), Path.Combine(root, "runtime"), Path.Combine(root, "scratch-owners.json"));
+            var places = new DiskPlaces(Path.Combine(root, "claude"), Path.Combine(root, "agy"), Path.Combine(root, "runtime"), Ledger(root));
             var now = DateTimeOffset.UtcNow;
             var old = now.UtcDateTime.AddDays(-20);
             const string claudeId = "11111111-2222-3333-4444-555555555555", geminiId = "aaaaaaaa-2222-3333-4444-555555555555";
@@ -41,7 +45,7 @@ public class ThreadDiskTests
                 [Path.Combine(temp, "$(ls")] = "s1",
                 [Path.Combine(temp, "never-made")] = "s1",
             };
-            File.WriteAllText(places.ScratchOwners, new JsonObject { ["owners"] = owners }.ToJsonString());
+            File.WriteAllText(places.Ledger.Owners, new JsonObject { ["owners"] = owners }.ToJsonString());
 
             var report = ThreadDisk.Measure(places,
             [
@@ -62,7 +66,7 @@ public class ThreadDiskTests
             Assert.True(Assert.Single(gemini.Scratch).Forgotten);
             Assert.Equal(400, gemini.ForgottenBytes);
 
-            Assert.Equal(70, Assert.Single(report.Orphaned).Bytes);
+            Assert.Equal([("orphan", 70L, true)], report.Ledger.Folders.Where(f => f.ThreadName is null).Select(f => (Path.GetFileName(f.Path), f.Bytes, f.Forgotten)));
             Assert.Equal(470, report.ForgottenBytes);
         }
         finally
@@ -85,16 +89,20 @@ public class ThreadDiskTests
     [Fact]
     public void A_missing_or_broken_store_means_no_scratch()
     {
-        Assert.Empty(ThreadDisk.ScratchByOwner(Path.Combine(Path.GetTempPath(), $"none-{Guid.NewGuid():N}.json")));
-        var file = Path.GetTempFileName();
+        var root = Directory.CreateTempSubdirectory("reframe-nostore-").FullName;
         try
         {
-            File.WriteAllText(file, "{not json");
-            Assert.Empty(ThreadDisk.ScratchByOwner(file));
+            var places = Ledger(root);
+            Write(Path.Combine(root, "Temp", "some", "a.bin"), 10);
+            Assert.Empty(FolderLedger.Read(places, [], DateTimeOffset.UtcNow).Folders);
+            File.WriteAllText(places.Owners, "{not json");
+            File.WriteAllText(places.Records, "[]");
+            File.WriteAllText(places.Sizes, "{}");
+            Assert.Empty(FolderLedger.Read(places, [], DateTimeOffset.UtcNow).Folders);
         }
         finally
         {
-            File.Delete(file);
+            Directory.Delete(root, true);
         }
     }
 
@@ -127,25 +135,34 @@ public class ThreadDiskTests
                 [Path.Combine(temp, "kept")] = "s2",
                 [Path.Combine(temp, "big")] = "s3",
                 [Path.Combine(temp, "orphan")] = "gone",
+                [Path.Combine(temp, "over")] = "s2",
             };
             File.WriteAllText(store, new JsonObject { ["owners"] = owners }.ToJsonString());
             var threads = new HashSet<string> { "s1", "s2", "s3", "m" };
 
-            var round = TempCleanup.Round(store, threads, "m", now);
-            Assert.Equal(["s3", "s1", "m"], round.Select(r => r.ThreadId));
+            // Past the end its own file names: named however recently it was touched. Made by nobody known: only shown.
+            Folder("over", 40, now.UtcDateTime);
+            File.WriteAllText(Path.Combine(temp, "over", TempCleanup.KeepFile), "until: 2026-01-31\nThe January run.");
+            Folder("nobodys", 60, old);
+            DiskThreadInfo[] infos = [.. threads.Select(t => new DiskThreadInfo(t, "", t, "open", null))];
+            var ledger = FolderLedger.Read(Ledger(root), infos, now);
+            Assert.DoesNotContain(ledger.Folders, f => f.Path.EndsWith("nobodys", StringComparison.Ordinal));
+            var round = TempCleanup.Round(ledger, threads, "m", now);
+            Assert.Equal(["s3", "s1", "s2", "m"], round.Select(r => r.ThreadId));
             var s1 = round[1].Message;
             Assert.StartsWith(TempCleanup.Header, s1);
             Assert.Contains(Path.Combine(temp, "stale"), s1);
             Assert.DoesNotContain(Path.Combine(temp, "fresh"), s1);
             Assert.Contains(TempCleanup.KeepFile, s1);
-            Assert.Contains("no longer in Reframe", round[2].Message);
-            Assert.Equal(["s3", "s1"], TempCleanup.Round(store, threads, null, now).Select(r => r.ThreadId));
+            Assert.Contains("past its end: until 2026-01-31", round[2].Message);
+            Assert.DoesNotContain("kept", round[2].Message.Split("Consolidate")[0]);
+            Assert.Contains("no longer in Reframe", round[3].Message);
+            Assert.Equal(["s3", "s1", "s2"], TempCleanup.Round(ledger, threads, null, now).Select(r => r.ThreadId));
 
             // The Disk pane does not call a kept folder forgotten.
-            var report = ThreadDisk.Measure(new DiskPlaces(root, root, root, store), [new DiskThreadInfo("s2", "", "Kept", "ended", null)], now);
-            var kept = Assert.Single(Assert.Single(report.Threads).Scratch);
-            Assert.True(kept.Kept);
-            Assert.False(kept.Forgotten);
+            var report = ThreadDisk.Measure(new DiskPlaces(root, root, root, Ledger(root)), [new DiskThreadInfo("s2", "", "Kept", "ended", null)], now);
+            var kept = Assert.Single(Assert.Single(report.Threads).Scratch, f => f.Kept);
+            Assert.EndsWith("kept", kept.Path);
         }
         finally
         {

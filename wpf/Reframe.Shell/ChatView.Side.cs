@@ -5,8 +5,8 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>The column at the right: this thread's scheduled tasks, the files it changed and wrote, its subagents and what it
-/// looked at.</summary>
+/// <summary>The column at the right: how far the thread is, its scheduled tasks, the files it changed and wrote, its subagents
+/// and what it looked at. A click opens the task, the file or the page, or goes to where the subagent was started.</summary>
 sealed partial class ChatView
 {
     readonly Border side = new()
@@ -16,6 +16,8 @@ sealed partial class ChatView
     };
     readonly StackPanel sideRows = new() { Margin = new Thickness(16, 8, 16, 14) };
     readonly HashSet<string> sideAll = [];
+    /// <summary>Rows of a section before "View all".</summary>
+    const int SideFew = 5;
     static bool sideOpen;
     string sideSignature = "";
 
@@ -38,34 +40,37 @@ sealed partial class ChatView
 
     static readonly string[] EditTools = ["Edit", "MultiEdit", "NotebookEdit"];
 
-    /// <summary>The column at the right (as Codex's): this thread's scheduled tasks, the files it changed and wrote, its
-    /// subagents and the links and files it looked at. Built from the transcript's tool calls; rebuilt only when they changed.</summary>
+    /// <summary>Draws the column (as Codex's) from the thread's stage, checklist and tasks and the transcript's tool calls;
+    /// only when they changed.</summary>
     void RefreshSide()
     {
         if (!sideOpen) return;
         var calls = CallsOf(model.Items).ToList();
+        var stage = thread.Stage();
         var tasks = thread.Scheduled();
         var changed = calls.Where(c => c.Succeeded && EditTools.Contains(c.Name)).Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
         var written = calls.Where(c => c.Succeeded && c.Name == "Write").Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
         var agents = calls.Where(c => c.Name is "Task" or "Agent").ToList();
         var sources = calls.Where(c => c.Name is "WebFetch" or "WebSearch" or "Read").Select(c => (c.Name == "WebSearch" ? "search: " : "") + c.Summary)
             .Where(s => s.Length > 0).Distinct().ToList();
-        var signature = string.Join('\u0001', tasks.Select(t => t.Name + t.Detail)) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
+        var signature = string.Join('\u0001', stage?.Title, stage?.Word, stage?.Count, stage?.Next, stage?.WaitingFor) + '\u0002' + string.Join('\u0001', steps) + '\u0002'
+            + string.Join('\u0001', tasks) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
             + '\u0002' + string.Join('\u0001', agents.Select(a => a.Summary + (a.IsPending ? "…" : a.IsError ? "!" : "✓"))) + '\u0002' + string.Join('\u0001', sources) + '\u0002' + string.Join(',', sideAll);
         if (signature == sideSignature) return;
         sideSignature = signature;
         sideRows.Children.Clear();
-        SideSection("scheduled", "Scheduled", tasks.Select(t => (t.Name + " · " + t.Detail, t.Name + Environment.NewLine + t.Detail)).ToList(), "");
-        SideSection("changes", "Changes", changed.Select(f => (System.IO.Path.GetFileName(f), f)).ToList(), "");
+        SideProgress(stage);
+        SideSection("scheduled", "Scheduled", tasks.Select(TaskRow).ToList(), "");
+        SideSection("changes", "Changes", changed.Select(FileRow).ToList(), "");
         if (written.Count == 0)
         {
-            sideRows.Children.Add(new TextBlock { Text = "Outputs", Style = S("Text12"), Foreground = B("mutedBrush"), Margin = new Thickness(0, 14, 0, 6) });
+            sideRows.Children.Add(SideHead("Outputs", ""));
             sideRows.Children.Add(new TextBlock { Text = "Files the session writes show here", Style = S("Text12"), Foreground = B("mutedBrush"), Opacity = 0.7, Margin = new Thickness(0, 2, 0, 2) });
         }
-        else SideSection("outputs", "Outputs", written.Select(f => (System.IO.Path.GetFileName(f), f)).ToList(), "");
+        else SideSection("outputs", "Outputs", written.Select(FileRow).ToList(), "");
         var done = agents.Count(a => !a.IsPending);
-        SideSection("agents", "Subagents", agents.Select(a => ((a.IsPending ? "… " : a.IsError ? "✕ " : "✓ ") + a.Summary, a.Summary)).ToList(), done > 0 ? $"{done} done" : "");
-        SideSection("sources", "Sources", sources.Select(s => (System.IO.Path.GetFileName(s).Length > 0 && !s.StartsWith("search: ") && !s.Contains("://") ? System.IO.Path.GetFileName(s) : s, s)).ToList(), "");
+        SideSection("agents", "Subagents", agents.Select(a => new SideRow(a.Summary, a.IsPending ? "working" : a.IsError ? "failed" : "done", a.Summary, _ => ShowCall(a))).ToList(), done > 0 ? $"{done} done" : "");
+        SideSection("sources", "Sources", sources.Select(s => s.StartsWith("search: ", StringComparison.Ordinal) ? new SideRow(s, null, s) : FileRow(s)).ToList(), "");
         if (sideRows.Children.Count == 0) sideRows.Children.Add(Note("Nothing yet."));
     }
 
@@ -78,40 +83,96 @@ sealed partial class ChatView
         _ => "\uE774",
     };
 
-    void SideSection(string key, string title, List<(string Name, string Detail)> items, string count)
+    /// <summary>A row: its name, a second line, the tooltip, what a click does (none: it is only told) and its menu.</summary>
+    sealed record SideRow(string Name, string? Below, string Tip, Action<FrameworkElement>? Do = null, IReadOnlyList<(string, Action)>? Menu = null);
+
+    SideRow TaskRow(ChatTask task) => new(task.Name, $"{(task.Watch ? "Watch · " : "")}{task.Schedule} · {task.Next}", "Click to see, change or delete it", at => thread.OpenTask(task.Id, at),
+        [(task.Watch ? "Check now" : "Run now", () => thread.RunTask(task.Id)), (task.Active ? "Pause" : "Resume", () => thread.PauseTask(task.Id))]);
+
+    /// <summary>A file it touched or a page it read: opened as a link in a message is.</summary>
+    SideRow FileRow(string target)
     {
-        if (items.Count == 0) return;
+        var file = FileOf(target);
+        return file.Kind switch
+        {
+            PathKind.Web => new(file.Path, null, file.Path, _ => Browse(file.Path), [("Open", () => Browse(file.Path)), ("Copy address", () => ToClipboard(file.Path))]),
+            PathKind.Local => new(System.IO.Path.GetFileName(file.Path) is { Length: > 0 } name ? name : file.Path, null, file.Path, _ => { var opening = OpenAsync(file.Path, false); }, FileChoices(file)),
+            _ => new(System.IO.Path.GetFileName(target) is { Length: > 0 } name ? name : target, null, target, null, [("Copy path", () => ToClipboard(target))]),
+        };
+    }
+
+    /// <summary>Goes to the turn a call was made in.</summary>
+    void ShowCall(ToolCallItem call)
+    {
+        var turn = turns.FindIndex(t => t.Calls.Contains(call));
+        if (turn < 0) return;
+        following = false;
+        scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset + Top(turn) - 8));
+    }
+
+    static DockPanel SideHead(string title, string count)
+    {
         var head = new DockPanel { Margin = new Thickness(0, 14, 0, 6) };
         if (count.Length > 0)
         {
-            var right = new TextBlock { Text = count, Style = S("Text12"), Foreground = B("mutedBrush") };
+            var right = Text(count);
             DockPanel.SetDock(right, Dock.Right);
             head.Children.Add(right);
         }
-        head.Children.Add(new TextBlock { Text = title, Style = S("Text12"), Foreground = B("mutedBrush") });
-        sideRows.Children.Add(head);
-        var all = sideAll.Contains(key);
-        foreach (var (name, detail) in items.Take(all ? 200 : 5))
+        head.Children.Add(Text(title));
+        return head;
+    }
+
+    /// <summary>A row that does something: it lights up under the mouse and is reached by Tab.</summary>
+    static Button SideButton(FrameworkElement content, string name, Action click, string tip)
+    {
+        var button = Bare(content, name, click);
+        (button.Padding, button.Margin) = (new Thickness(8, 4, 8, 4), new Thickness(-8, 0, -8, 0));
+        button.ToolTip = TasksDialog.Tip(tip);
+        button.MouseEnter += (_, _) => button.Background = B("surface-2Brush");
+        button.MouseLeave += (_, _) => button.Background = Brushes.Transparent;
+        return button;
+    }
+
+    void SideSection(string key, string title, List<SideRow> items, string count)
+    {
+        if (items.Count == 0) return;
+        sideRows.Children.Add(SideHead(title, count));
+        foreach (var item in items.Take(sideAll.Contains(key) ? 200 : SideFew))
         {
-            var row = new DockPanel { Margin = new Thickness(0, 4, 0, 4), ToolTip = TasksDialog.Tip(detail) };
+            var row = new DockPanel();
             var glyph = Glyph(GlyphOf(key));
             glyph.Width = 22;
             row.Children.Add(glyph);
-            row.Children.Add(new TextBlock { Text = name, Style = S("Text13"), Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center });
-            sideRows.Children.Add(row);
-        }
-        if (items.Count > 5)
-        {
-            var more = Word(all ? "Show less" : "View all", () =>
+            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            words.Children.Add(Text(item.Name, "textBrush", "Text13"));
+            if (item.Below is { } below) words.Children.Add(Text(below));
+            row.Children.Add(words);
+            FrameworkElement shown = row;
+            if (item.Do is { } act)
             {
-                if (!sideAll.Remove(key)) sideAll.Add(key);
-                sideSignature = "";
-                RefreshSide();
-            });
-            more.HorizontalAlignment = HorizontalAlignment.Left;
-            more.Margin = new Thickness(-8, 2, 0, 0);
-            sideRows.Children.Add(more);
+                Button button = null!;
+                shown = button = SideButton(row, item.Name, () => act(button), item.Tip);
+            }
+            else (row.Margin, row.ToolTip, row.Background) = (new Thickness(0, 4, 0, 4), TasksDialog.Tip(item.Tip), Brushes.Transparent);
+            if (item.Menu is { } menu) shown.ContextMenu = MenuOf(menu);
+            sideRows.Children.Add(shown);
         }
+        SideMore(key, items.Count);
+    }
+
+    void SideMore(string key, int count)
+    {
+        if (count <= SideFew) return;
+        var more = Word(sideAll.Contains(key) ? "Show less" : "View all", () =>
+        {
+            if (!sideAll.Remove(key)) sideAll.Add(key);
+            sideSignature = "";
+            RefreshSide();
+        });
+        more.HorizontalAlignment = HorizontalAlignment.Left;
+        more.Margin = new Thickness(-8, 2, 0, 0);
+        sideRows.Children.Add(more);
     }
 
     static IEnumerable<ToolCallItem> CallsOf(IEnumerable<ChatItem> items)

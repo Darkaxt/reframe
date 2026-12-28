@@ -478,6 +478,8 @@ public partial class MainWindow
         {
             (setChat, chat, var chatToggle) = ChatOf(sessionId, control, terminal, terminalHost, content);
             Right(chatToggle);
+            var chatShown = chat;
+            stage.InChat = () => chatShown() is { Visibility: Visibility.Visible };
             if (state.Preferences.ChatView) setChat(true);
             // The header's last child fills what is left (the folder text); the button must stay before it.
             header.Children.Remove(chatToggle);

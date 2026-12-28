@@ -318,6 +318,8 @@ public sealed class Preferences : StateObject
     /// <summary>Once a week, the threads that made Temp folders untouched for a week are woken one at a time and asked to
     /// tidy them up (ShellController.Cleanup); on by default.</summary>
     public bool WeeklyCleanup { get; set; } = true;
+    /// <summary>The folders added to the ledger's roots (<see cref="LedgerRoots"/>); null when there are none.</summary>
+    public List<string>? LedgerFolders { get; set; }
     /// <summary>Threads show the Chat view instead of the terminal (the Chat / Terminal button sets it for all of them).</summary>
     public bool ChatView { get; set; }
     /// <summary>The chat view: long code lines wrap; how wide its column may get ("comfortable", "wide", "full").</summary>

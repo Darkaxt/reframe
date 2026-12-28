@@ -43,6 +43,7 @@ public partial class MainWindow
             terminalHost.Visibility = on ? Visibility.Hidden : Visibility.Visible;
             ((TextBlock)toggle.Content).Text = on ? "Terminal" : "Chat";
             toggle.ToolTip = on ? "Back to the terminal" : "Show the conversation as a chat";
+            tiles.GetValueOrDefault(sessionId)?.Stage.Place();
         }
         toggle.Click += (_, _) =>
         {
@@ -57,6 +58,7 @@ public partial class MainWindow
     ChatThread ChatThreadOf(string sessionId, HostTerminalConnection terminal, Action showTerminal)
     {
         SessionRecord? Record() => state.Sessions.GetValueOrDefault(sessionId);
+        ScheduledTask? TaskOf(string id) => shell.ScheduledTasksList.FirstOrDefault(t => t.Id == id);
         return new ChatThread
         {
             Id = sessionId,
@@ -74,8 +76,20 @@ public partial class MainWindow
             Scheduled = () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
             {
                 var next = t.Active ? ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id)) : null;
-                return (t.Name, $"{ScheduledTasks.Describe(t.RRule)} · {(!t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs")}");
+                var waiting = shell.IsRunPending(t.Id);
+                return new ChatTask(t.Id, t.Name, ScheduledTasks.Describe(t.RRule),
+                    waiting ? "a run waits for this thread" : !t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs", t.Active, t.IsWatch, waiting);
             }).ToList(),
+            OpenTask = (task, below) => TasksDialog.OpenFor(this, shell, sessionId, below, task),
+            RunTask = id =>
+            {
+                if (TaskOf(id) is { } task) shell.RunTaskNow(task);
+            },
+            PauseTask = id =>
+            {
+                if (TaskOf(id) is { } task) shell.SetTaskStatus(task, !task.Active);
+            },
+            Stage = () => tiles.GetValueOrDefault(sessionId)?.Stage.Current,
             Model = () => shell.ChatModelOf(sessionId),
             Launch = () => (Record()?.Launch.Model, Record()?.Launch.Effort),
             ChooseModel = (model, effort) => shell.ChooseModel(sessionId, model, effort),
