@@ -242,6 +242,26 @@ public class InputGuardTests
         }
     }
 
+    [Theory]
+    [InlineData("ab\u007f\u007f", true)]                 // from the end: all of it
+    [InlineData("ab\u007f\u007f\u007f", true)]
+    [InlineData("ab\u007f", false)]
+    [InlineData("abcd\u001b[D\u001b[D\u007f\u007f\u007f\u007f", false)]    // from the middle: "cd" is left
+    [InlineData("ab\u001b[3~\u001b[3~", false)]          // Delete at the end removes nothing
+    [InlineData("ab\u001b[57426u\u001b[57426u", false)]
+    [InlineData("ab\u001b[3~\u007f\u007f", true)]
+    [InlineData("ab\u001b[H\u001b[3~\u001b[3~", false)]  // Home, then Delete: empty, but only the screen tells
+    [InlineData("/r\t\u007f\u007f", false)]              // completed: more text than was typed
+    [InlineData("\u001b[A\u007f\u007f", false)]          // an old prompt
+    [InlineData("ab cd\b\u007f\u007f\u007f", false)]     // Ctrl+Backspace took a word: counted too high, never too low
+    [InlineData("\u001b[3~\u007f", true)]
+    public void A_deletion_frees_the_prompt_only_when_nothing_can_be_left(string keys, bool free)
+    {
+        InputGuard.NoteUser("x1", keys);
+        Assert.Equal(free, !InputGuard.Unsent().Contains("x1"));
+        InputGuard.Forget("x1");
+    }
+
     [Fact]
     public void Ctrl_U_on_a_line_that_may_wrap_or_was_restored_leaves_it_unsent()
     {

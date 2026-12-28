@@ -130,7 +130,7 @@ public static class InputGuard
                         // Delete, Shift+Tab (the client's mode) and Esc leave the cursor where it is.
                         draft.Moved |= sequence is not ("3~" or "Z" or "9;2u" or "27u");
                         if (sequence is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
-                        else if (sequence == "3~") draft.Chars = Math.Max(0, draft.Chars - 1);
+                        else if (sequence == "3~" && draft.Moved) Deleted(draft);     // at the end of the text it removes nothing
                         i = end;
                         continue;
                     }
@@ -209,7 +209,7 @@ public static class InputGuard
                         draft.Unknown = false;
                         break;
                     case '\u007f' or '\b':
-                        draft.Chars = Math.Max(0, draft.Chars - 1);
+                        Deleted(draft);
                         break;
                     case '\u0017' or '\u0016' or '\u0019' or '\u001f' or '\u0010' or '\u000e' or '\u0012' or '\u0013' or '\u0007':
                         draft.Unknown = true;
@@ -238,6 +238,15 @@ public static class InputGuard
         changed.TrySetResult();
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
+    }
+
+    /// <summary>A character deleted. The last one leaves the prompt empty only when the cursor stayed at the end of the text:
+    /// moved, a deletion may have found nothing on its side while text is left on the other.</summary>
+    static void Deleted(Draft draft)
+    {
+        if (draft.Chars == 0) return;
+        draft.Chars--;
+        draft.Unknown |= draft.Chars == 0 && draft.Moved;
     }
 
     /// <summary>From here on a character can take two columns: how many rows the prompt takes is not known from its count.</summary>
