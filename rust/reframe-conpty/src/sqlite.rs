@@ -189,7 +189,7 @@ unsafe fn with_blob(api: &Api, stmt: *mut c_void, col: i32, f: impl FnOnce(&[u8]
 
 /// Reads an agy conversation database read-only without creating `-wal`/`-shm` files when quiescent.
 /// Reads `steps` in descending `idx` order first (stopping early when `on_step` returns `false`), then if
-/// `need_gen_meta()` returns `true`, reads `gen_metadata` in descending `idx` order (at most 200 rows, stopping
+/// `need_gen_meta()` returns `true`, reads `gen_metadata` in descending `idx` order (no row cap, stopping
 /// early when `on_gen_meta` returns `false`).
 pub fn read_agy_db(
     path: &Path,
@@ -237,7 +237,7 @@ fn read_gen_metadata(
     db: *mut c_void,
     on_gen_meta: &mut dyn FnMut(&[u8]) -> bool,
 ) -> Result<(), SqliteError> {
-    let sql = c"SELECT data FROM gen_metadata ORDER BY idx DESC LIMIT 200";
+    let sql = c"SELECT data FROM gen_metadata ORDER BY idx DESC";
     let mut raw_stmt: *mut c_void = ptr::null_mut();
     // SAFETY: `db` is open; `sql` is a static NUL-terminated string.
     let rc = unsafe { (api.prepare_v2)(db, sql.as_ptr(), -1, &mut raw_stmt, ptr::null_mut()) };
