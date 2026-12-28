@@ -55,6 +55,28 @@ public sealed class ChatDraftsTests : IDisposable
     }
 
     [Fact]
+    public void The_first_text_of_yours_is_told_and_browsing_what_was_sent_is_not()
+    {
+        var drafts = New();
+        var wrote = 0;
+        drafts.Wrote += id => wrote += id == "a" ? 1 : 0;
+        SentMessage[] sent = [new("k1", "sent before")];
+        Assert.True(drafts.Up("a", sent));
+        Assert.True(drafts.Down("a", sent));
+        drafts.Edit("a", "", 0);
+        drafts.Edit("a", "  ", 2);
+        Assert.Equal(0, wrote);
+        drafts.Edit("a", "one", 3);
+        Assert.Equal(1, wrote);
+        // Erased again: it was written all the same.
+        drafts.Edit("a", "", 0);
+        Assert.False(drafts.Holds("a"));
+        Assert.Equal(2, wrote);
+        drafts.Put("a", "put in by a button");
+        Assert.Equal(3, wrote);
+    }
+
+    [Fact]
     public void A_draft_belongs_to_its_thread_and_goes_with_it()
     {
         var drafts = New();

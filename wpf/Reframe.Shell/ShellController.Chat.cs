@@ -36,6 +36,7 @@ sealed partial class ShellController
                 }, Ui);
                 draftTimer.Start();
             };
+            drafts.Wrote += id => TakenOver(id, "the user wrote in its chat view");
             drafts.Changed += (id, _) =>
             {
                 if (Drafts.Marked(id) ? marked.Add(id) : marked.Remove(id)) ListChanged();

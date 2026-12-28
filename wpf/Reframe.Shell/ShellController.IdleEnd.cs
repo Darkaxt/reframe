@@ -37,7 +37,7 @@ sealed partial class ShellController
             return null;
         }
         // A new_chat run's own thread has nothing more to do after its run.
-        var minutes = ScheduledTasks.IsRunThread(record) ? RunThreadIdle : State.Preferences.EndAfterRun;
+        var minutes = ScheduledTasks.IsRunThread(record, tasks) ? RunThreadIdle : State.Preferences.EndAfterRun;
         var wait = TimeSpan.FromMinutes(minutes);
         return minutes <= 0 || idleClock.IdleFor(id, now) < wait || InputGuard.LastUserKey(id) is { } key && now - key < wait ? null : minutes;
     }

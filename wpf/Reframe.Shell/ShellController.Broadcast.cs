@@ -71,6 +71,7 @@ sealed partial class ShellController
     {
         if (releasingOnSend) return;
         releasingOnSend = true;
+        InputGuard.Wrote += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() => TakenOver(id, "the user wrote in its terminal"));
         InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
             TakenOver(id, "the user sent a prompt in it");
