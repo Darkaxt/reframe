@@ -98,6 +98,13 @@ public sealed class QuotaUseCard : ContentControl
                     unsupported = false;
                     break;
                 }
+                // Gate on advertised overview service version (#888): v1 hosts reject observer calls with forbidden.
+                if (source.Version < 2)
+                {
+                    unsupported = true;
+                    error = null;
+                    break;
+                }
                 if (loadedHours != wantedHours) Render();
                 var raw = await source.CallAsync("usage", new JsonObject { ["hours"] = wantedHours });
                 // Discard an answer whose range is no longer wanted and fetch the new one.
@@ -592,12 +599,20 @@ sealed class QuotaHeatRow : FrameworkElement
         else cellTip.IsOpen = false;
     }
 
+    void BringCellIntoView(int col)
+    {
+        if (col < 0 || col >= table.Columns.Count) return;
+        BringIntoView(new Rect(col * step, 0, cellW, Height));
+        UpdateLayout();
+    }
+
     protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
     {
         base.OnGotKeyboardFocus(e);
         if (table.Columns.Count == 0) return;
         focusCol = focusCol < 0 ? table.Columns.Count - 1 : Math.Clamp(focusCol, 0, table.Columns.Count - 1);
         InvalidateVisual();
+        BringCellIntoView(focusCol);
         ShowCell(focusCol);
     }
 
@@ -624,6 +639,7 @@ sealed class QuotaHeatRow : FrameworkElement
         e.Handled = true;
         focusCol = next;
         InvalidateVisual();
+        BringCellIntoView(focusCol);
         ShowCell(focusCol);
     }
 }

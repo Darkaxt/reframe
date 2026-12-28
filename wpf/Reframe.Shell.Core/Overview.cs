@@ -11,6 +11,9 @@ namespace Reframe.Shell.Core;
 /// for <c>--diag-capture</c>, a fixture holding answers of the same shape.</summary>
 public interface IOverviewSource
 {
+    /// <summary>The advertised <c>overview</c> service version (2+ supports <c>usage</c>).</summary>
+    int Version => 2;
+
     Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null);
 }
 
@@ -413,7 +416,9 @@ public sealed class FixtureOverviewSource(JsonObject fixture, DateOnly today) : 
             var used = (double?)p["windowUsed"] ?? 42.0;
             foreach (var c in rawCells)
             {
-                var pct = !UsageNoReading && totalUnits > 0 ? Math.Round(used * c.Units / totalUnits, 3) : (double?)null;
+                // Leave the oldest 12 hours of a 7-day capture without a reading so partial totals ("≥31%") are exercised.
+                var missingEarly = hours > 24 && c.Hour < from + 12 * 3600L;
+                var pct = !UsageNoReading && !missingEarly && totalUnits > 0 ? Math.Round(used * c.Units / totalUnits, 3) : (double?)null;
                 cells.Add(new JsonObject
                 {
                     ["hour"] = c.Hour, ["thread"] = c.Thread, ["model"] = c.Model,

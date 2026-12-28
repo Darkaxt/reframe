@@ -90,6 +90,15 @@ public class QuotaFeedTests
         // Google's own reset comes as other news; news about anything else stays.
         Assert.True(Quota.Spent(Item("other", now - 4 * day, "Holiday Gemini quota reset"), [], WeekFrom(now - 2 * day), now));
         Assert.False(Quota.Spent(Item("other", now - 4 * day, "New models"), [], WeekFrom(now - 2 * day), now));
+        // A newer published reset classed as other news retires both an announcement and an earlier reset, unless future-dated (#893).
+        var newsReset = Item("other", now - 10 * 60_000, "Holiday Gemini quota reset");
+        Assert.True(Quota.Spent(ahead, [ahead, newsReset], [], now));
+        Assert.Null(Quota.PendingReset([ahead, newsReset], now));
+        Assert.True(Quota.Spent(older, [older, newsReset], [], now));
+        var futureReset = Item("other", now + 10 * 60_000, "Holiday Gemini quota reset");
+        Assert.False(Quota.Spent(ahead, [ahead, futureReset], [], now));
+        Assert.Equal(ahead.ExpectedAt, Quota.PendingReset([ahead, futureReset], now));
+        Assert.False(Quota.Spent(older, [older, futureReset], [], now));
     }
 
     [Fact]

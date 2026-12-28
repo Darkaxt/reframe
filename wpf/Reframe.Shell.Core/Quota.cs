@@ -135,7 +135,7 @@ public static class Quota
         var list = items as IReadOnlyCollection<FeedItem> ?? items.ToList();
         var announced = list.Where(i => i.Kind == "announced").MaxBy(i => i.PublishedAt);
         if (announced?.ExpectedAt is not { } at || at <= now) return null;
-        return list.Any(i => i.Kind == "reset" && i.PublishedAt > announced.PublishedAt) ? null : at;
+        return list.Any(i => IsPublishedReset(i, now) && i.PublishedAt > announced.PublishedAt) ? null : at;
     }
 
     /// <summary>A feed item's mark in Segoe Fluent Icons by its kind: Megaphone for an announced reset, Refresh for a reset,
@@ -164,13 +164,16 @@ public static class Quota
     public static bool Spent(FeedItem item, IEnumerable<FeedItem> items, IEnumerable<QuotaWindow> windows, double now)
     {
         if (item.BoostUntil is { } until) return until <= now;
-        var replaced = items.Any(i => i.Kind == "reset" && i.PublishedAt > item.PublishedAt);
+        var replaced = items.Any(i => IsPublishedReset(i, now) && i.PublishedAt > item.PublishedAt);
         if (item.Kind == "announced") return replaced || item.ExpectedAt <= now;
-        // A provider's own reset may be classed as other news ("Holiday Gemini quota reset in Antigravity").
-        if (item.Kind != "reset" && !(item.Kind == "other" && ResetWord.IsMatch(item.Title))) return false;
+        if (!IsPublishedReset(item, now)) return false;
         return replaced || now - item.PublishedAt >= WeekMinutes * 60_000
             || windows.Any(w => w.Minutes == WeekMinutes && w.ResetsAt - WeekMinutes * 60_000 > item.PublishedAt + DayMs);
     }
+
+    // A provider's own reset may be classed as other news ("Holiday Gemini quota reset in Antigravity").
+    static bool IsPublishedReset(FeedItem item, double now) =>
+        item.PublishedAt <= now && (item.Kind == "reset" || (item.Kind == "other" && ResetWord.IsMatch(item.Title)));
 
     static readonly Regex ResetWord = new(@"\breset\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 

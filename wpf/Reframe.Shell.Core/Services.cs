@@ -168,6 +168,8 @@ public sealed class HostServices
 
     sealed class HostOverviewSource(HostConnection connection) : IOverviewSource
     {
+        public int Version => connection.Welcome.Services.GetValueOrDefault("overview");
+
         public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null) =>
             connection.CallAsync("overview", method, parameters ?? new JsonObject());
     }

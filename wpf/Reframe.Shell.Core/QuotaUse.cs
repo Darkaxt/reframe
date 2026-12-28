@@ -22,11 +22,13 @@ public sealed record QuotaThreadInfo(string Key, string? Name, string? SessionId
         key, (string?)n?["name"], (string?)n?["sessionId"], (bool?)n?["gone"] ?? false);
 }
 
-public sealed record QuotaCellRaw(long Hour, string Thread, string Model, long Requests, long Input, long Cached,
-    long Written, long Output, double Units, double? Percent)
+public sealed record QuotaCellRaw(long Hour, long? Since, string Thread, string Model, long Requests, long Input,
+    long Cached, long Written, long Output, double Units, double? Percent)
 {
+    public long SliceStart => Since ?? Hour;
+
     public static QuotaCellRaw Parse(JsonNode n) => new(
-        QuotaJson.Long(n["hour"]), (string?)n["thread"] ?? "", (string?)n["model"] ?? "",
+        QuotaJson.Long(n["hour"]), QuotaJson.OptLong(n["since"]), (string?)n["thread"] ?? "", (string?)n["model"] ?? "",
         QuotaJson.Long(n["requests"]), QuotaJson.Long(n["input"]), QuotaJson.Long(n["cached"]),
         QuotaJson.Long(n["written"]), QuotaJson.Long(n["output"]), QuotaJson.Double(n["units"]), QuotaJson.OptDouble(n["percent"]));
 }
@@ -64,9 +66,11 @@ public sealed record QuotaUsageData(long From, long To, bool Filling, long Updat
 
 static class QuotaJson
 {
-    public static long Long(JsonNode? n) => n is JsonValue v
-        ? (v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<double>(out var d) ? (long)d : 0)
-        : 0;
+    public static long Long(JsonNode? n) => OptLong(n) ?? 0;
+
+    public static long? OptLong(JsonNode? n) => n is JsonValue v
+        ? (v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<double>(out var d) ? (long)d : null)
+        : null;
 
     public static double Double(JsonNode? n) => OptDouble(n) ?? 0;
 
@@ -79,15 +83,15 @@ public sealed record QuotaColumn(long HourUnix, DateTimeOffset LocalTime, string
     bool HasReset, long? ResetUnix, string? ResetLocalTime);
 
 public sealed record QuotaCell(long Requests, long Input, long Cached, long Written, long Output, double Units,
-    double? Percent, int Level)
+    double? Percent, bool IsPartial, int Level)
 {
-    public static readonly QuotaCell Empty = new(0, 0, 0, 0, 0, 0, null, 0);
+    public static readonly QuotaCell Empty = new(0, 0, 0, 0, 0, 0, null, false, 0);
     public long TotalTokens => Input + Cached + Written + Output;
 }
 
 public sealed record QuotaRow(string Key, string Name, bool IsAll, bool IsOther, string? SessionId, bool Gone,
     IReadOnlyList<string> Models, int ThreadCount, IReadOnlyList<QuotaCell> Cells, long TotalRequests,
-    long TotalTokens, double TotalUnits, double? TotalPercent, double ShareOfTotal, string QuotaLabel,
+    long TotalTokens, double TotalUnits, double? TotalPercent, bool IsPartial, double ShareOfTotal, string QuotaLabel,
     string ShareLabel, string AccessibleName);
 
 public sealed record QuotaTable(string ProviderId, QuotaRange Range, QuotaGrouping Grouping, bool HasReading,
@@ -114,7 +118,13 @@ public static class QuotaUse
         _ => id,
     };
 
-    public static int RequestHours(QuotaRange range) => range == QuotaRange.Hours24 ? 24 : 168;
+    public static int RequestHours(QuotaRange range) => range switch
+    {
+        QuotaRange.Hours24 => 24,
+        QuotaRange.Days7 => 168,
+        QuotaRange.WeekWindow => 169,
+        _ => 24,
+    };
 
     /// <summary>Formats a percentage: "under 1%" for (0, 1), whole numbers above, "0%" for 0.</summary>
     public static string FormatPercent(double percent)
@@ -142,61 +152,77 @@ public static class QuotaUse
     {
         var tz = timeZone ?? TimeZoneInfo.Local;
         var provider = data.Providers.FirstOrDefault(p => string.Equals(p.Id, providerId, StringComparison.OrdinalIgnoreCase));
-        var hasReading = provider?.Window is not null;
         var missingWsl = data.Missing.Any(m => string.Equals(m, "wsl", StringComparison.OrdinalIgnoreCase));
         var unknownModels = provider?.UnknownModels ?? [];
 
+        var maxColumns = range == QuotaRange.WeekWindow ? 169 : 168;
         var from = data.From > 0 ? FloorHour(data.From) : 0;
         var to = data.To > from ? data.To : from + RequestHours(range) * 3600L;
+        long? minSliceStart = null;
         if (range == QuotaRange.WeekWindow && provider?.Window is { } window && window.Start > 0)
+        {
             from = Math.Max(from, FloorHour(window.Start));
+            minSliceStart = window.Start;
+        }
 
-        var columns = BuildColumns(from, to, provider?.Resets ?? [], tz);
+        var columns = BuildColumns(from, to, provider?.Resets ?? [], tz, maxColumns);
         var colIndex = new Dictionary<long, int>(columns.Count);
         for (var i = 0; i < columns.Count; i++) colIndex[columns[i].HourUnix] = i;
 
-        var rows = BuildRows(provider, columns.Count, colIndex, grouping, hasReading);
+        var rows = BuildRows(provider, columns.Count, colIndex, minSliceStart, grouping);
+        // Availability of percentages depends on the cells in range, not on whether a current window exists (#887).
+        var hasAnyPercent = rows.Any(r => r.TotalPercent is not null);
         var emptyMessage = rows.Count == 0
             ? (data.Filling ? "Reading transcripts in the background…" : $"No usage recorded for {ProviderName(providerId)} in this range.")
             : null;
         var resetsAfterFirst = columns.Skip(1).Count(c => c.HasReset);
-        var partialBefore = PartialReadingBefore(provider, colIndex, tz);
-        var note = BuildNote(hasReading, resetsAfterFirst, partialBefore, missingWsl, unknownModels);
-        return new QuotaTable(providerId, range, grouping, hasReading, data.Filling, missingWsl, unknownModels,
+        var (partialBefore, hasAnyMissing) = CoverageStatus(provider, colIndex, minSliceStart, tz);
+        var weekStartUnknown = range == QuotaRange.WeekWindow && provider?.Window is null;
+        var note = BuildNote(hasAnyPercent, hasAnyMissing, partialBefore, resetsAfterFirst, weekStartUnknown, missingWsl, unknownModels);
+        return new QuotaTable(providerId, range, grouping, hasAnyPercent, data.Filling, missingWsl, unknownModels,
             columns, rows, emptyMessage, note);
     }
 
-    static string? PartialReadingBefore(QuotaProviderUsage? provider, Dictionary<long, int> colIndex, TimeZoneInfo tz)
+    static (string? PartialBefore, bool HasAnyMissing) CoverageStatus(QuotaProviderUsage? provider,
+        Dictionary<long, int> colIndex, long? minSliceStart, TimeZoneInfo tz)
     {
-        if (provider?.Window is null) return null;
+        if (provider is null) return (null, false);
         long? firstWithPercent = null;
-        var hasNullBefore = false;
+        var hasAnyMissing = false;
+        var hasMissingBeforeFirst = false;
         foreach (var c in provider.Cells)
         {
+            if (minSliceStart is { } min && c.SliceStart < min) continue;
             var h = FloorHour(c.Hour);
             if (!colIndex.ContainsKey(h)) continue;
             if (c.Percent is not null)
                 firstWithPercent = firstWithPercent is { } cur ? Math.Min(cur, h) : h;
+            else if (c.Units > 0)
+                hasAnyMissing = true;
         }
-        if (firstWithPercent is not { } first) return null;
-        foreach (var c in provider.Cells)
+        if (firstWithPercent is { } first && hasAnyMissing)
         {
-            var h = FloorHour(c.Hour);
-            if (!colIndex.ContainsKey(h)) continue;
-            if (c.Percent is null && h < first) { hasNullBefore = true; break; }
+            foreach (var c in provider.Cells)
+            {
+                if (minSliceStart is { } min && c.SliceStart < min) continue;
+                var h = FloorHour(c.Hour);
+                if (!colIndex.ContainsKey(h)) continue;
+                if (c.Percent is null && c.Units > 0 && h < first) { hasMissingBeforeFirst = true; break; }
+            }
         }
-        return hasNullBefore
-            ? TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(first), tz).ToString("MMM d, HH:mm", En)
+        var beforeText = hasMissingBeforeFirst && firstWithPercent is { } f
+            ? TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(f), tz).ToString("MMM d, HH:mm", En)
             : null;
+        return (beforeText, hasAnyMissing);
     }
 
-    static List<QuotaColumn> BuildColumns(long from, long to, IReadOnlyList<long> resets, TimeZoneInfo tz)
+    static List<QuotaColumn> BuildColumns(long from, long to, IReadOnlyList<long> resets, TimeZoneInfo tz, int maxColumns)
     {
         var columns = new List<QuotaColumn>();
         if (from <= 0 || to <= from) return columns;
-        // Keep the newest 168 hours when rounding `from` down produces 169 columns.
+        // Keep the newest maxColumns hours when rounding `from` down produces an extra column.
         var totalHours = (to - from + 3599) / 3600;
-        if (totalHours > 168) from += (totalHours - 168) * 3600;
+        if (totalHours > maxColumns) from += (totalHours - maxColumns) * 3600;
         DateOnly? prevDay = null;
         for (var h = from; h < to; h += 3600)
         {
@@ -220,6 +246,9 @@ public static class QuotaUse
         public long Requests, Input, Cached, Written, Output;
         public double Units;
         public double? Percent;
+        public bool HasMissingPercent;
+
+        public bool IsPartial => Percent is not null && HasMissingPercent;
 
         public void Add(QuotaCellRaw c)
         {
@@ -230,6 +259,7 @@ public static class QuotaUse
             Output += c.Output;
             Units += c.Units;
             if (c.Percent is { } p) Percent = (Percent ?? 0) + p;
+            else if (c.Units > 0) HasMissingPercent = true;
         }
 
         public void Add(Bucket b)
@@ -241,6 +271,7 @@ public static class QuotaUse
             Output += b.Output;
             Units += b.Units;
             if (b.Percent is { } p) Percent = (Percent ?? 0) + p;
+            if (b.HasMissingPercent) HasMissingPercent = true;
         }
 
         public double Intensity() => Units;
@@ -278,12 +309,13 @@ public static class QuotaUse
     }
 
     static List<QuotaRow> BuildRows(QuotaProviderUsage? provider, int colCount, Dictionary<long, int> colIndex,
-        QuotaGrouping grouping, bool hasReading)
+        long? minSliceStart, QuotaGrouping grouping)
     {
         if (provider is null || colCount == 0) return [];
         var groups = new Dictionary<string, GroupAcc>(StringComparer.Ordinal);
         foreach (var cell in provider.Cells)
         {
+            if (minSliceStart is { } min && cell.SliceStart < min) continue;
             if (!colIndex.TryGetValue(FloorHour(cell.Hour), out var col)) continue;
             var key = grouping == QuotaGrouping.Thread ? cell.Thread : cell.Model;
             if (!groups.TryGetValue(key, out var acc))
@@ -323,56 +355,64 @@ public static class QuotaUse
         var all = new GroupAcc("__all__", "All", null, false, colCount);
         foreach (var g in ordered) all.Merge(g);
 
-        var rowMax = display.SelectMany(g => g.Buckets).Select(b => b.Intensity()).DefaultIfEmpty(0).Max();
-        var allMax = all.Buckets.Select(b => b.Intensity()).DefaultIfEmpty(0).Max();
+        // One scale for the whole grid, "All" included (#901): the same units have the same shade.
+        var gridMax = all.Buckets.Select(b => b.Intensity()).DefaultIfEmpty(0).Max();
         var allUnits = all.Total.Units;
 
         var rows = new List<QuotaRow>(display.Count + 1)
         {
-            ToRow(all, isAll: true, isOther: false, hasReading, allMax, allUnits),
+            ToRow(all, isAll: true, isOther: false, gridMax, allUnits),
         };
         foreach (var g in display)
-            rows.Add(ToRow(g, isAll: false, isOther: g.Key == "__other__", hasReading, rowMax, allUnits));
+            rows.Add(ToRow(g, isAll: false, isOther: g.Key == "__other__", gridMax, allUnits));
         return rows;
     }
 
-    static QuotaRow ToRow(GroupAcc g, bool isAll, bool isOther, bool hasReading, double max, double allUnits)
+    static QuotaRow ToRow(GroupAcc g, bool isAll, bool isOther, double max, double allUnits)
     {
         var cells = new List<QuotaCell>(g.Buckets.Length);
         foreach (var b in g.Buckets)
         {
             var val = b.Intensity();
             cells.Add(new QuotaCell(b.Requests, b.Input, b.Cached, b.Written, b.Output, b.Units,
-                hasReading ? b.Percent : null, Level(val, max)));
+                b.Percent, b.IsPartial, Level(val, max)));
         }
         var totalTokens = g.Total.Input + g.Total.Cached + g.Total.Written + g.Total.Output;
-        var totalPercent = hasReading ? g.Total.Percent : null;
+        var totalPercent = g.Total.Percent;
+        var isPartial = g.Total.IsPartial;
         var share = allUnits > 0 ? 100.0 * g.Total.Units / allUnits : 0;
-        var quotaLabel = totalPercent is { } p ? FormatPercent(p) : FormatTokens(totalTokens);
+        var quotaLabel = totalPercent is { } p
+            ? (isPartial ? $"≥{FormatPercent(p)}" : FormatPercent(p))
+            : FormatTokens(totalTokens);
         var shareLabel = isAll ? "100%" : FormatPercent(share);
         var models = g.ModelUnits.OrderByDescending(p => p.Value).Select(p => p.Key).ToList();
-        var accessible = BuildAccessibleRowName(g.Name, g.Gone, isAll, totalPercent, totalTokens, share);
+        var accessible = BuildAccessibleRowName(g.Name, g.Gone, isAll, totalPercent, isPartial, totalTokens, share);
         return new QuotaRow(g.Key, g.Name, isAll, isOther, g.SessionId, g.Gone, models, g.ThreadKeys.Count,
-            cells, g.Total.Requests, totalTokens, g.Total.Units, totalPercent, share, quotaLabel, shareLabel, accessible);
+            cells, g.Total.Requests, totalTokens, g.Total.Units, totalPercent, isPartial, share, quotaLabel, shareLabel, accessible);
     }
 
-    static string BuildAccessibleRowName(string name, bool gone, bool isAll, double? totalPercent, long totalTokens, double share)
+    static string BuildAccessibleRowName(string name, bool gone, bool isAll, double? totalPercent, bool isPartial, long totalTokens, double share)
     {
         var deleted = gone ? " (deleted)" : "";
         var quota = totalPercent is { } p
-            ? $"estimated {FormatPercent(p)} of weekly quota"
+            ? (isPartial ? $"estimated at least {FormatPercent(p)} of weekly quota" : $"estimated {FormatPercent(p)} of weekly quota")
             : $"{FormatTokens(totalTokens)} tokens";
         return isAll ? $"{name}: {quota}" : $"{name}{deleted}: {quota}, {FormatPercent(share)} of total";
     }
 
-    static string BuildNote(bool hasReading, int resetsAfterFirst, string? partialBefore, bool missingWsl, IReadOnlyList<string> unknownModels)
+    static string BuildNote(bool hasAnyPercent, bool hasAnyMissing, string? partialBefore, int resetsAfterFirst,
+        bool weekStartUnknown, bool missingWsl, IReadOnlyList<string> unknownModels)
     {
         var parts = new List<string>();
-        if (hasReading)
+        if (weekStartUnknown)
+            parts.Add("This week's start is unknown — showing the last 7 days.");
+        if (hasAnyPercent)
         {
             parts.Add("Percentages are estimates: use outside Reframe is spread over the threads.");
             if (partialBefore is not null)
                 parts.Add($"No quota reading before {partialBefore}: those hours count in tokens only.");
+            else if (hasAnyMissing)
+                parts.Add("Some hours have no quota reading yet and count in tokens only.");
             if (resetsAfterFirst == 1)
                 parts.Add("This range covers a reset: the percentages add up two weekly quotas.");
             else if (resetsAfterFirst > 1)
@@ -405,10 +445,10 @@ public static class QuotaUse
             lines.Add("No activity");
             return string.Join("\n", lines);
         }
-        if (table.HasReading && cell.Percent is { } p)
-            lines.Add($"Estimated {FormatPercent(p)} of weekly quota");
+        if (cell.Percent is { } p)
+            lines.Add(cell.IsPartial ? $"Estimated at least {FormatPercent(p)} of weekly quota" : $"Estimated {FormatPercent(p)} of weekly quota");
         else
-            lines.Add("No quota reading for this window");
+            lines.Add("No quota reading for this hour");
         var req = cell.Requests == 1 ? "1 request" : $"{cell.Requests.ToString("N0", En)} requests";
         lines.Add($"{req} · {FormatTokens(cell.Input)} new · {FormatTokens(cell.Cached)} cached · {FormatTokens(cell.Written)} written · {FormatTokens(cell.Output)} output");
         if (!row.IsAll && !row.IsOther)

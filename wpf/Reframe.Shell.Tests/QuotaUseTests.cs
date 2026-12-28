@@ -69,7 +69,7 @@ public class QuotaUseTests
         Assert.Equal("Gemini", QuotaUse.ProviderName("gemini"));
         Assert.Equal(24, QuotaUse.RequestHours(QuotaRange.Hours24));
         Assert.Equal(168, QuotaUse.RequestHours(QuotaRange.Days7));
-        Assert.Equal(168, QuotaUse.RequestHours(QuotaRange.WeekWindow));
+        Assert.Equal(169, QuotaUse.RequestHours(QuotaRange.WeekWindow));
 
         var data = QuotaUsageData.Parse(SampleUsage());
         var table = QuotaUse.BuildTable(data, "claude", QuotaRange.WeekWindow, QuotaGrouping.Thread, Utc);
@@ -269,6 +269,99 @@ public class QuotaUseTests
         Assert.True(table.Rows[1].Cells[0].Level > 0);
         Assert.Contains("No quota reading before Dec 28, 01:00: those hours count in tokens only.", table.Note);
     }
+
+    [Fact]
+    public void WeekWindow_filters_by_since_allows_169_hours_and_notes_unknown_start()
+    {
+        const long from = 1798416000;
+        const long to = from + 169 * 3600L;
+        const long winStart = from + 1800; // 00:30 UTC
+        var json = new JsonObject
+        {
+            ["from"] = from, ["to"] = to, ["filling"] = false, ["updatedAt"] = to, ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude",
+                ["window"] = new JsonObject { ["start"] = winStart, ["reset"] = winStart + 7 * 86400L, ["used"] = 1.0, ["at"] = to },
+                ["resets"] = new JsonArray(winStart),
+                ["unknownModels"] = new JsonArray(),
+                ["threads"] = new JsonObject { ["t1"] = new JsonObject { ["name"] = "T1", ["sessionId"] = "s1", ["gone"] = false } },
+                ["cells"] = new JsonArray(
+                    new JsonObject { ["hour"] = from, ["since"] = from + 600, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 5, ["input"] = 100, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 80.0, ["percent"] = 80.0 },
+                    new JsonObject { ["hour"] = from, ["since"] = winStart + 600, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 1, ["input"] = 10, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 1.0, ["percent"] = 1.0 }),
+            }),
+        };
+        var data = QuotaUsageData.Parse(json);
+        var week = QuotaUse.BuildTable(data, "claude", QuotaRange.WeekWindow, QuotaGrouping.Thread, Utc);
+        Assert.Equal(169, week.Columns.Count);
+        Assert.Equal(1.0, week.Rows[1].TotalPercent);
+
+        // Rolling 7 days keeps both slices and caps at 168 columns.
+        var days7 = QuotaUse.BuildTable(data, "claude", QuotaRange.Days7, QuotaGrouping.Thread, Utc);
+        Assert.Equal(168, days7.Columns.Count);
+
+        var noWin = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(withWindow: false)), "claude", QuotaRange.WeekWindow, QuotaGrouping.Thread, Utc);
+        Assert.Contains("This week's start is unknown", noWin.Note);
+    }
+
+    [Fact]
+    public void Partial_and_historical_percentages_independent_of_current_window()
+    {
+        const long from = 1798416000;
+        const long to = from + 2 * 3600L;
+        var json = new JsonObject
+        {
+            ["from"] = from, ["to"] = to, ["filling"] = false, ["updatedAt"] = to, ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude",
+                ["window"] = null, // No current window, but earlier hour has a known reading.
+                ["resets"] = new JsonArray(),
+                ["unknownModels"] = new JsonArray(),
+                ["threads"] = new JsonObject { ["t1"] = new JsonObject { ["name"] = "Hist", ["sessionId"] = "s1", ["gone"] = false } },
+                ["cells"] = new JsonArray(
+                    new JsonObject { ["hour"] = from, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 2, ["input"] = 100, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 10.0, ["percent"] = 12.0 },
+                    new JsonObject { ["hour"] = from + 3600, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 2, ["input"] = 100, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 10.0, ["percent"] = null }),
+            }),
+        };
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.True(table.HasReading);
+        var row = table.Rows[1];
+        Assert.True(row.IsPartial);
+        Assert.Equal("≥12%", row.QuotaLabel);
+        Assert.Contains("at least 12%", row.AccessibleName);
+        Assert.Contains("No quota reading for this hour", QuotaUse.CellTooltip(table, row, 1));
+        Assert.Contains("Some hours have no quota reading yet", table.Note);
+    }
+
+    [Fact]
+    public void All_and_detail_rows_share_one_scale()
+    {
+        const long from = 1798416000;
+        const long to = from + 2 * 3600L;
+        var threads = new JsonObject();
+        var cells = new JsonArray();
+        for (var i = 1; i <= 10; i++)
+        {
+            threads[$"t{i}"] = new JsonObject { ["name"] = $"T{i}", ["sessionId"] = $"s{i}", ["gone"] = false };
+            cells.Add(new JsonObject { ["hour"] = from, ["thread"] = $"t{i}", ["model"] = "claude-opus-4-1", ["requests"] = 1, ["input"] = 10, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 10.0, ["percent"] = 1.0 });
+        }
+        // Hour 1: only t1 uses 10 units -> both All and t1 have 10 units in hour 1.
+        cells.Add(new JsonObject { ["hour"] = from + 3600, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 1, ["input"] = 10, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 10.0, ["percent"] = 1.0 });
+        var json = new JsonObject
+        {
+            ["from"] = from, ["to"] = to, ["filling"] = false, ["updatedAt"] = to, ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude", ["window"] = null, ["resets"] = new JsonArray(), ["unknownModels"] = new JsonArray(),
+                ["threads"] = threads, ["cells"] = cells,
+            }),
+        };
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        var allRow = table.Rows[0];
+        var t1Row = table.Rows.Single(r => r.Key == "t1");
+        Assert.Equal(allRow.Cells[1].Level, t1Row.Cells[1].Level);
+    }
 }
 
 [Collection("theme")]
@@ -385,6 +478,51 @@ public class QuotaUseCardTests
 
                 Assert.Equal([24, 168], controlled.RequestedHours);
                 Assert.Equal(168, card.LoadedHours);
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+
+    sealed class V1OverviewSource : IOverviewSource
+    {
+        public int Version => 1;
+        public int UsageCalls { get; private set; }
+        public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null)
+        {
+            if (method == "usage") { UsageCalls++; throw new HostServiceException("forbidden", "forbidden"); }
+            return Task.FromResult<JsonNode?>(null);
+        }
+    }
+
+    [Fact]
+    public void V1_host_shows_update_message_without_calling_usage()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    foreach (var part in new[] { "Tokens", "Controls", "Forms" })
+                        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                        {
+                            Source = new Uri($"pack://application:,,,/Reframe.Shell;component/Theme/{part}.xaml"),
+                        });
+                }
+                var v1 = new V1OverviewSource();
+                var card = new QuotaUseCard();
+                card.SetSource(v1);
+                card.RefreshAsync().GetAwaiter().GetResult();
+                Assert.Equal(0, v1.UsageCalls);
             }
             catch (Exception e)
             {
