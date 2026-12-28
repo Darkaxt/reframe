@@ -143,7 +143,7 @@ sealed partial class ShellController
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
                 chatSentAt[sessionId] = DateTimeOffset.Now;
-                TakenOver(sessionId);
+                TakenOver(sessionId, "the user wrote to it in the chat view");
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
                 writesBeforeEnter++;
                 began = true;

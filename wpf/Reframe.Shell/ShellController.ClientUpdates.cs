@@ -198,7 +198,7 @@ sealed partial class ShellController
         : WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake ? "its wake-up is due"
         : InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys
             || chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys ? "the user writes in it"
-        : taskActive.ContainsKey(id) || ScheduledTasks.IsRunThread(record, tasks) ? "a task run"
+        : taskActive.ContainsKey(id) || ScheduledTasks.IsRunThread(record) ? "a task run"
         : null;
 
     async Task MoveClientAsync(string id, string target)

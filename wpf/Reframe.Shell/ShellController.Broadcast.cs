@@ -73,14 +73,14 @@ sealed partial class ShellController
         releasingOnSend = true;
         InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            TakenOver(id);
+            TakenOver(id, "the user sent a prompt in it");
             // One that asks something was answered, not prompted.
             if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
         // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
         InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            TakenOver(id);
+            TakenOver(id, "the user pressed Enter in it after other keys");
             if (!Writable || !Paused(id)) return;
             var status = StatusOf(id);
             if (status == "busy") SetPaused(id, false, "the user sent a prompt in it");
@@ -132,7 +132,7 @@ sealed partial class ShellController
         var typed = targets.Where(t => !t.Quiet).ToList();
         // The user's own words: a scheduled run's thread is theirs from now on.
         if (kind == Broadcast.Custom)
-            foreach (var target in typed) TakenOver(target.SessionId);
+            foreach (var target in typed) TakenOver(target.SessionId, "the user sent it a message of their own");
         var sent = await Task.WhenAll(typed.Select(target => TypeIntoAsync(target.SessionId, text, target.Interrupt, queued: false)));
         var reached = sent.Count(s => s);
         System.Diagnostics.Trace.WriteLine($"broadcast: {kind} sent to {reached} of {typed.Count} threads{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");

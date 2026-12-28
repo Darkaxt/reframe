@@ -277,49 +277,6 @@ sealed partial class ShellController
         }
     }
 
-    readonly HashSet<string> runThreadsDeleted = [];
-
-    /// <summary>The user wrote in the thread: one a scheduled run started is theirs from now on, across restarts too.</summary>
-    void TakenOver(string sessionId)
-    {
-        if (!Writable || !State.Sessions.TryGetValue(sessionId, out var record) || record.RunOf is null) return;
-        TaskLog($"{sessionId}: the user wrote in the thread of a scheduled run: it stays");
-        record.RunOf = null;
-        Save();
-    }
-
-    /// <summary>A new_chat run's thread is deleted once it has ended (after its run, or by itself): its report went to the
-    /// task's thread with message_thread, so nothing is left in it. Not one the user wrote in, renamed or is looking at,
-    /// one starting, failed to start (its tile says why) or about to be resumed; messages held for it are dropped.</summary>
-    void DeleteFinishedRuns()
-    {
-        // Behind another batch it would wait on this look at them: a later sweep looks anew.
-        if (Quitting || Fixture is not null || !Writable || ChatBatchRunning) return;
-        if (State.Windows.FirstOrDefault() is not { } home || windows.GetValueOrDefault(home.Id) is not { } shown) return;
-        var waiting = pendingRuns.Values.Select(r => r.Task.TargetThreadId).ToHashSet();
-        var done = State.Sessions.Values.Where(r => !runThreadsDeleted.Contains(r.Id) && ScheduledTasks.IsRunThread(r, tasks)
-            && !Runs(r.Id) && !startsPending.Contains(r.Id) && !startErrors.ContainsKey(r.Id) && !waiting.Contains(r.Id)
-            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id) && !Drafts.Holds(r.Id)
-            && !windows.Values.Any(w => w.IsIn(r.Id))).Select(r => r.Id).ToList();
-        if (done.Count == 0) return;
-        foreach (var id in done)
-        {
-            runThreadsDeleted.Add(id);
-            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id);
-            if (HeldMessages.TakeFor(Held, id).Count is > 0 and var dropped)
-            {
-                SaveHeld();
-                TaskLog($"wake: {dropped} held message(s) for the finished run thread {id} dropped");
-            }
-            TaskLog($"deleting {id}: its scheduled run is over");
-            // A durable cron job it made (a watchdog) would outlive it and fire in the folder's other threads.
-            if (State.Sessions.TryGetValue(id, out var run) && run.Launch.Provider != "gemini" && WslPaths.Parse(run.Cwd, WslShare) is null
-                && File.Exists(Path.Combine(run.Cwd, ".claude", "scheduled_tasks.json")))
-                RemoveOrphanCronJobs(run.Cwd, id);
-        }
-        shown.RetireThreads(done, "delete", confirmed: true);
-    }
-
     /// <summary>When each session's Claude exited while the shell ran (ms since the epoch); a session found ended
     /// counts from its last use.</summary>
     readonly Dictionary<string, long> endedAt = [];
@@ -963,7 +920,7 @@ sealed partial class ShellController
     void KeepUnsentDrafts()
     {
         if (Fixture is not null || !Writable) return;
-        var kept = InputGuard.Unsent().Where(HostSessions.ContainsKey).Select(id => new UnsentDrafts.Entry(id, HostSessions[id].Pid))
+        var kept = InputGuard.Unsent().Where(HostSessions.ContainsKey).Select(id => new UnsentDrafts.Entry(id, HostSessions[id].Pid, InputGuard.UserWrote(id)))
             .Where(e => e.Pid > 0).ToList();
         try
         {
@@ -984,7 +941,7 @@ sealed partial class ShellController
         foreach (var entry in UnsentDrafts.Read(UnsentDraftsFile))
             if (HostSessions.TryGetValue(entry.SessionId, out var hosted) && hosted.Pid == entry.Pid && hosted.ExitCode is null)
             {
-                InputGuard.Restore(entry.SessionId);
+                InputGuard.Restore(entry.SessionId, entry.Wrote);
                 TaskLog($"start: {entry.SessionId} still holds the user's unsent prompt; messages for it wait until it is sent or cleared");
             }
     }

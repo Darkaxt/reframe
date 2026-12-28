@@ -34,6 +34,11 @@ public static class InputGuard
         /// <summary>A key other than text since the last Enter (an arrow, a deletion, Ctrl or Alt with a key): what Enter
         /// then sends, if anything, is not known from the keys.</summary>
         public bool Edited;
+        /// <summary>The user typed or pasted text or sent something since the process started, also when it was deleted
+        /// again (<see cref="UserWrote"/>).</summary>
+        public bool Wrote;
+        /// <summary>An escape sequence the last input ended in: a report that comes in two parts is read as one.</summary>
+        public string Split = "";
         public DateTimeOffset LastKey;
         /// <summary>The user let Reframe's messages in (<see cref="ReleaseDraft"/>): free without the quiet time, until
         /// their next key.</summary>
@@ -61,6 +66,10 @@ public static class InputGuard
         {
             if (!Drafts.TryGetValue(sessionId, out var draft)) Drafts[sessionId] = draft = new Draft();
             var keyed = false;
+            // A lone ESC (or Alt+[) is a key of its own unless a report's rest follows: keys come one character at a time.
+            var joined = draft.Split.Length > 2 || draft.Split.Length > 0 && data.Length > 1 && (draft.Split.Length == 2 || data[0] is '[' or ']' or 'P' or '_' or '^');
+            if (joined) data = draft.Split + data;
+            draft.Split = "";
             for (var i = 0; i < data.Length; i++)
             {
                 var c = data[i];
@@ -78,22 +87,30 @@ public static class InputGuard
                             var close = data.IndexOf("\u001b[201~", end + 1, StringComparison.Ordinal);
                             var text = close < 0 ? data[(end + 1)..] : data[(end + 1)..close];
                             draft.Chars += text.Length;
+                            draft.Wrote |= text.Length > 0;
                             keyed = true;
                             i = close < 0 ? data.Length : close + 5;
                             continue;
                         }
+                        if (end >= data.Length && !joined)
+                        {
+                            draft.Split = data[i..];
+                            if (sequence.Length > 0) break;
+                        }
                         // Mouse and focus reports are not the user writing, nor the terminal's answers to the program's
                         // queries: device attributes and modes (?…c, >…c, ?…$y, ?…u), the cursor's position (…;…R),
-                        // status (…n) and window reports (…t).
+                        // status (…n), window reports (…t), attributes, modes and parameters without a mark (…c, …$y, …x).
                         if (sequence.StartsWith('<') || sequence.StartsWith('M') || sequence is "I" or "O"
                             || sequence.Length > 0 && sequence[0] is '?' or '>' or '='
-                            || sequence.EndsWith('R') && sequence.Contains(';') || sequence.EndsWith('n') || sequence.EndsWith('t'))
+                            || sequence.EndsWith('R') && sequence.Contains(';') || sequence.EndsWith('n') || sequence.EndsWith('t')
+                            || sequence.EndsWith('c') || sequence.EndsWith('y') || sequence.EndsWith('x'))
                         {
                             i = end;
                             continue;
                         }
                         keyed = true;
                         draft.Edited = true;
+                        draft.Wrote |= KeyEventWrites(sequence);
                         if (sequence is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
                         else if (sequence == "3~") draft.Chars = Math.Max(0, draft.Chars - 1);
                         i = end;
@@ -111,6 +128,11 @@ public static class InputGuard
                             i = stop;
                             continue;
                         }
+                        if (!joined)
+                        {
+                            draft.Split = data[i..];
+                            if (draft.Split.Length > 2) break;
+                        }
                     }
                     keyed = true;
                     draft.Edited |= next != '\r';
@@ -121,13 +143,18 @@ public static class InputGuard
                         continue;
                     }
                     // Alt+key; Alt+Enter is a new line in the prompt.
-                    if (next == '\r') draft.Chars++;
+                    if (next == '\r')
+                    {
+                        draft.Chars++;
+                        draft.Wrote = true;
+                    }
                     // Alt+V pastes an image (PasteText.ImagePasteKey): a prompt of its own.
-                    else if (next is 'v' or 'V') draft.Unknown = true;
+                    else if (next is 'v' or 'V') draft.Unknown = draft.Wrote = true;
                     i++;
                     continue;
                 }
                 keyed = true;
+                if (c == '\u001b') draft.Split = "\u001b";
                 draft.Edited |= c < ' ' && c is not ('\r' or '\n') || c == '\u007f';
                 switch (c)
                 {
@@ -151,12 +178,17 @@ public static class InputGuard
                         break;
                     case '\u0017' or '\u0016':
                         draft.Unknown = true;
+                        // Ctrl+V pastes an image; Ctrl+W deletes a word.
+                        draft.Wrote |= c == '\u0016';
                         break;
                     case '\n':
                         draft.Chars++;
+                        draft.Wrote = true;
                         break;
                     default:
-                        if (c >= ' ') draft.Chars++;
+                        if (c < ' ') break;
+                        draft.Chars++;
+                        draft.Wrote = true;
                         break;
                 }
             }
@@ -170,6 +202,11 @@ public static class InputGuard
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
     }
+
+    /// <summary>Whether a key event of the Windows console's own form (Vk;Sc;Uc;Kd;Cs;Rc_, which the ConPTY asks for until the
+    /// client sets its own keyboard mode) is a character going down: Shift alone and a key coming up write nothing.</summary>
+    static bool KeyEventWrites(string sequence) =>
+        sequence.EndsWith('_') && sequence[..^1].Split(';') is [_, _, var unicode, "1", ..] && int.TryParse(unicode, out var code) && code >= ' ' && code != 0x7f;
 
     /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);
     /// older ones are forgotten. An Enter typed while Reframe holds the input, or a transcript written late, is still
@@ -231,16 +268,25 @@ public static class InputGuard
     }
 
     /// <summary>A restarted shell: the session (the same process) still holds the user's unsent prompt, so it is theirs
-    /// until they send or clear it.</summary>
-    public static void Restore(string sessionId)
+    /// until they send or clear it. <paramref name="wrote"/>: whether they wrote in it (<see cref="UserWrote"/>), and did
+    /// not only press a key whose effect is not known.</summary>
+    public static void Restore(string sessionId, bool wrote = true)
     {
-        lock (Gate) Drafts[sessionId] = new Draft { Unknown = true, LastKey = DateTimeOffset.Now };
+        lock (Gate) Drafts[sessionId] = new Draft { Unknown = true, Wrote = wrote, LastKey = DateTimeOffset.Now };
     }
 
-    /// <summary>When the user last pressed a key in the session's terminal (since its process started), or null.</summary>
+    /// <summary>Whether the user typed or pasted text in the session's terminal since its process started. Never through
+    /// what the terminal sends by itself, nor a key that writes nothing (<see cref="LastUserKey"/> tells those).</summary>
+    public static bool UserWrote(string sessionId)
+    {
+        lock (Gate) return Drafts.TryGetValue(sessionId, out var draft) && draft.Wrote;
+    }
+
+    /// <summary>When the user last pressed a key in the session's terminal (since its process started), or null. The
+    /// terminal's reports leave none, though they are followed here too.</summary>
     public static DateTimeOffset? LastUserKey(string sessionId)
     {
-        lock (Gate) return Drafts.TryGetValue(sessionId, out var draft) ? draft.LastKey : null;
+        lock (Gate) return Drafts.TryGetValue(sessionId, out var draft) && draft.LastKey != default ? draft.LastKey : null;
     }
 
     /// <summary>Whether the user owns the session's prompt (writing in it, or what they wrote is not sent).</summary>
