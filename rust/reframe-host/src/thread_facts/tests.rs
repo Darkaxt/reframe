@@ -273,6 +273,12 @@ fn a_projects_skill_is_given_only_where_the_thread_works_on_it() {
         let named =
             "skills to read in full before any work they cover:\n- atlas-pipeline: C:/s/atlas-pipeline/SKILL.md]";
         assert_eq!(note.contains(named), !given, "{note}");
+        // The client drops copies that take too much room: what the thread opened is kept.
+        let kept = Scene::new(&dir.0, "m1", false, Some("D:\\projects\\other"));
+        assert_eq!(
+            kept.opened.contains("atlas-pipeline"),
+            !snapshot.expected_after_compaction().is_empty()
+        );
     }
 }
 

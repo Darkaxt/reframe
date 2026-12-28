@@ -10,7 +10,7 @@ mod transcript;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -373,8 +373,8 @@ struct Scene {
     identity: ThreadIdentity,
     cwd: Option<PathBuf>,
     skills: HashMap<String, SkillDoc>,
-    /// The skills it opened itself, in lower case.
-    opened: HashSet<String>,
+    /// The skills with projects of their own that it opened, in lower case.
+    opened: BTreeSet<String>,
     /// Its copies of skills, for the file with the whole lists.
     held: RefCell<Vec<format::HeldSkill>>,
 }
@@ -392,7 +392,7 @@ impl Scene {
             identity,
             cwd,
             skills,
-            opened: HashSet::new(),
+            opened: store::read(profile, id).unwrap_or_default().project_skills,
             held: RefCell::default(),
         }
     }
@@ -404,10 +404,20 @@ impl Scene {
             .collect();
     }
 
-    /// What the thread opened, now or before the compaction under way: the client attaches those copies again each time.
+    /// Remembers the project skills the thread has copies of, which it opened itself.
     fn note_opened(&mut self, snapshot: &ClaudeSnapshot) {
         let copies = self.compare(&snapshot.expected_after_compaction());
-        self.opened = copies.into_iter().map(|(name, _)| name.to_ascii_lowercase()).collect();
+        let known = self.opened.len();
+        for (name, _) in copies {
+            let name = name.to_ascii_lowercase();
+            if self.skills.get(&name).is_some_and(|skill| !skill.projects.is_empty()) {
+                self.opened.insert(name);
+            }
+        }
+        if self.opened.len() > known {
+            let opened = self.opened.clone();
+            let _ = store::update(&self.profile, &self.id, |log| log.project_skills.extend(opened));
+        }
     }
 
     /// The management skills of its role, a project's own only where the thread works on that project: in its folder, or

@@ -1,5 +1,6 @@
 //! Per-thread compaction log (`<profile>/thread-facts/<thread id>.json`), written with atomic replace.
 
+use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::windows::fs::OpenOptionsExt;
@@ -37,6 +38,9 @@ pub(crate) struct ThreadLog {
     pub agy_checkpoint: Option<AgyCheckpoint>,
     /// Where the thread stood in the sidebar when it was last told (or first seen).
     pub listed: Option<Listed>,
+    /// The skills with projects of their own that the thread opened, in lower case. Kept, as the client drops copies when
+    /// they take too much room.
+    pub project_skills: BTreeSet<String>,
 }
 
 /// `step` is None while the conversation has no checkpoint.
