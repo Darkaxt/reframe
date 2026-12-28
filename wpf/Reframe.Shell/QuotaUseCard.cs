@@ -432,8 +432,6 @@ sealed class QuotaHourHeader : FrameworkElement
         AutomationProperties.SetName(this, "Hours");
     }
 
-    internal bool IsInteracting => IsKeyboardFocusWithin || cellTip.IsOpen;
-
     protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
 
     sealed class Peer(QuotaHourHeader owner) : FrameworkElementAutomationPeer(owner)
