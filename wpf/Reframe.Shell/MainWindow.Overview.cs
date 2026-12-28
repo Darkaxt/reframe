@@ -91,17 +91,32 @@ public partial class MainWindow
     }
 
     /// <summary>--diag-capture with tools/visual/fixtures/overview.json: the pane from the fixture's answers, complete
-    /// ("overview") and while the first pass runs ("overview-indexing"). No host, no transcripts.</summary>
+    /// ("overview"), while the first pass runs ("overview-indexing"), and the Quota use card variants. No host, no transcripts.</summary>
     async Task CaptureOverviewAsync(HwndSource popup, string dir, string fixtureFile)
     {
         var source = new FixtureOverviewSource(JsonNode.Parse(File.ReadAllText(fixtureFile))!["overview"]!.AsObject(), DateOnly.FromDateTime(DateTime.Now));
         overview.SetSource(source);
         ShowOverview(true);
         await overview.RefreshAsync();
+        await overview.QuotaCard.SelectAsync("claude", QuotaRange.Hours24, QuotaGrouping.Thread);
         await DiagCapture.SettleAsync(Dispatcher, 500);
         DiagCapture.Save(popup, root, dir, "overview");
+        DiagCapture.Save(popup, overview.QuotaCard, dir, "overview-quota-threads-24h");
+
+        await overview.QuotaCard.SelectAsync("claude", QuotaRange.Days7, QuotaGrouping.Model);
+        await DiagCapture.SettleAsync(Dispatcher, 500);
+        DiagCapture.Save(popup, overview.QuotaCard, dir, "overview-quota-model-7d");
+
+        source.UsageNoReading = true;
+        await overview.QuotaCard.RefreshAsync();
+        await overview.QuotaCard.SelectAsync("claude", QuotaRange.Hours24, QuotaGrouping.Thread);
+        await DiagCapture.SettleAsync(Dispatcher, 500);
+        DiagCapture.Save(popup, overview.QuotaCard, dir, "overview-quota-no-reading");
+
+        source.UsageNoReading = false;
         source.Indexing = true;
         await overview.RefreshAsync();
+        await overview.QuotaCard.RefreshAsync();
         await DiagCapture.SettleAsync(Dispatcher, 500);
         DiagCapture.Save(popup, root, dir, "overview-indexing");
     }
