@@ -200,6 +200,124 @@ public class InputGuardTests
     }
 
     [Theory]
+    // Observed in the client: Ctrl+U clears the cursor's row on the screen up to the cursor.
+    [InlineData("one", true)]
+    [InlineData("typo\u007f\u007fed", true)]             // corrected at its end
+    [InlineData("one\u001b[Z", true)]                   // the client's mode changed
+    [InlineData("\u001b[Done", true)]                   // an arrow in the empty prompt
+    [InlineData("one\u001b\r\u007f\u007f\u007f\u007ftwo", true)] // two rows, all deleted, one anew
+    [InlineData("\u001b[200~pasted\u001b[201~", true)]
+    [InlineData("one\u001b\rtwo", false)]              // Shift+Enter (as Reframe types it) and Alt+Enter
+    [InlineData("one\u001b[13;2utwo", false)]
+    [InlineData("one\ntwo", false)]                    // Ctrl+Enter, Ctrl+J
+    [InlineData("one\u001b[13;5utwo", false)]
+    [InlineData("one\\\rtwo", false)]                 // a backslash and Enter
+    [InlineData("one\\\u001b[57414utwo", false)]
+    [InlineData("\u001b[200~one\rtwo\u001b[201~", false)]
+    [InlineData("one\u001b[D", false)]                  // the cursor moved: what is after it stays
+    [InlineData("one\u001b[1~", false)]
+    [InlineData("one\u0001", false)]
+    [InlineData("one\u001bb", false)]
+    [InlineData("\u001b[A", false)]                     // the history
+    [InlineData("\u0010", false)]
+    [InlineData("\u001b[112;5u", false)]
+    [InlineData("\uac00\uac00", false)]                // two columns each
+    public void Ctrl_U_frees_the_prompt_only_when_nothing_can_be_left(string typed, bool free)
+    {
+        foreach (var ctrlU in new[] { "\u0015", "\u001b[117;5u" })
+        {
+            InputGuard.NoteUser("u1", typed);
+            InputGuard.NoteUser("u1", ctrlU);
+            Assert.Equal(free, !InputGuard.Unsent().Contains("u1"));
+            // Pressed again it is still not known; Ctrl+C clears all of it.
+            InputGuard.NoteUser("u1", ctrlU);
+            Assert.Equal(free, !InputGuard.Unsent().Contains("u1"));
+            InputGuard.NoteUser("u1", "\u0003");
+            Assert.DoesNotContain("u1", InputGuard.Unsent());
+            // Nothing of it is remembered for the next text.
+            InputGuard.NoteUser("u1", "new" + ctrlU);
+            Assert.DoesNotContain("u1", InputGuard.Unsent());
+            InputGuard.Forget("u1");
+            InputGuard.ForgetSent("u1");
+        }
+    }
+
+    [Theory]
+    [InlineData("ab\u007f\u007f", true)]                 // from the end: all of it
+    [InlineData("ab\u007f\u007f\u007f", true)]
+    [InlineData("ab\u007f", false)]
+    [InlineData("abcd\u001b[D\u001b[D\u007f\u007f\u007f\u007f", false)]    // from the middle: "cd" is left
+    [InlineData("ab\u001b[3~\u001b[3~", false)]          // Delete at the end removes nothing
+    [InlineData("ab\u001b[57426u\u001b[57426u", false)]
+    [InlineData("ab\u001b[3~\u007f\u007f", true)]
+    [InlineData("ab\u001b[H\u001b[3~\u001b[3~", false)]  // Home, then Delete: empty, but only the screen tells
+    [InlineData("/r\t\u007f\u007f", false)]              // completed: more text than was typed
+    [InlineData("\u001b[A\u007f\u007f", false)]          // an old prompt
+    [InlineData("ab cd\b\u007f\u007f\u007f", false)]     // Ctrl+Backspace took a word: counted too high, never too low
+    [InlineData("\u001b[3~\u007f", true)]
+    public void A_deletion_frees_the_prompt_only_when_nothing_can_be_left(string keys, bool free)
+    {
+        InputGuard.NoteUser("x1", keys);
+        Assert.Equal(free, !InputGuard.Unsent().Contains("x1"));
+        InputGuard.Forget("x1");
+    }
+
+    [Fact]
+    public void Ctrl_U_on_a_line_that_may_wrap_or_was_restored_leaves_it_unsent()
+    {
+        // A row of 100 columns; a width that is not known.
+        foreach (var (length, columns, free) in new[] { (92, 100, true), (93, 100, false), (93, 200, true), (1, 0, false) })
+        {
+            InputGuard.NoteUser("u2", new string('x', length), columns);
+            InputGuard.NoteUser("u2", "\u0015", columns);
+            Assert.Equal(free, !InputGuard.Unsent().Contains("u2"));
+            InputGuard.Forget("u2");
+        }
+        InputGuard.Restore("u2");
+        InputGuard.NoteUser("u2", "\u0015");
+        Assert.Contains("u2", InputGuard.Unsent());
+        // The screen seen empty since that key frees it.
+        Assert.True(InputGuard.ReleaseDraft("u2", InputGuard.LastUserKey("u2")));
+        Assert.DoesNotContain("u2", InputGuard.Unsent());
+        InputGuard.Forget("u2");
+    }
+
+    [Fact]
+    public void What_was_cleared_and_brought_back_is_unsent_and_a_backslash_with_Enter_sends_nothing_for_sure()
+    {
+        // Ctrl+Y, Ctrl+_ (also in the client's keyboard mode).
+        foreach (var back in new[] { "\u0019", "\u001f", "\u001b[121;5u", "\u001b[95;5u" })
+        {
+            InputGuard.NoteUser("u3", "one\u0015");
+            Assert.DoesNotContain("u3", InputGuard.Unsent());
+            InputGuard.NoteUser("u3", back);
+            Assert.Contains("u3", InputGuard.Unsent());
+            InputGuard.Forget("u3");
+        }
+        var (sent, maybe) = (0, 0);
+        void Sent(string id) { if (id == "u3") sent++; }
+        void Maybe(string id) { if (id == "u3") maybe++; }
+        InputGuard.Sent += Sent;
+        InputGuard.MaybeSent += Maybe;
+        try
+        {
+            InputGuard.NoteUser("u3", "one\\\r");
+            Assert.Equal((0, 1), (sent, maybe));
+            Assert.Contains("u3", InputGuard.Unsent());
+            InputGuard.NoteUser("u3", "two\r");
+            Assert.Equal((0, 2), (sent, maybe));
+            Assert.DoesNotContain("u3", InputGuard.Unsent());
+        }
+        finally
+        {
+            InputGuard.Sent -= Sent;
+            InputGuard.MaybeSent -= Maybe;
+            InputGuard.Forget("u3");
+            InputGuard.ForgetSent("u3");
+        }
+    }
+
+    [Theory]
     // Measured on the released terminal control with the client's keyboard mode (ESC[>5u) on and off. A repeat sends the same
     // again, a key coming up nothing. Letters (also with AltGr), Enter, Backspace, Delete, Up and Down are the same in both.
     // Without the mode the control sends Enter for Shift+Enter, but Reframe types the new line for it.
@@ -255,7 +373,7 @@ public class InputGuardTests
         try
         {
             foreach (var before in new[] { "", "ab" })
-                foreach (var after in new[] { "", key, "\u007f", "\u007f\u007f", "\u007f\u007f\u007f", "\r" })
+                foreach (var after in new[] { "", key, "\u0015", "\u007f", "\u007f\u007f", "\u007f\u007f\u007f", "\r" })
                 {
                     if (before.Length > 0) InputGuard.NoteUser(id, before);
                     InputGuard.NoteUser(id, key);

@@ -139,7 +139,7 @@ sealed class HostTerminalConnection : ITerminalConnection
     /// messages wait while the user writes (<see cref="InputGuard"/>).</summary>
     void Send(string data)
     {
-        InputGuard.NoteUser(view.SessionId, data);
+        InputGuard.NoteUser(view.SessionId, data, size.Columns);
         if (!InputGuard.Defer(view.SessionId, () => view.InputAsync(data))) _ = view.InputAsync(data);
     }
 
@@ -151,7 +151,7 @@ sealed class HostTerminalConnection : ITerminalConnection
 
     Task SendAsync(string data)
     {
-        InputGuard.NoteUser(view.SessionId, data);
+        InputGuard.NoteUser(view.SessionId, data, size.Columns);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Write()
         {
