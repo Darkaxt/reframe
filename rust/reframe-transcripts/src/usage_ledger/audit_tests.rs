@@ -90,6 +90,7 @@ fn audit_1_preserved_old_line_across_two_compactions_does_not_hide_moved_history
     assert_eq!(c1.iter().find(|c| c["hour"] == HOUR_12).unwrap()["requests"], 1);
 
     // Step 2 (#900): compaction 1 preserves A (11:55) in transcript, moves B (12:10) to history, adds C (12:20).
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let b1 = compact_boundary("2026-12-28T12:15:00Z");
     dir.write("projects/p1/s1/history/history.jsonl", format!("{msg_b}\n"));
     dir.write("projects/p1/s1.jsonl", format!("{msg_a}\n{b1}\n{msg_c}\n"));
@@ -109,6 +110,7 @@ fn audit_1_preserved_old_line_across_two_compactions_does_not_hide_moved_history
     assert_eq!(h12_2["input"], 500); // B (200) + C (300)
 
     // Step 3: compaction 2 moves preserved A (11:55) + b1 + C (12:20) into history BEHIND B (12:10), adds D (12:35).
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let b2 = compact_boundary("2026-12-28T12:30:00Z");
     dir.write(
         "projects/p1/s1/history/history.jsonl",
@@ -157,6 +159,7 @@ fn audit_1_rewritten_transcript_rebuilds_and_moves_last_hour_back() {
     assert_eq!(provider(&r1, "claude")["cells"].as_array().unwrap().len(), 2);
 
     // Rewrite file (shorter, no history growth) with corrected 10:00 and NO 11:00 (#879).
+    std::thread::sleep(std::time::Duration::from_millis(2));
     let h10_new = asst("2026-12-28T10:15:00Z", "m3", "claude-opus-5-6", 777, 77);
     dir.write("projects/p1/s1.jsonl", format!("{h10_new}\n"));
     let r2 = ul.query_usage(
@@ -364,6 +367,7 @@ fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_ret
     wait_ready(&ul, HOUR_13);
 
     // Append new message while holding the lock file so save fails.
+    std::thread::sleep(std::time::Duration::from_millis(2));
     dir.write(
         "projects/p1/s1.jsonl",
         format!(
@@ -387,7 +391,7 @@ fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_ret
             "s1",
             &ProviderQuotaReadings::default(),
             &ThreadsSnapshot::default(),
-            (HOUR_13 + 10) * 1000
+            super::now_unix_ms()
         )
         .is_err());
     // Query sees 2 requests in memory but marks dirty because save failed.

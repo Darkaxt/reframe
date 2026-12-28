@@ -231,8 +231,8 @@ impl UsageLedger {
         let (ledger, live_main) = match config {
             Some(cfg) => {
                 let boundaries = readings.all_boundaries(now_sec);
-                let scan_started_ms = now_sec * 1000;
-                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, threads, scan_started_ms, false);
+                let scan_started_ms = now_unix_ms();
+                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, threads, scan_started_ms, now_sec, false);
                 let mut state = self.lock();
                 if state.config.as_ref() == Some(&cfg) {
                     state.ledger = updated.clone();
@@ -274,7 +274,7 @@ impl UsageLedger {
             let boundaries = (self.inner.quota_loader)().all_boundaries(now_sec);
 
             if do_fill {
-                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, &threads, now_ms, true);
+                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, &threads, now_ms, now_sec, true);
                 let mut state = self.lock();
                 if state.config.as_ref() == Some(&cfg) {
                     state.ledger = updated;
@@ -300,7 +300,7 @@ impl UsageLedger {
                     }
                 }
             } else if was_dirty {
-                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, &threads, now_ms, false);
+                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, &threads, now_ms, now_sec, false);
                 let mut state = self.lock();
                 if state.config.as_ref() == Some(&cfg) {
                     state.ledger = updated;
@@ -318,9 +318,9 @@ impl UsageLedger {
         boundaries: &[i64],
         threads: &ThreadsSnapshot,
         scan_started_ms: i64,
+        now_sec: i64,
         mark_initial_complete: bool,
     ) -> (Ledger, bool) {
-        let now_sec = scan_started_ms.div_euclid(1000);
         let (mut working, was_dirty) = {
             let state = self.lock();
             (state.ledger.clone(), state.dirty)
