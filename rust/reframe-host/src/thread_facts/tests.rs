@@ -470,7 +470,7 @@ fn a_compaction_the_client_announced_as_its_own_gives_the_share() {
     // Too much even with the most there can have been.
     let sure = note("sure", auto(), used(200_000, None));
     assert!(
-        sure.contains("at most 50%") && sure.contains("a start with 47%"),
+        sure.contains("at most 50%") && sure.contains("a start with at least 47%"),
         "{sure}"
     );
     let result = json!({ "type": "user", "message": { "role": "user", "content": "x".repeat(60_000) } });

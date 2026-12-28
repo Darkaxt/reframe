@@ -353,13 +353,13 @@ fn build_warning(compactions: usize, hours: u64, start_pct: Option<u64>) -> Opti
     }
     let reason = match (high_compactions, high_start, start_pct) {
         (true, true, Some(pct)) => format!(
-            "{compactions} compactions in the last {hours} hours (threshold {FREQUENT_COMPACTIONS_24H}) and a start with {pct}% of its room used (threshold {LARGE_START_PERCENT}%)"
+            "{compactions} compactions in the last {hours} hours (threshold {FREQUENT_COMPACTIONS_24H}) and a start with at least {pct}% of its room used (threshold {LARGE_START_PERCENT}%)"
         ),
         (true, _, _) => format!(
             "{compactions} compactions in the last {hours} hours (threshold {FREQUENT_COMPACTIONS_24H})"
         ),
         (false, true, Some(pct)) => {
-            format!("a start with {pct}% of its room used (threshold {LARGE_START_PERCENT}%)")
+            format!("a start with at least {pct}% of its room used (threshold {LARGE_START_PERCENT}%)")
         }
         _ => return None,
     };

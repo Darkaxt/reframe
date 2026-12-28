@@ -349,6 +349,8 @@ before.
 `UserPromptSubmit`, `Stop`, `Notification`, `PreCompact`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
 answer is `{}` with 200, 404 (not POST or not that path, or another event), 403 (token) or 400 (an id that does not
 decode). The hook goes to the attached reframe; without one, up to 200 (status lines and `OpenThread` excepted) are held for the next.
+`PreCompact` stays in the host: its answer is 200 with an empty body, as Claude Code would take a text for instructions to
+the summary, and it is neither passed on nor held.
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's
 folder unless `folder` is given), places it in the window showing the opener and starts it with the prompt after a line
