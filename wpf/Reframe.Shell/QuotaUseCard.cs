@@ -2,7 +2,9 @@ using System.Globalization;
 using System.Text.Json.Nodes;
 using System.Windows;
 using System.Windows.Automation;
+using System.Windows.Automation.Peers;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
@@ -20,18 +22,25 @@ public sealed class QuotaUseCard : ContentControl
 {
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
 
-    const double CellW = 14, CellH = 14, Gap = 3, Step = CellW + Gap, RowH = 22, HeaderH = 32;
+    const double NarrowCellW = 14, WideCellW = 24, CellH = 14, Gap = 3, RowH = 22, HeaderH = 32;
     static readonly TimeSpan WhileFilling = TimeSpan.FromSeconds(30);
+    static readonly TimeSpan WhileIdle = TimeSpan.FromMinutes(5);
 
-    readonly DispatcherTimer timer = new() { Interval = WhileFilling };
+    readonly DispatcherTimer timer = new() { Interval = WhileIdle };
     IOverviewSource? source;
-    string provider = "claude";
+    string provider = "openai";
     QuotaRange range = QuotaRange.Hours24;
     QuotaGrouping grouping = QuotaGrouping.Thread;
     QuotaUsageData? data;
+    int? loadedHours;
     string? error;
     bool unsupported;
     bool loading;
+    bool pendingRefresh;
+    ScrollViewer? scroller;
+    string? scrollKey;
+    double? savedOffset;
+    bool savedAtRightEnd = true;
 
     public Func<string, bool> CanOpen { get; set; } = _ => false;
     public event Action<OverviewThread>? ThreadOpened;
@@ -39,6 +48,8 @@ public sealed class QuotaUseCard : ContentControl
     public string Provider => provider;
     public QuotaRange Range => range;
     public QuotaGrouping Grouping => grouping;
+    /// <summary>The hours parameter of the currently displayed data, or null if not yet loaded for the active range.</summary>
+    public int? LoadedHours => loadedHours;
 
     public QuotaUseCard()
     {
@@ -53,30 +64,45 @@ public sealed class QuotaUseCard : ContentControl
 
     public async Task SelectAsync(string? providerId = null, QuotaRange? newRange = null, QuotaGrouping? newGrouping = null)
     {
-        var needFetch = newRange is { } r && QuotaUse.RequestHours(r) != QuotaUse.RequestHours(range);
         if (providerId is not null) provider = providerId;
         if (newRange is { } nr) range = nr;
         if (newGrouping is { } ng) grouping = ng;
-        if (needFetch || data is null) await RefreshAsync();
+        var wantedHours = QuotaUse.RequestHours(range);
+        if (data is null || loadedHours != wantedHours) await RefreshAsync();
         else Render();
     }
 
     public async Task RefreshAsync()
     {
-        if (loading) return;
+        if (loading)
+        {
+            pendingRefresh = true;
+            Render();
+            return;
+        }
         loading = true;
         try
         {
-            if (source is null)
+            while (true)
             {
-                error = "Quota usage needs the Rust terminal host.";
+                pendingRefresh = false;
+                var wantedHours = QuotaUse.RequestHours(range);
+                if (source is null)
+                {
+                    error = "Quota usage needs the Rust terminal host.";
+                    unsupported = false;
+                    break;
+                }
+                if (loadedHours != wantedHours) Render();
+                var raw = await source.CallAsync("usage", new JsonObject { ["hours"] = wantedHours });
+                // Discard an answer whose range is no longer wanted and fetch the new one.
+                if (QuotaUse.RequestHours(range) != wantedHours) continue;
+                data = QuotaUsageData.Parse(raw);
+                loadedHours = wantedHours;
+                error = null;
                 unsupported = false;
-                return;
+                if (!pendingRefresh) break;
             }
-            var raw = await source.CallAsync("usage", new JsonObject { ["hours"] = QuotaUse.RequestHours(range) });
-            data = QuotaUsageData.Parse(raw);
-            error = null;
-            unsupported = false;
         }
         catch (HostServiceException e) when (string.Equals(e.Code, "unknown-method", StringComparison.OrdinalIgnoreCase))
         {
@@ -98,14 +124,30 @@ public sealed class QuotaUseCard : ContentControl
 
     void UpdateTimer()
     {
-        if (IsVisible && data is { Filling: true } && error is null && !unsupported) timer.Start();
-        else timer.Stop();
+        if (!IsVisible || unsupported)
+        {
+            timer.Stop();
+            return;
+        }
+        timer.Interval = data is { Filling: true } && error is null ? WhileFilling : WhileIdle;
+        timer.Start();
+    }
+
+    void SaveScrollState()
+    {
+        if (scroller is null) return;
+        savedAtRightEnd = scroller.ScrollableWidth <= 0 || scroller.HorizontalOffset >= scroller.ScrollableWidth - 2;
+        savedOffset = scroller.HorizontalOffset;
     }
 
     void Render()
     {
+        SaveScrollState();
+        scroller = null;
         var stack = new StackPanel();
-        stack.Children.Add(BuildHeader());
+        var wantedHours = QuotaUse.RequestHours(range);
+        var rangeMismatch = data is not null && loadedHours != wantedHours;
+        stack.Children.Add(BuildHeader(rangeMismatch));
 
         if (unsupported)
         {
@@ -119,7 +161,7 @@ public sealed class QuotaUseCard : ContentControl
             Content = OverviewPane.Card(stack);
             return;
         }
-        if (data is null)
+        if (data is null || rangeMismatch)
         {
             stack.Children.Add(OverviewPane.Muted("Loading quota usage…"));
             Content = OverviewPane.Card(stack);
@@ -128,18 +170,14 @@ public sealed class QuotaUseCard : ContentControl
 
         var table = QuotaUse.BuildTable(data, provider, range, grouping);
         if (table.EmptyMessage is not null)
-        {
             stack.Children.Add(OverviewPane.Muted(table.EmptyMessage));
-        }
         else
-        {
             stack.Children.Add(BuildGrid(table));
-        }
         stack.Children.Add(BuildFooter(table));
         Content = OverviewPane.Card(stack);
     }
 
-    FrameworkElement BuildHeader()
+    FrameworkElement BuildHeader(bool rangeMismatch)
     {
         var top = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
         var groupSwitch = OverviewPane.Segmented("Group by",
@@ -165,9 +203,9 @@ public sealed class QuotaUseCard : ContentControl
         var heading = OverviewPane.Heading("Quota use");
         heading.Margin = new Thickness(0);
         titlePanel.Children.Add(heading);
-        if (data is { Filling: true })
+        if (rangeMismatch || data is { Filling: true })
         {
-            var badge = OverviewPane.Muted("Reading…", 11);
+            var badge = OverviewPane.Muted(rangeMismatch ? "Loading…" : "Reading…", 11);
             badge.Margin = new Thickness(8, 2, 0, 0);
             badge.VerticalAlignment = VerticalAlignment.Center;
             titlePanel.Children.Add(badge);
@@ -178,6 +216,9 @@ public sealed class QuotaUseCard : ContentControl
 
     FrameworkElement BuildGrid(QuotaTable table)
     {
+        var cellW = table.Columns.Count <= 25 ? WideCellW : NarrowCellW;
+        var step = cellW + Gap;
+
         var grid = new Grid();
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(190) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
@@ -189,11 +230,11 @@ public sealed class QuotaUseCard : ContentControl
         grid.Children.Add(leftCol);
 
         var centerStack = new StackPanel();
-        centerStack.Children.Add(new QuotaHourHeader(table.Columns, Step, HeaderH));
+        centerStack.Children.Add(new QuotaHourHeader(table.Columns, step, Gap, HeaderH));
         foreach (var row in table.Rows)
-            centerStack.Children.Add(new QuotaHeatRow(table, row, CellW, CellH, Gap, RowH));
+            centerStack.Children.Add(new QuotaHeatRow(table, row, cellW, CellH, Gap, RowH));
 
-        var scroller = new ScrollViewer
+        var sv = new ScrollViewer
         {
             HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
             VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
@@ -201,10 +242,27 @@ public sealed class QuotaUseCard : ContentControl
             Focusable = false,
             Margin = new Thickness(6, 0, 6, 0),
         };
-        if (table.Columns.Count > 24)
-            scroller.Loaded += (_, _) => scroller.ScrollToRightEnd();
-        Grid.SetColumn(scroller, 1);
-        grid.Children.Add(scroller);
+        PassWheel(sv);
+
+        var key = $"{provider}:{range}:{table.Columns.Count}";
+        var sameView = key == scrollKey;
+        scrollKey = key;
+        var restoreAtEnd = !sameView || savedAtRightEnd;
+        var restoreOffset = savedOffset;
+        sv.Loaded += (_, _) =>
+        {
+            if (restoreAtEnd)
+            {
+                if (table.Columns.Count > 25) sv.ScrollToRightEnd();
+            }
+            else if (restoreOffset is { } off)
+            {
+                sv.ScrollToHorizontalOffset(off);
+            }
+        };
+        scroller = sv;
+        Grid.SetColumn(sv, 1);
+        grid.Children.Add(sv);
 
         var rightCol = new StackPanel();
         rightCol.Children.Add(BuildRightHeader(table.HasReading));
@@ -214,6 +272,21 @@ public sealed class QuotaUseCard : ContentControl
 
         return grid;
     }
+
+    /// <summary>Wheel over the card scrolls the page; Shift+wheel scrolls the hours sideways.</summary>
+    static void PassWheel(ScrollViewer sv) => sv.PreviewMouseWheel += (_, e) =>
+    {
+        if (e.Handled) return;
+        e.Handled = true;
+        if (Keyboard.Modifiers == ModifierKeys.Shift && sv.ScrollableWidth > 0)
+        {
+            sv.ScrollToHorizontalOffset(sv.HorizontalOffset - e.Delta);
+            return;
+        }
+        var parent = VisualTreeHelper.GetParent(sv) ?? LogicalTreeHelper.GetParent(sv);
+        if (parent is IInputElement target)
+            target.RaiseEvent(new MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta) { RoutedEvent = MouseWheelEvent, Source = sv });
+    };
 
     FrameworkElement BuildRowLabel(QuotaRow row)
     {
@@ -317,8 +390,12 @@ public sealed class QuotaUseCard : ContentControl
         var foot = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
         var legend = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(12, 0, 0, 0) };
         legend.Children.Add(OverviewPane.Muted("Less", 11));
-        foreach (var color in OverviewPane.Levels)
-            legend.Children.Add(new Rectangle { Width = 11, Height = 11, RadiusX = 2, RadiusY = 2, Fill = new SolidColorBrush(color), Margin = new Thickness(3, 0, 0, 0) });
+        // Empty hour: a 3 px dot in mutedBrush, matching the grid cells.
+        var emptySwatch = new Grid { Width = 11, Height = 11, Margin = new Thickness(3, 0, 0, 0) };
+        emptySwatch.Children.Add(new Ellipse { Width = 3, Height = 3, Fill = B("mutedBrush"), HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center });
+        legend.Children.Add(emptySwatch);
+        for (var i = 1; i < OverviewPane.Levels.Length; i++)
+            legend.Children.Add(new Rectangle { Width = 11, Height = 11, RadiusX = 2, RadiusY = 2, Fill = new SolidColorBrush(OverviewPane.Levels[i]), Margin = new Thickness(3, 0, 0, 0) });
         legend.Children.Add(new TextBlock { Text = "More", FontSize = 11, Foreground = B("mutedBrush"), Margin = new Thickness(4, 0, 0, 0) });
         AutomationProperties.SetName(legend, "Less to more");
         DockPanel.SetDock(legend, Dock.Right);
@@ -336,15 +413,25 @@ public sealed class QuotaUseCard : ContentControl
 sealed class QuotaHourHeader : FrameworkElement
 {
     readonly IReadOnlyList<QuotaColumn> columns;
-    readonly double step;
+    readonly double step, gap;
 
-    public QuotaHourHeader(IReadOnlyList<QuotaColumn> columns, double step, double height)
+    public QuotaHourHeader(IReadOnlyList<QuotaColumn> columns, double step, double gap, double height)
     {
         this.columns = columns;
         this.step = step;
+        this.gap = gap;
         Width = Math.Max(1, columns.Count * step);
         Height = height;
         HorizontalAlignment = HorizontalAlignment.Left;
+        AutomationProperties.SetName(this, "Hours");
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    sealed class Peer(QuotaHourHeader owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.Header;
+        protected override string GetClassNameCore() => nameof(QuotaHourHeader);
     }
 
     protected override void OnRender(DrawingContext dc)
@@ -364,11 +451,12 @@ sealed class QuotaHourHeader : FrameworkElement
             var x = i * step;
             if (col.HasReset)
             {
-                dc.DrawLine(resetPen, new Point(x, 0), new Point(x, Height));
+                var rx = i == 0 ? 1.0 : x - gap / 2.0;
+                dc.DrawLine(resetPen, new Point(rx, 0), new Point(rx, Height));
                 var resetText = new FormattedText("Reset", CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                     typeface, 10, text, dpi);
-                dc.DrawText(resetText, new Point(x + 3, 0));
-                lastDayX = x + resetText.Width + 6;
+                dc.DrawText(resetText, new Point(rx + 3, 0));
+                lastDayX = rx + resetText.Width + 6;
             }
             else if (col.DayLabel is { } day && x - lastDayX >= 44)
             {
@@ -382,23 +470,27 @@ sealed class QuotaHourHeader : FrameworkElement
             {
                 var hourText = new FormattedText(col.HourLabel, CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
                     typeface, 10, muted, dpi);
-                dc.DrawText(hourText, new Point(x, 16));
+                var hx = col.HasReset ? x + 3 : x;
+                dc.DrawText(hourText, new Point(hx, 16));
             }
         }
     }
 }
 
-/// <summary>Draws all hour cells of one row in a single <see cref="OnRender"/> pass; tooltips and screen reader text
-/// are computed from the pointer position.</summary>
+/// <summary>Draws all hour cells of one row in a single <see cref="OnRender"/> pass; supports keyboard navigation,
+/// UI automation peer and a cell-anchored tooltip.</summary>
 sealed class QuotaHeatRow : FrameworkElement
 {
     readonly QuotaTable table;
     readonly QuotaRow row;
     readonly double cellW, cellH, gap, step;
     readonly Brush[] fills;
+    readonly Brush emptyDot;
     readonly Pen resetPen;
-    readonly Pen emptyBorder;
+    readonly Pen focusPen;
+    readonly ToolTip cellTip;
     int hoverCol = -1;
+    int focusCol = -1;
 
     public QuotaHeatRow(QuotaTable table, QuotaRow row, double cellW, double cellH, double gap, double rowHeight)
     {
@@ -409,27 +501,69 @@ sealed class QuotaHeatRow : FrameworkElement
         this.gap = gap;
         step = cellW + gap;
         fills = OverviewPane.Levels.Select(c => (Brush)new SolidColorBrush(c)).ToArray();
+        emptyDot = (Brush)Application.Current.FindResource("mutedBrush");
         resetPen = new Pen((Brush)Application.Current.FindResource("textBrush"), 1.5);
-        emptyBorder = new Pen((Brush)Application.Current.FindResource("borderBrush"), 0.5);
+        focusPen = new Pen((Brush)Application.Current.FindResource("textBrush"), 1.5);
+        cellTip = new ToolTip { PlacementTarget = this, Placement = PlacementMode.Top };
 
         Width = Math.Max(1, table.Columns.Count * step);
         Height = rowHeight;
         HorizontalAlignment = HorizontalAlignment.Left;
+        Focusable = true;
+        FocusVisualStyle = null;
         AutomationProperties.SetName(this, row.AccessibleName);
+        Unloaded += (_, _) => cellTip.IsOpen = false;
+    }
+
+    protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
+
+    sealed class Peer(QuotaHeatRow owner) : FrameworkElementAutomationPeer(owner)
+    {
+        protected override AutomationControlType GetAutomationControlTypeCore() => AutomationControlType.DataItem;
+        protected override string GetClassNameCore() => nameof(QuotaHeatRow);
     }
 
     protected override void OnRender(DrawingContext dc)
     {
         var y = Math.Round((Height - cellH) / 2);
+        var cy = y + cellH / 2.0;
         for (var i = 0; i < row.Cells.Count && i < table.Columns.Count; i++)
         {
             var x = i * step;
             var cell = row.Cells[i];
-            var rect = new Rect(x, y, cellW, cellH);
-            dc.DrawRoundedRectangle(fills[cell.Level], cell.Level == 0 ? emptyBorder : null, rect, 2, 2);
+            if (cell.Level == 0)
+            {
+                dc.DrawEllipse(emptyDot, null, new Point(x + cellW / 2.0, cy), 1.5, 1.5);
+            }
+            else
+            {
+                dc.DrawRoundedRectangle(fills[cell.Level], null, new Rect(x, y, cellW, cellH), 2, 2);
+            }
+            if (i == focusCol)
+                dc.DrawRoundedRectangle(null, focusPen, new Rect(x - 1, y - 1, cellW + 2, cellH + 2), 2, 2);
             if (table.Columns[i].HasReset)
-                dc.DrawLine(resetPen, new Point(x, 0), new Point(x, Height));
+            {
+                var rx = i == 0 ? 1.0 : x - gap / 2.0;
+                dc.DrawLine(resetPen, new Point(rx, 0), new Point(rx, Height));
+            }
         }
+    }
+
+    void ShowCell(int col)
+    {
+        if (col < 0 || col >= table.Columns.Count)
+        {
+            cellTip.IsOpen = false;
+            return;
+        }
+        var oldHelp = AutomationProperties.GetHelpText(this);
+        var tip = QuotaUse.CellTooltip(table, row, col);
+        AutomationProperties.SetHelpText(this, tip);
+        if (oldHelp != tip)
+            UIElementAutomationPeer.FromElement(this)?.RaisePropertyChangedEvent(AutomationElementIdentifiers.HelpTextProperty, oldHelp, tip);
+        cellTip.Content = tip;
+        cellTip.PlacementRectangle = new Rect(col * step, 0, cellW, Height);
+        cellTip.IsOpen = true;
     }
 
     protected override void OnMouseMove(MouseEventArgs e)
@@ -439,14 +573,48 @@ sealed class QuotaHeatRow : FrameworkElement
         if (col < 0 || col >= table.Columns.Count) col = -1;
         if (col == hoverCol) return;
         hoverCol = col;
-        var tip = col >= 0 ? QuotaUse.CellTooltip(table, row, col) : null;
-        ToolTip = tip;
-        AutomationProperties.SetHelpText(this, tip ?? "");
+        ShowCell(col);
     }
 
     protected override void OnMouseLeave(MouseEventArgs e)
     {
         base.OnMouseLeave(e);
         hoverCol = -1;
+        if (focusCol < 0) cellTip.IsOpen = false;
+    }
+
+    protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
+    {
+        base.OnGotKeyboardFocus(e);
+        if (table.Columns.Count == 0) return;
+        focusCol = focusCol < 0 ? table.Columns.Count - 1 : Math.Clamp(focusCol, 0, table.Columns.Count - 1);
+        InvalidateVisual();
+        ShowCell(focusCol);
+    }
+
+    protected override void OnLostKeyboardFocus(KeyboardFocusChangedEventArgs e)
+    {
+        base.OnLostKeyboardFocus(e);
+        focusCol = -1;
+        cellTip.IsOpen = false;
+        InvalidateVisual();
+    }
+
+    protected override void OnKeyDown(KeyEventArgs e)
+    {
+        if (table.Columns.Count == 0) { base.OnKeyDown(e); return; }
+        var next = e.Key switch
+        {
+            Key.Left => Math.Max(0, (focusCol < 0 ? table.Columns.Count - 1 : focusCol) - 1),
+            Key.Right => Math.Min(table.Columns.Count - 1, (focusCol < 0 ? 0 : focusCol) + 1),
+            Key.Home => 0,
+            Key.End => table.Columns.Count - 1,
+            _ => -1,
+        };
+        if (next < 0) { base.OnKeyDown(e); return; }
+        e.Handled = true;
+        focusCol = next;
+        InvalidateVisual();
+        ShowCell(focusCol);
     }
 }

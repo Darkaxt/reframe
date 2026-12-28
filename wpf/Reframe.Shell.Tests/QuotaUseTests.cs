@@ -140,7 +140,7 @@ public class QuotaUseTests
         var tip = QuotaUse.CellTooltip(byThread, deletedRow, 1);
         Assert.Contains("Thread 3 (deleted)", tip);
         Assert.Contains("01:00–02:00", tip);
-        Assert.Contains("Quota window reset in this hour", tip);
+        Assert.Contains("Quota reset at 01:15", tip);
         Assert.Contains("Estimated under 1% of weekly quota", tip);
         Assert.Contains("6 requests", tip);
         Assert.Contains("3k new", tip);
@@ -161,7 +161,8 @@ public class QuotaUseTests
         var noReading = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(withWindow: false)), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
         Assert.False(noReading.HasReading);
         Assert.Null(noReading.Rows[1].TotalPercent);
-        Assert.Contains("tok", noReading.Rows[1].QuotaLabel);
+        Assert.DoesNotContain("tok", noReading.Rows[1].QuotaLabel);
+        Assert.Contains("k", noReading.Rows[1].QuotaLabel);
         Assert.Contains("No weekly quota reading", noReading.Note);
         Assert.Contains("WSL threads are not included", noReading.Note);
         Assert.Contains("claude-custom-x", noReading.Note);
@@ -172,6 +173,61 @@ public class QuotaUseTests
 
         var filling = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(filling: true)), "gemini", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
         Assert.Contains("Reading transcripts in the background", filling.EmptyMessage);
+    }
+
+    [Fact]
+    public void BuildColumns_169_hours_drops_oldest_keeps_newest()
+    {
+        const long from = 1798416000;
+        const long to = from + 169 * 3600L;
+        var newestHour = to - 3600;
+        var json = new JsonObject
+        {
+            ["from"] = from,
+            ["to"] = to,
+            ["filling"] = false,
+            ["updatedAt"] = to,
+            ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude",
+                ["window"] = new JsonObject { ["start"] = from, ["reset"] = to, ["used"] = 10.0, ["at"] = to },
+                ["resets"] = new JsonArray(),
+                ["unknownModels"] = new JsonArray(),
+                ["threads"] = new JsonObject { ["t1"] = new JsonObject { ["name"] = "Newest", ["sessionId"] = "s1", ["gone"] = false } },
+                ["cells"] = new JsonArray(new JsonObject
+                {
+                    ["hour"] = newestHour, ["thread"] = "t1", ["model"] = "claude-opus-4-1",
+                    ["requests"] = 3, ["input"] = 100, ["cached"] = 200, ["written"] = 50, ["output"] = 50,
+                    ["units"] = 5.0, ["percent"] = 2.0,
+                }),
+            }),
+        };
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.Days7, QuotaGrouping.Thread, Utc);
+        Assert.Equal(168, table.Columns.Count);
+        Assert.Equal(from + 3600, table.Columns[0].HourUnix);
+        Assert.Equal(newestHour, table.Columns[^1].HourUnix);
+        Assert.Equal(3, table.Rows[1].Cells[^1].Requests);
+    }
+
+    [Fact]
+    public void Reset_note_for_one_several_and_first_hour_only()
+    {
+        const long from = 1798416000;
+        // Reset in the first hour only: no multi-quota note.
+        var firstOnly = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(resetAt: from + 600)), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.DoesNotContain("covers a reset", firstOnly.Note);
+        Assert.DoesNotContain("covers resets", firstOnly.Note);
+
+        // One reset after the first hour: two weekly quotas.
+        var oneReset = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(resetAt: from + 3600 + 600)), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.Contains("This range covers a reset: the percentages add up two weekly quotas.", oneReset.Note);
+
+        // More than one reset after the first hour: several weekly quotas.
+        var multiJson = SampleUsage(resetAt: from + 3600 + 600);
+        multiJson["providers"]![0]!["resets"]!.AsArray().Add(from + 7200 + 600);
+        var multiReset = QuotaUse.BuildTable(QuotaUsageData.Parse(multiJson), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.Contains("This range covers resets: the percentages add up several weekly quotas.", multiReset.Note);
     }
 }
 
@@ -228,6 +284,64 @@ public class QuotaUseCardTests
                 pane.Measure(new Size(1280, 760));
                 pane.Arrange(new Rect(0, 0, 1280, 760));
                 Assert.True(pane.Page.ActualHeight > 300);
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+    sealed class ControlledUsageSource(IOverviewSource inner) : IOverviewSource
+    {
+        public TaskCompletionSource<JsonNode?> First24h { get; } = new();
+        public List<int> RequestedHours { get; } = [];
+
+        public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null)
+        {
+            if (method != "usage") return inner.CallAsync(method, parameters);
+            var h = (int?)parameters?["hours"] ?? 24;
+            RequestedHours.Add(h);
+            return h == 24 && RequestedHours.Count == 1 ? First24h.Task : inner.CallAsync(method, parameters);
+        }
+    }
+
+    [Fact]
+    public void Range_switch_during_inflight_load_discards_old_and_fetches_new()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    foreach (var part in new[] { "Tokens", "Controls", "Forms" })
+                        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                        {
+                            Source = new Uri($"pack://application:,,,/Reframe.Shell;component/Theme/{part}.xaml"),
+                        });
+                }
+                var file = Path.Combine(TokenTestsRoot.Root, "tools", "visual", "fixtures", "overview.json");
+                var fixture = new FixtureOverviewSource(JsonNode.Parse(File.ReadAllText(file))!["overview"]!.AsObject(), new DateOnly(2026, 11, 13));
+                var controlled = new ControlledUsageSource(fixture);
+
+                var card = new QuotaUseCard();
+                card.SetSource(controlled);
+                var firstLoad = card.RefreshAsync();
+                // Switch to 7 days while the 24h call is still in-flight.
+                var switchTask = card.SelectAsync(newRange: QuotaRange.Days7);
+                Assert.True(switchTask.IsCompleted);
+                Assert.Null(card.LoadedHours);
+
+                // Complete the stale 24h call: card must discard it and fetch 168h.
+                controlled.First24h.SetResult(fixture.CallAsync("usage", new JsonObject { ["hours"] = 24 }).GetAwaiter().GetResult());
+                firstLoad.GetAwaiter().GetResult();
+
+                Assert.Equal([24, 168], controlled.RequestedHours);
+                Assert.Equal(168, card.LoadedHours);
             }
             catch (Exception e)
             {

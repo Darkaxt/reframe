@@ -76,7 +76,7 @@ static class QuotaJson
 }
 
 public sealed record QuotaColumn(long HourUnix, DateTimeOffset LocalTime, string HourLabel, string? DayLabel,
-    bool HasReset, long? ResetUnix);
+    bool HasReset, long? ResetUnix, string? ResetLocalTime);
 
 public sealed record QuotaCell(long Requests, long Input, long Cached, long Written, long Output, double Units,
     double? Percent, int Level)
@@ -159,7 +159,8 @@ public static class QuotaUse
         var emptyMessage = rows.Count == 0
             ? (data.Filling ? "Reading transcripts in the background…" : $"No usage recorded for {ProviderName(providerId)} in this range.")
             : null;
-        var note = BuildNote(hasReading, missingWsl, unknownModels);
+        var resetsAfterFirst = columns.Skip(1).Count(c => c.HasReset);
+        var note = BuildNote(hasReading, resetsAfterFirst, missingWsl, unknownModels);
         return new QuotaTable(providerId, range, grouping, hasReading, data.Filling, missingWsl, unknownModels,
             columns, rows, emptyMessage, note);
     }
@@ -168,8 +169,11 @@ public static class QuotaUse
     {
         var columns = new List<QuotaColumn>();
         if (from <= 0 || to <= from) return columns;
+        // Keep the newest 168 hours when rounding `from` down produces 169 columns.
+        var totalHours = (to - from + 3599) / 3600;
+        if (totalHours > 168) from += (totalHours - 168) * 3600;
         DateOnly? prevDay = null;
-        for (var h = from; h < to && columns.Count < 168; h += 3600)
+        for (var h = from; h < to; h += 3600)
         {
             var local = TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(h), tz);
             var day = DateOnly.FromDateTime(local.DateTime);
@@ -178,7 +182,10 @@ public static class QuotaUse
             long? reset = null;
             foreach (var r in resets)
                 if (r >= h && r < h + 3600) { reset = r; break; }
-            columns.Add(new QuotaColumn(h, local, local.ToString("HH", En), dayLabel, reset is not null, reset));
+            var resetTime = reset is { } ru
+                ? TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(ru), tz).ToString("HH:mm", En)
+                : null;
+            columns.Add(new QuotaColumn(h, local, local.ToString("HH", En), dayLabel, reset is not null, reset, resetTime));
         }
         return columns;
     }
@@ -316,7 +323,7 @@ public static class QuotaUse
         var totalTokens = g.Total.Input + g.Total.Cached + g.Total.Written + g.Total.Output;
         var totalPercent = hasReading ? g.Total.Percent : null;
         var share = allUnits > 0 ? 100.0 * g.Total.Units / allUnits : 0;
-        var quotaLabel = totalPercent is { } p ? FormatPercent(p) : $"{FormatTokens(totalTokens)} tok";
+        var quotaLabel = totalPercent is { } p ? FormatPercent(p) : FormatTokens(totalTokens);
         var shareLabel = isAll ? "100%" : FormatPercent(share);
         var models = g.ModelUnits.OrderByDescending(p => p.Value).Select(p => p.Key).ToList();
         var accessible = BuildAccessibleRowName(g.Name, g.Gone, isAll, totalPercent, totalTokens, share);
@@ -333,11 +340,17 @@ public static class QuotaUse
         return isAll ? $"{name}: {quota}" : $"{name}{deleted}: {quota}, {FormatPercent(share)} of total";
     }
 
-    static string BuildNote(bool hasReading, bool missingWsl, IReadOnlyList<string> unknownModels)
+    static string BuildNote(bool hasReading, int resetsAfterFirst, bool missingWsl, IReadOnlyList<string> unknownModels)
     {
         var parts = new List<string>();
         if (hasReading)
+        {
             parts.Add("Percentages are estimates: use outside Reframe is spread over the threads.");
+            if (resetsAfterFirst == 1)
+                parts.Add("This range covers a reset: the percentages add up two weekly quotas.");
+            else if (resetsAfterFirst > 1)
+                parts.Add("This range covers resets: the percentages add up several weekly quotas.");
+        }
         else
             parts.Add("No weekly quota reading yet — showing token activity without percentages.");
         if (missingWsl)
@@ -358,7 +371,8 @@ public static class QuotaUse
         var when = $"{col.LocalTime.ToString("MMM d, HH:mm", En)}–{end.ToString("HH:mm", En)}";
         var title = row.Gone ? $"{row.Name} (deleted)" : row.Name;
         var lines = new List<string> { title, when };
-        if (col.HasReset) lines.Add("Quota window reset in this hour");
+        if (col.HasReset)
+            lines.Add(col.ResetLocalTime is { } rt ? $"Quota reset at {rt}" : "Quota reset in this hour");
         if (cell.Requests == 0 && cell.TotalTokens == 0)
         {
             lines.Add("No activity");
