@@ -39,6 +39,7 @@ public sealed class OverviewPane : Border
     }
 
     readonly StackPanel body = new() { MaxWidth = 980, Margin = new Thickness(24, 20, 24, 24) };
+    readonly QuotaUseCard quotaCard = new();
     readonly DispatcherTimer timer = new() { Interval = WhileIndexing };
     IOverviewSource? source;
     OverviewMetric metric = OverviewMetric.Prompts;
@@ -59,12 +60,16 @@ public sealed class OverviewPane : Border
 
     /// <summary>The page (inside the scroll viewer), for the capture.</summary>
     public FrameworkElement Page => body;
+    /// <summary>The Quota use card at the top of the page.</summary>
+    public QuotaUseCard QuotaCard => quotaCard;
 
     public OverviewPane()
     {
         Background = B("bgBrush");
         Child = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = body, Focusable = false };
         AutomationProperties.SetName(this, "Overview");
+        quotaCard.CanOpen = id => CanOpen(id);
+        quotaCard.ThreadOpened += t => ThreadOpened?.Invoke(t);
         timer.Tick += async (_, _) => await RefreshAsync();
         IsVisibleChanged += async (_, _) =>
         {
@@ -74,13 +79,19 @@ public sealed class OverviewPane : Border
         Render();
     }
 
-    public void SetSource(IOverviewSource? overview) => source = overview;
+    public void SetSource(IOverviewSource? overview)
+    {
+        source = overview;
+        quotaCard.SetSource(overview);
+    }
 
     /// <summary>Reads status, summary, threads, breakdown and timeline (the year's where it applies) and draws them.</summary>
     public async Task RefreshAsync()
     {
         if (loading) return;
         loading = true;
+        // Ask usage independently so the rest of the page never waits for it.
+        _ = quotaCard.RefreshAsync();
         try
         {
             if (source is null)
@@ -126,6 +137,7 @@ public sealed class OverviewPane : Border
         statusLine.Foreground = error is not null ? B("dangerBrush") : B("mutedBrush");
         head.Children.Add(statusLine);
         body.Children.Add(head);
+        body.Children.Add(quotaCard);
         if (summary is null) return;
 
         body.Children.Add(ActivityCard(summary));
@@ -156,7 +168,7 @@ public sealed class OverviewPane : Border
     internal static TextBlock Muted(string text, double size = 12) => new() { Text = text, FontSize = size, Foreground = B("mutedBrush") };
 
     /// <summary>A segmented switch of the toolbar's look (accent border on the chosen one).</summary>
-    static StackPanel Segmented<T>(string name, IEnumerable<(T Value, string Text)> options, T chosen, Action<T> choose)
+    internal static StackPanel Segmented<T>(string name, IEnumerable<(T Value, string Text)> options, T chosen, Action<T> choose)
     {
         var panel = new StackPanel { Orientation = Orientation.Horizontal };
         AutomationProperties.SetName(panel, name);

@@ -1,0 +1,242 @@
+using System.Text.Json.Nodes;
+using System.Windows;
+using Reframe.Shell;
+using Reframe.Shell.Core;
+using Xunit;
+
+namespace Reframe.Shell.Tests;
+
+public class QuotaUseTests
+{
+    static readonly TimeZoneInfo Utc = TimeZoneInfo.Utc;
+
+    static JsonObject SampleUsage(bool withWindow = true, bool filling = false, int threadCount = 3, long? resetAt = null)
+    {
+        const long from = 1798416000; // 2026-12-28 00:00:00 UTC
+        const long to = from + 24 * 3600;
+        var threads = new JsonObject();
+        var cells = new JsonArray();
+        for (var i = 1; i <= threadCount; i++)
+        {
+            var key = $"t{i}";
+            threads[key] = new JsonObject
+            {
+                ["name"] = i == 2 ? null : $"Thread {i}",
+                ["sessionId"] = $"sess-{i}",
+                ["gone"] = i == 3,
+            };
+            var units = (threadCount + 1 - i) * 10.0;
+            cells.Add(new JsonObject
+            {
+                ["hour"] = from + 3600,
+                ["thread"] = key,
+                ["model"] = i % 2 == 0 ? "claude-sonnet-4-5" : "claude-opus-4-1",
+                ["requests"] = i * 2,
+                ["input"] = 1000 * i,
+                ["cached"] = 5000 * i,
+                ["written"] = 400 * i,
+                ["output"] = 300 * i,
+                ["units"] = units,
+                ["percent"] = withWindow ? (i == threadCount ? 0.4 : units / 2.0) : null,
+            });
+        }
+        var resets = new JsonArray();
+        if (resetAt is { } r) resets.Add(r);
+        return new JsonObject
+        {
+            ["from"] = from,
+            ["to"] = to,
+            ["filling"] = filling,
+            ["updatedAt"] = to - 300,
+            ["missing"] = new JsonArray("wsl"),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude",
+                ["window"] = withWindow ? new JsonObject { ["start"] = from + 3600, ["reset"] = to + 144 * 3600, ["used"] = 45.0, ["at"] = to - 300 } : null,
+                ["resets"] = resets,
+                ["unknownModels"] = new JsonArray("claude-custom-x"),
+                ["threads"] = threads,
+                ["cells"] = cells,
+            }),
+        };
+    }
+
+    [Fact]
+    public void U11_providers_and_week_window_slicing()
+    {
+        Assert.Equal("ChatGPT", QuotaUse.ProviderName("openai"));
+        Assert.Equal("Claude", QuotaUse.ProviderName("claude"));
+        Assert.Equal("Gemini", QuotaUse.ProviderName("gemini"));
+        Assert.Equal(24, QuotaUse.RequestHours(QuotaRange.Hours24));
+        Assert.Equal(168, QuotaUse.RequestHours(QuotaRange.Days7));
+        Assert.Equal(168, QuotaUse.RequestHours(QuotaRange.WeekWindow));
+
+        var data = QuotaUsageData.Parse(SampleUsage());
+        var table = QuotaUse.BuildTable(data, "claude", QuotaRange.WeekWindow, QuotaGrouping.Thread, Utc);
+        // window.start is from + 3600, so the first hour is sliced off (23 columns remain).
+        Assert.Equal(23, table.Columns.Count);
+        Assert.Equal(1798416000 + 3600, table.Columns[0].HourUnix);
+    }
+
+    [Fact]
+    public void U12_top_ten_other_all_row_sorting_and_percent_formatting()
+    {
+        var data = QuotaUsageData.Parse(SampleUsage(threadCount: 12));
+        var table = QuotaUse.BuildTable(data, "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+
+        // "All" + 10 named rows + "Other" = 12 rows.
+        Assert.Equal(12, table.Rows.Count);
+        Assert.True(table.Rows[0].IsAll);
+        Assert.Equal("All", table.Rows[0].Name);
+        Assert.Equal("Thread 1", table.Rows[1].Name);
+        Assert.Equal("Untitled thread", table.Rows[2].Name);
+        Assert.True(table.Rows[11].IsOther);
+        Assert.Equal("Other", table.Rows[11].Name);
+        Assert.Equal("under 1%", QuotaUse.FormatPercent(0.4));
+        Assert.Equal("16%", QuotaUse.FormatPercent(15.6));
+        Assert.Equal(0, table.Rows[1].Cells[0].Level);
+        Assert.True(table.Rows[1].Cells[1].Level >= 1);
+    }
+
+    [Fact]
+    public void U12_adds_two_cells_in_same_hour_across_reset()
+    {
+        var json = SampleUsage(threadCount: 1, resetAt: 1798416000 + 3600 + 1800);
+        var cells = json["providers"]![0]!["cells"]!.AsArray();
+        cells.Add(new JsonObject
+        {
+            ["hour"] = 1798416000 + 3600,
+            ["thread"] = "t1",
+            ["model"] = "claude-opus-4-1",
+            ["requests"] = 5,
+            ["input"] = 500,
+            ["cached"] = 1000,
+            ["written"] = 100,
+            ["output"] = 200,
+            ["units"] = 4.0,
+            ["percent"] = 2.0,
+        });
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        var cell = table.Rows[1].Cells[1];
+        Assert.Equal(7, cell.Requests);
+        Assert.Equal(1500, cell.Input);
+        Assert.Equal(14.0, cell.Units);
+        Assert.Equal(7.0, cell.Percent);
+    }
+
+    [Fact]
+    public void U13_U14_U15_tooltip_deleted_thread_model_threads_and_reset_marker()
+    {
+        var resetUnix = 1798416000 + 3600 + 900;
+        var data = QuotaUsageData.Parse(SampleUsage(threadCount: 3, resetAt: resetUnix));
+
+        var byThread = QuotaUse.BuildTable(data, "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.True(byThread.Columns[1].HasReset);
+        Assert.False(byThread.Columns[0].HasReset);
+
+        var deletedRow = byThread.Rows.Single(r => r.Key == "t3");
+        Assert.True(deletedRow.Gone);
+        Assert.Contains("deleted", deletedRow.AccessibleName);
+        var tip = QuotaUse.CellTooltip(byThread, deletedRow, 1);
+        Assert.Contains("Thread 3 (deleted)", tip);
+        Assert.Contains("01:00–02:00", tip);
+        Assert.Contains("Quota window reset in this hour", tip);
+        Assert.Contains("Estimated under 1% of weekly quota", tip);
+        Assert.Contains("6 requests", tip);
+        Assert.Contains("3k new", tip);
+        Assert.Contains("15k cached", tip);
+        Assert.Contains("1.2k written", tip);
+        Assert.Contains("Model: claude-opus-4-1", tip);
+
+        var byModel = QuotaUse.BuildTable(data, "claude", QuotaRange.Hours24, QuotaGrouping.Model, Utc);
+        var opusRow = byModel.Rows.Single(r => r.Key == "claude-opus-4-1");
+        Assert.Equal(2, opusRow.ThreadCount);
+        var modelTip = QuotaUse.CellTooltip(byModel, opusRow, 1);
+        Assert.Contains("Used by 2 threads", modelTip);
+    }
+
+    [Fact]
+    public void U16_empty_filling_no_reading_wsl_and_unknown_models()
+    {
+        var noReading = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(withWindow: false)), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.False(noReading.HasReading);
+        Assert.Null(noReading.Rows[1].TotalPercent);
+        Assert.Contains("tok", noReading.Rows[1].QuotaLabel);
+        Assert.Contains("No weekly quota reading", noReading.Note);
+        Assert.Contains("WSL threads are not included", noReading.Note);
+        Assert.Contains("claude-custom-x", noReading.Note);
+
+        var empty = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(filling: false)), "gemini", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.Empty(empty.Rows);
+        Assert.Contains("No usage recorded for Gemini", empty.EmptyMessage);
+
+        var filling = QuotaUse.BuildTable(QuotaUsageData.Parse(SampleUsage(filling: true)), "gemini", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.Contains("Reading transcripts in the background", filling.EmptyMessage);
+    }
+}
+
+[Collection("theme")]
+public class QuotaUseCardTests
+{
+    sealed class UnknownMethodUsageSource(IOverviewSource inner) : IOverviewSource
+    {
+        public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null) =>
+            method == "usage"
+                ? throw new HostServiceException("unknown-method", "unknown method: overview.usage")
+                : inner.CallAsync(method, parameters);
+    }
+
+    [Fact]
+    public void U11_to_U16_card_renders_keeps_selection_and_survives_unknown_method()
+    {
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                if (Application.Current is null)
+                {
+                    var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
+                    foreach (var part in new[] { "Tokens", "Controls", "Forms" })
+                        app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                        {
+                            Source = new Uri($"pack://application:,,,/Reframe.Shell;component/Theme/{part}.xaml"),
+                        });
+                }
+                var file = Path.Combine(TokenTestsRoot.Root, "tools", "visual", "fixtures", "overview.json");
+                var fixture = new FixtureOverviewSource(JsonNode.Parse(File.ReadAllText(file))!["overview"]!.AsObject(), new DateOnly(2026, 11, 13));
+
+                var pane = new OverviewPane();
+                pane.SetSource(fixture);
+                pane.RefreshAsync().GetAwaiter().GetResult();
+                pane.QuotaCard.SelectAsync("openai", QuotaRange.Days7, QuotaGrouping.Model).GetAwaiter().GetResult();
+                pane.RefreshAsync().GetAwaiter().GetResult();
+
+                // Selection survives OverviewPane redraw.
+                Assert.Equal("openai", pane.QuotaCard.Provider);
+                Assert.Equal(QuotaRange.Days7, pane.QuotaCard.Range);
+                Assert.Equal(QuotaGrouping.Model, pane.QuotaCard.Grouping);
+
+                pane.Measure(new Size(1280, 760));
+                pane.Arrange(new Rect(0, 0, 1280, 760));
+                Assert.True(pane.QuotaCard.ActualHeight > 80);
+
+                // Older host without overview.usage: card reports it, rest of Overview still renders.
+                pane.SetSource(new UnknownMethodUsageSource(fixture));
+                pane.RefreshAsync().GetAwaiter().GetResult();
+                pane.QuotaCard.RefreshAsync().GetAwaiter().GetResult();
+                pane.Measure(new Size(1280, 760));
+                pane.Arrange(new Rect(0, 0, 1280, 760));
+                Assert.True(pane.Page.ActualHeight > 300);
+            }
+            catch (Exception e)
+            {
+                failure = e;
+            }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        Assert.Null(failure);
+    }
+}

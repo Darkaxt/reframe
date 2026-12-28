@@ -166,6 +166,45 @@
         "folderCount": 1,
         "folders": [{ "folder": null, "sessions": 1, "prompts": 12, "turns": 60, "activeMinutes": 35 }]
       }
-    ]
+    ],
+    "usage": {
+      "missing": ["wsl"],
+      "providers": [
+        {
+          "id": "claude",
+          "windowUsed": 58.0,
+          "resetHoursAgo": 8,
+          "unknownModels": [],
+          "threads": [
+            { "key": "c1", "name": "Port the session sidebar to WPF", "sessionId": "0f3c2a10-0000-4000-8000-000000000001", "gone": false, "models": ["claude-opus-4-1", "claude-sonnet-4-5"] },
+            { "key": "c2", "name": "Incremental transcript index", "sessionId": "0f3c2a10-0000-4000-8000-000000000002", "gone": false, "models": ["claude-sonnet-4-5"] },
+            { "key": "c3", "name": "Checkout flow rate limiter", "sessionId": "0f3c2a10-0000-4000-8000-000000000003", "gone": false, "models": ["claude-opus-4-1"] },
+            { "key": "c4", "name": null, "sessionId": "0f3c2a10-0000-4000-8000-000000000004", "gone": false, "models": ["claude-haiku-4-5"] },
+            { "key": "c5", "name": "Database migration to Postgres 17", "sessionId": "0f3c2a10-0000-4000-8000-000000000005", "gone": true, "models": ["claude-opus-4-1", "claude-haiku-4-5"] },
+            { "key": "c6", "name": "Release notes for 0.10", "sessionId": "0f3c2a10-0000-4000-8000-000000000006", "gone": false, "models": ["claude-sonnet-4-5"] }
+          ]
+        },
+        {
+          "id": "openai",
+          "windowUsed": 61.0,
+          "resetHoursAgo": 10,
+          "unknownModels": [],
+          "threads": [
+            { "key": "o1", "name": "API pagination audit", "sessionId": "0f3c2a10-0000-4000-8000-000000000011", "gone": false, "models": ["gpt-5-codex", "gpt-5-mini"] },
+            { "key": "o2", "name": "Background worker pool", "sessionId": "0f3c2a10-0000-4000-8000-000000000012", "gone": false, "models": ["gpt-5-codex"] },
+            { "key": "o3", "name": "Removed scratch investigation", "sessionId": "0f3c2a10-0000-4000-8000-000000000013", "gone": true, "models": ["gpt-5-mini"] }
+          ]
+        },
+        {
+          "id": "gemini",
+          "windowUsed": 24.0,
+          "resetHoursAgo": 0,
+          "unknownModels": [],
+          "threads": [
+            { "key": "g1", "name": "Layout grid prototype", "sessionId": "0f3c2a10-0000-4000-8000-000000000021", "gone": false, "models": ["gemini-2.5-pro", "gemini-2.5-flash"] }
+          ]
+        }
+      ]
+    }
   }
 }
