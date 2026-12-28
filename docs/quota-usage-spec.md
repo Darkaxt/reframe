@@ -31,7 +31,9 @@ use gets a ledger of its own.
   are kept, in one file in the profile, written whole through a temporary file. Two hosts at once never lose each
   other's figures. A damaged file is started again, not an error.
 - **U7** The quota's own readings are kept: each change of a window's used share, with its time and reset, for 35 days, in the
-  store the readings are already in (`usage.rs`). A reset is a use that fell or a reset time more than an hour later.
+  store the readings are already in (`usage.rs`). A reset is a reset time more than an
+  hour later, or a use that fell by 2 points or more to less than half: idle threads repeat old readings, so a small fall is no reset. Within
+  a window the highest reading counts, and a reading of an earlier window (its reset more than an hour before the known one) is passed over.
 - **U8** No prompt text, no account identity.
 
 **The estimate**
