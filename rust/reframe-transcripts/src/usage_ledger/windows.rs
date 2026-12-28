@@ -88,6 +88,14 @@ pub fn build_windows(readings: &[QuotaReading], window_secs: i64, now_sec: i64) 
                 at: next_at,
             });
         } else if let Some(last_mut) = segments.last_mut() {
+            // While an open window is unused (0%), a rolling reset moves the window instead of starting a new one.
+            if last_mut.used == 0.0 && next_reset > last_mut.reset {
+                let moved_start = next_reset - window_secs;
+                last_mut.start = moved_start;
+                if let Some(r) = resets.last_mut() {
+                    *r = moved_start;
+                }
+            }
             // Within a window, the highest reading counts (U7).
             last_mut.used = last_mut.used.max(next_used);
             last_mut.reset = next_reset;

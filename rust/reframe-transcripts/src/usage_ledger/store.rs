@@ -136,10 +136,17 @@ impl FileLedger {
             let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
             self.buckets
                 .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
+            // For hours strictly older than `cutoff`, only take whole hours that `self` has no slice of at all.
+            let kept_hours: std::collections::BTreeSet<i64> = self
+                .buckets
+                .keys()
+                .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
+                .collect();
             for (k, models) in &incoming.buckets {
-                let hour = decode_slice_key(k).map_or(i64::MIN, |(h, _)| h);
-                if hour >= cutoff || !self.buckets.contains_key(k) {
-                    self.buckets.insert(k.clone(), models.clone());
+                if let Some((hour, _)) = decode_slice_key(k) {
+                    if hour >= cutoff || !kept_hours.contains(&hour) {
+                        self.buckets.insert(k.clone(), models.clone());
+                    }
                 }
             }
             self.mtime_ms = incoming.mtime_ms;

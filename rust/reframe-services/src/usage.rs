@@ -188,10 +188,11 @@ pub fn is_earlier_window(known_reset: f64, candidate_reset: f64) -> bool {
     candidate_reset < known_reset - RESET_JUMP_SECONDS
 }
 
-/// Whether `next` starts a new window after `prev` (U7): a reset time more than an hour later, or a use that fell
-/// by 2 points or more to less than half (idle threads repeat old readings, so a small fall is no reset).
+/// Whether `next` starts a new window after `prev` (U7): a reset time more than an hour later (only when the use
+/// before it was above 0, so a rolling reset on an unused window is no reset), or a use that fell by 2 points or
+/// more to less than half (idle threads repeat old readings, so a small fall is no reset).
 pub fn is_reset(prev: &QuotaSample, next: &QuotaSample) -> bool {
-    next.reset - prev.reset > RESET_JUMP_SECONDS
+    (prev.used > 0.0 && next.reset - prev.reset > RESET_JUMP_SECONDS)
         || (prev.used - next.used >= RESET_MIN_DROP && next.used < prev.used * 0.5)
 }
 
@@ -246,7 +247,9 @@ fn observe(store: &mut Value, id: &str, bucket: &str, window: i64, reset: f64, u
     }
     let next = json!({ "bucket": bucket, "window": window, "reset": reset, "at": at, "used": clamped });
     windows.insert(key.clone(), next);
-    record_history(prov, &key, at, clamped, reset);
+    if window == 10080 {
+        record_history(prov, &key, at, clamped, reset);
+    }
     true
 }
 

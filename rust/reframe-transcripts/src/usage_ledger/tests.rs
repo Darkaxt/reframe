@@ -743,6 +743,35 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
         newer_split.buckets[&format!("{HOUR_13}:{reset_at}")]["gpt-6.2-sol"].requests,
         3
     );
+
+    // Incoming newer with scanned_from = HOUR_13 must not mix a split slice "h12:r" into disk's existing "h12".
+    let reset_12 = HOUR_12 + 1800;
+    let mut disk_old = FileLedger {
+        provider_hint: "openai".into(),
+        session_id: "s1".into(),
+        updated_at: HOUR_13 + 100,
+        scanned_from: Some(HOUR_12),
+        ..FileLedger::default()
+    };
+    disk_old.buckets.insert(HOUR_12.to_string(), bucket(7));
+
+    let mut incoming_newer = FileLedger {
+        provider_hint: "openai".into(),
+        session_id: "s1".into(),
+        updated_at: HOUR_13 + 400,
+        scanned_from: Some(HOUR_13),
+        ..FileLedger::default()
+    };
+    incoming_newer.buckets.insert(HOUR_12.to_string(), bucket(3));
+    incoming_newer
+        .buckets
+        .insert(format!("{HOUR_12}:{reset_12}"), bucket(4));
+    incoming_newer.buckets.insert(HOUR_13.to_string(), bucket(1));
+
+    disk_old.merge_from(&incoming_newer);
+    assert_eq!(disk_old.buckets[&HOUR_12.to_string()]["gpt-6.2-sol"].requests, 7);
+    assert!(!disk_old.buckets.contains_key(&format!("{HOUR_12}:{reset_12}")));
+    assert_eq!(disk_old.buckets[&HOUR_13.to_string()]["gpt-6.2-sol"].requests, 1);
 }
 
 #[test]
@@ -784,6 +813,26 @@ fn false_resets_ignored_and_real_reset_at_same_time_detected() {
     assert_eq!(pw2.segments[0].used, 60.0);
     assert_eq!(pw2.segments[1].used, 0.0);
     assert_eq!(pw2.segments[1].start, HOUR_12 + 600);
+
+    // Unused (0%) window whose reset rolls forward by 1+ hours across 5 readings, then 3% used: one window, one reset.
+    let mut rolling: Vec<QuotaReading> = (0..5)
+        .map(|i| QuotaReading {
+            at: (HOUR_12 + i * 7200) as f64,
+            used: 0.0,
+            reset: (HOUR_12 + WEEKLY_WINDOW_SECS + i * 7200) as f64,
+        })
+        .collect();
+    rolling.push(QuotaReading {
+        at: (HOUR_12 + 5 * 7200) as f64,
+        used: 3.0,
+        reset: (HOUR_12 + WEEKLY_WINDOW_SECS + 5 * 7200) as f64,
+    });
+    let pw3 = build_windows(&rolling, WEEKLY_WINDOW_SECS, HOUR_12 + 5 * 7200 + 60);
+    assert_eq!(pw3.segments.len(), 1);
+    assert_eq!(pw3.resets.len(), 1);
+    assert_eq!(pw3.segments[0].used, 3.0);
+    assert_eq!(pw3.segments[0].start, HOUR_12 + 5 * 7200);
+    assert_eq!(pw3.resets[0], HOUR_12 + 5 * 7200);
 }
 
 #[test]

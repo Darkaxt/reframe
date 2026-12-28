@@ -363,14 +363,44 @@ fn history_records_changes_detects_resets_and_prunes_after_35_days() {
     // Early reset (fell by >=2 points to less than half at same reset): recorded and detected as reset.
     ingest_codex(&mut store, &codex_answer(60.0, reset1), NOW + 160.0).unwrap();
     ingest_codex(&mut store, &codex_answer(0.0, reset1), NOW + 180.0).unwrap();
-    // Scheduled reset with same used share (reset jumped > 1h): recorded and detected as reset.
+    // Rolling reset while unused (0%): not a reset.
+    let rolling = QuotaSample {
+        at: NOW + 200.0,
+        used: 0.0,
+        reset: reset1 + 7200.0,
+    };
+    assert!(!is_reset(
+        &QuotaSample {
+            at: NOW + 180.0,
+            used: 0.0,
+            reset: reset1,
+        },
+        &rolling
+    ));
+    // Scheduled reset after non-zero use (reset jumped > 1h): recorded and detected as reset.
+    ingest_codex(&mut store, &codex_answer(5.0, reset1), NOW + 210.0).unwrap();
     let reset2 = reset1 + 7.0 * 86_400.0;
-    ingest_codex(&mut store, &codex_answer(0.0, reset2), NOW + 240.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(5.0, reset2), NOW + 240.0).unwrap();
     let hist = window_history(&store, "codex", "codex:10080");
     assert!(!hist.iter().any(|s| s.used == 50.0));
     let sixty = hist.iter().position(|s| s.used == 60.0).unwrap();
     assert!(is_reset(&hist[sixty], &hist[sixty + 1]));
-    assert!(is_reset(&hist[sixty + 1], &hist[sixty + 2]));
+    assert!(is_reset(&hist[sixty + 2], &hist[sixty + 3]));
+    // Non-weekly (5-hour) windows are never recorded in history (keeps quota.json small).
+    ingest_claude(
+        &mut store,
+        &json!({ "five_hour": { "used_percentage": 20.0, "resets_at": NOW + 3600.0 },
+                 "seven_day": { "used_percentage": 15.0, "resets_at": reset1 } }),
+        NOW + 250.0,
+    );
+    assert!(store["providers"]["claude"]["history"]["claude:300"].is_null());
+    assert_eq!(
+        store["providers"]["claude"]["history"]["claude:10080"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
     // 36 days later: older readings are pruned.
     let later = NOW + 36.0 * 86_400.0;
     ingest_codex(&mut store, &codex_answer(5.0, later + 86_400.0), later).unwrap();
