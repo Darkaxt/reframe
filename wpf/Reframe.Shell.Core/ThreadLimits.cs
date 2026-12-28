@@ -27,7 +27,7 @@ public static class ThreadLimits
     public static string? Refusal(string openerId, IReadOnlyDictionary<string, SessionRecord> sessions, Func<string, bool> runs)
     {
         if (Depth(openerId, sessions) + 1 > MaxDepth)
-            return $"it would be {MaxDepth + 1} levels of threads opening threads (at most {MaxDepth}). Do the work yourself, or ask the thread that opened you to hand it out";
+            return $"it would be {MaxDepth + 1} levels of threads opening threads (at most {MaxDepth}). Ask the thread that opened you to hand it out";
         var running = sessions.Values.Count(r => r.OpenedBy == openerId && runs(r.Id));
         if (running >= MaxRunning)
             return $"you already run {running} threads you opened (at most {MaxRunning} at a time). Wait for one to report, or close the ones whose work is done with close_thread";
