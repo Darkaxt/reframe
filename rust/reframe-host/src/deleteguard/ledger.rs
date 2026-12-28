@@ -105,18 +105,21 @@ impl Ledger {
         // The folder is not there yet: the last call before it is made counts, so a later one by the same thread is
         // recorded too, though not each one of a busy hour.
         let lately = iso(now.saturating_sub(SAME_CALLER_MS));
+        // Its folder now: a thread moved to another project since makes it for that one.
+        let project = self.project(session);
         let fresh: Vec<&String> = keys
             .iter()
             .filter(|k| {
                 !folders.get(*k).is_some_and(|f| {
-                    f["thread"].as_str() == Some(session) && f["at"].as_str().is_some_and(|at| at > lately.as_str())
+                    f["thread"].as_str() == Some(session)
+                        && f["project"].as_str() == project.as_deref()
+                        && f["at"].as_str().is_some_and(|at| at > lately.as_str())
                 })
             })
             .collect();
         if fresh.is_empty() {
             return;
         }
-        let project = self.project(session);
         for key in fresh {
             folders.insert(
                 key.clone(),
@@ -220,18 +223,29 @@ mod tests {
     #[test]
     fn a_later_call_by_the_same_thread_is_the_one_that_counts() {
         let f = fixture("ledger-again");
-        let ledger = Ledger::new(&f.dir);
+        let host = f.dir.join("host");
+        std::fs::create_dir_all(&host).unwrap();
+        let works_in = |folder: &str| {
+            let list = json!({ "threads": [{ "id": "s1", "folder": folder }] });
+            std::fs::write(f.dir.join("threads.json"), list.to_string()).unwrap();
+        };
+        works_in("C:\\work");
+        let ledger = Ledger::new(&host);
         let path = format!("{}/again", f.dtemp);
         let at = |ms: u64| {
-            let list = json!({ &path: { "thread": "s1", "project": "C:\\old", "at": iso(ms) } });
-            std::fs::write(f.dir.join(STORE), json!({ "folders": list }).to_string()).unwrap();
+            let list = json!({ &path: { "thread": "s1", "project": "C:\\work", "at": iso(ms) } });
+            std::fs::write(host.join(STORE), json!({ "folders": list }).to_string()).unwrap();
             ledger.record("s1", std::slice::from_ref(&path), &[], &[]);
-            folders(&f.dir)[&path]["at"].as_str().unwrap().to_string()
+            folders(&host)[&path]["at"].as_str().unwrap().to_string()
         };
         let (now, day) = (now_ms(), 24 * SAME_CALLER_MS);
         assert!(at(now - 2 * day) > iso(now - day));
         let just = now - SAME_CALLER_MS / 2;
         assert_eq!(at(just), iso(just));
+        // Moved to another project before the folder was made.
+        works_in("C:\\next");
+        assert!(at(just) > iso(just));
+        assert_eq!(folders(&host)[&path]["project"], "C:\\next");
     }
 
     #[test]

@@ -9,6 +9,7 @@ mod transcript;
 #[cfg(test)]
 mod tests;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -208,6 +209,7 @@ impl ThreadFacts {
                 .map(|p| transcript::inspect_claude_transcript(&p, TAIL_READ_LIMIT))
                 .unwrap_or_default();
             let held = scene.compare(&snapshot.skills);
+            scene.hold(&held, &[]);
             missing.retain(|s| !has_current(&held, s) && !was_delivered(&snapshot, s));
         }
         let manager = field(audit::root_manager(&threads, me), "name");
@@ -350,6 +352,8 @@ struct Scene {
     is_agy: bool,
     identity: ThreadIdentity,
     skills: HashMap<String, SkillDoc>,
+    /// Its copies of skills, for the file with the whole lists.
+    held: RefCell<Vec<format::HeldSkill>>,
 }
 
 impl Scene {
@@ -364,7 +368,15 @@ impl Scene {
             is_agy,
             identity,
             skills,
+            held: RefCell::default(),
         }
+    }
+
+    fn hold(&self, sure: &Compared, unsure: &[(String, AttachedStatus)]) {
+        let all = sure.iter().map(|s| (s, true)).chain(unsure.iter().map(|s| (s, false)));
+        *self.held.borrow_mut() = all
+            .map(|((name, status), sure)| (name.clone(), *status, sure))
+            .collect();
     }
 
     fn management(&self) -> Vec<&SkillDoc> {
@@ -398,6 +410,7 @@ impl Scene {
             self.identity.role,
             &self.management(),
             &skills::unlabelled_must_invoke(&self.skills),
+            &self.held.borrow(),
         );
         let _ = std::fs::create_dir_all(store::dir(&self.profile));
         let _ = store::replace(Path::new(&file), list.as_bytes());
@@ -412,11 +425,13 @@ impl Scene {
         now_ms: i64,
         local_offset: &dyn Fn(i64) -> i32,
     ) -> String {
-        let copies = match snapshot {
-            Some(s) if at_compaction => s.expected_after_compaction(),
-            Some(s) => s.skills.clone(),
-            None => Vec::new(),
+        let (attached, open) = match snapshot {
+            Some(s) if at_compaction => s.attached_and_open(),
+            Some(s) => (s.skills.clone(), Vec::new()),
+            None => Default::default(),
         };
+        let (attached, open) = (self.compare(&attached), self.compare(&open));
+        self.hold(&attached, &open);
         let (count, last_five) = store::window_stats(&log.compactions, now_ms, hours);
         let note = format::render_facts(&FactsInput {
             identity: &self.identity,
@@ -425,10 +440,12 @@ impl Scene {
             compaction_count: count,
             last_five_ms: &last_five,
             now_ms,
-            counted_since_ms: log.counting_since_ms.filter(|_| !log.seeded),
+            // Nothing was read or recorded: counted from now.
+            counted_since_ms: (!log.seeded).then(|| log.counting_since_ms.unwrap_or(now_ms)),
             period_start: snapshot.and_then(|s| s.period_start.as_ref()),
             at_compaction,
-            skills: &self.compare(&copies),
+            skills: &attached,
+            unconfirmed: &open,
             unlabelled_must_invoke: &skills::unlabelled_must_invoke(&self.skills),
             list_file: &self.list_file(),
             local_offset,

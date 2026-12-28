@@ -176,6 +176,7 @@ fn scene(profile: &Path, id: &str, docs: Vec<SkillDoc>) -> Scene {
         is_agy: false,
         identity: resolve(profile, &threads, id),
         skills: docs.into_iter().map(|d| (d.name.to_ascii_lowercase(), d)).collect(),
+        held: Default::default(),
     }
 }
 
@@ -237,6 +238,7 @@ fn many_or_long_named_skills_never_cut_the_facts() {
         period_start: Some(PeriodStart {
             start_tokens: 146_000,
             compacts_at: Some(363_000),
+            before_at: None,
             largest_parts: vec![
                 ("skills", 111_000),
                 ("summary", 93_000),
@@ -261,6 +263,16 @@ fn many_or_long_named_skills_never_cut_the_facts() {
     assert!(note.contains("more: read the whole list in ") && note.contains("m1-skills.md"));
     let list = std::fs::read_to_string(&file).unwrap();
     assert!(list.contains("u69-") && list.contains("m69-"));
+    // The names cut from the note's groups are all in the file, with their state.
+    assert!(
+        note.contains("Every one with its state: ") && note.contains("(not confirmed yet)"),
+        "{note}"
+    );
+    assert_eq!(
+        list.matches(": outdated (not confirmed that it was attached again)")
+            .count(),
+        140
+    );
 
     let hooks = scene.claude_skill_hooks("startup", &ClaudeSnapshot::default());
     assert_eq!(hooks.len(), SKILL_HOOK_SLOTS);
@@ -327,22 +339,48 @@ fn the_room_a_thread_has_comes_from_its_latest_automatic_compaction() {
             "compactMetadata": { "trigger": trigger, "preTokens": tokens } })
         .to_string()
     };
-    let used = json!({ "type": "assistant", "message": { "usage": { "input_tokens": 90_000 } } }).to_string();
+    let used =
+        |tokens: u64| json!({ "type": "assistant", "message": { "usage": { "input_tokens": tokens } } }).to_string();
     let start = |lines: &[String]| {
         let text = lines.join("\n") + "\n";
-        inspect_claude_reader(&mut Cursor::new(text.as_bytes()), TAIL_READ_LIMIT)
+        let start = inspect_claude_reader(&mut Cursor::new(text.as_bytes()), TAIL_READ_LIMIT)
             .period_start
-            .unwrap()
-            .compacts_at
+            .unwrap();
+        (start.start_tokens, start.compacts_at, start.before_at)
     };
-    let old = boundary("auto", 900_000);
-    let auto = boundary("auto", 363_000);
+    let (small, large) = (boundary("auto", 200_000), boundary("auto", 500_000));
     let asked = boundary("manual", 120_000);
+    let begun = used(100_000);
+    // Ended by the client itself: that is the room it had, whatever it had before.
     assert_eq!(
-        start(&[old, auto, asked.clone(), used.clone(), asked.clone()]),
-        Some(363_000)
+        start(&[small.clone(), begun.clone(), large.clone()]),
+        (100_000, Some(500_000), Some(200_000))
     );
-    assert_eq!(start(&[asked, used]), None);
+    // Ended by somebody's command, or still going on: the model may have changed since the one before.
+    assert_eq!(start(&[small.clone(), begun.clone(), asked.clone()]).1, None);
+    assert_eq!(start(&[small.clone(), begun.clone()]), (100_000, None, Some(200_000)));
+    assert_eq!(start(&[small.clone(), begun.clone(), used(400_000)]).1, None);
+    // Grown as large as the one before, it has the same room.
+    assert_eq!(start(&[small.clone(), begun.clone(), used(180_000)]).1, Some(200_000));
+    assert_eq!(start(&[asked, begun.clone()]), (100_000, None, None));
+
+    // Without the room there is neither a share nor the warning about it.
+    let dir = TempDir::new("room-unknown");
+    let text = format!("{small}\n{begun}\n");
+    let snapshot = inspect_claude_reader(&mut Cursor::new(text.as_bytes()), TAIL_READ_LIMIT);
+    let note = scene(&dir.0, "m1", Vec::new()).facts(
+        &store::ThreadLog::default(),
+        Some(&snapshot),
+        true,
+        24,
+        1_798_425_600_000,
+        &utc_zero,
+    );
+    assert!(
+        note.contains("is not known yet (the time before: at 200,000)"),
+        "{note}"
+    );
+    assert!(!note.contains('%') && !note.contains("high context pressure"), "{note}");
 }
 
 #[test]
@@ -362,13 +400,13 @@ fn transcript_inspection_reads_previous_start_size_and_parts() {
         r#"{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":999999}}}"#,
         "\n",
         // A newer boundary without an assistant line yet: figures still come from the previous period.
-        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{"trigger":"manual","preTokens":320000,"postTokens":9000}}"#,
+        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{"trigger":"auto","preTokens":320000,"postTokens":9000}}"#,
         "\n",
     );
     let snap = inspect_claude_reader(&mut Cursor::new(log.as_bytes()), TAIL_READ_LIMIT);
     let start = snap.period_start.as_ref().expect("previous period start");
     assert_eq!(start.start_tokens, 146_000);
-    assert_eq!(start.compacts_at, Some(363_000));
+    assert_eq!((start.compacts_at, start.before_at), (Some(320_000), Some(363_000)));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "skills"));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "instructions"));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "summary"));
@@ -376,6 +414,48 @@ fn transcript_inspection_reads_previous_start_size_and_parts() {
     let expected = snap.expected_after_compaction();
     assert_eq!(expected.len(), 1);
     assert_eq!(expected[0].name, "alpha");
+}
+
+/// What the client is seen to have attached is told apart from what it normally does.
+#[test]
+fn a_skill_is_said_to_be_attached_again_only_once_it_is_seen() {
+    let dir = TempDir::new("confirmed");
+    let boundary = json!({ "type": "system", "subtype": "compact_boundary", "compactMetadata": { "trigger": "auto", "preTokens": 300_000 } });
+    let attached = |names: &[&str]| {
+        let skills: Vec<_> = names
+            .iter()
+            .map(|n| json!({ "name": n, "content": format!("Base directory for this skill: C:/s/{n}\n\nRules.") }))
+            .collect();
+        json!({ "type": "attachment", "attachment": { "type": "invoked_skills", "skills": skills } })
+    };
+    let used = json!({ "type": "assistant", "message": { "usage": { "input_tokens": 90_000 } } });
+    let scene = scene(
+        &dir.0,
+        "m1",
+        vec![management("alpha", "Rules."), management("beta", "Rules.")],
+    );
+    let note = |lines: &[&serde_json::Value]| {
+        let text: String = lines.iter().map(|l| format!("{l}\n")).collect();
+        let snapshot = inspect_claude_reader(&mut Cursor::new(text.as_bytes()), TAIL_READ_LIMIT);
+        let log = store::ThreadLog::default();
+        scene.facts(&log, Some(&snapshot), true, 24, 1_798_425_600_000, &utc_zero)
+    };
+    let (sure, unsure) = (
+        "Skills attached again or opened since \u{2014} current: ",
+        "normally attaches again (not confirmed yet) \u{2014} current: ",
+    );
+    let (both, one) = (attached(&["alpha", "beta"]), attached(&["alpha"]));
+    // The hook ran before the client wrote the compaction down.
+    let before = note(&[&boundary, &both, &used]);
+    assert!(
+        before.contains(&format!("{unsure}alpha, beta.")) && !before.contains(sure),
+        "{before}"
+    );
+    let part = note(&[&boundary, &both, &used, &boundary, &one]);
+    assert!(
+        part.contains(&format!("{sure}alpha.")) && part.contains(&format!("{unsure}beta.")),
+        "{part}"
+    );
 }
 
 #[test]
@@ -573,6 +653,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
     let text = call_at(&dir.0, "m1", &json!({}), 1_798_425_600_000, &utc_zero).unwrap();
     assert!(text.contains("Role: manager, at the top level."));
     assert!(text.contains("Compacted 0 times in the last 24 hours"));
+    assert!(text.contains("counted only since this minute"), "{text}");
     assert!(text.chars().count() <= FACTS_NOTE_LIMIT);
 
     // Manager can inspect child; sibling manager is refused.
@@ -593,6 +674,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
     let start = PeriodStart {
         start_tokens: 146_000,
         compacts_at: Some(363_000),
+        before_at: None,
         largest_parts: vec![("skills", 111_000), ("summary", 93_000), ("instructions", 45_000)],
     };
     let note = render_facts(&FactsInput {
@@ -606,6 +688,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
         period_start: Some(&start),
         at_compaction: true,
         skills: &[],
+        unconfirmed: &[],
         unlabelled_must_invoke: &[("pipeline-x".to_owned(), PathBuf::from("/skills/pipeline-x/SKILL.md"))],
         list_file: "C:/p/m1-skills.md",
         local_offset: &utc_zero,

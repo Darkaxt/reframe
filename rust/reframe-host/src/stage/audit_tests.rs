@@ -656,6 +656,15 @@ fn only_a_closed_issue_is_recorded_as_closed() {
     gh.closed.set(true);
     handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap();
     assert_eq!(state(), (true, false, true));
+    // No answer changes nothing; an answer that it is no stage any more does.
+    gh.offline.set(true);
+    let _ = handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh);
+    assert_eq!(state(), (true, false, true));
+    gh.offline.set(false);
+    gh.closed.set(false);
+    gh.labels.borrow_mut().clear();
+    handle(&profile.0, "first", &json!({"issue":ISSUE}), &gh).unwrap_err();
+    assert_eq!(state(), (true, false, false));
 }
 
 // #614

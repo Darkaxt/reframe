@@ -20,8 +20,11 @@ public sealed class StageMark : Button
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
     static Style S(string key) => (Style)Application.Current.FindResource(key);
 
-    /// <summary>Below this header width an active stage loses its word; its icon, its count and a short name stay.</summary>
-    const double WordFrom = 460;
+    /// <summary>Below this header width ⚠ alone tells that no update came for days (its tooltip says it), so that the state's word,
+    /// the count and a piece of the name have room. A blocked stage has both words.</summary>
+    const double AgeFrom = 480, BlockedAgeFrom = 620;
+    /// <summary>The piece of the name that always gets its place.</summary>
+    const double ShortName = 40;
 
     readonly string file;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -34,6 +37,7 @@ public sealed class StageMark : Button
     DateTime written = DateTime.MinValue;
     ThreadStage? stage;
     string shown = "";
+    string state = "", aged = "";
     bool wide = true;
 
     public StageMark(string file)
@@ -47,9 +51,10 @@ public sealed class StageMark : Button
         name.MaxWidth = 200;
         name.Foreground = B("mutedBrush");
         count.FontWeight = FontWeights.SemiBold;
+        word.TextTrimming = TextTrimming.CharacterEllipsis;
         // The name comes last, so that it is the one cut where space is short.
-        var parts = new DockPanel { Margin = new Thickness(6, 0, 2, 1) };
-        foreach (var part in new[] { icon, word, count, name }) parts.Children.Add(part);
+        var parts = new DockPanel { Margin = new Thickness(6, 0, 0, 1) };
+        foreach (var part in new[] { icon, count, word, name }) parts.Children.Add(part);
         DockPanel.SetDock(count, Dock.Right);
         Content = parts;
         timer.Tick += (_, _) => Look();
@@ -69,15 +74,22 @@ public sealed class StageMark : Button
 
     static TextBlock Part() => new()
     {
-        Style = S("Text12"), Foreground = B("textBrush"), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
+        Style = S("Text12"), Foreground = B("textBrush"), Margin = new Thickness(0, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center,
     };
 
     /// <summary>The header's width: the name gives way first, the count stays.</summary>
     public void FitTo(double header)
     {
-        wide = header >= WordFrom;
-        name.MaxWidth = Math.Clamp(header * 0.18, 48, 220);
+        wide = header >= (stage?.Phase == StagePhase.Blocked ? BlockedAgeFrom : AgeFrom);
+        name.MaxWidth = Math.Clamp(header * 0.18, ShortName, 220);
         ShowParts();
+    }
+
+    /// <summary>The width that shows its state, its count and a piece of its name.</summary>
+    public double Needs()
+    {
+        Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return DesiredSize.Width - Math.Max(0, name.DesiredSize.Width - name.Margin.Right - ShortName);
     }
 
     /// <summary>Reads the record when it changed. Nothing while the tile or its window cannot be seen.</summary>
@@ -115,7 +127,8 @@ public sealed class StageMark : Button
         if (!changed && line == shown) return;
         shown = line;
         icon.Text = stale is null ? next.Icon : "⚠";
-        word.Text = stale is null ? next.Word : next.Phase == StagePhase.Blocked ? $"{next.Word} · {stale}" : stale;
+        state = next.Word;
+        aged = stale is null ? next.Word : next.Phase == StagePhase.Blocked ? $"{next.Word} · {stale}" : stale;
         name.Text = next.Title;
         count.Text = next.Count ?? "";
         ToolTip = line;
@@ -129,10 +142,8 @@ public sealed class StageMark : Button
 
     void ShowParts()
     {
-        static Visibility If(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
-        // An active stage is told by its icon alone where space is short; anything else keeps its word.
-        word.Visibility = If(wide || stage is { Count: null } || word.Text != nameof(StagePhase.Active));
-        count.Visibility = If(count.Text.Length > 0);
+        word.Text = wide ? aged : state;
+        count.Visibility = count.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
     void ToggleDetail()

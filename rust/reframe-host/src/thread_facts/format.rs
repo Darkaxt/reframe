@@ -17,7 +17,7 @@ pub(crate) const LARGE_START_PERCENT: u64 = 40;
 
 /// Maximum character count for the facts note. Its own sentences have fixed limits below it; what is left goes to the list
 /// of unlabelled skills.
-pub(crate) const FACTS_NOTE_LIMIT: usize = 2_300;
+pub(crate) const FACTS_NOTE_LIMIT: usize = 3_000;
 const NAME_LIMIT: usize = 80;
 const SKILL_GROUP_LIMIT: usize = 110;
 /// The most characters a list of skill files takes in a note.
@@ -37,10 +37,12 @@ pub(crate) struct FactsInput<'a> {
     /// Since when every compaction is counted; none when all of the time kept is.
     pub counted_since_ms: Option<i64>,
     pub period_start: Option<&'a PeriodStart>,
-    /// Told by the hook of a compaction: `skills` are those the client normally attaches again. Otherwise those the thread
-    /// has.
+    /// Told by the hook of a compaction.
     pub at_compaction: bool,
+    /// What the client attached again or the thread opened since.
     pub skills: &'a [(String, AttachedStatus)],
+    /// At a compaction: what the thread had before, while it is not known whether the client attaches it again.
+    pub unconfirmed: &'a [(String, AttachedStatus)],
     pub unlabelled_must_invoke: &'a [(String, PathBuf)],
     /// The file with the whole lists of skills, named where a list does not fit.
     pub list_file: &'a str,
@@ -104,14 +106,19 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         );
         match start.compacts_at.filter(|&at| at > 0) {
             Some(at) => {
-                let pct = ((start.start_tokens as f64 / at as f64) * 100.0).round() as u64;
+                let pct = start.start_tokens.saturating_mul(100) / at;
                 start_pct = Some(pct);
                 s.push_str(&format!(
                     "{pct}% of the {} at which it compacts by itself",
                     format_number(at)
                 ));
             }
-            None => s.push_str("and at how many it compacts by itself is not known"),
+            None => {
+                s.push_str("and at how many it compacts by itself is not known");
+                if let Some(at) = start.before_at {
+                    s.push_str(&format!(" yet (the time before: at {})", format_number(at)));
+                }
+            }
         }
         if !start.largest_parts.is_empty() {
             let mut items = Vec::new();
@@ -131,19 +138,32 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
     }
 
     // Attached skills status (C11, C12).
-    parts.push(match (input.is_agy, input.at_compaction, input.skills.is_empty()) {
-        (true, ..) => "This client does not attach skills again after a compaction.".to_owned(),
-        (_, true, true) => "It had no skills open that the client would attach again.".to_owned(),
-        (_, true, false) => format!(
-            "Skills it had open, which the client normally attaches again — {}.",
-            group_skills(input.skills)
-        ),
-        (_, false, true) => "No skills were attached again or opened since.".to_owned(),
-        (_, false, false) => format!(
-            "Skills attached again or opened since — {}.",
-            group_skills(input.skills)
-        ),
-    });
+    if input.is_agy {
+        parts.push("This client does not attach skills again after a compaction.".to_owned());
+    } else if input.skills.is_empty() && input.unconfirmed.is_empty() {
+        let none = if input.at_compaction {
+            "It had no skills open that the client would attach again."
+        } else {
+            "No skills were attached again or opened since."
+        };
+        parts.push(none.to_owned());
+    } else {
+        let mut cut = false;
+        for (head, skills) in [
+            ("Skills attached again or opened since", input.skills),
+            (
+                "Skills it had open, which the client normally attaches again (not confirmed yet)",
+                input.unconfirmed,
+            ),
+        ] {
+            if !skills.is_empty() {
+                parts.push(format!("{head} — {}.", group_skills(skills, &mut cut)));
+            }
+        }
+        if cut {
+            parts.push(format!("Every one with its state: {}.", input.list_file));
+        }
+    }
 
     // Operative skills reminder (C15) and unlabelled must-invoke skills (C13).
     parts.push(
@@ -268,51 +288,49 @@ pub(crate) fn render_moved(
     note
 }
 
-/// The skills by how their copy compares with the file, each group within [`SKILL_GROUP_LIMIT`].
-fn group_skills(attached: &[(String, AttachedStatus)]) -> String {
-    let budget = SKILL_GROUP_LIMIT;
-    let mut current = Vec::new();
-    let mut outdated = Vec::new();
-    let mut cut = Vec::new();
-    let mut uncomparable = Vec::new();
-    for (name, status) in attached {
-        match status {
-            AttachedStatus::Current => current.push(name.clone()),
-            AttachedStatus::Outdated => outdated.push(name.clone()),
-            AttachedStatus::Cut => cut.push(name.clone()),
-            AttachedStatus::Uncomparable => uncomparable.push(name.clone()),
-        }
+fn state(status: AttachedStatus) -> &'static str {
+    match status {
+        AttachedStatus::Current => "current",
+        AttachedStatus::Outdated => "outdated",
+        AttachedStatus::Cut => "cut",
+        AttachedStatus::Uncomparable => "read again (could not be compared)",
     }
+}
+
+/// The skills by how their copy compares with the file, each group within [`SKILL_GROUP_LIMIT`]. Sets `cut_names` when a name
+/// is left out or shortened.
+fn group_skills(attached: &[(String, AttachedStatus)], cut_names: &mut bool) -> String {
     let mut groups = Vec::new();
-    if !current.is_empty() {
-        groups.push(format!("current: {}", join_capped(&current, budget)));
-    }
-    if !outdated.is_empty() {
-        groups.push(format!("outdated: {}", join_capped(&outdated, budget)));
-    }
-    if !cut.is_empty() {
-        groups.push(format!("cut: {}", join_capped(&cut, budget)));
-    }
-    if !uncomparable.is_empty() {
-        groups.push(format!(
-            "read again (could not be compared): {}",
-            join_capped(&uncomparable, budget)
-        ));
+    for status in [
+        AttachedStatus::Current,
+        AttachedStatus::Outdated,
+        AttachedStatus::Cut,
+        AttachedStatus::Uncomparable,
+    ] {
+        let names: Vec<&str> = attached
+            .iter()
+            .filter(|(_, s)| *s == status)
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !names.is_empty() {
+            groups.push(format!("{}: {}", state(status), join_capped(&names, cut_names)));
+        }
     }
     groups.join("; ")
 }
 
-fn join_capped(items: &[String], budget: usize) -> String {
+fn join_capped(items: &[&str], cut_names: &mut bool) -> String {
     let mut out = String::new();
     for (idx, item) in items.iter().enumerate() {
         let sep = if idx == 0 { "" } else { ", " };
-        if out.chars().count() + sep.len() + item.chars().count() > budget && idx > 0 {
-            let remaining = items.len() - idx;
-            out.push_str(&format!(", … (+{remaining} more)"));
+        if out.chars().count() + sep.len() + item.chars().count() > SKILL_GROUP_LIMIT && idx > 0 {
+            out.push_str(&format!(", … (+{} more)", items.len() - idx));
+            *cut_names = true;
             break;
         }
         out.push_str(sep);
         out.push_str(&capped(item));
+        *cut_names |= item.chars().count() > NAME_LIMIT;
     }
     out
 }
@@ -397,18 +415,39 @@ pub(crate) fn render_management_skill_checks(skills: &[&SkillDoc], limit: usize,
     )
 }
 
+/// A skill the thread has or had, how that copy compares with the skill's file, and whether it is known to have it now.
+pub(crate) type HeldSkill = (String, AttachedStatus, bool);
+
 /// The file behind a list that did not fit in a note.
-pub(crate) fn render_skill_list(role: Role, management: &[&SkillDoc], unlabelled: &[(String, PathBuf)]) -> String {
+pub(crate) fn render_skill_list(
+    role: Role,
+    management: &[&SkillDoc],
+    unlabelled: &[(String, PathBuf)],
+    held: &[HeldSkill],
+) -> String {
+    let held: Vec<String> = held
+        .iter()
+        .map(|(name, status, sure)| {
+            let doubt = if *sure {
+                ""
+            } else {
+                " (not confirmed that it was attached again)"
+            };
+            format!("- {name}: {}{doubt}", state(*status))
+        })
+        .collect();
     let unlabelled: Vec<String> = unlabelled
         .iter()
         .map(|(name, path)| format!("- {name}: {}", slashed(path)))
         .collect();
     format!(
         "# Skills of this thread\n\nManagement skills for its role ({}), read in full after every start and compaction:\n\n{}\n\n\
-         Unlabelled skills, each read in full before any work it covers:\n\n{}\n",
+         Unlabelled skills, each read in full before any work it covers:\n\n{}\n\n\
+         Its copies of skills at the last look, compared with their files:\n\n{}\n",
         role.label(),
         skill_files(management).join("\n"),
-        unlabelled.join("\n")
+        unlabelled.join("\n"),
+        held.join("\n")
     )
 }
 
