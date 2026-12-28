@@ -1048,8 +1048,12 @@ impl Host {
             self.send_to(conn, &json!({ "type": "view-closed", "viewId": view_id }));
             self.views.remove(&(conn, view_id));
         }
+        let cid = session.conversation_id();
         if let Some(process) = session.running() {
             process.kill();
+            if let Some(cid) = cid {
+                self.services.refresh_session(cid);
+            }
         }
         self.write_descriptor();
     }
