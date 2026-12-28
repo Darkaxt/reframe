@@ -10,9 +10,9 @@ public enum QuotaRange { Hours24, Days7, WeekWindow }
 
 public enum QuotaGrouping { Thread, Model }
 
-public sealed record QuotaWindow(long Start, long Reset, double Used, long At)
+public sealed record QuotaUsageWindow(long Start, long Reset, double Used, long At)
 {
-    public static QuotaWindow? Parse(JsonNode? n) => n is null ? null : new(
+    public static QuotaUsageWindow? Parse(JsonNode? n) => n is null ? null : new(
         (long?)n["start"] ?? 0, (long?)n["reset"] ?? 0, (double?)n["used"] ?? 0, (long?)n["at"] ?? 0);
 }
 
@@ -31,7 +31,7 @@ public sealed record QuotaCellRaw(long Hour, string Thread, string Model, long R
         (long?)n["written"] ?? 0, (long?)n["output"] ?? 0, (double?)n["units"] ?? 0, (double?)n["percent"]);
 }
 
-public sealed record QuotaProviderUsage(string Id, QuotaWindow? Window, IReadOnlyList<long> Resets,
+public sealed record QuotaProviderUsage(string Id, QuotaUsageWindow? Window, IReadOnlyList<long> Resets,
     IReadOnlyList<string> UnknownModels, IReadOnlyDictionary<string, QuotaThreadInfo> Threads,
     IReadOnlyList<QuotaCellRaw> Cells)
 {
@@ -44,7 +44,7 @@ public sealed record QuotaProviderUsage(string Id, QuotaWindow? Window, IReadOnl
         var resets = (n["resets"]?.AsArray() ?? []).Select(v => (long?)v ?? 0).Where(v => v > 0).ToList();
         var unknown = (n["unknownModels"]?.AsArray() ?? []).Select(v => (string?)v).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToList();
         var cells = (n["cells"]?.AsArray() ?? []).Where(c => c is not null).Select(c => QuotaCellRaw.Parse(c!)).ToList();
-        return new((string?)n["id"] ?? "", QuotaWindow.Parse(n["window"]), resets, unknown, threads, cells);
+        return new((string?)n["id"] ?? "", QuotaUsageWindow.Parse(n["window"]), resets, unknown, threads, cells);
     }
 }
 
