@@ -485,7 +485,7 @@ public partial class MainWindow
         if (agentRunning)
         {
             // Native agent sessions have no terminal and do not follow the global Chat / Terminal preference.
-            content.Children.Add(new ChatView(() => CurrentRecord()?.ClaudeSessionId ?? "", text => shell.SendAgentAsync(sessionId, text),
+            content.Children.Add(new ChatView(() => CurrentRecord()?.ClaudeSessionId ?? "", (text, submission) => shell.SendAgentAsync(sessionId, text, submission: submission),
                 () => "Default", _ => { }, ChatTasks, () => CurrentRecord()?.Launch.Model ?? "default", () => shell.StopAgent(sessionId),
                 async (uuid, before) =>
                 {
@@ -510,7 +510,7 @@ public partial class MainWindow
                 if (chat is null && !showChat) return;
                 if (chat is null)
                 {
-                    chat = new ChatView(() => state.Sessions.GetValueOrDefault(sessionId)?.ClaudeSessionId ?? transcriptId, text => shell.SendChatMessageAsync(sessionId, text, terminal),
+                    chat = new ChatView(() => state.Sessions.GetValueOrDefault(sessionId)?.ClaudeSessionId ?? transcriptId, (text, _) => shell.SendChatMessageAsync(sessionId, text, terminal),
                         () => state.Sessions.GetValueOrDefault(sessionId)?.Launch.PermissionMode ?? "Default",
                         target => { if (state.Sessions.GetValueOrDefault(sessionId) is { } own) ShowMenu([.. ContextMenus.PermissionMenu(own, true).Submenu!], target, null, sessionId); },
                         ChatTasks,

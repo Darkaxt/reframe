@@ -67,6 +67,9 @@ pub(super) fn run(screen: &mut Screen, view: &Value) -> Step<Value> {
     ask.screen
         .say("\nThe model asks for your input. Type help for all commands.")?;
     ask.screen.reason(view)?;
+    if view["planning"] == true {
+        ask.planning_header()?;
+    }
     let mut redraw = true;
     loop {
         if redraw {
@@ -313,6 +316,16 @@ impl<'v> Ask<'_, '_, 'v> {
         ))
     }
 
+    fn planning_header(&mut self) -> Step<()> {
+        let path = inline(text_of(&self.view["path"]));
+        let state = if text_of(&self.view["plan"]).is_empty() {
+            "No plan draft yet."
+        } else {
+            "Type plan to read the current draft."
+        };
+        self.screen.say(&format!("Planning: {path} — {state}"))
+    }
+
     fn preview(&mut self, q: &Value, full: bool) -> Step<()> {
         let row = &self.rows[self.at];
         let option = &options(q)[row.focus];
@@ -357,7 +370,7 @@ impl<'v> Ask<'_, '_, 'v> {
             "plan" => {
                 let text = text_of(&self.view["plan"]);
                 if text.is_empty() {
-                    self.screen.say("No plan draft yet.")?;
+                    self.planning_header()?;
                 } else {
                     let title = format!("Current draft {}", inline(text_of(&self.view["path"])));
                     self.screen.body(&title, text, None, self.highlight)?;

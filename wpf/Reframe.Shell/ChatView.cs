@@ -79,12 +79,12 @@ sealed partial class ChatView : Border
     static bool sideOpen;
     string sideSignature = "";
     // Messages sent from the box that the transcript has not shown yet: drawn dimmed at the end, "Waiting for the session…", until it does.
-    readonly List<(string Text, int Baseline, DateTime At)> pending = [];
+    readonly List<(string Text, int Baseline, DateTime At, AgentSubmission? Turn)> pending = [];
     UIElement? pendingView;
     string? path;
     long offset;
 
-    public ChatView(Func<string> claudeSessionId, Func<string, Task<bool>> send, Func<string> permission, Action<FrameworkElement> permissionMenu,
+    public ChatView(Func<string> claudeSessionId, Func<string, AgentSubmission?, Task<bool>> send, Func<string> permission, Action<FrameworkElement> permissionMenu,
         Func<IReadOnlyList<(string Name, string Detail)>> scheduled, Func<string> model, Action interrupt, Action<string, bool>? fork, Func<string> title, Func<string?> provider,
         Func<string> sessionStatus, Action? showTerminal, Func<string?>? effort = null,
         Func<string, string>? transcriptPath = null, Func<string>? livePreview = null,
@@ -122,7 +122,10 @@ sealed partial class ChatView : Border
             input.IsEnabled = false;
             bool sent;
             tray.IsEnabled = false;
-            try { sent = pictures.Count == 0 ? await send(text) : await sendImages!(text, pictures.ToArray()); }
+            // Setup arguments must never enter chat echo or undo history, even on a slow reply.
+            var privateInput = transcriptPath is not null && (AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text));
+            var submission = transcriptPath is null || pictures.Count != 0 || privateInput ? null : new AgentSubmission();
+            try { sent = pictures.Count == 0 ? await send(text, submission) : await sendImages!(text, pictures.ToArray()); }
             finally { input.IsEnabled = tray.IsEnabled = true; }
             if (sent)
             {
@@ -133,13 +136,13 @@ sealed partial class ChatView : Border
                 if (!attached) JumpToLatest();
                 historyAt = -1;
                 input.Clear();
-                if (transcriptPath is not null && (AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)) && input.IsUndoEnabled)
+                if (privateInput && input.IsUndoEnabled)
                 {
                     input.IsUndoEnabled = false;
                     input.IsUndoEnabled = true;
                 }
                 status.Text = "";
-                if (withImages) Refresh(true); else Sent(text, baseline);
+                if (withImages) Refresh(true); else Sent(text, baseline, submission);
             }
             else status.Text = "Not sent: the session is not running, Reframe is typing into it or stopping, or the connection closed while writing (check the session before sending again).";
             input.Focus();
@@ -185,7 +188,7 @@ sealed partial class ChatView : Border
                 var chosen = action["model:".Length..];
                 ((TextBlock)modelChip.Content).Text = ModelNames.Label(chosen) + " " + Chevron;
                 // agy (a Gemini thread) takes its id with the effort: the family with the thread's effort.
-                _ = send("/model " + (provider() == "gemini" ? ModelNames.AgyModel(chosen, effort?.Invoke()) : chosen));
+                _ = send("/model " + (provider() == "gemini" ? ModelNames.AgyModel(chosen, effort?.Invoke()) : chosen), null);
             });
             menu.PlacementTarget = modelChip;
             menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
@@ -792,21 +795,12 @@ sealed partial class ChatView : Border
         return null;
     }
 
-    // Display only: mirror Session::turn and SubmitAgentAsync, never queue eligibility.
-    // /plan DESCRIPTION and /goal TEXT can start turns, but record only the payload.
-    static bool NoLiteralAgentRow(string text)
+    void Sent(string text, int baseline, AgentSubmission? submission = null)
     {
-        if (ShellController.IsLocalAgentCommand(text) || ShellController.IsJobCommand(text)) return true;
-        if (text is "/status" or "/model" or "/effort" or "/context" or "/skills" or "/commands" or
-            "/models" or "/tasks" or "/todos" or "/usage" or "/compact" or "/repomap" or "/export") return true;
-        var space = text.IndexOf(' ');
-        return space > 0 && text[..space] is "/model" or "/effort" or "/repomap" or "/export" or "/goal";
-    }
-
-    void Sent(string text, int baseline)
-    {
-        if (transcriptPath is null || !NoLiteralAgentRow(text))
-            pending.Add((text, baseline, DateTime.UtcNow));
+        // Native clients echo by text. An agent turn can finish before the send acknowledgement;
+        // jobs and model/effort changes are handled by the shell without starting a turn.
+        if (transcriptPath is null || submission?.Pending == true)
+            pending.Add((text, baseline, DateTime.UtcNow, submission));
         Refresh(true);
         ShowPending(true);
         RefreshPreview();
@@ -816,7 +810,7 @@ sealed partial class ChatView : Border
     {
         if (pendingView is not null) rows.Children.Remove(pendingView);
         pendingView = null;
-        pending.RemoveAll(m => DateTime.UtcNow - m.At > TimeSpan.FromMinutes(2)
+        pending.RemoveAll(m => (m.Turn is null ? DateTime.UtcNow - m.At > TimeSpan.FromMinutes(2) : !m.Turn.Pending)
             || model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == m.Text) > m.Baseline);
         if (pending.Count == 0) return;
         var view = new StackPanel();
@@ -842,6 +836,8 @@ sealed partial class ChatView : Border
 
     void RefreshPreview()
     {
+        // Run even when the transcript did not grow (refusal/error or a transformed prompt).
+        if (pending.Any(m => m.Turn is { Pending: false })) ShowPending(false);
         if (livePreview is null) return;
         // Deltas are bounded by ShellController and local results by the host. A
         // second tail cut here hid the header and highest-ranked RepoMap files.
@@ -867,7 +863,7 @@ sealed partial class ChatView : Border
         var result = header + "\n\nfocus.rs:\n  1│pub fn Orbit() {}\n\nmany.py:\n" +
             string.Join("\n", Enumerable.Range(1, 340).Select(i => $"  {i}│def example_{i}(): pass"));
         var local = "";
-        var chat = new ChatView(() => "", _ => Task.FromResult(false), () => "Default", _ => { },
+        var chat = new ChatView(() => "", (_, _) => Task.FromResult(false), () => "Default", _ => { },
             () => [], () => "codexplan", () => { }, null, () => "Repository map", () => "chatgpt",
             () => "idle", null, transcriptPath: _ => "", livePreview: () => local);
         using var popup = DiagCapture.Host(chat);

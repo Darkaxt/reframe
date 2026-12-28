@@ -72,6 +72,19 @@ fn proposal(plan: &str) -> Value {
 }
 
 #[test]
+fn planning_question_shows_the_empty_draft_path_on_entry_and_on_request() {
+    let mut view = batch(json!([choice("Which?", false)]));
+    view["plan"] = json!("");
+    assert!(!ask(&view, &["cancel"]).1.contains("session://plan.md"));
+    view["planning"] = json!(true);
+    let (answer, output) = ask(&view, &["plan", "cancel"]);
+    let header = "Planning: session://plan.md — No plan draft yet.";
+    assert!(answer.is_null());
+    assert_eq!(output.matches(header).count(), 2);
+    assert!(output.find(header).unwrap() < output.find("Which?").unwrap());
+}
+
+#[test]
 fn single_choice_sends_only_on_submit_and_blank_or_eof_never_answers() {
     let view = batch(json!([choice("Which?", false)]));
     assert_eq!(

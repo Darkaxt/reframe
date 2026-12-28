@@ -6,8 +6,30 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
+sealed class AgentSubmission
+{
+    public bool Pending { get; set; }
+}
+
 sealed partial class ShellController
 {
+    // The host serializes turns per instance and filters stale events by turn identity.
+    // Bind only on actual submission, not while waiting for an earlier turn or input guard.
+    readonly Dictionary<(string Id, int Instance), AgentSubmission> agentTurns = [];
+
+    AgentSubmission BeginAgentTurn(string id, int instance, AgentSubmission? submission)
+    {
+        FinishAgentTurn(id, instance);
+        var turn = submission ?? new AgentSubmission();
+        turn.Pending = true;
+        return agentTurns[(id, instance)] = turn;
+    }
+
+    void FinishAgentTurn(string id, int instance)
+    {
+        if (agentTurns.Remove((id, instance), out var turn)) turn.Pending = false;
+    }
+
     readonly Dictionary<string, ContextFill> agentContexts = [];
     public ContextFill? AgentContext(string id) => agentContexts.GetValueOrDefault(id);
 
@@ -113,10 +135,10 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<(string Id, int Instance), (Action Close, TaskCompletionSource Done)> languageOffers = [];
-    internal static bool IsLocalAgentCommand(string text) => AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)
+    static bool IsLocalAgentCommand(string text) => AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)
         || text.Trim() is "/plan" or "/clear" || text.TrimStart().StartsWith("/plan ", StringComparison.Ordinal);
 
-    public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)
+    async Task<bool> WaitForAgentOfferAsync(string sessionId)
     {
         if (HostSessions.TryGetValue(sessionId, out var current) && languageOffers.TryGetValue((sessionId, current.Instance), out var offer))
         {
@@ -125,10 +147,16 @@ sealed partial class ShellController
             catch (TimeoutException) { return false; }
             if (HostSessions.GetValueOrDefault(sessionId)?.Instance != current.Instance || !Writable || Quitting) return false;
         }
+        return true;
+    }
+
+    public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null, AgentSubmission? submission = null)
+    {
+        if (!await WaitForAgentOfferAsync(sessionId)) return false;
         if (IsLocalAgentCommand(text))
             return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
-                && await SubmitAgentAsync(agent, text, localCommand: true);
-        if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images);
+                && await SubmitAgentAsync(agent, text, localCommand: true, submission: submission);
+        if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images, submission);
         if (!HostSessions.TryGetValue(sessionId, out var host))
         {
             jobResults[sessionId] = "No background commands: the chat is not open";
@@ -176,7 +204,7 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
     }
 
-    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false, bool interactive = false)
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false, bool interactive = false, AgentSubmission? submission = null)
     {
         if (!localCommand && IsLocalAgentCommand(text)) return false;
         if (images is not null && text.TrimStart().StartsWith('/')) return false;
@@ -203,6 +231,7 @@ sealed partial class ShellController
         searchProgress.Remove(id);
         jobNotices.Remove(id);
         jobResults.Remove(id);
+        var turn = BeginAgentTurn(id, host.Instance, submission);
         AgentStatus(record, host.Instance, "busy");
         try
         {
@@ -214,6 +243,9 @@ sealed partial class ShellController
         }
         catch (Exception e) when (e is IOException or HostServiceException)
         {
+            if (!ReferenceEquals(connection, Connection) || HostSessions.GetValueOrDefault(id)?.Instance != host.Instance ||
+                !ReferenceEquals(agentTurns.GetValueOrDefault((id, host.Instance)), turn)) return false;
+            FinishAgentTurn(id, host.Instance);
             agentPreviews[id] = "Submission could not be confirmed. Check the transcript before retrying. " + e.Message;
             AgentStatus(record, host.Instance, "idle");
             return false;
@@ -224,6 +256,8 @@ sealed partial class ShellController
 
     void RetireInterviews(HostConnection owner)
     {
+        if (ReferenceEquals(owner, Connection))
+            foreach (var key in agentTurns.Keys.ToArray()) FinishAgentTurn(key.Id, key.Instance);
         foreach (var (key, pending) in interviews.ToArray())
             if (ReferenceEquals(pending.Owner, owner) && ReferenceEquals(interviews.GetValueOrDefault(key).Dialog, pending.Dialog))
                 CloseInterview(key.Id, key.Instance);
@@ -398,6 +432,7 @@ sealed partial class ShellController
                 _ = ControlAgentAsync(id, "answer", reply);
                 break;
             case "done":
+                FinishAgentTurn(id, instance);
                 CloseInterview(id, instance);
                 taskWaits.Remove(id);
                 if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
