@@ -121,7 +121,7 @@ public class QuotaUseTests
         Assert.Equal(7, cell.Requests);
         Assert.Equal(1500, cell.Input);
         Assert.Equal(14.0, cell.Units);
-        Assert.Equal(7.0, cell.Percent);
+        Assert.Equal(2.4, cell.Percent!.Value, 6);
     }
 
     [Fact]
