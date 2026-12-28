@@ -5,6 +5,7 @@ use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+use memchr::{memmem, memrchr};
 use reframe_transcripts::overview::parse_timestamp;
 use serde_json::Value;
 
@@ -12,8 +13,10 @@ use serde_json::Value;
 pub(crate) const TAIL_READ_LIMIT: u64 = 64 * 1024 * 1024;
 /// Maximum bytes read backwards across transcript + moved history when seeding compaction history once.
 pub(crate) const SEED_READ_LIMIT: u64 = 256 * 1024 * 1024;
-const CHUNK_SIZE: usize = 64 * 1024;
-const MAX_BOUNDARIES_TO_INSPECT: usize = 5;
+const CHUNK_SIZE: usize = 256 * 1024;
+/// The period under way and the one before it: older ones are mostly in the moved history anyway.
+const MAX_BOUNDARIES_TO_INSPECT: usize = 2;
+const SKILL_FOLDER: &str = "Base directory for this skill:";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PeriodStart {
@@ -53,54 +56,53 @@ pub(crate) fn for_each_line_backward<R: Read + Seek>(
     }
     let stop_at = len.saturating_sub(max_bytes);
     let mut pos = len;
-    let mut carry: Vec<u8> = Vec::new();
+    // The parts of a line whose start is not read yet, last part first. A line with images is many chunks long: each
+    // chunk is searched and copied once.
+    let mut open: Vec<Vec<u8>> = Vec::new();
     let mut total_read = 0u64;
 
     while pos > stop_at {
         let chunk_start = pos.saturating_sub(CHUNK_SIZE as u64).max(stop_at);
-        let chunk_len = (pos - chunk_start) as usize;
+        let mut buf = vec![0u8; (pos - chunk_start) as usize];
         reader.seek(SeekFrom::Start(chunk_start))?;
-        let mut buf = vec![0u8; chunk_len];
         reader.read_exact(&mut buf)?;
-        total_read += chunk_len as u64;
-        if !carry.is_empty() {
-            buf.extend_from_slice(&carry);
-            carry.clear();
-        }
+        total_read += buf.len() as u64;
         let mut end = buf.len();
-        let mut stopped = false;
-        while let Some(nl) = buf[..end].iter().rposition(|&b| b == b'\n') {
-            let line = strip_cr(&buf[nl + 1..end]);
-            if !line.is_empty() && !on_line(line) {
-                stopped = true;
-                break;
+        while let Some(nl) = memrchr(b'\n', &buf[..end]) {
+            if !emit(&buf[nl + 1..end], &mut open, &mut on_line) {
+                return Ok(total_read);
             }
             end = nl;
         }
-        if stopped {
-            return Ok(total_read);
-        }
         if chunk_start == 0 {
-            let line = strip_cr(&buf[..end]);
-            if !line.is_empty() {
-                let _ = on_line(line);
-            }
+            emit(&buf[..end], &mut open, &mut on_line);
             break;
         }
-        if chunk_start > stop_at {
-            carry = buf[..end].to_vec();
+        if end > 0 {
+            buf.truncate(end);
+            open.push(buf);
         }
         pos = chunk_start;
     }
     Ok(total_read)
 }
 
-fn strip_cr(line: &[u8]) -> &[u8] {
-    line.strip_suffix(b"\r").unwrap_or(line)
+/// Hands on the line that starts with `head` and goes on in the `open` parts; false when the reader wants no more.
+fn emit(head: &[u8], open: &mut Vec<Vec<u8>>, on_line: &mut impl FnMut(&[u8]) -> bool) -> bool {
+    if open.is_empty() {
+        let line = strip_cr(head);
+        return line.is_empty() || on_line(line);
+    }
+    let mut whole = head.to_vec();
+    for part in open.drain(..).rev() {
+        whole.extend_from_slice(&part);
+    }
+    let line = strip_cr(&whole);
+    line.is_empty() || on_line(line)
 }
 
-fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+fn strip_cr(line: &[u8]) -> &[u8] {
+    line.strip_suffix(b"\r").unwrap_or(line)
 }
 
 /// Seeds compaction timestamps (UTC ms) from a Claude Code transcript and its moved `history/history.jsonl`.
@@ -125,8 +127,9 @@ pub(crate) fn seed_claude_compactions(transcript: &Path, limit: u64) -> Vec<i64>
 }
 
 fn scan_claude_boundaries<R: Read + Seek>(reader: &mut R, limit: u64, out: &mut Vec<i64>) -> io::Result<u64> {
+    let boundary = memmem::Finder::new("compact_boundary");
     for_each_line_backward(reader, limit, |line| {
-        if !contains_subslice(line, b"compact_boundary") {
+        if boundary.find(line).is_none() {
             return true;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -148,8 +151,9 @@ fn scan_claude_boundaries<R: Read + Seek>(reader: &mut R, limit: u64, out: &mut 
 pub(crate) fn seed_agy_compactions(transcript: &Path, limit: u64) -> Vec<i64> {
     let mut times = Vec::new();
     if let Ok(mut file) = File::open(transcript) {
+        let checkpoint = memmem::Finder::new("CHECKPOINT");
         let _ = for_each_line_backward(&mut file, limit, |line| {
-            if !contains_subslice(line, b"CHECKPOINT") {
+            if checkpoint.find(line).is_none() {
                 return true;
             }
             let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -176,34 +180,13 @@ pub(crate) fn seed_agy_compactions(transcript: &Path, limit: u64) -> Vec<i64> {
 }
 
 enum Event {
-    Boundary {
-        pre_tokens: Option<u64>,
-    },
-    AssistantUsage {
-        total_tokens: u64,
-    },
-    Summary {
-        chars: u64,
-    },
-    Part {
-        label: &'static str,
-        chars: u64,
-    },
-    InvokedSkills {
-        chars: u64,
-        skills: Vec<(String, String)>,
-    },
-    SkillCall {
-        id: String,
-        name: String,
-    },
-    SkillResult {
-        tool_use_id: Option<String>,
-        content: String,
-    },
-    HookContext {
-        markers: Vec<(String, String)>,
-    },
+    Boundary { pre_tokens: Option<u64> },
+    AssistantUsage { total_tokens: u64 },
+    Summary { chars: u64 },
+    Part { label: &'static str, chars: u64 },
+    InvokedSkills { chars: u64, skills: Vec<(String, String)> },
+    SkillText { name: String, content: String },
+    HookContext { markers: Vec<(String, String)> },
 }
 
 /// Reads at most `limit` bytes backwards from a Claude Code transcript and extracts previous-period start size,
@@ -218,8 +201,17 @@ pub(crate) fn inspect_claude_transcript(path: &Path, limit: u64) -> ClaudeSnapsh
 pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) -> ClaudeSnapshot {
     let mut rev_events: Vec<Event> = Vec::new();
     let mut boundaries_seen = 0usize;
+    let needles = [
+        "compact_boundary",
+        "isCompactSummary",
+        "\"attachment\"",
+        "\"usage\"",
+        SKILL_FOLDER,
+    ]
+    .map(memmem::Finder::new);
     let _ = for_each_line_backward(reader, limit, |line| {
-        if !might_be_relevant(line) {
+        // The client keeps copies of what it sent the model in lines of their own: large, and nothing new.
+        if line.starts_with(b"{\"type\":\"api-request-blob\"") || needles.iter().all(|n| n.find(line).is_none()) {
             return true;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
@@ -239,16 +231,6 @@ pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) 
     });
     rev_events.reverse();
     analyze_events(&rev_events)
-}
-
-fn might_be_relevant(line: &[u8]) -> bool {
-    contains_subslice(line, b"compact_boundary")
-        || contains_subslice(line, b"isCompactSummary")
-        || contains_subslice(line, b"\"attachment\"")
-        || contains_subslice(line, b"\"usage\"")
-        || contains_subslice(line, b"\"Skill\"")
-        || contains_subslice(line, b"Base directory for this skill:")
-        || contains_subslice(line, b"hook_additional_context")
 }
 
 fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
@@ -278,27 +260,10 @@ fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
                 out.push(Event::AssistantUsage { total_tokens: total });
             }
         }
-        if let Some(blocks) = v.pointer("/message/content").and_then(Value::as_array) {
-            for block in blocks {
-                if block["type"] == "tool_use" && block["name"] == "Skill" {
-                    let id = block["id"].as_str().unwrap_or("").to_owned();
-                    if let Some(name) = block
-                        .pointer("/input/skill")
-                        .and_then(Value::as_str)
-                        .filter(|s| !s.is_empty())
-                    {
-                        out.push(Event::SkillCall {
-                            id,
-                            name: name.to_owned(),
-                        });
-                    }
-                }
-            }
-        }
         return false;
     }
     if kind == "user" {
-        collect_skill_result(v, out);
+        collect_skill_text(v, out);
     }
     false
 }
@@ -306,18 +271,16 @@ fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
 fn collect_attachment(v: &Value, out: &mut Vec<Event>) {
     let att = &v["attachment"];
     let atype = att["type"].as_str().unwrap_or("");
-    let rendered = v["rendered"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .or_else(|| att["rendered"].as_str())
-        .unwrap_or("");
+    // What the model was given: a text, or (Claude Code 2.1.3xx) a list of `{ "content": … }`.
+    let rendered = text_of(&v["rendered"]);
+    let rendered = rendered.as_str();
     match atype {
         "invoked_skills" => {
             let mut skills = Vec::new();
             let mut chars = 0u64;
             if let Some(list) = att["skills"].as_array() {
                 for item in list {
-                    let name = item["name"].as_str().unwrap_or("").trim();
+                    let name = plain_name(item["name"].as_str().unwrap_or(""));
                     let content = item["content"].as_str().unwrap_or("");
                     if !name.is_empty() {
                         chars += content.chars().count() as u64;
@@ -381,12 +344,7 @@ fn collect_attachment(v: &Value, out: &mut Vec<Event>) {
             }
         }
         "hook_additional_context" => {
-            let text = if !rendered.is_empty() {
-                rendered
-            } else {
-                att["content"].as_str().unwrap_or("")
-            };
-            let markers = extract_management_markers(text);
+            let markers = extract_management_markers(&text_of(&att["content"]));
             if !markers.is_empty() {
                 out.push(Event::HookContext { markers });
             }
@@ -399,8 +357,9 @@ fn attachment_chars(att: &Value, rendered: &str) -> u64 {
     if !rendered.is_empty() {
         return rendered.chars().count() as u64;
     }
-    if let Some(s) = att["content"].as_str() {
-        return s.chars().count() as u64;
+    let content = text_of(&att["content"]);
+    if !content.is_empty() {
+        return content.chars().count() as u64;
     }
     if let Some(entries) = att.get("entries") {
         return entries.to_string().chars().count() as u64;
@@ -408,37 +367,57 @@ fn attachment_chars(att: &Value, rendered: &str) -> u64 {
     0
 }
 
-fn collect_skill_result(v: &Value, out: &mut Vec<Event>) {
+/// The text of a skill the Skill tool opened: a user line of its own that starts with the skill's folder.
+fn collect_skill_text(v: &Value, out: &mut Vec<Event>) {
+    if v["isMeta"].as_bool() != Some(true) {
+        return;
+    }
     let content = &v["message"]["content"];
-    if let Some(text) = content.as_str() {
-        if text.contains("Base directory for this skill:") {
-            out.push(Event::SkillResult {
-                tool_use_id: None,
+    let texts: Vec<&str> = match content {
+        Value::String(text) => vec![text.as_str()],
+        Value::Array(blocks) => blocks.iter().filter_map(|b| b["text"].as_str()).collect(),
+        _ => return,
+    };
+    for text in texts {
+        let Some(folder) = text.strip_prefix(SKILL_FOLDER).and_then(|rest| rest.lines().next()) else {
+            continue;
+        };
+        let name = folder
+            .trim()
+            .trim_end_matches(['/', '\\'])
+            .rsplit(['/', '\\'])
+            .next()
+            .unwrap_or("");
+        if !name.is_empty() {
+            out.push(Event::SkillText {
+                name: name.to_owned(),
                 content: text.to_owned(),
             });
         }
-    } else if let Some(blocks) = content.as_array() {
-        for block in blocks {
-            if block["type"] == "tool_result" {
-                let id = block["tool_use_id"].as_str().map(str::to_owned);
-                let text = extract_block_text(&block["content"]);
-                if text.contains("Base directory for this skill:") {
-                    out.push(Event::SkillResult {
-                        tool_use_id: id,
-                        content: text,
-                    });
-                }
-            } else if block["type"] == "text" {
-                if let Some(text) = block["text"].as_str() {
-                    if text.contains("Base directory for this skill:") {
-                        out.push(Event::SkillResult {
-                            tool_use_id: None,
-                            content: text.to_owned(),
-                        });
-                    }
-                }
-            }
-        }
+    }
+}
+
+/// A plugin's skill is `plugin:skill` to the client; its folder has the skill's name.
+fn plain_name(name: &str) -> &str {
+    name.rsplit(':').next().unwrap_or(name).trim()
+}
+
+/// The text in a value that is a string, a list, or an object with `text` or `content`.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(items) => items
+            .iter()
+            .map(text_of)
+            .filter(|s| !s.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n"),
+        Value::Object(map) => map
+            .get("text")
+            .or_else(|| map.get("content"))
+            .map(text_of)
+            .unwrap_or_default(),
+        _ => String::new(),
     }
 }
 
@@ -451,18 +430,6 @@ fn message_content_chars(message: &Value) -> u64 {
             .map(|s| s.chars().count() as u64)
             .sum(),
         _ => 0,
-    }
-}
-
-fn extract_block_text(content: &Value) -> String {
-    match content {
-        Value::String(s) => s.clone(),
-        Value::Array(blocks) => blocks
-            .iter()
-            .filter_map(|b| b["text"].as_str())
-            .collect::<Vec<_>>()
-            .join("\n"),
-        _ => String::new(),
     }
 }
 
@@ -499,8 +466,6 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
 
     let mut attached_order: Vec<String> = Vec::new();
     let mut attached_map: HashMap<String, (String, String)> = HashMap::new();
-    let mut pending_skill_by_id: HashMap<String, String> = HashMap::new();
-    let mut last_pending_skill: Option<String> = None;
     let mut delivered_in_period: HashSet<(String, String)> = HashSet::new();
 
     for event in events {
@@ -544,24 +509,12 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
                     attached_map.insert(key, (name.clone(), content.clone()));
                 }
             }
-            Event::SkillCall { id, name } => {
-                if !id.is_empty() {
-                    pending_skill_by_id.insert(id.clone(), name.clone());
+            Event::SkillText { name, content } => {
+                let key = name.to_ascii_lowercase();
+                if !attached_map.contains_key(&key) {
+                    attached_order.push(key.clone());
                 }
-                last_pending_skill = Some(name.clone());
-            }
-            Event::SkillResult { tool_use_id, content } => {
-                let name = tool_use_id
-                    .as_deref()
-                    .and_then(|id| pending_skill_by_id.remove(id))
-                    .or_else(|| last_pending_skill.take());
-                if let Some(name) = name {
-                    let key = name.to_ascii_lowercase();
-                    if !attached_map.contains_key(&key) {
-                        attached_order.push(key.clone());
-                    }
-                    attached_map.insert(key, (name, content.clone()));
-                }
+                attached_map.insert(key, (name.clone(), content.clone()));
             }
             Event::HookContext { markers } => {
                 for m in markers {

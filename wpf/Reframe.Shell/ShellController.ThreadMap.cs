@@ -13,6 +13,7 @@ sealed partial class ShellController
 {
     public static string ThreadMapFile => Path.Combine(App.ProfileDir, "threads.json");
     static string HooksDir => Path.Combine(App.ProfileDir, "hooks");
+    static string ThreadFactsDir => Path.Combine(App.ProfileDir, "thread-facts");
     string? writtenMap;
 
     void WriteThreadMap()
@@ -45,6 +46,8 @@ sealed partial class ShellController
                 ["named"] = !string.IsNullOrWhiteSpace(r.Name) || !string.IsNullOrWhiteSpace(r.ClaudeName),
                 ["role"] = r.Role,
                 ["why"] = r.Why,
+                // The new_chat task it is one run of.
+                ["runOf"] = r.RunOf,
             });
         }
         var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["threads"] = list };
@@ -63,16 +66,23 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>Removes the hook files (<c>&lt;id&gt;.json</c>, an agy thread's <c>&lt;id&gt;-agy</c> folder) of threads
-    /// Reframe no longer has, untouched for an hour (a thread being created is not caught).</summary>
-    void PruneHooks(IReadOnlySet<string> known)
+    /// <summary>Removes the hook files (<c>&lt;id&gt;.json</c>, an agy thread's <c>&lt;id&gt;-agy</c> folder) and compaction
+    /// logs (reframe-host's thread_facts) of threads Reframe no longer has, untouched for an hour (a thread being created
+    /// is not caught).</summary>
+    static void PruneHooks(IReadOnlySet<string> known)
     {
-        if (!Directory.Exists(HooksDir)) return;
+        PruneThreadFiles(HooksDir, known);
+        PruneThreadFiles(ThreadFactsDir, known);
+    }
+
+    static void PruneThreadFiles(string folder, IReadOnlySet<string> known)
+    {
+        if (!Directory.Exists(folder)) return;
         var before = DateTime.UtcNow.AddHours(-1);
         var removed = 0;
         try
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(HooksDir))
+            foreach (var entry in Directory.EnumerateFileSystemEntries(folder))
             {
                 var leaf = Path.GetFileName(entry);
                 var id = leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? leaf[..^5] : leaf.EndsWith("-agy", StringComparison.Ordinal) ? leaf[..^4] : null;
@@ -95,6 +105,6 @@ sealed partial class ShellController
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (removed > 0) System.Diagnostics.Trace.WriteLine($"hooks: removed {removed} of threads no longer in Reframe");
+        if (removed > 0) System.Diagnostics.Trace.WriteLine($"{Path.GetFileName(folder)}: removed {removed} of threads no longer in Reframe");
     }
 }

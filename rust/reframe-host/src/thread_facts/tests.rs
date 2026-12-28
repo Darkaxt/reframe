@@ -12,7 +12,7 @@ use super::format::{
 use super::role::{can_query, resolve, Role};
 use super::skills::{
     compare_attached, load_all, management_skills_for_role, parse_skill, unlabelled_must_invoke, AttachedStatus,
-    SkillRoots, TRUNCATED_SUFFIX,
+    SkillRoots,
 };
 use super::store;
 use super::transcript::{
@@ -147,14 +147,34 @@ fn compares_current_outdated_cut_and_uncomparable_skill_copies() {
         AttachedStatus::Outdated
     );
 
-    let attached_cut = format!("Base directory for this skill: /skills/alpha\n\n# Alpha\n{TRUNCATED_SUFFIX}");
-    assert_eq!(compare_attached(&attached_cut, Some(&disk)), AttachedStatus::Cut);
+    // Both endings Claude Code writes.
+    for end in [
+        "[... skill content truncated for compaction; use Read on the skill path if you need the full text]",
+        "[... skill content truncated for compaction. Its Path is a label, not a file. Call the skill again.]",
+    ] {
+        let cut = format!("Base directory for this skill: /skills/alpha\n\n# Alpha\n\n{end}");
+        assert_eq!(compare_attached(&cut, Some(&disk)), AttachedStatus::Cut);
+    }
+    let with_arguments = format!("{attached_current}\n\nARGUMENTS: do it");
+    assert_eq!(compare_attached(&with_arguments, Some(&disk)), AttachedStatus::Current);
+    let filled = parse_skill(
+        "---\nname: beta\n---\nRun ${CLAUDE_SKILL_DIR}/x.py for $ARGUMENTS now. End.\n",
+        Path::new("/skills/beta/SKILL.md"),
+        "beta",
+    )
+    .unwrap();
+    let called = "Base directory for this skill: /skills/beta\n\nRun /skills/beta/x.py for the job now. End.";
+    assert_eq!(compare_attached(called, Some(&filled)), AttachedStatus::Current);
+    assert_eq!(
+        compare_attached(&called.replace("End.", "Old end."), Some(&filled)),
+        AttachedStatus::Outdated
+    );
 
     assert_eq!(compare_attached(attached_current, None), AttachedStatus::Uncomparable);
 }
 
 #[test]
-fn resolves_roles_for_manager_moved_up_auditor_worker_and_unknown() {
+fn resolves_the_role_from_the_place_the_record_and_the_auditor_lookup() {
     let dir = TempDir::new("roles");
     let threads = vec![
         json!({ "id": "mgr-1", "name": "Alpha", "provider": "claude", "openedBy": null, "parent": null, "role": null, "named": true }),
@@ -163,8 +183,10 @@ fn resolves_roles_for_manager_moved_up_auditor_worker_and_unknown() {
         json!({ "id": "moved-1", "name": "Promoted", "provider": "claude", "openedBy": "mgr-1", "parent": null, "role": "worker", "named": true }),
         // Auditor found via audit::find_auditor ("Alpha Auditor").
         json!({ "id": "aud-1", "name": "Alpha Auditor", "provider": "openai", "openedBy": "mgr-1", "parent": "mgr-1", "role": null, "named": true }),
-        // Child with no role -> unknown.
-        json!({ "id": "unk-1", "name": "Mystery", "provider": "claude", "openedBy": "mgr-1", "parent": "mgr-1", "role": null, "named": true }),
+        // Under another thread with no role recorded -> service thread, also one the user opened and moved there.
+        json!({ "id": "srv-1", "name": "Backend", "provider": "claude", "openedBy": "mgr-1", "parent": "mgr-1", "role": null, "named": true }),
+        json!({ "id": "own-1", "name": "Index", "provider": "claude", "openedBy": null, "parent": "mgr-1", "role": null, "named": true }),
+        json!({ "id": "run-1", "name": "Sync 12-28", "provider": "claude", "openedBy": "mgr-1", "parent": "mgr-1", "role": null, "runOf": "sync", "named": true }),
     ];
     let mgr = resolve(&dir.0, &threads, "mgr-1");
     assert_eq!(mgr.role, Role::Manager);
@@ -182,9 +204,11 @@ fn resolves_roles_for_manager_moved_up_auditor_worker_and_unknown() {
     assert_eq!(aud.role, Role::Auditor);
     assert_eq!(aud.parent_name.as_deref(), Some("Alpha"));
 
-    let unk = resolve(&dir.0, &threads, "unk-1");
-    assert_eq!(unk.role, Role::Unknown);
-    assert_eq!(unk.parent_name.as_deref(), Some("Alpha"));
+    for (id, role) in [("srv-1", Role::Service), ("own-1", Role::Service), ("run-1", Role::Run)] {
+        let found = resolve(&dir.0, &threads, id);
+        assert_eq!(found.role, role, "{id}");
+        assert_eq!(found.parent_name.as_deref(), Some("Alpha"));
+    }
 
     let missing = resolve(&dir.0, &threads, "does-not-exist");
     assert_eq!(missing.role, Role::Unknown);
@@ -363,15 +387,19 @@ fn agy_hook_records_checkpoint_and_notes_unavailable_client_fields() {
         })
         .to_string(),
     );
-    let transcript = dir.write(
-        "transcript_full.jsonl",
-        "{\"type\":\"CHECKPOINT\",\"source\":\"SYSTEM\",\"status\":\"DONE\",\"step_index\":7}\n",
-    );
+    let checkpoint = |step: u32| {
+        format!("{{\"type\":\"CHECKPOINT\",\"source\":\"SYSTEM\",\"status\":\"DONE\",\"step_index\":{step}}}\n")
+    };
+    let transcript = dir.write("transcript_full.jsonl", &checkpoint(7));
     let facts = ThreadFacts::new(dir.0.clone());
     let payload = json!({
         "reframe_agy": true,
         "transcript_path": transcript.to_string_lossy(),
     });
+    // A checkpoint that was there before the first look is no new compaction, nor is it one after the host restarted.
+    assert!(facts.answer_agy("g1", "UserPromptSubmit", &payload, None).is_none());
+    dir.write("transcript_full.jsonl", &(checkpoint(7) + &checkpoint(19)));
+    let facts = ThreadFacts::new(dir.0.clone());
     let reply = facts
         .answer_agy("g1", "UserPromptSubmit", &payload, Some("Stage note".into()))
         .expect("agy reply on new checkpoint");
@@ -390,4 +418,92 @@ fn agy_hook_records_checkpoint_and_notes_unavailable_client_fields() {
     // Store persisted the compaction.
     let log = store::read(&dir.0, "g1").unwrap();
     assert_eq!(log.compactions.len(), 1);
+}
+
+#[test]
+fn a_line_longer_than_many_chunks_is_read_whole_between_its_neighbours() {
+    let long = "y".repeat(900_000);
+    let data = format!("first\r\n{long}\nlast\n");
+    let mut seen = Vec::new();
+    for_each_line_backward(&mut Cursor::new(data.as_bytes()), u64::MAX, |line| {
+        seen.push(String::from_utf8_lossy(line).into_owned());
+        true
+    })
+    .unwrap();
+    assert_eq!(seen, ["last".to_owned(), long, "first".to_owned()]);
+}
+
+#[test]
+fn skill_calls_and_given_texts_are_read_as_the_client_writes_them() {
+    let line = |v: serde_json::Value| format!("{v}\n");
+    let skill = |name: &str, body: &str| {
+        line(
+            json!({ "type": "user", "isMeta": true, "sourceToolUseID": "toolu_1", "message": { "role": "user",
+            "content": [{ "type": "text", "text": format!("Base directory for this skill: C:\\s\\{name}\n\n{body}") }] } }),
+        )
+    };
+    let log = [
+        line(
+            json!({ "type": "system", "subtype": "compact_boundary", "compactMetadata": { "preTokens": 300_000 } }),
+        ),
+        line(json!({ "type": "attachment", "attachment": { "type": "invoked_skills", "skills": [
+            { "name": "tools:alpha", "path": "plugin:tools:alpha", "content": "Base directory for this skill: C:\\s\\alpha\n\nold" }] },
+            "rendered": [{ "content": "The following skills were invoked" }] })),
+        line(json!({ "type": "attachment", "attachment": { "type": "hook_additional_context", "hookEvent": "SessionStart",
+            "content": ["[Reframe: management skill worker (0a1b2c3d) \u{2014} folder: C:/s/worker]\nText."] },
+            "rendered": [{ "content": "<system-reminder>" }] })),
+        // Two skills called at once: each text names its own folder.
+        skill("alpha", "new"),
+        skill("beta", "body"),
+        // Text that only quotes such a line is not a skill.
+        line(json!({ "type": "user", "message": { "role": "user", "content": [{ "type": "tool_result",
+            "tool_use_id": "t", "content": "Base directory for this skill: C:\\s\\gamma" }] } })),
+    ]
+    .concat();
+    let snap = inspect_claude_reader(&mut Cursor::new(log.as_bytes()), TAIL_READ_LIMIT);
+    let names: Vec<&str> = snap.attached_skills.iter().map(|(n, _)| n.as_str()).collect();
+    assert_eq!(names, ["alpha", "beta"]);
+    assert!(snap.attached_skills[0].1.ends_with("new"));
+    assert!(snap
+        .delivered_in_period
+        .contains(&("worker".to_owned(), "0a1b2c3d".to_owned())));
+}
+
+#[test]
+fn a_compaction_the_hook_recorded_is_not_counted_again_from_the_transcript() {
+    let dir = TempDir::new("dedup");
+    store::record_compaction(&dir.0, "t1", 1_798_425_600_000, None).unwrap();
+    let log = store::apply_seed(&dir.0, "t1", &[1_798_425_000_000, 1_798_425_601_900], 1_798_425_602_000).unwrap();
+    assert_eq!(log.compactions, [1_798_425_000_000, 1_798_425_600_000]);
+}
+
+#[test]
+fn a_moved_thread_is_told_once_with_its_next_prompt() {
+    let dir = TempDir::new("moved");
+    let place = |parent: serde_json::Value| {
+        dir.write(
+            "threads.json",
+            &json!({ "threads": [
+                { "id": "m1", "name": "Top", "provider": "claude", "openedBy": null, "parent": null },
+                { "id": "m2", "name": "Other", "provider": "claude", "openedBy": null, "parent": null },
+                { "id": "s1", "name": "Index", "provider": "claude", "openedBy": "m1", "parent": parent },
+            ] })
+            .to_string(),
+        );
+    };
+    let facts = ThreadFacts::new(dir.0.clone());
+    place(json!("m1"));
+    assert!(facts.moved("s1").is_none(), "nothing at the first look");
+    place(serde_json::Value::Null);
+    let up = facts.moved("s1").unwrap();
+    assert!(up.contains("Before: service thread, listed under \"Top\". Now: manager, at the top level."));
+    assert!(up.contains("request_audit"));
+    assert!(facts.moved("s1").is_none(), "told once");
+    place(json!("m2"));
+    let down = ThreadFacts::new(dir.0.clone())
+        .moved("s1")
+        .expect("also after the host restarted");
+    assert!(down.contains("Before: manager, at the top level. Now: service thread, listed under \"Other\"."));
+    assert!(down.contains("You don't run audits or deploy"));
+    assert!(facts.moved("unknown").is_none());
 }

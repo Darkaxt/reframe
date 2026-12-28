@@ -631,7 +631,7 @@ pub fn report(repo: &Path, base: Option<&str>, head: &str) -> Result<String, Str
         None => short(&head).to_string(),
     };
     let mut lines = vec![format!(
-        "Size report for {range_text}, measured through git at those commits (auditor skill, \"Size ratchet\"). Limits: \
+        "Size report for {range_text}, measured through git at those commits (auditor-role skill, \"Size ratchet\"). Limits: \
          {} or {} lines per file, {} lines per function, growth slack {}{config_note}.",
         kb(limits.max_file_bytes),
         limits.max_file_lines,

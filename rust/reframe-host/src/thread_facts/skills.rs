@@ -9,9 +9,9 @@ use sha2::{Digest, Sha256};
 
 use super::role::Role;
 
-/// Suffix Claude Code appends when an attached skill copy is truncated at 20,000 characters during compaction.
-pub(crate) const TRUNCATED_SUFFIX: &str =
-    "...truncated for compaction; use Read on the skill path if you need the full text]";
+/// What the last line of an attached skill copy says when Claude Code cut it (at 20,000 characters): `[... skill content
+/// truncated for compaction; use Read on the skill path …]`, or `… for compaction. Its Path is a label, not a file. …`.
+pub(crate) const TRUNCATED_MARK: &str = "[... skill content truncated for compaction";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum SkillKind {
@@ -434,19 +434,48 @@ fn description_says_must_invoke(desc: &str) -> bool {
 /// Compares a client-attached skill copy against the current disk file.
 pub(crate) fn compare_attached(attached_content: &str, disk_skill: Option<&SkillDoc>) -> AttachedStatus {
     let normalized = normalize_newlines(attached_content);
-    if normalized.trim_end().ends_with(TRUNCATED_SUFFIX) {
+    let last_line = normalized.trim_end().rsplit('\n').next().unwrap_or("");
+    if last_line.contains(TRUNCATED_MARK) {
         return AttachedStatus::Cut;
     }
     let Some(disk) = disk_skill else {
         return AttachedStatus::Uncomparable;
     };
     let attached_body = strip_base_dir_header(&normalized).trim();
-    let disk_body = disk.body.trim();
-    if attached_body == disk_body {
+    let folder = disk.path.parent().map(|p| p.to_string_lossy().replace('\\', "/"));
+    let disk_body = disk
+        .body
+        .replace("${CLAUDE_SKILL_DIR}", folder.as_deref().unwrap_or_default());
+    if same_body(attached_body, disk_body.trim()) {
         AttachedStatus::Current
     } else {
         AttachedStatus::Outdated
     }
+}
+
+/// Whether the client's copy is this file's text: it fills in `$ARGUMENTS`, or adds `ARGUMENTS: …` at the end when the
+/// skill was called with some and does not name them.
+fn same_body(attached: &str, disk: &str) -> bool {
+    let mut parts = disk.split("$ARGUMENTS");
+    let first = parts.next().unwrap_or("");
+    let Some(mut rest) = attached.strip_prefix(first) else {
+        return false;
+    };
+    let mut parts = parts.peekable();
+    if parts.peek().is_none() {
+        let extra = rest.trim();
+        return extra.is_empty() || extra.starts_with("ARGUMENTS:");
+    }
+    while let Some(part) = parts.next() {
+        if parts.peek().is_none() {
+            return rest.ends_with(part);
+        }
+        let Some(at) = rest.find(part) else {
+            return false;
+        };
+        rest = &rest[at + part.len()..];
+    }
+    true
 }
 
 fn strip_base_dir_header(text: &str) -> &str {

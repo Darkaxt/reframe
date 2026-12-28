@@ -690,6 +690,8 @@ sealed partial class ShellController
     async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan, string requested)
     {
         if (Connection is not { IsOpen: true } connection) return;
+        // A new thread's first hook reads its role from threads.json: it is listed there before it starts.
+        WriteThreadMap();
         if (plan.SettingsFile is { } file && plan.SettingsContent is { } content)
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file)!);

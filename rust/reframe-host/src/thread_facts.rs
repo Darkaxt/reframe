@@ -40,8 +40,8 @@ struct CachedBundle {
 /// Host-side state for answering `SessionStart` (Claude/ChatGPT/agy) and `PreInvocation` (agy) hooks.
 pub(crate) struct ThreadFacts {
     profile: PathBuf,
-    bundles: Mutex<HashMap<String, CachedBundle>>,
-    agy_checkpoints: Mutex<HashMap<String, Option<u64>>>,
+    /// One lock per thread: threads that start together do not wait for each other.
+    bundles: Mutex<HashMap<String, Arc<Mutex<Option<CachedBundle>>>>>,
     seeding: Arc<Mutex<HashSet<String>>>,
 }
 
@@ -50,7 +50,6 @@ impl ThreadFacts {
         Self {
             profile,
             bundles: Mutex::default(),
-            agy_checkpoints: Mutex::default(),
             seeding: Arc::new(Mutex::new(HashSet::new())),
         }
     }
@@ -111,12 +110,10 @@ impl ThreadFacts {
         let now_ms = tasks::now_ms();
 
         if event == "SessionStart" {
-            if let Ok(mut map) = self.agy_checkpoints.lock() {
-                map.remove(id);
-            }
             if let Some(tp) = transcript_path {
                 store::remember_transcript(&self.profile, id, tp);
             }
+            self.remember_place(id);
             let notes = build_agy_management_notes(&self.profile, id, cwd);
             return wrap_agy_notes(event, notes);
         }
@@ -126,22 +123,17 @@ impl ThreadFacts {
         }
 
         let step = transcript_path.and_then(|p| crate::stage::latest_agy_checkpoint(Path::new(p)));
-        let compacted = {
-            let mut map = self.agy_checkpoints.lock().ok()?;
-            let seen = map.get(id).copied().flatten();
-            if step.is_some() && step > seen {
-                map.insert(id.to_owned(), step);
-                true
-            } else {
-                map.entry(id.to_owned()).or_insert(step);
-                false
-            }
-        };
-
-        let mut notes: Vec<String> = Vec::new();
-        if let Some(stage) = stage_note {
-            notes.push(stage);
+        // A conversation's checkpoint stays in its transcript: only one that was not there at the last look is new.
+        let seen = store::read(&self.profile, id).ok()?.agy_checkpoint;
+        let compacted = step.is_some() && seen.is_some_and(|s| s.step != step);
+        if compacted || seen.is_none() {
+            let _ = store::update(&self.profile, id, |log| {
+                log.agy_checkpoint = Some(store::AgyCheckpoint { step });
+            });
         }
+
+        let mut notes: Vec<String> = stage_note.into_iter().collect();
+        notes.extend(self.moved(id));
         if compacted {
             if let Ok((log, needs_seed)) = store::record_compaction(&self.profile, id, now_ms, transcript_path) {
                 if needs_seed {
@@ -174,15 +166,51 @@ impl ThreadFacts {
         now_ms: i64,
         pick: impl FnOnce(&CachedBundle) -> Option<T>,
     ) -> Option<T> {
-        let mut bundles = self.bundles.lock().ok()?;
-        let fresh = bundles
-            .get(id)
-            .is_some_and(|b| b.source == source && b.created.elapsed() < BUNDLE_TTL);
-        if !fresh {
-            let bundle = self.compute_claude_bundle(id, source, transcript_path, cwd, now_ms);
-            bundles.insert(id.to_owned(), bundle);
+        let slot = Arc::clone(self.bundles.lock().ok()?.entry(id.to_owned()).or_default());
+        let mut bundle = slot.lock().ok()?;
+        if !bundle
+            .as_ref()
+            .is_some_and(|b| b.source == source && b.created.elapsed() < BUNDLE_TTL)
+        {
+            *bundle = Some(self.compute_claude_bundle(id, source, transcript_path, cwd, now_ms));
         }
-        bundles.get(id).and_then(pick)
+        bundle.as_ref().and_then(pick)
+    }
+
+    /// Notes where a thread stands in the sidebar the first time it is seen, so that a later move is told.
+    fn remember_place(&self, id: &str) {
+        if store::read(&self.profile, id).is_ok_and(|log| log.listed.is_none()) {
+            let _ = self.moved(id);
+        }
+    }
+
+    /// The note for a thread that stands under another thread (or at the top level) since it was last told: once.
+    /// Nothing the first time it is seen.
+    pub(crate) fn moved(&self, id: &str) -> Option<String> {
+        let threads = audit::read_threads(&self.profile).ok()?;
+        let me = threads.iter().find(|t| field(t, "id") == id)?;
+        let parent = role::parent_id(me);
+        let before = store::read(&self.profile, id).ok()?.listed;
+        if before.as_ref().is_some_and(|b| b.parent.as_deref() == parent) {
+            return None;
+        }
+        let now = role::resolve(&self.profile, &threads, id);
+        store::update(&self.profile, id, |log| {
+            log.listed = Some(store::Listed {
+                parent: parent.map(str::to_owned),
+                parent_name: now.parent_name.clone(),
+                role: now.role.label().to_owned(),
+            });
+        })
+        .ok()?;
+        let before = before?;
+        let roots = SkillRoots::discover(now.provider == "gemini", now.folder.as_deref().map(Path::new));
+        let disk_skills = skills::load_all(&roots);
+        let had = skills::management_skills_for_role(&disk_skills, Role::from_label(&before.role));
+        let mut new_skills = skills::management_skills_for_role(&disk_skills, now.role);
+        new_skills.retain(|s| !had.iter().any(|h| h.name == s.name));
+        let manager = field(audit::root_manager(&threads, me), "name");
+        Some(format::render_moved(&before, &now, manager, &new_skills))
     }
 
     fn compute_claude_bundle(
@@ -211,6 +239,7 @@ impl ThreadFacts {
             store::read(&self.profile, id).unwrap_or_default()
         };
 
+        self.remember_place(id);
         let threads = audit::read_threads(&self.profile).unwrap_or_default();
         let identity = role::resolve(&self.profile, &threads, id);
         let effective_cwd = cwd.or(identity.folder.as_deref()).map(Path::new);

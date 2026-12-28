@@ -3,12 +3,17 @@
 use std::fs::File;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
 pub(crate) const RETENTION_MS: i64 = 7 * 86_400_000;
 pub(crate) const MAX_ENTRIES: usize = 500;
-const DEDUP_WINDOW_MS: i64 = 2_000;
+/// The hook runs before the client writes the compaction's line (up to 2 s apart in real transcripts): one compaction
+/// is not counted twice when the transcript is read later. No thread compacts twice within this time.
+const DEDUP_WINDOW_MS: i64 = 30_000;
+/// One change at a time: hooks of one compaction, a seed and a move come in parallel.
+static CHANGES: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
@@ -21,6 +26,24 @@ pub(crate) struct ThreadLog {
     pub counting_since_ms: Option<i64>,
     /// Last known transcript path seen from a hook, used when the MCP tool inspects the thread.
     pub transcript_path: Option<String>,
+    /// The latest checkpoint seen in an agy transcript; None before the first look.
+    pub agy_checkpoint: Option<AgyCheckpoint>,
+    /// Where the thread stood in the sidebar when it was last told (or first seen).
+    pub listed: Option<Listed>,
+}
+
+/// `step` is None while the conversation has no checkpoint.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+pub(crate) struct AgyCheckpoint {
+    pub step: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
+pub(crate) struct Listed {
+    pub parent: Option<String>,
+    pub parent_name: Option<String>,
+    pub role: String,
 }
 
 pub(crate) fn dir(profile: &Path) -> PathBuf {
@@ -46,7 +69,19 @@ pub(crate) fn read(profile: &Path, id: &str) -> io::Result<ThreadLog> {
     }
 }
 
-pub(crate) fn save(profile: &Path, id: &str, log: &ThreadLog) -> io::Result<()> {
+/// Reads the thread's log, changes it and writes it when it changed.
+pub(crate) fn update(profile: &Path, id: &str, change: impl FnOnce(&mut ThreadLog)) -> io::Result<ThreadLog> {
+    let _one = CHANGES.lock().unwrap_or_else(|e| e.into_inner());
+    let before = read(profile, id)?;
+    let mut log = before.clone();
+    change(&mut log);
+    if log != before {
+        save(profile, id, &log)?;
+    }
+    Ok(log)
+}
+
+fn save(profile: &Path, id: &str, log: &ThreadLog) -> io::Result<()> {
     let target = path(profile, id)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)?;
@@ -73,17 +108,15 @@ pub(crate) fn record_compaction(
     at_ms: i64,
     transcript_path: Option<&str>,
 ) -> io::Result<(ThreadLog, bool)> {
-    let mut log = read(profile, id)?;
-    if log.counting_since_ms.is_none() {
-        log.counting_since_ms = Some(at_ms);
-    }
-    if let Some(path) = transcript_path.filter(|p| !p.is_empty()) {
-        log.transcript_path = Some(path.to_owned());
-    }
-    merge_times(&mut log.compactions, &[at_ms]);
-    prune(&mut log.compactions, at_ms);
+    let log = update(profile, id, |log| {
+        log.counting_since_ms.get_or_insert(at_ms);
+        if let Some(path) = transcript_path.filter(|p| !p.is_empty()) {
+            log.transcript_path = Some(path.to_owned());
+        }
+        merge_times(&mut log.compactions, &[at_ms]);
+        prune(&mut log.compactions, at_ms);
+    })?;
     let needs_seed = !log.seeded;
-    save(profile, id, &log)?;
     Ok((log, needs_seed))
 }
 
@@ -92,22 +125,18 @@ pub(crate) fn remember_transcript(profile: &Path, id: &str, transcript_path: &st
     if transcript_path.is_empty() {
         return;
     }
-    if let Ok(mut log) = read(profile, id) {
-        if log.transcript_path.as_deref() != Some(transcript_path) {
-            log.transcript_path = Some(transcript_path.to_owned());
-            let _ = save(profile, id, &log);
-        }
-    }
+    let _ = update(profile, id, |log| {
+        log.transcript_path = Some(transcript_path.to_owned())
+    });
 }
 
 /// Merges seeded compaction timestamps from a transcript scan and marks the log as seeded.
 pub(crate) fn apply_seed(profile: &Path, id: &str, seeded_times: &[i64], now_ms: i64) -> io::Result<ThreadLog> {
-    let mut log = read(profile, id)?;
-    merge_times(&mut log.compactions, seeded_times);
-    prune(&mut log.compactions, now_ms);
-    log.seeded = true;
-    save(profile, id, &log)?;
-    Ok(log)
+    update(profile, id, |log| {
+        merge_times(&mut log.compactions, seeded_times);
+        prune(&mut log.compactions, now_ms);
+        log.seeded = true;
+    })
 }
 
 /// Counts compactions within `[now_ms - hours * 3600_000, now_ms]` and returns `(count, last_five_ascending)`.

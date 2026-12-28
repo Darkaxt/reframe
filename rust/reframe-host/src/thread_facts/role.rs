@@ -14,6 +14,9 @@ pub(crate) enum Role {
     Reviewer,
     Worker,
     Auditor,
+    /// One run of a scheduled task, in a thread of its own.
+    Run,
+    /// Not in Reframe's thread list.
     Unknown,
 }
 
@@ -25,8 +28,23 @@ impl Role {
             Role::Reviewer => "reviewer",
             Role::Worker => "worker",
             Role::Auditor => "auditor",
+            Role::Run => "run of a scheduled task",
             Role::Unknown => "unknown",
         }
+    }
+
+    pub(crate) fn from_label(label: &str) -> Self {
+        [
+            Role::Manager,
+            Role::Service,
+            Role::Reviewer,
+            Role::Worker,
+            Role::Auditor,
+            Role::Run,
+        ]
+        .into_iter()
+        .find(|r| r.label() == label)
+        .unwrap_or(Role::Unknown)
     }
 
     /// Matches values used in SKILL.md `metadata.roles`.
@@ -41,7 +59,7 @@ impl Role {
             Role::Reviewer => norm == "reviewer",
             Role::Worker => norm == "worker",
             Role::Auditor => norm == "auditor",
-            Role::Unknown => false,
+            Role::Run | Role::Unknown => false,
         }
     }
 }
@@ -68,7 +86,15 @@ pub(crate) fn resolve(profile: &Path, threads: &[Value], thread_id: &str) -> Thr
             folder: None,
         };
     };
-    let parent_name = parent_of(threads, me);
+    let parent_name = parent_id(me).map(|id| {
+        threads
+            .iter()
+            .find(|t| field(t, "id") == id)
+            .map(|t| field(t, "name"))
+            .filter(|n| !n.is_empty())
+            .unwrap_or(id)
+            .to_owned()
+    });
     let role = if is_auditor(profile, threads, me) {
         Role::Auditor
     } else if audit::is_manager(me) {
@@ -79,7 +105,10 @@ pub(crate) fn resolve(profile: &Path, threads: &[Value], thread_id: &str) -> Thr
             "service" => Role::Service,
             "reviewer" => Role::Reviewer,
             "auditor" => Role::Auditor,
-            _ => Role::Unknown,
+            _ if !field(me, "runOf").is_empty() => Role::Run,
+            // Under another thread, with no role recorded: one the user asked for or placed there, or one opened before
+            // roles were recorded. It keeps its own work and hands its changes to the manager above, as a service does.
+            _ => Role::Service,
         }
     };
     let opt = |key: &str| {
@@ -95,29 +124,13 @@ pub(crate) fn resolve(profile: &Path, threads: &[Value], thread_id: &str) -> Thr
     }
 }
 
-fn parent_of(threads: &[Value], thread: &Value) -> Option<String> {
-    let parent_id = match thread.get("parent") {
-        Some(Value::Null) => return None,
-        Some(Value::String(id)) if !id.is_empty() => id.as_str(),
-        Some(Value::String(_)) => return None,
-        None => {
-            let opened = field(thread, "openedBy");
-            if opened.is_empty() {
-                return None;
-            }
-            opened
-        }
-        _ => return None,
+/// The thread it is listed under (its opener, in a list that does not say), None at the top level.
+pub(crate) fn parent_id(thread: &Value) -> Option<&str> {
+    let id = match thread.get("parent") {
+        Some(parent) => parent.as_str().unwrap_or(""),
+        None => field(thread, "openedBy"),
     };
-    Some(
-        threads
-            .iter()
-            .find(|t| field(t, "id") == parent_id)
-            .map(|t| field(t, "name"))
-            .filter(|n| !n.is_empty())
-            .unwrap_or(parent_id)
-            .to_owned(),
-    )
+    (!id.is_empty()).then_some(id)
 }
 
 fn is_auditor(profile: &Path, threads: &[Value], candidate: &Value) -> bool {
@@ -195,15 +208,9 @@ pub(crate) fn can_query(threads: &[Value], caller_id: &str, target_id: &str) -> 
     };
     let mut seen = HashSet::new();
     while seen.insert(field(cur, "id").to_owned()) {
-        let up = match cur.get("parent") {
-            Some(Value::Null) => return false,
-            Some(Value::String(id)) if !id.is_empty() => id.as_str(),
-            None => field(cur, "openedBy"),
-            _ => return false,
-        };
-        if up.is_empty() {
+        let Some(up) = parent_id(cur) else {
             return false;
-        }
+        };
         if up == caller_id {
             return true;
         }
@@ -223,7 +230,11 @@ pub(crate) fn find_by_name<'a>(threads: &'a [Value], caller_id: &str, name: &str
     let wanted = name.trim();
     let matches: Vec<&Value> = threads
         .iter()
-        .filter(|t| field(t, "name").trim().eq_ignore_ascii_case(wanted))
+        .filter(|t| {
+            field(t, "name").trim().eq_ignore_ascii_case(wanted)
+                || field(t, "id") == wanted
+                || field(t, "conversationId") == wanted
+        })
         .collect();
     if matches.is_empty() {
         return Err(format!("No thread named \"{wanted}\" was found in Reframe."));

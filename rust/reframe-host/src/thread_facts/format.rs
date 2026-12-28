@@ -2,8 +2,9 @@
 
 use std::path::PathBuf;
 
-use super::role::ThreadIdentity;
+use super::role::{Role, ThreadIdentity};
 use super::skills::{AttachedStatus, SkillDoc};
+use super::store::Listed;
 use super::transcript::PeriodStart;
 
 /// Measured over 28 days (1,877 full periods across 71 threads): 55 of 384 thread-days had 10 or more compactions,
@@ -38,10 +39,7 @@ pub(crate) struct FactsInput<'a> {
 /// Renders the main facts note (under [`FACTS_NOTE_LIMIT`] characters) plus the optional warning line when thresholds
 /// are reached.
 pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
-    let where_text = match input.identity.parent_name.as_deref() {
-        Some(parent) => format!("listed under \"{parent}\""),
-        None => "at the top level".to_owned(),
-    };
+    let where_text = place(input.identity.parent_name.as_deref());
     let mut parts = vec![format!(
         "[Reframe: about this thread. Role: {}, {}.",
         input.identity.role.label(),
@@ -129,7 +127,9 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
     parts.push(
         "Operative skills are known by name and must be read in full before the first work in their field after a compaction, also when an old copy is attached.".to_owned(),
     );
+    // The warning first: a long list of skills must not push it past the limit.
     let mut extra_lines: Vec<String> = Vec::new();
+    extra_lines.extend(build_warning(input.compaction_count, input.hours, start_pct));
     for (name, path) in input.unlabelled_must_invoke {
         let p = path.to_string_lossy().replace('\\', "/");
         extra_lines.push(format!(
@@ -137,10 +137,6 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         ));
     }
 
-    let warning = build_warning(input.compaction_count, input.hours, start_pct);
-    if let Some(w) = warning {
-        extra_lines.push(w);
-    }
     let mut main = format!("{}]", parts.join(" "));
     let suffix = if extra_lines.is_empty() {
         String::new()
@@ -161,6 +157,42 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         cut.push('…');
         cut
     }
+}
+
+fn place(parent_name: Option<&str>) -> String {
+    match parent_name {
+        Some(parent) => format!("listed under \"{parent}\""),
+        None => "at the top level".to_owned(),
+    }
+}
+
+/// The note a thread gets once, with its next prompt, after it changed places in the sidebar. `manager` is the thread
+/// at the top above it; `skills` are the management skills its role needs and its former one did not.
+pub(crate) fn render_moved(before: &Listed, now: &ThreadIdentity, manager: &str, skills: &[&SkillDoc]) -> String {
+    let parent = now.parent_name.as_deref().unwrap_or("");
+    let change = match now.role {
+        Role::Manager => "You now run your own audits (request_audit, with an auditor of your own), deploy your own \
+                          changes and report to the user; no thread awaits your reports."
+            .to_owned(),
+        Role::Auditor => format!("You audit for \"{manager}\"; your verdicts and reports go to \"{parent}\"."),
+        Role::Worker => format!("Your reports go to \"{parent}\". You open no threads and deploy nothing."),
+        _ => format!(
+            "Your reports go to \"{parent}\", which now manages you (goal, model, name, folder). You don't run audits or \
+             deploy: hand your verified changes to it; the manager \"{manager}\" audits and deploys them."
+        ),
+    };
+    let mut note = format!(
+        "[Reframe: this thread has a new place in the sidebar. Before: {}, {}. Now: {}, {}. {change}]",
+        before.role,
+        place(before.parent_name.as_deref()),
+        now.role.label(),
+        place(now.parent_name.as_deref()),
+    );
+    if !skills.is_empty() {
+        note.push('\n');
+        note.push_str(&render_management_skill_pointers(skills));
+    }
+    note
 }
 
 fn format_attached_skills(attached: &[(String, AttachedStatus)], budget: usize) -> String {

@@ -90,6 +90,20 @@ impl QuotaNotes {
     }
 }
 
+/// The answer to a prompt, with `note` before what it already says.
+fn with_note(note: Option<String>, answer: Option<Value>) -> Option<Value> {
+    let Some(mut text) = note else {
+        return answer;
+    };
+    if let Some(more) = answer
+        .as_ref()
+        .and_then(|a| a["hookSpecificOutput"]["additionalContext"].as_str())
+    {
+        text = format!("{text}\n{more}");
+    }
+    Some(json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text } }))
+}
+
 /// How long a Stop may wait for the stage reminder: less than the two seconds agy's relay waits (statusline.rs).
 const REMINDER_DEADLINE: Duration = Duration::from_millis(1_500);
 
@@ -285,12 +299,17 @@ async fn serve(
                     .flatten()
             } else {
                 None
-            }
-            .or_else(|| {
-                quota
-                    .filter(|_| event == "UserPromptSubmit" && !is_agy)
-                    .and_then(|q| q.answer(&session_id))
-            });
+            };
+            let answer = if answer.is_none() && event == "UserPromptSubmit" && !is_agy {
+                let (facts, sid) = (Arc::clone(facts), session_id.clone());
+                let moved = tokio::task::spawn_blocking(move || facts.moved(&sid))
+                    .await
+                    .ok()
+                    .flatten();
+                with_note(moved, quota.and_then(|q| q.answer(&session_id)))
+            } else {
+                answer
+            };
             match answer {
                 Some(answer) => {
                     reply_with(&mut stream, 200, &answer.to_string()).await;
