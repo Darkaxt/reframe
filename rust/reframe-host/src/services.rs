@@ -13,10 +13,12 @@ use reframe_services::adoption::{adopted_client, Hashes};
 use reframe_services::state::{StateError, StateFiles};
 use reframe_services::{launch, quota, spawn_plan, usage, usage_feed};
 use reframe_transcripts::overview::{self, Config as OverviewConfig, Home, OffsetFn, Overview};
+use reframe_transcripts::usage_ledger::{now_unix_sec, LedgerConfig, UsageLedger, LEDGER_FILE};
 use serde_json::{json, Value};
 
 use crate::jobs::Jobs;
 use crate::limit::Limit;
+use crate::quota_usage;
 use crate::transcripts::{SvcError, Work};
 
 /// The services and the version of each the welcome advertises.
@@ -25,7 +27,7 @@ pub const SERVICES: [(&str, u32); 8] = [
     ("clients", 1),
     ("launch", 5),
     ("state", 1),
-    ("overview", 1),
+    ("overview", 2),
     ("cleanup", 1),
     ("wsl", 2),
     ("history", 1),
@@ -44,6 +46,8 @@ pub struct Services {
     saves: Limit,
     /// The Overview's activity index: its worker thread runs in background mode from the first `configure` on.
     overview: Overview,
+    /// Per-hour, per-thread, per-model quota usage ledger (U1–U10).
+    usage_ledger: UsageLedger,
     /// `cleanup`, `wsl` and `history` (jobs.rs).
     jobs: Jobs,
     /// The profile's quota.json (reframe_services::usage).
@@ -66,6 +70,7 @@ fn text(params: &Value, key: &str) -> Result<String, SvcError> {
 
 impl Services {
     pub fn new(quota_file: PathBuf) -> Self {
+        let profile_dir = quota_file.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
         Self {
             hashes: Arc::new(Hashes::default()),
             state: Arc::new(StateFiles::default()),
@@ -75,6 +80,7 @@ impl Services {
             overview: Overview::new(Box::new(OffsetFn(reframe_conpty::local_offset_minutes)), || {
                 reframe_conpty::background_thread();
             }),
+            usage_ledger: quota_usage::new_ledger(profile_dir),
             jobs: Jobs::default(),
             quota_file,
         }
@@ -83,6 +89,11 @@ impl Services {
     /// Whether any session is busy: the Overview indexer waits while one is.
     pub fn set_busy(&self, busy: bool) {
         self.overview.set_busy(busy);
+    }
+
+    /// Queues a non-blocking usage ledger refresh for one thread (U5).
+    pub fn refresh_session(&self, conversation_id: String) {
+        self.usage_ledger.refresh_session(conversation_id);
     }
 
     /// Starts a request's work, which answers through `answer`.
@@ -184,8 +195,28 @@ impl Services {
             ("overview", "configure") => {
                 let config = overview_config(params)?;
                 let index = self.overview.clone();
+                let ledger = self.usage_ledger.clone();
+                let ledger_cfg = LedgerConfig {
+                    ledger_file: config.cache_file.with_file_name(LEDGER_FILE),
+                    agy_home: quota_usage::resolve_agy_home(&config.homes),
+                    homes: config.homes.clone(),
+                };
                 // Off the host's task: a new configuration loads its cache file.
-                Box::new(move || Ok(json!(index.configure(config))))
+                Box::new(move || {
+                    ledger.configure(ledger_cfg);
+                    Ok(json!(index.configure(config)))
+                })
+            }
+            ("overview", "usage") => {
+                let hours = quota_usage::parse_hours(params).map_err(bad)?;
+                let ledger = self.usage_ledger.clone();
+                let quota_file = self.quota_file.clone();
+                let profile_dir = quota_file.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                Box::new(move || {
+                    let readings = quota_usage::load_quota_readings(&quota_file);
+                    let threads = quota_usage::load_threads(&profile_dir);
+                    Ok(ledger.query_usage(hours, &readings, &threads, now_unix_sec()))
+                })
             }
             ("overview", method @ ("summary" | "threads" | "breakdown" | "timeline" | "status")) => {
                 let index = self.overview.clone();

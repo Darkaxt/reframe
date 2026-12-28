@@ -52,6 +52,7 @@ const OBSERVER_METHODS: &[&str] = &[
     "overview.breakdown",
     "overview.timeline",
     "overview.status",
+    "overview.usage",
 ];
 
 fn now_ms() -> f64 {
@@ -188,6 +189,22 @@ impl Session {
             Lifecycle::Running(_) => None,
             Lifecycle::Exited { code } => Some(code),
         }
+    }
+
+    fn conversation_id(&self) -> Option<String> {
+        let meta_id = |path: &[&str]| {
+            let mut v = self.meta.as_ref()?;
+            for key in path {
+                v = v.get(key)?;
+            }
+            v.as_str().filter(|id| !id.is_empty()).map(str::to_string)
+        };
+        self.tracker
+            .as_ref()
+            .and_then(|t| t.claude_session_id().map(str::to_string))
+            .or_else(|| self.hook_claude_id.clone())
+            .or_else(|| meta_id(&["launched", "claudeSessionId"]))
+            .or_else(|| meta_id(&["wsl", "claudeSessionId"]))
     }
 }
 
@@ -522,21 +539,7 @@ impl Host {
                 if let Some(meta) = &s.meta {
                     entry["meta"] = meta.clone();
                 }
-                let meta_id = |path: &[&str]| {
-                    let mut v = s.meta.as_ref()?;
-                    for key in path {
-                        v = v.get(key)?;
-                    }
-                    v.as_str().filter(|id| !id.is_empty()).map(str::to_string)
-                };
-                let claude_id = s
-                    .tracker
-                    .as_ref()
-                    .and_then(|t| t.claude_session_id().map(str::to_string))
-                    .or_else(|| s.hook_claude_id.clone())
-                    .or_else(|| meta_id(&["launched", "claudeSessionId"]))
-                    .or_else(|| meta_id(&["wsl", "claudeSessionId"]));
-                if let Some(id) = claude_id {
+                if let Some(id) = s.conversation_id() {
                     entry["claudeSessionId"] = json!(id);
                 }
                 entry
@@ -923,13 +926,21 @@ impl Host {
         };
         session.lifecycle = Lifecycle::Exited { code };
         let update = session.tracker.as_mut().and_then(Tracker::exited);
-        let (id, instance, pid, views) = (session.id.clone(), session.instance, session.pid, session.views.clone());
+        let (id, instance, pid, views, cid) = (
+            session.id.clone(),
+            session.instance,
+            session.pid,
+            session.views.clone(),
+            session.conversation_id(),
+        );
         for key in views {
             self.send_view(key, json!({ "type": "exit", "exitCode": code }));
         }
         self.broadcast(json!({ "type": "exit", "sessionId": id, "instance": instance, "pid": pid, "exitCode": code }));
         if let Some(update) = update {
             self.status_changed(serial, update);
+        } else if let Some(cid) = cid {
+            self.services.refresh_session(cid);
         }
         self.write_descriptor();
     }
@@ -1100,11 +1111,17 @@ impl Host {
             }
         }
         let data = update_json(&session.id, session.instance, &update, revision);
+        let refresh = matches!(update.status, Status::Idle | Status::Ended)
+            .then(|| session.conversation_id())
+            .flatten();
         let busy = self
             .sessions
             .iter()
             .any(|s| s.tracker.as_ref().is_some_and(|t| t.status() == Status::Busy));
         self.services.set_busy(busy);
+        if let Some(cid) = refresh {
+            self.services.refresh_session(cid);
+        }
         self.broadcast(json!({ "type": "svc-event", "service": SESSIONS, "event": "status", "data": data }));
     }
 

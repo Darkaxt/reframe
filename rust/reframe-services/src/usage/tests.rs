@@ -332,3 +332,32 @@ fn the_note_gives_each_provider_s_current_windows() {
     // Nothing current at all: no note.
     assert!(note(&summary(&load(Path::new("missing")), NOW)).is_none());
 }
+
+#[test]
+fn history_records_changes_detects_resets_and_prunes_after_35_days() {
+    let mut store = load(Path::new("missing"));
+    let reset1 = NOW + 7.0 * 86_400.0;
+    // First reading is recorded.
+    ingest_codex(&mut store, &codex_answer(10.0, reset1), NOW).unwrap();
+    // Same used share and reset: not duplicated in history.
+    ingest_codex(&mut store, &codex_answer(10.0, reset1), NOW + 60.0).unwrap();
+    assert_eq!(window_history(&store, "codex", "codex:10080").len(), 1);
+    // Used share increases: recorded.
+    ingest_codex(&mut store, &codex_answer(25.0, reset1), NOW + 120.0).unwrap();
+    // Early reset (used fell): recorded and detected as reset.
+    ingest_codex(&mut store, &codex_answer(2.0, reset1), NOW + 180.0).unwrap();
+    // Scheduled reset with same used share (reset jumped > 1h): recorded and detected as reset.
+    let reset2 = reset1 + 7.0 * 86_400.0;
+    ingest_codex(&mut store, &codex_answer(2.0, reset2), NOW + 240.0).unwrap();
+    let hist = window_history(&store, "codex", "codex:10080");
+    assert_eq!(hist.len(), 4);
+    assert!(!is_reset(&hist[0], &hist[1]));
+    assert!(is_reset(&hist[1], &hist[2]));
+    assert!(is_reset(&hist[2], &hist[3]));
+    // 36 days later: older readings are pruned.
+    let later = NOW + 36.0 * 86_400.0;
+    ingest_codex(&mut store, &codex_answer(5.0, later + 86_400.0), later).unwrap();
+    let pruned = window_history(&store, "codex", "codex:10080");
+    assert_eq!(pruned.len(), 1);
+    assert_eq!(pruned[0].used, 5.0);
+}

@@ -16,6 +16,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
+pub mod sqlite;
 mod usage;
 pub use usage::{GpuCounters, JobUsage, ProcessUsage};
 
