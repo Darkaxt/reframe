@@ -26,9 +26,12 @@ public class StageBoardTests
 
         Assert.Equal(StagePhase.Blocked, StageBoard.ParseThread(Record("\"open\":true,\"blocked\":true,\"owner_epoch\":1"))!.Phase);
         // Finished: shown as done, and never as out of date.
-        var done = StageBoard.ParseThread(Record($"\"open\":false,\"owner_epoch\":1,\"updated_ms\":{ms}"))!;
+        var done = StageBoard.ParseThread(Record($"\"open\":false,\"closed\":true,\"owner_epoch\":1,\"updated_ms\":{ms}"))!;
         Assert.Equal(StagePhase.Done, done.Phase);
         Assert.Null(done.Stale(updated.AddDays(9)));
+        // Neither open nor closed as completed: GitHub never confirmed it, or it can no longer be used.
+        Assert.Null(StageBoard.ParseThread(Record($"\"open\":false,\"owner_epoch\":1,\"updated_ms\":{ms}")));
+        Assert.Null(StageBoard.ParseThread(Record("\"open\":false,\"closed\":false,\"owner_epoch\":1")));
         // Handed over, without a stage, half written.
         Assert.Null(StageBoard.ParseThread(Record("\"open\":false,\"owner_epoch\":0")));
         Assert.Null(StageBoard.ParseThread("""{"issue":"","owner_epoch":1}"""));

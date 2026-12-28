@@ -113,7 +113,7 @@ public sealed partial class DiskPane
         var made = folder.CreatedUtc == DateTime.MinValue ? "" : " on " + folder.CreatedUtc.ToLocalTime().ToString(folder.CreatedUtc.Year == DateTime.UtcNow.Year ? "d MMM" : "d MMM yyyy", CultureInfo.InvariantCulture);
         parts.Add(folder.ThreadId is null ? "maker unknown" + (made.Length > 0 ? ", made" + made : "")
             : $"made by {folder.ThreadName ?? "a deleted thread"}{(folder.Project is { Length: > 0 } project ? " for " + project : "")}{made}");
-        parts.Add("untouched " + Untouched(folder.NewestUtc));
+        parts.Add(Untouched(folder.NewestUtc));
         return string.Join(" · ", parts);
     }
 

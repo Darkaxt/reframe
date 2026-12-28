@@ -179,7 +179,7 @@ public sealed partial class DiskPane : Border
             foreach (var group in thread.Files)
                 places.Children.Add(Row(group.Path, $"{group.Name}{(group.Files > 1 ? $" · {group.Files} files" : "")}{MovedDetail(group)}", ThreadFiles.Bytes(group.Bytes)));
             foreach (var folder in thread.Scratch)
-                places.Children.Add(Row(folder.Path, $"Temp folder · untouched {Untouched(folder.NewestUtc)}{(folder.State == FolderState.Disposable ? "" : " · " + StateWord(folder.State).ToLowerInvariant())}", ThreadFiles.Bytes(folder.Bytes)));
+                places.Children.Add(Row(folder.Path, $"Temp folder · {Untouched(folder.NewestUtc)}{(folder.State == FolderState.Disposable ? "" : " · " + StateWord(folder.State).ToLowerInvariant())}", ThreadFiles.Bytes(folder.Bytes)));
             if (CanShow(id) && thread.Thread.Lifecycle == "open")
             {
                 var show = new Button { Style = S("ToolbarButton"), Content = new TextBlock { Text = "Show thread", Style = S("Text12") }, Padding = new Thickness(10, 3, 10, 3), HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(0, 6, 0, 0) };
@@ -296,9 +296,10 @@ public sealed partial class DiskPane : Border
         return row;
     }
 
-    static string Untouched(DateTime newestUtc)
+    static string Untouched(DateTime? newestUtc)
     {
-        var days = (DateTime.UtcNow - newestUtc).TotalDays;
-        return days < 1 ? "today" : string.Create(CultureInfo.InvariantCulture, $"{Math.Floor(days):0} d");
+        if (newestUtc is not { } newest) return "last write not known";
+        var days = (DateTime.UtcNow - newest).TotalDays;
+        return days < 1 ? "untouched today" : string.Create(CultureInfo.InvariantCulture, $"untouched {Math.Floor(days):0} d");
     }
 }

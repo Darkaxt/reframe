@@ -20,7 +20,7 @@ use crate::audit::{self, field};
 use crate::tasks::{self, Tasks};
 
 use self::format::{FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT, POINTERS_LIMIT};
-use self::role::{Role, ThreadIdentity};
+use self::role::ThreadIdentity;
 use self::skills::{AttachedStatus, SkillDoc, SkillRoots};
 use self::transcript::{ClaudeSnapshot, Seed, SkillCopy, SEED_READ_LIMIT, TAIL_READ_LIMIT};
 

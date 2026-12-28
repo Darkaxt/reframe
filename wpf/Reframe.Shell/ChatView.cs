@@ -86,6 +86,7 @@ sealed partial class ChatView : Border
         DockPanel.SetDock(progress, Dock.Top);
         layout.Children.Add(progress);
         progress.Click += (_, _) => OpenStage(progress);
+        progress.SizeChanged += (_, _) => FitProgress();
         (earlier, later, latest) = BuildPaging();
         workingLine.Margin = new Thickness(0, 6, 0, 6);
         workingLine.Visibility = note.Visibility = Visibility.Collapsed;

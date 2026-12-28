@@ -34,10 +34,21 @@ function Get-SampledHandle($row){
  try{$started=$h.StartTime}catch{return}
  if($started -and (Get-Microseconds $started) -eq (Get-Microseconds $row.CreationDate)){$h}
 }
+# A row without a path is of a process that was ending (or starting) while the list was made. True once it is gone; what it
+# started itself is still looked at.
+function Test-Ended($row){
+ $h=Get-Process -Id $row.ProcessId -ErrorAction SilentlyContinue
+ if(-not $h){return $true}
+ try{
+  if($row.CreationDate -and (Get-Microseconds $h.StartTime) -ne (Get-Microseconds $row.CreationDate)){return $true}
+  return $h.WaitForExit(5000)
+ }catch{return $false}
+}
 function Stop-Unknown($child){$parent=$processes|Where-Object {$_.ProcessId -eq $child.ParentProcessId}|Select-Object -First 1;throw "Unknown owned child $($child.Name) $($child.ProcessId) at $($child.ExecutablePath), started by $(if($parent){$parent.Name}else{'?'}) $($child.ParentProcessId); inspect its lifecycle first."}
 do {
  $children=@($processes|Where-Object {$_.ParentProcessId -in $ids -and $_.ProcessId -notin $ids -and $_.ProcessId -notin $hosts})
  foreach($child in $children){
+  if(-not $child.ExecutablePath -and (Test-Ended $child)){$ids+=$child.ProcessId;continue}
   # A child of the wake-up check (below) may only be its console host: the system conhost.exe Windows starts for a console
   # program, even a windowless one, started after it (an older one holds a reused parent id). Any other child is refused,
   # before the exemptions below.

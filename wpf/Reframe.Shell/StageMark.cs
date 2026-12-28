@@ -20,8 +20,8 @@ public sealed class StageMark : Button
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
     static Style S(string key) => (Style)Application.Current.FindResource(key);
 
-    /// <summary>Below these header widths an active stage loses its word, then the name goes; the icon and the count stay.</summary>
-    const double WordFrom = 460, NameFrom = 420;
+    /// <summary>Below this header width an active stage loses its word; its icon, its count and a short name stay.</summary>
+    const double WordFrom = 460;
 
     readonly string file;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -34,7 +34,7 @@ public sealed class StageMark : Button
     DateTime written = DateTime.MinValue;
     ThreadStage? stage;
     string shown = "";
-    bool wide = true, named = true;
+    bool wide = true;
 
     public StageMark(string file)
     {
@@ -75,8 +75,8 @@ public sealed class StageMark : Button
     /// <summary>The header's width: the name gives way first, the count stays.</summary>
     public void FitTo(double header)
     {
-        (wide, named) = (header >= WordFrom, header >= NameFrom);
-        name.MaxWidth = Math.Clamp(header * 0.18, 60, 220);
+        wide = header >= WordFrom;
+        name.MaxWidth = Math.Clamp(header * 0.18, 48, 220);
         ShowParts();
     }
 
@@ -121,7 +121,7 @@ public sealed class StageMark : Button
         ToolTip = line;
         AutomationProperties.SetName(this, line);
         ShowParts();
-        if (detail is { IsOpen: true }) ((Border)detail.Child).Child = Detail(next, now);
+        if (detail is { IsOpen: true }) ((ScrollViewer)((Border)detail.Child).Child).Content = Detail(next, now);
     }
 
     /// <summary>Shown while there is a stage and the chat view does not show it.</summary>
@@ -130,7 +130,6 @@ public sealed class StageMark : Button
     void ShowParts()
     {
         static Visibility If(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
-        name.Visibility = If(named);
         // An active stage is told by its icon alone where space is short; anything else keeps its word.
         word.Visibility = If(wide || stage is { Count: null } || word.Text != nameof(StagePhase.Active));
         count.Visibility = If(count.Text.Length > 0);
@@ -149,13 +148,19 @@ public sealed class StageMark : Button
     /// <summary>Opens a stage's detail below <paramref name="target"/>; it closes at a click elsewhere or Escape.</summary>
     public static Popup OpenDetail(UIElement target, ThreadStage stage)
     {
+        // Its texts can be long: all of it scrolls, in a popup that fits on the screen.
+        var scroll = new ScrollViewer
+        {
+            Content = Detail(stage, DateTimeOffset.UtcNow), VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = true, Padding = new Thickness(0, 0, 8, 0),
+            MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 160, 200, 620),
+        };
+        AutomationProperties.SetName(scroll, "Stage detail");
         var frame = new Border
         {
             Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(16, 14, 16, 14), Width = 480, Child = Detail(stage, DateTimeOffset.UtcNow),
+            Padding = new Thickness(16, 14, 16, 14), Width = 480, Child = scroll,
         };
         TextElement.SetForeground(frame, B("textBrush"));
-        AutomationProperties.SetName(frame, "Stage detail");
         var popup = new Popup
         {
             PlacementTarget = target, Placement = PlacementMode.Bottom, VerticalOffset = 4, StaysOpen = false, AllowsTransparency = true, Child = frame,
@@ -212,7 +217,8 @@ public sealed class StageMark : Button
 
         if (stage.Criteria.Count > 0)
         {
-            var list = new StackPanel { Margin = new Thickness(0, 0, 8, 0) };
+            var list = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
+            AutomationProperties.SetName(list, "Criteria");
             foreach (var criterion in stage.Criteria)
             {
                 var row = new DockPanel { Margin = new Thickness(0, 0, 0, 6) };
@@ -229,12 +235,7 @@ public sealed class StageMark : Button
                 });
                 list.Children.Add(row);
             }
-            var scroll = new ScrollViewer
-            {
-                Content = list, MaxHeight = 280, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Margin = new Thickness(0, 12, 0, 0), Focusable = true,
-            };
-            AutomationProperties.SetName(scroll, "Criteria");
-            body.Children.Add(scroll);
+            body.Children.Add(list);
         }
 
         if (StageBoard.IsGitHubUrl(stage.Url))

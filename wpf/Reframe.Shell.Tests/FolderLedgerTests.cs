@@ -39,7 +39,9 @@ public sealed class FolderLedgerTests : IDisposable
     }.ToJsonString());
 
     /// <summary>An index that answers from the disk, as the installed one would.</summary>
-    FolderIndex Index() => new(args =>
+    static FolderIndex Index() => new(Answer);
+
+    static string Answer(IReadOnlyList<string> args)
     {
         long Size(string folder) => new DirectoryInfo(folder).EnumerateFiles("*", SearchOption.AllDirectories).Sum(f => f.Length);
         if (args[0] == "sizes") return $"{args[1]}\t{Size(args[1])}\t3 files, 2 folders\n";
@@ -55,7 +57,7 @@ public sealed class FolderLedgerTests : IDisposable
                 ["path"] = h.Info.FullName, ["size"] = h.Size, ["created"] = h.Info.CreationTimeUtc.ToFileTimeUtc(), ["modified"] = h.Info.LastWriteTimeUtc.ToFileTimeUtc(),
             }).ToArray()),
         }.ToJsonString();
-    });
+    }
 
     static DiskThreadInfo Thread(string id, string lifecycle = "open") => new(id, "", "Thread " + id, lifecycle, null, @"C:\work");
 
@@ -90,6 +92,30 @@ public sealed class FolderLedgerTests : IDisposable
         // A drive the index does not have, or an index that fails: walked too.
         foreach (var answer in new[] { """{"ok":true,"hits":[]}""", "", null })
             Assert.Equal(3, FolderLedger.Read(places, [Thread("s1")], Now, new FolderIndex(_ => answer)).Folders.Count);
+    }
+
+    [Fact]
+    public void An_index_that_stops_answering_leaves_ages_unknown_and_is_not_asked_again()
+    {
+        var mine = Folder(temp, "mine", 10, untouchedDays: 20);
+        for (var n = 0; n < 12; n++) Folder(temp, "found" + n, 1, untouchedDays: 20);
+        Records((mine, "s1", Now.AddDays(-20)));
+        // It lists the folders, then fails: no answer, or a hit from elsewhere.
+        foreach (var bad in new[] { null, """{"ok":true,"hits":[{"path":"C:\\elsewhere\\f.bin","modified":134000000000000000}]}""" })
+        {
+            var asked = 0;
+            var ledger = FolderLedger.Read(places with { Roots = [temp] }, [Thread("s1")], Now, new FolderIndex(args =>
+            {
+                if (args[0] == "query" && args[1].StartsWith("folder:", StringComparison.Ordinal)) return Answer(args);
+                Interlocked.Increment(ref asked);
+                return bad;
+            }));
+            Assert.InRange(asked, 1, 4); // those asked at the same time
+            Assert.Equal((13, FolderState.Forgotten), (ledger.Folders.Count, ledger.Folders.Single(f => f.ThreadId == "s1").State));
+            Assert.All(ledger.Folders.Where(f => f.ThreadId is null), f => Assert.Equal((null, FolderState.Disposable), (f.NewestUtc, f.State)));
+            Assert.Null(Assert.Single(ledger.Roots).Bytes);
+            Assert.DoesNotContain("found", string.Concat(TempCleanup.Round(ledger, new HashSet<string> { "s1" }, "m", Now).Select(r => r.Message)));
+        }
     }
 
     [Fact]
@@ -143,6 +169,71 @@ public sealed class FolderLedgerTests : IDisposable
         Assert.Equal(0, FolderKinds.Newer("x264-1", names));
         Assert.Equal(2, FolderKinds.Newer("log-2026-12-01", names));
         Assert.Equal(0, FolderKinds.Newer("app-0.9.9-debug", names));
+    }
+
+    [Theory]
+    // However a date is written.
+    [InlineData("log-20270101", "log-2027-02-01", true)]
+    [InlineData("log-2027_01_01", "log-20270101", false)]
+    [InlineData("log-20270101-0900", "log-2027-01-01_10-30", true)]
+    // The time is in one name only.
+    [InlineData("log-20270101", "log-20270101-0900", false)]
+    // A number that is no version of it, or several of which none stands out.
+    [InlineData("build-32-1.0", "build-64-1.0", false)]
+    [InlineData("build-32-1.0", "build-32-1.1", true)]
+    [InlineData("run-1-2", "run-1-3", false)]
+    [InlineData("app-1.0-20270101", "app-1.1-20270201", false)]
+    [InlineData("app-2026-13-45", "app-2026-14-45", false)]
+    [InlineData("app-20271399", "app-20271400", true)]
+    [InlineData("app-5", "app-20270101", false)]
+    [InlineData("app-1.0", "app-v1.0.0", false)]
+    [InlineData("app-1.9a", "app-2.9a", false)]
+    [InlineData("app-99", "app-100", true)]
+    public void One_folder_is_newer_than_another_only_when_their_names_say_so(string name, string other, bool newer) =>
+        Assert.Equal(newer ? 1 : 0, FolderKinds.Newer(name, [name, other]));
+
+    [Theory]
+    [InlineData("v1.2.0", new[] { "v1.2.0", "1.2.0" })]
+    [InlineData("1.2.0", new[] { "1.2.0", "v1.2.0" })]
+    [InlineData("V1.2.0-RC1", new[] { "V1.2.0-RC1", "v1.2.0-RC1", "1.2.0-RC1" })]
+    [InlineData("vv1", new string[0])]
+    [InlineData("v", new string[0])]
+    [InlineData("next", new string[0])]
+    [InlineData("1.2/..", new string[0])]
+    public void A_release_is_asked_for_by_the_tags_it_may_have(string version, string[] tags) => Assert.Equal(tags, FolderReleases.Tags(version));
+
+    [Theory]
+    [InlineData("https://github.com/acme/alpha.git", true)]
+    [InlineData("https://token@github.com/acme/alpha", true)]
+    [InlineData("ssh://git@github.com:22/acme/alpha.git", true)]
+    [InlineData("git@github.com:acme/alpha.git", true)]
+    [InlineData("https://notgithub.com/acme/alpha.git", false)]
+    [InlineData("https://example.com/github.com/acme/alpha", false)]
+    [InlineData("git@example.com:github.com/acme/alpha", false)]
+    [InlineData("https://github.com.example.com/acme/alpha", false)]
+    public void Only_a_checkout_from_GitHub_itself_has_a_repository(string origin, bool there)
+    {
+        var git = Directory.CreateDirectory(Path.Combine(Folder(projects, "checkout", 1), ".git")).FullName;
+        File.WriteAllText(Path.Combine(git, "config"), $"[remote \"origin\"]\n\turl = {origin}\n");
+        Assert.Equal(there ? "acme/alpha" : null, FolderReleases.Repository(Path.Combine(projects.Path, "checkout")));
+    }
+
+    [Fact]
+    public void A_root_whose_size_was_not_known_has_no_growth_and_an_empty_one_does()
+    {
+        var grows = Folder(projects, "grows", 100);
+        FolderIndex Unsized() => new(args => args[0] == "sizes" ? $"{args[1]}\t(not indexed)\n" : Answer(args));
+        FolderSizes.Add(places.Sizes, FolderLedger.Read(places, [], Now, Unsized()), Now.AddDays(-7));
+        var week = Assert.Single(FolderSizes.Load(places.Sizes));
+        Assert.Equal(2, week.Roots.Values.Count(v => v is null));
+        File.WriteAllBytes(Path.Combine(grows, "more.bin"), new byte[50]);
+        var ledger = FolderLedger.Read(places, [], Now, Index());
+        Assert.Equal((50L, null), (Assert.Single(ledger.Folders).Growth, ledger.Roots.Single(r => r.Root == projects).Growth));
+
+        File.Delete(places.Sizes);
+        FolderSizes.Add(places.Sizes, FolderLedger.Read(places, [], Now, Index()), Now.AddDays(-7));
+        Folder(temp, "first", 30);
+        Assert.Equal(30, FolderLedger.Read(places, [], Now, Index()).Roots.Single(r => r.Root == temp).Growth); // from nothing
     }
 
     [Fact]

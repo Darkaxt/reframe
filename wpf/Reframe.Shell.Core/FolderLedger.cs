@@ -35,10 +35,11 @@ public enum FolderState
 /// <summary>One folder directly under a root.</summary>
 /// <param name="ThreadId">Who made it; null when nobody knows.</param>
 /// <param name="ThreadName">That thread's name; null when it is no longer in Reframe.</param>
+/// <param name="NewestUtc">Its last write; null when that is not known (the index did not answer and nobody recorded it).</param>
 /// <param name="End">When it may go, in words.</param>
 /// <param name="Growth">Bytes more (or fewer) than at <see cref="LedgerReport.ComparedWith"/>; null when it was not measured then.</param>
 public sealed record LedgerFolder(string Path, LedgerRoot Root, string? ThreadId, string? ThreadName, string? Project, DateTime CreatedUtc,
-    long Bytes, DateTime NewestUtc, FolderTerm Term, FolderState State, string End, long? Growth)
+    long Bytes, DateTime? NewestUtc, FolderTerm Term, FolderState State, string End, long? Growth)
 {
     public bool Forgotten => State == FolderState.Forgotten;
     public bool Kept => State == FolderState.Kept;
@@ -81,47 +82,56 @@ public static class FolderLedger
         var before = FolderSizes.Before(FolderSizes.Load(places.Sizes), now);
         var folders = new List<LedgerFolder>();
         var roots = new List<LedgerRootSize>();
+        // An index that failed to answer once is not asked for the next folder: each may take it as long as it may take at most.
+        var asks = index is not null;
         foreach (var root in places.Roots)
         {
             if (!Directory.Exists(root.Path)) continue;
             var recorded = makers.Where(m => Same(Path.GetDirectoryName(m.Key), root.Path)).ToDictionary(m => m.Key, m => m.Value, StringComparer.OrdinalIgnoreCase);
             var (children, listed) = Children(root, recorded.Keys, index);
-            var measured = before is not null && before.Roots.TryGetValue(root.Path, out var was) ? was : (long?)null;
+            long? was = null;
+            var measured = before is not null && before.Roots.TryGetValue(root.Path, out was);
             // Newest writes are asked for one folder at a time: a few at once, as most of the time is waiting.
             folders.AddRange(children.AsParallel().AsOrdered().WithDegreeOfParallelism(4).Select(child =>
             {
-                var newest = child.NewestUtc ?? DateTime.MinValue;
-                if (child.NewestUtc is null)
+                var maker = recorded.GetValueOrDefault(child.Path);
+                var newest = child.NewestUtc;
+                if (newest is null && Volatile.Read(ref asks))
                 {
-                    newest = Directory.GetLastWriteTimeUtc(child.Path);
-                    if (index?.NewestFile(child.Path) is { } file && file > newest) newest = file;
+                    if (index!.NewestFile(child.Path, out var file))
+                    {
+                        var own = Directory.GetLastWriteTimeUtc(child.Path);
+                        newest = file > own ? file : own;
+                    }
+                    else Volatile.Write(ref asks, false);
                 }
+                // As without an index: the recorded ones are walked. Of any other the age stays unknown.
+                if (newest is null && maker is not null) newest = ThreadFiles.Walk(child.Path).NewestUtc;
                 // A copied file may carry a time that has not come yet.
                 if (newest > now.UtcDateTime) newest = now.UtcDateTime;
-                var maker = recorded.GetValueOrDefault(child.Path);
                 if (maker is { At: { } at } && !root.Temp && child.CreatedUtc - at.UtcDateTime > MadeWithin) maker = null;
                 var thread = maker is null ? null : known.GetValueOrDefault(maker.Thread);
-                var term = Directory.Exists(child.Path) ? FolderTerm.Read(child.Path) : FolderTerm.None;
+                var term = FolderTerm.Read(child.Path);
                 var (end, over) = End(term, root, child.Path, now, published);
                 var state = term.Kind != TermKind.None ? over ? FolderState.Expired : FolderState.Kept
                     : !root.Temp ? FolderState.Undeclared
                     // Nobody's: as an open thread's, whose folder is given the longest.
-                    : ThreadDisk.Forgotten(maker is null ? "open" : thread?.Lifecycle, newest, now) ? FolderState.Forgotten : FolderState.Disposable;
-                long? growth = measured is null ? null
+                    : newest is { } touched && ThreadDisk.Forgotten(maker is null ? "open" : thread?.Lifecycle, touched, now) ? FolderState.Forgotten : FolderState.Disposable;
+                long? growth = !measured ? null
                     : before!.Folders.TryGetValue(child.Path, out var bytes) ? child.Bytes - bytes
                     : child.CreatedUtc > before.At.UtcDateTime ? child.Bytes : null;
                 return new LedgerFolder(child.Path, root, maker?.Thread, thread?.Name, maker?.Project ?? thread?.Folder, child.CreatedUtc,
                     child.Bytes, newest, term, state, end, growth);
             }));
-            var whole = listed ? index?.Size(root.Path) : null;
-            // 0: it could not be measured as a whole then.
-            roots.Add(new LedgerRootSize(root, whole, measured > 0 ? whole - measured : null, listed));
+            var whole = listed && asks ? index!.Size(root.Path) : null;
+            roots.Add(new LedgerRootSize(root, whole, whole - was, listed));
         }
         return new LedgerReport([.. folders.OrderBy(f => f.State is FolderState.Kept ? FolderState.Disposable : f.State).ThenByDescending(f => f.Bytes)], roots, before?.At);
     }
 
     /// <summary>The folders under a root: all of them from the index, or the recorded ones walked. A recorded entry the
-    /// index does not list is walked too: made a moment ago, or a file directly in a Temp root.</summary>
+    /// index does not list is walked too: made a moment ago. The guard also records files directly in a Temp root: they are
+    /// no folders.</summary>
     static (List<Child> Children, bool Listed) Children(LedgerRoot root, IEnumerable<string> recorded, FolderIndex? index)
     {
         var listed = index?.Children(root.Path);
@@ -131,9 +141,9 @@ public static class FolderLedger
         var there = children.Select(c => c.Path).ToHashSet(StringComparer.OrdinalIgnoreCase);
         foreach (var path in recorded.Where(p => Listed(p) && !there.Contains(p)))
         {
-            if (!Directory.Exists(path) && !(root.Temp && File.Exists(path))) continue;
+            if (!Directory.Exists(path)) continue;
             var (bytes, _, newest) = ThreadFiles.Walk(path);
-            children.Add(new Child(path, bytes, File.GetCreationTimeUtc(path), newest));
+            children.Add(new Child(path, bytes, Directory.GetCreationTimeUtc(path), newest));
         }
         return (children, listed is not null);
     }
@@ -153,6 +163,7 @@ public static class FolderLedger
                 var over = DateOnly.FromDateTime(now.LocalDateTime) > term.Date;
                 return ($"until {term.Date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)}", over);
             case TermKind.Release:
+                if (FolderReleases.Tags(term.Version).Count == 0) return ($"until release {term.Version}, which is no version", false);
                 if (FolderReleases.Repository(path) is not { } repo) return ($"until release {term.Version}, but it is no checkout of a GitHub repository", false);
                 return published?.Invoke(repo, term.Version) switch
                 {
@@ -222,8 +233,9 @@ public static class FolderLedger
     }
 }
 
-/// <summary>One week's sizes, by path.</summary>
-public sealed record SizeWeek(DateTimeOffset At, IReadOnlyDictionary<string, long> Folders, IReadOnlyDictionary<string, long> Roots);
+/// <summary>One week's sizes, by path. A root's is null when it was measured but its whole size was not known: its folders
+/// can be compared.</summary>
+public sealed record SizeWeek(DateTimeOffset At, IReadOnlyDictionary<string, long> Folders, IReadOnlyDictionary<string, long?> Roots);
 
 /// <summary>The sizes of the ledger's folders and roots, taken once a week and kept for eight, so that growth can be shown.</summary>
 public static class FolderSizes
@@ -239,7 +251,8 @@ public static class FolderSizes
         try
         {
             if (!File.Exists(file) || JsonNode.Parse(File.ReadAllText(file))?["weeks"] is not JsonArray weeks) return [];
-            return [.. weeks.OfType<JsonObject>().Select(w => new SizeWeek(w["at"]!.GetValue<DateTimeOffset>(), Sizes(w["folders"]), Sizes(w["roots"]))).OrderBy(w => w.At)];
+            return [.. weeks.OfType<JsonObject>().Select(w => new SizeWeek(w["at"]!.GetValue<DateTimeOffset>(),
+                Sizes(w["folders"], n => n!.GetValue<long>()), Sizes(w["roots"], n => n?.GetValue<long>()))).OrderBy(w => w.At)];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException or FormatException or NullReferenceException)
         {
@@ -247,10 +260,10 @@ public static class FolderSizes
         }
     }
 
-    static Dictionary<string, long> Sizes(JsonNode? node)
+    static Dictionary<string, T> Sizes<T>(JsonNode? node, Func<JsonNode?, T> read)
     {
-        var sizes = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (path, bytes) in node as JsonObject ?? new JsonObject()) sizes[path] = bytes!.GetValue<long>();
+        var sizes = new Dictionary<string, T>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (path, bytes) in node as JsonObject ?? new JsonObject()) sizes[path] = read(bytes);
         return sizes;
     }
 
@@ -262,10 +275,9 @@ public static class FolderSizes
 
     public static void Add(string file, LedgerReport report, DateTimeOffset now)
     {
-        static JsonObject Object(IEnumerable<KeyValuePair<string, long>> sizes) => new(sizes.Select(s => KeyValuePair.Create(s.Key, (JsonNode?)s.Value)));
+        static JsonObject Object<T>(IEnumerable<KeyValuePair<string, T>> sizes) => new(sizes.Select(s => KeyValuePair.Create(s.Key, (JsonNode?)JsonValue.Create(s.Value))));
         var week = new SizeWeek(now, report.Folders.ToDictionary(f => f.Path, f => f.Bytes),
-            // A root whose whole size is not known is still one that was measured: its folders can be compared.
-            report.Roots.ToDictionary(r => r.Root.Path, r => r.Bytes ?? 0));
+            report.Roots.ToDictionary(r => r.Root.Path, r => r.Bytes));
         var array = new JsonArray(Load(file).TakeLast(Weeks - 1).Append(week)
             .Select(w => (JsonNode?)new JsonObject { ["at"] = w.At, ["folders"] = Object(w.Folders), ["roots"] = Object(w.Roots) }).ToArray());
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);

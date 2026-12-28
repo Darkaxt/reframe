@@ -48,14 +48,14 @@ sealed partial class ChatView
         var calls = CallsOf(model.Items).ToList();
         var stage = thread.Stage();
         var tasks = thread.Scheduled();
-        var changed = calls.Where(c => c.Succeeded && EditTools.Contains(c.Name)).Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
-        var written = calls.Where(c => c.Succeeded && c.Name == "Write").Select(c => c.Summary).Where(s => s.Length > 0).Distinct().ToList();
+        var changed = calls.Where(c => c.Succeeded && EditTools.Contains(c.Name)).Select(c => c.Target).Where(s => s.Length > 0).Distinct().ToList();
+        var written = calls.Where(c => c.Succeeded && c.Name == "Write").Select(c => c.Target).Where(s => s.Length > 0).Distinct().ToList();
         var agents = calls.Where(c => c.Name is "Task" or "Agent").ToList();
-        var sources = calls.Where(c => c.Name is "WebFetch" or "WebSearch" or "Read").Select(c => (c.Name == "WebSearch" ? "search: " : "") + c.Summary)
+        var sources = calls.Where(c => c.Name is "WebFetch" or "WebSearch" or "Read").Select(c => (c.Name == "WebSearch" ? "search: " : "") + c.Target)
             .Where(s => s.Length > 0).Distinct().ToList();
         var signature = string.Join('\u0001', stage?.Title, stage?.Word, stage?.Count, stage?.Next, stage?.WaitingFor) + '\u0002' + string.Join('\u0001', steps) + '\u0002'
             + string.Join('\u0001', tasks) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
-            + '\u0002' + string.Join('\u0001', agents.Select(a => a.Summary + (a.IsPending ? "…" : a.IsError ? "!" : "✓"))) + '\u0002' + string.Join('\u0001', sources) + '\u0002' + string.Join(',', sideAll);
+            + '\u0002' + string.Join('\u0001', agents.Select(a => a.Id + a.Summary + (a.IsPending ? "…" : a.IsError ? "!" : "✓"))) + '\u0002' + string.Join('\u0001', sources) + '\u0002' + string.Join(',', sideAll);
         if (signature == sideSignature) return;
         sideSignature = signature;
         sideRows.Children.Clear();
@@ -87,7 +87,9 @@ sealed partial class ChatView
     sealed record SideRow(string Name, string? Below, string Tip, Action<FrameworkElement>? Do = null, IReadOnlyList<(string, Action)>? Menu = null);
 
     SideRow TaskRow(ChatTask task) => new(task.Name, $"{(task.Watch ? "Watch · " : "")}{task.Schedule} · {task.Next}", "Click to see, change or delete it", at => thread.OpenTask(task.Id, at),
-        [(task.Watch ? "Check now" : "Run now", () => thread.RunTask(task.Id)), (task.Active ? "Pause" : "Resume", () => thread.PauseTask(task.Id))]);
+        // A run that waits is not asked for again; a watch may look at any time.
+        [.. task.Waiting && !task.Watch ? Array.Empty<(string, Action)>() : [(task.Watch ? "Check now" : "Run now", () => thread.RunTask(task.Id))],
+            (task.Active ? "Pause" : "Resume", () => thread.PauseTask(task.Id))]);
 
     /// <summary>A file it touched or a page it read: opened as a link in a message is.</summary>
     SideRow FileRow(string target)
@@ -104,7 +106,8 @@ sealed partial class ChatView
     /// <summary>Goes to the turn a call was made in.</summary>
     void ShowCall(ToolCallItem call)
     {
-        var turn = turns.FindIndex(t => t.Calls.Contains(call));
+        // By its id: an earlier part of the conversation loaded since makes every item anew.
+        var turn = turns.FindIndex(t => t.Calls.Any(c => c == call || (call.Id.Length > 0 && c.Id == call.Id)));
         if (turn < 0) return;
         following = false;
         scroll.ScrollToVerticalOffset(Math.Max(0, scroll.VerticalOffset + Top(turn) - 8));

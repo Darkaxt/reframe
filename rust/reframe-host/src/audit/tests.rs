@@ -507,3 +507,13 @@ fn a_thread_moved_to_the_top_level_is_a_manager_and_no_longer_an_auditor() {
     assert!(ask("a1", &audit).unwrap().starts_with("launch"));
     assert!(ask("m1", &audit).unwrap().starts_with("launch"));
 }
+
+#[test]
+fn a_brief_names_the_auditors_skill_and_repeats_its_rules_only_without_it() {
+    let file = Path::new("C:\\home\\skills\\auditor-role\\SKILL.md");
+    let named = intent("Make it so.", "none", "", Some(file));
+    assert!(named.contains("C:/home/skills/auditor-role/SKILL.md") && named.contains("Make it so."));
+    assert!(!named.contains("is a blocker"));
+    let whole = intent("Make it so.", "none", "", None);
+    assert!(whole.contains("is a blocker") && whole.contains("Make it so."));
+}

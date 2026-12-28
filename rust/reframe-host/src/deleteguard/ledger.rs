@@ -23,6 +23,9 @@ const STORE: &str = "folder-ledger.json";
 /// A record whose folder never came to be is dropped after this long.
 const UNMADE_MS: u64 = 7 * 86_400_000;
 
+/// How long a thread's record of a folder that is not there stands before it is written again.
+const SAME_CALLER_MS: u64 = 3_600_000;
+
 pub(super) struct Ledger {
     /// The host's folder; the profile, with threads.json, is above it.
     dir: PathBuf,
@@ -98,14 +101,21 @@ impl Ledger {
         let mut folders: BTreeMap<String, Value> = read(&store)
             .and_then(|v| serde_json::from_value(v.get("folders")?.clone()).ok())
             .unwrap_or_default();
+        let now = now_ms();
+        // The folder is not there yet: the last call before it is made counts, so a later one by the same thread is
+        // recorded too, though not each one of a busy hour.
+        let lately = iso(now.saturating_sub(SAME_CALLER_MS));
         let fresh: Vec<&String> = keys
             .iter()
-            .filter(|k| folders.get(*k).and_then(|f| f["thread"].as_str()) != Some(session))
+            .filter(|k| {
+                !folders.get(*k).is_some_and(|f| {
+                    f["thread"].as_str() == Some(session) && f["at"].as_str().is_some_and(|at| at > lately.as_str())
+                })
+            })
             .collect();
         if fresh.is_empty() {
             return;
         }
-        let now = now_ms();
         let project = self.project(session);
         for key in fresh {
             folders.insert(
@@ -205,6 +215,23 @@ mod tests {
         std::fs::remove_file(host.join(ROOTS)).unwrap();
         guard.decide("s1", &bash(&format!("mkdir {root}/late"), "C:/work"));
         assert!(folders(&host).get(key("late")).is_none());
+    }
+
+    #[test]
+    fn a_later_call_by_the_same_thread_is_the_one_that_counts() {
+        let f = fixture("ledger-again");
+        let ledger = Ledger::new(&f.dir);
+        let path = format!("{}/again", f.dtemp);
+        let at = |ms: u64| {
+            let list = json!({ &path: { "thread": "s1", "project": "C:\\old", "at": iso(ms) } });
+            std::fs::write(f.dir.join(STORE), json!({ "folders": list }).to_string()).unwrap();
+            ledger.record("s1", std::slice::from_ref(&path), &[], &[]);
+            folders(&f.dir)[&path]["at"].as_str().unwrap().to_string()
+        };
+        let (now, day) = (now_ms(), 24 * SAME_CALLER_MS);
+        assert!(at(now - 2 * day) > iso(now - day));
+        let just = now - SAME_CALLER_MS / 2;
+        assert_eq!(at(just), iso(just));
     }
 
     #[test]

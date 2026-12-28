@@ -37,6 +37,7 @@ public class ThreadDiskTests
             Write(Path.Combine(temp, "stale", "b.bin"), 400, old);
             Directory.SetLastWriteTimeUtc(Path.Combine(temp, "stale"), old);
             Write(Path.Combine(temp, "orphan", "c.bin"), 70);
+            Write(Path.Combine(temp, "loose.txt"), 9);
             var owners = new JsonObject
             {
                 [Path.Combine(temp, "busy")] = "s1",
@@ -44,6 +45,8 @@ public class ThreadDiskTests
                 [Path.Combine(temp, "orphan")] = "gone",
                 [Path.Combine(temp, "$(ls")] = "s1",
                 [Path.Combine(temp, "never-made")] = "s1",
+                // The guard records a file too: it is no folder.
+                [Path.Combine(temp, "loose.txt")] = "s1",
             };
             File.WriteAllText(places.Ledger.Owners, new JsonObject { ["owners"] = owners }.ToJsonString());
 

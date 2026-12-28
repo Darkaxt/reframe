@@ -110,7 +110,8 @@ public class ChatPicturesTests
             {
                 Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy",
                 Model = () => new("Opus 5.6 · medium"), Folder = () => @"C:\work", Stage = () => now,
-                Scheduled = () => [new("t1", "Watch the new release", "Every 30 minutes", "next Mon 28 Dec 05:30", true, true, false), new("t2", "Morning report", "Every day at 09:00", "paused", false, false, false)],
+                Scheduled = () => [new("t1", "Watch the new release", "Every 30 minutes", "next Mon 28 Dec 05:30", true, true, false), new("t2", "Morning report", "Every day at 09:00", "paused", false, false, false),
+                    new("t3", "Evening report", "Every day at 19:00", "a run waits for this thread", true, false, true)],
                 OpenTask = (id, _) => done.Add("open " + id), RunTask = id => done.Add("run " + id), PauseTask = id => done.Add("pause " + id),
             };
             var (view, window) = WpfThread.Chat(file.File, width: 1100, height: 900, thread: thread);
@@ -134,6 +135,7 @@ public class ChatPicturesTests
                     Assert.Equal(["Run now", "Resume"], menu.Select(m => m.Header as string));
                     foreach (var item in menu) item.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
                     Assert.Equal(["open t2", "run t2", "pause t2"], done);
+                    Assert.Equal(["Pause"], Named("Evening report").ContextMenu!.Items.OfType<MenuItem>().Select(m => m.Header as string)); // it waits already
                     Assert.NotNull(Named("Parser.cs").ContextMenu);
                     // Finished: the header's mark says so, and the line under the title goes.
                     now = stage with { Phase = StagePhase.Done };
@@ -144,6 +146,54 @@ public class ChatPicturesTests
                 {
                     // Shared by all views.
                     Click("Side column");
+                }
+            }
+        });
+    }
+
+    /// <summary>However long the stage's texts: a narrow tile shows its state, name and count, and the detail reaches its last button.</summary>
+    [Fact]
+    public void A_stage_with_long_texts_fits()
+    {
+        using var file = Transcript();
+        WpfThread.Run(() =>
+        {
+            var text = string.Join(' ', Enumerable.Repeat("A long line of the stage.", 300));
+            var stage = new ThreadStage(42, "A stage with a name that is longer than any narrow tile is wide, by far", "https://github.com/Acme/Alpha/issues/42", StagePhase.Blocked,
+                [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], text, text, text, null, DateTimeOffset.UtcNow);
+            var thread = new ChatThread
+            {
+                Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy",
+                Model = () => new("Opus 5.6 · medium"), Stage = () => stage,
+            };
+            var (view, window) = WpfThread.Chat(file.File, width: 400, height: 700, thread: thread);
+            using (window)
+            {
+                view.StatusChanged();
+                view.UpdateLayout();
+                Save(view, "narrow-stage", 400, 700);
+                foreach (var part in new[] { "■ Blocked", stage.Title, "3 of 9" })
+                {
+                    var shown = WpfThread.All<TextBlock>(view).First(t => t.IsVisible && t.Text == part);
+                    Assert.InRange(shown.ActualWidth, 30, 400);
+                    Assert.InRange(shown.TranslatePoint(new Point(shown.ActualWidth, 0), view).X, 30, 400);
+                }
+
+                var popup = StageMark.OpenDetail(view, stage);
+                try
+                {
+                    popup.Child.UpdateLayout();
+                    Assert.True(((FrameworkElement)popup.Child).ActualHeight < SystemParameters.WorkArea.Height);
+                    var scroll = WpfThread.All<ScrollViewer>(popup.Child).First();
+                    Assert.True(scroll.ScrollableHeight > 0);
+                    scroll.ScrollToEnd();
+                    scroll.UpdateLayout();
+                    var open = WpfThread.All<Button>(popup.Child).Last();
+                    Assert.InRange(open.TranslatePoint(new Point(0, open.ActualHeight), scroll).Y, 1, scroll.ActualHeight + 1);
+                }
+                finally
+                {
+                    popup.IsOpen = false;
                 }
             }
         });

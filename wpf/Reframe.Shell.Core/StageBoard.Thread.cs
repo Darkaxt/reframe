@@ -91,7 +91,7 @@ public static partial class StageBoard
     }
 
     /// <summary>The stage in a thread's record. Null without one, when another thread took it over, or when the file is
-    /// not there or half written. A finished one stays until the thread takes the next.</summary>
+    /// not there or half written, or when GitHub never confirmed it. A finished one stays until the thread takes the next.</summary>
     public static ThreadStage? ReadThread(string file)
     {
         try
@@ -113,6 +113,8 @@ public static partial class StageBoard
             if (root.ValueKind != JsonValueKind.Object || !TryParseIssue(Str(root, "issue"), out _, out var number)) return null;
             if (!root.TryGetProperty("owner_epoch", out var epoch) || !epoch.TryGetUInt64(out var owned) || owned == 0) return null;
             bool Is(string key) => root.TryGetProperty(key, out var v) && v.ValueKind == JsonValueKind.True;
+            // Neither open nor closed: GitHub never confirmed the stage, or it can no longer be used as one.
+            if (!Is("open") && !Is("closed")) return null;
             var body = Str(root, "body");
             var state = ParseState(body);
             DateTimeOffset? updated = root.TryGetProperty("updated_ms", out var ms) && ms.TryGetInt64(out var at) && at > 0

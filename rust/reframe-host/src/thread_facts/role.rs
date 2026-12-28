@@ -33,20 +33,6 @@ impl Role {
         }
     }
 
-    pub(crate) fn from_label(label: &str) -> Self {
-        [
-            Role::Manager,
-            Role::Service,
-            Role::Reviewer,
-            Role::Worker,
-            Role::Auditor,
-            Role::Run,
-        ]
-        .into_iter()
-        .find(|r| r.label() == label)
-        .unwrap_or(Role::Unknown)
-    }
-
     /// Matches values used in SKILL.md `metadata.roles`.
     pub(crate) fn matches_metadata_role(self, entry: &str) -> bool {
         let norm = entry.trim().to_ascii_lowercase();

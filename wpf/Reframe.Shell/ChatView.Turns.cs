@@ -134,9 +134,9 @@ sealed partial class ChatView
         var counts = new Dictionary<string, (int Added, int Removed)>();
         foreach (var call in turn.Calls.Where(c => c.Succeeded && c.Name is "Edit" or "Write" or "MultiEdit" or "NotebookEdit"))
         {
-            if (!files.Contains(call.Summary)) files.Add(call.Summary);
-            var (added, removed) = counts.GetValueOrDefault(call.Summary);
-            counts[call.Summary] = (added + call.Added, removed + call.Removed);
+            if (!files.Contains(call.Target)) files.Add(call.Target);
+            var (added, removed) = counts.GetValueOrDefault(call.Target);
+            counts[call.Target] = (added + call.Added, removed + call.Removed);
         }
         if (files.Count > 0) list.Add(new("files", string.Join('\n', files.Select(f => f + counts[f])), () => FilesCard(files, "turnfiles:" + turn.Key, counts)));
         list.AddRange(turn.After.Select(item => StepRow(item, false)));
@@ -451,7 +451,7 @@ sealed partial class ChatView
         const int Most = 300;
         var name = Text(call.Summary);
         name.Margin = new Thickness(0, 0, 0, 4);
-        name.ToolTip = call.Summary;
+        name.ToolTip = call.Target;
         var lines = new StackPanel { Children = { name } };
         void Add(IEnumerable<string> some)
         {

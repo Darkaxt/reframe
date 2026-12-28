@@ -140,12 +140,16 @@ sealed class TasksDialog : Window
         if (threadId is null) import.IsEnabled = shell.CodexTasks().Count > 0;
     }
 
+    /// <summary>When it runs next, as the scheduler takes it: a watch whose source fails waits longer.</summary>
+    internal static DateTimeOffset? NextOf(ScheduledTask task, TaskRuns runs) =>
+        !task.Active ? null
+        : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
+        : ScheduledTasks.NextDue(task, runs);
+
     UIElement Row(ScheduledTask task)
     {
         var runs = ScheduledTasks.ReadRuns(ShellController.TasksDir, task.Id);
-        var next = !task.Active ? null
-            : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
-            : ScheduledTasks.NextDue(task, runs);
+        var next = NextOf(task, runs);
         var when = shell.IsRunPending(task.Id) ? (task.IsWatch ? "new items waiting for its thread" : "run waiting for its thread")
             : !task.Active ? "paused"
             : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs";

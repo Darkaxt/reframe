@@ -168,7 +168,7 @@ public static class TempCleanup
     public static string Message(IEnumerable<LedgerFolder> folders, DateTimeOffset now, bool orphaned)
     {
         var list = string.Join("\n", folders.OrderByDescending(f => f.Bytes).Select(f =>
-            $"- {f.Path} ({ThreadFiles.Bytes(f.Bytes)}, {(f.State == FolderState.Expired ? "past its end: " + f.End + ", " : "")}untouched {(int)(now.UtcDateTime - f.NewestUtc).TotalDays} days)"));
+            $"- {f.Path} ({ThreadFiles.Bytes(f.Bytes)}, {(f.State == FolderState.Expired ? "past its end: " + f.End + ", " : "")}{(f.NewestUtc is { } newest ? $"untouched {(int)(now.UtcDateTime - newest).TotalDays} days" : "last write not known")})"));
         var whose = orphaned
             ? "These folders were made by threads that are no longer in Reframe. Nobody has touched them for at least a week, or the end their own file names has come:"
             : "These folders you made have not been touched for at least a week, or the end their own file names has come:";

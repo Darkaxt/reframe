@@ -14,6 +14,7 @@ sealed partial class ChatView
     readonly Button progress = new() { Style = S("BareButton"), Visibility = Visibility.Collapsed, Margin = new Thickness(16, 2, 14, 4) };
     string progressShown = "";
     Popup? stageDetail;
+    Grid? progressBar;
 
     /// <summary>A finished stage takes no line: the tile's header still says it.</summary>
     internal static bool ShowsProgress(ThreadStage stage) => stage.Phase != StagePhase.Done;
@@ -40,20 +41,29 @@ sealed partial class ChatView
         // A stage that waits says for what; any other says what comes next.
         var then = Text(stale ?? (stage.WaitingFor is { Length: > 0 } wait ? "Waiting for " + wait : stage.Next is { Length: > 0 } next ? "Next: " + next : ""));
         then.Margin = new Thickness(14, 0, 0, 0);
-        var row = new DockPanel();
-        row.Children.Add(word);
-        row.Children.Add(name);
+        // The state and the count take their space first; the title, then what comes next, are cut to what is left.
+        var row = new DockPanel { Children = { word } };
+        progressBar = null;
         if (stage.Count is { } count)
         {
-            var bar = Bar(stage.Met, stage.Criteria.Count);
-            (bar.Width, bar.Margin) = (96, new Thickness(14, 1, 8, 0));
-            row.Children.Add(bar);
-            row.Children.Add(Text(count, "textBrush"));
+            progressBar = Bar(stage.Met, stage.Criteria.Count);
+            (progressBar.Width, progressBar.Margin) = (96, new Thickness(0, 1, 8, 0));
+            var share = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(14, 0, 0, 0), Children = { progressBar, Text(count, "textBrush") } };
+            DockPanel.SetDock(share, Dock.Right);
+            row.Children.Add(share);
         }
+        row.Children.Add(name);
         row.Children.Add(then);
+        FitProgress();
         progress.Content = new Border { BorderBrush = B("borderBrush"), BorderThickness = new Thickness(0, 0, 0, 1), Padding = new Thickness(0, 3, 0, 7), Child = row };
         progress.ToolTip = "Click for the stage's criteria";
         AutomationProperties.SetName(progress, Said(stage));
+    }
+
+    /// <summary>In a narrow tile the bar goes: the count beside it says the same.</summary>
+    void FitProgress()
+    {
+        if (progressBar is { } bar) bar.Visibility = progress.ActualWidth is > 0 and < 460 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     static string Said(ThreadStage stage) => $"Stage {stage.Title}, {stage.Word}{(stage.Count is { } count ? $", {count} criteria met" : "")}";

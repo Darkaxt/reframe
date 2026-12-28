@@ -85,7 +85,8 @@ sealed partial class ShellController
             foreach (var entry in Directory.EnumerateFileSystemEntries(folder))
             {
                 var leaf = Path.GetFileName(entry);
-                var id = leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? leaf[..^5] : leaf.EndsWith("-agy", StringComparison.Ordinal) ? leaf[..^4] : null;
+                var id = leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? leaf[..^5] : leaf.EndsWith("-agy", StringComparison.Ordinal) ? leaf[..^4]
+                    : leaf.EndsWith("-skills.md", StringComparison.Ordinal) ? leaf[..^10] : null;
                 if (id is null || !Guid.TryParse(id, out _) || known.Contains(id)) continue;
                 try
                 {

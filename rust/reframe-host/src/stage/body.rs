@@ -72,6 +72,12 @@ pub(super) fn is_receipt(line: &str) -> bool {
         .starts_with(RECEIPT)
 }
 
+enum Rest {
+    Stays,
+    Goes,
+    Moves,
+}
+
 pub(super) fn replace(body: &str, updates: &BTreeMap<String, String>, ticks: &BTreeSet<String>) -> String {
     let marked = mark_criteria(body, ticks);
     if updates.is_empty() {
@@ -80,51 +86,77 @@ pub(super) fn replace(body: &str, updates: &BTreeMap<String, String>, ticks: &BT
     let nl = if marked.contains("\r\n") { "\r\n" } else { "\n" };
     let mut pending = updates.clone();
     let receipt = pending.remove("Update receipt");
+    let text = current(&marked);
+    // Fenced text is an example: none of its lines is a field or a receipt, and it stays as it is.
+    let outside: BTreeSet<usize> = outside_fences(text).map(|(at, _)| at).collect();
     let mut lines = Vec::new();
-    let mut skipping = false;
+    // What becomes of a field's further lines.
+    let mut rest = Rest::Stays;
+    // Known fields that stood after other text: they go back to the block, with their values.
+    let mut displaced = Vec::new();
+    let mut seen = BTreeSet::new();
     // Where the block of fields ends, whether the line belongs to one, and whether other text followed the block.
     let mut end = None;
     let mut own = false;
     let mut past = false;
-    for line in current(&marked).lines() {
-        if receipt.is_some() && is_receipt(line) {
+    let mut offset = 0;
+    for line in text.split_inclusive('\n') {
+        let fenced = !outside.contains(&offset);
+        offset += line.len();
+        let line = line.trim_end_matches(['\r', '\n']);
+        if !fenced && receipt.is_some() && is_receipt(line) {
             continue;
         }
-        if let Some((key, _)) = key(line) {
-            skipping = false;
-            own = !past && FIELDS.contains(&key);
-            if past && pending.contains_key(key) {
-                // It goes back to the block.
-                skipping = true;
+        if let Some((key, _)) = key(line).filter(|_| !fenced) {
+            let known = FIELDS.contains(&key);
+            rest = Rest::Stays;
+            own = !past && known;
+            if past && (updates.contains_key(key) || known && !seen.contains(key)) {
+                // An updated one gets its new value there.
+                rest = Rest::Goes;
+                if !updates.contains_key(key) {
+                    rest = Rest::Moves;
+                    seen.insert(key);
+                    displaced.push(line.to_owned());
+                }
                 continue;
             }
+            seen.insert(key);
             if let Some(value) = pending.remove(key) {
                 if !value.is_empty() {
                     lines.push(format!("**{key}:** {value}"));
                 }
                 end = Some(lines.len());
-                skipping = true;
+                rest = Rest::Goes;
                 continue;
             }
         }
         let blank = line.trim().is_empty();
-        if blank || criterion(line).is_some() {
-            skipping = false;
+        if fenced || blank || criterion(line).is_some() {
+            rest = Rest::Stays;
             own = false;
         }
-        if !skipping {
-            lines.push(line.to_owned());
-            if own {
-                end = Some(lines.len());
-            } else if !blank {
-                past |= end.is_some();
+        match rest {
+            Rest::Goes => {}
+            Rest::Moves => displaced.push(line.to_owned()),
+            Rest::Stays => {
+                lines.push(line.to_owned());
+                if own {
+                    end = Some(lines.len());
+                } else if !blank {
+                    past |= end.is_some();
+                }
             }
         }
     }
-    let mut added: Vec<String> = pending
+    let mut added: Vec<String> = displaced
         .into_iter()
-        .filter(|(_, value)| !value.is_empty())
-        .map(|(key, value)| format!("**{key}:** {value}"))
+        .chain(
+            pending
+                .into_iter()
+                .filter(|(_, value)| !value.is_empty())
+                .map(|(key, value)| format!("**{key}:** {value}")),
+        )
         .chain(receipt)
         .collect();
     let end = end.unwrap_or(0);
@@ -295,6 +327,24 @@ mod tests {
             )),
             current(&second)
         );
+    }
+
+    // #794, #819
+    #[test]
+    fn a_displaced_field_goes_back_unasked_and_an_example_stays() {
+        let edit = |body: &str, key: &str, value: &str| {
+            replace(body, &BTreeMap::from([(key.into(), value.into())]), &BTreeSet::new())
+        };
+        let body = "## Current state\n\n**Next:** old\n\n- [ ] C1 Check\n**Done:** built\nand tested\n\nProse.\n";
+        assert_eq!(
+            current(&edit(body, "Next", "new")),
+            "**Next:** new\n**Done:** built\nand tested\n\n- [ ] C1 Check\n\nProse."
+        );
+        let example = "- [ ] C1 One\n\n```md\n**Done:** sample\n<!-- reframe-stage:sample -->\n```\n- [ ] C2 Two";
+        let once = edit(example, "Next", "read");
+        let twice = edit(&once, "Done", "built");
+        assert_eq!(current(&twice), format!("**Next:** read\n**Done:** built\n\n{example}"));
+        assert_eq!(criteria(&twice).count(), 2);
     }
 
     #[test]

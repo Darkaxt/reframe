@@ -56,6 +56,8 @@ fn cache_issue(entry: &mut Record, metadata: &Value) {
     entry.title = metadata["title"].as_str().unwrap_or_default().into();
     entry.url = metadata["html_url"].as_str().unwrap_or_default().into();
     entry.open = metadata["state"] == "open";
+    let dropped = matches!(metadata["state_reason"].as_str(), Some("not_planned" | "duplicate"));
+    entry.closed = metadata["state"] == "closed" && !dropped;
     entry.blocked = metadata["labels"]
         .as_array()
         .is_some_and(|labels| labels.iter().any(|label| label["name"] == "stage:blocked"));
@@ -234,6 +236,7 @@ pub(super) fn apply(
             };
             set_status(gh, issue, entry, status, &mut perms)?;
             entry.open = status != Status::Done;
+            entry.closed = status == Status::Done;
             entry.blocked = status == Status::Blocked;
             written.append(&mut planned);
             Ok(())

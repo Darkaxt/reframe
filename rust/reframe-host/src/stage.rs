@@ -476,6 +476,7 @@ fn copy_cache(entry: &mut Record, refreshed: Record) {
     entry.title = refreshed.title;
     entry.url = refreshed.url;
     entry.open = refreshed.open;
+    entry.closed = refreshed.closed;
     entry.blocked = refreshed.blocked;
     entry.private = refreshed.private;
     entry.body = refreshed.body;

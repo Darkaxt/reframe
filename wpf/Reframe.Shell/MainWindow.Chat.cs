@@ -75,7 +75,7 @@ public partial class MainWindow
             },
             Scheduled = () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
             {
-                var next = t.Active ? ScheduledTasks.NextDue(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id)) : null;
+                var next = TasksDialog.NextOf(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id));
                 var waiting = shell.IsRunPending(t.Id);
                 return new ChatTask(t.Id, t.Name, ScheduledTasks.Describe(t.RRule),
                     waiting ? "a run waits for this thread" : !t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs", t.Active, t.IsWatch, waiting);

@@ -36,12 +36,17 @@ public sealed class FolderIndex(Func<IReadOnlyList<string>, string?> run)
             .OfType<IndexedFolder>().ToList();
     }
 
-    /// <summary>The last write of any file in the folder; null when it has none or the index cannot say.</summary>
-    public DateTime? NewestFile(string folder)
+    /// <summary>The last write of any file in the folder, or null when it has none. False: the index cannot say.</summary>
+    public bool NewestFile(string folder, out DateTime? at)
     {
+        at = null;
         var inside = Path.TrimEndingDirectorySeparator(folder) + Path.DirectorySeparatorChar;
-        var hit = Query($"file: \"{inside}\"", "--sort", "modified", "--desc", "--count", "1")?.FirstOrDefault();
-        return hit is not null && Text(hit, "path")?.StartsWith(inside, StringComparison.OrdinalIgnoreCase) == true ? Time(hit, "modified") : null;
+        if (Query($"file: \"{inside}\"", "--sort", "modified", "--desc", "--count", "1") is not { } hits) return false;
+        if (hits.Count == 0) return true;
+        var written = Time(hits[0], "modified");
+        if (written == DateTime.MinValue || Text(hits[0], "path")?.StartsWith(inside, StringComparison.OrdinalIgnoreCase) != true) return false;
+        at = written;
+        return true;
     }
 
     /// <summary>A folder's whole size, files directly in it included.</summary>
