@@ -27,11 +27,13 @@ sealed partial class ChatView
 
     /// <summary>Shared Markdown renderer for interview and plan review panes: inert links (including inside tables, never shell or
     /// resource navigation) and optional local syntax emphasis for fenced code blocks.</summary>
-    internal static UIElement InterviewMarkdown(string text, bool highlight) => RenderMarkdown(text, "textBrush", interactiveLinks: false, highlightCode: highlight);
+    internal static UIElement InterviewMarkdown(string text, bool highlight, bool fixedPitch) =>
+        RenderMarkdown(text, "textBrush", interactiveLinks: false, highlightCode: highlight, fixedPitch: fixedPitch);
 
-    static UIElement RenderMarkdown(string text, string brush, bool interactiveLinks, bool highlightCode)
+    static UIElement RenderMarkdown(string text, string brush, bool interactiveLinks, bool highlightCode, bool fixedPitch = false)
     {
         var doc = NewDocument(brush, 14);
+        if (fixedPitch) doc.FontFamily = AgentInterviewCommon.MonoFont;
         foreach (var block in MarkdownLite.Parse(text))
         {
             Paragraph paragraph;

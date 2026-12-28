@@ -136,7 +136,7 @@ static class AgentInterviewCommon
         return box;
     }
 
-    internal static UIElement InertPreview(string text, bool highlight, bool isHtmlFormat, bool showSource, string automationId)
+    internal static UIElement InertPreview(string text, bool highlight, bool isHtmlFormat, bool showSource, string automationId, bool fixedPitch = false)
     {
         if (isHtmlFormat || showSource)
         {
@@ -144,7 +144,7 @@ static class AgentInterviewCommon
             box.BorderThickness = new Thickness(1);
             return box;
         }
-        var md = ChatView.InterviewMarkdown(text, highlight);
+        var md = ChatView.InterviewMarkdown(text, highlight, fixedPitch);
         AutomationProperties.SetAutomationId(md, automationId);
         AutomationProperties.SetName(md, "Formatted preview");
         return new ScrollViewer

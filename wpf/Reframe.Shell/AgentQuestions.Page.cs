@@ -340,7 +340,7 @@ static partial class AgentQuestions
             }
             var lines = preview.Split('\n').Length;
             previewMeta.Text = $"Preview: {options[focusedOption]["label"]} ({lines} line{(lines == 1 ? "" : "s")})";
-            previewHost.Content = AgentInterviewCommon.InertPreview(
+            previewHost.Content = OptionPreview(
                 preview,
                 owner.HighlightCode,
                 owner.IsHtmlFormat,
@@ -386,6 +386,12 @@ static partial class AgentQuestions
             {
                 e.Handled = true;
                 MoveChoiceFocus(-1);
+            }
+            else if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None &&
+                     Keyboard.FocusedElement is ToggleButton choice && navigableChoices.Contains(choice))
+            {
+                e.Handled = true;
+                choice.IsChecked = multiSelect ? choice.IsChecked != true : true;
             }
             else if (e.Key == Key.Space && Keyboard.FocusedElement is not ButtonBase)
             {

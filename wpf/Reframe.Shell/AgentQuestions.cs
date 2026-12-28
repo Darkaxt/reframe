@@ -19,6 +19,12 @@ static partial class AgentQuestions
         return controller.Window;
     }
 
+    internal static TextBox DraftSource(string text) =>
+        AgentInterviewCommon.ExactSourceBox(text, "PlanDraftPreview", "Current plan draft source");
+
+    internal static UIElement OptionPreview(string text, bool highlight, bool html, bool source, string id) =>
+        AgentInterviewCommon.InertPreview(text, highlight, html, source, id, fixedPitch: true);
+
     sealed class Controller
     {
         readonly JsonArray questions;
@@ -130,8 +136,10 @@ static partial class AgentQuestions
             AutomationProperties.SetAutomationId(reasonBlock, "QuestionsReason");
             stack.Children.Add(reasonBlock);
 
-            if (planning && !string.IsNullOrEmpty(planText))
-                stack.Children.Add(BuildPlanDraftExpander());
+            if (planning)
+                stack.Children.Add(string.IsNullOrEmpty(planText)
+                    ? AgentInterviewCommon.Text($"Planning: {planPath} — No plan draft yet.", muted: true)
+                    : BuildPlanDraftExpander());
 
             var navScroll = new ScrollViewer
             {
@@ -182,12 +190,13 @@ static partial class AgentQuestions
                 BorderBrush = SystemColors.ActiveBorderBrush,
                 Margin = new Thickness(0, 4, 0, 0),
                 MaxHeight = 200,
-                Child = AgentInterviewCommon.InertPreview(planText, highlightCode, isHtmlFormat: false, showSource: false, "PlanDraftPreview"),
+                Child = DraftSource(planText),
             };
             toggle.Click += (_, _) =>
             {
                 var show = draftBox.Visibility != Visibility.Visible;
                 draftBox.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+                AutomationProperties.SetName(toggle, show ? "Hide current plan draft" : "Show current plan draft");
                 toggle.Content = new TextBlock { Text = show ? $"Planning: {planPath} (Hide draft)" : $"Planning: {planPath} (Show draft)" };
             };
             panel.Children.Add(toggle);
