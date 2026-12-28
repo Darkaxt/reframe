@@ -95,10 +95,7 @@ fn with_note(note: Option<String>, answer: Option<Value>) -> Option<Value> {
     let Some(mut text) = note else {
         return answer;
     };
-    if let Some(more) = answer
-        .as_ref()
-        .and_then(|a| a["hookSpecificOutput"]["additionalContext"].as_str())
-    {
+    if let Some(more) = answer.as_ref().and_then(note_in) {
         text = format!("{text}\n{more}");
     }
     Some(json!({ "hookSpecificOutput": { "hookEventName": "UserPromptSubmit", "additionalContext": text } }))
@@ -256,60 +253,7 @@ async fn serve(
             })
         }
         None => {
-            let is_agy = payload["reframe_agy"] == true;
-            let answer = if is_agy && matches!(event.as_str(), "SessionStart" | "UserPromptSubmit") {
-                let recall = Arc::clone(recall);
-                let facts = Arc::clone(facts);
-                let sid = session_id.clone();
-                let ev = event.clone();
-                let pl = payload.clone();
-                tokio::task::spawn_blocking(move || {
-                    let stage_reply = recall
-                        .handles(&ev, &pl)
-                        .then(|| recall.answer(&sid, &ev, &pl))
-                        .flatten();
-                    let stage_note = stage_reply
-                        .as_ref()
-                        .and_then(|v| {
-                            v.pointer("/hookSpecificOutput/additionalContext")
-                                .and_then(Value::as_str)
-                        })
-                        .map(str::to_owned);
-                    facts.answer_agy(&sid, &ev, &pl, stage_note).or(stage_reply)
-                })
-                .await
-                .ok()
-                .flatten()
-            } else if facts.handles_claude(&event, &payload) {
-                let facts = Arc::clone(facts);
-                let sid = session_id.clone();
-                let pl = payload.clone();
-                tokio::task::spawn_blocking(move || facts.answer_claude(&sid, &pl))
-                    .await
-                    .ok()
-                    .flatten()
-            } else if recall.handles(&event, &payload) {
-                let recall = Arc::clone(recall);
-                let sid = session_id.clone();
-                let ev = event.clone();
-                let pl = payload.clone();
-                tokio::task::spawn_blocking(move || recall.answer(&sid, &ev, &pl))
-                    .await
-                    .ok()
-                    .flatten()
-            } else {
-                None
-            };
-            let answer = if answer.is_none() && event == "UserPromptSubmit" && !is_agy {
-                let (facts, sid) = (Arc::clone(facts), session_id.clone());
-                let moved = tokio::task::spawn_blocking(move || facts.moved(&sid))
-                    .await
-                    .ok()
-                    .flatten();
-                with_note(moved, quota.and_then(|q| q.answer(&session_id)))
-            } else {
-                answer
-            };
+            let answer = given_to_model(facts, recall, quota, &session_id, &event, &payload).await;
             match answer {
                 Some(answer) => {
                     reply_with(&mut stream, 200, &answer.to_string()).await;
@@ -326,6 +270,51 @@ async fn serve(
             })
         }
     }
+}
+
+/// What a hook's answer gives the model: the stage, the thread's facts and skills, a move, the quota.
+async fn given_to_model(
+    facts: &Arc<crate::thread_facts::ThreadFacts>,
+    recall: &Arc<crate::stage::Recall>,
+    quota: Option<&QuotaNotes>,
+    id: &str,
+    event: &str,
+    payload: &Value,
+) -> Option<Value> {
+    let is_agy = payload["reframe_agy"] == true;
+    let agy_facts = is_agy && matches!(event, "SessionStart" | "UserPromptSubmit");
+    let claude_facts = facts.handles_claude(event, payload);
+    let stage = recall.handles(event, payload);
+    let mut answer = None;
+    if agy_facts || claude_facts || stage {
+        let (facts, recall) = (Arc::clone(facts), Arc::clone(recall));
+        let (id, event, payload) = (id.to_owned(), event.to_owned(), payload.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            if claude_facts {
+                return facts.answer_claude(&id, &payload);
+            }
+            let reply = stage.then(|| recall.answer(&id, &event, &payload)).flatten();
+            if !agy_facts {
+                return reply;
+            }
+            let note = reply.as_ref().and_then(note_in).map(str::to_owned);
+            facts.answer_agy(&id, &event, &payload, note).or(reply)
+        });
+        answer = read.await.ok().flatten();
+    }
+    if answer.is_some() || event != "UserPromptSubmit" || is_agy {
+        return answer;
+    }
+    let quota = quota.and_then(|q| q.answer(id));
+    let taken = quota.as_ref().and_then(note_in).map_or(0, |n| n.chars().count() + 1);
+    let room = crate::thread_facts::HOOK_TEXT_LIMIT.saturating_sub(taken);
+    let (facts, id) = (Arc::clone(facts), id.to_owned());
+    let moved = tokio::task::spawn_blocking(move || facts.moved(&id, room)).await;
+    with_note(moved.ok().flatten(), quota)
+}
+
+fn note_in(answer: &Value) -> Option<&str> {
+    answer["hookSpecificOutput"]["additionalContext"].as_str()
 }
 
 async fn read_chunked(stream: &mut TcpStream, mut raw: Vec<u8>) -> Option<Vec<u8>> {

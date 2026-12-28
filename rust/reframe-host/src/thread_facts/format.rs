@@ -1,6 +1,6 @@
 //! Formatting of the thread-facts note, warning line, and management-skill delivery payloads.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::role::{Role, ThreadIdentity};
 use super::skills::{AttachedStatus, SkillDoc};
@@ -15,8 +15,13 @@ pub(crate) const FREQUENT_COMPACTIONS_24H: usize = 10;
 /// four days earlier.
 pub(crate) const LARGE_START_PERCENT: u64 = 40;
 
-/// Maximum character count for the facts note.
-pub(crate) const FACTS_NOTE_LIMIT: usize = 1_500;
+/// Maximum character count for the facts note. Its own sentences have fixed limits below it; what is left goes to the list
+/// of unlabelled skills.
+pub(crate) const FACTS_NOTE_LIMIT: usize = 2_300;
+const NAME_LIMIT: usize = 80;
+const SKILL_GROUP_LIMIT: usize = 110;
+/// The most characters a list of skill files takes in a note.
+pub(crate) const POINTERS_LIMIT: usize = 1_500;
 
 /// Claude Code's documented per-hook `additionalContext` limit; above it only 2,000 characters and a file path reach
 /// the model.
@@ -28,11 +33,17 @@ pub(crate) struct FactsInput<'a> {
     pub hours: u64,
     pub compaction_count: usize,
     pub last_five_ms: &'a [i64],
-    pub seeded: bool,
-    pub counting_since_ms: Option<i64>,
+    pub now_ms: i64,
+    /// Since when every compaction is counted; none when all of the time kept is.
+    pub counted_since_ms: Option<i64>,
     pub period_start: Option<&'a PeriodStart>,
-    pub attached_skills: &'a [(String, AttachedStatus)],
+    /// Told by the hook of a compaction: `skills` are those the client normally attaches again. Otherwise those the thread
+    /// has.
+    pub at_compaction: bool,
+    pub skills: &'a [(String, AttachedStatus)],
     pub unlabelled_must_invoke: &'a [(String, PathBuf)],
+    /// The file with the whole lists of skills, named where a list does not fit.
+    pub list_file: &'a str,
     pub local_offset: &'a dyn Fn(i64) -> i32,
 }
 
@@ -68,13 +79,16 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         };
         comp_part.push_str(&format!("; {label}: {} (local time)", times.join(", ")));
     }
-    if !input.seeded {
-        if let Some(since) = input.counting_since_ms {
-            comp_part.push_str(&format!(
-                " (counting since {} local time)",
-                format_local_hhmm(since, input.local_offset)
-            ));
-        }
+    let counted_min = input
+        .counted_since_ms
+        .map(|since| (input.now_ms - since).max(0) / 60_000);
+    if let Some(minutes) = counted_min.filter(|&m| m < input.hours as i64 * 60) {
+        let span = match minutes {
+            0..=1 => "since this minute".to_owned(),
+            2..=119 => format!("for the last {minutes} minutes"),
+            _ => format!("for the last {} hours", minutes / 60),
+        };
+        comp_part.push_str(&format!(" (counted only {span}; earlier ones are not known yet)"));
     }
     comp_part.push('.');
     parts.push(comp_part);
@@ -84,21 +98,21 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
     if input.is_agy {
         parts.push("Start size is not available for this client.".to_owned());
     } else if let Some(start) = input.period_start {
-        let mut s = match start.window_tokens.filter(|&w| w > 0) {
-            Some(window) => {
-                let pct = ((start.start_tokens as f64 / window as f64) * 100.0).round() as u64;
+        let mut s = format!(
+            "After the previous compaction it started with {} tokens, ",
+            format_number(start.start_tokens)
+        );
+        match start.compacts_at.filter(|&at| at > 0) {
+            Some(at) => {
+                let pct = ((start.start_tokens as f64 / at as f64) * 100.0).round() as u64;
                 start_pct = Some(pct);
-                format!(
-                    "After the previous compaction it started with {} of {} tokens ({pct}%)",
-                    format_number(start.start_tokens),
-                    format_number(window)
-                )
+                s.push_str(&format!(
+                    "{pct}% of the {} at which it compacts by itself",
+                    format_number(at)
+                ));
             }
-            None => format!(
-                "After the previous compaction it started with {} tokens",
-                format_number(start.start_tokens)
-            ),
-        };
+            None => s.push_str("and at how many it compacts by itself is not known"),
+        }
         if !start.largest_parts.is_empty() {
             let mut items = Vec::new();
             for (idx, (label, chars)) in start.largest_parts.iter().take(4).enumerate() {
@@ -112,64 +126,108 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         }
         s.push('.');
         parts.push(s);
+    } else {
+        parts.push("How full it starts after a compaction is not known yet.".to_owned());
     }
 
     // Attached skills status (C11, C12).
-    if input.is_agy {
-        parts.push("This client does not attach skills again after a compaction.".to_owned());
-    } else if input.attached_skills.is_empty() {
-        parts.push("No skills were attached again.".to_owned());
-    } else {
-        parts.push(format_attached_skills(input.attached_skills, 360));
-    }
+    parts.push(match (input.is_agy, input.at_compaction, input.skills.is_empty()) {
+        (true, ..) => "This client does not attach skills again after a compaction.".to_owned(),
+        (_, true, true) => "It had no skills open that the client would attach again.".to_owned(),
+        (_, true, false) => format!(
+            "Skills it had open, which the client normally attaches again — {}.",
+            group_skills(input.skills)
+        ),
+        (_, false, true) => "No skills were attached again or opened since.".to_owned(),
+        (_, false, false) => format!(
+            "Skills attached again or opened since — {}.",
+            group_skills(input.skills)
+        ),
+    });
 
     // Operative skills reminder (C15) and unlabelled must-invoke skills (C13).
     parts.push(
         "Operative skills are known by name and must be read in full before the first work in their field after a compaction, also when an old copy is attached.".to_owned(),
     );
-    // The warning first: a long list of skills must not push it past the limit.
-    let mut extra_lines: Vec<String> = Vec::new();
-    extra_lines.extend(build_warning(input.compaction_count, input.hours, start_pct));
-    for (name, path) in input.unlabelled_must_invoke {
-        let p = path.to_string_lossy().replace('\\', "/");
-        extra_lines.push(format!(
-            "Unlabelled skill {name} ({p}): read in full before any work it covers."
+    let mut note = format!("{}]", parts.join(" "));
+    if let Some(warning) = build_warning(input.compaction_count, input.hours, start_pct) {
+        note.push('\n');
+        note.push_str(&warning);
+    }
+    if !input.unlabelled_must_invoke.is_empty() {
+        let lines: Vec<String> = input
+            .unlabelled_must_invoke
+            .iter()
+            .map(|(name, path)| format!("- {name}: {}", slashed(path)))
+            .collect();
+        let room = FACTS_NOTE_LIMIT.saturating_sub(note.chars().count() + 1);
+        note.push('\n');
+        note.push_str(&fit_lines(
+            "[Reframe: unlabelled skills, each read in full before any work it covers:",
+            &lines,
+            room,
+            input.list_file,
         ));
     }
+    note
+}
 
-    let mut main = format!("{}]", parts.join(" "));
-    let suffix = if extra_lines.is_empty() {
-        String::new()
-    } else {
-        format!("\n{}", extra_lines.join("\n"))
-    };
-    let main_budget = FACTS_NOTE_LIMIT.saturating_sub(suffix.chars().count());
-    if main.chars().count() > main_budget && main_budget > 20 {
-        let mut trimmed: String = main.chars().take(main_budget - 2).collect();
-        trimmed.push_str("…]");
-        main = trimmed;
+fn slashed(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// `head`, the lines that fit in `limit` characters, and `]`. When some do not fit, the last line says how many and names
+/// the file with all of them.
+fn fit_lines(head: &str, lines: &[String], limit: usize, list_file: &str) -> String {
+    let rest = |n: usize| format!("- {n} more: read the whole list in {list_file}");
+    let mut left = limit.saturating_sub(head.chars().count() + 1);
+    let whole = lines.iter().map(|l| l.chars().count() + 1).sum::<usize>() <= left;
+    if !whole {
+        left = left.saturating_sub(rest(lines.len()).chars().count() + 1);
     }
-    let combined = format!("{main}{suffix}");
-    if combined.chars().count() <= FACTS_NOTE_LIMIT {
-        combined
-    } else {
-        let mut cut: String = combined.chars().take(FACTS_NOTE_LIMIT - 1).collect();
-        cut.push('…');
-        cut
+    let mut out = head.to_owned();
+    for (index, line) in lines.iter().enumerate() {
+        let size = line.chars().count() + 1;
+        if size > left {
+            out.push('\n');
+            out.push_str(&rest(lines.len() - index));
+            break;
+        }
+        left -= size;
+        out.push('\n');
+        out.push_str(line);
     }
+    out.push(']');
+    out
+}
+
+fn capped(name: &str) -> String {
+    if name.chars().count() <= NAME_LIMIT {
+        return name.to_owned();
+    }
+    name.chars().take(NAME_LIMIT - 1).chain(['…']).collect()
 }
 
 fn place(parent_name: Option<&str>) -> String {
     match parent_name {
-        Some(parent) => format!("listed under \"{parent}\""),
+        Some(parent) => format!("listed under \"{}\"", capped(parent)),
         None => "at the top level".to_owned(),
     }
 }
 
 /// The note a thread gets once, with its next prompt, after it changed places in the sidebar. `manager` is the thread
-/// at the top above it; `skills` are the management skills its role needs and its former one did not.
-pub(crate) fn render_moved(before: &Listed, now: &ThreadIdentity, manager: &str, skills: &[&SkillDoc]) -> String {
-    let parent = now.parent_name.as_deref().unwrap_or("");
+/// at the top above it; `skills` are the management skills its role needs and it does not have. With `room`, the most
+/// characters for all of it, their texts are given where they fit; without, or beyond it, the files to read.
+pub(crate) fn render_moved(
+    before: &Listed,
+    now: &ThreadIdentity,
+    manager: &str,
+    skills: &[&SkillDoc],
+    room: Option<usize>,
+    list_file: &str,
+) -> String {
+    let parent = capped(now.parent_name.as_deref().unwrap_or(""));
+    let manager = capped(manager);
     let change = match now.role {
         Role::Manager => "You now run your own audits (request_audit, with an auditor of your own), deploy your own \
                           changes and report to the user; no thread awaits your reports."
@@ -188,14 +246,31 @@ pub(crate) fn render_moved(before: &Listed, now: &ThreadIdentity, manager: &str,
         now.role.label(),
         place(now.parent_name.as_deref()),
     );
-    if !skills.is_empty() {
+    let mut left = room
+        .unwrap_or_default()
+        .saturating_sub(note.chars().count() + POINTERS_LIMIT + 1);
+    let mut files = Vec::new();
+    for skill in skills {
+        let text = management_skill_text(skill);
+        let size = text.chars().count() + 1;
+        if size > left {
+            files.push(*skill);
+            continue;
+        }
+        left -= size;
         note.push('\n');
-        note.push_str(&render_management_skill_pointers(skills));
+        note.push_str(&text);
+    }
+    if !files.is_empty() {
+        note.push('\n');
+        note.push_str(&render_management_skill_pointers(&files, POINTERS_LIMIT, list_file));
     }
     note
 }
 
-fn format_attached_skills(attached: &[(String, AttachedStatus)], budget: usize) -> String {
+/// The skills by how their copy compares with the file, each group within [`SKILL_GROUP_LIMIT`].
+fn group_skills(attached: &[(String, AttachedStatus)]) -> String {
+    let budget = SKILL_GROUP_LIMIT;
     let mut current = Vec::new();
     let mut outdated = Vec::new();
     let mut cut = Vec::new();
@@ -210,21 +285,21 @@ fn format_attached_skills(attached: &[(String, AttachedStatus)], budget: usize) 
     }
     let mut groups = Vec::new();
     if !current.is_empty() {
-        groups.push(format!("current: {}", join_capped(&current, budget / 2)));
+        groups.push(format!("current: {}", join_capped(&current, budget)));
     }
     if !outdated.is_empty() {
-        groups.push(format!("outdated: {}", join_capped(&outdated, budget / 2)));
+        groups.push(format!("outdated: {}", join_capped(&outdated, budget)));
     }
     if !cut.is_empty() {
-        groups.push(format!("cut: {}", join_capped(&cut, budget / 2)));
+        groups.push(format!("cut: {}", join_capped(&cut, budget)));
     }
     if !uncomparable.is_empty() {
         groups.push(format!(
             "read again (could not be compared): {}",
-            join_capped(&uncomparable, budget / 2)
+            join_capped(&uncomparable, budget)
         ));
     }
-    format!("Attached skills — {}.", groups.join("; "))
+    groups.join("; ")
 }
 
 fn join_capped(items: &[String], budget: usize) -> String {
@@ -237,7 +312,7 @@ fn join_capped(items: &[String], budget: usize) -> String {
             break;
         }
         out.push_str(sep);
-        out.push_str(item);
+        out.push_str(&capped(item));
     }
     out
 }
@@ -250,13 +325,13 @@ fn build_warning(compactions: usize, hours: u64, start_pct: Option<u64>) -> Opti
     }
     let reason = match (high_compactions, high_start, start_pct) {
         (true, true, Some(pct)) => format!(
-            "{compactions} compactions in the last {hours} hours (threshold {FREQUENT_COMPACTIONS_24H}) and start at {pct}% of the window (threshold {LARGE_START_PERCENT}%)"
+            "{compactions} compactions in the last {hours} hours (threshold {FREQUENT_COMPACTIONS_24H}) and a start with {pct}% of its room used (threshold {LARGE_START_PERCENT}%)"
         ),
         (true, _, _) => format!(
             "{compactions} compactions in the last {hours} hours (threshold {FREQUENT_COMPACTIONS_24H})"
         ),
         (false, true, Some(pct)) => {
-            format!("start at {pct}% of the window (threshold {LARGE_START_PERCENT}%)")
+            format!("a start with {pct}% of its room used (threshold {LARGE_START_PERCENT}%)")
         }
         _ => return None,
     };
@@ -265,43 +340,75 @@ fn build_warning(compactions: usize, hours: u64, start_pct: Option<u64>) -> Opti
     ))
 }
 
-/// Formats a management skill for a Claude Code hook entry: inline text when it fits within [`CLAUDE_HOOK_TEXT_LIMIT`]
-/// characters (including the heading line naming the skill and its absolute folder), otherwise a pointer naming the
-/// file to read in full before any other work.
-pub(crate) fn render_claude_management_skill(skill: &SkillDoc) -> String {
-    let path = skill.path.to_string_lossy().replace('\\', "/");
-    let folder = skill
-        .path
-        .parent()
-        .map(|p| p.to_string_lossy().replace('\\', "/"))
-        .unwrap_or_else(|| path.clone());
-    let heading = format!(
-        "[Reframe: management skill {} ({}) — folder: {}]\n",
-        skill.name, skill.hash8, folder
-    );
-    let full = format!("{heading}{}", skill.raw);
-    if full.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT {
-        full
-    } else {
-        format!(
-            "[Reframe: management skill {} ({}) exceeds the hook text limit; read {} in full before any other work.]",
-            skill.name, skill.hash8, path
-        )
-    }
+/// A management skill's whole text under a line that names it, its version and its folder. That line is how a later look
+/// at the transcript finds that the thread has it (transcript.rs): nothing else may start the same way.
+fn management_skill_text(skill: &SkillDoc) -> String {
+    let folder = skill.path.parent().unwrap_or(&skill.path);
+    format!(
+        "[Reframe: management skill {} ({}) — folder: {}]\n{}",
+        skill.name,
+        skill.hash8,
+        slashed(folder),
+        skill.raw
+    )
 }
 
-/// Formats overflow management skills when there are more skills than dedicated hook slots.
-pub(crate) fn render_management_skill_pointers(skills: &[&SkillDoc]) -> String {
-    let lines: Vec<String> = skills
+/// Formats a management skill for a hook entry of its own: its text when it fits within [`CLAUDE_HOOK_TEXT_LIMIT`]
+/// characters, otherwise the file to read in full before any other work.
+pub(crate) fn render_claude_management_skill(skill: &SkillDoc) -> String {
+    let full = management_skill_text(skill);
+    if full.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT {
+        return full;
+    }
+    format!(
+        "[Reframe: the management skill {} ({}) is too long for this note; read {} in full before any other work.]",
+        skill.name,
+        skill.hash8,
+        slashed(&skill.path)
+    )
+}
+
+fn skill_files(skills: &[&SkillDoc]) -> Vec<String> {
+    skills
         .iter()
-        .map(|s| {
-            let path = s.path.to_string_lossy().replace('\\', "/");
-            format!("- {} ({}): {}", s.name, s.hash8, path)
-        })
+        .map(|s| format!("- {} ({}): {}", s.name, s.hash8, slashed(&s.path)))
+        .collect()
+}
+
+/// The management skills to read from their files, in at most `limit` characters.
+pub(crate) fn render_management_skill_pointers(skills: &[&SkillDoc], limit: usize, list_file: &str) -> String {
+    fit_lines(
+        "[Reframe: management skills for your role — read each file in full before any other work:",
+        &skill_files(skills),
+        limit,
+        list_file,
+    )
+}
+
+/// The management skills whose current text the client normally attaches again by itself: its hook cannot see yet whether
+/// it did, and whole.
+pub(crate) fn render_management_skill_checks(skills: &[&SkillDoc], limit: usize, list_file: &str) -> String {
+    fit_lines(
+        "[Reframe: management skills for your role that the client normally attaches again after a compaction. Where one's \
+         text is missing or ends cut, read its file in full before any other work:",
+        &skill_files(skills),
+        limit,
+        list_file,
+    )
+}
+
+/// The file behind a list that did not fit in a note.
+pub(crate) fn render_skill_list(role: Role, management: &[&SkillDoc], unlabelled: &[(String, PathBuf)]) -> String {
+    let unlabelled: Vec<String> = unlabelled
+        .iter()
+        .map(|(name, path)| format!("- {name}: {}", slashed(path)))
         .collect();
     format!(
-        "[Reframe: management skills for your role — read each file in full before any other work:\n{}]",
-        lines.join("\n")
+        "# Skills of this thread\n\nManagement skills for its role ({}), read in full after every start and compaction:\n\n{}\n\n\
+         Unlabelled skills, each read in full before any work it covers:\n\n{}\n",
+        role.label(),
+        skill_files(management).join("\n"),
+        unlabelled.join("\n")
     )
 }
 

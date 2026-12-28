@@ -87,11 +87,20 @@ pub fn tool() -> Value {
 
 /// What every brief says about the owner's request and the original the work is based on, so that no brief can leave it
 /// out: a specification narrower than the request passes all of its own criteria (auditor-role skill, "Work based on an
-/// original").
-fn intent(asked: &str, reference: &str, waiting: &str) -> String {
+/// original"). `role_skill`: that skill's file where it is installed; its rules are then not repeated here.
+fn intent(asked: &str, reference: &str, waiting: &str, role_skill: Option<&Path>) -> String {
+    let given = format!(
+        "What the owner asked for, as the manager quotes it: {asked}\nOriginal it is based on: {reference}{waiting}"
+    );
+    if let Some(file) = role_skill {
+        return format!(
+            "\n\nBefore anything else, and in every follow-up round, read the auditor-role skill in full ({}): it holds your \
+             limits, what to check and the reply format.\n\n{given}",
+            file.to_string_lossy().replace('\\', "/")
+        );
+    }
     format!(
-        "\n\nBefore anything else, and in every follow-up round, read the auditor-role skill in full: it holds your limits, \
-         what to check and the reply format.\n\nWhat the owner asked for, as the manager quotes it: {asked}\nOriginal it is based on: {reference}{waiting}\n\n\
+        "\n\n{given}\n\n\
          Check every change in the range against its own request and original, before the specification:\n\
          - A specification narrower than the request is a blocker, whatever its rulings say.\n\
          - Where the original is \"none\": if the request, the specification or the code shows that this change ports, \
@@ -691,7 +700,8 @@ pub fn request(
     let reference = text("reference").ok_or(
         "Give reference: the original this work ports, replaces, integrates or is inspired by, with its version, where its source is and where it runs, and the path of the list of what it offers; or \"none\".",
     )?;
-    let intent = intent(asked, reference, &waiting(&past));
+    let role_skill = crate::thread_facts::user_skill("auditor-role");
+    let intent = intent(asked, reference, &waiting(&past), role_skill.as_deref());
     let Some(base) = text("base").map(str::to_owned).or_else(|| last_authorized(&past)) else {
         return Err(format!(
             "No authorized audit of {project} is recorded yet: give base, the last deployed commit."

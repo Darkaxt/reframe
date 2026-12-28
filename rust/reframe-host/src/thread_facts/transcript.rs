@@ -9,28 +9,73 @@ use memchr::{memmem, memrchr};
 use reframe_transcripts::overview::parse_timestamp;
 use serde_json::Value;
 
+use super::skills::normalize_path_cmp;
+
 /// Maximum bytes read backwards from the transcript during a hook or tool inspection.
 pub(crate) const TAIL_READ_LIMIT: u64 = 64 * 1024 * 1024;
-/// Maximum bytes read backwards across transcript + moved history when seeding compaction history once.
+/// Maximum bytes the thread tool reads backwards across transcript + moved history to count earlier compactions, as a
+/// caller waits for it. The host counts them in the background, without this limit.
 pub(crate) const SEED_READ_LIMIT: u64 = 256 * 1024 * 1024;
 const CHUNK_SIZE: usize = 256 * 1024;
-/// The period under way and the one before it: older ones are mostly in the moved history anyway.
-const MAX_BOUNDARIES_TO_INSPECT: usize = 2;
+/// The period under way and the one before it, and further back only for an automatic compaction (see
+/// [`PeriodStart::compacts_at`]): older ones are mostly in the moved history anyway.
+const BOUNDARIES_TO_INSPECT: usize = 2;
+const MOST_BOUNDARIES_TO_INSPECT: usize = 6;
 const SKILL_FOLDER: &str = "Base directory for this skill:";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PeriodStart {
     pub start_tokens: u64,
-    pub window_tokens: Option<u64>,
+    /// How many tokens the thread held when its client last compacted it by itself: what it has room for. Not known from
+    /// a compaction somebody asked for, which says nothing of the room there was.
+    pub compacts_at: Option<u64>,
     /// Largest measured parts in characters, sorted descending.
     pub largest_parts: Vec<(&'static str, u64)>,
+}
+
+/// A skill's text as the client gave it to the model in the period under way: attached again after the compaction, or
+/// opened since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkillCopy {
+    /// The client's own name for it (`skill`, or `plugin:skill`); for a call only its folder's name is known.
+    pub name: String,
+    /// Whether `name` is the client's own.
+    pub named: bool,
+    /// The skill's folder as the copy's first line gives it: two plugins may have a skill of one name.
+    pub folder: Option<String>,
+    pub content: String,
+}
+
+impl SkillCopy {
+    fn same_skill(&self, other: &Self) -> bool {
+        match (&self.folder, &other.folder) {
+            (Some(a), Some(b)) => normalize_path_cmp(Path::new(a)) == normalize_path_cmp(Path::new(b)),
+            _ => self.name.eq_ignore_ascii_case(&other.name),
+        }
+    }
+}
+
+impl ClaudeSnapshot {
+    /// The copies the client normally attaches after the compaction under way. Its hook runs before they are certain, and
+    /// before or after the client writes the compaction's own lines.
+    pub(crate) fn expected_after_compaction(&self) -> Vec<SkillCopy> {
+        let mut out = self.skills.clone();
+        for copy in &self.skills_before {
+            if !out.iter().any(|held| held.same_skill(copy)) {
+                out.push(copy.clone());
+            }
+        }
+        out
+    }
 }
 
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClaudeSnapshot {
     pub period_start: Option<PeriodStart>,
-    /// Latest attached skill copies (`(name, content)`) from the last `invoked_skills` attachment plus later Skill calls.
-    pub attached_skills: Vec<(String, String)>,
+    /// The latest copy of each skill in the period under way.
+    pub skills: Vec<SkillCopy>,
+    /// What the period before had, while the model has not answered in the one under way.
+    pub skills_before: Vec<SkillCopy>,
     /// `(skill_name_lower, hash8)` of management skills already delivered via `hook_additional_context` in the current period.
     pub delivered_in_period: HashSet<(String, String)>,
 }
@@ -105,92 +150,164 @@ fn strip_cr(line: &[u8]) -> &[u8] {
     line.strip_suffix(b"\r").unwrap_or(line)
 }
 
-/// Seeds compaction timestamps (UTC ms) from a Claude Code transcript and its moved `history/history.jsonl`.
-pub(crate) fn seed_claude_compactions(transcript: &Path, limit: u64) -> Vec<i64> {
-    let mut times = Vec::new();
-    let mut remaining = limit;
-    if let Ok(mut file) = File::open(transcript) {
-        if let Ok(read) = scan_claude_boundaries(&mut file, remaining, &mut times) {
-            remaining = remaining.saturating_sub(read);
-        }
-    }
-    if remaining > 0 {
-        if let Some(hist) = history_path(transcript).filter(|p| p.is_file()) {
-            if let Ok(mut file) = File::open(hist) {
-                let _ = scan_claude_boundaries(&mut file, remaining, &mut times);
-            }
-        }
-    }
-    times.sort_unstable();
-    times.dedup();
-    times
+/// The compactions found in a transcript, back to a horizon.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct Seed {
+    /// UTC milliseconds, sorted ascending.
+    pub times: Vec<i64>,
+    /// Everything back to the horizon was read, and every compaction in it has its time.
+    pub complete: bool,
+    /// When not complete: since when none is missing, where that is known.
+    pub since: Option<i64>,
 }
 
-fn scan_claude_boundaries<R: Read + Seek>(reader: &mut R, limit: u64, out: &mut Vec<i64>) -> io::Result<u64> {
+/// How one file's scan ended.
+enum Scanned {
+    /// The start of the file.
+    All,
+    /// A compaction older than the horizon.
+    Horizon,
+    /// The limit, or a read error.
+    Part,
+}
+
+/// Finds the compactions since `horizon_ms` in a Claude Code transcript and its moved `history/history.jsonl`, reading
+/// at most `limit` bytes. The transcript first: a part moved meanwhile is then found twice, not missed.
+pub(crate) fn seed_claude_compactions(transcript: &Path, limit: u64, horizon_ms: i64) -> Seed {
+    let mut seed = Seed::default();
+    let mut remaining = limit;
+    let history = history_path(transcript).filter(|p| p.exists());
+    let files = [Some(transcript.to_path_buf()), history].into_iter().flatten();
+    let mut end = Scanned::Part;
+    for file in files {
+        let Ok(mut file) = File::open(file) else {
+            end = Scanned::Part;
+            break;
+        };
+        end = scan_claude_boundaries(&mut file, &mut remaining, horizon_ms, &mut seed.times);
+        if !matches!(end, Scanned::All) {
+            break;
+        }
+    }
+    seed.complete = !matches!(end, Scanned::Part);
+    seed.times.sort_unstable();
+    seed.times.dedup();
+    seed.since = seed.times.first().copied();
+    seed
+}
+
+fn scan_claude_boundaries<R: Read + Seek>(
+    reader: &mut R,
+    remaining: &mut u64,
+    horizon_ms: i64,
+    out: &mut Vec<i64>,
+) -> Scanned {
     let boundary = memmem::Finder::new("compact_boundary");
-    for_each_line_backward(reader, limit, |line| {
+    let mut past = false;
+    let len = reader.seek(SeekFrom::End(0));
+    let read = for_each_line_backward(reader, *remaining, |line| {
         if boundary.find(line).is_none() {
             return true;
         }
         let Ok(v) = serde_json::from_slice::<Value>(line) else {
             return true;
         };
-        if v["isSidechain"].as_bool() == Some(true) {
+        if v["isSidechain"].as_bool() == Some(true) || v["type"] != "system" || v["subtype"] != "compact_boundary" {
             return true;
         }
-        if v["type"] == "system" && v["subtype"] == "compact_boundary" {
-            if let Some(ts) = v["timestamp"].as_str().and_then(parse_timestamp) {
+        if let Some(ts) = v["timestamp"].as_str().and_then(parse_timestamp) {
+            past = ts < horizon_ms;
+            if !past {
                 out.push(ts);
             }
         }
-        true
-    })
+        !past
+    });
+    ended(len, read, past, remaining)
 }
 
-/// Seeds compaction timestamps (UTC ms) from an agy transcript's `CHECKPOINT` lines when timestamps are present.
-pub(crate) fn seed_agy_compactions(transcript: &Path, limit: u64) -> Vec<i64> {
-    let mut times = Vec::new();
-    if let Ok(mut file) = File::open(transcript) {
-        let checkpoint = memmem::Finder::new("CHECKPOINT");
-        let _ = for_each_line_backward(&mut file, limit, |line| {
-            if checkpoint.find(line).is_none() {
-                return true;
-            }
-            let Ok(v) = serde_json::from_slice::<Value>(line) else {
-                return true;
-            };
-            if v["type"] == "CHECKPOINT" && v["source"] == "SYSTEM" && v["status"] == "DONE" {
-                let ts = v["timestamp"]
-                    .as_str()
-                    .or_else(|| v["createdAt"].as_str())
-                    .or_else(|| v["completedAt"].as_str())
-                    .or_else(|| v.pointer("/metadata/createdAt").and_then(Value::as_str))
-                    .and_then(parse_timestamp)
-                    .or_else(|| v["timestamp"].as_i64());
-                if let Some(ms) = ts {
-                    times.push(ms);
-                }
-            }
-            true
-        });
+/// `len`: the file's length before the scan, as a thread at work keeps writing.
+fn ended(len: io::Result<u64>, read: io::Result<u64>, past: bool, remaining: &mut u64) -> Scanned {
+    let (Ok(len), Ok(read)) = (len, read) else {
+        return Scanned::Part;
+    };
+    *remaining = remaining.saturating_sub(read);
+    if past {
+        Scanned::Horizon
+    } else if read >= len {
+        Scanned::All
+    } else {
+        Scanned::Part
     }
-    times.sort_unstable();
-    times.dedup();
-    times
+}
+
+/// As [`seed_claude_compactions`], from an agy transcript's `CHECKPOINT` lines. One without a time cannot be counted.
+pub(crate) fn seed_agy_compactions(transcript: &Path, limit: u64, horizon_ms: i64) -> Seed {
+    let mut seed = Seed::default();
+    let Ok(mut file) = File::open(transcript) else {
+        return seed;
+    };
+    let checkpoint = memmem::Finder::new("CHECKPOINT");
+    let (mut past, mut untimed) = (false, false);
+    let len = file.seek(SeekFrom::End(0));
+    let read = for_each_line_backward(&mut file, limit, |line| {
+        if checkpoint.find(line).is_none() {
+            return true;
+        }
+        let Ok(v) = serde_json::from_slice::<Value>(line) else {
+            return true;
+        };
+        if v["type"] == "CHECKPOINT" && v["source"] == "SYSTEM" && v["status"] == "DONE" {
+            let ts = v["timestamp"]
+                .as_str()
+                .or_else(|| v["createdAt"].as_str())
+                .or_else(|| v["completedAt"].as_str())
+                .or_else(|| v.pointer("/metadata/createdAt").and_then(Value::as_str))
+                .and_then(parse_timestamp)
+                .or_else(|| v["timestamp"].as_i64());
+            match ts {
+                Some(ms) if ms < horizon_ms => past = true,
+                Some(ms) => seed.times.push(ms),
+                None => untimed = true,
+            }
+        }
+        !past
+    });
+    let mut remaining = limit;
+    seed.complete = !untimed && !matches!(ended(len, read, past, &mut remaining), Scanned::Part);
+    seed.times.sort_unstable();
+    seed.times.dedup();
+    seed.since = seed.times.first().copied().filter(|_| !untimed);
+    seed
 }
 
 enum Event {
-    Boundary { pre_tokens: Option<u64> },
-    AssistantUsage { total_tokens: u64 },
-    Summary { chars: u64 },
-    Part { label: &'static str, chars: u64 },
-    InvokedSkills { chars: u64, skills: Vec<(String, String)> },
-    SkillText { name: String, content: String },
-    HookContext { markers: Vec<(String, String)> },
+    /// `auto_at`: the tokens held when the client compacted by itself.
+    Boundary {
+        auto_at: Option<u64>,
+    },
+    AssistantUsage {
+        total_tokens: u64,
+    },
+    Summary {
+        chars: u64,
+    },
+    Part {
+        label: &'static str,
+        chars: u64,
+    },
+    InvokedSkills {
+        chars: u64,
+        skills: Vec<SkillCopy>,
+    },
+    SkillText(SkillCopy),
+    HookContext {
+        markers: Vec<(String, String)>,
+    },
 }
 
-/// Reads at most `limit` bytes backwards from a Claude Code transcript and extracts previous-period start size,
-/// peak window, largest parts, latest attached skills, and management skills already delivered in the current period.
+/// Reads at most `limit` bytes backwards from a Claude Code transcript and extracts the previous period's start
+/// size and largest parts, where the client compacts, and the skills and management texts of the current period.
 pub(crate) fn inspect_claude_transcript(path: &Path, limit: u64) -> ClaudeSnapshot {
     let Ok(mut file) = File::open(path) else {
         return ClaudeSnapshot::default();
@@ -201,6 +318,7 @@ pub(crate) fn inspect_claude_transcript(path: &Path, limit: u64) -> ClaudeSnapsh
 pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) -> ClaudeSnapshot {
     let mut rev_events: Vec<Event> = Vec::new();
     let mut boundaries_seen = 0usize;
+    let mut auto_seen = false;
     let needles = [
         "compact_boundary",
         "isCompactSummary",
@@ -223,7 +341,14 @@ pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) 
         let is_boundary = collect_event(&v, &mut rev_events);
         if is_boundary {
             boundaries_seen += 1;
-            if boundaries_seen >= MAX_BOUNDARIES_TO_INSPECT {
+            auto_seen |= matches!(rev_events.last(), Some(Event::Boundary { auto_at: Some(_) }));
+            if boundaries_seen
+                >= if auto_seen {
+                    BOUNDARIES_TO_INSPECT
+                } else {
+                    MOST_BOUNDARIES_TO_INSPECT
+                }
+            {
                 return false;
             }
         }
@@ -236,8 +361,11 @@ pub(crate) fn inspect_claude_reader<R: Read + Seek>(reader: &mut R, limit: u64) 
 fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
     let kind = v["type"].as_str().unwrap_or("");
     if kind == "system" && v["subtype"] == "compact_boundary" {
-        let pre = v.pointer("/compactMetadata/preTokens").and_then(Value::as_u64);
-        out.push(Event::Boundary { pre_tokens: pre });
+        let meta = &v["compactMetadata"];
+        let auto_at = (meta["trigger"] == "auto")
+            .then(|| meta["preTokens"].as_u64())
+            .flatten();
+        out.push(Event::Boundary { auto_at });
         return true;
     }
     if kind == "user" && v["isCompactSummary"].as_bool() == Some(true) {
@@ -280,11 +408,16 @@ fn collect_attachment(v: &Value, out: &mut Vec<Event>) {
             let mut chars = 0u64;
             if let Some(list) = att["skills"].as_array() {
                 for item in list {
-                    let name = plain_name(item["name"].as_str().unwrap_or(""));
+                    let name = item["name"].as_str().unwrap_or("").trim();
                     let content = item["content"].as_str().unwrap_or("");
                     if !name.is_empty() {
                         chars += content.chars().count() as u64;
-                        skills.push((name.to_owned(), content.to_owned()));
+                        skills.push(SkillCopy {
+                            name: name.to_owned(),
+                            named: true,
+                            folder: folder_line(content).map(str::to_owned),
+                            content: content.to_owned(),
+                        });
                     }
                 }
             }
@@ -379,27 +512,25 @@ fn collect_skill_text(v: &Value, out: &mut Vec<Event>) {
         _ => return,
     };
     for text in texts {
-        let Some(folder) = text.strip_prefix(SKILL_FOLDER).and_then(|rest| rest.lines().next()) else {
+        let Some(folder) = folder_line(text) else {
             continue;
         };
-        let name = folder
-            .trim()
-            .trim_end_matches(['/', '\\'])
-            .rsplit(['/', '\\'])
-            .next()
-            .unwrap_or("");
+        let name = folder.rsplit(['/', '\\']).next().unwrap_or("");
         if !name.is_empty() {
-            out.push(Event::SkillText {
+            out.push(Event::SkillText(SkillCopy {
                 name: name.to_owned(),
+                named: false,
+                folder: Some(folder.to_owned()),
                 content: text.to_owned(),
-            });
+            }));
         }
     }
 }
 
-/// A plugin's skill is `plugin:skill` to the client; its folder has the skill's name.
-fn plain_name(name: &str) -> &str {
-    name.rsplit(':').next().unwrap_or(name).trim()
+/// The folder that a skill's text names in its first line.
+fn folder_line(text: &str) -> Option<&str> {
+    let folder = text.strip_prefix(SKILL_FOLDER)?.lines().next()?;
+    Some(folder.trim().trim_end_matches(['/', '\\'])).filter(|f| !f.is_empty())
 }
 
 /// The text in a value that is a string, a list, or an object with `text` or `content`.
@@ -457,23 +588,24 @@ fn extract_management_markers(text: &str) -> Vec<(String, String)> {
 }
 
 fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
-    let mut peak_window: Option<u64> = None;
+    let mut compacts_at: Option<u64> = None;
     let mut last_complete_period: Option<(u64, HashMap<&'static str, u64>)> = None;
 
     let mut in_period = false;
     let mut period_has_usage = false;
     let mut period_parts: HashMap<&'static str, u64> = HashMap::new();
 
-    let mut attached_order: Vec<String> = Vec::new();
-    let mut attached_map: HashMap<String, (String, String)> = HashMap::new();
+    let mut skills: Vec<SkillCopy> = Vec::new();
+    let mut skills_before: Vec<SkillCopy> = Vec::new();
     let mut delivered_in_period: HashSet<(String, String)> = HashSet::new();
 
     for event in events {
         match event {
-            Event::Boundary { pre_tokens } => {
-                if let Some(pre) = *pre_tokens {
-                    peak_window = Some(peak_window.map_or(pre, |cur| cur.max(pre)));
-                }
+            Event::Boundary { auto_at } => {
+                // The latest: the model or its limit may have changed since an earlier one.
+                compacts_at = auto_at.or(compacts_at);
+                // What the period before had is gone unless the client attaches it again.
+                skills_before = std::mem::take(&mut skills);
                 in_period = true;
                 period_has_usage = false;
                 period_parts.clear();
@@ -482,6 +614,7 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
             Event::AssistantUsage { total_tokens } => {
                 if in_period && !period_has_usage {
                     period_has_usage = true;
+                    skills_before.clear();
                     last_complete_period = Some((*total_tokens, period_parts.clone()));
                 }
             }
@@ -495,27 +628,19 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
                     *period_parts.entry(label).or_insert(0) += *chars;
                 }
             }
-            Event::InvokedSkills { chars, skills } => {
+            Event::InvokedSkills {
+                chars,
+                skills: attached,
+            } => {
                 if in_period && !period_has_usage && *chars > 0 {
                     *period_parts.entry("skills").or_insert(0) += *chars;
                 }
-                attached_order.clear();
-                attached_map.clear();
-                for (name, content) in skills {
-                    let key = name.to_ascii_lowercase();
-                    if !attached_map.contains_key(&key) {
-                        attached_order.push(key.clone());
-                    }
-                    attached_map.insert(key, (name.clone(), content.clone()));
-                }
+                skills = attached.clone();
             }
-            Event::SkillText { name, content } => {
-                let key = name.to_ascii_lowercase();
-                if !attached_map.contains_key(&key) {
-                    attached_order.push(key.clone());
-                }
-                attached_map.insert(key, (name.clone(), content.clone()));
-            }
+            Event::SkillText(copy) => match skills.iter_mut().find(|held| held.same_skill(copy)) {
+                Some(held) => held.content.clone_from(&copy.content),
+                None => skills.push(copy.clone()),
+            },
             Event::HookContext { markers } => {
                 for m in markers {
                     delivered_in_period.insert(m.clone());
@@ -529,19 +654,15 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
         largest_parts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         PeriodStart {
             start_tokens,
-            window_tokens: peak_window,
+            compacts_at,
             largest_parts,
         }
     });
 
-    let attached_skills = attached_order
-        .into_iter()
-        .filter_map(|k| attached_map.remove(&k))
-        .collect();
-
     ClaudeSnapshot {
         period_start,
-        attached_skills,
+        skills,
+        skills_before,
         delivered_in_period,
     }
 }

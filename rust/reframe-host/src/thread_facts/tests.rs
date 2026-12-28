@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -6,19 +6,20 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use serde_json::json;
 
 use super::format::{
-    format_number, render_claude_management_skill, render_facts, FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT,
-    FREQUENT_COMPACTIONS_24H,
+    format_number, render_claude_management_skill, render_facts, render_management_skill_pointers, render_moved,
+    FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT, FREQUENT_COMPACTIONS_24H,
 };
 use super::role::{can_query, resolve, Role};
 use super::skills::{
-    compare_attached, load_all, management_skills_for_role, parse_skill, unlabelled_must_invoke, AttachedStatus,
-    SkillRoots,
+    compare_attached, find_doc, load_all, management_skills_for_role, parse_skill, unlabelled_must_invoke,
+    AttachedStatus, SkillDoc, SkillRoots,
 };
 use super::store;
 use super::transcript::{
-    for_each_line_backward, inspect_claude_reader, seed_claude_compactions, PeriodStart, TAIL_READ_LIMIT,
+    for_each_line_backward, inspect_claude_reader, seed_agy_compactions, seed_claude_compactions, ClaudeSnapshot,
+    PeriodStart, Seed, SkillCopy, TAIL_READ_LIMIT,
 };
-use super::{build_claude_skill_hooks, call_at, tool, ThreadFacts};
+use super::{call_at, tool, Scene, ThreadFacts, SKILL_HOOK_SLOTS};
 
 struct TempDir(PathBuf);
 
@@ -94,15 +95,260 @@ fn moved_history_compactions_are_seeded_together_with_main_transcript() {
             "\n",
         ),
     );
-    let times = seed_claude_compactions(&main, 1024 * 1024);
-    assert_eq!(times.len(), 3, "sidechain boundary must be excluded");
-    assert!(times[0] < times[1] && times[1] < times[2]);
+    let all = seed_claude_compactions(&main, u64::MAX, 0);
+    assert_eq!(all.times.len(), 3, "sidechain boundary must be excluded");
+    assert!(all.times[0] < all.times[1] && all.times[1] < all.times[2]);
+    assert!(all.complete);
+
+    // The transcript alone uses the limit up: what is known goes back to its oldest compaction only.
+    let part = seed_claude_compactions(&main, 300, 0);
+    assert_eq!((part.times.len(), part.complete), (1, false));
+    assert_eq!(part.since, Some(all.times[2]));
+    // A compaction before the time that is kept ends the search.
+    let recent = seed_claude_compactions(&main, u64::MAX, all.times[1]);
+    assert_eq!((recent.times.as_slice(), recent.complete), (&all.times[1..], true));
+    let missing = seed_claude_compactions(&dir.0.join("none.jsonl"), u64::MAX, 0);
+    assert!(!missing.complete);
 }
 
 #[test]
-fn transcript_inspection_reads_previous_start_size_peak_window_and_parts() {
+fn an_agy_compaction_without_a_time_leaves_the_count_open() {
+    let dir = TempDir::new("agyseed");
+    let timed = r#"{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE","timestamp":"2026-12-28T02:00:00Z"}"#;
+    let untimed = r#"{"type":"CHECKPOINT","source":"SYSTEM","status":"DONE"}"#;
+    let file = dir.write("a.jsonl", &format!("{timed}\n"));
+    assert!(seed_agy_compactions(&file, u64::MAX, 0).complete);
+    let file = dir.write("b.jsonl", &format!("{timed}\n{untimed}\n"));
+    let seed = seed_agy_compactions(&file, u64::MAX, 0);
+    assert_eq!((seed.times.len(), seed.complete, seed.since), (1, false, None));
+}
+
+#[test]
+fn an_incomplete_count_says_so_and_is_read_again() {
+    let dir = TempDir::new("partial");
+    let (now, hour) = (1_798_425_600_000, 3_600_000);
+    store::record_compaction(&dir.0, "t1", now, None).unwrap();
+    let part = Seed {
+        times: vec![now - 5 * hour],
+        complete: false,
+        since: Some(now - 5 * hour),
+    };
+    let log = store::apply_seed(&dir.0, "t1", &part, now).unwrap();
+    assert!(!log.seeded);
+    let scene = scene(&dir.0, "t1", Vec::new());
+    let note = scene.facts(&log, None, true, 24, now, &utc_zero);
+    assert!(note.contains("Compacted 2 times in the last 24 hours"), "{note}");
+    assert!(
+        note.contains("(counted only for the last 5 hours; earlier ones are not known yet)"),
+        "{note}"
+    );
+    assert!(!scene
+        .facts(&log, None, true, 4, now, &utc_zero)
+        .contains("counted only"));
+    assert!(
+        store::record_compaction(&dir.0, "t1", now + hour, None).unwrap().1,
+        "read again"
+    );
+    let whole = Seed { complete: true, ..part };
+    assert!(store::apply_seed(&dir.0, "t1", &whole, now).unwrap().seeded);
+}
+
+/// Another process changes the same thread's file: here through a second handle on the lock, held for a while.
+#[test]
+fn a_change_waits_for_another_process() {
+    let dir = TempDir::new("lock");
+    store::record_compaction(&dir.0, "t1", 1_798_425_600_000, None).unwrap();
+    let held = store::exclusive(&dir.0).unwrap();
+    let profile = dir.0.clone();
+    let other = std::thread::spawn(move || store::record_compaction(&profile, "t1", 1_798_425_700_000, None).unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(100));
+    assert!(!other.is_finished());
+    drop(held);
+    assert_eq!(other.join().unwrap().0.compactions.len(), 2);
+}
+
+/// A scene with these skills, for a manager.
+fn scene(profile: &Path, id: &str, docs: Vec<SkillDoc>) -> Scene {
+    let threads = [json!({ "id": id, "name": "Top", "provider": "claude", "openedBy": null, "parent": null })];
+    Scene {
+        profile: profile.to_path_buf(),
+        id: id.to_owned(),
+        is_agy: false,
+        identity: resolve(profile, &threads, id),
+        skills: docs.into_iter().map(|d| (d.name.to_ascii_lowercase(), d)).collect(),
+    }
+}
+
+fn management(name: &str, body: &str) -> SkillDoc {
+    let raw = format!("---\nname: {name}\nmetadata:\n  kind: management\n  roles: \"manager\"\n---\n{body}\n");
+    parse_skill(&raw, Path::new(&format!("C:/s/{name}/SKILL.md")), name).unwrap()
+}
+
+fn copy(name: &str, body: &str) -> SkillCopy {
+    SkillCopy {
+        name: name.to_owned(),
+        named: true,
+        folder: Some(format!("C:\\s\\{name}")),
+        content: format!("Base directory for this skill: C:\\s\\{name}\n\n{body}"),
+    }
+}
+
+/// The hook of a compaction runs before the client's new copies are certain: only the old ones can be on disk.
+#[test]
+fn an_earlier_copy_is_checked_again_after_a_compaction() {
+    let dir = TempDir::new("unconfirmed");
+    let scene = scene(
+        &dir.0,
+        "m1",
+        vec![management("alpha", "Rules."), management("beta", "New rules.")],
+    );
+    let old = ClaudeSnapshot {
+        skills: vec![copy("alpha", "Rules."), copy("beta", "Old rules.")],
+        ..ClaudeSnapshot::default()
+    };
+    let after_boundary = ClaudeSnapshot {
+        skills_before: old.skills.clone(),
+        ..ClaudeSnapshot::default()
+    };
+    for snapshot in [&old, &after_boundary] {
+        let hooks = scene.claude_skill_hooks("compact", snapshot);
+        assert_eq!(hooks.len(), 2);
+        assert!(hooks[0].starts_with("[Reframe: management skill beta") && hooks[0].contains("New rules."));
+        assert!(hooks[1].contains("normally attaches again") && hooks[1].contains("C:/s/alpha/SKILL.md"));
+        assert!(!hooks[1].contains("beta"));
+    }
+    // Once the period is under way, a current copy counts and one of the period before does not.
+    assert_eq!(scene.claude_skill_hooks("resume", &old).len(), 1);
+    assert_eq!(scene.claude_skill_hooks("resume", &after_boundary).len(), 2);
+}
+
+#[test]
+fn many_or_long_named_skills_never_cut_the_facts() {
+    let dir = TempDir::new("overflow");
+    let long = "n".repeat(150);
+    let mut docs: Vec<SkillDoc> = (0..70).map(|i| management(&format!("m{i:02}-{long}"), "x")).collect();
+    docs.extend((0..70).map(|i| {
+        let raw = format!("---\nname: u{i:02}-{long}\ndescription: MUST be invoked first.\n---\nBody.\n");
+        parse_skill(&raw, Path::new(&format!("C:/s/u{i:02}/SKILL.md")), "u").unwrap()
+    }));
+    let copies = docs.iter().map(|d| copy(&d.name, "old")).collect();
+    let scene = scene(&dir.0, "m1", docs);
+    let snapshot = ClaudeSnapshot {
+        period_start: Some(PeriodStart {
+            start_tokens: 146_000,
+            compacts_at: Some(363_000),
+            largest_parts: vec![
+                ("skills", 111_000),
+                ("summary", 93_000),
+                ("instructions", 45_000),
+                ("tool list", 9_000),
+            ],
+        }),
+        skills: copies,
+        ..ClaudeSnapshot::default()
+    };
+    let now = 1_798_425_600_000;
+    let log = store::ThreadLog {
+        compactions: (0..40).map(|i| now - i * 60_000).collect(),
+        seeded: true,
+        ..store::ThreadLog::default()
+    };
+    let note = scene.facts(&log, Some(&snapshot), true, 24, now, &utc_zero);
+    assert!(note.chars().count() <= FACTS_NOTE_LIMIT, "{}", note.chars().count());
+    assert!(note.contains("Compacted 40 times") && note.contains("40% of the 363,000"));
+    assert!(note.contains("before the first work in their field") && note.contains("high context pressure"));
+    let file = store::skill_list_path(&dir.0, "m1");
+    assert!(note.contains("more: read the whole list in ") && note.contains("m1-skills.md"));
+    let list = std::fs::read_to_string(&file).unwrap();
+    assert!(list.contains("u69-") && list.contains("m69-"));
+
+    let hooks = scene.claude_skill_hooks("startup", &ClaudeSnapshot::default());
+    assert_eq!(hooks.len(), SKILL_HOOK_SLOTS);
+    assert!(hooks.iter().all(|h| h.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT));
+    assert!(hooks[SKILL_HOOK_SLOTS - 1].contains("m1-skills.md"));
+    let skills = scene.management();
+    assert!(
+        render_management_skill_pointers(&skills, 1_500, "C:/p/list.md")
+            .chars()
+            .count()
+            <= 1_500
+    );
+}
+
+#[test]
+fn plugin_skills_keep_their_own_names_and_apply_in_their_project_only() {
+    let dir = TempDir::new("plugins");
+    let skill = |body: &str| format!("---\nname: review\ndescription: d\n---\n{body}\n");
+    dir.write("one/skills/review/SKILL.md", &skill("One."));
+    dir.write("two/skills/review/SKILL.md", &skill("Two."));
+    dir.write("user/review/SKILL.md", &skill("User."));
+    let at = |p: &str| dir.0.join(p).to_string_lossy().into_owned();
+    let plugins = dir.write(
+        "plugins.json",
+        &json!({ "plugins": {
+            "one@market": [{ "scope": "user", "installPath": at("one") }],
+            "two@market": [{ "scope": "local", "projectPath": at("app"), "installPath": at("two") }],
+        } })
+        .to_string(),
+    );
+    let load = |cwd: &str| {
+        load_all(&SkillRoots {
+            user_skills_dir: Some(dir.0.join("user")),
+            project_skills_dirs: Vec::new(),
+            installed_plugins_json: Some(plugins.clone()),
+            cwd: Some(dir.0.join(cwd)),
+        })
+    };
+    let names = |all: &HashMap<String, SkillDoc>| {
+        let mut names: Vec<String> = all.values().map(|d| d.name.clone()).collect();
+        names.sort();
+        names
+    };
+    assert_eq!(names(&load("app/src")), ["one:review", "review", "two:review"]);
+    assert_eq!(names(&load("app")), ["one:review", "review", "two:review"]);
+    // A folder whose name only begins the same is another project.
+    assert_eq!(names(&load("app-old")), ["one:review", "review"]);
+
+    let all = load("app");
+    let mut called = copy("review", "Two.");
+    called.named = false;
+    called.folder = Some(at("two/skills/review"));
+    assert_eq!(find_doc(&called, &all).unwrap().name, "two:review");
+    called.folder = Some(at("gone/review"));
+    assert!(find_doc(&called, &all).is_none(), "several could be meant");
+    called.named = true;
+    assert_eq!(find_doc(&called, &all).unwrap().name, "review");
+}
+
+#[test]
+fn the_room_a_thread_has_comes_from_its_latest_automatic_compaction() {
+    let boundary = |trigger: &str, tokens: u64| {
+        json!({ "type": "system", "subtype": "compact_boundary",
+            "compactMetadata": { "trigger": trigger, "preTokens": tokens } })
+        .to_string()
+    };
+    let used = json!({ "type": "assistant", "message": { "usage": { "input_tokens": 90_000 } } }).to_string();
+    let start = |lines: &[String]| {
+        let text = lines.join("\n") + "\n";
+        inspect_claude_reader(&mut Cursor::new(text.as_bytes()), TAIL_READ_LIMIT)
+            .period_start
+            .unwrap()
+            .compacts_at
+    };
+    let old = boundary("auto", 900_000);
+    let auto = boundary("auto", 363_000);
+    let asked = boundary("manual", 120_000);
+    assert_eq!(
+        start(&[old, auto, asked.clone(), used.clone(), asked.clone()]),
+        Some(363_000)
+    );
+    assert_eq!(start(&[asked, used]), None);
+}
+
+#[test]
+fn transcript_inspection_reads_previous_start_size_and_parts() {
     let log = concat!(
-        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T01:00:00Z","compactMetadata":{"preTokens":363000,"postTokens":12000}}"#,
+        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T01:00:00Z","compactMetadata":{"trigger":"auto","preTokens":363000,"postTokens":12000}}"#,
         "\n",
         r#"{"type":"user","isCompactSummary":true,"message":{"role":"user","content":"summary text here"}}"#,
         "\n",
@@ -116,18 +362,20 @@ fn transcript_inspection_reads_previous_start_size_peak_window_and_parts() {
         r#"{"type":"assistant","isSidechain":true,"message":{"usage":{"input_tokens":999999}}}"#,
         "\n",
         // A newer boundary without an assistant line yet: figures still come from the previous period.
-        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{"preTokens":320000,"postTokens":9000}}"#,
+        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{"trigger":"manual","preTokens":320000,"postTokens":9000}}"#,
         "\n",
     );
     let snap = inspect_claude_reader(&mut Cursor::new(log.as_bytes()), TAIL_READ_LIMIT);
     let start = snap.period_start.expect("previous period start");
     assert_eq!(start.start_tokens, 146_000);
-    assert_eq!(start.window_tokens, Some(363_000));
+    assert_eq!(start.compacts_at, Some(363_000));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "skills"));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "instructions"));
     assert!(start.largest_parts.iter().any(|(k, _)| *k == "summary"));
-    assert_eq!(snap.attached_skills.len(), 1);
-    assert_eq!(snap.attached_skills[0].0, "alpha");
+    assert!(snap.skills.is_empty(), "nothing is attached since the newest boundary");
+    let expected = snap.expected_after_compaction();
+    assert_eq!(expected.len(), 1);
+    assert_eq!(expected[0].name, "alpha");
 }
 
 #[test]
@@ -284,7 +532,10 @@ fn parses_skill_metadata_roles_and_respects_10000_char_limit_and_role_isolation(
 
     let huge = render_claude_management_skill(all.get("mgr-oversized").unwrap());
     assert!(huge.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT);
-    assert!(huge.contains("exceeds the hook text limit"));
+    assert!(
+        !huge.starts_with("[Reframe: management skill "),
+        "must not pass for the text itself"
+    );
     assert!(huge.contains("read "));
     assert!(huge.contains("in full before any other work."));
     assert!(huge.contains("mgr-oversized/SKILL.md"));
@@ -293,14 +544,15 @@ fn parses_skill_metadata_roles_and_respects_10000_char_limit_and_role_isolation(
     let inline_doc = all.get("mgr-only").unwrap();
     let mut delivered = HashSet::new();
     delivered.insert(("mgr-only".to_owned(), inline_doc.hash8.clone()));
-    let hooks_resume = build_claude_skill_hooks(Role::Manager, "resume", &all, &[], &delivered);
+    let mut scene = scene(&dir.0, "m1", Vec::new());
+    scene.skills = all.clone();
+    let given = ClaudeSnapshot {
+        delivered_in_period: delivered,
+        ..ClaudeSnapshot::default()
+    };
+    let hooks_resume = scene.claude_skill_hooks("resume", &given);
     assert_eq!(hooks_resume.len(), 2);
     assert!(hooks_resume.iter().all(|h| !h.contains("mgr-only")));
-
-    let attached = vec![("mgr-only".to_owned(), AttachedStatus::Current)];
-    let hooks_compact = build_claude_skill_hooks(Role::Manager, "compact", &all, &attached, &HashSet::new());
-    assert_eq!(hooks_compact.len(), 2);
-    assert!(hooks_compact.iter().all(|h| !h.contains("mgr-only")));
 }
 
 #[test]
@@ -340,7 +592,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
     let id = resolve(&dir.0, &crate::audit::read_threads(&dir.0).unwrap(), "m1");
     let start = PeriodStart {
         start_tokens: 146_000,
-        window_tokens: Some(363_000),
+        compacts_at: Some(363_000),
         largest_parts: vec![("skills", 111_000), ("summary", 93_000), ("instructions", 45_000)],
     };
     let note = render_facts(&FactsInput {
@@ -349,17 +601,19 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
         hours: 24,
         compaction_count: FREQUENT_COMPACTIONS_24H,
         last_five_ms: &[1_798_425_600_000],
-        seeded: true,
-        counting_since_ms: None,
+        now_ms: 1_798_425_600_000,
+        counted_since_ms: None,
         period_start: Some(&start),
-        attached_skills: &[],
+        at_compaction: true,
+        skills: &[],
         unlabelled_must_invoke: &[("pipeline-x".to_owned(), PathBuf::from("/skills/pipeline-x/SKILL.md"))],
+        list_file: "C:/p/m1-skills.md",
         local_offset: &utc_zero,
     });
-    assert!(note.contains("146,000 of 363,000 tokens (40%)"));
+    assert!(note.contains("146,000 tokens, 40% of the 363,000 at which it compacts by itself"));
     assert!(note.contains("skills 111,000 characters, summary 93,000, instructions 45,000"));
     assert!(note.contains(
-        "Unlabelled skill pipeline-x (/skills/pipeline-x/SKILL.md): read in full before any work it covers."
+        "unlabelled skills, each read in full before any work it covers:\n- pipeline-x: /skills/pipeline-x/SKILL.md]"
     ));
     assert!(note.contains("high context pressure"));
     assert!(note.contains("Work in small steps, save findings as you go"));
@@ -461,9 +715,9 @@ fn skill_calls_and_given_texts_are_read_as_the_client_writes_them() {
     ]
     .concat();
     let snap = inspect_claude_reader(&mut Cursor::new(log.as_bytes()), TAIL_READ_LIMIT);
-    let names: Vec<&str> = snap.attached_skills.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["alpha", "beta"]);
-    assert!(snap.attached_skills[0].1.ends_with("new"));
+    let names: Vec<&str> = snap.skills.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["tools:alpha", "beta"]);
+    assert!(snap.skills[0].content.ends_with("new"));
     assert!(snap
         .delivered_in_period
         .contains(&("worker".to_owned(), "0a1b2c3d".to_owned())));
@@ -473,8 +727,35 @@ fn skill_calls_and_given_texts_are_read_as_the_client_writes_them() {
 fn a_compaction_the_hook_recorded_is_not_counted_again_from_the_transcript() {
     let dir = TempDir::new("dedup");
     store::record_compaction(&dir.0, "t1", 1_798_425_600_000, None).unwrap();
-    let log = store::apply_seed(&dir.0, "t1", &[1_798_425_000_000, 1_798_425_601_900], 1_798_425_602_000).unwrap();
+    let seed = Seed {
+        times: vec![1_798_425_000_000, 1_798_425_601_900],
+        complete: true,
+        since: None,
+    };
+    let log = store::apply_seed(&dir.0, "t1", &seed, 1_798_425_602_000).unwrap();
     assert_eq!(log.compactions, [1_798_425_000_000, 1_798_425_600_000]);
+}
+
+/// A thread that gets a new role is given the texts it does not have, within the room its prompt's hook has.
+#[test]
+fn a_move_gives_the_texts_the_thread_lacks_and_files_for_the_rest() {
+    let small = management("alpha", "Rules.");
+    let large = management("beta", &"b".repeat(8_000));
+    let before = store::Listed {
+        parent: None,
+        parent_name: None,
+        role: "service thread".to_owned(),
+    };
+    let dir = TempDir::new("room");
+    let now = scene(&dir.0, "m1", Vec::new()).identity;
+    let render = |room| render_moved(&before, &now, "Top", &[&small, &large], room, "C:/p/list.md");
+    let whole = render(Some(CLAUDE_HOOK_TEXT_LIMIT * 2));
+    assert!(whole.contains("Rules.") && whole.contains(&"b".repeat(8_000)));
+    let part = render(Some(CLAUDE_HOOK_TEXT_LIMIT - 800));
+    assert!(part.chars().count() <= CLAUDE_HOOK_TEXT_LIMIT - 800);
+    assert!(part.contains("Rules.") && !part.contains("bbbb") && part.contains("C:/s/beta/SKILL.md"));
+    let files = render(None);
+    assert!(!files.contains("Rules.") && files.contains("C:/s/alpha/SKILL.md"));
 }
 
 #[test]
@@ -493,17 +774,17 @@ fn a_moved_thread_is_told_once_with_its_next_prompt() {
     };
     let facts = ThreadFacts::new(dir.0.clone());
     place(json!("m1"));
-    assert!(facts.moved("s1").is_none(), "nothing at the first look");
+    assert!(facts.moved("s1", 9_000).is_none(), "nothing at the first look");
     place(serde_json::Value::Null);
-    let up = facts.moved("s1").unwrap();
+    let up = facts.moved("s1", 9_000).unwrap();
     assert!(up.contains("Before: service thread, listed under \"Top\". Now: manager, at the top level."));
     assert!(up.contains("request_audit"));
-    assert!(facts.moved("s1").is_none(), "told once");
+    assert!(facts.moved("s1", 9_000).is_none(), "told once");
     place(json!("m2"));
     let down = ThreadFacts::new(dir.0.clone())
-        .moved("s1")
+        .moved("s1", 9_000)
         .expect("also after the host restarted");
     assert!(down.contains("Before: manager, at the top level. Now: service thread, listed under \"Other\"."));
     assert!(down.contains("You don't run audits or deploy"));
-    assert!(facts.moved("unknown").is_none());
+    assert!(facts.moved("unknown", 9_000).is_none());
 }

@@ -8,6 +8,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 use super::role::Role;
+use super::transcript::SkillCopy;
 
 /// What the last line of an attached skill copy says when Claude Code cut it (at 20,000 characters): `[... skill content
 /// truncated for compaction; use Read on the skill path …]`, or `… for compaction. Its Path is a label, not a file. …`.
@@ -21,6 +22,7 @@ pub(crate) enum SkillKind {
 
 #[derive(Debug, Clone)]
 pub(crate) struct SkillDoc {
+    /// As the client names it: a plugin's is `plugin:skill`.
     pub name: String,
     pub kind: SkillKind,
     pub unlabelled_must_invoke: bool,
@@ -106,21 +108,22 @@ fn git_root(dir: &Path) -> Option<PathBuf> {
 pub(crate) fn load_all(roots: &SkillRoots) -> HashMap<String, SkillDoc> {
     let mut by_name: HashMap<String, SkillDoc> = HashMap::new();
     if let Some(plugins_file) = roots.installed_plugins_json.as_deref() {
-        for dir in plugin_skill_dirs(plugins_file, roots.cwd.as_deref()) {
-            load_skills_dir(&dir, &mut by_name);
+        for (plugin, dir) in plugin_skill_dirs(plugins_file, roots.cwd.as_deref()) {
+            load_skills_dir(&dir, Some(&plugin), &mut by_name);
         }
     }
     if let Some(user_dir) = roots.user_skills_dir.as_deref() {
-        load_skills_dir(user_dir, &mut by_name);
+        load_skills_dir(user_dir, None, &mut by_name);
     }
     // Ancestors are collected nearest-first; load farthest-first so closer project dirs override.
     for proj_dir in roots.project_skills_dirs.iter().rev() {
-        load_skills_dir(proj_dir, &mut by_name);
+        load_skills_dir(proj_dir, None, &mut by_name);
     }
     by_name
 }
 
-fn plugin_skill_dirs(plugins_file: &Path, cwd: Option<&Path>) -> Vec<PathBuf> {
+/// The skill folders of the plugins that apply in `cwd`, each with its plugin's name.
+fn plugin_skill_dirs(plugins_file: &Path, cwd: Option<&Path>) -> Vec<(String, PathBuf)> {
     let Ok(text) = std::fs::read_to_string(plugins_file) else {
         return Vec::new();
     };
@@ -130,26 +133,25 @@ fn plugin_skill_dirs(plugins_file: &Path, cwd: Option<&Path>) -> Vec<PathBuf> {
     let Some(plugins) = root.get("plugins").and_then(Value::as_object) else {
         return Vec::new();
     };
-    let norm_cwd = cwd.map(normalize_path_cmp);
     let mut dirs = Vec::new();
-    for installs in plugins.values() {
+    for (key, installs) in plugins {
+        // "plugin@marketplace"
+        let plugin = key.split('@').next().unwrap_or(key);
         let Some(list) = installs.as_array() else {
             continue;
         };
         for item in list {
-            if item["scope"].as_str() == Some("project") {
-                let matches = item["projectPath"]
-                    .as_str()
-                    .map(|p| normalize_path_cmp(Path::new(p)))
-                    .is_some_and(|p| norm_cwd.as_deref().is_some_and(|c| c.starts_with(&p)));
-                if !matches {
+            // Installed for one project (or for one person in it): there, and in the folders below it.
+            if matches!(item["scope"].as_str(), Some("project" | "local")) {
+                let project = item["projectPath"].as_str().filter(|p| !p.is_empty());
+                if !project.is_some_and(|p| cwd.is_some_and(|c| is_in(c, Path::new(p)))) {
                     continue;
                 }
             }
             if let Some(install_path) = item["installPath"].as_str().filter(|s| !s.is_empty()) {
                 let skills_dir = Path::new(install_path).join("skills");
                 if skills_dir.is_dir() {
-                    dirs.push(skills_dir);
+                    dirs.push((plugin.to_owned(), skills_dir));
                 }
             }
         }
@@ -157,14 +159,21 @@ fn plugin_skill_dirs(plugins_file: &Path, cwd: Option<&Path>) -> Vec<PathBuf> {
     dirs
 }
 
-fn normalize_path_cmp(path: &Path) -> String {
+/// Whether `path` is `folder` or below it: `app-old` is not in `app`.
+fn is_in(path: &Path, folder: &Path) -> bool {
+    let (path, folder) = (normalize_path_cmp(path), normalize_path_cmp(folder));
+    path.strip_prefix(&folder)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+pub(crate) fn normalize_path_cmp(path: &Path) -> String {
     path.to_string_lossy()
         .replace('\\', "/")
         .trim_end_matches('/')
         .to_ascii_lowercase()
 }
 
-fn load_skills_dir(dir: &Path, out: &mut HashMap<String, SkillDoc>) {
+fn load_skills_dir(dir: &Path, plugin: Option<&str>, out: &mut HashMap<String, SkillDoc>) {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return;
     };
@@ -179,7 +188,10 @@ fn load_skills_dir(dir: &Path, out: &mut HashMap<String, SkillDoc>) {
             continue;
         };
         let fallback_name = entry.file_name().and_then(|n| n.to_str()).unwrap_or("").to_owned();
-        if let Some(doc) = parse_skill(&raw, &skill_file, &fallback_name) {
+        if let Some(mut doc) = parse_skill(&raw, &skill_file, &fallback_name) {
+            if let Some(plugin) = plugin {
+                doc.name = format!("{plugin}:{}", doc.name);
+            }
             out.insert(doc.name.to_ascii_lowercase(), doc);
         }
     }
@@ -429,6 +441,21 @@ fn description_says_must_invoke(desc: &str) -> bool {
         || lower.contains("must invoke")
         || lower.contains("must be used")
         || lower.contains("must be read")
+}
+
+/// The file a copy came from: by the folder it names, else by the client's own name for it.
+pub(crate) fn find_doc<'a>(copy: &SkillCopy, skills: &'a HashMap<String, SkillDoc>) -> Option<&'a SkillDoc> {
+    let folder = copy.folder.as_deref().map(|f| normalize_path_cmp(Path::new(f)));
+    let by_folder = folder.and_then(|f| {
+        skills
+            .values()
+            .find(|doc| doc.path.parent().is_some_and(|p| normalize_path_cmp(p) == f))
+    });
+    by_folder.or_else(|| {
+        copy.named
+            .then(|| skills.get(&copy.name.to_ascii_lowercase()))
+            .flatten()
+    })
 }
 
 /// Compares a client-attached skill copy against the current disk file.

@@ -19,14 +19,18 @@ use serde_json::{json, Value};
 use crate::audit::{self, field};
 use crate::tasks::{self, Tasks};
 
-use self::format::{FactsInput, FACTS_NOTE_LIMIT};
+use self::format::{FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT, POINTERS_LIMIT};
 use self::role::{Role, ThreadIdentity};
 use self::skills::{AttachedStatus, SkillDoc, SkillRoots};
-use self::transcript::{ClaudeSnapshot, SEED_READ_LIMIT, TAIL_READ_LIMIT};
+use self::transcript::{ClaudeSnapshot, Seed, SkillCopy, SEED_READ_LIMIT, TAIL_READ_LIMIT};
 
 /// Number of parallel `SessionStart` management-skill hook slots configured in `spawn_plan.rs`.
 pub(crate) const SKILL_HOOK_SLOTS: usize = 6;
 const BUNDLE_TTL: Duration = Duration::from_secs(5);
+/// The most text one hook of a Claude or ChatGPT thread may give.
+pub(crate) const HOOK_TEXT_LIMIT: usize = CLAUDE_HOOK_TEXT_LIMIT;
+/// Two lists of skill files share one hook.
+const LIST_LIMIT: usize = CLAUDE_HOOK_TEXT_LIMIT / 2 - 1;
 const DEFAULT_HOURS: u64 = 24;
 const MAX_HOURS: u64 = 168;
 
@@ -114,7 +118,7 @@ impl ThreadFacts {
                 store::remember_transcript(&self.profile, id, tp);
             }
             self.remember_place(id);
-            let notes = build_agy_management_notes(&self.profile, id, cwd);
+            let notes = Scene::new(&self.profile, id, true, cwd).agy_management_notes();
             return wrap_agy_notes(event, notes);
         }
 
@@ -133,25 +137,15 @@ impl ThreadFacts {
         }
 
         let mut notes: Vec<String> = stage_note.into_iter().collect();
-        notes.extend(self.moved(id));
+        notes.extend(self.moved(id, CLAUDE_HOOK_TEXT_LIMIT));
         if compacted {
             if let Ok((log, needs_seed)) = store::record_compaction(&self.profile, id, now_ms, transcript_path) {
                 if needs_seed {
                     self.spawn_seed(id, transcript_path.map(PathBuf::from), true, now_ms);
                 }
-                let facts = build_facts_for_log(
-                    &self.profile,
-                    id,
-                    true,
-                    cwd,
-                    &log,
-                    None,
-                    DEFAULT_HOURS,
-                    now_ms,
-                    &host_local_offset,
-                );
-                notes.push(facts);
-                notes.extend(build_agy_management_notes(&self.profile, id, cwd));
+                let scene = Scene::new(&self.profile, id, true, cwd);
+                notes.push(scene.facts(&log, None, true, DEFAULT_HOURS, now_ms, &host_local_offset));
+                notes.extend(scene.agy_management_notes());
             }
         }
         wrap_agy_notes(event, notes)
@@ -180,17 +174,18 @@ impl ThreadFacts {
     /// Notes where a thread stands in the sidebar the first time it is seen, so that a later move is told.
     fn remember_place(&self, id: &str) {
         if store::read(&self.profile, id).is_ok_and(|log| log.listed.is_none()) {
-            let _ = self.moved(id);
+            let _ = self.moved(id, 0);
         }
     }
 
     /// The note for a thread that stands under another thread (or at the top level) since it was last told: once.
-    /// Nothing the first time it is seen.
-    pub(crate) fn moved(&self, id: &str) -> Option<String> {
+    /// Nothing the first time it is seen. At most `room` characters.
+    pub(crate) fn moved(&self, id: &str, room: usize) -> Option<String> {
         let threads = audit::read_threads(&self.profile).ok()?;
         let me = threads.iter().find(|t| field(t, "id") == id)?;
         let parent = role::parent_id(me);
-        let before = store::read(&self.profile, id).ok()?.listed;
+        let log = store::read(&self.profile, id).ok()?;
+        let before = log.listed.clone();
         if before.as_ref().is_some_and(|b| b.parent.as_deref() == parent) {
             return None;
         }
@@ -204,13 +199,28 @@ impl ThreadFacts {
         })
         .ok()?;
         let before = before?;
-        let roots = SkillRoots::discover(now.provider == "gemini", now.folder.as_deref().map(Path::new));
-        let disk_skills = skills::load_all(&roots);
-        let had = skills::management_skills_for_role(&disk_skills, Role::from_label(&before.role));
-        let mut new_skills = skills::management_skills_for_role(&disk_skills, now.role);
-        new_skills.retain(|s| !had.iter().any(|h| h.name == s.name));
+        let is_agy = now.provider == "gemini";
+        let scene = Scene::new(&self.profile, id, is_agy, None);
+        // Not what its former role had: a skill of both may have changed since the thread read it.
+        let mut missing = scene.management();
+        if !is_agy {
+            let snapshot = resolve_transcript_path(&now, &log)
+                .map(|p| transcript::inspect_claude_transcript(&p, TAIL_READ_LIMIT))
+                .unwrap_or_default();
+            let held = scene.compare(&snapshot.skills);
+            missing.retain(|s| !has_current(&held, s) && !was_delivered(&snapshot, s));
+        }
         let manager = field(audit::root_manager(&threads, me), "name");
-        Some(format::render_moved(&before, &now, manager, &new_skills))
+        let note = format::render_moved(
+            &before,
+            &now,
+            manager,
+            &missing,
+            (!is_agy).then_some(room),
+            &scene.list_file(),
+        );
+        scene.write_list_named_in([&note]);
+        Some(note)
     }
 
     fn compute_claude_bundle(
@@ -240,52 +250,20 @@ impl ThreadFacts {
         };
 
         self.remember_place(id);
-        let threads = audit::read_threads(&self.profile).unwrap_or_default();
-        let identity = role::resolve(&self.profile, &threads, id);
-        let effective_cwd = cwd.or(identity.folder.as_deref()).map(Path::new);
-        let roots = SkillRoots::discover(false, effective_cwd);
-        let disk_skills = skills::load_all(&roots);
-
+        let scene = Scene::new(&self.profile, id, false, cwd);
         let snapshot = if matches!(source, "compact" | "resume") {
             let path = transcript_path
                 .map(PathBuf::from)
-                .or_else(|| resolve_transcript_path(&identity, &log));
+                .or_else(|| resolve_transcript_path(&scene.identity, &log));
             path.as_deref()
                 .map(|p| transcript::inspect_claude_transcript(p, TAIL_READ_LIMIT))
                 .unwrap_or_default()
         } else {
             ClaudeSnapshot::default()
         };
-
-        let attached_checked = check_attached(&snapshot.attached_skills, &disk_skills);
-
-        let facts_note = if is_compact {
-            let (count, last_five) = store::window_stats(&log.compactions, now_ms, DEFAULT_HOURS);
-            let unlabelled = skills::unlabelled_must_invoke(&disk_skills);
-            Some(format::render_facts(&FactsInput {
-                identity: &identity,
-                is_agy: false,
-                hours: DEFAULT_HOURS,
-                compaction_count: count,
-                last_five_ms: &last_five,
-                seeded: log.seeded,
-                counting_since_ms: log.counting_since_ms,
-                period_start: snapshot.period_start.as_ref(),
-                attached_skills: &attached_checked,
-                unlabelled_must_invoke: &unlabelled,
-                local_offset: &host_local_offset,
-            }))
-        } else {
-            None
-        };
-
-        let skill_hooks = build_claude_skill_hooks(
-            identity.role,
-            source,
-            &disk_skills,
-            &attached_checked,
-            &snapshot.delivered_in_period,
-        );
+        let facts_note =
+            is_compact.then(|| scene.facts(&log, Some(&snapshot), true, DEFAULT_HOURS, now_ms, &host_local_offset));
+        let skill_hooks = scene.claude_skill_hooks(source, &snapshot);
 
         CachedBundle {
             source: source.to_owned(),
@@ -311,17 +289,22 @@ impl ThreadFacts {
         let thread_id = id.to_owned();
         let seeding = Arc::clone(&self.seeding);
         std::thread::spawn(move || {
-            let times = if is_agy {
-                transcript::seed_agy_compactions(&path, SEED_READ_LIMIT)
-            } else {
-                transcript::seed_claude_compactions(&path, SEED_READ_LIMIT)
-            };
-            let _ = store::apply_seed(&profile, &thread_id, &times, now_ms);
+            let seed = read_seed(&path, is_agy, u64::MAX, now_ms);
+            let _ = store::apply_seed(&profile, &thread_id, &seed, now_ms);
             if let Ok(mut set) = seeding.lock() {
                 set.remove(&thread_id);
             }
         });
     }
+}
+
+/// The file of a skill installed for the user in Claude Code's folder.
+pub(crate) fn user_skill(name: &str) -> Option<PathBuf> {
+    let file = SkillRoots::discover(false, None)
+        .user_skills_dir?
+        .join(name)
+        .join("SKILL.md");
+    file.is_file().then_some(file)
 }
 
 fn wrap_agy_notes(event: &str, notes: Vec<String>) -> Option<Value> {
@@ -337,104 +320,167 @@ fn wrap_agy_notes(event: &str, notes: Vec<String>) -> Option<Value> {
     }))
 }
 
-fn check_attached(
-    attached: &[(String, String)],
-    disk_skills: &HashMap<String, SkillDoc>,
-) -> Vec<(String, AttachedStatus)> {
-    attached
-        .iter()
-        .map(|(name, content)| {
-            let disk = disk_skills.get(&name.to_ascii_lowercase());
-            (name.clone(), skills::compare_attached(content, disk))
-        })
-        .collect()
+/// The compactions in the thread's transcript over the time that is kept.
+fn read_seed(transcript: &Path, is_agy: bool, limit: u64, now_ms: i64) -> Seed {
+    let horizon = now_ms.saturating_sub(store::RETENTION_MS);
+    if is_agy {
+        transcript::seed_agy_compactions(transcript, limit, horizon)
+    } else {
+        transcript::seed_claude_compactions(transcript, limit, horizon)
+    }
 }
 
-fn build_claude_skill_hooks(
-    role: Role,
-    source: &str,
-    disk_skills: &HashMap<String, SkillDoc>,
-    attached: &[(String, AttachedStatus)],
-    delivered_in_period: &HashSet<(String, String)>,
-) -> Vec<String> {
-    let mgmt = skills::management_skills_for_role(disk_skills, role);
-    let mut needed: Vec<&SkillDoc> = Vec::new();
-    for skill in mgmt {
-        let key = skill.name.to_ascii_lowercase();
-        let already_attached = attached
-            .iter()
-            .any(|(n, st)| n.eq_ignore_ascii_case(&skill.name) && *st == AttachedStatus::Current);
-        let already_delivered = source == "resume" && delivered_in_period.contains(&(key, skill.hash8.clone()));
-        if already_attached || already_delivered {
-            continue;
+type Compared = Vec<(String, AttachedStatus)>;
+
+fn has_current(held: &Compared, skill: &SkillDoc) -> bool {
+    held.iter()
+        .any(|(name, status)| *status == AttachedStatus::Current && name.eq_ignore_ascii_case(&skill.name))
+}
+
+/// Whether Reframe gave the thread this version since its last compaction.
+fn was_delivered(snapshot: &ClaudeSnapshot, skill: &SkillDoc) -> bool {
+    let key = (skill.name.to_ascii_lowercase(), skill.hash8.clone());
+    snapshot.delivered_in_period.contains(&key)
+}
+
+/// A thread's role and the skills it can use, for the texts it is given.
+struct Scene {
+    profile: PathBuf,
+    id: String,
+    is_agy: bool,
+    identity: ThreadIdentity,
+    skills: HashMap<String, SkillDoc>,
+}
+
+impl Scene {
+    fn new(profile: &Path, id: &str, is_agy: bool, cwd: Option<&str>) -> Self {
+        let threads = audit::read_threads(profile).unwrap_or_default();
+        let identity = role::resolve(profile, &threads, id);
+        let cwd = cwd.or(identity.folder.as_deref()).map(Path::new);
+        let skills = skills::load_all(&SkillRoots::discover(is_agy, cwd));
+        Self {
+            profile: profile.to_path_buf(),
+            id: id.to_owned(),
+            is_agy,
+            identity,
+            skills,
         }
-        needed.push(skill);
     }
-    if needed.len() <= SKILL_HOOK_SLOTS {
-        needed.into_iter().map(format::render_claude_management_skill).collect()
-    } else {
-        let mut hooks: Vec<String> = needed[..SKILL_HOOK_SLOTS - 1]
+
+    fn management(&self) -> Vec<&SkillDoc> {
+        skills::management_skills_for_role(&self.skills, self.identity.role)
+    }
+
+    /// Each copy under its skill's name, compared with the skill's file.
+    fn compare(&self, copies: &[SkillCopy]) -> Compared {
+        copies
             .iter()
-            .map(|s| format::render_claude_management_skill(s))
-            .collect();
-        hooks.push(format::render_management_skill_pointers(
-            &needed[SKILL_HOOK_SLOTS - 1..],
-        ));
+            .map(|copy| {
+                let doc = skills::find_doc(copy, &self.skills);
+                let name = doc.map_or(&copy.name, |d| &d.name).clone();
+                (name, skills::compare_attached(&copy.content, doc))
+            })
+            .collect()
+    }
+
+    fn list_file(&self) -> String {
+        let path = store::skill_list_path(&self.profile, &self.id);
+        path.to_string_lossy().replace('\\', "/")
+    }
+
+    /// Writes the whole lists when one of `texts` had no room for them and names their file.
+    fn write_list_named_in<'a>(&self, texts: impl IntoIterator<Item = &'a String>) {
+        let file = self.list_file();
+        if !texts.into_iter().any(|t| t.contains(&file)) {
+            return;
+        }
+        let list = format::render_skill_list(
+            self.identity.role,
+            &self.management(),
+            &skills::unlabelled_must_invoke(&self.skills),
+        );
+        let _ = std::fs::create_dir_all(store::dir(&self.profile));
+        let _ = store::replace(Path::new(&file), list.as_bytes());
+    }
+
+    fn facts(
+        &self,
+        log: &store::ThreadLog,
+        snapshot: Option<&ClaudeSnapshot>,
+        at_compaction: bool,
+        hours: u64,
+        now_ms: i64,
+        local_offset: &dyn Fn(i64) -> i32,
+    ) -> String {
+        let copies = match snapshot {
+            Some(s) if at_compaction => s.expected_after_compaction(),
+            Some(s) => s.skills.clone(),
+            None => Vec::new(),
+        };
+        let (count, last_five) = store::window_stats(&log.compactions, now_ms, hours);
+        let note = format::render_facts(&FactsInput {
+            identity: &self.identity,
+            is_agy: self.is_agy,
+            hours,
+            compaction_count: count,
+            last_five_ms: &last_five,
+            now_ms,
+            counted_since_ms: log.counting_since_ms.filter(|_| !log.seeded),
+            period_start: snapshot.and_then(|s| s.period_start.as_ref()),
+            at_compaction,
+            skills: &self.compare(&copies),
+            unlabelled_must_invoke: &skills::unlabelled_must_invoke(&self.skills),
+            list_file: &self.list_file(),
+            local_offset,
+        });
+        debug_assert!(note.chars().count() <= FACTS_NOTE_LIMIT);
+        self.write_list_named_in([&note]);
+        note
+    }
+
+    /// The texts of the hooks that give a Claude or ChatGPT thread its role's management skills, one skill each. The last one
+    /// lists files instead when there are more skills than hooks, or copies the client is still to attach.
+    fn claude_skill_hooks(&self, source: &str, snapshot: &ClaudeSnapshot) -> Vec<String> {
+        let (held, expected) = if source == "compact" {
+            (Vec::new(), self.compare(&snapshot.expected_after_compaction()))
+        } else {
+            (self.compare(&snapshot.skills), Vec::new())
+        };
+        let mut needed = self.management();
+        needed.retain(|s| !has_current(&held, s) && !(source == "resume" && was_delivered(snapshot, s)));
+        let (checks, mut needed): (Vec<_>, Vec<_>) = needed.into_iter().partition(|s| has_current(&expected, s));
+        let whole = if checks.is_empty() && needed.len() <= SKILL_HOOK_SLOTS {
+            needed.len()
+        } else {
+            needed.len().min(SKILL_HOOK_SLOTS - 1)
+        };
+        let files = needed.split_off(whole);
+        let mut hooks: Vec<String> = needed.into_iter().map(format::render_claude_management_skill).collect();
+        let list_file = self.list_file();
+        let mut lists = Vec::new();
+        if !files.is_empty() {
+            lists.push(format::render_management_skill_pointers(&files, LIST_LIMIT, &list_file));
+        }
+        if !checks.is_empty() {
+            lists.push(format::render_management_skill_checks(&checks, LIST_LIMIT, &list_file));
+        }
+        if !lists.is_empty() {
+            hooks.push(lists.join("\n"));
+        }
+        self.write_list_named_in(&hooks);
         hooks
     }
-}
 
-fn build_agy_management_notes(profile: &Path, id: &str, cwd: Option<&str>) -> Vec<String> {
-    let threads = audit::read_threads(profile).unwrap_or_default();
-    let identity = role::resolve(profile, &threads, id);
-    let effective_cwd = cwd.or(identity.folder.as_deref()).map(Path::new);
-    let roots = SkillRoots::discover(true, effective_cwd);
-    let disk_skills = skills::load_all(&roots);
-    let mgmt = skills::management_skills_for_role(&disk_skills, identity.role);
-    if mgmt.is_empty() {
-        return Vec::new();
+    /// agy's limit for a message is not documented: the files to read in full.
+    fn agy_management_notes(&self) -> Vec<String> {
+        let skills = self.management();
+        if skills.is_empty() {
+            return Vec::new();
+        }
+        let note = format::render_management_skill_pointers(&skills, POINTERS_LIMIT, &self.list_file());
+        self.write_list_named_in([&note]);
+        vec![note]
     }
-    // agy's ephemeralMessage/injectSteps text limit is not documented; name the files to read in full.
-    vec![format::render_management_skill_pointers(&mgmt)]
-}
-
-#[allow(clippy::too_many_arguments)]
-fn build_facts_for_log(
-    profile: &Path,
-    id: &str,
-    is_agy: bool,
-    cwd: Option<&str>,
-    log: &store::ThreadLog,
-    snapshot: Option<&ClaudeSnapshot>,
-    hours: u64,
-    now_ms: i64,
-    local_offset: &dyn Fn(i64) -> i32,
-) -> String {
-    let threads = audit::read_threads(profile).unwrap_or_default();
-    let identity = role::resolve(profile, &threads, id);
-    let effective_cwd = cwd.or(identity.folder.as_deref()).map(Path::new);
-    let roots = SkillRoots::discover(is_agy, effective_cwd);
-    let disk_skills = skills::load_all(&roots);
-    let attached_checked = snapshot
-        .map(|s| check_attached(&s.attached_skills, &disk_skills))
-        .unwrap_or_default();
-    let unlabelled = skills::unlabelled_must_invoke(&disk_skills);
-    let (count, last_five) = store::window_stats(&log.compactions, now_ms, hours);
-    let note = format::render_facts(&FactsInput {
-        identity: &identity,
-        is_agy,
-        hours,
-        compaction_count: count,
-        last_five_ms: &last_five,
-        seeded: log.seeded,
-        counting_since_ms: log.counting_since_ms,
-        period_start: snapshot.and_then(|s| s.period_start.as_ref()),
-        attached_skills: &attached_checked,
-        unlabelled_must_invoke: &unlabelled,
-        local_offset,
-    });
-    debug_assert!(note.chars().count() <= FACTS_NOTE_LIMIT);
-    note
 }
 
 /// Resolves a thread's transcript file on disk from its saved hook path or provider + conversationId.
@@ -569,12 +615,8 @@ fn call_at(
     let transcript = resolve_transcript_path(&identity, &log);
     if !log.seeded {
         if let Some(path) = transcript.as_deref() {
-            let times = if is_agy {
-                transcript::seed_agy_compactions(path, SEED_READ_LIMIT)
-            } else {
-                transcript::seed_claude_compactions(path, SEED_READ_LIMIT)
-            };
-            if let Ok(updated) = store::apply_seed(profile, &target_id, &times, now_ms) {
+            let seed = read_seed(path, is_agy, SEED_READ_LIMIT, now_ms);
+            if let Ok(updated) = store::apply_seed(profile, &target_id, &seed, now_ms) {
                 log = updated;
             }
         }
@@ -586,15 +628,6 @@ fn call_at(
                 .map(|p| transcript::inspect_claude_transcript(p, TAIL_READ_LIMIT))
         })
         .flatten();
-    Ok(build_facts_for_log(
-        profile,
-        &target_id,
-        is_agy,
-        identity.folder.as_deref(),
-        &log,
-        snapshot.as_ref(),
-        hours,
-        now_ms,
-        local_offset,
-    ))
+    let scene = Scene::new(profile, &target_id, is_agy, None);
+    Ok(scene.facts(&log, snapshot.as_ref(), false, hours, now_ms, local_offset))
 }
