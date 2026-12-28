@@ -7,5 +7,7 @@ rust-version.workspace = true
 description = "Reads Claude Code transcripts as reframe's TypeScript does (src/main/claude/discovery.ts, titles.ts): past sessions, their titles, with a modification-time cache."
 
 [dependencies]
+memchr = "2"
+reframe-services = { path = "../reframe-services" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
