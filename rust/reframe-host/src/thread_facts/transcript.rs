@@ -63,7 +63,7 @@ impl ClaudeSnapshot {
     /// what its last answer held.
     pub(crate) fn compacted_by_itself(&mut self, now_ms: i64) {
         if let (Some(start), Some((tokens, at))) = (self.period_start.as_mut(), self.last_answer) {
-            start.compacts_at = Some(tokens).filter(|_| !left_alone(at, Some(now_ms)));
+            start.compacts_at = (!left_alone(at, Some(now_ms))).then_some(tokens);
         }
     }
 
