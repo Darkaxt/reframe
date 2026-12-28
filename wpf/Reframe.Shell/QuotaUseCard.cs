@@ -22,7 +22,7 @@ public sealed class QuotaUseCard : ContentControl
 {
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
 
-    const double NarrowCellW = 14, WideCellW = 22, CellH = 14, Gap = 3, RowH = 22, HeaderH = 32;
+    const double NarrowCellW = 14, WideCellW = 20, CellH = 14, Gap = 3, RowH = 22, HeaderH = 32;
     static readonly TimeSpan WhileFilling = TimeSpan.FromSeconds(30);
     static readonly TimeSpan WhileIdle = TimeSpan.FromMinutes(5);
 
@@ -41,6 +41,7 @@ public sealed class QuotaUseCard : ContentControl
     string? scrollKey;
     double? savedOffset;
     bool savedAtRightEnd = true;
+    readonly List<QuotaHeatRow> heatRows = [];
 
     public Func<string, bool> CanOpen { get; set; } = _ => false;
     public event Action<OverviewThread>? ThreadOpened;
@@ -55,7 +56,11 @@ public sealed class QuotaUseCard : ContentControl
     {
         Margin = new Thickness(0, 0, 0, 16);
         AutomationProperties.SetName(this, "Quota use");
-        timer.Tick += async (_, _) => await RefreshAsync();
+        timer.Tick += async (_, _) =>
+        {
+            if (heatRows.Any(r => r.IsInteracting)) return;
+            await RefreshAsync();
+        };
         IsVisibleChanged += (_, _) => UpdateTimer();
         Render();
     }
@@ -144,6 +149,7 @@ public sealed class QuotaUseCard : ContentControl
     {
         SaveScrollState();
         scroller = null;
+        heatRows.Clear();
         var stack = new StackPanel();
         var wantedHours = QuotaUse.RequestHours(range);
         var rangeMismatch = data is not null && loadedHours != wantedHours;
@@ -232,7 +238,11 @@ public sealed class QuotaUseCard : ContentControl
         var centerStack = new StackPanel();
         centerStack.Children.Add(new QuotaHourHeader(table.Columns, step, Gap, HeaderH));
         foreach (var row in table.Rows)
-            centerStack.Children.Add(new QuotaHeatRow(table, row, cellW, CellH, Gap, RowH));
+        {
+            var heatRow = new QuotaHeatRow(table, row, cellW, CellH, Gap, RowH);
+            heatRows.Add(heatRow);
+            centerStack.Children.Add(heatRow);
+        }
 
         var sv = new ScrollViewer
         {
@@ -252,13 +262,9 @@ public sealed class QuotaUseCard : ContentControl
         sv.Loaded += (_, _) =>
         {
             if (restoreAtEnd)
-            {
-                if (table.Columns.Count > 25) sv.ScrollToRightEnd();
-            }
+                sv.ScrollToRightEnd();
             else if (restoreOffset is { } off)
-            {
                 sv.ScrollToHorizontalOffset(off);
-            }
         };
         scroller = sv;
         Grid.SetColumn(sv, 1);
@@ -426,6 +432,8 @@ sealed class QuotaHourHeader : FrameworkElement
         AutomationProperties.SetName(this, "Hours");
     }
 
+    internal bool IsInteracting => IsKeyboardFocusWithin || cellTip.IsOpen;
+
     protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
 
     sealed class Peer(QuotaHourHeader owner) : FrameworkElementAutomationPeer(owner)
@@ -515,6 +523,8 @@ sealed class QuotaHeatRow : FrameworkElement
         Unloaded += (_, _) => cellTip.IsOpen = false;
     }
 
+    internal bool IsInteracting => IsKeyboardFocusWithin || cellTip.IsOpen;
+
     protected override AutomationPeer OnCreateAutomationPeer() => new Peer(this);
 
     sealed class Peer(QuotaHeatRow owner) : FrameworkElementAutomationPeer(owner)
@@ -580,7 +590,8 @@ sealed class QuotaHeatRow : FrameworkElement
     {
         base.OnMouseLeave(e);
         hoverCol = -1;
-        if (focusCol < 0) cellTip.IsOpen = false;
+        if (focusCol >= 0) ShowCell(focusCol);
+        else cellTip.IsOpen = false;
     }
 
     protected override void OnGotKeyboardFocus(KeyboardFocusChangedEventArgs e)
