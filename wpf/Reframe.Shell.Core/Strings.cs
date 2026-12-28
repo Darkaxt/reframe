@@ -28,6 +28,7 @@ public static class Strings
         ["quota.boostUntil"] = "{title}\nUp to {factor}× the usual limits until {when}.",
         ["quota.resetExpected"] = "Reset expected in {when}: use what's left",
         ["quota.resetExpectedAt"] = "An announced reset, expected {when}. Until then the quota left is lost at the reset.",
+        ["quota.spent"] = "No longer in effect",
         ["about.title"] = "About Reframe",
         ["about.version"] = "Version {version}",
         ["about.tagline"] = "Your Claude Code sessions side by side, and all of them back after a restart.",
