@@ -113,7 +113,7 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<(string Id, int Instance), (Action Close, TaskCompletionSource Done)> languageOffers = [];
-    static bool IsLocalAgentCommand(string text) => AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)
+    internal static bool IsLocalAgentCommand(string text) => AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)
         || text.Trim() is "/plan" or "/clear" || text.TrimStart().StartsWith("/plan ", StringComparison.Ordinal);
 
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null)

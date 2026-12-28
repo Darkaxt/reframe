@@ -150,8 +150,11 @@ static class AgentInterviewCommon
         return new ScrollViewer
         {
             Content = md,
+            // Match the document's theme and measure the wrapping RichTextBox at the viewport width.
+            Background = (Brush)Application.Current.FindResource("terminalBrush"),
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Padding = new Thickness(6),
         };
     }

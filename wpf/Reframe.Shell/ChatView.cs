@@ -794,9 +794,10 @@ sealed partial class ChatView : Border
 
     void Sent(string text, int baseline)
     {
-        // RepoMap returns a local result, never a user row in the transcript.
-        // Other slash inputs can be skills or model prompts; don't hide those.
-        if (transcriptPath is null || !((AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)) || ShellController.IsJobCommand(text) || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
+        // Local agent commands have no matching user row. /plan DESCRIPTION records only
+        // the description, not the command. Ordinary prompts and native sessions still wait.
+        if (transcriptPath is null || !(ShellController.IsLocalAgentCommand(text) || ShellController.IsJobCommand(text)
+            || text == "/repomap" || text.StartsWith("/repomap ", StringComparison.Ordinal)))
             pending.Add((text, baseline, DateTime.UtcNow));
         Refresh(true);
         ShowPending(true);
@@ -887,7 +888,21 @@ sealed partial class ChatView : Border
         if (chat.pendingView is not null || !chat.preview.IsVisible || chat.preview.Text.Trim() != "No background commands: the chat is not open")
             throw new InvalidOperationException("Closed chat lost the local job result.");
         DiagCapture.Save(popup, chat, dir, "agent-jobs-closed");
+        foreach (var command in new[] { "/plan", "/plan open", "/plan describe work", "/plan leave", "/clear" })
+            chat.Sent(command, 0);
+        if (chat.pendingView is not null) throw new InvalidOperationException("Local planning left a phantom pending message.");
         chat.timer.Stop();
+
+        var pane = (ScrollViewer)AgentInterviewCommon.InertPreview("Revised fixture plan", true, false, false, "PreviewCheck");
+        var host = new ContentControl { Content = pane, Width = 340, Height = 140 };
+        var frame = new Grid { Background = Brushes.White };
+        frame.Children.Add(host);
+        using var previewPopup = DiagCapture.Host(frame);
+        await frame.Dispatcher.InvokeAsync(frame.UpdateLayout, DispatcherPriority.ApplicationIdle);
+        if (pane.Content is not RichTextBox document || document.ActualWidth < 280 || pane.ScrollableHeight > 0 ||
+            pane.Background != B("terminalBrush"))
+            throw new InvalidOperationException("Formatted interview preview lost viewport width or its chat background.");
+        DiagCapture.Save(previewPopup, frame, dir, "agent-interview-preview");
     }
 
     /// <summary>The clipboard's image saved as a file (the way a pasted image reaches the terminal), or null.</summary>
