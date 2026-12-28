@@ -262,11 +262,12 @@ public static class FolderSizes
 
     public static void Add(string file, LedgerReport report, DateTimeOffset now)
     {
-        static JsonObject Object(IEnumerable<(string Path, long Bytes)> sizes) => new(sizes.Select(s => KeyValuePair.Create(s.Path, (JsonNode?)s.Bytes)));
-        var weeks = Load(file).TakeLast(Weeks - 1).Select(w => (w.At, Folders: w.Folders.Select(f => (f.Key, f.Value)), Roots: w.Roots.Select(r => (r.Key, r.Value))))
+        static JsonObject Object(IEnumerable<KeyValuePair<string, long>> sizes) => new(sizes.Select(s => KeyValuePair.Create(s.Key, (JsonNode?)s.Value)));
+        var week = new SizeWeek(now, report.Folders.ToDictionary(f => f.Path, f => f.Bytes),
             // A root whose whole size is not known is still one that was measured: its folders can be compared.
-            .Append((now, report.Folders.Select(f => (f.Path, f.Bytes)), report.Roots.Select(r => (r.Root.Path, r.Bytes ?? 0))));
-        var array = new JsonArray(weeks.Select(w => (JsonNode?)new JsonObject { ["at"] = w.At, ["folders"] = Object(w.Folders), ["roots"] = Object(w.Roots) }).ToArray());
+            report.Roots.ToDictionary(r => r.Root.Path, r => r.Bytes ?? 0));
+        var array = new JsonArray(Load(file).TakeLast(Weeks - 1).Append(week)
+            .Select(w => (JsonNode?)new JsonObject { ["at"] = w.At, ["folders"] = Object(w.Folders), ["roots"] = Object(w.Roots) }).ToArray());
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".tmp";
         File.WriteAllText(temp, new JsonObject { ["weeks"] = array }.ToJsonString());
