@@ -13,7 +13,7 @@ public enum QuotaGrouping { Thread, Model }
 public sealed record QuotaUsageWindow(long Start, long Reset, double Used, long At)
 {
     public static QuotaUsageWindow? Parse(JsonNode? n) => n is null ? null : new(
-        (long?)n["start"] ?? 0, (long?)n["reset"] ?? 0, (double?)n["used"] ?? 0, (long?)n["at"] ?? 0);
+        QuotaJson.Long(n["start"]), QuotaJson.Long(n["reset"]), QuotaJson.Double(n["used"]), QuotaJson.Long(n["at"]));
 }
 
 public sealed record QuotaThreadInfo(string Key, string? Name, string? SessionId, bool Gone)
@@ -26,9 +26,9 @@ public sealed record QuotaCellRaw(long Hour, string Thread, string Model, long R
     long Written, long Output, double Units, double? Percent)
 {
     public static QuotaCellRaw Parse(JsonNode n) => new(
-        (long?)n["hour"] ?? 0, (string?)n["thread"] ?? "", (string?)n["model"] ?? "",
-        (long?)n["requests"] ?? 0, (long?)n["input"] ?? 0, (long?)n["cached"] ?? 0,
-        (long?)n["written"] ?? 0, (long?)n["output"] ?? 0, (double?)n["units"] ?? 0, (double?)n["percent"]);
+        QuotaJson.Long(n["hour"]), (string?)n["thread"] ?? "", (string?)n["model"] ?? "",
+        QuotaJson.Long(n["requests"]), QuotaJson.Long(n["input"]), QuotaJson.Long(n["cached"]),
+        QuotaJson.Long(n["written"]), QuotaJson.Long(n["output"]), QuotaJson.Double(n["units"]), QuotaJson.OptDouble(n["percent"]));
 }
 
 public sealed record QuotaProviderUsage(string Id, QuotaUsageWindow? Window, IReadOnlyList<long> Resets,
@@ -41,7 +41,7 @@ public sealed record QuotaProviderUsage(string Id, QuotaUsageWindow? Window, IRe
         if (n["threads"] is JsonObject obj)
             foreach (var p in obj)
                 threads[p.Key] = QuotaThreadInfo.Parse(p.Key, p.Value);
-        var resets = (n["resets"]?.AsArray() ?? []).Select(v => (long?)v ?? 0).Where(v => v > 0).ToList();
+        var resets = (n["resets"]?.AsArray() ?? []).Select(QuotaJson.Long).Where(v => v > 0).ToList();
         var unknown = (n["unknownModels"]?.AsArray() ?? []).Select(v => (string?)v).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToList();
         var cells = (n["cells"]?.AsArray() ?? []).Where(c => c is not null).Select(c => QuotaCellRaw.Parse(c!)).ToList();
         return new((string?)n["id"] ?? "", QuotaUsageWindow.Parse(n["window"]), resets, unknown, threads, cells);
@@ -58,8 +58,21 @@ public sealed record QuotaUsageData(long From, long To, bool Filling, long Updat
         if (n is null) return Empty;
         var missing = (n["missing"]?.AsArray() ?? []).Select(v => (string?)v).Where(s => !string.IsNullOrEmpty(s)).Select(s => s!).ToList();
         var providers = (n["providers"]?.AsArray() ?? []).Where(p => p is not null).Select(p => QuotaProviderUsage.Parse(p!)).ToList();
-        return new((long?)n["from"] ?? 0, (long?)n["to"] ?? 0, (bool?)n["filling"] ?? false, (long?)n["updatedAt"] ?? 0, missing, providers);
+        return new(QuotaJson.Long(n["from"]), QuotaJson.Long(n["to"]), (bool?)n["filling"] ?? false, QuotaJson.Long(n["updatedAt"]), missing, providers);
     }
+}
+
+static class QuotaJson
+{
+    public static long Long(JsonNode? n) => n is JsonValue v
+        ? (v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : v.TryGetValue<double>(out var d) ? (long)d : 0)
+        : 0;
+
+    public static double Double(JsonNode? n) => OptDouble(n) ?? 0;
+
+    public static double? OptDouble(JsonNode? n) => n is JsonValue v
+        ? (v.TryGetValue<double>(out var d) ? d : v.TryGetValue<long>(out var l) ? l : v.TryGetValue<int>(out var i) ? i : null)
+        : null;
 }
 
 public sealed record QuotaColumn(long HourUnix, DateTimeOffset LocalTime, string HourLabel, string? DayLabel,
