@@ -37,12 +37,13 @@ sealed partial class ShellController
     public string AgentPreview(string sessionId)
     {
         var preview = agentPreviews.GetValueOrDefault(sessionId, "");
-        if (planNotices.TryGetValue(sessionId, out var notice)) preview = notice + "\n" + preview;
+        planNotices.TryGetValue(sessionId, out var planNotice);
         if (languageNotices.TryGetValue(sessionId, out var language)) preview += "\n" + language;
         if (searchProgress.TryGetValue(sessionId, out var progress)) preview += "\n" + progress;
         if (taskWaits.TryGetValue(sessionId, out var waiting)) preview += "\n" + waiting;
         if (jobResults.TryGetValue(sessionId, out var output)) preview += "\n" + output;
-        return jobNotices.TryGetValue(sessionId, out var notice) ? notice + "\n" + preview : preview;
+        jobNotices.TryGetValue(sessionId, out var jobNotice);
+        return Notifications.AgentPreview(preview, planNotice, jobNotice);
     }
     public static string AgentPath(string conversation) => Path.Combine(App.ProfileDir, "agent-sessions", Guid.Parse(conversation).ToString() + ".jsonl");
 

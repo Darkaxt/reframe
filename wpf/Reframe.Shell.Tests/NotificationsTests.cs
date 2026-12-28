@@ -9,6 +9,13 @@ namespace Reframe.Shell.Tests;
 public class NotificationsTests
 {
     [Fact]
+    public void Job_and_plan_notices_preserve_the_live_preview()
+    {
+        Assert.Equal("Job finished\nEnabled plan mode\nDrafting",
+            Notifications.AgentPreview("Drafting", "Enabled plan mode", "Job finished"));
+    }
+
+    [Fact]
     public void Only_terminal_job_events_notify_an_idle_chat()
     {
         Assert.False(Notifications.JobDone("idle", false));

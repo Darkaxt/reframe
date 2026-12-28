@@ -11,6 +11,12 @@ namespace Reframe.Shell.Core;
 /// </summary>
 public static class Notifications
 {
+    public static string AgentPreview(string preview, string? planNotice, string? jobNotice)
+    {
+        if (planNotice is not null) preview = planNotice + "\n" + preview;
+        return jobNotice is null ? preview : jobNotice + "\n" + preview;
+    }
+
     // Older hosts sent only completions and had no terminal flag.
     public static bool JobDone(string? status, bool? terminal) => status == "idle" && terminal != false;
 
