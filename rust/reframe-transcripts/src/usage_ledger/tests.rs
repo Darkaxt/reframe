@@ -24,6 +24,7 @@ const HOUR_12: i64 = 1_798_459_200;
 const HOUR_13: i64 = HOUR_12 + 3600;
 const HOUR_14: i64 = HOUR_12 + 7200;
 
+#[allow(clippy::too_many_arguments)]
 fn assistant_line(ts: &str, id: &str, model: &str, input: u64, cached: u64, w5: u64, w1: u64, output: u64) -> String {
     json!({
         "type": "assistant",
