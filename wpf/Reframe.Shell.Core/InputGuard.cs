@@ -108,6 +108,12 @@ public static class InputGuard
                             i = end;
                             continue;
                         }
+                        if (PlainKey(sequence) is { } plain)
+                        {
+                            data = data[..i] + plain + data[(end + 1)..];
+                            i--;
+                            continue;
+                        }
                         keyed = true;
                         draft.Edited = true;
                         draft.Wrote |= KeyEventWrites(sequence);
@@ -201,6 +207,30 @@ public static class InputGuard
         changed.TrySetResult();
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
+    }
+
+    /// <summary>What a key of the client's keyboard mode (ESC[>5u: code:shifted:base;modifiers u) sends without that mode, so
+    /// that it means the same here; null for one that only moves or edits (Esc, Tab, Alt with a letter). Letters, Enter,
+    /// Backspace, Delete and the arrows come plain in both; the numpad's do not. Shift+Enter is the new line it makes.</summary>
+    static string? PlainKey(string sequence)
+    {
+        if (!sequence.EndsWith('u')) return null;
+        var fields = sequence[..^1].Split(';');
+        if (!int.TryParse(fields[0].Split(':')[0], out var code)) return null;
+        var modifiers = fields.Length > 1 && int.TryParse(fields[1].Split(':')[0], out var sum) ? sum - 1 & 7 : 0;
+        bool shift = (modifiers & 1) != 0, alt = (modifiers & 2) != 0, ctrl = (modifiers & 4) != 0;
+        return code switch
+        {
+            13 or 57414 => alt ? TerminalKeys.Newline : ctrl ? "\n" : shift ? TerminalKeys.Newline : "\r",
+            127 when !alt => ctrl ? "\b" : "\u007f",
+            'v' when alt && !ctrl => "\u001bv",
+            >= 'a' and <= 'z' when ctrl && !alt => ((char)(code & 0x1f)).ToString(),
+            >= 57399 and <= 57413 when !alt && !ctrl => "0123456789./*-+"[code - 57399].ToString(),
+            57419 when modifiers == 0 => "\u001b[A",
+            57420 when modifiers == 0 => "\u001b[B",
+            57426 when modifiers == 0 => "\u001b[3~",
+            _ => null,
+        };
     }
 
     /// <summary>Whether a key event of the Windows console's own form (Vk;Sc;Uc;Kd;Cs;Rc_, which the ConPTY asks for until the

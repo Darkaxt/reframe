@@ -199,6 +199,109 @@ public class InputGuardTests
         InputGuard.Forget("w1");
     }
 
+    [Theory]
+    // Measured on the released terminal control with the client's keyboard mode (ESC[>5u) on and off. A repeat sends the same
+    // again, a key coming up nothing. Letters (also with AltGr), Enter, Backspace, Delete, Up and Down are the same in both.
+    // Without the mode the control sends Enter for Shift+Enter, but Reframe types the new line for it.
+    [InlineData("Ctrl+C", "\u001b[99;5u", "\u0003")]
+    [InlineData("Ctrl+U", "\u001b[117;5u", "\u0015")]
+    [InlineData("Ctrl+W", "\u001b[119;5u", "\u0017")]
+    [InlineData("Ctrl+V", "\u001b[118;5u", "\u0016")]
+    [InlineData("Ctrl+Shift+V", "\u001b[118:86;6u", "\u0016")]
+    [InlineData("Alt+V", "\u001b[118;3u", "\u001bv")]
+    [InlineData("Alt+Shift+V", "\u001b[118:86;4u", "\u001bV")]
+    [InlineData("Shift+Backspace", "\u001b[127;2u", "\u007f")]
+    [InlineData("Ctrl+Backspace", "\u001b[127;5u", "\b")]
+    [InlineData("Alt+Backspace", "\u001b[127;3u", "\u001b\u007f")]
+    [InlineData("Shift+Enter", "\u001b[13;2u", "\u001b\r")]
+    [InlineData("Ctrl+Enter", "\u001b[13;5u", "\n")]
+    [InlineData("Alt+Enter", "\u001b[13;3u", "\u001b\r")]
+    [InlineData("Esc", "\u001b[27u", "\u001b")]
+    [InlineData("Shift+Tab", "\u001b[9;2u", "\u001b[Z")]
+    [InlineData("Alt+B", "\u001b[98;3u", "\u001bb")]
+    [InlineData("Ctrl+J", "\u001b[106;5u", "\n")]
+    [InlineData("Ctrl+M", "\u001b[109;5u", "\r")]
+    [InlineData("Ctrl+H", "\u001b[104;5u", "\b")]
+    [InlineData("Ctrl+P", "\u001b[112;5u", "\u0010")]
+    [InlineData("Numpad Enter", "\u001b[57414u", "\r")]
+    [InlineData("Numpad Alt+Enter", "\u001b[57414;3u", "\u001b\r")]
+    [InlineData("Numpad Ctrl+Enter", "\u001b[57414;5u", "\n")]
+    [InlineData("Numpad Up", "\u001b[57419u", "\u001b[A")]
+    [InlineData("Numpad Down", "\u001b[57420u", "\u001b[B")]
+    [InlineData("Numpad Delete", "\u001b[57426u", "\u001b[3~")]
+    [InlineData("Numpad 0", "\u001b[57399::57425u", "0")]
+    [InlineData("Numpad 1", "\u001b[57400::57424u", "1")]
+    [InlineData("Numpad 9", "\u001b[57408::57421u", "9")]
+    [InlineData("Numpad .", "\u001b[57409::57426u", ".")]
+    [InlineData("Numpad /", "\u001b[57410::47u", "/")]
+    [InlineData("Numpad *", "\u001b[57411u", "*")]
+    [InlineData("Numpad -", "\u001b[57412u", "-")]
+    [InlineData("Numpad +", "\u001b[57413u", "+")]
+    public void A_key_means_the_same_in_the_clients_keyboard_mode(string key, string sequence, string plain)
+    {
+        Assert.True(Effects(plain) == Effects(sequence), $"{key}: {Effects(plain)} but {Effects(sequence)}");
+    }
+
+    /// <summary>All that a key does to a prompt: an empty one and one holding text, each also after the key's repeat, after
+    /// some deletions and after Enter.</summary>
+    static string Effects(string key)
+    {
+        const string id = "effects";
+        var seen = new System.Text.StringBuilder();
+        void Sent(string s) { if (s == id) seen.Append(" sent"); }
+        void Maybe(string s) { if (s == id) seen.Append(" maybe"); }
+        InputGuard.Sent += Sent;
+        InputGuard.MaybeSent += Maybe;
+        try
+        {
+            foreach (var before in new[] { "", "ab" })
+                foreach (var after in new[] { "", key, "\u007f", "\u007f\u007f", "\u007f\u007f\u007f", "\r" })
+                {
+                    if (before.Length > 0) InputGuard.NoteUser(id, before);
+                    InputGuard.NoteUser(id, key);
+                    if (after.Length > 0) InputGuard.NoteUser(id, after);
+                    seen.Append(InputGuard.Unsent().Contains(id) ? " unsent" : " free").Append(InputGuard.UserWrote(id) ? "+wrote;" : ";");
+                    InputGuard.Forget(id);
+                }
+        }
+        finally
+        {
+            InputGuard.Sent -= Sent;
+            InputGuard.MaybeSent -= Maybe;
+            InputGuard.ForgetSent(id);
+        }
+        return seen.ToString();
+    }
+
+    [Fact]
+    public void In_the_clients_keyboard_mode_a_cleared_prompt_is_free_and_the_numpad_writes_and_sends()
+    {
+        foreach (var clear in new[] { "\u001b[99;5u", "\u001b[117;5u" })
+        {
+            InputGuard.NoteUser("k1", "half a thought" + clear);
+            Assert.DoesNotContain("k1", InputGuard.Unsent());
+            InputGuard.Forget("k1");
+        }
+        var sent = 0;
+        void Count(string id) { if (id == "k1") sent++; }
+        InputGuard.Sent += Count;
+        try
+        {
+            InputGuard.NoteUser("k1", "\u001b[57400::57424u");
+            Assert.True(InputGuard.UserWrote("k1"));
+            Assert.Contains("k1", InputGuard.Unsent());
+            InputGuard.NoteUser("k1", "\u001b[57414u");
+            Assert.Equal(1, sent);
+            Assert.DoesNotContain("k1", InputGuard.Unsent());
+        }
+        finally
+        {
+            InputGuard.Sent -= Count;
+            InputGuard.Forget("k1");
+            InputGuard.ForgetSent("k1");
+        }
+    }
+
     [Fact]
     public void Letting_messages_in_frees_the_prompt_and_keeps_when_the_user_last_typed()
     {
