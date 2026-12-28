@@ -9,7 +9,8 @@ public static class UnsentDrafts
 {
     public const string FileName = "unsent-prompts.json";
 
-    public sealed record Entry(string SessionId, int Pid);
+    /// <param name="Wrote">Whether the user wrote in it (<see cref="InputGuard.UserWrote"/>); true when an older file does not say.</param>
+    public sealed record Entry(string SessionId, int Pid, bool Wrote = true);
 
     /// <summary>Replaces the file with <paramref name="entries"/> (none: the file goes).</summary>
     public static void Save(string file, IReadOnlyCollection<Entry> entries)
@@ -20,7 +21,7 @@ public static class UnsentDrafts
             return;
         }
         var temp = file + $".{Environment.ProcessId}.tmp";
-        File.WriteAllText(temp, JsonSerializer.Serialize(entries.Select(e => new { sessionId = e.SessionId, pid = e.Pid })));
+        File.WriteAllText(temp, JsonSerializer.Serialize(entries.Select(e => new { sessionId = e.SessionId, pid = e.Pid, wrote = e.Wrote })));
         File.Move(temp, file, true);
     }
 
@@ -35,7 +36,7 @@ public static class UnsentDrafts
                 foreach (var item in doc.RootElement.EnumerateArray())
                     if (item.TryGetProperty("sessionId", out var id) && id.ValueKind == JsonValueKind.String
                         && item.TryGetProperty("pid", out var pid) && pid.TryGetInt32(out var number) && number > 0)
-                        entries.Add(new Entry(id.GetString()!, number));
+                        entries.Add(new Entry(id.GetString()!, number, !(item.TryGetProperty("wrote", out var wrote) && wrote.ValueKind == JsonValueKind.False)));
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {

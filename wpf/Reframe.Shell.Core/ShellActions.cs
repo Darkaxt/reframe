@@ -33,6 +33,9 @@ public static class ShellActions
             record.HasClaudeName = true;
         }
         record.Name = trimmed.Length > 0 ? trimmed : null;
+        // A scheduled run's thread somebody named is kept.
+        if (record.RunOf is not null) System.Diagnostics.Trace.WriteLine($"tasks: {sessionId}: the thread of a scheduled run stays: it was renamed");
+        record.RunOf = null;
         // What the user sent before is older than this rename: its transcript's title is no longer checked for one.
         InputGuard.ForgetSent(sessionId);
         return true;

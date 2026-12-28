@@ -104,15 +104,37 @@ public class ScheduledTasksTests
         var task = new ScheduledTask("sync", "new_chat", "Upstream watch", "p", "ACTIVE", "FREQ=DAILY", "parent", "important", 0, 0, new Dictionary<string, object>());
         var name = ScheduledTasks.RunThreadName(task, new DateTimeOffset(2026, 12, 6, 10, 1, 0, TimeSpan.Zero));
         Assert.Equal("Upstream watch 12-06 10:01", name);
-        Assert.True(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent", RunOf = "sync" }, [task]));
+        var run = new SessionRecord { Id = "r", Name = name, OpenedBy = "parent", RunOf = "sync" };
+        // Its task does not matter any more: renamed, changed or deleted during the run, the thread is still the run's.
+        Assert.True(ScheduledTasks.IsRunThread(run));
         // Its name alone does not make it one (it would be deleted): another thread named alike, or one the user wrote in.
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent", RunOf = "other" }, [task]));
-        // Renamed by the user, opened by another thread, or its task runs in its own thread: not a run's thread.
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = "Upstream watch keep", OpenedBy = "parent", RunOf = "sync" }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "other", RunOf = "sync" }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, RunOf = "sync" }, [task]));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent", RunOf = "sync" }, [task with { Kind = "heartbeat" }]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, RunOf = "sync" }));
+        // Renamed before a rename cleared RunOf.
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = "Upstream watch keep", OpenedBy = "parent", RunOf = "sync" }));
+        // Renamed, even to a name like a run's: whoever named it keeps it.
+        var state = new AppState();
+        state.Sessions["r"] = run;
+        Assert.True(ShellActions.Rename(state, "r", "Mine 12-06 10:01"));
+        Assert.False(ScheduledTasks.IsRunThread(run));
+    }
+
+    [Fact]
+    public void ARunsThreadIsDeletedUnlessTheUserWroteInIt()
+    {
+        string? Stays(string id) => ScheduledTasks.RunThreadStays(InputGuard.UserWrote(id), false, false, false);
+        // What the terminal answers at every start of the client, and focus: nobody wrote.
+        InputGuard.NoteUser("run1", "\u001b[?61;4;6;7;14;21;22;23;24;28;32;42;52c");
+        InputGuard.NoteUser("run1", "\u001b[?0u");
+        InputGuard.NoteUser("run1", "\u001b[I\u001b[O");
+        Assert.Null(Stays("run1"));
+        InputGuard.NoteUser("run1", "wait");
+        Assert.Equal("the user wrote in its terminal", Stays("run1"));
+        InputGuard.Forget("run1");
+        Assert.Null(Stays("run1"));
+        Assert.NotNull(ScheduledTasks.RunThreadStays(false, startFailed: true, false, false));
+        Assert.NotNull(ScheduledTasks.RunThreadStays(false, false, draft: true, false));
+        Assert.NotNull(ScheduledTasks.RunThreadStays(false, false, false, shown: true));
     }
 
     [Fact]

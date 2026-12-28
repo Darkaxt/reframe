@@ -331,12 +331,20 @@ public static class ScheduledTasks
     public static string RunThreadName(ScheduledTask task, DateTimeOffset since) => $"{task.Name} {since:MM-dd HH:mm}";
 
     /// <summary>Whether <paramref name="record"/> is a thread a new_chat task started for one run (<see cref="SessionRecord.RunOf"/>)
-    /// and nobody made theirs: still that task's, and under the name the run gave it (a thread the user renamed is
-    /// theirs to keep). It is deleted after its run, so a name that only looks like a run's does not count.</summary>
-    public static bool IsRunThread(SessionRecord record, IEnumerable<ScheduledTask> tasks) =>
-        record.RunOf is { } task && record.OpenedBy is { } parent && record.Name is { } name && tasks.Any(t => t.Id == task && t.NewChat && t.TargetThreadId == parent
-            && name.Length == t.Name.Length + 12 && name.StartsWith(t.Name + " ", StringComparison.Ordinal)
-            && DateTime.TryParseExact(name[(t.Name.Length + 1)..], "MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _));
+    /// and nobody made theirs (that clears RunOf): it is deleted after its run, also when the task was renamed, changed or
+    /// deleted meanwhile. One without a run's name was renamed before a rename cleared RunOf: it stays.</summary>
+    public static bool IsRunThread(SessionRecord record) =>
+        record.RunOf is not null && record.OpenedBy is not null && record.Name is { Length: > 12 } name && name[^12] == ' '
+            && DateTime.TryParseExact(name[^11..], "MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+
+    /// <summary>Why a run's thread that has ended is not deleted (now), or null when it is. Wrote: the user wrote in its
+    /// terminal, which makes it theirs for good; the others hold only while they last.</summary>
+    public static string? RunThreadStays(bool wrote, bool startFailed, bool draft, bool shown) =>
+        wrote ? "the user wrote in its terminal"
+        : startFailed ? "it could not start, and its tile says why"
+        : draft ? "its chat view holds a message of the user's"
+        : shown ? "the user is in its tile"
+        : null;
 
     /// <summary>What the thread is told at a run: which task it is, then its prompt.</summary>
     public static string RunText(ScheduledTask task) => $"[Reframe scheduled task: {task.Name} ({task.Id})]\n{task.Prompt}";

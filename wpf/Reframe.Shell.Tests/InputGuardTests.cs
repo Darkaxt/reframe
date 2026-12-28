@@ -128,6 +128,180 @@ public class InputGuardTests
         InputGuard.Forget("r1");
     }
 
+    [Theory]
+    // The control's answers at each start of a client, then every other answer it can give, whole and in two parts.
+    [InlineData("\u001b[?61;4;6;7;14;21;22;23;24;28;32;42;52c")]
+    [InlineData("\u001b[?0u")]
+    [InlineData("\u001b[I")]
+    [InlineData("\u001b[O")]
+    [InlineData("\u001b[>0;10;1c")]
+    [InlineData("\u001b[0n")]
+    [InlineData("\u001b[1;1R")]
+    [InlineData("\u001b[?1;1;1R")]
+    [InlineData("\u001b[4;2$y")]
+    [InlineData("\u001b[?2026;2$y")]
+    [InlineData("\u001b[4;500;800t")]
+    [InlineData("\u001b[2;1;1;128;128;1;0x")]
+    [InlineData("\u001b]11;rgb:0c0c/0c0c/0c0c\u001b\\")]
+    [InlineData("\u001bP1$r0m\u001b\\")]
+    [InlineData("\u001bP!|00000000\u001b\\")]
+    public void A_terminal_report_leaves_no_key_and_nothing_written(string report)
+    {
+        var t = DateTimeOffset.Now;
+        InputGuard.NoteUser("rep", report, t);
+        Assert.Null(InputGuard.LastUserKey("rep"));
+        Assert.False(InputGuard.UserWrote("rep"));
+        InputGuard.Forget("rep");
+        // An ESC alone is a key, but its report's rest is not text; cut later, it is no key either.
+        for (var cut = 1; cut < report.Length; cut++)
+        {
+            // Alt+[ and then an I or O typed look the same.
+            if (cut == 2 && report.Length == 3) continue;
+            InputGuard.NoteUser("rep", report[..cut], t);
+            InputGuard.NoteUser("rep", report[cut..], t);
+            Assert.False(InputGuard.UserWrote("rep"), $"cut at {cut}");
+            if (cut > 2) Assert.Null(InputGuard.LastUserKey("rep"));
+            // What is typed after it counts.
+            InputGuard.NoteUser("rep", "x", t);
+            Assert.True(InputGuard.UserWrote("rep"), $"typed after a cut at {cut}");
+            InputGuard.Forget("rep");
+        }
+    }
+
+    [Fact]
+    public void Only_text_typed_or_pasted_is_the_user_writing()
+    {
+        // Keys that write nothing, plain, in the client's keyboard mode and as the console's own key events (Shift down
+        // and up, a letter coming up).
+        foreach (var key in new[] { "\u001b", "\u001b[A", "\u001b[27u", "\u001b[57419u", "\u001b[99;5u", "\u001b[Z", "\t", "\u007f", "\u0003", "\r",
+            "\u001b[200~\u001b[201~", "\u001b[16;42;0;1;16;1_", "\u001b[16;42;0;0;0;1_", "\u001b[65;30;97;0;0;1_" })
+        {
+            InputGuard.NoteUser("w1", key);
+            Assert.False(InputGuard.UserWrote("w1"), key.Replace("\u001b", "ESC"));
+            Assert.NotNull(InputGuard.LastUserKey("w1"));
+            InputGuard.Forget("w1");
+        }
+        foreach (var text in new[] { "a", "\u001b[200~pasted\u001b[201~", "\u001b\r", "\u001bv", "\u001b[65;30;97;1;0;1_", "go on\r" })
+        {
+            InputGuard.NoteUser("w1", text);
+            Assert.True(InputGuard.UserWrote("w1"), text.Replace("\u001b", "ESC"));
+            // Deleted again, or let go: it was written all the same, until the process ends.
+            InputGuard.NoteUser("w1", "\u0003");
+            InputGuard.ReleaseDraft("w1");
+            Assert.True(InputGuard.UserWrote("w1"));
+            InputGuard.Forget("w1");
+            Assert.False(InputGuard.UserWrote("w1"));
+        }
+        // Escape, then text typed key by key.
+        InputGuard.NoteUser("w1", "\u001b");
+        InputGuard.NoteUser("w1", "[");
+        Assert.True(InputGuard.UserWrote("w1"));
+        InputGuard.Forget("w1");
+    }
+
+    [Theory]
+    // Measured on the released terminal control with the client's keyboard mode (ESC[>5u) on and off. A repeat sends the same
+    // again, a key coming up nothing. Letters (also with AltGr), Enter, Backspace, Delete, Up and Down are the same in both.
+    // Without the mode the control sends Enter for Shift+Enter, but Reframe types the new line for it.
+    [InlineData("Ctrl+C", "\u001b[99;5u", "\u0003")]
+    [InlineData("Ctrl+U", "\u001b[117;5u", "\u0015")]
+    [InlineData("Ctrl+W", "\u001b[119;5u", "\u0017")]
+    [InlineData("Ctrl+V", "\u001b[118;5u", "\u0016")]
+    [InlineData("Ctrl+Shift+V", "\u001b[118:86;6u", "\u0016")]
+    [InlineData("Alt+V", "\u001b[118;3u", "\u001bv")]
+    [InlineData("Alt+Shift+V", "\u001b[118:86;4u", "\u001bV")]
+    [InlineData("Shift+Backspace", "\u001b[127;2u", "\u007f")]
+    [InlineData("Ctrl+Backspace", "\u001b[127;5u", "\b")]
+    [InlineData("Alt+Backspace", "\u001b[127;3u", "\u001b\u007f")]
+    [InlineData("Shift+Enter", "\u001b[13;2u", "\u001b\r")]
+    [InlineData("Ctrl+Enter", "\u001b[13;5u", "\n")]
+    [InlineData("Alt+Enter", "\u001b[13;3u", "\u001b\r")]
+    [InlineData("Esc", "\u001b[27u", "\u001b")]
+    [InlineData("Shift+Tab", "\u001b[9;2u", "\u001b[Z")]
+    [InlineData("Alt+B", "\u001b[98;3u", "\u001bb")]
+    [InlineData("Ctrl+J", "\u001b[106;5u", "\n")]
+    [InlineData("Ctrl+M", "\u001b[109;5u", "\r")]
+    [InlineData("Ctrl+H", "\u001b[104;5u", "\b")]
+    [InlineData("Ctrl+P", "\u001b[112;5u", "\u0010")]
+    [InlineData("Numpad Enter", "\u001b[57414u", "\r")]
+    [InlineData("Numpad Alt+Enter", "\u001b[57414;3u", "\u001b\r")]
+    [InlineData("Numpad Ctrl+Enter", "\u001b[57414;5u", "\n")]
+    [InlineData("Numpad Up", "\u001b[57419u", "\u001b[A")]
+    [InlineData("Numpad Down", "\u001b[57420u", "\u001b[B")]
+    [InlineData("Numpad Delete", "\u001b[57426u", "\u001b[3~")]
+    [InlineData("Numpad 0", "\u001b[57399::57425u", "0")]
+    [InlineData("Numpad 1", "\u001b[57400::57424u", "1")]
+    [InlineData("Numpad 9", "\u001b[57408::57421u", "9")]
+    [InlineData("Numpad .", "\u001b[57409::57426u", ".")]
+    [InlineData("Numpad /", "\u001b[57410::47u", "/")]
+    [InlineData("Numpad *", "\u001b[57411u", "*")]
+    [InlineData("Numpad -", "\u001b[57412u", "-")]
+    [InlineData("Numpad +", "\u001b[57413u", "+")]
+    public void A_key_means_the_same_in_the_clients_keyboard_mode(string key, string sequence, string plain)
+    {
+        Assert.True(Effects(plain) == Effects(sequence), $"{key}: {Effects(plain)} but {Effects(sequence)}");
+    }
+
+    /// <summary>All that a key does to a prompt: an empty one and one holding text, each also after the key's repeat, after
+    /// some deletions and after Enter.</summary>
+    static string Effects(string key)
+    {
+        const string id = "effects";
+        var seen = new System.Text.StringBuilder();
+        void Sent(string s) { if (s == id) seen.Append(" sent"); }
+        void Maybe(string s) { if (s == id) seen.Append(" maybe"); }
+        InputGuard.Sent += Sent;
+        InputGuard.MaybeSent += Maybe;
+        try
+        {
+            foreach (var before in new[] { "", "ab" })
+                foreach (var after in new[] { "", key, "\u007f", "\u007f\u007f", "\u007f\u007f\u007f", "\r" })
+                {
+                    if (before.Length > 0) InputGuard.NoteUser(id, before);
+                    InputGuard.NoteUser(id, key);
+                    if (after.Length > 0) InputGuard.NoteUser(id, after);
+                    seen.Append(InputGuard.Unsent().Contains(id) ? " unsent" : " free").Append(InputGuard.UserWrote(id) ? "+wrote;" : ";");
+                    InputGuard.Forget(id);
+                }
+        }
+        finally
+        {
+            InputGuard.Sent -= Sent;
+            InputGuard.MaybeSent -= Maybe;
+            InputGuard.ForgetSent(id);
+        }
+        return seen.ToString();
+    }
+
+    [Fact]
+    public void In_the_clients_keyboard_mode_a_cleared_prompt_is_free_and_the_numpad_writes_and_sends()
+    {
+        foreach (var clear in new[] { "\u001b[99;5u", "\u001b[117;5u" })
+        {
+            InputGuard.NoteUser("k1", "half a thought" + clear);
+            Assert.DoesNotContain("k1", InputGuard.Unsent());
+            InputGuard.Forget("k1");
+        }
+        var sent = 0;
+        void Count(string id) { if (id == "k1") sent++; }
+        InputGuard.Sent += Count;
+        try
+        {
+            InputGuard.NoteUser("k1", "\u001b[57400::57424u");
+            Assert.True(InputGuard.UserWrote("k1"));
+            Assert.Contains("k1", InputGuard.Unsent());
+            InputGuard.NoteUser("k1", "\u001b[57414u");
+            Assert.Equal(1, sent);
+            Assert.DoesNotContain("k1", InputGuard.Unsent());
+        }
+        finally
+        {
+            InputGuard.Sent -= Count;
+            InputGuard.Forget("k1");
+            InputGuard.ForgetSent("k1");
+        }
+    }
+
     [Fact]
     public void Letting_messages_in_frees_the_prompt_and_keeps_when_the_user_last_typed()
     {
