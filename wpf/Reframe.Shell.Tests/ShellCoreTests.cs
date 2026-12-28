@@ -76,6 +76,27 @@ public class ShellCoreTests
     }
 
     [Fact]
+    public async Task A_conversations_last_use_is_read_before_it_goes_and_a_failure_is_only_told()
+    {
+        foreach (var (version, answer, most, saved) in new (int, System.Text.Json.Nodes.JsonObject?, TimeSpan, bool)[]
+        {
+            (2, new System.Text.Json.Nodes.JsonObject { ["saved"] = true }, Wait, true),
+            (2, new System.Text.Json.Nodes.JsonObject { ["saved"] = false }, Wait, false),
+            (2, null, TimeSpan.FromMilliseconds(200), false),
+            (1, null, Wait, false),
+            (0, null, Wait, false),
+        })
+        {
+            await using var host = new FakeHost { Overview = version, Captured = answer };
+            await using var connection = await AttachAsync(host);
+            Assert.Equal(saved, await new HostServices(connection).CaptureUseAsync("c1", most) is null);
+            // An older host is not asked.
+            if (version < 2) Assert.Empty(host.Requests);
+            else Assert.Equal("c1", (string?)Assert.Single(host.Requests)["params"]!["sessionId"]);
+        }
+    }
+
+    [Fact]
     public async Task Refuses_to_attach_while_reframe_is_attached_unless_taking_over()
     {
         await using var host = new FakeHost();

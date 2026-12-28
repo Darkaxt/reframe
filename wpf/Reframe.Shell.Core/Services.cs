@@ -166,6 +166,22 @@ public sealed class HostServices
     public async Task<OverviewStatus> ConfigureOverviewAsync(JsonObject parameters) =>
         OverviewStatus.Parse(await connection.CallAsync("overview", "configure", parameters));
 
+    /// <summary><c>overview.capture { sessionId }</c> (<c>overview</c> version 2): the host reads the conversation's use now, before its
+    /// files go. Null once that is written, else why not (never an exception): at most <paramref name="most"/> is waited.</summary>
+    public async Task<string?> CaptureUseAsync(string sessionId, TimeSpan most)
+    {
+        if (connection.Welcome.Services.GetValueOrDefault("overview") < 2) return "the host does not offer it";
+        try
+        {
+            var answer = await connection.CallAsync("overview", "capture", new JsonObject { ["sessionId"] = sessionId }).WaitAsync(most);
+            return answer is JsonObject o && o["saved"] is JsonValue saved && saved.TryGetValue<bool>(out var done) && done ? null : "the host did not save it";
+        }
+        catch (Exception e) when (e is HostServiceException or TimeoutException)
+        {
+            return e.Message;
+        }
+    }
+
     sealed class HostOverviewSource(HostConnection connection) : IOverviewSource
     {
         public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null) =>
