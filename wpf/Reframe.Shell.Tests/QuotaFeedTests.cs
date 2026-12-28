@@ -61,6 +61,38 @@ public class QuotaFeedTests
     }
 
     [Fact]
+    public void An_announcement_without_effect_any_more_is_spent()
+    {
+        const double hour = 3_600_000, day = 24 * hour, week = 7 * day;
+        static FeedItem Item(string kind, double at, string title = "t") => new("codex", false, title, null, at, null, kind);
+        static QuotaWindow[] WeekFrom(double start) => [new("codex:10080", 10080, 40, start + week)];
+        double now = 100 * day;
+        var last = Item("reset", now - 17 * hour);
+        var announced = Item("announced", now - 40 * hour) with { ExpectedAt = now - 18 * hour };
+        var older = Item("reset", now - 2 * day);
+        FeedItem[] feed = [last, announced, older];
+        // The latest reset counts, also when its window opened only at the next use; what it replaced does not.
+        Assert.Equal([false, true, true], feed.Select(i => Quota.Spent(i, feed, WeekFrom(now - 10 * hour), now)));
+        Assert.False(Quota.Spent(last, [last], [], now));
+        // The next weekly window ends it, or a week without a reading.
+        Assert.True(Quota.Spent(older, [older], WeekFrom(now - 12 * hour), now));
+        Assert.True(Quota.Spent(older, [older], [], older.PublishedAt + week));
+        // An announced reset holds until its time, or until a reset comes; without a time only a reset ends it.
+        var ahead = Item("announced", now - hour) with { ExpectedAt = now + hour };
+        Assert.False(Quota.Spent(ahead, [ahead, older], [], now));
+        Assert.True(Quota.Spent(ahead, [ahead], [], now + hour));
+        Assert.False(Quota.Spent(ahead with { ExpectedAt = null }, [ahead], [], now + day));
+        // Changed limits hold, a boost until its end.
+        var boost = Item("changed", now - week) with { Multiplier = 2, BoostUntil = now + day };
+        Assert.False(Quota.Spent(boost, [boost, last], WeekFrom(now - hour), now));
+        Assert.True(Quota.Spent(boost, [boost], [], now + day));
+        Assert.False(Quota.Spent(Item("changed", now - 2 * week), [last], WeekFrom(now - hour), now));
+        // Google's own reset comes as other news; news about anything else stays.
+        Assert.True(Quota.Spent(Item("other", now - 4 * day, "Holiday Gemini quota reset"), [], WeekFrom(now - 2 * day), now));
+        Assert.False(Quota.Spent(Item("other", now - 4 * day, "New models"), [], WeekFrom(now - 2 * day), now));
+    }
+
+    [Fact]
     public void Each_kind_has_its_own_mark()
     {
         // Segoe Fluent's Megaphone, Refresh, Edit and Info.

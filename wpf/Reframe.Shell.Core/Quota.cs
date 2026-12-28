@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
@@ -151,6 +152,27 @@ public static class Quota
     /// (ms): its item; one without an end is not shown as running.</summary>
     public static FeedItem? ActiveBoost(IEnumerable<FeedItem> items, double now) =>
         items.Where(i => i.Multiplier is > 1 && i.BoostUntil > now && i.PublishedAt <= now).MaxBy(i => i.PublishedAt);
+
+    /// <summary>The length of the weekly window (minutes): the one resets renew.</summary>
+    const double WeekMinutes = 10080;
+    const double DayMs = 24 * 60 * 60_000d;
+
+    /// <summary>Whether <paramref name="item"/>, one of <paramref name="items"/> (its source's), has no effect any more at
+    /// <paramref name="now"/> (ms): a boost that ended; an announced reset whose time passed or that was followed by a
+    /// reset; a reset followed by another, or whose weekly quota has been renewed since. A weekly window opens at the
+    /// first use after a reset, so only one opened more than a day later counts as the next one. Any other news stays.</summary>
+    public static bool Spent(FeedItem item, IEnumerable<FeedItem> items, IEnumerable<QuotaWindow> windows, double now)
+    {
+        if (item.BoostUntil is { } until) return until <= now;
+        var replaced = items.Any(i => i.Kind == "reset" && i.PublishedAt > item.PublishedAt);
+        if (item.Kind == "announced") return replaced || item.ExpectedAt <= now;
+        // A provider's own reset may be classed as other news ("Holiday Gemini quota reset in Antigravity").
+        if (item.Kind != "reset" && !(item.Kind == "other" && ResetWord.IsMatch(item.Title))) return false;
+        return replaced || now - item.PublishedAt >= WeekMinutes * 60_000
+            || windows.Any(w => w.Minutes == WeekMinutes && w.ResetsAt - WeekMinutes * 60_000 > item.PublishedAt + DayMs);
+    }
+
+    static readonly Regex ResetWord = new(@"\breset\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>"2", "1.5": a multiplier as the boost line shows it.</summary>
     public static string Factor(double multiplier) => multiplier.ToString("0.##", CultureInfo.InvariantCulture);
