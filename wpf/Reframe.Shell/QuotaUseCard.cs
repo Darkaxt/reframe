@@ -22,7 +22,7 @@ public sealed class QuotaUseCard : ContentControl
 {
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
 
-    const double NarrowCellW = 14, WideCellW = 24, CellH = 14, Gap = 3, RowH = 22, HeaderH = 32;
+    const double NarrowCellW = 14, WideCellW = 22, CellH = 14, Gap = 3, RowH = 22, HeaderH = 32;
     static readonly TimeSpan WhileFilling = TimeSpan.FromSeconds(30);
     static readonly TimeSpan WhileIdle = TimeSpan.FromMinutes(5);
 
