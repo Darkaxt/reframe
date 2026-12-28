@@ -818,6 +818,7 @@ public partial class MainWindow : Window
                         fixture.Statuses["vs-checkout-fix"] = "idle";
                     }
                     await SaveMenusAsync(dir);
+                    await CaptureStageMarksAsync(popup, dir);
                     await CaptureFullscreenAsync(popup, dir);
                     sidebar.Scroll.ScrollToTop();
                     Diag.SetFocused(sidebar.Search, true);

@@ -357,6 +357,14 @@ public sealed class StagesPane : Border
         }
 
         var meta = new WrapPanel { Margin = new Thickness(0, 8, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        if (stage.Count is { } count)
+        {
+            meta.Children.Add(new TextBlock
+            {
+                Text = count + " met", FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = B("textBrush"),
+                VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0),
+            });
+        }
         meta.Children.Add(OwnerElement(stage.OwnerThreadId));
 
         if (stage.LastUpdated > DateTimeOffset.MinValue)
@@ -395,13 +403,15 @@ public sealed class StagesPane : Border
         };
         var staleNote = stage.LastUpdated > DateTimeOffset.MinValue && StageBoard.IsStale(stage.LastUpdated, now)
             ? ", " + StageBoard.FormatStale(stage.LastUpdated, now) : "";
-        AutomationProperties.SetName(card, $"Active stage #{stage.Number} {stage.Title}{staleNote}");
+        AutomationProperties.SetName(card, $"Active stage #{stage.Number} {stage.Title}{CountNote(stage)}{staleNote}");
         card.Click += (_, _) =>
         {
             if (canOpen) OpenUrl(stage.Url);
         };
         return card;
     }
+
+    static string CountNote(StageItem stage) => stage.Count is { } count ? $", {count} met" : "";
 
     FrameworkElement OwnerElement(string? ownerThreadId)
     {
@@ -442,7 +452,7 @@ public sealed class StagesPane : Border
             Foreground = B("textBrush"),
             TextWrapping = TextWrapping.Wrap,
         });
-        var waitingText = stage.WaitingFor is { Length: > 0 } w ? "Waiting for " + w : "Blocked";
+        var waitingText = (stage.WaitingFor is { Length: > 0 } w ? "Waiting for " + w : "Blocked") + CountNote(stage);
         var waiting = new TextBlock
         {
             Text = waitingText,
@@ -500,7 +510,7 @@ public sealed class StagesPane : Border
         return row;
     }
 
-    static void OpenGitHubUrl(string url)
+    internal static void OpenGitHubUrl(string url)
     {
         if (!StageBoard.IsGitHubUrl(url)) return;
         try

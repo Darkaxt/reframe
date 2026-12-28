@@ -32,6 +32,7 @@ sealed class TileView
     /// <summary>The Claude client the thread runs, between the title and the model (yellow when an update waits); hidden
     /// for Gemini, WSL and ended threads.</summary>
     public required Border Client { get; init; }
+    public required StageMark Stage { get; init; }
     public required VectorIcon ZoomIcon { get; init; }
     public required Button Zoom { get; init; }
     /// <summary>The CPU, GPU and RAM meters of the header (shown once the host tells what the session uses).</summary>
@@ -376,6 +377,8 @@ public partial class MainWindow
             TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Double-click to rename",
         };
         Left(title);
+        var stage = new StageMark(StageFileOf(sessionId));
+        Left(stage);
         // The Claude client ("Claude 2.1.336 · tweakcc 2.9.44 · prompts cc50afbbe"): yellow while a newer one waits for it.
         var client = new Border
         {
@@ -442,7 +445,11 @@ public partial class MainWindow
             ToolTip = "Drag to move", Cursor = Cursors.SizeAll,
         };
         // .tile-label: max-width 40% of the header.
-        head.SizeChanged += (_, _) => title.MaxWidth = Math.Max(0, head.ActualWidth * 0.4);
+        head.SizeChanged += (_, _) =>
+        {
+            title.MaxWidth = Math.Max(0, head.ActualWidth * 0.4);
+            stage.FitTo(head.ActualWidth);
+        };
         DockPanel.SetDock(head, Dock.Top);
         head.MouseRightButtonUp += (_, e) =>
         {
@@ -488,7 +495,7 @@ public partial class MainWindow
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
-            SetChat = setChat, Chat = chat, Model = model, Client = client,
+            SetChat = setChat, Chat = chat, Model = model, Client = client, Stage = stage,
         };
         ShowBackground(background, dot, sessionId);
         ShowModel(model, sessionId);
