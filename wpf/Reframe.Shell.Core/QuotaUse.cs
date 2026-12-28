@@ -160,9 +160,34 @@ public static class QuotaUse
             ? (data.Filling ? "Reading transcripts in the background…" : $"No usage recorded for {ProviderName(providerId)} in this range.")
             : null;
         var resetsAfterFirst = columns.Skip(1).Count(c => c.HasReset);
-        var note = BuildNote(hasReading, resetsAfterFirst, missingWsl, unknownModels);
+        var partialBefore = PartialReadingBefore(provider, colIndex, tz);
+        var note = BuildNote(hasReading, resetsAfterFirst, partialBefore, missingWsl, unknownModels);
         return new QuotaTable(providerId, range, grouping, hasReading, data.Filling, missingWsl, unknownModels,
             columns, rows, emptyMessage, note);
+    }
+
+    static string? PartialReadingBefore(QuotaProviderUsage? provider, Dictionary<long, int> colIndex, TimeZoneInfo tz)
+    {
+        if (provider?.Window is null) return null;
+        long? firstWithPercent = null;
+        var hasNullBefore = false;
+        foreach (var c in provider.Cells)
+        {
+            var h = FloorHour(c.Hour);
+            if (!colIndex.ContainsKey(h)) continue;
+            if (c.Percent is not null)
+                firstWithPercent = firstWithPercent is { } cur ? Math.Min(cur, h) : h;
+        }
+        if (firstWithPercent is not { } first) return null;
+        foreach (var c in provider.Cells)
+        {
+            var h = FloorHour(c.Hour);
+            if (!colIndex.ContainsKey(h)) continue;
+            if (c.Percent is null && h < first) { hasNullBefore = true; break; }
+        }
+        return hasNullBefore
+            ? TimeZoneInfo.ConvertTime(DateTimeOffset.FromUnixTimeSeconds(first), tz).ToString("MMM d, HH:mm", En)
+            : null;
     }
 
     static List<QuotaColumn> BuildColumns(long from, long to, IReadOnlyList<long> resets, TimeZoneInfo tz)
@@ -218,7 +243,7 @@ public static class QuotaUse
             if (b.Percent is { } p) Percent = (Percent ?? 0) + p;
         }
 
-        public double Intensity(bool hasReading) => hasReading && Percent is { } p ? p : Units;
+        public double Intensity() => Units;
     }
 
     sealed class GroupAcc(string key, string name, string? sessionId, bool gone, int colCount)
@@ -298,8 +323,8 @@ public static class QuotaUse
         var all = new GroupAcc("__all__", "All", null, false, colCount);
         foreach (var g in ordered) all.Merge(g);
 
-        var rowMax = display.SelectMany(g => g.Buckets).Select(b => b.Intensity(hasReading)).DefaultIfEmpty(0).Max();
-        var allMax = all.Buckets.Select(b => b.Intensity(hasReading)).DefaultIfEmpty(0).Max();
+        var rowMax = display.SelectMany(g => g.Buckets).Select(b => b.Intensity()).DefaultIfEmpty(0).Max();
+        var allMax = all.Buckets.Select(b => b.Intensity()).DefaultIfEmpty(0).Max();
         var allUnits = all.Total.Units;
 
         var rows = new List<QuotaRow>(display.Count + 1)
@@ -316,7 +341,7 @@ public static class QuotaUse
         var cells = new List<QuotaCell>(g.Buckets.Length);
         foreach (var b in g.Buckets)
         {
-            var val = b.Intensity(hasReading);
+            var val = b.Intensity();
             cells.Add(new QuotaCell(b.Requests, b.Input, b.Cached, b.Written, b.Output, b.Units,
                 hasReading ? b.Percent : null, Level(val, max)));
         }
@@ -340,12 +365,14 @@ public static class QuotaUse
         return isAll ? $"{name}: {quota}" : $"{name}{deleted}: {quota}, {FormatPercent(share)} of total";
     }
 
-    static string BuildNote(bool hasReading, int resetsAfterFirst, bool missingWsl, IReadOnlyList<string> unknownModels)
+    static string BuildNote(bool hasReading, int resetsAfterFirst, string? partialBefore, bool missingWsl, IReadOnlyList<string> unknownModels)
     {
         var parts = new List<string>();
         if (hasReading)
         {
             parts.Add("Percentages are estimates: use outside Reframe is spread over the threads.");
+            if (partialBefore is not null)
+                parts.Add($"No quota reading before {partialBefore}: those hours count in tokens only.");
             if (resetsAfterFirst == 1)
                 parts.Add("This range covers a reset: the percentages add up two weekly quotas.");
             else if (resetsAfterFirst > 1)

@@ -229,6 +229,46 @@ public class QuotaUseTests
         var multiReset = QuotaUse.BuildTable(QuotaUsageData.Parse(multiJson), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
         Assert.Contains("This range covers resets: the percentages add up several weekly quotas.", multiReset.Note);
     }
+
+    [Fact]
+    public void Partial_reading_uses_units_for_levels_and_notes_first_reading()
+    {
+        const long from = 1798416000; // Dec 28, 00:00 UTC
+        const long to = from + 2 * 3600L;
+        var json = new JsonObject
+        {
+            ["from"] = from,
+            ["to"] = to,
+            ["filling"] = false,
+            ["updatedAt"] = to,
+            ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude",
+                ["window"] = new JsonObject { ["start"] = from, ["reset"] = to + 100 * 3600L, ["used"] = 10.0, ["at"] = to },
+                ["resets"] = new JsonArray(),
+                ["unknownModels"] = new JsonArray(),
+                ["threads"] = new JsonObject { ["t1"] = new JsonObject { ["name"] = "Partial", ["sessionId"] = "s1", ["gone"] = false } },
+                ["cells"] = new JsonArray(
+                    new JsonObject
+                    {
+                        ["hour"] = from, ["thread"] = "t1", ["model"] = "claude-opus-4-1",
+                        ["requests"] = 2, ["input"] = 100, ["cached"] = 200, ["written"] = 50, ["output"] = 50,
+                        ["units"] = 10.0, ["percent"] = null,
+                    },
+                    new JsonObject
+                    {
+                        ["hour"] = from + 3600, ["thread"] = "t1", ["model"] = "claude-opus-4-1",
+                        ["requests"] = 2, ["input"] = 100, ["cached"] = 200, ["written"] = 50, ["output"] = 50,
+                        ["units"] = 10.0, ["percent"] = 5.0,
+                    }),
+            }),
+        };
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        Assert.Equal(table.Rows[1].Cells[0].Level, table.Rows[1].Cells[1].Level);
+        Assert.True(table.Rows[1].Cells[0].Level > 0);
+        Assert.Contains("No quota reading before Dec 28, 01:00: those hours count in tokens only.", table.Note);
+    }
 }
 
 [Collection("theme")]
