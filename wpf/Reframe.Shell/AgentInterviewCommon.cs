@@ -116,6 +116,13 @@ static class AgentInterviewCommon
         return btn;
     }
 
+    // UI Automation Toggle changes IsChecked without raising Click.
+    internal static void OnToggle(CheckBox box, Action<bool> changed)
+    {
+        box.Checked += (_, _) => changed(true);
+        box.Unchecked += (_, _) => changed(false);
+    }
+
     internal static TextBox ExactSourceBox(string text, string automationId, string automationName, bool readOnly = true)
     {
         var box = new TextBox

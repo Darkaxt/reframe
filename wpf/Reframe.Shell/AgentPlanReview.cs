@@ -229,11 +229,11 @@ static class AgentPlanReview
 
                 highlightToggle = new CheckBox { Content = AgentInterviewCommon.Text("Highlight"), IsChecked = highlightCode, Margin = new Thickness(0, 0, 12, 0) };
                 AutomationProperties.SetAutomationId(highlightToggle, "PlanPreviewHighlight");
-                highlightToggle.Click += (_, _) => { highlightCode = highlightToggle.IsChecked == true; RefreshPlanBody(); };
+                AgentInterviewCommon.OnToggle(highlightToggle, value => { highlightCode = value; RefreshPlanBody(); });
 
                 sourceToggle = new CheckBox { Content = AgentInterviewCommon.Text("Exact source (with trailing lines)"), IsChecked = false };
                 AutomationProperties.SetAutomationId(sourceToggle, "PlanPreviewSource");
-                sourceToggle.Click += (_, _) => RefreshPlanBody();
+                AgentInterviewCommon.OnToggle(sourceToggle, _ => RefreshPlanBody());
 
                 viewBar.Children.Add(meta);
                 viewBar.Children.Add(highlightToggle);

@@ -236,11 +236,13 @@ static partial class AgentQuestions
             pMeta.Margin = new Thickness(0, 0, 10, 0);
             hlToggle = new CheckBox { Content = AgentInterviewCommon.Text("Highlight"), IsChecked = owner.HighlightCode, Margin = new Thickness(0, 0, 10, 0) };
             AutomationProperties.SetAutomationId(hlToggle, $"Q{index}_PreviewHighlight");
-            var localHl = hlToggle;
-            hlToggle.Click += (_, _) => owner.HighlightCode = localHl.IsChecked == true;
+            AgentInterviewCommon.OnToggle(hlToggle, value =>
+            {
+                if (owner.HighlightCode != value) owner.HighlightCode = value;
+            });
             srcToggle = new CheckBox { Content = AgentInterviewCommon.Text("Source"), IsChecked = owner.IsHtmlFormat };
             AutomationProperties.SetAutomationId(srcToggle, $"Q{index}_PreviewSource");
-            srcToggle.Click += (_, _) => RefreshPreview();
+            AgentInterviewCommon.OnToggle(srcToggle, _ => RefreshPreview());
             bar.Children.Add(pMeta);
             if (!owner.IsHtmlFormat) bar.Children.Add(hlToggle);
             bar.Children.Add(srcToggle);
