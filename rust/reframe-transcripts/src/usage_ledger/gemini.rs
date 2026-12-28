@@ -55,7 +55,7 @@ pub fn scan_gemini_db(
     resets: &[i64],
 ) -> Result<GeminiScan, GeminiDbError> {
     let mut models: BTreeMap<u64, String> = BTreeMap::new();
-    let mut scan = GeminiScan::default();
+    let mut raw_steps: Vec<(i64, StepInfo)> = Vec::new();
     reader.read_db(
         path,
         &mut |blob| parse_gen_metadata(blob, &mut models),
@@ -66,31 +66,35 @@ pub fn scan_gemini_db(
             if step.timestamp_sec < cutoff_sec {
                 return false;
             }
-            if scan.newest_idx.is_none_or(|prev| idx > prev) {
-                scan.newest_idx = Some(idx);
-            }
-            let hour = step.timestamp_sec.div_euclid(3600) * 3600;
-            if scan.newest_hour.is_none_or(|prev| hour > prev) {
-                scan.newest_hour = Some(hour);
-            }
-            let key = slice_key(step.timestamp_sec, resets);
-            for usage in step.usages {
-                let model = models
-                    .get(&usage.model_num)
-                    .cloned()
-                    .unwrap_or_else(|| format!("model-{}", usage.model_num));
-                if model.is_empty() || model.starts_with('<') {
-                    continue;
-                }
-                let bucket = scan.buckets.entry(key).or_default().entry(model).or_default();
-                bucket.requests += 1;
-                bucket.input += usage.input;
-                bucket.cached += usage.cached;
-                bucket.output += usage.output;
-            }
+            raw_steps.push((idx, step));
             true
         },
     )?;
+    let mut scan = GeminiScan::default();
+    for (idx, step) in raw_steps {
+        if scan.newest_idx.is_none_or(|prev| idx > prev) {
+            scan.newest_idx = Some(idx);
+        }
+        let hour = step.timestamp_sec.div_euclid(3600) * 3600;
+        if scan.newest_hour.is_none_or(|prev| hour > prev) {
+            scan.newest_hour = Some(hour);
+        }
+        let key = slice_key(step.timestamp_sec, resets);
+        for usage in step.usages {
+            let model = models
+                .get(&usage.model_num)
+                .cloned()
+                .unwrap_or_else(|| format!("model-{}", usage.model_num));
+            if model.is_empty() || model.starts_with('<') {
+                continue;
+            }
+            let bucket = scan.buckets.entry(key).or_default().entry(model).or_default();
+            bucket.requests += 1;
+            bucket.input += usage.input;
+            bucket.cached += usage.cached;
+            bucket.output += usage.output;
+        }
+    }
     Ok(scan)
 }
 

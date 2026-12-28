@@ -10,7 +10,8 @@ pub mod windows;
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -494,10 +495,22 @@ fn refresh_claude_file(
                 rec.provider.clone_from(&tm.provider);
             }
         } else if rec.name.is_none() {
-            rec.name = latest_title(&file.path);
+            rec.name = read_transcript_title(&file.path);
         }
     }
     true
+}
+
+/// Reads the last 512 KiB of a Claude transcript to extract its latest custom/AI title.
+fn read_transcript_title(path: &Path) -> Option<String> {
+    const TAIL_BYTES: u64 = 512 * 1024;
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let start = len.saturating_sub(TAIL_BYTES);
+    file.seek(SeekFrom::Start(start)).ok()?;
+    let mut buf = Vec::with_capacity((len - start) as usize);
+    file.read_to_end(&mut buf).ok()?;
+    latest_title(&String::from_utf8_lossy(&buf))
 }
 
 #[allow(clippy::too_many_arguments)]
