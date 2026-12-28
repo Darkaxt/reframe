@@ -20,9 +20,9 @@ public sealed class StageMark : Button
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
     static Style S(string key) => (Style)Application.Current.FindResource(key);
 
-    /// <summary>Below this header width ⚠ alone tells that no update came for days (its tooltip says it), so that the state's word,
-    /// the count and a piece of the name have room. A blocked stage has both words.</summary>
-    const double AgeFrom = 480, BlockedAgeFrom = 620;
+    /// <summary>Below this header width ⚠ alone tells, after the state's word, that no update came for days (its tooltip says it), so
+    /// that the state, the count and a piece of the name have room.</summary>
+    const double AgeFrom = 620;
     /// <summary>The piece of the name that always gets its place.</summary>
     const double ShortName = 40;
 
@@ -80,7 +80,7 @@ public sealed class StageMark : Button
     /// <summary>The header's width: the name gives way first, the count stays.</summary>
     public void FitTo(double header)
     {
-        wide = header >= (stage?.Phase == StagePhase.Blocked ? BlockedAgeFrom : AgeFrom);
+        wide = header >= AgeFrom;
         name.MaxWidth = Math.Clamp(header * 0.18, ShortName, 220);
         ShowParts();
     }
@@ -126,9 +126,9 @@ public sealed class StageMark : Button
         Place();
         if (!changed && line == shown) return;
         shown = line;
-        icon.Text = stale is null ? next.Icon : "⚠";
-        state = next.Word;
-        aged = stale is null ? next.Word : next.Phase == StagePhase.Blocked ? $"{next.Word} · {stale}" : stale;
+        icon.Text = next.Icon;
+        state = stale is null ? next.Word : next.Word + " ⚠";
+        aged = stale is null ? next.Word : $"{next.Word} · ⚠ {stale}";
         name.Text = next.Title;
         count.Text = next.Count ?? "";
         ToolTip = line;

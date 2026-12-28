@@ -202,13 +202,15 @@ public class ChatPicturesTests
     /// <summary>The header over a terminal, 400 wide, with all it can hold: the stage keeps its state, its count and a piece of its
     /// name, the buttons stay whole, and the meters show whole or not at all.</summary>
     [Theory]
-    [InlineData(StagePhase.Active, 0, "Active", 400)]
-    [InlineData(StagePhase.Blocked, 9, "Blocked", 400)]
-    [InlineData(StagePhase.Blocked, 9, "Blocked · No update for 9 days", 1400)]
-    public void A_tile_header_keeps_the_stage(StagePhase phase, int days, string state, int width) => WpfThread.Run(() =>
+    [InlineData(StagePhase.Active, 0, "▶", "Active", 400)]
+    [InlineData(StagePhase.Active, 9, "▶", "Active ⚠", 400)]
+    [InlineData(StagePhase.Blocked, 9, "■", "Blocked ⚠", 400)]
+    [InlineData(StagePhase.Active, 9, "▶", "Active · ⚠ No update for 9 days", 1400)]
+    [InlineData(StagePhase.Blocked, 9, "■", "Blocked · ⚠ No update for 9 days", 1400)]
+    public void A_tile_header_keeps_the_stage(StagePhase phase, int days, string icon, string state, int width) => WpfThread.Run(() =>
     {
         var mark = new StageMark(Path.Combine(Path.GetTempPath(), "reframe-no-stage.json"));
-        var header = new TileHeader("anthropic", "A thread with a long name of its own, longer than its tile", "busy", mark);
+        var header = new TileHeader("anthropic", "A thread with a long name of its own, longer than its tile", "busy", mark) { Background = (Brush)Application.Current.FindResource("surfaceBrush") };
         header.AddPill(300).Visibility = Visibility.Visible;
         var buttons = Enumerable.Range(0, 4).Select(_ => new Button { Style = (Style)Application.Current.FindResource("IconButton") }).ToList();
         buttons.Add(new Button { Content = "Chat", Width = 34 });
@@ -223,13 +225,13 @@ public class ChatPicturesTests
         mark.Show(new ThreadStage(42, "Query planner reads the index", "https://github.com/Acme/Alpha/issues/42", phase,
             [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], null, null, null, null, DateTimeOffset.UtcNow.AddDays(-days).AddHours(-1)));
         header.UpdateLayout();
-        Save(header, $"header-{width}-{phase}", width, 30);
+        Save(header, $"header-{width}-{phase}-{days}", width, 30);
 
         double Right(FrameworkElement e) => e.TranslatePoint(new Point(e.ActualWidth, 0), header).X;
         TextBlock Text(string text) => WpfThread.All<TextBlock>(mark).Single(t => t.IsVisible && t.Text == text);
         double Whole(TextBlock t) => new FormattedText(t.Text, System.Globalization.CultureInfo.InvariantCulture, FlowDirection.LeftToRight,
             new Typeface(t.FontFamily, t.FontStyle, t.FontWeight, t.FontStretch), t.FontSize, Brushes.Black, 1).Width;
-        foreach (var part in new[] { state, "3 of 9" }) Assert.InRange(Text(part).ActualWidth, Whole(Text(part)) - 3, width);
+        foreach (var part in new[] { icon, state, "3 of 9" }) Assert.InRange(Text(part).ActualWidth, Whole(Text(part)) - 3, width);
         Assert.InRange(Text("Query planner reads the index").ActualWidth, 24, 260);
         Assert.InRange(header.Title.ActualWidth, 24, titleAlone);
         Assert.True(Right(header.Title) <= mark.TranslatePoint(default, header).X);

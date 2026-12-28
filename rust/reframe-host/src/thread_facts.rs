@@ -48,6 +48,8 @@ pub(crate) struct ThreadFacts {
     /// One lock per thread: threads that start together do not wait for each other.
     bundles: Mutex<HashMap<String, Arc<Mutex<Option<CachedBundle>>>>>,
     seeding: Arc<Mutex<HashSet<String>>>,
+    /// Whether the compaction a thread's client announced last is its own doing (true) or was asked for.
+    announced: Mutex<HashMap<String, bool>>,
 }
 
 impl ThreadFacts {
@@ -56,6 +58,17 @@ impl ThreadFacts {
             profile,
             bundles: Mutex::default(),
             seeding: Arc::new(Mutex::new(HashSet::new())),
+            announced: Mutex::default(),
+        }
+    }
+
+    /// Claude Code's PreCompact hook: only it says in time why the thread is compacted. Not a subagent's.
+    pub(crate) fn compacting(&self, id: &str, payload: &Value) {
+        if payload["agent_id"].is_string() {
+            return;
+        }
+        if let Ok(mut announced) = self.announced.lock() {
+            announced.insert(id.to_owned(), payload["trigger"] == "auto");
         }
     }
 
@@ -253,7 +266,8 @@ impl ThreadFacts {
 
         self.remember_place(id);
         let scene = Scene::new(&self.profile, id, false, cwd);
-        let snapshot = if matches!(source, "compact" | "resume") {
+        let by_itself = is_compact && self.announced.lock().is_ok_and(|mut a| a.remove(id) == Some(true));
+        let mut snapshot = if matches!(source, "compact" | "resume") {
             let path = transcript_path
                 .map(PathBuf::from)
                 .or_else(|| resolve_transcript_path(&scene.identity, &log));
@@ -263,6 +277,9 @@ impl ThreadFacts {
         } else {
             ClaudeSnapshot::default()
         };
+        if by_itself {
+            snapshot.compacted_by_itself(now_ms);
+        }
         let facts_note =
             is_compact.then(|| scene.facts(&log, Some(&snapshot), true, DEFAULT_HOURS, now_ms, &host_local_offset));
         let skill_hooks = scene.claude_skill_hooks(source, &snapshot);

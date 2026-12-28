@@ -109,6 +109,14 @@ fn moved_history_compactions_are_seeded_together_with_main_transcript() {
     assert_eq!((recent.times.as_slice(), recent.complete), (&all.times[1..], true));
     let missing = seed_claude_compactions(&dir.0.join("none.jsonl"), u64::MAX, 0);
     assert!(!missing.complete);
+    // A history that is there and cannot be read leaves the count open; without one it is whole.
+    let boundary =
+        r#"{"type":"system","subtype":"compact_boundary","timestamp":"2026-12-28T02:00:00Z","compactMetadata":{}}"#;
+    let shut = dir.write("sess-2.jsonl", &format!("{boundary}\n"));
+    assert!(seed_claude_compactions(&shut, u64::MAX, 0).complete);
+    std::fs::create_dir_all(dir.0.join("sess-2/history/history.jsonl")).unwrap();
+    let seed = seed_claude_compactions(&shut, u64::MAX, 0);
+    assert_eq!((seed.times.len(), seed.complete), (1, false));
 }
 
 #[test]
@@ -360,8 +368,23 @@ fn the_room_a_thread_has_comes_from_its_latest_automatic_compaction() {
     assert_eq!(start(&[small.clone(), begun.clone(), asked.clone()]).1, None);
     assert_eq!(start(&[small.clone(), begun.clone()]), (100_000, None, Some(200_000)));
     assert_eq!(start(&[small.clone(), begun.clone(), used(400_000)]).1, None);
-    // Grown as large as the one before, it has the same room.
-    assert_eq!(start(&[small.clone(), begun.clone(), used(180_000)]).1, Some(200_000));
+    assert_eq!(start(&[small.clone(), begun.clone(), used(180_000)]).1, None);
+    // The client compacts a thread left alone for an hour too, whatever room it has.
+    let at = |line: &str, time: &str| {
+        let mut line: serde_json::Value = serde_json::from_str(line).unwrap();
+        line["timestamp"] = json!(format!("2026-12-28T{time}:00Z"));
+        line.to_string()
+    };
+    let answered = at(&begun, "01:00");
+    assert_eq!(start(&[small.clone(), answered.clone(), at(&large, "01:54")]).1, None);
+    assert_eq!(
+        start(&[small.clone(), answered.clone(), at(&large, "01:20")]).1,
+        Some(500_000)
+    );
+    assert_eq!(
+        start(&[answered, at(&small, "01:54"), begun.clone()]),
+        (100_000, None, None)
+    );
     assert_eq!(start(&[asked, begun.clone()]), (100_000, None, None));
 
     // Without the room there is neither a share nor the warning about it.
@@ -414,6 +437,46 @@ fn transcript_inspection_reads_previous_start_size_and_parts() {
     let expected = snap.expected_after_compaction();
     assert_eq!(expected.len(), 1);
     assert_eq!(expected[0].name, "alpha");
+}
+
+/// The note is made before the client writes the compaction down; its PreCompact hook said why it compacts.
+#[test]
+fn a_compaction_the_client_announced_as_its_own_gives_the_share() {
+    let dir = TempDir::new("announced");
+    let boundary = json!({ "type": "system", "subtype": "compact_boundary", "compactMetadata": { "trigger": "manual", "preTokens": 90_000 } });
+    let used = |tokens: u64, at: Option<&str>| json!({ "type": "assistant", "timestamp": at, "message": { "usage": { "input_tokens": tokens } } });
+    let facts = ThreadFacts::new(dir.0.clone());
+    let note = |id: &str, announced: Option<serde_json::Value>, last: serde_json::Value| {
+        let text = format!("{boundary}\n{}\n{last}\n", used(100_000, None));
+        let transcript = dir.write(&format!("{id}.jsonl"), &text);
+        if let Some(payload) = announced {
+            facts.compacting(id, &payload);
+        }
+        let payload =
+            json!({ "source": "compact", "reframe_part": "facts", "transcript_path": transcript.to_string_lossy() });
+        let answer = facts.answer_claude(id, &payload).unwrap();
+        answer["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let auto = || Some(json!({ "trigger": "auto" }));
+    let last = || used(250_000, None);
+    let share = "100,000 tokens, 40% of the 250,000 it held when it compacted by itself";
+    let own = note("own", auto(), last());
+    assert!(own.contains(share) && own.contains("high context pressure"), "{own}");
+    for (id, announced, last) in [
+        ("asked", Some(json!({ "trigger": "manual" })), last()),
+        ("unannounced", None, last()),
+        ("subagent", Some(json!({ "trigger": "auto", "agent_id": "a1" })), last()),
+        ("left-alone", auto(), used(250_000, Some("2026-01-01T00:00:00Z"))),
+    ] {
+        let note = note(id, announced, last);
+        assert!(
+            note.contains("is not known") && !note.contains("high context pressure"),
+            "{id}: {note}"
+        );
+    }
 }
 
 /// What the client is seen to have attached is told apart from what it normally does.
@@ -693,7 +756,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
         list_file: "C:/p/m1-skills.md",
         local_offset: &utc_zero,
     });
-    assert!(note.contains("146,000 tokens, 40% of the 363,000 at which it compacts by itself"));
+    assert!(note.contains("146,000 tokens, 40% of the 363,000 it held when it compacted by itself"));
     assert!(note.contains("skills 111,000 characters, summary 93,000, instructions 45,000"));
     assert!(note.contains(
         "unlabelled skills, each read in full before any work it covers:\n- pipeline-x: /skills/pipeline-x/SKILL.md]"

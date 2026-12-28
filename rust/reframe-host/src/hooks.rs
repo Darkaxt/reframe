@@ -20,7 +20,15 @@ use crate::protocol::same_token;
 
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
 /// SessionStart: agy's (relayed by `reframe-host --agy-hook`, agyhook.rs), naming its conversation.
-pub const HOOK_EVENTS: [&str; 4] = ["UserPromptSubmit", "Stop", "Notification", "SessionStart"];
+/// PreCompact: why a Claude or ChatGPT thread is about to be compacted (thread_facts.rs).
+pub const HOOK_EVENTS: [&str; 5] = [
+    "UserPromptSubmit",
+    "Stop",
+    "Notification",
+    "SessionStart",
+    PRE_COMPACT_EVENT,
+];
+const PRE_COMPACT_EVENT: &str = "PreCompact";
 pub const STATUS_LINE_EVENT: &str = "StatusLine";
 /// A session's thread tools asking reframe to open another thread (threads.rs).
 pub const OPEN_THREAD_EVENT: &str = "OpenThread";
@@ -224,6 +232,12 @@ async fn serve(
             event,
             payload,
         });
+    }
+    if event == PRE_COMPACT_EVENT {
+        facts.compacting(&session_id, &payload);
+        // Without a body: a text would be taken for instructions to the summary.
+        reply_with(&mut stream, 200, "").await;
+        return None;
     }
     // The delete guard (deleteguard.rs) refuses a delete of a protected path or another thread's scratch.
     if event == PRE_TOOL_USE_EVENT {

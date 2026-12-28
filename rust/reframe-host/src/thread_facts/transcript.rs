@@ -19,16 +19,16 @@ pub(crate) const SEED_READ_LIMIT: u64 = 256 * 1024 * 1024;
 const CHUNK_SIZE: usize = 256 * 1024;
 /// The period under way and the one before it.
 const BOUNDARIES_TO_INSPECT: usize = 2;
-/// A period that grew to this share of what the one before it held when its client compacted it has the same room. Over 83
-/// automatic compactions the last answer had 85 to 100% of the tokens the compaction then found.
-const SAME_ROOM_PERCENT: std::ops::RangeInclusive<u64> = 85..=110;
+/// The client also compacts a thread left alone for about an hour, however much room it has, and calls that automatic too.
+/// Only a compaction sooner after the last answer tells how much a thread has room for.
+const LEFT_ALONE_MS: i64 = 30 * 60_000;
 const SKILL_FOLDER: &str = "Base directory for this skill:";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct PeriodStart {
     pub start_tokens: u64,
-    /// How many tokens this period has room for: what it held when its client compacted it by itself. Not known while it goes
-    /// on, unless it grew as large as the one before, and not from a compaction somebody asked for.
+    /// How many tokens this period had room for: what it held when its client compacted it by itself. Not known while it goes on,
+    /// nor from a compaction somebody asked for or one while the thread was left alone.
     pub compacts_at: Option<u64>,
     /// What the period before held when the client compacted it by itself: the model or its window may have changed since.
     pub before_at: Option<u64>,
@@ -59,6 +59,14 @@ impl SkillCopy {
 }
 
 impl ClaudeSnapshot {
+    /// The client said that it compacts by itself now, and has not written that down yet: the measured period had room for
+    /// what its last answer held.
+    pub(crate) fn compacted_by_itself(&mut self, now_ms: i64) {
+        if let (Some(start), Some((tokens, at))) = (self.period_start.as_mut(), self.last_answer) {
+            start.compacts_at = Some(tokens).filter(|_| !left_alone(at, Some(now_ms)));
+        }
+    }
+
     /// At a compaction: the copies the client is seen to have attached for it, and those the thread had before of which that
     /// is not known yet.
     pub(crate) fn attached_and_open(&self) -> (Vec<SkillCopy>, Vec<SkillCopy>) {
@@ -86,6 +94,8 @@ impl ClaudeSnapshot {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ClaudeSnapshot {
     pub period_start: Option<PeriodStart>,
+    /// The tokens and the time of the last answer, while the measured period goes on as far as the transcript tells.
+    pub last_answer: Option<(u64, Option<i64>)>,
     /// The transcript ends with a compaction the model has not answered after: `skills` are what the client attached for it.
     pub just_compacted: bool,
     /// The latest copy of each skill in the period under way.
@@ -199,8 +209,12 @@ pub(crate) fn seed_claude_compactions(transcript: &Path, limit: u64, horizon_ms:
     let mut end = scan(transcript);
     // Looked for only now: the first part may have been moved while the transcript was read.
     if matches!(end, Scanned::All) {
-        if let Some(history) = history_path(transcript).filter(|p| p.exists()) {
-            end = scan(&history);
+        if let Some(history) = history_path(transcript) {
+            // One that cannot be read is not one that is not there.
+            let none = matches!(File::open(&history), Err(e) if e.kind() == std::io::ErrorKind::NotFound);
+            if !none {
+                end = scan(&history);
+            }
         }
     }
     seed.complete = !matches!(end, Scanned::Part);
@@ -208,6 +222,11 @@ pub(crate) fn seed_claude_compactions(transcript: &Path, limit: u64, horizon_ms:
     seed.times.dedup();
     seed.since = seed.times.first().copied();
     seed
+}
+
+/// When a line was written, in UTC milliseconds.
+fn time_of(line: &Value) -> Option<i64> {
+    line["timestamp"].as_str().and_then(parse_timestamp)
 }
 
 fn scan_claude_boundaries<R: Read + Seek>(
@@ -229,7 +248,7 @@ fn scan_claude_boundaries<R: Read + Seek>(
         if v["isSidechain"].as_bool() == Some(true) || v["type"] != "system" || v["subtype"] != "compact_boundary" {
             return true;
         }
-        if let Some(ts) = v["timestamp"].as_str().and_then(parse_timestamp) {
+        if let Some(ts) = time_of(&v) {
             past = ts < horizon_ms;
             if !past {
                 out.push(ts);
@@ -299,9 +318,11 @@ enum Event {
     /// `auto_at`: the tokens held when the client compacted by itself.
     Boundary {
         auto_at: Option<u64>,
+        at_ms: Option<i64>,
     },
     AssistantUsage {
         total_tokens: u64,
+        at_ms: Option<i64>,
     },
     Summary {
         chars: u64,
@@ -368,7 +389,10 @@ fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
         let auto_at = (meta["trigger"] == "auto")
             .then(|| meta["preTokens"].as_u64())
             .flatten();
-        out.push(Event::Boundary { auto_at });
+        out.push(Event::Boundary {
+            auto_at,
+            at_ms: time_of(v),
+        });
         return true;
     }
     if kind == "user" && v["isCompactSummary"].as_bool() == Some(true) {
@@ -388,7 +412,10 @@ fn collect_event(v: &Value, out: &mut Vec<Event>) -> bool {
                 + usage["cache_read_input_tokens"].as_u64().unwrap_or(0)
                 + usage["cache_creation_input_tokens"].as_u64().unwrap_or(0);
             if total > 0 {
-                out.push(Event::AssistantUsage { total_tokens: total });
+                out.push(Event::AssistantUsage {
+                    total_tokens: total,
+                    at_ms: time_of(v),
+                });
             }
         }
         return false;
@@ -594,25 +621,21 @@ fn extract_management_markers(text: &str) -> Vec<(String, String)> {
 struct Period {
     start: u64,
     parts: HashMap<&'static str, u64>,
-    most: u64,
     /// See [`PeriodStart`].
     before_at: Option<u64>,
-    /// The compaction that ended it, with its tokens when the client did it by itself.
-    end: Option<Option<u64>>,
+    compacts_at: Option<u64>,
+    ended: bool,
 }
 
-impl Period {
-    fn compacts_at(&self) -> Option<u64> {
-        self.end.unwrap_or_else(|| {
-            self.before_at
-                .filter(|&at| at > 0 && SAME_ROOM_PERCENT.contains(&(self.most.saturating_mul(100) / at)))
-        })
-    }
+fn left_alone(answered: Option<i64>, compacted: Option<i64>) -> bool {
+    matches!((answered, compacted), (Some(answered), Some(compacted)) if compacted - answered > LEFT_ALONE_MS)
 }
 
 fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
     let mut before_at: Option<u64> = None;
     let mut measured: Option<Period> = None;
+    // The tokens and the time of the last answer.
+    let mut last: Option<(u64, Option<i64>)> = None;
 
     let mut in_period = false;
     let mut period_has_usage = false;
@@ -624,11 +647,12 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
 
     for event in events {
         match event {
-            Event::Boundary { auto_at } => {
+            Event::Boundary { auto_at, at_ms } => {
+                let room = auto_at.filter(|_| !left_alone(last.and_then(|l| l.1), *at_ms));
                 if let Some(period) = measured.as_mut().filter(|_| period_has_usage) {
-                    period.end = Some(*auto_at);
+                    (period.compacts_at, period.ended) = (room, true);
                 }
-                before_at = *auto_at;
+                before_at = room;
                 // What the period before had is gone unless the client attaches it again.
                 skills_before = std::mem::take(&mut skills);
                 in_period = true;
@@ -636,19 +660,18 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
                 period_parts.clear();
                 delivered_in_period.clear();
             }
-            Event::AssistantUsage { total_tokens } => {
+            Event::AssistantUsage { total_tokens, at_ms } => {
+                last = Some((*total_tokens, *at_ms));
                 if in_period && !period_has_usage {
                     period_has_usage = true;
                     skills_before.clear();
                     measured = Some(Period {
                         start: *total_tokens,
                         parts: period_parts.clone(),
-                        most: *total_tokens,
                         before_at,
-                        end: None,
+                        compacts_at: None,
+                        ended: false,
                     });
-                } else if let Some(period) = measured.as_mut() {
-                    period.most = period.most.max(*total_tokens);
                 }
             }
             Event::Summary { chars } => {
@@ -682,13 +705,13 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
         }
     }
 
+    let going_on = measured.as_ref().is_some_and(|p| !p.ended);
     let period_start = measured.map(|period| {
-        let compacts_at = period.compacts_at();
         let mut largest_parts: Vec<(&'static str, u64)> = period.parts.into_iter().filter(|&(_, n)| n > 0).collect();
         largest_parts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(b.0)));
         PeriodStart {
             start_tokens: period.start,
-            compacts_at,
+            compacts_at: period.compacts_at,
             before_at: period.before_at,
             largest_parts,
         }
@@ -696,6 +719,7 @@ fn analyze_events(events: &[Event]) -> ClaudeSnapshot {
 
     ClaudeSnapshot {
         period_start,
+        last_answer: last.filter(|_| going_on),
         just_compacted: in_period && !period_has_usage,
         skills,
         skills_before,

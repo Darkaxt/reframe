@@ -169,6 +169,10 @@ fn stage_recall_command_hook_only_matches_compaction_and_needs_a_relay() {
         .unwrap()
     };
     let configured = settings(Some(relay));
+    assert_eq!(
+        configured["hooks"]["PreCompact"][0]["hooks"][0]["url"],
+        "http://127.0.0.1:4100/hook/thread/PreCompact"
+    );
     let start = &configured["hooks"]["SessionStart"][0];
     assert_eq!(start["matcher"], "compact");
     assert_eq!(start["hooks"][0]["type"], "command");

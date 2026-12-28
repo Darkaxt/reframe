@@ -109,7 +109,7 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
                 let pct = start.start_tokens.saturating_mul(100) / at;
                 start_pct = Some(pct);
                 s.push_str(&format!(
-                    "{pct}% of the {} at which it compacts by itself",
+                    "{pct}% of the {} it held when it compacted by itself",
                     format_number(at)
                 ));
             }
