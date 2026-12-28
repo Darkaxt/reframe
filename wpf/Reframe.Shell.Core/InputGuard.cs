@@ -138,6 +138,8 @@ public static partial class InputGuard
                 if (piece.Text is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
                 else if (piece.Text == "3~" && draft.Moved) Deleted(draft);     // at the end of the text it removes nothing
                 break;
+            case PieceKind.Idle:
+                break;
             case PieceKind.Alt:
                 ApplyAlt(draft, piece.Text);
                 break;

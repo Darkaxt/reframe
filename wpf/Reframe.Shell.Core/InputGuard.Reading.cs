@@ -5,8 +5,8 @@ namespace Reframe.Shell.Core;
 public static partial class InputGuard
 {
     /// <summary>What a piece of the input is: nothing of the user's (a report, or one whose rest is still to come), a paste's
-    /// text, a CSI key (its parameters and final byte), a key with Alt (or ESC O and its letter), or one character.</summary>
-    enum PieceKind { None, Paste, Sequence, Alt, Character }
+    /// text, a CSI key (its parameters and final byte), a key with Alt (or ESC O and its letter), one character, or a key that does nothing by itself (Shift, one coming up).</summary>
+    enum PieceKind { None, Paste, Sequence, Alt, Character, Idle }
 
     /// <param name="Next">Where the next piece starts.</param>
     /// <param name="Split">The escape sequence the input ends in, which the next input may complete.</param>
@@ -56,6 +56,7 @@ public static partial class InputGuard
             || sequence.Length > 0 && sequence[0] is '?' or '>' or '='
             || sequence.EndsWith('R') && sequence.Contains(';') || sequence.EndsWith('n') || sequence.EndsWith('t')
             || sequence.EndsWith('c') || sequence.EndsWith('y') || sequence.EndsWith('x')) return new(PieceKind.None, "", end + 1);
+        if (IdleKey(sequence)) return new(PieceKind.Idle, "", end + 1);
         return (PlainKey(sequence) ?? ConsoleKey(sequence)) is { } plain ? Read(plain, 0, joined) with { Next = end + 1 }
             : new(PieceKind.Sequence, sequence, end + 1, split);
     }
@@ -87,9 +88,14 @@ public static partial class InputGuard
         };
     }
 
+    /// <summary>Whether a key event of the Windows console's own form (<see cref="ConsoleKey"/>) is a key coming up, or Shift, Ctrl,
+    /// Alt, Caps Lock, Num Lock, Scroll Lock or a Windows key going down.</summary>
+    static bool IdleKey(string sequence) => sequence.EndsWith('_') && sequence[..^1].Split(';') is [var key, _, _, var down, ..]
+        && (down == "0" || key is "16" or "17" or "18" or "20" or "91" or "92" or "144" or "145");
+
     /// <summary>What a key event of the Windows console's own form (Vk;Sc;Uc;Kd;Cs;Rc_, which the ConPTY asks for until the client
     /// sets its own keyboard mode) sends without that form: its character as the key goes down. Null for a key that has none
-    /// (Shift alone, an arrow, Alt with a letter) and for one coming up.</summary>
+    /// (an arrow, Alt with a letter).</summary>
     static string? ConsoleKey(string sequence)
     {
         if (!sequence.EndsWith('_') || sequence[..^1].Split(';') is not [_, _, var unicode, "1", .. var rest]

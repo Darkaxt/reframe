@@ -471,7 +471,7 @@ public class InputGuardTests
                 InputGuard.Forget("c1");
             }
             // Deleted, and sent.
-            InputGuard.NoteUser("c1", a + "\u001b[8;14;8;1;0;1_");
+            InputGuard.NoteUser("c1", "\u001b[16;42;0;1;16;1_" + a + "\u001b[8;14;8;1;0;1_\u001b[8;14;8;0;0;1_");
             Assert.DoesNotContain("c1", InputGuard.Unsent());
             InputGuard.Forget("c1");
             InputGuard.NoteUser("c1", a + "\u001b[13;28;13;1;0;1_\u001b[13;28;13;0;0;1_");
