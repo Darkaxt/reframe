@@ -51,17 +51,16 @@ pub struct GeminiScan {
 }
 
 /// Reads `steps` (newest `idx` first) from `path` until timestamps fall before `cutoff_sec`, then reads
-/// `gen_metadata` (newest `idx` first, at most 200 rows) only until every model number seen in the steps is resolved.
+/// `gen_metadata` (newest `idx` first, no row cap, #881) until every model number seen in the steps is resolved.
 pub fn scan_gemini_db(
     path: &Path,
     reader: &dyn GeminiDbReader,
     cutoff_sec: i64,
-    resets: &[i64],
+    boundaries: &[i64],
 ) -> Result<GeminiScan, GeminiDbError> {
     let mut models: BTreeMap<u64, String> = BTreeMap::new();
     let mut raw_steps: Vec<(i64, StepInfo)> = Vec::new();
     let needed: RefCell<BTreeSet<u64>> = RefCell::new(BTreeSet::new());
-    let mut gen_rows_read = 0usize;
     reader.read_db(
         path,
         &mut |idx, blob| {
@@ -82,9 +81,8 @@ pub fn scan_gemini_db(
         },
         &mut || !needed.borrow().is_empty(),
         &mut |blob| {
-            gen_rows_read += 1;
             parse_gen_metadata(blob, &mut models);
-            gen_rows_read < 200 && needed.borrow().iter().any(|num| !models.contains_key(num))
+            needed.borrow().iter().any(|num| !models.contains_key(num))
         },
     )?;
     let mut scan = GeminiScan::default();
@@ -96,7 +94,7 @@ pub fn scan_gemini_db(
         if scan.newest_hour.is_none_or(|prev| hour > prev) {
             scan.newest_hour = Some(hour);
         }
-        let key = slice_key(step.timestamp_sec, resets);
+        let key = slice_key(step.timestamp_sec, boundaries);
         for usage in step.usages {
             let model = models
                 .get(&usage.model_num)

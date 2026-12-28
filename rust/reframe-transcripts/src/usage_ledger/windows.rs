@@ -16,11 +16,13 @@ pub struct WindowSegment {
     pub at: i64,
 }
 
-/// All reconstructed windows for one provider, its reset timestamps and its active window at `now_sec`.
+/// All reconstructed windows for one provider, its visible reset timestamps (starts only), all accounting
+/// boundaries (starts and ends, #883), and its active window at `now_sec`.
 #[derive(Debug, Clone, Default)]
 pub struct ProviderWindows {
     pub segments: Vec<WindowSegment>,
     pub resets: Vec<i64>,
+    pub boundaries: Vec<i64>,
     pub current: Option<WindowSegment>,
 }
 
@@ -106,11 +108,22 @@ pub fn build_windows(readings: &[QuotaReading], window_secs: i64, now_sec: i64) 
     resets.sort_unstable();
     resets.dedup();
 
+    // Accounting boundaries include both window starts AND window ends so usage after a mid-hour expiry
+    // (before the next window starts, or with no next window) is split apart and gets `percent: null` (#883).
+    let mut boundaries: Vec<i64> = Vec::with_capacity(segments.len() * 2);
+    for seg in &segments {
+        boundaries.push(seg.start);
+        boundaries.push(seg.reset);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
     // Without a reading whose window still covers `now_sec`, there is no current window (U10).
     let current = segments.last().copied().filter(|seg| seg.reset > now_sec);
     ProviderWindows {
         segments,
         resets,
+        boundaries,
         current,
     }
 }

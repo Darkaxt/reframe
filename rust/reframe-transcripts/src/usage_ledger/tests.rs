@@ -1,6 +1,6 @@
 //! Tests for the quota usage ledger, readers, pricing and window estimation (U1–U10).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -9,7 +9,7 @@ use serde_json::{json, Value};
 use crate::overview::Home;
 use crate::testdir::TestDir;
 
-use super::claude::{list_claude_files, scan_claude_transcript};
+use super::claude::{list_claude_files, scan_claude_transcript, ScanMode};
 use super::gemini::{scan_gemini_db, GeminiDbError, GeminiDbReader};
 use super::pricing::{cost_units, rates_for};
 use super::store::{update_ledger, Bucket, FileLedger, Ledger, RETENTION_SECS};
@@ -169,7 +169,7 @@ fn u1_multiline_message_counts_once_with_largest_output_in_first_line_hour() {
     .join("\n")
         + "\n";
     let path = dir.write("projects/p1/s1.jsonl", lines);
-    let scan = scan_claude_transcript(&path, HOUR_12, &[]).unwrap();
+    let scan = scan_claude_transcript(&path, HOUR_12, &[], ScanMode::FullWithHistory).unwrap();
 
     assert_eq!(scan.buckets.len(), 1);
     let b = &scan.buckets[&(HOUR_12, HOUR_12)]["claude-opus-5-6"];
@@ -303,7 +303,7 @@ fn u4_compaction_move_to_history_never_duplicates_or_loses_messages() {
     let transcript = dir.write("projects/p1/s1.jsonl", format!("{msg_b}\n{msg_c}\n"));
     dir.write("projects/p1/s1/history/history.jsonl", format!("{msg_a}\n{msg_b}\n"));
 
-    let scan = scan_claude_transcript(&transcript, HOUR_12, &[]).unwrap();
+    let scan = scan_claude_transcript(&transcript, HOUR_12, &[], ScanMode::FullWithHistory).unwrap();
     let h12 = &scan.buckets[&(HOUR_12, HOUR_12)]["claude-sonnet-5-6"];
     assert_eq!(h12.requests, 2);
     assert_eq!(h12.input, 300);
@@ -324,7 +324,7 @@ fn u5_deleted_thread_keeps_its_figures_and_name() {
         provider_hint: "claude".into(),
         session_id: "gone-thread".into(),
         last_hour: Some(HOUR_12),
-        updated_at: HOUR_13,
+        updated_at_ms: HOUR_13 * 1000,
         ..FileLedger::default()
     };
     fl.buckets.insert(
@@ -341,22 +341,24 @@ fn u5_deleted_thread_keeps_its_figures_and_name() {
             },
         )]),
     );
-    ledger.files.insert("p/gone-thread.jsonl".into(), fl);
+    ledger.files.insert("gone-thread".into(), fl);
     ledger.threads.insert(
         "gone-thread".into(),
         super::store::ThreadRecord {
             name: Some("Refactor worker".into()),
             provider: Some("claude".into()),
+            updated_at_ms: HOUR_13 * 1000,
         },
     );
 
-    // Thread is no longer in threads.json.
+    // Thread is no longer in threads.json and has no live file.
     let resp = build_usage_response(
         &ledger,
         24,
         false,
         &ProviderQuotaReadings::default(),
         &ThreadsSnapshot::default(),
+        &BTreeSet::new(),
         HOUR_13,
     );
     let claude = provider(&resp, "claude");
@@ -372,7 +374,7 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
     let file = dir.path().join(LEDGER_FILE);
     std::fs::write(&file, b"{corrupt json").unwrap();
     // Damaged file starts fresh, not an error.
-    let fresh = Ledger::load(&file);
+    let fresh = Ledger::load(&file).unwrap();
     assert!(!fresh.initial_fill_complete);
     assert!(fresh.files.is_empty());
 
@@ -382,7 +384,7 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
         let mut a = FileLedger {
             provider_hint: "claude".into(),
             session_id: "sa".into(),
-            updated_at: HOUR_13,
+            updated_at_ms: HOUR_13 * 1000,
             ..FileLedger::default()
         };
         a.buckets.insert(
@@ -407,7 +409,7 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
                 },
             )]),
         );
-        l.files.insert("a.jsonl".into(), a);
+        l.files.insert("sa".into(), a);
     })
     .unwrap();
 
@@ -419,7 +421,7 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
     let mut b = FileLedger {
         provider_hint: "openai".into(),
         session_id: "sb".into(),
-        updated_at: HOUR_13 + 10,
+        updated_at_ms: (HOUR_13 + 10) * 1000,
         ..FileLedger::default()
     };
     b.buckets.insert(
@@ -433,13 +435,13 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
             },
         )]),
     );
-    b_ledger.files.insert("b.jsonl".into(), b);
+    b_ledger.files.insert("sb".into(), b);
 
     let merged = update_ledger(&file, HOUR_13 + 10, |disk| disk.merge_from(&b_ledger)).unwrap();
-    assert!(merged.files.contains_key("a.jsonl"));
-    assert!(merged.files.contains_key("b.jsonl"));
-    assert!(!merged.files["a.jsonl"].buckets.contains_key(&old_hour.to_string()));
-    assert!(merged.files["a.jsonl"].buckets.contains_key(&HOUR_12.to_string()));
+    assert!(merged.files.contains_key("sa"));
+    assert!(merged.files.contains_key("sb"));
+    assert!(!merged.files["sa"].buckets.contains_key(&old_hour.to_string()));
+    assert!(merged.files["sa"].buckets.contains_key(&HOUR_12.to_string()));
 }
 
 #[test]
@@ -482,7 +484,7 @@ fn u7_reset_inside_hour_splits_cells_and_percentages_between_windows() {
     let pw = build_windows(&readings.openai, WEEKLY_WINDOW_SECS, HOUR_14);
     assert!(pw.resets.contains(&reset_at));
 
-    let scan = scan_claude_transcript(&path, HOUR_12, &pw.resets).unwrap();
+    let scan = scan_claude_transcript(&path, HOUR_12, &pw.boundaries, ScanMode::FullWithHistory).unwrap();
     assert_eq!(scan.buckets.len(), 2);
 
     let mut ledger = Ledger {
@@ -493,13 +495,21 @@ fn u7_reset_inside_hour_splits_cells_and_percentages_between_windows() {
     let mut fl = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_14,
+        updated_at_ms: HOUR_14 * 1000,
         ..FileLedger::default()
     };
     fl.apply_scan(HOUR_12, scan.buckets);
-    ledger.files.insert("s1.jsonl".into(), fl);
+    ledger.files.insert("s1".into(), fl);
 
-    let resp = build_usage_response(&ledger, 24, false, &readings, &ThreadsSnapshot::default(), HOUR_14);
+    let resp = build_usage_response(
+        &ledger,
+        24,
+        false,
+        &readings,
+        &ThreadsSnapshot::default(),
+        &BTreeSet::new(),
+        HOUR_14,
+    );
     let openai = provider(&resp, "openai");
     let cells = openai["cells"].as_array().unwrap();
     assert_eq!(cells.len(), 2);
@@ -524,17 +534,17 @@ fn u8_ledger_stores_no_prompt_text_or_account_identity() {
         assistant_line("2026-12-28T12:06:00Z", "m1", "claude-opus-5-6", 50, 0, 0, 0, 20)
     );
     let path = dir.write("projects/p1/s1.jsonl", lines);
-    let scan = scan_claude_transcript(&path, HOUR_12, &[]).unwrap();
+    let scan = scan_claude_transcript(&path, HOUR_12, &[], ScanMode::FullWithHistory).unwrap();
     let ledger_path = dir.path().join(LEDGER_FILE);
     update_ledger(&ledger_path, HOUR_13, |l| {
         let mut fl = FileLedger {
             provider_hint: "claude".into(),
             session_id: "s1".into(),
-            updated_at: HOUR_13,
+            updated_at_ms: HOUR_13 * 1000,
             ..FileLedger::default()
         };
         fl.apply_scan(HOUR_12, scan.buckets);
-        l.files.insert("s1.jsonl".into(), fl);
+        l.files.insert("s1".into(), fl);
     })
     .unwrap();
     let raw = std::fs::read_to_string(&ledger_path).unwrap();
@@ -579,7 +589,7 @@ fn u9_pricing_weights_unknown_models_and_small_used_percent() {
     let mut fl = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13,
+        updated_at_ms: HOUR_13 * 1000,
         ..FileLedger::default()
     };
     fl.buckets.insert(
@@ -594,7 +604,7 @@ fn u9_pricing_weights_unknown_models_and_small_used_percent() {
             },
         )]),
     );
-    ledger.files.insert("s1.jsonl".into(), fl);
+    ledger.files.insert("s1".into(), fl);
 
     let readings_zero = ProviderQuotaReadings {
         openai: vec![QuotaReading {
@@ -604,7 +614,15 @@ fn u9_pricing_weights_unknown_models_and_small_used_percent() {
         }],
         ..ProviderQuotaReadings::default()
     };
-    let resp0 = build_usage_response(&ledger, 24, false, &readings_zero, &ThreadsSnapshot::default(), HOUR_13);
+    let resp0 = build_usage_response(
+        &ledger,
+        24,
+        false,
+        &readings_zero,
+        &ThreadsSnapshot::default(),
+        &BTreeSet::new(),
+        HOUR_13,
+    );
     let o0 = provider(&resp0, "openai");
     assert_eq!(o0["unknownModels"], json!(["gpt-6.9-mystery"]));
     assert_eq!(o0["cells"][0]["percent"], 0.0);
@@ -617,7 +635,15 @@ fn u9_pricing_weights_unknown_models_and_small_used_percent() {
         }],
         ..ProviderQuotaReadings::default()
     };
-    let resp1 = build_usage_response(&ledger, 24, false, &readings_one, &ThreadsSnapshot::default(), HOUR_13);
+    let resp1 = build_usage_response(
+        &ledger,
+        24,
+        false,
+        &readings_one,
+        &ThreadsSnapshot::default(),
+        &BTreeSet::new(),
+        HOUR_13,
+    );
     let pct1 = provider(&resp1, "openai")["cells"][0]["percent"].as_f64().unwrap();
     assert!((pct1 - 1.0).abs() < 1e-6);
 }
@@ -632,7 +658,7 @@ fn u10_without_quota_reading_window_and_percent_are_null_and_wsl_missing_reporte
     let mut fl = FileLedger {
         provider_hint: "claude".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13,
+        updated_at_ms: HOUR_13 * 1000,
         ..FileLedger::default()
     };
     fl.buckets.insert(
@@ -649,7 +675,7 @@ fn u10_without_quota_reading_window_and_percent_are_null_and_wsl_missing_reporte
             },
         )]),
     );
-    ledger.files.insert("s1.jsonl".into(), fl);
+    ledger.files.insert("s1".into(), fl);
 
     let mut threads = ThreadsSnapshot {
         threads: BTreeMap::new(),
@@ -664,7 +690,15 @@ fn u10_without_quota_reading_window_and_percent_are_null_and_wsl_missing_reporte
         },
     );
 
-    let resp = build_usage_response(&ledger, 24, false, &ProviderQuotaReadings::default(), &threads, HOUR_13);
+    let resp = build_usage_response(
+        &ledger,
+        24,
+        false,
+        &ProviderQuotaReadings::default(),
+        &threads,
+        &BTreeSet::new(),
+        HOUR_13,
+    );
     assert_eq!(resp["missing"], json!(["wsl"]));
     let claude = provider(&resp, "claude");
     assert!(claude["window"].is_null());
@@ -692,7 +726,7 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     let mut disk = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13 + 100,
+        updated_at_ms: (HOUR_13 + 100) * 1000,
         scanned_from: Some(HOUR_13),
         ..FileLedger::default()
     };
@@ -703,7 +737,7 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     let mut newer = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13 + 200,
+        updated_at_ms: (HOUR_13 + 200) * 1000,
         scanned_from: Some(HOUR_13),
         ..FileLedger::default()
     };
@@ -719,7 +753,7 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     let mut newer_split = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13 + 300,
+        updated_at_ms: (HOUR_13 + 300) * 1000,
         scanned_from: Some(HOUR_13),
         ..FileLedger::default()
     };
@@ -729,7 +763,7 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     let mut older_unsplit = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13 + 200,
+        updated_at_ms: (HOUR_13 + 200) * 1000,
         scanned_from: Some(HOUR_12),
         ..FileLedger::default()
     };
@@ -749,7 +783,7 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     let mut disk_old = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13 + 100,
+        updated_at_ms: (HOUR_13 + 100) * 1000,
         scanned_from: Some(HOUR_12),
         ..FileLedger::default()
     };
@@ -758,7 +792,7 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     let mut incoming_newer = FileLedger {
         provider_hint: "openai".into(),
         session_id: "s1".into(),
-        updated_at: HOUR_13 + 400,
+        updated_at_ms: (HOUR_13 + 400) * 1000,
         scanned_from: Some(HOUR_13),
         ..FileLedger::default()
     };
@@ -851,7 +885,7 @@ fn external_thread_with_existing_transcript_is_not_gone() {
         provider_hint: "claude".into(),
         session_id: "ext-thread".into(),
         is_subagent: false,
-        updated_at: HOUR_13,
+        updated_at_ms: HOUR_13 * 1000,
         ..FileLedger::default()
     };
     fl.buckets.insert(
@@ -866,27 +900,30 @@ fn external_thread_with_existing_transcript_is_not_gone() {
             },
         )]),
     );
-    ledger.files.insert(main_path.to_string_lossy().into_owned(), fl);
+    ledger.files.insert("ext-thread".into(), fl);
+    let _ = main_path;
 
-    // Not in threads.json, but main transcript exists on disk -> gone is false.
+    // Not in threads.json, but main transcript exists on disk (in live_main) -> gone is false.
+    let live_main = BTreeSet::from(["ext-thread".to_owned()]);
     let resp = build_usage_response(
         &ledger,
         24,
         false,
         &ProviderQuotaReadings::default(),
         &ThreadsSnapshot::default(),
+        &live_main,
         HOUR_13,
     );
     assert_eq!(provider(&resp, "claude")["threads"]["ext-thread"]["gone"], false);
 
-    // Once the transcript is deleted -> gone becomes true.
-    std::fs::remove_file(&main_path).unwrap();
+    // Once the transcript is deleted (absent from live_main) -> gone becomes true.
     let resp_after = build_usage_response(
         &ledger,
         24,
         false,
         &ProviderQuotaReadings::default(),
         &ThreadsSnapshot::default(),
+        &BTreeSet::new(),
         HOUR_13,
     );
     assert_eq!(provider(&resp_after, "claude")["threads"]["ext-thread"]["gone"], true);
@@ -901,5 +938,5 @@ fn unreadable_history_returns_error_instead_of_truncating() {
     );
     // A directory at history/history.jsonl exists (not NotFound) and cannot be opened as a file.
     std::fs::create_dir_all(dir.path().join("projects/p1/s1/history/history.jsonl")).unwrap();
-    assert!(scan_claude_transcript(&transcript, HOUR_12, &[]).is_err());
+    assert!(scan_claude_transcript(&transcript, HOUR_12, &[], ScanMode::FullWithHistory).is_err());
 }
