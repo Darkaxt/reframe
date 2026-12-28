@@ -244,8 +244,11 @@ static partial class AgentQuestions
             AutomationProperties.SetAutomationId(srcToggle, $"Q{index}_PreviewSource");
             AgentInterviewCommon.OnToggle(srcToggle, _ => RefreshPreview());
             bar.Children.Add(pMeta);
-            if (!owner.IsHtmlFormat) bar.Children.Add(hlToggle);
-            bar.Children.Add(srcToggle);
+            if (!owner.IsHtmlFormat)
+            {
+                bar.Children.Add(hlToggle);
+                bar.Children.Add(srcToggle);
+            }
             DockPanel.SetDock(bar, Dock.Top);
             right.Children.Add(bar);
 

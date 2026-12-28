@@ -518,9 +518,33 @@ public partial class MainWindow : Window
 
     string? shownSignature;
 
+    SessionList ReconcileStatuses(SessionList snapshot)
+    {
+        List<ListItem> Reconcile(List<ListItem> items)
+        {
+            List<ListItem>? updated = null;
+            for (var i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                if (item.Kind != ListItemKind.App || string.IsNullOrEmpty(item.Id)) continue;
+                var current = StatusOf(item.Id);
+                if (item.Status == current) continue;
+                updated ??= [.. items];
+                updated[i] = item with { Status = current };
+            }
+            return updated ?? items;
+        }
+        var app = Reconcile(snapshot.App);
+        var pinned = Reconcile(snapshot.PinnedItems);
+        return ReferenceEquals(app, snapshot.App) && ReferenceEquals(pinned, snapshot.PinnedItems)
+            ? snapshot
+            : snapshot with { App = app, PinnedItems = pinned };
+    }
+
     void Render()
     {
         if (list is null) return;
+        list = ReconcileStatuses(list);
         using var doing = UiWatchdog.Enter("the session list");
         if (openMenu is { IsOpen: true })
         {

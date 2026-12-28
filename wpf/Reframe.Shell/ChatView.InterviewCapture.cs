@@ -1,10 +1,12 @@
 using System.Text.Json.Nodes;
 using Reframe.Shell.Core;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Documents;
 using System.Windows.Media;
 using System.Windows.Threading;
+using ListItem = Reframe.Shell.Core.ListItem;
 
 namespace Reframe.Shell;
 
@@ -44,6 +46,18 @@ sealed partial class ShellController
         if (Fixture is null) throw new InvalidOperationException("Expected a capture fixture");
         languageOffers[(id, HostSessions[id].Instance)] = (() => { }, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously));
         return WaitForAgentOfferAsync(id);
+    }
+
+    internal void CaptureDisconnectPrimaryAgents()
+    {
+        if (Fixture is null) throw new InvalidOperationException("Expected a capture fixture");
+        DisconnectPrimaryAgents();
+    }
+
+    internal void CaptureAgentStatus(string id, string status)
+    {
+        if (Fixture is null) throw new InvalidOperationException("Expected a capture fixture");
+        AgentStatus(State.Sessions[id], HostSessions[id].Instance, status);
     }
 
     internal void CaptureDone(string id, int instance, string? error, string? local)
@@ -143,6 +157,7 @@ sealed partial class ChatView
     async Task CheckInterviewsAsync(string dir)
     {
         await CheckAgentTurnsAsync();
+        MainWindow.CheckSidebarDisconnect();
 
         var frame = new StackPanel { Background = Brushes.White };
         var plan = (ScrollViewer)AgentInterviewCommon.InertPreview("Revised fixture plan", true, false, false, "PreviewCheck");
@@ -189,5 +204,92 @@ sealed partial class ChatView
             !new TextRange(code.Document.ContentStart, code.Document.ContentEnd).Text.Contains(wide, StringComparison.Ordinal))
             throw new InvalidOperationException("Wide draft or fenced option lost its end.");
         DiagCapture.Save(popup, frame, dir, "agent-interview-wide");
+    }
+}
+
+public partial class MainWindow
+{
+    internal static void CheckSidebarDisconnect()
+    {
+        var shell = new ShellController { Fixture = VisualFixture.Parse("{}", "", 0) };
+        const string agentId = "capture-agent", ptyId = "unrelated-pty";
+        const string agentCwd = @"C:\capture-project", ptyCwd = @"C:\capture-pty";
+        const string agentLabel = "Agent disconnect", ptyLabel = "Keep PTY", foundTitle = "Found transcript";
+        shell.State.Sessions[agentId] = new SessionRecord { Id = agentId, ClaudeSessionId = "11111111-1111-1111-1111-111111111111", Launch = new LaunchOptions { UseRustAgent = true } };
+        shell.State.Sessions[ptyId] = new SessionRecord { Id = ptyId, ClaudeSessionId = "22222222-2222-2222-2222-222222222222", Launch = new LaunchOptions { UseRustAgent = false } };
+        shell.HostSessions[ptyId] = new HostSession(ptyId, 3, 42, null, null, null);
+        shell.HostStatus[ptyId] = new SessionStatus(ptyId, 3, "idle", null, null, ptyCwd, null);
+        var window = new MainWindow(shell, null);
+
+        SessionList Snapshot(string agentStatus) => new()
+        {
+            FolderWorkspaces =
+            [
+                new FolderWorkspace { Id = Workspaces.WorkspaceKey(agentCwd), Name = "capture-project", Cwd = agentCwd, SessionIds = [agentId] },
+                new FolderWorkspace { Id = Workspaces.WorkspaceKey(ptyCwd), Name = "capture-pty", Cwd = ptyCwd, SessionIds = [ptyId] },
+            ],
+            App =
+            [
+                new ListItem { Kind = ListItemKind.App, Id = agentId, ClaudeSessionId = "11111111-1111-1111-1111-111111111111", Cwd = agentCwd, Label = agentLabel, Status = agentStatus, WindowId = "win-1", WindowNumber = 1 },
+                new ListItem { Kind = ListItemKind.App, Id = ptyId, ClaudeSessionId = "22222222-2222-2222-2222-222222222222", Cwd = ptyCwd, Label = ptyLabel, Status = "idle", WindowId = "win-1", WindowNumber = 1 },
+            ],
+            Found =
+            [
+                new ListItem { Kind = ListItemKind.Found, ClaudeSessionId = "33333333-3333-3333-3333-333333333333", Cwd = agentCwd, Title = foundTitle, ModifiedAt = 1 },
+            ],
+        };
+
+        void AssertRowStatus(string label, string expected)
+        {
+            if (window.sidebar.RowOf(label) is not Border { Child: Grid grid } ||
+                grid.Children.OfType<StatusDot>().FirstOrDefault() is not { } dot ||
+                dot.Status != expected ||
+                AutomationProperties.GetName(dot) != SidebarView.StatusLabels[expected])
+                throw new InvalidOperationException($"Sidebar row '{label}' did not show '{expected}'.");
+        }
+
+        void AssertProject(string name, string? expected)
+        {
+            if (window.sidebar.ProjectRowOf(name) is not Border { Tag: ProjectRow project, Child: Grid grid })
+                throw new InvalidOperationException($"Missing project row '{name}'.");
+            var mark = grid.Children.OfType<FrameworkElement>().FirstOrDefault(e => Grid.GetColumn(e) == 5);
+            if (expected is null)
+            {
+                if (project.Activity is not null || mark is not null)
+                    throw new InvalidOperationException($"Project '{name}' retained stale activity after disconnect.");
+            }
+            else if (project.Activity?.Status != expected || mark is null || AutomationProperties.GetName(mark) != SidebarView.StatusLabels[expected])
+                throw new InvalidOperationException($"Project '{name}' did not show '{expected}'.");
+        }
+
+        // 1. Busy agent on primary disconnect with failed refresh (cached snapshot reused).
+        shell.HostSessions[agentId] = new HostSession(agentId, 1, 0, null, null, null);
+        shell.CaptureSubmit(agentId, new AgentSubmission());
+        window.list = Snapshot("busy");
+        window.Render();
+        AssertRowStatus(agentLabel, "busy");
+        AssertProject("capture-project", "busy");
+        shell.CaptureDisconnectPrimaryAgents();
+        window.Render();
+        AssertRowStatus(agentLabel, "ended");
+        AssertProject("capture-project", null);
+        AssertRowStatus(ptyLabel, "idle");
+        AssertRowStatus(foundTitle, "ended");
+
+        // 2. Waiting agent on takeover with stale in-flight refresh completing after disconnect.
+        shell.HostSessions[agentId] = new HostSession(agentId, 2, 0, null, null, null);
+        shell.CaptureAgentStatus(agentId, "waiting");
+        var stale = Snapshot("waiting");
+        window.list = stale;
+        window.Render();
+        AssertRowStatus(agentLabel, "waiting");
+        AssertProject("capture-project", "waiting");
+        shell.CaptureDisconnectPrimaryAgents();
+        window.list = stale;
+        window.Render();
+        AssertRowStatus(agentLabel, "ended");
+        AssertProject("capture-project", null);
+        AssertRowStatus(ptyLabel, "idle");
+        AssertRowStatus(foundTitle, "ended");
     }
 }

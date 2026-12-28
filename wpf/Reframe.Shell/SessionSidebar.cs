@@ -300,6 +300,10 @@ sealed class SessionSidebar : Border
     public FrameworkElement? RowOf(string label) =>
         rows.Values.FirstOrDefault(r => r.Tag is ChatRow row && row.Label == label);
 
+    /// <summary>The visible project header row by project name.</summary>
+    internal FrameworkElement? ProjectRowOf(string name) =>
+        rows.Values.FirstOrDefault(r => r.Tag is ProjectRow row && row.Name == name);
+
     static Button BarButton(string text)
     {
         var button = new Button { Style = S("ButtonBaseStyle"), Content = new TextBlock { Text = text, Style = S("Text13") }, MinHeight = 30, Margin = new Thickness(0, 0, 6, 6) };
