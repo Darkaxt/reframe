@@ -16,7 +16,7 @@ pub(crate) const FREQUENT_COMPACTIONS_24H: usize = 10;
 pub(crate) const LARGE_START_PERCENT: u64 = 40;
 
 /// Maximum character count for the facts note. Its own sentences have fixed limits below it; what is left goes to the list
-/// of unlabelled skills.
+/// of skills to read before the work they cover.
 pub(crate) const FACTS_NOTE_LIMIT: usize = 3_000;
 const NAME_LIMIT: usize = 80;
 const SKILL_GROUP_LIMIT: usize = 110;
@@ -43,7 +43,8 @@ pub(crate) struct FactsInput<'a> {
     pub skills: &'a [(String, AttachedStatus)],
     /// At a compaction: what the thread had before, while it is not known whether the client attaches it again.
     pub unconfirmed: &'a [(String, AttachedStatus)],
-    pub unlabelled_must_invoke: &'a [(String, PathBuf)],
+    /// Skills that say they must be invoked but have no label, and those of projects the thread is not seen to work on.
+    pub read_first: &'a [(String, PathBuf)],
     /// The file with the whole lists of skills, named where a list does not fit.
     pub list_file: &'a str,
     pub local_offset: &'a dyn Fn(i64) -> i32,
@@ -175,7 +176,7 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         }
     }
 
-    // Operative skills reminder (C15) and unlabelled must-invoke skills (C13).
+    // Operative skills reminder (C15) and the skills to read before the work they cover (C13, C16).
     parts.push(
         "Operative skills are known by name and must be read in full before the first work in their field after a compaction, also when an old copy is attached.".to_owned(),
     );
@@ -184,16 +185,16 @@ pub(crate) fn render_facts(input: &FactsInput<'_>) -> String {
         note.push('\n');
         note.push_str(&warning);
     }
-    if !input.unlabelled_must_invoke.is_empty() {
+    if !input.read_first.is_empty() {
         let lines: Vec<String> = input
-            .unlabelled_must_invoke
+            .read_first
             .iter()
             .map(|(name, path)| format!("- {name}: {}", slashed(path)))
             .collect();
         let room = FACTS_NOTE_LIMIT.saturating_sub(note.chars().count() + 1);
         note.push('\n');
         note.push_str(&fit_lines(
-            "[Reframe: unlabelled skills, each read in full before any work it covers:",
+            "[Reframe: skills to read in full before any work they cover:",
             &lines,
             room,
             input.list_file,
@@ -432,7 +433,7 @@ pub(crate) type HeldSkill = (String, AttachedStatus, bool);
 pub(crate) fn render_skill_list(
     role: Role,
     management: &[&SkillDoc],
-    unlabelled: &[(String, PathBuf)],
+    read_first: &[(String, PathBuf)],
     held: &[HeldSkill],
 ) -> String {
     let held: Vec<String> = held
@@ -446,17 +447,17 @@ pub(crate) fn render_skill_list(
             format!("- {name}: {}{doubt}", state(*status))
         })
         .collect();
-    let unlabelled: Vec<String> = unlabelled
+    let read_first: Vec<String> = read_first
         .iter()
         .map(|(name, path)| format!("- {name}: {}", slashed(path)))
         .collect();
     format!(
         "# Skills of this thread\n\nManagement skills for its role ({}), read in full after every start and compaction:\n\n{}\n\n\
-         Unlabelled skills, each read in full before any work it covers:\n\n{}\n\n\
+         Skills to read in full before any work they cover:\n\n{}\n\n\
          Its copies of skills at the last look, compared with their files:\n\n{}\n",
         role.label(),
         skill_files(management).join("\n"),
-        unlabelled.join("\n"),
+        read_first.join("\n"),
         held.join("\n")
     )
 }

@@ -10,7 +10,7 @@ mod transcript;
 mod tests;
 
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -214,13 +214,15 @@ impl ThreadFacts {
         .ok()?;
         let before = before?;
         let is_agy = now.provider == "gemini";
-        let scene = Scene::new(&self.profile, id, is_agy, None);
+        let mut scene = Scene::new(&self.profile, id, is_agy, None);
+        let snapshot = resolve_transcript_path(&now, &log)
+            .filter(|_| !is_agy)
+            .map(|p| transcript::inspect_claude_transcript(&p, TAIL_READ_LIMIT))
+            .unwrap_or_default();
+        scene.note_opened(&snapshot);
         // Not what its former role had: a skill of both may have changed since the thread read it.
         let mut missing = scene.management();
         if !is_agy {
-            let snapshot = resolve_transcript_path(&now, &log)
-                .map(|p| transcript::inspect_claude_transcript(&p, TAIL_READ_LIMIT))
-                .unwrap_or_default();
             let held = scene.compare(&snapshot.skills);
             scene.hold(&held, &[]);
             missing.retain(|s| !has_current(&held, s) && !was_delivered(&snapshot, s));
@@ -265,7 +267,7 @@ impl ThreadFacts {
         };
 
         self.remember_place(id);
-        let scene = Scene::new(&self.profile, id, false, cwd);
+        let mut scene = Scene::new(&self.profile, id, false, cwd);
         let by_itself = is_compact && self.announced.lock().is_ok_and(|mut a| a.remove(id) == Some(true));
         let mut snapshot = if matches!(source, "compact" | "resume") {
             let path = transcript_path
@@ -280,6 +282,7 @@ impl ThreadFacts {
         if by_itself {
             snapshot.compacted_by_itself(now_ms);
         }
+        scene.note_opened(&snapshot);
         let facts_note =
             is_compact.then(|| scene.facts(&log, Some(&snapshot), true, DEFAULT_HOURS, now_ms, &host_local_offset));
         let skill_hooks = scene.claude_skill_hooks(source, &snapshot);
@@ -368,7 +371,10 @@ struct Scene {
     id: String,
     is_agy: bool,
     identity: ThreadIdentity,
+    cwd: Option<PathBuf>,
     skills: HashMap<String, SkillDoc>,
+    /// The skills with projects of their own that it opened ([`SkillDoc::identity`]).
+    opened: BTreeSet<String>,
     /// Its copies of skills, for the file with the whole lists.
     held: RefCell<Vec<format::HeldSkill>>,
 }
@@ -377,14 +383,16 @@ impl Scene {
     fn new(profile: &Path, id: &str, is_agy: bool, cwd: Option<&str>) -> Self {
         let threads = audit::read_threads(profile).unwrap_or_default();
         let identity = role::resolve(profile, &threads, id);
-        let cwd = cwd.or(identity.folder.as_deref()).map(Path::new);
-        let skills = skills::load_all(&SkillRoots::discover(is_agy, cwd));
+        let cwd = cwd.or(identity.folder.as_deref()).map(PathBuf::from);
+        let skills = skills::load_all(&SkillRoots::discover(is_agy, cwd.as_deref()));
         Self {
             profile: profile.to_path_buf(),
             id: id.to_owned(),
             is_agy,
             identity,
+            cwd,
             skills,
+            opened: store::read(profile, id).unwrap_or_default().project_skills,
             held: RefCell::default(),
         }
     }
@@ -396,8 +404,44 @@ impl Scene {
             .collect();
     }
 
+    /// Remembers the project skills the thread has copies of, which it opened itself.
+    fn note_opened(&mut self, snapshot: &ClaudeSnapshot) {
+        let copies = snapshot.expected_after_compaction();
+        let docs = copies.iter().filter_map(|copy| skills::source_doc(copy, &self.skills));
+        let opened: Vec<String> = docs
+            .filter(|doc| doc.is_for_projects())
+            .map(SkillDoc::identity)
+            .filter(|identity| !self.opened.contains(identity))
+            .collect();
+        if !opened.is_empty() {
+            self.opened.extend(opened.iter().cloned());
+            let _ = store::update(&self.profile, &self.id, |log| log.project_skills.extend(opened));
+        }
+    }
+
+    /// The management skills of its role, a project's own only where the thread works on that project: in its folder, or
+    /// with the skill opened.
     fn management(&self) -> Vec<&SkillDoc> {
+        self.role_skills().0
+    }
+
+    /// The management skills of its role, and those of them for projects the thread is not seen to work on.
+    fn role_skills(&self) -> (Vec<&SkillDoc>, Vec<&SkillDoc>) {
         skills::management_skills_for_role(&self.skills, self.identity.role)
+            .into_iter()
+            .partition(|skill| skill.applies_in(self.cwd.as_deref()) || self.opened.contains(&skill.identity()))
+    }
+
+    /// The skills it is only told to read before the work they cover.
+    fn read_first(&self) -> Vec<(String, PathBuf)> {
+        let elsewhere = self.role_skills().1.into_iter();
+        let mut out: Vec<(String, PathBuf)> = skills::unlabelled_must_invoke(&self.skills)
+            .into_iter()
+            .map(|(name, path)| (format!("{name} (unlabelled)"), path))
+            .collect();
+        out.extend(elsewhere.map(|skill| (skill.name.clone(), skill.path.clone())));
+        out.sort_by_key(|(name, _)| name.to_ascii_lowercase());
+        out
     }
 
     /// Each copy under its skill's name, compared with the skill's file.
@@ -426,7 +470,7 @@ impl Scene {
         let list = format::render_skill_list(
             self.identity.role,
             &self.management(),
-            &skills::unlabelled_must_invoke(&self.skills),
+            &self.read_first(),
             &self.held.borrow(),
         );
         let _ = std::fs::create_dir_all(store::dir(&self.profile));
@@ -463,7 +507,7 @@ impl Scene {
             at_compaction,
             skills: &attached,
             unconfirmed: &open,
-            unlabelled_must_invoke: &skills::unlabelled_must_invoke(&self.skills),
+            read_first: &self.read_first(),
             list_file: &self.list_file(),
             local_offset,
         });
@@ -662,6 +706,9 @@ fn call_at(
                 .map(|p| transcript::inspect_claude_transcript(p, TAIL_READ_LIMIT))
         })
         .flatten();
-    let scene = Scene::new(profile, &target_id, is_agy, None);
+    let mut scene = Scene::new(profile, &target_id, is_agy, None);
+    if let Some(snapshot) = &snapshot {
+        scene.note_opened(snapshot);
+    }
     Ok(scene.facts(&log, snapshot.as_ref(), false, hours, now_ms, local_offset))
 }
