@@ -20,8 +20,8 @@ public sealed class StageMark : Button
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
     static Style S(string key) => (Style)Application.Current.FindResource(key);
 
-    /// <summary>Below this header width only the icon and the count stay (and "Blocked" or "Done").</summary>
-    const double NameFrom = 620;
+    /// <summary>Below these header widths an active stage loses its word, then the name goes; the icon and the count stay.</summary>
+    const double WordFrom = 460, NameFrom = 420;
 
     readonly string file;
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromSeconds(3) };
@@ -34,7 +34,7 @@ public sealed class StageMark : Button
     DateTime written = DateTime.MinValue;
     ThreadStage? stage;
     string shown = "";
-    bool wide = true;
+    bool wide = true, named = true;
 
     public StageMark(string file)
     {
@@ -47,8 +47,10 @@ public sealed class StageMark : Button
         name.MaxWidth = 200;
         name.Foreground = B("mutedBrush");
         count.FontWeight = FontWeights.SemiBold;
-        var parts = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(6, 0, 2, 1) };
-        foreach (var part in new[] { icon, word, name, count }) parts.Children.Add(part);
+        // The name comes last, so that it is the one cut where space is short.
+        var parts = new DockPanel { Margin = new Thickness(6, 0, 2, 1) };
+        foreach (var part in new[] { icon, word, count, name }) parts.Children.Add(part);
+        DockPanel.SetDock(count, Dock.Right);
         Content = parts;
         timer.Tick += (_, _) => Look();
         Click += (_, _) => ToggleDetail();
@@ -67,13 +69,13 @@ public sealed class StageMark : Button
 
     static TextBlock Part() => new()
     {
-        Style = S("Text12"), Foreground = B("textBrush"), Margin = new Thickness(0, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center,
+        Style = S("Text12"), Foreground = B("textBrush"), Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center,
     };
 
     /// <summary>The header's width: the name gives way first, the count stays.</summary>
     public void FitTo(double header)
     {
-        wide = header >= NameFrom;
+        (wide, named) = (header >= WordFrom, header >= NameFrom);
         name.MaxWidth = Math.Clamp(header * 0.18, 60, 220);
         ShowParts();
     }
@@ -128,7 +130,7 @@ public sealed class StageMark : Button
     void ShowParts()
     {
         static Visibility If(bool on) => on ? Visibility.Visible : Visibility.Collapsed;
-        name.Visibility = If(wide);
+        name.Visibility = If(named);
         // An active stage is told by its icon alone where space is short; anything else keeps its word.
         word.Visibility = If(wide || stage is { Count: null } || word.Text != nameof(StagePhase.Active));
         count.Visibility = If(count.Text.Length > 0);

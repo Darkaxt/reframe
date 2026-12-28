@@ -351,6 +351,7 @@ public partial class MainWindow
 
         // .tile-header: 30px, 0 4px padding, 6px gaps, surface, border-bottom.
         var header = new DockPanel { LastChildFill = true };
+        var rights = 0;
         void Left(UIElement element, double gap = 6)
         {
             if (element is FrameworkElement f && header.Children.Count > 0) f.Margin = new Thickness(gap, 0, 0, 0);
@@ -361,7 +362,8 @@ public partial class MainWindow
         {
             ((FrameworkElement)element).Margin = new Thickness(6, 0, 0, 0);
             DockPanel.SetDock(element, Dock.Right);
-            header.Children.Add(element);
+            // Before what may grow: the buttons keep their place in a narrow tile.
+            header.Children.Insert(rights++, element);
         }
         Left(new VectorIcon { Kind = "grip", Size = 14, Foreground = B("mutedBrush"), Opacity = 0.6, VerticalAlignment = VerticalAlignment.Center });
         var dot = new StatusDot { Status = StatusOf(sessionId), VerticalAlignment = VerticalAlignment.Center };
@@ -377,6 +379,7 @@ public partial class MainWindow
             TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, ToolTip = "Double-click to rename",
         };
         Left(title);
+        rights = header.Children.Count;
         var stage = new StageMark(StageFileOf(sessionId));
         Left(stage);
         // The Claude client ("Claude 2.1.336 · tweakcc 2.9.44 · prompts cc50afbbe"): yellow while a newer one waits for it.
@@ -481,9 +484,6 @@ public partial class MainWindow
             var chatShown = chat;
             stage.InChat = () => chatShown() is { Visibility: Visibility.Visible };
             if (state.Preferences.ChatView) setChat(true);
-            // The header's last child fills what is left (the folder text); the button must stay before it.
-            header.Children.Remove(chatToggle);
-            header.Children.Insert(header.Children.IndexOf(cwdText), chatToggle);
         }
         var frame = new Border
         {

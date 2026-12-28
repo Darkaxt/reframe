@@ -146,7 +146,7 @@ sealed partial class ChatView
             row.Children.Add(glyph);
             var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             words.Children.Add(Text(item.Name, "textBrush", "Text13"));
-            if (item.Below is { } below) words.Children.Add(Text(below));
+            if (item.Below is { } below) words.Children.Add(Text(below, wrap: true));
             row.Children.Add(words);
             FrameworkElement shown = row;
             if (item.Do is { } act)

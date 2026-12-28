@@ -81,8 +81,9 @@ public partial class MainWindow
             Folder(projects, "alpha", null, null, 400, 4100 * mb, 0, "The main checkout.", FolderState.Kept, "permanent", -120 * mb),
             Folder(projects, "alpha-nightly-20261227", "Nightly builds", @"D:\Projects\Alpha", 1, 900 * mb, 1, "keep: last 3\nNightly builds to compare with.", FolderState.Kept, "the last 3 of its kind are kept", 900 * mb),
         ], [new(temp, 118_000 * mb, 9100 * mb, true), new(projects, 64_000 * mb, 1090 * mb, true)], now.AddDays(-7));
-        ShowDisk(true);
+        // Before the page shows: without a report it would measure this computer.
         disk.Show(new DiskReport([], ledger, now));
+        ShowDisk(true);
         await DiagCapture.SettleAsync(Dispatcher, 500);
         DiagCapture.Save(popup, root, dir, "disk");
         ShowDisk(false);
