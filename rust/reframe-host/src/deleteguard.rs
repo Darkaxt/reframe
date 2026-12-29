@@ -1181,8 +1181,10 @@ mod tests {
             assert!(deny.is_some(), "allowed: {command}");
             assert!(deny.unwrap().reason.ends_with(ADVICE));
         }
-        let ps = json!({ "tool_name": "PowerShell", "tool_input": { "command": "Get-ChildItem $env:LOCALAPPDATA\\Tools\\llm-coordinator | Remove-Item -Recurse" }, "cwd": cwd });
-        assert!(f.guard.decide("s1", &ps).is_some());
+        let ps = |tool: &str| json!({ "tool_name": tool, "tool_input": { "command": "Get-ChildItem $env:LOCALAPPDATA\\Tools\\llm-coordinator | Remove-Item -Recurse" }, "cwd": cwd });
+        assert!(["PowerShell", "Monitor"]
+            .iter()
+            .all(|tool| f.guard.decide("s1", &ps(tool)).is_some()));
         // Another thread's claimed scratch stays its own.
         let mine = format!("{}/mine", f.dtemp);
         assert!(f.guard.decide("s2", &bash(&format!("mkdir -p {mine}"), cwd)).is_none());
