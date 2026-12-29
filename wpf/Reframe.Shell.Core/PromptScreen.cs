@@ -25,6 +25,26 @@ public static class PromptScreen
         return written.Count == 0 || written.Count > 1 && written[0] is { Inverse: true } or { Dim: true } && written.Skip(1).All(c => c.Dim);
     }
 
+    /// <summary>What stands in the prompt, its lines put together without the mark before it: a dim suggestion too. Null when the
+    /// screen shows no prompt. Also above a menu that takes the keys: for what is typed, <see cref="ClientScreen"/> decides.</summary>
+    public static string? TextOf(string snapshot, int rows)
+    {
+        var lines = snapshot.Split("\r\n");
+        var rule = lines.Length - 1;
+        while (rule >= 0 && !IsRule(lines[rule])) rule--;
+        var top = rule - 1;
+        while (top >= 0 && !IsRule(lines[top])) top--;
+        if (top < 0 || top < lines.Length - rows - 1 || top == rule - 1) return null;
+        var text = new System.Text.StringBuilder();
+        for (var n = top + 1; n < rule; n++)
+        {
+            var cells = Cells(lines[n]);
+            if (n == top + 1 && (cells.Count == 0 || cells[0].Char is not ('❯' or '>'))) return null;
+            text.Append(string.Concat(cells.Skip(2).Select(c => c.Char)).TrimEnd());
+        }
+        return text.ToString();
+    }
+
     /// <summary>A rule over or under the prompt; the thread's name or a note may stand in it.</summary>
     internal static bool IsRule(string line)
     {
