@@ -16,6 +16,7 @@ sealed partial class ShellController
     void SetPaused(string sessionId, bool paused, string why, bool continued = false)
     {
         maybeSentAt.Remove(sessionId);
+        maybeSentTurns.Remove(sessionId);
         if (!continued) DropContinue(sessionId, why);
         if (!State.Sessions.TryGetValue(sessionId, out var record) || (record.PausedAt is not null) == paused) return;
         record.PausedAt = paused ? DateTimeOffset.Now.ToUnixTimeMilliseconds() : null;
@@ -90,17 +91,28 @@ sealed partial class ShellController
     }
 
     /// <summary>When the user pressed Enter in each paused thread that was not at work, after keys that do not tell whether
-    /// something was sent: a turn that starts within <see cref="MaybeSentTurn"/> is taken for theirs. Unlike for the text of a
-    /// prompt (<see cref="InputGuard"/>, where a wrong guess sends what the user did not) this only ends the pause.</summary>
+    /// something was sent: a turn that starts within <see cref="MaybeSentTurn"/> is theirs when its prompt is
+    /// (<see cref="PromptSubmitted"/>).</summary>
     readonly Dictionary<string, DateTimeOffset> maybeSentAt = [];
     static readonly TimeSpan MaybeSentTurn = TimeSpan.FromSeconds(10);
+
+    /// <summary>The paused threads where such a turn started, with the wake-up each waited on then: its prompt is still to come.</summary>
+    readonly Dictionary<string, Wakeup?> maybeSentTurns = [];
 
     void PauseStatusChanged(string sessionId)
     {
         var status = StatusOf(sessionId);
         if (status == "waiting") maybeSentAt.Remove(sessionId);
-        if (status != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
-        if (DateTimeOffset.Now - at < MaybeSentTurn) SetPaused(sessionId, false, "the user sent a prompt in it");
+        if (status != "busy") maybeSentTurns.Remove(sessionId);
+        else if (maybeSentAt.Remove(sessionId, out var at) && DateTimeOffset.Now - at < MaybeSentTurn) maybeSentTurns[sessionId] = wakeups.GetValueOrDefault(sessionId);
+    }
+
+    /// <summary>The thread's client took a prompt (the host tells the busy status first): the user's own ends the pause, a job of the
+    /// thread's, its wake-up or a message of Reframe's does not.</summary>
+    void PromptSubmitted(string? sessionId, string? prompt)
+    {
+        if (sessionId is null || !Writable || !maybeSentTurns.TryGetValue(sessionId, out var wake)) return;
+        if (SubmittedPrompt.IsUsers(prompt, wake, DateTimeOffset.Now)) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 
     /// <summary>The threads the message would go to: those of <paramref name="scope"/> (null: every session).</summary>
