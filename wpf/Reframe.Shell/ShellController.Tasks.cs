@@ -62,6 +62,8 @@ sealed partial class ShellController
         public bool Writing { get; set; }
         /// <summary>The thread status the log last said it waits for (told once per status).</summary>
         public string? WaitedFor { get; set; }
+        /// <summary><see cref="HeldMessage.GoesOn"/>.</summary>
+        public bool GoesOn { get; init; }
     }
 
     static readonly TimeSpan TaskWaitLimit = TimeSpan.FromHours(12);
@@ -382,8 +384,9 @@ sealed partial class ShellController
         var run = new PendingRun(task, DateTimeOffset.Now)
         {
             Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? LegacyReportOf(message),
-            Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt), Continues = message.Continues,
+            Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt), Continues = message.Continues, GoesOn = message.GoesOn,
         };
+        if (message.NotBefore is { } until) turnErrors.Restore(message.TargetId, DateTimeOffset.FromUnixTimeMilliseconds(until));
         // The messages held for a running thread (e.g. kept at the last stop, before the first tick queued them) go into
         // its queue first, so a new one does not pass them.
         if (!Quitting && Runs(message.TargetId) && Held.Any(m => m.TargetId == message.TargetId))
@@ -498,7 +501,8 @@ sealed partial class ShellController
         // A Continue stays one (its thread stays paused, and it goes in first at the next start); a superseded one is dropped.
         if (run.Continues && run.Superseded) { }
         else if (run.Wake is not null)
-            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf));
+            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf,
+                NotBefore: turnErrors.LimitedUntil(run.Task.TargetThreadId, DateTimeOffset.Now)?.ToUnixTimeMilliseconds(), GoesOn: run.GoesOn));
         else if (run.WatchItems is { } items)
         {
             // Its items are kept with the watch and given again at the next start, as the watch's own run.
@@ -631,6 +635,7 @@ sealed partial class ShellController
                 if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
                 return;
             }
+            if (!task.NewChat && WaitsForClient(run, record.Id)) return;
             // A ChatGPT thread (or a new_chat run's ChatGPT thread) has no model while the proxy does not answer: what
             // is typed in then only fails with a connection error (after a reboot, Reframe starts before the proxy).
             // It waits, without the busy thread's time limit, until a check sees the proxy answer.
@@ -840,6 +845,8 @@ sealed partial class ShellController
         try
         {
             await view.OpenAsync();
+            var typer = TyperOf(sessionId, view);
+            if (await NotNowAsync(sessionId, text, requeue && queued, typer) is { } later) return later;
             // The last check, with nothing awaited between it and the writing.
             if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } late) return late;
             if (!queued && ready?.Invoke() == false) return Typed.Held;
@@ -851,15 +858,16 @@ sealed partial class ShellController
                 await view.InputAsync(Broadcast.Background);
                 await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
             }
-            // An idle thread shows it took the prompt by turning busy (UserPromptSubmit). A long paste into a big
+            // A thread at its prompt shows it took the prompt by turning busy (UserPromptSubmit). A long paste into a big
             // session can still be read in when Enter comes, and that Enter is lost: it is pressed again while the
-            // prompt waits (an Enter on an empty prompt does nothing). A slash command (/rename, /model) runs in Claude
+            // text is seen there. A slash command (/rename, /model) runs in Claude
             // Code itself and never turns the thread busy: it is not waited for.
-            var idle = StatusOf(sessionId) == "idle" && !text.StartsWith('/');
+            var idle = AtPrompt(StatusOf(sessionId)) && !text.StartsWith('/');
             var turned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             if (idle) submitWaits[sessionId] = turned;
             await view.InputAsync("\u001b[200~" + text + "\u001b[201~");
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
+            if (!await typer.SeenAsync(text)) return await NotSeenAsync(sessionId, text, requeue && queued, typer);
             await view.InputAsync("\r");
             beforeEnter = false;
             WriteEntered();
@@ -874,11 +882,13 @@ sealed partial class ShellController
                     return Typed.Yes;
                 }
                 if (attempt == 4 || !Runs(sessionId)) break;
-                await view.InputAsync("\r");
+                if (await typer.HoldsAsync(text)) await view.InputAsync("\r");
             }
             if (submitWaits.GetValueOrDefault(sessionId) == turned) submitWaits.Remove(sessionId);
-            TaskLog($"typing into {sessionId}: the prompt was not taken ({text.Length} characters; still {StatusOf(sessionId)} after 4 Enters)");
-            return Typed.No;
+            // Gone from the prompt: it was sent, and its turn ended before it was seen (a refusal).
+            var there = await typer.HoldsAsync(text);
+            TaskLog($"typing into {sessionId}: {(there ? "the prompt was not taken" : "sent, but it was not seen working")} ({text.Length} characters; still {StatusOf(sessionId)})");
+            return there ? Typed.No : Typed.Yes;
         }
         catch (Exception e)
         {

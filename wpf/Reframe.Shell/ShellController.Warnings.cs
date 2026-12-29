@@ -71,26 +71,10 @@ sealed partial class ShellController
     /// take the note as its answer). A busy Claude Code queues what is typed.</summary>
     public bool CanNotify(MonitorWarning warning) => Runs(warning.SessionId) && StatusOf(warning.SessionId) is not ("waiting" or "starting");
 
-    /// <summary>Types the warning's note into its thread, then Enter (a moment later, so that it is not taken as part
-    /// of a paste), through a view of its own.</summary>
+    /// <summary>Types the warning's note into its thread, as every message of Reframe's: in its queue, and only in its prompt.</summary>
     public async Task NotifyAsync(MonitorWarning warning)
     {
-        if (ConnectionOf(warning.SessionId) is not { IsOpen: true, IsObserver: false } connection || !CanNotify(warning)) return;
-        // In the thread's queue: not into the prompt the user is writing.
-        using var hold = await InputGuard.TakeAsync(warning.SessionId);
-        if (!CanNotify(warning)) return;
-        var view = connection.CreateView(warning.SessionId);
-        try
-        {
-            await view.OpenAsync();
-            await view.InputAsync("\u001b[200~" + warning.Note() + "\u001b[201~");
-            await Task.Delay(TimeSpan.FromMilliseconds(300));
-            await view.InputAsync("\r");
-        }
-        finally
-        {
-            view.Close();
-        }
+        if (CanNotify(warning)) await TypeIntoAsync(warning.SessionId, warning.Note());
     }
 
     /// <summary>Ends what the warning is about (the host ends only a warned process and what it started, or an

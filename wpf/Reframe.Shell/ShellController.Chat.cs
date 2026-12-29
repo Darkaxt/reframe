@@ -155,6 +155,8 @@ sealed partial class ShellController
                 await view.OpenAsync();
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
+                var typer = TyperOf(sessionId, view);
+                if (await typer.ReadyAsync() is { } other) return (SendOutcome.NotWritten, $"Nothing was typed, as {other}. Look in its terminal, then try again.");
                 writesBeforeEnter++;
                 writing = true;
                 if (images.Count > 0)
@@ -163,6 +165,8 @@ sealed partial class ShellController
                     (var refused, left) = await PutImagesAsync(sessionId, view, images);
                     if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? " Part of it may still stand in the session's terminal: clear it there (Ctrl+U) before you send again." : ""));
                     left = true;
+                    // From here on its prompt holds the images.
+                    if (await typer.ReadyAsync() is { } over) return (SendOutcome.NotWritten, $"The text was not typed, as {over}. The images may still stand in its prompt: look in its terminal.");
                 }
                 chatSentAt[sessionId] = DateTimeOffset.Now;
                 TakenOver(sessionId, "the user wrote to it in the chat view");
@@ -173,6 +177,11 @@ sealed partial class ShellController
                 // A write that failed closes the connection and says nothing.
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
                 await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
+                if (text.Length > 0 && !await typer.SeenAsync(text))
+                {
+                    began = !await typer.TakeOutAsync();
+                    return (SendOutcome.NotWritten, "The session's prompt did not take the text, so it was not sent." + (began ? " Part of it may still stand there: look in its terminal." : ""));
+                }
                 await view.InputAsync("\r");
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke before its Enter was written.");
                 entered = true;

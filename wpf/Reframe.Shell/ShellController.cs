@@ -270,7 +270,7 @@ sealed partial class ShellController
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
             // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
-            if (changed.Status != "idle" && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
+            if (!AtPrompt(changed.Status) && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
             // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
             // conversation, only one that is there and was not started by another conversation takes its place.
@@ -341,7 +341,11 @@ sealed partial class ShellController
         if (Fixture is not null || !Writable) return;
         bool HostRuns(string id) => HostSessions.TryGetValue(id, out var hosted) && hosted.ExitCode is null && RunStatus(id) != "ended";
         var (resume, ended) = NewSession.AtStart(State.Sessions.Values, id => State.Windows.Any(w => LayoutActions.WindowHasSession(w, id)), HostRuns, Synthetic);
-        foreach (var id in ended) State.Sessions[id].Lifecycle = "ended";
+        foreach (var id in ended)
+        {
+            State.Sessions[id].Lifecycle = "ended";
+            ClientGone(id);
+        }
         if (ended.Count > 0) Save();
         foreach (var id in resume)
         {
@@ -550,6 +554,7 @@ sealed partial class ShellController
         if (HostSessions.Remove(sessionId, out var hosted)) EndInHost(sessionId, hosted);
         HostStatus.Remove(sessionId);
         record.Lifecycle = "ended";
+        ClientGone(sessionId);
         startErrors.Remove(sessionId);
         var index = State.Windows.FindIndex(w => w.Id == windowId);
         if (index >= 0) State.Windows[index] = LayoutActions.DropSession(State.Windows[index], sessionId);

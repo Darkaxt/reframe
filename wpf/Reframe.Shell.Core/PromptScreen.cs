@@ -46,16 +46,16 @@ public static class PromptScreen
     }
 
     /// <summary>A rule over or under the prompt; the thread's name or a note may stand in it.</summary>
-    static bool IsRule(string line)
+    internal static bool IsRule(string line)
     {
         var cells = Cells(line);
         return cells.Count > 0 && cells[0].Char == '─' && cells.Count(c => c.Char == '─') >= 10;
     }
 
-    readonly record struct Cell(char Char, bool Dim, bool Inverse);
+    internal readonly record struct Cell(char Char, bool Dim, bool Inverse);
 
     /// <summary>A snapshot line's characters with the attributes that matter here; cells skipped over count as blanks.</summary>
-    static List<Cell> Cells(string line)
+    internal static List<Cell> Cells(string line)
     {
         var cells = new List<Cell>();
         bool dim = false, inverse = false;

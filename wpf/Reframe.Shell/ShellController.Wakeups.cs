@@ -22,6 +22,9 @@ sealed partial class ShellController
     public Wakeup? WakeupOf(string sessionId) =>
         DisplayStatusOf(sessionId) == "scheduled" ? wakeups[sessionId] : null;
 
+    /// <summary>Its turn is over, also when work of its own goes on.</summary>
+    static bool AtPrompt(string status) => status is "idle" or "background";
+
     void WakeupStatusChanged(string sessionId)
     {
         if (StatusOf(sessionId) != "idle")
