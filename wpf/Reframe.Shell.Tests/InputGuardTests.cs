@@ -520,20 +520,20 @@ public class InputGuardTests
             var next = InputGuard.TakeAsync(id);
             Assert.True(InputGuard.Queued(id));
             // It was taken: text on the screen.
-            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(false)));
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(false), TimeSpan.Zero));
             Assert.False(next.IsCompleted);
             // Another key while the screen was read: it may show in the prompt.
             Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ =>
             {
                 InputGuard.NoteUser(id, "\t", DateTimeOffset.Now.AddSeconds(1));
                 return Task.FromResult(true);
-            }));
+            }, TimeSpan.Zero));
             Assert.False(next.IsCompleted);
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(true)));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(true), TimeSpan.Zero));
             (await next.WaitAsync(TimeSpan.FromSeconds(10))).Dispose();
             Assert.False(InputGuard.Queued(id));
             // Nothing in it: its screen is not read.
-            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ => throw new InvalidOperationException()));
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ => throw new InvalidOperationException(), TimeSpan.Zero));
         }
         finally
         {

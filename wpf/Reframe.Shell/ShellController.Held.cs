@@ -72,7 +72,7 @@ sealed partial class ShellController
 
     async Task LetInIfEmptyAsync(string sessionId)
     {
-        if (!await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync) || Quitting) return;
+        if (!await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync, PromptSettled) || Quitting) return;
         TaskLog($"{sessionId}: its prompt is empty on screen: what waited for it goes on");
         LetIn(sessionId);
     }

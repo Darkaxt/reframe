@@ -66,7 +66,7 @@ sealed partial class ShellController
             if (InputGuard.HasUnsent(id))
             {
                 // Text, or a screen that does not tell: it stays, and is looked at again after as long once more.
-                if (!await InputGuard.FreeIfEmptyAsync(id, PromptIsEmptyAsync))
+                if (!await InputGuard.FreeIfEmptyAsync(id, PromptIsEmptyAsync, PromptSettled))
                 {
                     idleClock.Used(id, DateTimeOffset.Now);
                     return;
