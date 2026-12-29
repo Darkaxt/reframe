@@ -104,14 +104,7 @@ public class ChatPicturesTests
             }
             var (view, window) = WpfThread.Chat(file.File, width: width, height: height, thread: thread);
             if (name is "threads" or "threads-narrow" or "threads-and-running")
-            {
-                view = new ChatView(thread)
-                {
-                    Transcript = file.File,
-                    LocateThread = (convId, _) => convId switch { "c1" => claudeChild.File, "c2" => geminiChild.File, _ => null },
-                };
-                window.Content = view;
-            }
+                view.LocateThread = (convId, _) => convId switch { "c1" => claudeChild.File, "c2" => geminiChild.File, _ => null };
             using (window)
             {
                 view.StatusChanged();

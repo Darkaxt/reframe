@@ -45,7 +45,7 @@ sealed partial class ChatView
     DateTime lastOutputReadUtc;
 
     /// <summary>For tests: locates a child thread's transcript by conversation id and whether it is Gemini.</summary>
-    internal Func<string, bool, string?>? LocateThread { get; init; }
+    internal Func<string, bool, string?>? LocateThread { get; set; }
     /// <summary>For tests: how many times a child thread's transcript file was read.</summary>
     internal int ThreadReadCount { get; private set; }
     /// <summary>For tests: how many times an open running output file was read.</summary>
