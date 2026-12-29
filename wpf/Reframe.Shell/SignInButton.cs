@@ -7,8 +7,9 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>A provider icon with a high-contrast corner badge ("!" when signed out or offline, "…" while waiting for the
-/// browser), readable without colour vision. Used in the title bar, tile headers and chat view headers.</summary>
+/// <summary>A provider icon with a high-contrast corner badge readable without colour vision: a filled dot with "!" when
+/// signed out or offline, and a hollow ring with "…" while waiting for the browser. Used in the title bar, tile headers
+/// and chat view headers.</summary>
 public sealed class SignInButton : Button
 {
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
@@ -55,8 +56,8 @@ public sealed class SignInButton : Button
 
         badge = new Border
         {
-            Width = 11,
-            Height = 11,
+            Width = 12,
+            Height = 12,
             CornerRadius = new CornerRadius(6),
             Background = B("dangerBrush"),
             BorderBrush = B("surfaceBrush"),
@@ -80,7 +81,26 @@ public sealed class SignInButton : Button
         ToolTip = state.ShowsButton ? state.Tooltip : null;
         AutomationProperties.SetName(this, state.ShowsButton ? state.AccessibleName : state.Label);
         mark.Text = state.BadgeMark;
-        badge.Background = B(state.Kind == SignInKind.WaitingForBrowser ? "warnBrush" : "dangerBrush");
-        Pulse.Set(badge, !StatusDot.Still && state.Kind == SignInKind.WaitingForBrowser, 0.35, 0.7);
+        var waiting = state.Kind == SignInKind.WaitingForBrowser;
+        if (waiting)
+        {
+            // Distinct hollow ring in text colour so waiting differs in shape and contrast without colour vision.
+            badge.Background = B("surfaceBrush");
+            badge.BorderBrush = B("textBrush");
+            badge.BorderThickness = new Thickness(1.5);
+            mark.Foreground = B("textBrush");
+            mark.FontSize = 8;
+            mark.Margin = new Thickness(0, -1.5, 0, 0);
+        }
+        else
+        {
+            badge.Background = B("dangerBrush");
+            badge.BorderBrush = B("surfaceBrush");
+            badge.BorderThickness = new Thickness(1);
+            mark.Foreground = Brushes.White;
+            mark.FontSize = 8.5;
+            mark.Margin = new Thickness(0);
+        }
+        Pulse.Set(badge, !StatusDot.Still && waiting, 0.35, 0.7);
     }
 }

@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -51,15 +52,6 @@ public class ProviderSignInTests
     }
 
     [Theory]
-    [InlineData(0, """{"loggedIn":true}""", true)]
-    [InlineData(0, """{"loggedIn":false}""", false)]
-    [InlineData(1, """{"loggedIn":false}""", false)]
-    [InlineData(1, "not json", null)]
-    [InlineData(1, "", null)]
-    public void Reads_claude_auth_status(int exit, string output, bool? expected) =>
-        Assert.Equal(expected, ProviderSignIn.ReadClaudeAuthStatus(exit, output));
-
-    [Theory]
     [InlineData(0, "Signed in as user@example.com", true)]
     [InlineData(1, "Not signed in", false)]
     [InlineData(2, "error", null)]
@@ -80,6 +72,65 @@ public class ProviderSignInTests
         };
         Assert.Equal(["s2", "s3", "s4"], ProviderSignIn.LoginSessionsInHistoryLines(lines));
     }
+
+    [Fact]
+    public void ReadLoginHistory_waits_for_complete_line_and_handles_truncation()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"reframe-login-history-{Guid.NewGuid():N}.jsonl");
+        try
+        {
+            File.WriteAllText(file, """{"display":"hi","sessionId":"s0"}""" + "\n");
+            var offset = new FileInfo(file).Length;
+
+            // Write first half of a /login line without a trailing newline: offset must not advance.
+            File.AppendAllText(file, """{"display":"/login",""");
+            var (first, afterFirst) = ProviderSignIn.ReadLoginHistory(file, offset);
+            Assert.Empty(first);
+            Assert.Equal(offset, afterFirst);
+
+            // Finish the line with a newline: now it is detected and offset advances.
+            File.AppendAllText(file, """"sessionId":"s-half"}""" + "\n");
+            var (second, afterSecond) = ProviderSignIn.ReadLoginHistory(file, afterFirst);
+            Assert.Equal(["s-half"], second);
+            Assert.Equal(new FileInfo(file).Length, afterSecond);
+
+            // Truncate the file and write a shorter /login line: offset resets to 0.
+            File.WriteAllText(file, """{"display":"/login","sessionId":"s-trunc"}""" + "\n");
+            var (third, afterThird) = ProviderSignIn.ReadLoginHistory(file, afterSecond);
+            Assert.Equal(["s-trunc"], third);
+            Assert.Equal(new FileInfo(file).Length, afterThird);
+        }
+        finally
+        {
+            try { File.Delete(file); } catch (IOException) { }
+        }
+    }
+
+    [Theory]
+    [InlineData("anthropic")]
+    [InlineData("gemini")]
+    public void Refused_turn_shows_only_its_providers_button_and_done_clears_it(string provider) => WpfThread.Run(() =>
+    {
+        var now = DateTimeOffset.UtcNow;
+        var hold = new SignInHold();
+        hold.Refused(now);
+
+        var ownState = ProviderSignIn.Simple(provider, hold.Holds(now) ? false : null, false, true);
+        var chatGptState = ProviderSignIn.ChatGpt(ProxyState.Up, true, null, true);
+
+        var ownButton = new SignInButton(provider);
+        var chatGptButton = new SignInButton("chatgpt");
+        ownButton.Update(ownState);
+        chatGptButton.Update(chatGptState);
+
+        Assert.Equal(Visibility.Visible, ownButton.Visibility);
+        Assert.Equal(Visibility.Collapsed, chatGptButton.Visibility);
+
+        // A good turn clears the hold and hides the button again.
+        hold.Over();
+        ownButton.Update(ProviderSignIn.Simple(provider, hold.Holds(now) ? false : null, false, true));
+        Assert.Equal(Visibility.Collapsed, ownButton.Visibility);
+    });
 
     [Theory]
     [InlineData(SignInKind.SignedOut, 640)]
@@ -129,7 +180,7 @@ public class ProviderSignInTests
         }
 
         // 2. ChatGPT tile header at 400px with many buttons.
-        var mark = new StageMark(System.IO.Path.Combine(System.IO.Path.GetTempPath(), "reframe-no-stage-signin.json"));
+        var mark = new StageMark(Path.Combine(Path.GetTempPath(), "reframe-no-stage-signin.json"));
         var header = new TileHeader("chatgpt", "ChatGPT thread with a long name", "idle", mark) { Background = surface };
         for (var i = 0; i < 3; i++)
             header.AddButton(new Button { Style = (Style)Application.Current.FindResource("IconButton") });
@@ -144,10 +195,64 @@ public class ProviderSignInTests
             ChatPicturesTests.Save(header, $"signin-header-{kind}-400", 400, 30);
             Assert.Equal(state.ShowsButton ? Visibility.Visible : Visibility.Collapsed, headerSignIn.Visibility);
         }
+    });
 
-        // 3. Claude thread header does not show ChatGPT's sign-in button.
-        var claudeButton = new SignInButton("anthropic");
-        claudeButton.Update(ProviderSignIn.Simple("anthropic", true, false, true));
-        Assert.Equal(Visibility.Collapsed, claudeButton.Visibility);
+    [Fact]
+    public void Narrowest_title_bar_fits_all_three_providers_and_other_buttons() => WpfThread.Run(() =>
+    {
+        StatusDot.Still = true;
+        const int width = 640;
+        var surface = (Brush)Application.Current.FindResource("surfaceBrush");
+        var borderBrush = (Brush)Application.Current.FindResource("borderBrush");
+
+        var toolbar = new Grid { Width = width, Height = 40, Background = surface };
+        toolbar.Children.Add(new Border { BorderBrush = borderBrush, BorderThickness = new Thickness(0, 0, 0, 1) });
+        var right = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Right,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8 + 138, 1),
+        };
+        var buttons = new List<Button>();
+        var states = new[]
+        {
+            new ProviderSignInState("chatgpt", SignInKind.SignedOut, true),
+            new ProviderSignInState("anthropic", SignInKind.WaitingForBrowser, false),
+            new ProviderSignInState("gemini", SignInKind.SignedOut, true),
+        };
+        foreach (var s in states)
+        {
+            var b = new SignInButton(s.Provider, inTitleBar: true);
+            b.Update(s);
+            right.Children.Add(b);
+            buttons.Add(b);
+        }
+        foreach (var icon in new[] { "warning", "gear", "info" })
+        {
+            var b = new Button
+            {
+                Style = (Style)Application.Current.FindResource("ToolbarIcon"),
+                Content = new VectorIcon { Kind = icon, Size = 14 },
+                Margin = new Thickness(0, 0, 6, 0),
+            };
+            right.Children.Add(b);
+            buttons.Add(b);
+        }
+        toolbar.Children.Add(right);
+
+        using var host = new HwndSource(new HwndSourceParameters("signin-titlebar-all", width, 40) { WindowStyle = unchecked((int)0x80000000) }) { RootVisual = toolbar };
+        toolbar.UpdateLayout();
+        ChatPicturesTests.Save(toolbar, "signin-titlebar-all-640", width, 40);
+
+        double prevRight = 0;
+        foreach (var b in buttons)
+        {
+            var left = b.TranslatePoint(default, toolbar).X;
+            var rightEdge = left + b.ActualWidth;
+            Assert.True(left >= prevRight - 0.5, "Title bar buttons must not overlap.");
+            Assert.True(rightEdge <= width - 138, "Title bar buttons must not run into window caption buttons.");
+            prevRight = rightEdge;
+        }
     });
 }

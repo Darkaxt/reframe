@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO;
+using System.Text;
 using System.Text.Json;
 
 namespace Reframe.Shell.Core;
@@ -28,7 +30,7 @@ public sealed record ProviderSignInState(string Provider, SignInKind Kind, bool 
         _ => "ChatGPT",
     };
 
-    /// <summary>The mark drawn inside the badge dot so it is readable without colour vision.</summary>
+    /// <summary>The mark drawn inside the badge so it is readable without colour vision.</summary>
     public string BadgeMark => Kind switch
     {
         SignInKind.SignedOut or SignInKind.ProxyOffline => "!",
@@ -47,8 +49,8 @@ public sealed record ProviderSignInState(string Provider, SignInKind Kind, bool 
     public string AccessibleName => Tooltip;
 }
 
-/// <summary>Computes <see cref="ProviderSignInState"/> for each provider, parses CLI auth status commands without reading
-/// credential files, and detects typed <c>/login</c> commands in Claude Code's history.</summary>
+/// <summary>Computes <see cref="ProviderSignInState"/> for each provider, parses Gemini's <c>agy login --status</c>,
+/// and detects typed <c>/login</c> commands in Claude Code's history.</summary>
 public static class ProviderSignIn
 {
     public const string SignInToastAction = "action:chatgpt-signin";
@@ -83,26 +85,6 @@ public static class ProviderSignIn
         };
     }
 
-    /// <summary>Parses <c>claude auth status --json</c>: true when <c>loggedIn</c> is true, false when false, null otherwise.</summary>
-    public static bool? ReadClaudeAuthStatus(int exitCode, string output)
-    {
-        if (string.IsNullOrWhiteSpace(output)) return null;
-        try
-        {
-            using var doc = JsonDocument.Parse(output);
-            if (doc.RootElement.ValueKind == JsonValueKind.Object &&
-                doc.RootElement.TryGetProperty("loggedIn", out var prop) &&
-                prop.ValueKind is JsonValueKind.True or JsonValueKind.False)
-            {
-                return prop.GetBoolean();
-            }
-        }
-        catch (JsonException)
-        {
-        }
-        return exitCode == 0 ? true : null;
-    }
-
     /// <summary>Parses <c>agy login --status</c>: exit 0 is signed in, exit 1 is signed out, anything else is unknown.</summary>
     public static bool? ReadAgyLoginStatus(int exitCode, string output) => exitCode switch
     {
@@ -111,17 +93,11 @@ public static class ProviderSignIn
         _ => null,
     };
 
-    public static bool? CheckClaudeStatus(string exe, TimeSpan timeout) =>
-        RunStatus(exe, "auth status --json", timeout, ReadClaudeAuthStatus);
-
-    public static bool? CheckAgyStatus(string exe, TimeSpan timeout) =>
-        RunStatus(exe, "login --status", timeout, ReadAgyLoginStatus);
-
-    static bool? RunStatus(string exe, string args, TimeSpan timeout, Func<int, string, bool?> parse)
+    public static bool? CheckAgyStatus(string exe, TimeSpan timeout)
     {
         try
         {
-            var info = new ProcessStartInfo(exe, args)
+            var info = new ProcessStartInfo(exe, "login --status")
             {
                 UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 WorkingDirectory = Path.GetDirectoryName(exe) ?? Environment.CurrentDirectory,
@@ -135,7 +111,7 @@ public static class ProviderSignIn
                 try { process.Kill(); } catch (InvalidOperationException) { }
                 return null;
             }
-            return parse(process.ExitCode, output.Result + "\n" + error.Result);
+            return ReadAgyLoginStatus(process.ExitCode, output.Result + "\n" + error.Result);
         }
         catch (Exception e) when (e is System.ComponentModel.Win32Exception or IOException or InvalidOperationException)
         {
@@ -173,5 +149,30 @@ public static class ProviderSignIn
             }
         }
         return matches;
+    }
+
+    /// <summary>Reads only complete newline-terminated lines from <paramref name="file"/> starting at <paramref name="offset"/>
+    /// (resetting to 0 if the file was truncated). Leaves <paramref name="offset"/> at the end of the last complete line so
+    /// a half-written line is not lost.</summary>
+    public static (IReadOnlyList<string> Sessions, long NextOffset) ReadLoginHistory(string file, long offset)
+    {
+        using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+        if (stream.Length < offset) offset = 0;
+        var available = stream.Length - offset;
+        if (available <= 0) return ([], offset);
+        var buffer = new byte[available];
+        stream.Seek(offset, SeekOrigin.Begin);
+        var read = 0;
+        while (read < buffer.Length)
+        {
+            var n = stream.Read(buffer, read, buffer.Length - read);
+            if (n == 0) break;
+            read += n;
+        }
+        var lastNewline = Array.LastIndexOf(buffer, (byte)'\n', read - 1);
+        if (lastNewline < 0) return ([], offset);
+        var completeLength = lastNewline + 1;
+        var text = Encoding.UTF8.GetString(buffer, 0, completeLength);
+        return (LoginSessionsInHistoryLines(text.Split('\n')), offset + completeLength);
     }
 }

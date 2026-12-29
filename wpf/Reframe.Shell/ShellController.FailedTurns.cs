@@ -18,29 +18,56 @@ sealed partial class ShellController
     void TurnFailureChanged(SessionStatus status)
     {
         var id = status.SessionId;
-        var chatGpt = State.Sessions.TryGetValue(id, out var record) && (record.Launch.Provider ?? "chatgpt") == "chatgpt";
+        var provider = State.Sessions.TryGetValue(id, out var record) ? record.Launch.Provider ?? "chatgpt" : null;
         if (status.Error is { } error)
         {
             if (turnFailures.GetValueOrDefault(id) == error) return;
             turnFailures[id] = error;
             TaskLog($"{id}: its turn ended in an error: {error.Text}");
-            if (chatGpt && error.SignIn)
+            if (error.SignIn && provider is not null)
             {
-                signInHold.Refused(DateTimeOffset.Now);
-                SyncLoginWatch();
-                ProxyChanged?.Invoke();
-                if (proxy.State == Core.ProxyState.Up) _ = CheckSignInAsync();
+                if (provider == "chatgpt")
+                {
+                    signInHold.Refused(DateTimeOffset.Now);
+                    SyncLoginWatch();
+                    ProxyChanged?.Invoke();
+                    if (proxy.State == Core.ProxyState.Up) _ = CheckSignInAsync();
+                }
+                else if (provider == "anthropic")
+                {
+                    claudeSignInHold.Refused(DateTimeOffset.Now);
+                    ProxyChanged?.Invoke();
+                }
+                else if (provider == "gemini")
+                {
+                    geminiSignInHold.Refused(DateTimeOffset.Now);
+                    ProxyChanged?.Invoke();
+                    _ = CheckGeminiSignInAsync();
+                }
             }
         }
         else
         {
-            if (chatGpt && status.Notify == "done")
+            if (status.Notify == "done" && provider is not null)
             {
-                var held = signInHold.Holds(DateTimeOffset.Now);
-                signInHold.Over();
-                if (held)
+                if (provider == "chatgpt")
                 {
-                    SyncLoginWatch();
+                    var held = signInHold.Holds(DateTimeOffset.Now);
+                    signInHold.Over();
+                    if (held)
+                    {
+                        SyncLoginWatch();
+                        ProxyChanged?.Invoke();
+                    }
+                }
+                else if (provider == "anthropic" && claudeSignInHold.Holds(DateTimeOffset.Now))
+                {
+                    claudeSignInHold.Over();
+                    ProxyChanged?.Invoke();
+                }
+                else if (provider == "gemini" && geminiSignInHold.Holds(DateTimeOffset.Now))
+                {
+                    geminiSignInHold.Over();
                     ProxyChanged?.Invoke();
                 }
             }

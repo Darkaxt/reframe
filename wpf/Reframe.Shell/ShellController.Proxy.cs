@@ -187,7 +187,6 @@ sealed partial class ShellController
         proxyCheckedAt = DateTimeOffset.Now;
         var change = proxy.Observe(answered);
         if (proxy.State == Core.ProxyState.Up && (change != ProxyChange.None || DateTimeOffset.Now - signInCheckedAt > (signInHold.Holds(DateTimeOffset.Now) ? ProxyEvery / 2 : SignInEvery))) await CheckSignInAsync();
-        await CheckOtherSignInsAsync();
         if (change == ProxyChange.None) return;
         Trace.WriteLine($"proxy: {proxyAt} {(change == ProxyChange.Down ? "is not answering" : change == ProxyChange.Recovered ? "answers again" : "answers")}");
         SyncLoginWatch();

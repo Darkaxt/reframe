@@ -1,29 +1,28 @@
 using System.Diagnostics;
 using System.IO;
-using System.Text;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>Unified sign-in state for ChatGPT, Claude and Gemini, immediate re-check (<see cref="CheckSignInNow"/>),
-/// and detection of <c>/login</c> typed in a ChatGPT thread while ChatGPT is signed out.</summary>
+/// <summary>Unified sign-in state for ChatGPT, Claude and Gemini, on-demand sign-in actions, and detection of
+/// <c>/login</c> typed in a ChatGPT thread while ChatGPT is signed out.</summary>
 sealed partial class ShellController
 {
-    bool checkingSignInNow;
-    bool? claudeSignedIn, geminiSignedIn;
+    readonly SignInHold claudeSignInHold = new();
+    readonly SignInHold geminiSignInHold = new();
     bool claudeSigningIn, geminiSigningIn;
-    DateTimeOffset otherSignInsCheckedAt;
 
     FileSystemWatcher? loginHistoryWatcher;
     long loginHistoryOffset;
+    bool loginHistoryReading, loginHistoryAgain;
 
     public ProviderSignInState ChatGptSignInState =>
         ProviderSignIn.ChatGpt(ProxyState, ProxySignedIn, ProxyBusy, ProxyControllable, signInHold.Holds(DateTimeOffset.Now));
 
     public ProviderSignInState SignInStateOf(string? provider) => provider switch
     {
-        "anthropic" => ProviderSignIn.Simple("anthropic", claudeSignedIn, claudeSigningIn, Writable && ClaudeExe is not null),
-        "gemini" => ProviderSignIn.Simple("gemini", geminiSignedIn, geminiSigningIn, Writable && AgyExe is not null),
+        "anthropic" => ProviderSignIn.Simple("anthropic", claudeSignInHold.Holds(DateTimeOffset.Now) ? false : null, claudeSigningIn, Writable && ClaudeExe is not null),
+        "gemini" => ProviderSignIn.Simple("gemini", geminiSignInHold.Holds(DateTimeOffset.Now) ? false : null, geminiSigningIn, Writable && AgyExe is not null),
         "chatgpt" => ChatGptSignInState,
         _ => new ProviderSignInState(provider ?? "", SignInKind.Unknown, false),
     };
@@ -34,26 +33,6 @@ sealed partial class ShellController
             : Settings.FindClaude(null, Environment.GetEnvironmentVariable("PATH"), Environment.GetEnvironmentVariable("PATHEXT"));
 
     string? AgyExe => ModelCatalog.FindAgy(Environment.GetEnvironmentVariable, File.Exists);
-
-    /// <summary>Triggers one immediate ChatGPT sign-in check (for example after an API "Not authenticated" error).</summary>
-    public void CheckSignInNow()
-    {
-        if (Fixture is not null || checkingSignInNow || proxyBusy is not null) return;
-        _ = CheckSignInNowAsync();
-    }
-
-    async Task CheckSignInNowAsync()
-    {
-        checkingSignInNow = true;
-        try
-        {
-            await CheckSignInAsync();
-        }
-        finally
-        {
-            checkingSignInNow = false;
-        }
-    }
 
     public void ActOnSignIn(string provider)
     {
@@ -72,35 +51,18 @@ sealed partial class ShellController
         }
     }
 
-    async Task CheckOtherSignInsAsync()
+    async Task CheckGeminiSignInAsync()
     {
-        if (Fixture is not null || DateTimeOffset.Now - otherSignInsCheckedAt <= SignInEvery) return;
-        otherSignInsCheckedAt = DateTimeOffset.Now;
-        var changed = false;
-
-        if (!claudeSigningIn && ClaudeExe is { } claude && State.Sessions.Values.Any(r => r.Launch.Provider == "anthropic"))
+        if (Fixture is not null || geminiSigningIn || AgyExe is not { } agy) return;
+        var now = await Task.Run(() => ProviderSignIn.CheckAgyStatus(agy, TimeSpan.FromSeconds(15)));
+        if (now is not { } told) return;
+        var wasHolding = geminiSignInHold.Holds(DateTimeOffset.Now);
+        geminiSignInHold.Checked(told, DateTimeOffset.Now);
+        if (geminiSignInHold.Holds(DateTimeOffset.Now) != wasHolding)
         {
-            var now = await Task.Run(() => ProviderSignIn.CheckClaudeStatus(claude, TimeSpan.FromSeconds(15)));
-            if (now is not null && now != claudeSignedIn)
-            {
-                claudeSignedIn = now;
-                changed = true;
-                Trace.WriteLine($"signin: Claude {(now == true ? "signed in" : "signed out")}");
-            }
+            Trace.WriteLine($"signin: Gemini {(told ? "signed in" : "signed out")}");
+            ProxyChanged?.Invoke();
         }
-
-        if (!geminiSigningIn && AgyExe is { } agy && State.Sessions.Values.Any(r => r.Launch.Provider == "gemini"))
-        {
-            var now = await Task.Run(() => ProviderSignIn.CheckAgyStatus(agy, TimeSpan.FromSeconds(15)));
-            if (now is not null && now != geminiSignedIn)
-            {
-                geminiSignedIn = now;
-                changed = true;
-                Trace.WriteLine($"signin: Gemini {(now == true ? "signed in" : "signed out")}");
-            }
-        }
-
-        if (changed) ProxyChanged?.Invoke();
     }
 
     async Task SignInClaudeAsync()
@@ -108,16 +70,19 @@ sealed partial class ShellController
         if (claudeSigningIn || !Writable || ClaudeExe is not { } exe) return;
         claudeSigningIn = true;
         ProxyChanged?.Invoke();
+        int? exitCode = null;
         try
         {
-            await RunCliLoginAsync(exe, "auth login", "Claude");
+            exitCode = await RunCliLoginAsync(exe, "auth login --claudeai", "Claude");
         }
         finally
         {
             claudeSigningIn = false;
-            claudeSignedIn = await Task.Run(() => ProviderSignIn.CheckClaudeStatus(exe, TimeSpan.FromSeconds(15))) ?? claudeSignedIn;
+            if (exitCode == 0) claudeSignInHold.Over();
             ProxyChanged?.Invoke();
         }
+        if (exitCode != 0)
+            toasts?.Show("", "Claude not signed in", "Claude sign-in did not finish. Try the Claude button at the top right again, or run /login in a Claude thread.");
     }
 
     async Task SignInGeminiAsync()
@@ -125,19 +90,27 @@ sealed partial class ShellController
         if (geminiSigningIn || !Writable || AgyExe is not { } exe) return;
         geminiSigningIn = true;
         ProxyChanged?.Invoke();
+        int? exitCode = null;
         try
         {
-            await RunCliLoginAsync(exe, "login", "Gemini");
+            exitCode = await RunCliLoginAsync(exe, "login", "Gemini");
         }
         finally
         {
             geminiSigningIn = false;
-            geminiSignedIn = await Task.Run(() => ProviderSignIn.CheckAgyStatus(exe, TimeSpan.FromSeconds(15))) ?? geminiSignedIn;
+            if (exitCode == 0) geminiSignInHold.Over();
+            else
+            {
+                var status = await Task.Run(() => ProviderSignIn.CheckAgyStatus(exe, TimeSpan.FromSeconds(15)));
+                if (status is { } told) geminiSignInHold.Checked(told, DateTimeOffset.Now);
+            }
             ProxyChanged?.Invoke();
         }
+        if (geminiSignInHold.Holds(DateTimeOffset.Now))
+            toasts?.Show("", "Gemini not signed in", "Gemini sign-in did not finish. Try the Gemini button at the top right again, or run agy login in a terminal.");
     }
 
-    static async Task RunCliLoginAsync(string exe, string args, string label)
+    static async Task<int?> RunCliLoginAsync(string exe, string args, string label)
     {
         Process? login = null;
         try
@@ -152,6 +125,7 @@ sealed partial class ShellController
                 _ = login.StandardOutput.ReadToEndAsync();
                 _ = login.StandardError.ReadToEndAsync();
                 await login.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(15));
+                return login.ExitCode;
             }
         }
         catch (TimeoutException)
@@ -167,6 +141,7 @@ sealed partial class ShellController
         {
             login?.Dispose();
         }
+        return null;
     }
 
     // ---------- L7: /login typed in a ChatGPT thread while ChatGPT is signed out ----------
@@ -188,11 +163,11 @@ sealed partial class ShellController
         try
         {
             var watcher = new FileSystemWatcher(dir, PromptHistory.FileName) { NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size };
-            watcher.Changed += (_, _) => OnLoginHistoryChanged(file);
+            watcher.Changed += (_, _) => Ui.InvokeAsync(() => _ = ReadLoginHistoryAsync(file));
             watcher.EnableRaisingEvents = true;
             loginHistoryWatcher = watcher;
         }
-        catch (IOException)
+        catch (Exception e) when (e is IOException or ArgumentException or UnauthorizedAccessException)
         {
         }
     }
@@ -203,33 +178,48 @@ sealed partial class ShellController
         loginHistoryWatcher = null;
     }
 
-    void OnLoginHistoryChanged(string file)
+    /// <summary>Runs on the UI thread (single owner of <see cref="loginHistoryOffset"/> and <see cref="State"/>),
+    /// while the file read itself runs off the UI thread.</summary>
+    async Task ReadLoginHistoryAsync(string file)
     {
-        if (ChatGptSignInState.Kind != SignInKind.SignedOut) return;
-        var lines = new List<string>();
-        try
+        if (loginHistoryReading)
         {
-            using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            if (stream.Length < loginHistoryOffset) loginHistoryOffset = 0;
-            if (stream.Length == loginHistoryOffset) return;
-            stream.Seek(loginHistoryOffset, SeekOrigin.Begin);
-            using var reader = new StreamReader(stream, Encoding.UTF8);
-            while (reader.ReadLine() is { } line) lines.Add(line);
-            loginHistoryOffset = stream.Position;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
+            loginHistoryAgain = true;
             return;
         }
-
-        foreach (var sessionId in ProviderSignIn.LoginSessionsInHistoryLines(lines))
+        loginHistoryReading = true;
+        try
         {
-            var isChatGpt = State.Sessions.Values.Any(r => r.Launch.Provider == "chatgpt" && r.ClaudeSessionId == sessionId);
-            if (!isChatGpt) continue;
-            Trace.WriteLine($"signin: /login typed in ChatGPT thread {sessionId} while ChatGPT is signed out");
-            toasts?.Show(ProviderSignIn.SignInToastAction, "Wrong sign-in for ChatGPT",
-                "/login signs in to Anthropic, not ChatGPT. Click here or the ChatGPT button at the top right to sign in.");
-            break;
+            do
+            {
+                loginHistoryAgain = false;
+                if (ChatGptSignInState.Kind != SignInKind.SignedOut) return;
+                var startOffset = loginHistoryOffset;
+                (IReadOnlyList<string> Sessions, long NextOffset) result;
+                try
+                {
+                    result = await Task.Run(() => ProviderSignIn.ReadLoginHistory(file, startOffset));
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    return;
+                }
+                loginHistoryOffset = result.NextOffset;
+                foreach (var sessionId in result.Sessions)
+                {
+                    var isChatGpt = State.Sessions.Values.Any(r => r.Launch.Provider == "chatgpt" && r.ClaudeSessionId == sessionId);
+                    if (!isChatGpt) continue;
+                    Trace.WriteLine($"signin: /login typed in ChatGPT thread {sessionId} while ChatGPT is signed out");
+                    toasts?.Show(ProviderSignIn.SignInToastAction, "Wrong sign-in for ChatGPT",
+                        "/login signs in to Anthropic, not ChatGPT. Click here or the ChatGPT button at the top right to sign in.");
+                    break;
+                }
+            }
+            while (loginHistoryAgain);
+        }
+        finally
+        {
+            loginHistoryReading = false;
         }
     }
 }

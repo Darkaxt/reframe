@@ -186,9 +186,6 @@ public partial class MainWindow
         sidebar.Quota.Show(quota.Shown, quota.Feed, Now);
     }
 
-    /// <summary>Asks the proxy for ChatGPT's sign-in status right away (for example after an API "Not authenticated" error).</summary>
-    public void CheckSignInNow() => shell.CheckSignInNow();
-
     void ShowProxy()
     {
         sidebar.Proxy.Show(shell.ProxyState, shell.ProxyAddress, shell.ProxyCheckedAt, shell.ChatGptSignInState, shell.ProxyControllable, shell.ProxyBusy);
