@@ -41,10 +41,10 @@ public class InputGuardWriteTests
         {
             var write = await StalledAsync(id, deferred);
             Assert.False(InputGuard.ReleaseDraft(id, InputGuard.LastUserKey(id)));
-            Assert.False(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
             Assert.Contains(id, InputGuard.Unsent());
             await End(write);
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
         }
         finally { InputGuard.Forget(id); }
     }
@@ -60,7 +60,7 @@ public class InputGuardWriteTests
             var write = await StalledAsync(id, deferred);
             var key = InputGuard.LastUserKey(id);
             var screen = new TaskCompletionSource<bool>();
-            var look = InputGuard.FreeIfEmptyAsync(id, _ => screen.Task, TimeSpan.Zero);
+            var look = InputGuard.FreeIfEmptyAsync(id, _ => screen.Task, TimeSpan.Zero, TimeSpan.Zero);
             var before = DateTimeOffset.Now;
             await End(write);
             screen.SetResult(true);
@@ -68,7 +68,7 @@ public class InputGuardWriteTests
             Assert.False(InputGuard.ReleaseDraft(id, key));
             // The time until the next look counts from the end of the write.
             Assert.True(InputGuard.LastUserKey(id) >= before);
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
         }
         finally { InputGuard.Forget(id); }
     }
@@ -86,7 +86,7 @@ public class InputGuardWriteTests
             await End(write, new IOException());
             Assert.True(InputGuard.LastUserKey(id) >= before);
             InputGuard.Write(id, () => throw new InvalidOperationException());
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
         }
         finally { InputGuard.Forget(id); }
     }
@@ -121,9 +121,9 @@ public class InputGuardWriteTests
             var first = await StalledAsync(id, false);
             var second = await StalledAsync(id, false);
             await End(first);
-            Assert.False(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
             await End(second);
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
         }
         finally { InputGuard.Forget(id); }
     }
@@ -143,7 +143,7 @@ public class InputGuardWriteTests
             old = await StalledAsync(id, false);
             InputGuard.Forget(id);
             InputGuard.NoteUser(id, "\u001b[A", at);
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
             await End(old);
         }
         finally { InputGuard.Forget(id); }
@@ -157,9 +157,9 @@ public class InputGuardWriteTests
         {
             var write = await StalledAsync(id, false);
             InputGuard.Restore(id);
-            Assert.False(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
             await End(write);
-            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled));
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, Empty, Settled, Settled));
         }
         finally { InputGuard.Forget(id); }
     }

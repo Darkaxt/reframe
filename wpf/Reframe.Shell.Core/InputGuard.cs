@@ -337,20 +337,20 @@ public static partial class InputGuard
         return changed is not null;
     }
 
-    /// <summary>Lets go a prompt the keys say holds something when <paramref name="emptyOnScreen"/> finds it empty: at once when the
-    /// user's last key is <paramref name="settled"/> ago, else (its client may not have drawn it yet) only when it is still empty then.
-    /// Not when a key was pressed or written meanwhile. True when it was let go; false without a wait when it is seen to hold something.</summary>
-    public static async Task<bool> FreeIfEmptyAsync(string sessionId, Func<string, Task<bool>> emptyOnScreen, TimeSpan settled)
+    /// <summary>How long after the first empty look was answered the second one is asked (<see cref="FreeIfEmptyAsync"/>).</summary>
+    public static readonly TimeSpan LookAgain = TimeSpan.FromSeconds(2);
+
+    /// <summary>Lets go a prompt the keys say holds something when <paramref name="emptyOnScreen"/> finds it empty twice. The host may
+    /// have taken the user's last keys together with the first look, before the client could draw them: its answer only proves that
+    /// the host has them. The second look is asked <paramref name="again"/> (<see cref="LookAgain"/>) after that answer, and not before
+    /// the user's last key is <paramref name="settled"/> ago. Not when a key was pressed or written meanwhile. True when it was let go;
+    /// false without a wait when it is seen to hold something.</summary>
+    public static async Task<bool> FreeIfEmptyAsync(string sessionId, Func<string, Task<bool>> emptyOnScreen, TimeSpan settled, TimeSpan? again = null)
     {
-        if (LastUserKey(sessionId) is not { } key) return false;
-        var early = DateTimeOffset.Now - key < settled;
-        if (!await emptyOnScreen(sessionId)) return false;
-        if (early)
-        {
-            if (key + settled - DateTimeOffset.Now is var left && left > TimeSpan.Zero) await Task.Delay(left);
-            if (LastUserKey(sessionId) != key || !await emptyOnScreen(sessionId)) return false;
-        }
-        return ReleaseDraft(sessionId, key);
+        if (LastUserKey(sessionId) is not { } key || !await emptyOnScreen(sessionId)) return false;
+        var (wait, left) = (again ?? LookAgain, key + settled - DateTimeOffset.Now);
+        await Task.Delay(left > wait ? left : wait);
+        return LastUserKey(sessionId) == key && await emptyOnScreen(sessionId) && ReleaseDraft(sessionId, key);
     }
 
     /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>

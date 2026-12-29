@@ -121,8 +121,8 @@ sealed partial class ShellController
     }
 
     /// <summary>Takes the session's prompt for a message of yours, or tells why not: it holds a text you have not sent, or another
-    /// message is being typed in. At once, but for a prompt seen empty just after your last key: that is looked at again once the key
-    /// is drawn (<see cref="PromptSettled"/>).</summary>
+    /// message is being typed in. At once, but for a prompt the keys say holds something and its screen shows empty: that is
+    /// looked at again <see cref="InputGuard.LookAgain"/> later, and not before your last key is drawn (<see cref="PromptSettled"/>).</summary>
     async Task<(IDisposable? Hold, InputGuard.Blocked Why)> TakePromptAsync(string sessionId)
     {
         var hold = InputGuard.TakeNow(sessionId, out var why);

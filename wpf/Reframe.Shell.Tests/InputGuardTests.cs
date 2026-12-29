@@ -583,7 +583,7 @@ public class InputGuardTests
     }
 
     [Fact]
-    public async Task A_prompt_seen_empty_just_after_a_key_is_looked_at_again()
+    public async Task A_prompt_seen_empty_is_looked_at_again()
     {
         const string id = "o5";
         var settled = TimeSpan.FromMilliseconds(300);
@@ -592,13 +592,16 @@ public class InputGuardTests
             InputGuard.Forget(id);
             InputGuard.NoteUser(id, "\u001b[A", key);
             var looks = 0;
-            var freed = await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(empty(++looks)), settled);
+            var freed = await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(empty(++looks)), settled, TimeSpan.Zero);
             Assert.Equal(!freed, InputGuard.Unsent().Contains(id));
             return (freed, looks);
         }
         try
         {
-            Assert.Equal((true, 1), await Look(DateTimeOffset.Now.AddMinutes(-1), _ => true));
+            Assert.Equal((true, 2), await Look(DateTimeOffset.Now.AddMinutes(-1), _ => true));
+            // The host took the key together with the first look: the client draws it after that.
+            Assert.Equal((false, 2), await Look(DateTimeOffset.Now.AddMinutes(-1), look => look == 1));
+            Assert.Equal((false, 1), await Look(DateTimeOffset.Now.AddMinutes(-1), _ => false));
             Assert.Equal((true, 2), await Look(DateTimeOffset.Now, _ => true));
             // The key was drawn meanwhile; text seen at once is told at once.
             Assert.Equal((false, 2), await Look(DateTimeOffset.Now, look => look == 1));
@@ -609,6 +612,69 @@ public class InputGuardTests
                 InputGuard.NoteUser(id, "\u001b[B", DateTimeOffset.Now.AddSeconds(1));
                 return true;
             }));
+        }
+        finally
+        {
+            InputGuard.Forget(id);
+        }
+    }
+
+    [Fact]
+    public async Task The_second_look_comes_two_seconds_after_the_first_ones_answer()
+    {
+        const string id = "o6";
+        try
+        {
+            InputGuard.NoteUser(id, "\u001b[A", DateTimeOffset.Now.AddMinutes(-1));
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            var looks = 0;
+            TimeSpan answered = default, second = default;
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, async _ =>
+            {
+                if (++looks == 2)
+                {
+                    second = clock.Elapsed;
+                    Assert.Contains(id, InputGuard.Unsent());
+                    return true;
+                }
+                // The answer takes a moment: the time counts from it, not from the question.
+                await Task.Delay(300);
+                answered = clock.Elapsed;
+                return true;
+            }, TimeSpan.Zero));
+            Assert.Equal(2, looks);
+            // A timer may fire a tick early.
+            Assert.True(second - answered > InputGuard.LookAgain - TimeSpan.FromMilliseconds(50), $"{second - answered}");
+        }
+        finally
+        {
+            InputGuard.Forget(id);
+        }
+    }
+
+    [Theory]
+    [InlineData("a key")]
+    [InlineData("a key not written yet")]
+    [InlineData("the process ended")]
+    public async Task Nothing_is_let_go_when_something_happens_between_the_looks(string what)
+    {
+        const string id = "o7";
+        try
+        {
+            InputGuard.NoteUser(id, "\u001b[A", DateTimeOffset.Now.AddMinutes(-1));
+            var looks = 0;
+            var first = new TaskCompletionSource<bool>();
+            var freeing = InputGuard.FreeIfEmptyAsync(id, _ => ++looks == 1 ? first.Task : Task.FromResult(true), TimeSpan.Zero, TimeSpan.FromMilliseconds(300));
+            first.SetResult(true);
+            if (what == "the process ended") InputGuard.Forget(id);
+            else
+            {
+                var keys = InputGuard.NoteUser(id, "\u001b[B");
+                if (what == "a key not written yet") InputGuard.Write(id, () => new TaskCompletionSource().Task, keys);
+            }
+            Assert.False(await freeing);
+            Assert.Equal(1, looks);
+            Assert.Equal(what != "the process ended", InputGuard.Unsent().Contains(id));
         }
         finally
         {

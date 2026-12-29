@@ -54,7 +54,8 @@ sealed partial class ShellController
 
     /// <summary>The keys can say a prompt holds the user's text when it is empty (Up then Down, a digit that answered a
     /// hint): the messages held for it would wait until the user's next Enter. The prompt on the thread's screen
-    /// decides: seen empty, they go in. Also what waits outside the thread's queue (a warning's note, a goal, a rename).</summary>
+    /// decides: seen empty twice (<see cref="InputGuard.FreeIfEmptyAsync"/>), they go in. Also what waits outside the
+    /// thread's queue (a warning's note, a goal, a rename).</summary>
     void CheckHeldPrompts(DateTimeOffset now)
     {
         var held = heldShown.Keys.Union(InputGuard.Awaited()).ToList();
@@ -66,21 +67,21 @@ sealed partial class ShellController
             if (InputGuard.LastUserKey(id) is not { } key || now - key < PromptSettled
                 || promptSeen.TryGetValue(id, out var seen) && seen > key + PromptSettled && now - seen < PromptRecheck) continue;
             promptSeen[id] = now;
-            _ = LetInIfEmptyAsync(id, key);
+            _ = LetInIfEmptyAsync(id);
         }
     }
 
-    async Task LetInIfEmptyAsync(string sessionId, DateTimeOffset key)
+    async Task LetInIfEmptyAsync(string sessionId)
     {
-        if (!await PromptIsEmptyAsync(sessionId) || Quitting || !InputGuard.ReleaseDraft(sessionId, key)) return;
+        if (!await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync, PromptSettled) || Quitting) return;
         TaskLog($"{sessionId}: its prompt is empty on screen: the messages held for it go in");
         LetIn(sessionId);
     }
 
-    /// <summary>Whether the thread's prompt is seen empty on its screen; false when that cannot be told.</summary>
+    /// <summary>Whether the thread's prompt is seen empty on its screen; false when that cannot be told, or the shell quits.</summary>
     async Task<bool> PromptIsEmptyAsync(string sessionId)
     {
-        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return false;
+        if (Quitting || ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return false;
         var view = connection.CreateView(sessionId);
         var screen = new TaskCompletionSource<(string Data, int Rows)>(TaskCreationOptions.RunContinuationsAsynchronously);
         view.Snapshot += (data, _, rows) => screen.TrySetResult((data, rows));
@@ -88,7 +89,7 @@ sealed partial class ShellController
         {
             await view.OpenAsync();
             var (data, rows) = await screen.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            return PromptScreen.IsEmpty(data, rows);
+            return !Quitting && PromptScreen.IsEmpty(data, rows);
         }
         catch (Exception e)
         {
