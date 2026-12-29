@@ -74,11 +74,17 @@ public sealed class DropsCleanupTests : IDisposable
         Assert.True(File.Exists(inInboxPointer));
         Assert.False(File.Exists(old));
 
-        // If a pointer's file cannot be read, delete nothing in that run.
-        var anotherOld = Drop(90);
+        // If a pointer's file is already gone (message was read/pruned), cleanup still runs.
+        var goneOld = Drop(90);
         File.Delete(LongMessages.PointerPath(pointer)!);
-        Assert.Null(await DropsCleanup.RunAsync([pointer], DraftFiles, (_, _) => throw new InvalidOperationException("asked"), Root, Now));
-        Assert.True(File.Exists(anotherOld));
+        Assert.Equal(1, await DropsCleanup.RunAsync([pointer], DraftFiles, Host, Root, Now));
+        Assert.False(File.Exists(goneOld));
+
+        // If a pointer's file exists but cannot be read, delete nothing in that run.
+        var lockedOld = Drop(90);
+        using (File.Open(LongMessages.PointerPath(inboxPointer)!, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Null(await DropsCleanup.RunAsync([inboxPointer], DraftFiles, (_, _) => throw new InvalidOperationException("asked"), Root, Now));
+        Assert.True(File.Exists(lockedOld));
 
         // Reusing an old drop path refreshes its folder write time.
         var reused = Drop(90);

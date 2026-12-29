@@ -32,8 +32,14 @@ public static partial class DropsCleanup
             foreach (var text in texts)
             {
                 foreach (Match m in Drop().Matches(text)) names.Add(m.Groups[1].Value);
-                if (LongMessages.PointerPath(text) is { } pointer)
-                    foreach (Match m in Drop().Matches(File.ReadAllText(pointer))) names.Add(m.Groups[1].Value);
+                if (LongMessages.PointerPath(text) is { } pointer && File.Exists(pointer))
+                {
+                    try
+                    {
+                        foreach (Match m in Drop().Matches(File.ReadAllText(pointer))) names.Add(m.Groups[1].Value);
+                    }
+                    catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { }
+                }
             }
             foreach (var name in names)
                 if (Directory.Exists(Path.Combine(dir, name))) Directory.SetLastWriteTimeUtc(Path.Combine(dir, name), now);

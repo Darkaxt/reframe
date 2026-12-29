@@ -62,10 +62,14 @@ sealed partial class ShellController
             unsent.AddRange(Held.Select(m => m.Text));
             unsent.AddRange(pendingRuns.Values.Select(RunTextOf));
             unsent.AddRange(firstPrompts.Values.Select(p => p.Text ?? ""));
-            unsent.AddRange(State.Sessions.Values.Select(s => s.Launch.InitialPrompt ?? ""));
+            unsent.AddRange(State.Sessions.Values.Where(s => s.Used != true).Select(s => s.Launch.InitialPrompt ?? ""));
             foreach (var id in State.Sessions.Keys.Where(Runs).ToList())
             {
-                if (await ScreenOfAsync(id) is not var (data, rows)) return;
+                if (await ScreenOfAsync(id) is not var (data, rows))
+                {
+                    if (Runs(id)) return;
+                    continue;
+                }
                 unsent.Add(data);
                 if (PromptScreen.TextOf(data, rows) is { Length: > 0 } prompt) unsent.Add(prompt);
             }
