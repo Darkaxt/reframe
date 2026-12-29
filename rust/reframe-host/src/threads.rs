@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use reframe_services::{spawn_plan::proxy_runs, usage};
+use reframe_services::spawn_plan::proxy_runs;
 use serde_json::{json, Value};
 
 use crate::statusline;
