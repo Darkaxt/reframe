@@ -494,13 +494,48 @@ fn an_output_is_found_in_the_clients_own_temporary_folder_also_when_that_is_made
 fn a_refusal_for_the_limit_is_handed_on_from_the_transcript_and_from_agys_stop() {
     let session = Session::new();
     session.hook("SessionStart", json!({ "source": "startup" }));
-    let limits = json!({ "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1 });
-    session
-        .write(json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit", "quotaLimits": limits }));
+    session.write(refused_line());
     let next = || session.refused.recv_timeout(Duration::from_secs(20)).unwrap();
     let line = std::fs::read(session.file()).unwrap();
     assert_eq!(next(), ("t".to_owned(), refusal::in_transcript(&line).unwrap()));
     let error = "Individual quota reached. Resets in 34m42s.";
     session.hook("Stop", json!({ "reframe_agy": true, "error": error }));
     assert_eq!(next().0, "t");
+}
+
+#[test]
+fn what_the_client_writes_before_its_start_is_worked_in_is_not_skipped() {
+    let mut session = Session::new();
+    // The follower comes to the start only after the lines below.
+    let (tells, received) = channel();
+    session.running.tells = tells;
+    session.write(answer(background("old")));
+    session.hook("SessionStart", json!({ "source": "resume" }));
+    session.write(answer(background("b1")));
+    session.write(answer(background("b2")));
+    let end = ended("b1", "completed", "x");
+    session.write(json!({ "type": "queue-operation", "operation": "enqueue", "content": end }));
+    session.write(refused_line());
+    let (tell, told) = channel();
+    let (refuse, refused) = channel();
+    let tellers = Tellers {
+        told: Box::new(move |list| drop(tell.send(list))),
+        refused: Box::new(move |thread, _| drop(refuse.send(thread.to_owned()))),
+    };
+    let follower = Follower::new(Arc::default(), Lists::default(), tellers, 0);
+    std::thread::spawn(move || follower.follow(&received));
+    session.told = told;
+    assert!(session.next().is_empty(), "the start itself");
+    assert_eq!(session.next(), ["b2"]);
+    let wait = Duration::from_secs(20);
+    assert_eq!(refused.recv_timeout(wait).unwrap(), "t");
+    // Its last lines, written just before the process ends.
+    session.write(refused_line());
+    session.running.gone("t");
+    assert_eq!(refused.recv_timeout(wait).unwrap(), "t");
+}
+
+fn refused_line() -> Value {
+    let limits = json!({ "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1 });
+    json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit", "quotaLimits": limits })
 }

@@ -83,6 +83,9 @@ impl Running {
         let began =
             event == "SessionStart" && (agy || matches!(payload["source"].as_str(), Some("startup" | "resume")));
         let file = payload["transcript_path"].as_str().filter(|path| !path.is_empty());
+        // Asked for here, before the client goes on: the follower may come to it only after the client's next lines.
+        let length = |path| std::fs::metadata(path).map_or(0, |m| m.len());
+        let began = began.then(|| file.map_or(u64::MAX, length));
         let at_ms = crate::tasks::now_ms();
         self.tell(Tell::Saw(Saw {
             thread: thread.to_owned(),
