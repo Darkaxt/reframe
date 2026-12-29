@@ -34,12 +34,12 @@ public class QuotaFeedTests
     public void An_announced_reset_is_pending_until_it_passes_or_a_reset_comes()
     {
         var announced = new FeedItem("codex", false, "ChatGPT reset announced", null, 1_000, "Tomorrow by 4pm PST", "announced", 50_000);
-        Assert.Equal(50_000.0, Quota.PendingReset([announced], 2_000));
-        Assert.Null(Quota.PendingReset([announced], 50_000));
-        Assert.Null(Quota.PendingReset([announced, new FeedItem("codex", false, "ChatGPT limits reset", null, 3_000, null, "reset")], 4_000));
+        Assert.Equal(50_000.0, Quota.PendingReset([announced], [], 2_000));
+        Assert.Null(Quota.PendingReset([announced], [], 50_000));
+        Assert.Null(Quota.PendingReset([announced, new FeedItem("codex", false, "ChatGPT limits reset", null, 3_000, null, "reset")], [], 4_000));
         // A reset before the announcement does not count; an announcement without a time is never pending.
-        Assert.Equal(50_000.0, Quota.PendingReset([announced, new FeedItem("codex", false, "older reset", null, 500, null, "reset")], 2_000));
-        Assert.Null(Quota.PendingReset([announced with { ExpectedAt = null }], 2_000));
+        Assert.Equal(50_000.0, Quota.PendingReset([announced, new FeedItem("codex", false, "older reset", null, 500, null, "reset")], [], 2_000));
+        Assert.Null(Quota.PendingReset([announced with { ExpectedAt = null }], [], 2_000));
         var feed = Quota.ParseFeed(Usage("""[ { "provider": "codex", "kind": "announced", "title": "t", "publishedAt": 1, "expectedAt": 2 } ]"""))!;
         Assert.Equal("announced", feed[0].Kind);
         Assert.Equal(2_000.0, feed[0].ExpectedAt);
@@ -93,12 +93,39 @@ public class QuotaFeedTests
         // A newer published reset classed as other news retires both an announcement and an earlier reset, unless future-dated (#893).
         var newsReset = Item("other", now - 10 * 60_000, "Holiday Gemini quota reset");
         Assert.True(Quota.Spent(ahead, [ahead, newsReset], [], now));
-        Assert.Null(Quota.PendingReset([ahead, newsReset], now));
+        Assert.Null(Quota.PendingReset([ahead, newsReset], [], now));
         Assert.True(Quota.Spent(older, [older, newsReset], [], now));
         var futureReset = Item("other", now + 10 * 60_000, "Holiday Gemini quota reset");
         Assert.False(Quota.Spent(ahead, [ahead, futureReset], [], now));
-        Assert.Equal(ahead.ExpectedAt, Quota.PendingReset([ahead, futureReset], now));
+        Assert.Equal(ahead.ExpectedAt, Quota.PendingReset([ahead, futureReset], [], now));
         Assert.False(Quota.Spent(older, [older, futureReset], [], now));
+    }
+
+    [Fact]
+    public void An_announced_reset_arrives_when_its_weekly_window_starts_early()
+    {
+        const double hour = 3_600_000, week = 7 * 24 * hour;
+        var announced = new FeedItem("codex", false, "ChatGPT reset announced", null, 1798499028_000d, null, "announced", 1798502400_000d);
+        const double now = 1798501000_000d;
+        // Live case: weekly window runs to 1799105531 (started at 1798500731, 28 min before expectedAt).
+        QuotaWindow[] earlyWindow = [new("codex:10080", 10080, 1, 1799105531_000d)];
+        Assert.True(Quota.Spent(announced, [announced], earlyWindow, now));
+        Assert.Null(Quota.PendingReset([announced], earlyWindow, now));
+
+        // Window started before the announcement: still pending.
+        QuotaWindow[] beforeAnnouncement = [new("codex:10080", 10080, 40, (1798499028_000d - 60_000) + week)];
+        Assert.False(Quota.Spent(announced, [announced], beforeAnnouncement, now));
+        Assert.Equal(announced.ExpectedAt, Quota.PendingReset([announced], beforeAnnouncement, now));
+
+        // Ordinary rollover after publication but more than 2 hours before expectedAt: still pending.
+        var farExpected = announced with { ExpectedAt = announced.PublishedAt + 6 * hour };
+        QuotaWindow[] earlyRollover = [new("codex:10080", 10080, 1, (announced.PublishedAt + hour) + week)];
+        Assert.False(Quota.Spent(farExpected, [farExpected], earlyRollover, now));
+        Assert.Equal(farExpected.ExpectedAt, Quota.PendingReset([farExpected], earlyRollover, now));
+
+        // No weekly window: still pending.
+        Assert.False(Quota.Spent(announced, [announced], [], now));
+        Assert.Equal(announced.ExpectedAt, Quota.PendingReset([announced], [], now));
     }
 
     [Fact]

@@ -65,7 +65,7 @@ sealed class QuotaPanel : Border
 
         IEnumerable<FeedItem> Items(ProviderQuota quota) => feed.Where(f => Quota.FeedSource(f, shown.Select(q => q.Source)) == quota.Source);
         bool Spent(FeedItem item, ProviderQuota quota) => Quota.Spent(item, Items(quota), quota.Windows, now);
-        double? Pending(ProviderQuota quota) => Quota.PendingReset(Items(quota), now);
+        double? Pending(ProviderQuota quota) => Quota.PendingReset(Items(quota), quota.Windows, now);
     }
 
     /// <summary>A feed line's mark: a Segoe Fluent glyph a little smaller than the text, then a space.</summary>
