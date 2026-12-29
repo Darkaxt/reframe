@@ -12,7 +12,10 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::quota::{self, SeatStatus};
+use crate::sign_in;
 use crate::tasks::Tasks;
+
+mod failed;
 
 const EFFORT: &str = "high";
 pub const LEDGER: &str = "audits.jsonl";
@@ -65,7 +68,7 @@ pub fn tool() -> Value {
             for <id>`, and Reframe records it with the whole report. Follow-up rounds go to the same thread with message_thread. \
             With status: true, nothing is started: the project's last request, its latest verdict with the whole report and \
             the last authorized commit are returned; add wait: true and the call waits (up to 25 minutes, then call again) \
-            until a verdict you were not given yet is there. Get each round's verdict that way rather than waiting for the \
+            until a verdict you were not given yet is there, or the auditor stopped on an error. Get each round's verdict that way rather than waiting for the \
             message.",
         "inputSchema": {
             "type": "object",
@@ -406,6 +409,7 @@ fn status(
     wait: bool,
     limit: std::time::Duration,
     cancelled: &dyn Fn() -> bool,
+    quota: &mut dyn FnMut() -> Result<Value, String>,
     now_ms: i64,
 ) -> (String, Option<Value>) {
     let start = std::time::Instant::now();
@@ -423,7 +427,18 @@ fn status(
         let waits_for_auditor = last.is_some_and(|(r, _)| matches!(field(r, "decision"), "launch" | "wake"));
         let verdict = last.and_then(|(_, v)| v.as_ref());
         let unread = verdict.filter(|v| !was_read(&entries, v, manager));
-        if !wait || unread.is_some() || !waits_for_auditor || start.elapsed() >= limit || cancelled() {
+        // Its auditor stands at an error: nothing comes by waiting.
+        let threads = read_threads(dir).unwrap_or_default();
+        let failed = last
+            .filter(|_| waits_for_auditor && unread.is_none())
+            .and_then(|(request, verdict)| failed::auditor(&threads, request, verdict.as_ref()));
+        if !wait
+            || unread.is_some()
+            || failed.is_some()
+            || !waits_for_auditor
+            || start.elapsed() >= limit
+            || cancelled()
+        {
             let (report, report_error) = match verdict.and_then(|v| v["report"].as_str()) {
                 Some(file) => match std::fs::read_to_string(file) {
                     Ok(text) => (Some(text), None),
@@ -443,6 +458,10 @@ fn status(
                     "A new verdict. The same report may also come to you as a message: it is not another verdict."
                         .to_owned()
                 }
+                (None, _) if failed.is_some() => failed.map_or_else(String::new, |auditor| {
+                    let reading = quota().map(|reading| sign_in::marked(dir, reading));
+                    failed::note(auditor, reading, now_ms as f64 / 1_000.0)
+                }),
                 (None, _) if wait && waits_for_auditor => format!(
                     "No new verdict in {} minutes: the audit still runs. Call request_audit with status and wait again.",
                     limit.as_secs() / 60
@@ -464,6 +483,7 @@ fn status(
                 "report": report,
                 "reportError": report_error,
                 "new": unread.is_some(),
+                "auditorError": failed.map(failed::told),
                 "note": note,
                 "lastAuthorized": last_authorized(&past),
             })
@@ -489,6 +509,7 @@ pub fn wait_status(
     tasks: &Tasks,
     arguments: &Value,
     cancelled: &dyn Fn() -> bool,
+    quota: &mut dyn FnMut() -> Result<Value, String>,
     now_ms: i64,
 ) -> Result<(String, Option<Value>), String> {
     let project = arguments
@@ -516,6 +537,7 @@ pub fn wait_status(
         true,
         WAIT_LIMIT,
         cancelled,
+        quota,
         now_ms,
     ))
 }
@@ -683,7 +705,16 @@ pub fn request(
     let past = history(&entries, project, &tasks.session_id);
     if arguments.get("status").and_then(Value::as_bool) == Some(true) {
         let wait = arguments.get("wait").and_then(Value::as_bool) == Some(true);
-        let (answer, receipt) = status(&dir, project, &tasks.session_id, wait, WAIT_LIMIT, &|| false, now_ms);
+        let (answer, receipt) = status(
+            &dir,
+            project,
+            &tasks.session_id,
+            wait,
+            WAIT_LIMIT,
+            &|| false,
+            quota,
+            now_ms,
+        );
         if let Some(receipt) = receipt {
             append(&dir, &receipt).map_err(|e| format!("The audit ledger could not be written ({e}): call again."))?;
         }
@@ -716,6 +747,7 @@ pub fn request(
             "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit again; if it keeps failing, check that the Codex CLI is installed and signed in."
         )
     })?;
+    let reading = sign_in::marked(&dir, reading);
     let providers = quota::providers(&reading);
     let statuses: Vec<SeatStatus> = SEATS
         .iter()
@@ -758,7 +790,8 @@ pub fn request(
         })
     };
     let task_name = format!("Audit {project}");
-    let Some(choice) = quota::choose_seat(&statuses) else {
+    let other = failed::other_seat(&threads, past.last(), &statuses);
+    let Some(choice) = other.or_else(|| quota::choose_seat(&statuses)) else {
         if tasks.has_pending(&task_name) {
             record("pending", None, None)?;
             return Ok(format!(
@@ -795,6 +828,9 @@ pub fn request(
         seat.label,
         quota::format_left(statuses[choice].weekly.unwrap_or(0.0))
     );
+    if other.is_some() {
+        reason.push_str(", and the auditor on the other seat stopped on an error");
+    }
     if statuses[choice].credited {
         reason.push_str(
             ", below its quota floor: it runs on the reset credit, so tell the owner this audit may need a reset if the \

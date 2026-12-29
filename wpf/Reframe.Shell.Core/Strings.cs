@@ -121,6 +121,7 @@ public static class Strings
         ["title.waiting"] = "Reframe – {n} sessions need you",
         ["notify.done"] = "{label} is done",
         ["notify.doneBody"] = "Claude finished responding.",
+        ["notify.failed"] = "{label} stopped on an error",
         ["notify.waiting"] = "{label} needs you",
         ["notify.waitingBody"] = "Claude is waiting for your input.",
         ["tray.window"] = "Window {n}",

@@ -28,6 +28,7 @@ sealed partial class ShellController
         foreach (var target in matches.Take(3))
         {
             var state = Runs(target.Id) ? StatusOf(target.Id) : "ended";
+            if (TurnFailureOf(target.Id) is { } failed) state += $", its last turn ended in an error: {failed.Text}";
             var head = $"## \"{name}\" [{target.Id[..6]}] ({ToolProvider(target)}{(target.Launch.Model is { Length: > 0 } m ? " " + m : "")}, {state}, folder {target.Cwd})";
             var (file, digest) = await DigestAsync(target, turns);
             parts.Add(file is null ? $"{head}\n{digest}" : $"{head}\nTranscript: {file}\n\n{digest}");

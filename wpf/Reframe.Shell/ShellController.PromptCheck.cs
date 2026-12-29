@@ -25,6 +25,7 @@ sealed partial class ShellController
     /// <summary>Until the limit of its provider resets, a thread takes only commands.</summary>
     Typed? Limited(string sessionId, string text, bool requeue)
     {
+        if (SignedOut(sessionId, text, requeue) is { } signedOut) return signedOut;
         if (text.StartsWith('/') || turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not { } until) return null;
         return Kept(sessionId, text, requeue, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
     }
@@ -154,7 +155,7 @@ sealed partial class ShellController
         {
             System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit, without a time ({error})");
             toasts?.Show(id, $"Usage limit reached: {record.Name}", "When it resets was not told.");
-            if (opener is not null) _ = TypeIntoAsync(opener, GeminiTurnErrors.NoTime(record.Name ?? id, error));
+            if (opener is not null && FirstTold(id, opener)) _ = TypeIntoAsync(opener, GeminiTurnErrors.NoTime(record.Name ?? id, error));
             return;
         }
         System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit; it goes on at {until.LocalDateTime:ddd HH:mm}");

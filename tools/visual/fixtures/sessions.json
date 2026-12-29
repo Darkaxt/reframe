@@ -7,6 +7,7 @@
       "name": "checkout-fix",
       "project": "webshop",
       "status": "idle",
+      "turnError": { "text": "API Error: 500 Internal server error. This is a server-side issue, usually temporary." },
       "usedSecondsAgo": 40,
       "work": [
         { "kind": "shell", "command": "WATCHDOG_ID=1a2b3c4d true; cd /c/projects/webshop && sh -c 'npm run e2e'", "minutesAgo": 14 },

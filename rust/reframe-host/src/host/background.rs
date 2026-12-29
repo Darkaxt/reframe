@@ -51,10 +51,13 @@ pub(super) fn hook(session: &mut Session, message: &HookMessage) -> Option<Updat
         session.heard = message.heard;
     }
     let works = listed.is_some_and(|list| list.iter().any(running::goes_on));
-    session
-        .tracker
-        .as_mut()?
-        .hook_with(&message.event, &message.payload, works, tool_shells)
+    session.tracker.as_mut()?.hook_with(
+        &message.event,
+        &message.payload,
+        message.at_ms as f64,
+        works,
+        tool_shells,
+    )
 }
 
 impl Host {

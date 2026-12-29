@@ -5,7 +5,7 @@ namespace Reframe.Shell.Core;
 /// <summary>A session's status from the host's <c>sessions</c> service (<c>sessions.status</c> / <c>list</c>).
 /// <c>Revision</c> is the host's status revision of the change (null from hosts before 0.10.1-claudegpt.25).</summary>
 public sealed record SessionStatus(string SessionId, int Instance, string Status, string? Name, string? ClaudeSessionId,
-    string? Cwd, string? Notify, long? Revision = null)
+    string? Cwd, string? Notify, long? Revision = null, TurnFailure? Error = null)
 {
     public static SessionStatus From(JsonNode node)
     {
@@ -15,7 +15,7 @@ public sealed record SessionStatus(string SessionId, int Instance, string Status
         if (status == "idle" && (bool?)node["background"] == true) status = "background";
         return new SessionStatus((string)node["sessionId"]!, (int?)node["instance"] ?? 0, status,
             (string?)registry?["name"], (string?)node["claudeSessionId"] ?? (string?)registry?["sessionId"],
-            (string?)registry?["cwd"], (string?)node["notify"], (long?)node["revision"]);
+            (string?)registry?["cwd"], (string?)node["notify"], (long?)node["revision"], TurnFailure.From(node["turnError"]));
     }
 }
 
