@@ -68,7 +68,7 @@ public sealed partial record SentText(string Text, int Images = 0)
     {
         if (Text.Length == 0) return false;
         if (Images == 0 && LongLineMark().Match(text) is { Success: true } line) return int.TryParse(line.Groups[1].Value, out var length) && Math.Abs(length - Text.Length) <= breaks + 2;
-        if ( !shown.StartsWith(new string(Picture, Images), StringComparison.Ordinal) || PasteMark().Match(shown[Images..]) is not { Success: true } mark) return false;
+        if (!shown.StartsWith(new string(Picture, Images), StringComparison.Ordinal) || PasteMark().Match(shown[Images..]) is not { Success: true } mark) return false;
         if (!mark.Groups[1].Success) return breaks == 0;
         return int.TryParse(mark.Groups[1].Value, out var lines) && lines - breaks is 0 or 1;
     }
