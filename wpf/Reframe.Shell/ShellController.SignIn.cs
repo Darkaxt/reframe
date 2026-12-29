@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO;
+using System.Windows.Threading;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
@@ -15,6 +16,7 @@ sealed partial class ShellController
     FileSystemWatcher? loginHistoryWatcher;
     long loginHistoryOffset;
     bool loginHistoryReading, loginHistoryAgain;
+    DispatcherTimer? signInHoldExpiryTimer;
 
     public ProviderSignInState ChatGptSignInState =>
         ProviderSignIn.ChatGpt(ProxyState, ProxySignedIn, ProxyBusy, ProxyControllable, signInHold.Holds(DateTimeOffset.Now));
@@ -58,6 +60,7 @@ sealed partial class ShellController
         if (now is not { } told) return;
         var wasHolding = geminiSignInHold.Holds(DateTimeOffset.Now);
         geminiSignInHold.Checked(told, DateTimeOffset.Now);
+        ScheduleSignInHoldExpiry();
         if (geminiSignInHold.Holds(DateTimeOffset.Now) != wasHolding)
         {
             Trace.WriteLine($"signin: Gemini {(told ? "signed in" : "signed out")}");
@@ -104,6 +107,7 @@ sealed partial class ShellController
                 var status = await Task.Run(() => ProviderSignIn.CheckAgyStatus(exe, TimeSpan.FromSeconds(15)));
                 if (status is { } told) geminiSignInHold.Checked(told, DateTimeOffset.Now);
             }
+            ScheduleSignInHoldExpiry();
             ProxyChanged?.Invoke();
         }
         if (geminiSignInHold.Holds(DateTimeOffset.Now))
@@ -176,7 +180,41 @@ sealed partial class ShellController
     {
         loginHistoryWatcher?.Dispose();
         loginHistoryWatcher = null;
+        signInHoldExpiryTimer?.Stop();
+        signInHoldExpiryTimer = null;
     }
+
+    /// <summary>Sets a single one-shot timer for the earliest temporary sign-in hold expiry (ChatGPT or Gemini), so the
+    /// UI redraws and the /login watcher stops as soon as the hold runs out.</summary>
+    void ScheduleSignInHoldExpiry()
+    {
+        signInHoldExpiryTimer?.Stop();
+        signInHoldExpiryTimer = null;
+        if (Fixture is not null) return;
+        var next = EarliestExpiry(signInHold.ExpiresAt, geminiSignInHold.ExpiresAt);
+        if (next is not { } at) return;
+        var delay = at - DateTimeOffset.Now;
+        if (delay < TimeSpan.FromMilliseconds(50)) delay = TimeSpan.FromMilliseconds(50);
+        var timer = new DispatcherTimer { Interval = delay };
+        timer.Tick += (_, _) =>
+        {
+            timer.Stop();
+            if (ReferenceEquals(signInHoldExpiryTimer, timer)) signInHoldExpiryTimer = null;
+            SyncLoginWatch();
+            ProxyChanged?.Invoke();
+            ScheduleSignInHoldExpiry();
+        };
+        signInHoldExpiryTimer = timer;
+        timer.Start();
+    }
+
+    static DateTimeOffset? EarliestExpiry(DateTimeOffset? a, DateTimeOffset? b) => (a, b) switch
+    {
+        ({ } x, { } y) => x <= y ? x : y,
+        ({ } x, null) => x,
+        (null, { } y) => y,
+        _ => null,
+    };
 
     /// <summary>Runs on the UI thread (single owner of <see cref="loginHistoryOffset"/> and <see cref="State"/>),
     /// while the file read itself runs off the UI thread.</summary>

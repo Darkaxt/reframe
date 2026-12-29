@@ -215,7 +215,11 @@ sealed partial class ShellController
         signInCheckedAt = DateTimeOffset.Now;
         if (ProxyExe is not { } exe) return;
         var now = await Task.Run(() => ProxySignIn.Status(exe, TimeSpan.FromSeconds(20)));
-        if (now is { } told) signInHold.Checked(told, DateTimeOffset.Now);
+        if (now is { } told)
+        {
+            signInHold.Checked(told, DateTimeOffset.Now);
+            ScheduleSignInHoldExpiry();
+        }
         if (now is null || now == signedIn) return;
         var was = signedIn;
         signedIn = now;
@@ -281,6 +285,7 @@ sealed partial class ShellController
         }
         await CheckSignInAsync();
         if (signedIn == true) signInHold.Over();
+        ScheduleSignInHoldExpiry();
         SyncLoginWatch();
         ProxyChanged?.Invoke();
         if (signedIn != true) toasts?.Show(ProviderSignIn.SignInToastAction, "ChatGPT not signed in", "The proxy still says it is not signed in. Click here or the ChatGPT button at the top right to try again.");

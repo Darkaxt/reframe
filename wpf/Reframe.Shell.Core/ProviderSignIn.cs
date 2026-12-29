@@ -169,6 +169,7 @@ public static class ProviderSignIn
             if (n == 0) break;
             read += n;
         }
+        if (read == 0) return ([], offset);
         var lastNewline = Array.LastIndexOf(buffer, (byte)'\n', read - 1);
         if (lastNewline < 0) return ([], offset);
         var completeLength = lastNewline + 1;

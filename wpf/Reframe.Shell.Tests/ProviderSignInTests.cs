@@ -106,6 +106,54 @@ public class ProviderSignInTests
         }
     }
 
+    [Fact]
+    public void Claude_hold_stays_past_doubt_until_a_good_turn()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var hold = new SignInHold();
+        hold.Refused(now, certain: true);
+
+        Assert.Null(hold.ExpiresAt);
+        var elevenMinutesLater = now + TimeSpan.FromMinutes(11);
+        Assert.True(hold.Holds(elevenMinutesLater));
+        Assert.True(ProviderSignIn.Simple("anthropic", hold.Holds(elevenMinutesLater) ? false : null, false, true).ShowsButton);
+
+        hold.Over();
+        Assert.False(hold.Holds(elevenMinutesLater));
+        Assert.False(ProviderSignIn.Simple("anthropic", hold.Holds(elevenMinutesLater) ? false : null, false, true).ShowsButton);
+    }
+
+    [Fact]
+    public void Gemini_hold_handles_signed_out_no_answer_and_signed_in()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var elevenMinutesLater = now + TimeSpan.FromMinutes(11);
+
+        // 1. agy login --status says signed out: holds past 10 minutes until cleared.
+        var confirmedOut = new SignInHold();
+        confirmedOut.Refused(now);
+        confirmedOut.Checked(false, now);
+        Assert.Null(confirmedOut.ExpiresAt);
+        Assert.True(confirmedOut.Holds(elevenMinutesLater));
+        confirmedOut.Over();
+        Assert.False(confirmedOut.Holds(elevenMinutesLater));
+
+        // 2. agy login --status gives no answer: holds for 10 minutes, then expires.
+        var noAnswer = new SignInHold();
+        noAnswer.Refused(now);
+        Assert.Equal(now + SignInHold.Doubt, noAnswer.ExpiresAt);
+        Assert.True(noAnswer.Holds(now + TimeSpan.FromMinutes(9)));
+        Assert.False(noAnswer.Holds(elevenMinutesLater));
+
+        // 3. agy login --status says signed in: still holds for 10 minutes (Doubt), then expires.
+        var saysIn = new SignInHold();
+        saysIn.Refused(now);
+        saysIn.Checked(true, now);
+        Assert.Equal(now + SignInHold.Doubt, saysIn.ExpiresAt);
+        Assert.True(saysIn.Holds(now + TimeSpan.FromMinutes(9)));
+        Assert.False(saysIn.Holds(elevenMinutesLater));
+    }
+
     [Theory]
     [InlineData("anthropic")]
     [InlineData("gemini")]

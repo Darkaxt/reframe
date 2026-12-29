@@ -55,8 +55,17 @@ public sealed class SignInHold
 
     public bool Holds(DateTimeOffset now) => lostAt is { } at && (seenOut || now - at < Doubt);
 
-    /// <summary>A thread's turn was refused for it.</summary>
-    public void Refused(DateTimeOffset now) => lostAt = now;
+    /// <summary>When a temporary hold (not yet confirmed signed out) expires on its own, or null when it holds until
+    /// cleared or is not held.</summary>
+    public DateTimeOffset? ExpiresAt => lostAt is { } at && !seenOut ? at + Doubt : null;
+
+    /// <summary>A thread's turn was refused for it. When <paramref name="certain"/> is true (no separate status check
+    /// follows), the hold stays until a turn ends well or sign-in succeeds.</summary>
+    public void Refused(DateTimeOffset now, bool certain = false)
+    {
+        lostAt = now;
+        if (certain) seenOut = true;
+    }
 
     /// <summary>What a check of the proxy said.</summary>
     public void Checked(bool signedIn, DateTimeOffset now)

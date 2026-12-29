@@ -29,18 +29,20 @@ sealed partial class ShellController
                 if (provider == "chatgpt")
                 {
                     signInHold.Refused(DateTimeOffset.Now);
+                    ScheduleSignInHoldExpiry();
                     SyncLoginWatch();
                     ProxyChanged?.Invoke();
                     if (proxy.State == Core.ProxyState.Up) _ = CheckSignInAsync();
                 }
                 else if (provider == "anthropic")
                 {
-                    claudeSignInHold.Refused(DateTimeOffset.Now);
+                    claudeSignInHold.Refused(DateTimeOffset.Now, certain: true);
                     ProxyChanged?.Invoke();
                 }
                 else if (provider == "gemini")
                 {
                     geminiSignInHold.Refused(DateTimeOffset.Now);
+                    ScheduleSignInHoldExpiry();
                     ProxyChanged?.Invoke();
                     _ = CheckGeminiSignInAsync();
                 }
@@ -54,6 +56,7 @@ sealed partial class ShellController
                 {
                     var held = signInHold.Holds(DateTimeOffset.Now);
                     signInHold.Over();
+                    ScheduleSignInHoldExpiry();
                     if (held)
                     {
                         SyncLoginWatch();
@@ -68,6 +71,7 @@ sealed partial class ShellController
                 else if (provider == "gemini" && geminiSignInHold.Holds(DateTimeOffset.Now))
                 {
                     geminiSignInHold.Over();
+                    ScheduleSignInHoldExpiry();
                     ProxyChanged?.Invoke();
                 }
             }
