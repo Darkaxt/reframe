@@ -544,7 +544,8 @@ fn the_brief_of_every_audit_tells_who_committed_what() {
     git(&["commit", "-q", "--allow-empty", "-m", "work"]);
     let head = git(&["rev-parse", "HEAD"]);
     // The thread that made it is gone from the list since.
-    let entry = json!({ "time": 1, "commit": head, "operation": "commit", "lines": { "product": [12, 3] },
+    let now = crate::tasks::now_ms() / 1_000;
+    let entry = json!({ "time": now, "commit": head, "operation": "commit", "lines": { "product": [12, 3] },
         "threads": [{ "thread": "w9", "name": "Gone", "role": "worker", "manager": "m1" }] });
     std::fs::write(dir.join("commits.jsonl"), format!("{entry}\n")).unwrap();
     let list = |more: Value| {
