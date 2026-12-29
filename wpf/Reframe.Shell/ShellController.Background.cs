@@ -14,6 +14,10 @@ sealed partial class ShellController
     DispatcherTimer? backgroundTimer;
     bool readingBackground;
 
+    /// <summary>The background work's label and start time (UTC) for a background thread, or null.</summary>
+    public (string Label, DateTime Since)? BackgroundWorkOf(string sessionId) =>
+        StatusOf(sessionId) == "background" && backgroundWork.TryGetValue(sessionId, out var work) ? work : null;
+
     /// <summary>The tile's and row's text for a background thread ("Background: python x.py · 14 min") and its full
     /// label, or null.</summary>
     public (string Text, string Label)? BackgroundTextOf(string sessionId)

@@ -58,6 +58,8 @@ public class ChatPicturesTests
     // A column of 736 and of 860, beside the box's margins.
     [InlineData("cards", 907, 1000, "comfortable")]
     [InlineData("opened", 907, 1200, "comfortable")]
+    [InlineData("threads", 907, 1000, "comfortable")]
+    [InlineData("threads-narrow", 390, 900, "comfortable")]
     public void It_can_be_drawn(string name, int width, int height, string column)
     {
         using var file = Transcript();
@@ -67,6 +69,14 @@ public class ChatPicturesTests
             {
                 Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader",
                 Status = () => name == "cards" ? "waiting" : "busy", Model = () => new("Opus 5.6 · medium"), Width = () => ChatWidths.Parse(column),
+                WorkingThreads = () => name.StartsWith("threads", StringComparison.Ordinal) ?
+                [
+                    new WorkingThread("w1", "Search", "Auditor", "waiting", "anthropic", 500, "c1"),
+                    new WorkingThread("w2", "Parser", null, "busy", "chatgpt", 400, "c2"),
+                    new WorkingThread("w3", "Builder", null, "background", "anthropic", 300, "c3", "dotnet test", DateTime.UtcNow.AddMinutes(-2)),
+                    new WorkingThread("w4", "Reviewer", null, "starting", "gemini", 200, "c4"),
+                    new WorkingThread("w5", "Docs", null, "busy", "anthropic", 100, "c5"),
+                ] : [],
             };
             if (name == "cards")
             {

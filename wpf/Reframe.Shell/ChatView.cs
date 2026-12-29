@@ -75,7 +75,8 @@ sealed partial class ChatView : Border
         Background = B("terminalBrush");
         var layout = new DockPanel();
         composer = BuildComposer();
-        foreach (var bottom in new FrameworkElement[] { composer, cards })
+        InitThreads();
+        foreach (var bottom in new FrameworkElement[] { composer, workingThreads, cards })
         {
             DockPanel.SetDock(bottom, Dock.Bottom);
             layout.Children.Add(bottom);
@@ -225,9 +226,11 @@ sealed partial class ChatView : Border
         return path = string.IsNullOrEmpty(pathFor) ? null : (Locate ?? FileOfConversation)(pathFor);
     }
 
-    string? FileOfConversation(string id)
+    string? FileOfConversation(string id) => FileOfConversation(id, thread.Gemini);
+
+    internal static string? FileOfConversation(string id, bool gemini)
     {
-        if (thread.Gemini) return Antigravity.TranscriptFile(id);
+        if (gemini) return Antigravity.TranscriptFile(id);
         try
         {
             var projects = Path.Combine(ClaudeRegistry.Home(), "projects");
@@ -393,6 +396,7 @@ sealed partial class ChatView : Border
         stopButton.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
         sendButton.Visibility = working ? Visibility.Collapsed : Visibility.Visible;
         ShowWorking();
+        ShowThreads();
         SetText(titleText, thread.Title());
         ShowChips();
         ShowWidth();
@@ -440,7 +444,7 @@ sealed partial class ChatView : Border
         if (!working) return;
         var turn = turns.Count > 0 ? turns[^1] : null;
         var time = At(turn?.Ask?.Timestamp) is { } since && DateTimeOffset.Now - since is { Ticks: > 0 } took ? Span(took) : null;
-        var step = turn is null ? null : turn.Calls.LastOrDefault(c => c.IsPending) is { } call ? Verb(call) : turn.Steps.LastOrDefault() is ThinkingItem && turn.Answer.Count == 0 ? "Thinking" : null;
+        var step = WorkingThreads.CurrentAction(turn);
         SetText(workingLine, string.Join(" · ", new[] { "Working", time, step }.OfType<string>()));
     }
 
@@ -456,6 +460,6 @@ sealed partial class ChatView : Border
         var width = thread.Width().Pixels();
         if (rows.MaxWidth == width) return;
         rows.MaxWidth = width;
-        cards.MaxWidth = composer.MaxWidth = width;
+        cards.MaxWidth = workingThreads.MaxWidth = composer.MaxWidth = width;
     }
 }

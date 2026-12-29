@@ -369,6 +369,7 @@ public partial class MainWindow : Window
     public void HostStatusChanged(string sessionId)
     {
         UpdateTileStatus(sessionId);
+        NotifyChatThreads();
         RequestRefresh();
     }
 
@@ -376,8 +377,14 @@ public partial class MainWindow : Window
     public void BackgroundWorkChanged(IReadOnlyList<string> sessionIds)
     {
         foreach (var id in sessionIds) UpdateTileStatus(id);
+        NotifyChatThreads();
         // Only the text changed: set in place, the rows are not built again (a status change refreshes the list itself).
         sidebar.UpdateBackground();
+    }
+
+    void NotifyChatThreads()
+    {
+        foreach (var tile in tiles.Values) tile.Chat?.Invoke()?.ThreadsChanged();
     }
 
     /// <summary>What the sessions use now (<c>monitor.sample</c>): each tile's meters; a tile not in it shows none.</summary>

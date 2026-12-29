@@ -15,6 +15,11 @@ public partial class MainWindow
         foreach (var tile in tiles.Values) tile.SetChat?.Invoke(show);
     }
 
+    public void ShowChatThreadsFolded()
+    {
+        foreach (var tile in tiles.Values) tile.Chat?.Invoke()?.ThreadsChanged();
+    }
+
     (Action<bool> Show, Func<ChatView?> Chat, Button Toggle) ChatOf(string sessionId, TerminalControl control, HostTerminalConnection terminal, FrameworkElement terminalHost, Grid content)
     {
         ChatView? chat = null;
@@ -102,6 +107,13 @@ public partial class MainWindow
             },
             WrapCode = () => state.Preferences.WrapCode,
             Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
+            WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.StatusOf, shell.BackgroundWorkOf),
+            ShowThread = id =>
+            {
+                if (!shell.FocusExistingWindow(WindowId, id)) ShowSession(id);
+            },
+            ThreadsFolded = () => state.Preferences.ChatThreadsFolded,
+            SetThreadsFolded = shell.SetChatThreadsFolded,
         };
     }
 }

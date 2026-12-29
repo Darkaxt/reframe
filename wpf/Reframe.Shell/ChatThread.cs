@@ -42,6 +42,12 @@ sealed class ChatThread
     public Action<string, bool> Fork { get; init; } = (_, _) => { };
     public Func<bool> WrapCode { get; init; } = () => true;
     public Func<ChatWidth> Width { get; init; } = () => ChatWidth.Comfortable;
+    /// <summary>Descendant threads currently at work, in display order.</summary>
+    public Func<IReadOnlyList<WorkingThread>> WorkingThreads { get; init; } = () => [];
+    /// <summary>Shows a thread as a click in the sidebar does (in this window or the one that already has it).</summary>
+    public Action<string> ShowThread { get; init; } = _ => { };
+    public Func<bool> ThreadsFolded { get; init; } = () => false;
+    public Action<bool> SetThreadsFolded { get; init; } = _ => { };
 
     public bool Gemini => Provider() == "gemini";
 }
