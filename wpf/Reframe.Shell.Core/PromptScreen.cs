@@ -7,7 +7,7 @@ namespace Reframe.Shell.Core;
 /// </summary>
 public static class PromptScreen
 {
-    /// <summary>Whether the prompt is seen to hold nothing (blank, or only its dim placeholder); false when it holds text,
+    /// <summary>Whether the prompt is seen to hold nothing (blank, or only its dim placeholder or suggestion); false when it holds text or text is stashed,
     /// or when the screen shows no such prompt (several lines written, a dialog, another client): never a guess.</summary>
     public static bool IsEmpty(string snapshot, int rows)
     {
@@ -16,6 +16,8 @@ public static class PromptScreen
         var rule = lines.Length - 1;
         while (rule >= 0 && !IsRule(lines[rule])) rule--;
         if (rule < 2 || rule < lines.Length - rows || !IsRule(lines[rule - 2])) return false;
+        // Text put away with Ctrl+S ("draft stashed" over the prompt): the client puts it back after the next prompt that is sent.
+        if (rule > 2 && string.Concat(Cells(lines[rule - 3]).Select(c => c.Char)).Contains("draft stashed")) return false;
         var cells = Cells(lines[rule - 1]);
         if (cells.Count == 0 || cells[0].Char is not ('❯' or '>') || cells.Count > 1 && !char.IsWhiteSpace(cells[1].Char)) return false;
         var written = cells.Skip(1).Where(c => !char.IsWhiteSpace(c.Char)).ToList();

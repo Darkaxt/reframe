@@ -336,7 +336,7 @@ public partial class MainWindow
         if (shell.ConnectionOf(sessionId) is { IsOpen: true } host && hostSessions.ContainsKey(sessionId) && shell.ErrorOf(sessionId) is null)
         {
             control = new TerminalControl { AutoResize = true };
-            terminal = new HostTerminalConnection(host.CreateView(sessionId), control, shell.TerminalFitted);
+            terminal = new HostTerminalConnection(host.CreateView(sessionId), control, shell.TerminalFitted, shell.PromptOnScreen(sessionId));
             behaviour = new TerminalBehaviour(control, terminal, fontSize.Size, () => WslOf(sessionId), ShowNotice);
             var connected = false;
             var c = control;

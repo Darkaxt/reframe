@@ -61,8 +61,9 @@ public static partial class InputGuard
     }
 
     /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.
-    /// <paramref name="columns"/>: how wide the session's terminal is; 0 when that is not known.</summary>
-    public static void NoteUser(string sessionId, string data, int columns = 80) => NoteUser(sessionId, data, DateTimeOffset.Now, columns);
+    /// <paramref name="columns"/>: how wide the session's terminal is; 0 when that is not known. <paramref name="suggests"/>: its client
+    /// shows suggested prompts (<see cref="TakesSuggestion"/>).</summary>
+    public static void NoteUser(string sessionId, string data, int columns = 80, bool suggests = true) => NoteUser(sessionId, data, DateTimeOffset.Now, columns, suggests);
 
     /// <summary>The columns of a row the prompt's text does not get: its mark, the cursor and a margin.</summary>
     const int PromptMargin = 8;
@@ -79,7 +80,7 @@ public static partial class InputGuard
     /// as <see cref="Sent"/> is, before it.</summary>
     public static event Action<string>? Wrote;
 
-    public static void NoteUser(string sessionId, string data, DateTimeOffset now, int columns = 80)
+    public static void NoteUser(string sessionId, string data, DateTimeOffset now, int columns = 80, bool suggests = true)
     {
         TaskCompletionSource? changed = null;
         bool wrote = false, sent = false, maybe = false;
@@ -98,7 +99,9 @@ public static partial class InputGuard
                 if (piece.Split.Length > 0) draft.Split = piece.Split;
                 if (piece.Kind == PieceKind.None) continue;
                 keyed = true;
+                var empty = draft.Chars == 0 && !draft.Unknown;
                 var enter = Apply(draft, piece, columns);
+                draft.Unknown |= empty && suggests && TakesSuggestion(piece);
                 if (enter == Enter.Nothing) continue;
                 SentAt[sessionId] = now;
                 sent = enter == Enter.Sent || sent && enter == Enter.Maybe;
@@ -117,6 +120,17 @@ public static partial class InputGuard
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
     }
+
+    /// <summary>Whether the key, in an empty prompt, takes over the prompt Claude Code suggests there: Tab, Right (also with Shift, Alt or
+    /// Ctrl) and Alt+F. Whether one is shown is not known here: without one the prompt stays empty, which its screen tells. Observed
+    /// in 2.1.358: End, Ctrl+E, Ctrl+F, Shift+Tab, Enter and the other keys take none, and none is taken once text is typed.</summary>
+    static bool TakesSuggestion(Piece piece) => piece.Kind switch
+    {
+        PieceKind.Character => piece.Text == "\t",
+        PieceKind.Alt => piece.Text is "OC" or "f",
+        PieceKind.Sequence => piece.Text == "C" || piece.Text.StartsWith("1;") && piece.Text.EndsWith('C'),
+        _ => false,
+    };
 
     /// <summary>What an Enter did: sent the prompt, may have (it is empty either way), or added a line to it, for certain or perhaps:
     /// then the prompt is not known until its screen is seen empty. A turn that starts proves nothing: a job of the thread's own, a
@@ -326,6 +340,17 @@ public static partial class InputGuard
         return changed is not null;
     }
 
+    /// <summary>Lets go a prompt the keys say holds something when <paramref name="emptyOnScreen"/> finds it empty and the user pressed no
+    /// key meanwhile. True when it did.</summary>
+    public static async Task<bool> FreeIfEmptyAsync(string sessionId, Func<string, Task<bool>> emptyOnScreen) =>
+        HasUnsent(sessionId) && LastUserKey(sessionId) is { } key && await emptyOnScreen(sessionId) && ReleaseDraft(sessionId, key);
+
+    /// <summary>Whether the prompt holds what the user wrote and did not send, or is not known.</summary>
+    public static bool HasUnsent(string sessionId)
+    {
+        lock (Gate) return Drafts.TryGetValue(sessionId, out var draft) && (draft.Chars > 0 || draft.Unknown);
+    }
+
     /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
     public static List<string> Unsent()
     {
@@ -376,6 +401,12 @@ public static partial class InputGuard
     public static bool Held(string sessionId)
     {
         lock (Gate) return Sessions.ContainsKey(sessionId);
+    }
+
+    /// <summary>Whether a message of Reframe's is being typed into the session, or waits to be (<see cref="TakeAsync"/>).</summary>
+    public static bool Queued(string sessionId)
+    {
+        lock (Gate) return Sessions.ContainsKey(sessionId) || Turns.TryGetValue(sessionId, out var turn) && turn.CurrentCount == 0;
     }
 
     /// <summary>Whether <see cref="TakeAsync"/> would take the session's prompt at once: no other writer has it and the

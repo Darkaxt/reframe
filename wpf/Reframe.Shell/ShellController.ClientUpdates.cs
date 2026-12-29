@@ -112,6 +112,7 @@ sealed partial class ShellController
         TickClaudeGptDeploys(now);
         if (!ReadAdoption()) return;
         var outdated = 0;
+        clientWaitsForPrompt.Clear();
         foreach (var (id, record) in State.Sessions)
         {
             if (clientMoving.Contains(id) || !Runs(id) || OutdatedClient(id, record) is not { } target)
@@ -122,6 +123,7 @@ sealed partial class ShellController
             }
             outdated++;
             var waits = ClientMoveWaitsFor(id, record, now);
+            if (waits is not null && ClientMoveWaitsFor(id, record, now, promptAside: true) is null) clientWaitsForPrompt.Add(id);
             // What holds the move back, logged when it changes: "busy", "background", "user typing", ...
             if (clientWaits.GetValueOrDefault(id) != (waits ?? "idle"))
             {
@@ -192,9 +194,13 @@ sealed partial class ShellController
         return !ignoreTried && clientMovedTo.GetValueOrDefault(id) is { } tried && string.Equals(tried, target, StringComparison.OrdinalIgnoreCase) ? null : target;
     }
 
+    /// <summary>The threads whose move to a new client waits only for a prompt that holds something or is not known: its screen decides
+    /// (<see cref="CheckHeldPrompts"/>).</summary>
+    readonly HashSet<string> clientWaitsForPrompt = [];
+
     /// <summary>What keeps restarting the thread from going unnoticed now (see the class summary); null when nothing.</summary>
-    string? ClientMoveWaitsFor(string id, SessionRecord record, DateTimeOffset now) =>
-        InUse(id, record) is { } use ? use
+    string? ClientMoveWaitsFor(string id, SessionRecord record, DateTimeOffset now, bool promptAside = false) =>
+        InUse(id, record, promptAside) is { } use ? use
         : WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake ? "its wake-up is due"
         : InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys
             || chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys ? "the user writes in it"

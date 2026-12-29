@@ -339,6 +339,10 @@ public class InputGuardTests
     [InlineData("Alt+Enter", "\u001b[13;3u", "\u001b\r")]
     [InlineData("Esc", "\u001b[27u", "\u001b")]
     [InlineData("Shift+Tab", "\u001b[9;2u", "\u001b[Z")]
+    [InlineData("Tab", "\u001b[9u", "\t")]
+    [InlineData("Alt+F", "\u001b[102;3u", "\u001bf")]
+    [InlineData("Numpad Right", "\u001b[57418u", "\u001b[C")]
+    [InlineData("Numpad Ctrl+Right", "\u001b[57418;5u", "\u001b[1;5C")]
     [InlineData("Alt+B", "\u001b[98;3u", "\u001bb")]
     [InlineData("Ctrl+J", "\u001b[106;5u", "\n")]
     [InlineData("Ctrl+M", "\u001b[109;5u", "\r")]
@@ -465,6 +469,76 @@ public class InputGuardTests
         Assert.DoesNotContain("b2", InputGuard.Unsent());
         InputGuard.Forget("b2");
         InputGuard.ForgetSent("b2");
+    }
+
+    [Theory]
+    // Observed in the client: these take the suggested prompt over in an empty prompt, and do nothing without one.
+    [InlineData("\t", true)]
+    [InlineData("\u001b[C", true)]
+    [InlineData("\u001bOC", true)]
+    [InlineData("\u001b[1;2C", true)]
+    [InlineData("\u001b[1;3C", true)]
+    [InlineData("\u001b[1;5C", true)]
+    [InlineData("\u001bf", true)]
+    [InlineData("\u001b[9;15;9;1;0;1_", true)]           // the console's own form: Tab, Right, Alt+F
+    [InlineData("\u001b[39;77;0;1;256;1_", true)]
+    [InlineData("\u001b[70;33;102;1;2;1_", true)]
+    [InlineData("x\u007f\t", true)]                      // shown again once what was typed is gone
+    [InlineData("\u001b[D\t", true)]
+    [InlineData("\t\u0015", true)]                       // it may take several rows, and Ctrl+U clears one
+    [InlineData("\t\u007f", true)]
+    [InlineData("\t\u0003", false)]                      // cleared, sent
+    [InlineData("\t\r", false)]
+    [InlineData("\tx\r", false)]
+    [InlineData("\u001b[F", false)]                      // End, Ctrl+E, Ctrl+F, Left, Shift+Tab, Backspace, Esc
+    [InlineData("\u0005", false)]
+    [InlineData("\u0006", false)]
+    [InlineData("\u001b[D", false)]
+    [InlineData("\u001b[Z", false)]
+    [InlineData("\u001b[9;15;9;1;16;1_", false)]
+    [InlineData("\u007f", false)]
+    [InlineData("\u001b", false)]
+    public void A_key_that_may_have_taken_the_suggested_prompt_leaves_it_unsent(string keys, bool unsent)
+    {
+        InputGuard.NoteUser("s1", keys);
+        Assert.Equal(unsent, InputGuard.HasUnsent("s1"));
+        InputGuard.Forget("s1");
+        // A client without suggestions (agy, whose prompt cannot be read off its screen).
+        InputGuard.NoteUser("s1", keys, suggests: false);
+        Assert.False(InputGuard.HasUnsent("s1"));
+        InputGuard.Forget("s1");
+        InputGuard.ForgetSent("s1");
+    }
+
+    [Fact]
+    public async Task Tab_without_a_suggestion_holds_a_message_only_until_the_screen_is_seen_empty()
+    {
+        const string id = "s2";
+        try
+        {
+            InputGuard.NoteUser(id, "\t");
+            var next = InputGuard.TakeAsync(id);
+            Assert.True(InputGuard.Queued(id));
+            // It was taken: text on the screen.
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(false)));
+            Assert.False(next.IsCompleted);
+            // Another key while the screen was read: it may show in the prompt.
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ =>
+            {
+                InputGuard.NoteUser(id, "\t", DateTimeOffset.Now.AddSeconds(1));
+                return Task.FromResult(true);
+            }));
+            Assert.False(next.IsCompleted);
+            Assert.True(await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(true)));
+            (await next.WaitAsync(TimeSpan.FromSeconds(10))).Dispose();
+            Assert.False(InputGuard.Queued(id));
+            // Nothing in it: its screen is not read.
+            Assert.False(await InputGuard.FreeIfEmptyAsync(id, _ => throw new InvalidOperationException()));
+        }
+        finally
+        {
+            InputGuard.Forget(id);
+        }
     }
 
     /// <summary>Left, Delete: the backslash is at the end again, so Enter adds a line to the client's prompt.</summary>
