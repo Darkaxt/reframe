@@ -89,7 +89,7 @@ sealed partial class ChatView
     Attachment Attached(string file)
     {
         var name = System.IO.Path.GetFileName(file);
-        var picture = Picture(FromFile(file), 64, name);
+        var picture = Picture(FromFile(file), 64, name, "No preview");
         picture.Margin = new Thickness(0, 0, 0, 4);
         var remove = Bare(Glyph("\uE711", size: 10), "Remove " + name, () => Remove(file), "Remove this image");
         remove.Padding = new Thickness(6);
