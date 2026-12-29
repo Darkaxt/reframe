@@ -631,12 +631,13 @@ fn failure_1_worker_backs_off_on_repeated_save_failure_and_stops_immediately() {
     let bad_ledger = dir.path().join("profile").join(LEDGER_FILE);
     std::fs::create_dir_all(&bad_ledger).unwrap();
 
-    let ul = UsageLedger::with_retry_backoff(
+    let ul = UsageLedger::new(
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
-        std::time::Duration::from_millis(80),
-    );
+        || {},
+    )
+    .with_retry_backoff(std::time::Duration::from_millis(80));
     ul.configure(LedgerConfig {
         ledger_file: bad_ledger,
         homes: vec![Home {
