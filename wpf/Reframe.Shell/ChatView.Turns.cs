@@ -249,8 +249,9 @@ sealed partial class ChatView
     {
         var lines = PastedText.LineCount(content);
         var title = lines == 1 ? "Pasted text · 1 line" : $"Pasted text · {lines:N0} lines";
+        var preview = Start(content);
         var row = new FoldRow(this, $"pasted:{userKey}:{index}", () => Framed(Long(content, MostInput, "textBrush")), "\uE77F");
-        row.Label(title, Start(content));
+        row.Label(preview.Length > 0 ? $"{title} · {preview}" : title);
         return new Border
         {
             Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
