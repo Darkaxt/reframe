@@ -1,6 +1,7 @@
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
@@ -43,6 +44,46 @@ sealed partial class ChatView
         }
         pictureScroll.Visibility = tiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
         ShowSendable();
+    }
+
+    internal Func<IDataObject?> Copied = Clipboard.GetDataObject;
+
+    /// <summary>What a paste brings besides text, as in the terminal: files copied in a file manager, else an image. Text goes first,
+    /// as a table's cells are copied as both.</summary>
+    /// <param name="take">Null only asks whether there is something.</param>
+    bool Pasted(Action<IReadOnlyList<string>>? take)
+    {
+        try
+        {
+            if (Copied() is not { } data || data.GetDataPresent(DataFormats.UnicodeText)) return false;
+            if (data.GetDataPresent(DataFormats.FileDrop) && data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files) take?.Invoke(files);
+            else if (!data.GetDataPresent(DataFormats.Bitmap)) return false;
+            else if (take is not null)
+            {
+                if (PasteImage() is { } image) take([image]);
+                else Tell("The image on the clipboard could not be read.");
+            }
+            return true;
+        }
+        catch (System.Runtime.InteropServices.COMException)
+        {
+            // The clipboard is busy.
+            return false;
+        }
+    }
+
+    /// <summary>Whether a paste now is files or an image.</summary>
+    internal bool TakesPaste => Pasted(null);
+
+    /// <summary>Ctrl+V, Shift+Insert and the box's own menu.</summary>
+    void TakePastes()
+    {
+        CommandManager.AddPreviewCanExecuteHandler(input, (_, e) =>
+        {
+            if (e.Command != ApplicationCommands.Paste || !TakesPaste) return;
+            e.CanExecute = e.Handled = true;
+        });
+        CommandManager.AddPreviewExecutedHandler(input, (_, e) => e.Handled |= e.Command == ApplicationCommands.Paste && Pasted(AddFiles));
     }
 
     Attachment Attached(string file)

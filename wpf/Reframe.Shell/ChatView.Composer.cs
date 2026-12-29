@@ -48,6 +48,7 @@ sealed partial class ChatView
         input.SelectionChanged += (_, _) => Edited();
         Changed();
         input.PreviewKeyDown += Pressed;
+        TakePastes();
         var plus = IconChip("\uE710", "Add images and files: a file's path is put in the message");
         plus.Click += (_, _) =>
         {
@@ -203,9 +204,6 @@ sealed partial class ChatView
         if (e.Key is Key.Up or Key.Down) Here();
         switch (e.Key)
         {
-            case Key.V when Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted:
-                AddFiles([pasted]);
-                break;
             // Up and Down walk the messages sent before, from the first line and the last line of the box.
             case Key.Up when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == 0 && thread.Drafts.Up(thread.Id, Sent(), thread.Conversation()):
             case Key.Down when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1 && thread.Drafts.Down(thread.Id, Sent(), thread.Conversation()):

@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Reframe.Shell.Core;
@@ -83,6 +84,26 @@ public sealed class ChatViewImagesTests : IDisposable
             Click(view, "Send (Enter)");
             var (text, images) = Assert.Single(sent);
             Assert.Equal(("", second), (text, Assert.Single(images)));
+        }
+    });
+
+    [Fact]
+    public void Files_copied_in_a_file_manager_are_pasted_and_copied_text_stays_text() => WpfThread.Run(() =>
+    {
+        var (view, window) = WpfThread.Chat(file.File);
+        using (window)
+        {
+            var copied = new DataObject();
+            copied.SetData(DataFormats.FileDrop, new[] { Drawn("copied.png", 30, 30) });
+            view.Copied = () => copied;
+            Assert.True(ApplicationCommands.Paste.CanExecute(null, Box(view)));
+            ApplicationCommands.Paste.Execute(null, Box(view));
+            view.UpdateLayout();
+            Assert.Single(Named(view, "Image 1: copied.png"));
+            Assert.Equal("", Box(view).Text);
+            // Cells of a table: a picture of them comes along.
+            copied.SetData(DataFormats.UnicodeText, "1\t2");
+            Assert.False(view.TakesPaste);
         }
     });
 
