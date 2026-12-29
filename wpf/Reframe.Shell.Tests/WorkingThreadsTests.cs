@@ -213,7 +213,7 @@ public class WorkingThreadsTests
         };
         Assert.Equal("2 threads at work, 1 needs you, 1 shell, 1 monitor, 1 agent", WorkingThreads.Summary(threads, running));
         var (shownT, shownR, hidden) = WorkingThreads.VisibleCombined(threads, running, showAll: false);
-        Assert.Equal(1, shownT.Count);
+        Assert.Single(shownT);
         Assert.Equal("waiting", shownT[0].Status);
         Assert.Equal(3, shownR.Count);
         Assert.Equal(1, hidden);
@@ -239,12 +239,14 @@ public class WorkingThreadsTests
     [Fact]
     public void Select_preserves_nested_sidebar_order_and_unnamed_labels()
     {
+        var sibling = Record("sibling", "", openedBy: "mgr", lastActive: 200);
+        sibling.Cwd = @"C:\Projects\Demo";
         var sessions = new Dictionary<string, SessionRecord>
         {
             ["mgr"] = Record("mgr", "Manager"),
             ["parent"] = Record("parent", "Parent", openedBy: "mgr", lastActive: 100),
             ["grand"] = Record("grand", "Grand", openedBy: "parent", lastActive: 900),
-            ["sibling"] = Record("sibling", "", openedBy: "mgr", lastActive: 200) with { Cwd = @"C:\Projects\Demo" },
+            ["sibling"] = sibling,
         };
         var list = WorkingThreads.Select("mgr", sessions, _ => "busy");
         // Sibling (200) comes before Parent (100), and Parent comes before its own child Grand (900).
