@@ -19,7 +19,7 @@ public static partial class InputGuard
     public static readonly TimeSpan Quiet = TimeSpan.FromSeconds(3);
 
     static readonly object Gate = new();
-    static readonly Dictionary<string, (int Holds, List<Func<Task>> Waiting)> Sessions = new();
+    static readonly Dictionary<string, HeldInput> Sessions = new();
     static readonly Dictionary<string, Draft> Drafts = new();
 
     /// <summary>When the user last sent something, or may have, in each session, until <see cref="SentSince"/> forgets it.</summary>
@@ -307,13 +307,13 @@ public static partial class InputGuard
 
     /// <summary><see cref="ReleaseDraft(string)"/>, only while <paramref name="lastKey"/> still is the user's last key (null:
     /// whatever it is): a prompt seen empty before a newer key may not be, nor one whose keys still wait for Reframe's message
-    /// (<see cref="Defer"/>). True when it was let go.</summary>
+    /// (<see cref="Defer"/>) or are being written. True when it was let go.</summary>
     public static bool ReleaseDraft(string sessionId, DateTimeOffset? lastKey)
     {
         TaskCompletionSource? changed = null;
         lock (Gate)
         {
-            if (Drafts.TryGetValue(sessionId, out var draft) && (lastKey is null || draft.LastKey == lastKey && !(Sessions.TryGetValue(sessionId, out var held) && held.Waiting.Count > 0)))
+            if (Drafts.TryGetValue(sessionId, out var draft) && (lastKey is null || draft.LastKey == lastKey && !(Sessions.TryGetValue(sessionId, out var held) && (held.Writing || held.Waiting.Count > 0))))
             {
                 draft.Chars = 0;
                 draft.Unknown = false;
@@ -324,6 +324,22 @@ public static partial class InputGuard
         }
         changed?.TrySetResult();
         return changed is not null;
+    }
+
+    /// <summary>Lets go a prompt the keys say holds something when <paramref name="emptyOnScreen"/> finds it empty: at once when the
+    /// user's last key is <paramref name="settled"/> ago, else (its client may not have drawn it yet) only when it is still empty then.
+    /// Not when a key was pressed or written meanwhile. True when it was let go; false without a wait when it is seen to hold something.</summary>
+    public static async Task<bool> FreeIfEmptyAsync(string sessionId, Func<string, Task<bool>> emptyOnScreen, TimeSpan settled)
+    {
+        if (LastUserKey(sessionId) is not { } key) return false;
+        var early = DateTimeOffset.Now - key < settled;
+        if (!await emptyOnScreen(sessionId)) return false;
+        if (early)
+        {
+            if (key + settled - DateTimeOffset.Now is var left && left > TimeSpan.Zero) await Task.Delay(left);
+            if (LastUserKey(sessionId) != key || !await emptyOnScreen(sessionId)) return false;
+        }
+        return ReleaseDraft(sessionId, key);
     }
 
     /// <summary>The sessions whose prompt holds what the user wrote and did not send (or a key whose effect is not known).</summary>
@@ -372,7 +388,7 @@ public static partial class InputGuard
         return left > TimeSpan.Zero ? left : null;
     }
 
-    /// <summary>Whether Reframe is typing into the session now (the user's input waits for it, <see cref="Defer"/>).</summary>
+    /// <summary>Whether Reframe is typing into the session now, or the user's input that waited for it (<see cref="Defer"/>) is being written.</summary>
     public static bool Held(string sessionId)
     {
         lock (Gate) return Sessions.ContainsKey(sessionId);
@@ -383,7 +399,7 @@ public static partial class InputGuard
     public static bool Free(string sessionId)
     {
         lock (Gate)
-            return (!Turns.TryGetValue(sessionId, out var turn) || turn.CurrentCount > 0) && Wait(sessionId, DateTimeOffset.Now) is null;
+            return !Sessions.ContainsKey(sessionId) && (!Turns.TryGetValue(sessionId, out var turn) || turn.CurrentCount > 0) && Wait(sessionId, DateTimeOffset.Now) is null;
     }
 
     /// <summary>The sessions where a message waits in <see cref="TakeAsync"/> for a prompt that holds something not sent, or that is not
@@ -414,13 +430,10 @@ public static partial class InputGuard
                 TimeSpan wait;
                 lock (Gate)
                 {
-                    if (Wait(sessionId, DateTimeOffset.Now) is not { } left)
-                    {
-                        var hold = HoldLocked(sessionId);
-                        return new Taken(hold, turn);
-                    }
-                    wait = left;
-                    changed = Drafts[sessionId].Changed.Task;
+                    // What the user typed behind the last message is still being written.
+                    if (Sessions.TryGetValue(sessionId, out var held) && held.Writing) (wait, changed) = (Timeout.InfiniteTimeSpan, held.Ended.Task);
+                    else if (Wait(sessionId, DateTimeOffset.Now) is { } left) (wait, changed) = (left, Drafts[sessionId].Changed.Task);
+                    else return new Taken(HoldLocked(sessionId), turn);
                 }
                 await Task.WhenAny(changed, Task.Delay(wait, cancel));
                 cancel.ThrowIfCancellationRequested();
@@ -475,8 +488,9 @@ public static partial class InputGuard
 
     static IDisposable HoldLocked(string sessionId)
     {
-        Sessions[sessionId] = Sessions.TryGetValue(sessionId, out var held) ? (held.Holds + 1, held.Waiting) : (1, []);
-        return new Release(sessionId);
+        if (!Sessions.TryGetValue(sessionId, out var held)) Sessions[sessionId] = held = new HeldInput();
+        held.Holds++;
+        return new Release(sessionId, held);
     }
 
     /// <summary>True when the input was kept back (it is sent once the hold ends); false when the caller sends it now.</summary>
@@ -490,27 +504,84 @@ public static partial class InputGuard
         }
     }
 
-    sealed class Release(string sessionId) : IDisposable
+    /// <summary>A session whose input is held: by Reframe's messages, and after the last of them until the input that waited is
+    /// written (<see cref="WriteWaitingAsync"/>).</summary>
+    sealed class HeldInput
+    {
+        public int Holds;
+        public readonly List<Func<Task>> Waiting = [];
+        public bool Writing;
+        public readonly TaskCompletionSource Ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    }
+
+    sealed class Release(string sessionId, HeldInput held) : IDisposable
     {
         int done;
 
         public void Dispose()
         {
             if (Interlocked.Exchange(ref done, 1) == 1) return;
-            List<Func<Task>>? flush = null;
             lock (Gate)
             {
-                var (holds, waiting) = Sessions[sessionId];
-                if (holds > 1) Sessions[sessionId] = (holds - 1, waiting);
-                else
+                if (--held.Holds > 0 || held.Writing) return;
+                if (held.Waiting.Count == 0)
                 {
-                    Sessions.Remove(sessionId);
-                    flush = waiting;
-                    // The keys that waited reach the prompt only now: a look at its screen before does not show them.
-                    if (waiting.Count > 0 && Drafts.TryGetValue(sessionId, out var draft)) draft.LastKey = DateTimeOffset.Now;
+                    End(sessionId, held);
+                    return;
                 }
+                held.Writing = true;
             }
-            if (flush is { Count: > 0 }) _ = Task.Run(async () => { foreach (var send in flush) await send(); });
+            _ = Task.Run(() => WriteWaitingAsync(sessionId, held));
         }
+    }
+
+    static void End(string sessionId, HeldInput held)
+    {
+        Sessions.Remove(sessionId);
+        held.Ended.TrySetResult();
+    }
+
+    /// <summary>How long one write of the user's input may take. After one that takes longer the others are only started, in order:
+    /// the session is held no longer than this for a write that never ends.</summary>
+    static readonly TimeSpan WriteLimit = TimeSpan.FromSeconds(3);
+
+    /// <summary>Writes the input that waited, and what the user types meanwhile behind it, one after the other. Only then the session is
+    /// free: a look at its screen begun before does not show all of it, so the last key counts from now.</summary>
+    static async Task WriteWaitingAsync(string sessionId, HeldInput held)
+    {
+        for (var stuck = false; ;)
+        {
+            Func<Task> send;
+            lock (Gate)
+            {
+                if (held.Waiting.Count == 0 || held.Holds > 0)
+                {
+                    held.Writing = false;
+                    if (Drafts.TryGetValue(sessionId, out var draft))
+                        draft.LastKey = DateTimeOffset.Now is var now && now > draft.LastKey ? now : draft.LastKey.AddTicks(1);
+                    if (held.Holds == 0) End(sessionId, held);
+                    return;
+                }
+                send = held.Waiting[0];
+                held.Waiting.RemoveAt(0);
+            }
+            try
+            {
+                var write = send();
+                if (!stuck) stuck = await Task.WhenAny(write, Task.Delay(WriteLimit)) != write;
+            }
+            catch (Exception)
+            {
+                // Whoever sent it is told by its own task; the rest still goes.
+            }
+        }
+    }
+
+    /// <summary>Waits, at most <paramref name="max"/>, until the user's input that waits behind Reframe's messages is written.</summary>
+    public static Task WrittenAsync(TimeSpan max)
+    {
+        Task[] writes;
+        lock (Gate) writes = Sessions.Values.Where(h => h.Writing || h.Waiting.Count > 0).Select(h => h.Ended.Task).ToArray();
+        return writes.Length == 0 ? Task.CompletedTask : Task.WhenAny(Task.WhenAll(writes), Task.Delay(max));
     }
 }
