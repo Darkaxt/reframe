@@ -34,8 +34,8 @@ pub(super) struct Saw {
     pub heard: u64,
     pub at_ms: i64,
     pub agy: bool,
-    /// A new client process.
-    pub began: bool,
+    /// A new client process, and the transcript's length as it began.
+    pub began: Option<u64>,
     pub file: Option<PathBuf>,
     /// The client's list at the end of a turn.
     pub listed: Option<Vec<Value>>,
@@ -140,9 +140,9 @@ impl Follower {
             thread.tasks.forget_folder();
             thread.restart();
         }
-        if saw.began {
+        if let Some(length) = saw.began {
             thread.tasks.clear(saw.at_ms);
-            thread.skip();
+            thread.skip(length);
             thread.told = true;
         }
         let now = Instant::now();
@@ -159,6 +159,8 @@ impl Follower {
 
     fn gone(&mut self, id: &str, at_ms: i64) {
         if let Some(thread) = self.threads.get_mut(id) {
+            // Its last lines can tell of a refusal.
+            thread.look();
             thread.tasks.clear(at_ms);
             thread.file = None;
             thread.restart();
@@ -235,15 +237,17 @@ impl Thread {
         self.calls = Calls::default();
     }
 
-    /// Goes on from the transcript's end: what is there belongs to an earlier process.
-    fn skip(&mut self) {
+    /// Goes on from where the transcript ended as the client began: what is before belongs to an earlier process. By now
+    /// the client may have written more.
+    fn skip(&mut self, length: u64) {
         self.restart();
         let Some(mut file) = self.file.as_ref().and_then(|file| File::open(file).ok()) else {
             return;
         };
-        let length = file.metadata().map_or(0, |m| m.len());
+        let length = file.metadata().map_or(0, |m| m.len()).min(length);
         let from = length.saturating_sub(MARK as u64);
-        if file.seek(SeekFrom::Start(from)).is_ok() && file.read_to_end(&mut self.mark).is_ok() {
+        let found = file.seek(SeekFrom::Start(from)).is_ok();
+        if found && file.take(length - from).read_to_end(&mut self.mark).is_ok() {
             self.offset = from + self.mark.len() as u64;
         }
     }
@@ -320,7 +324,7 @@ mod tests {
             heard: 1,
             at_ms: 1,
             agy: false,
-            began: false,
+            began: None,
             file: Some(file.clone()),
             listed: Some(vec![json!({ "id": "b1", "type": "shell" })]),
             refused: None,
