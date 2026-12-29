@@ -15,7 +15,7 @@ mod functions;
 mod rules;
 
 use functions::functions;
-use rules::{excluded, is_test, parse_config, Limits, CONFIG};
+pub(crate) use rules::{excluded, extension, is_test, parse_config, Limits, CONFIG};
 
 /// The whole report finishes within this, or is not given: the thread tools answer one request at a time.
 const BUDGET: Duration = Duration::from_secs(20);
@@ -111,10 +111,10 @@ fn measure_large(reader: &mut impl Read, size: u64) -> std::io::Result<Measure> 
 }
 
 /// Runs git in `repo`, giving its stdout to `consume` on a thread as it comes, and waits for both only until the
-/// deadline. The commands used here (rev-parse, ls-tree, diff --numstat without external diff or textconv, log
-/// --name-only, cat-file) start no processes of their own, so ending git at the deadline ends the work; a reading
+/// deadline. The commands used here (rev-parse, ls-tree, diff and show without external diff or textconv, log
+/// --name-only, cat-file, check-attr) start no processes of their own, so ending git at the deadline ends the work; a reading
 /// thread still blocked then ends with git's pipe.
-fn git_with<T: Send + 'static>(
+pub(crate) fn git_with<T: Send + 'static>(
     repo: &Path,
     args: &[&str],
     input: Option<Vec<u8>>,

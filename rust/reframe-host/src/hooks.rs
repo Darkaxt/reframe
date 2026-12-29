@@ -14,6 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::commits::{Commits, POST_EVENTS};
 use crate::cron;
 use crate::deleteguard;
 use crate::protocol::same_token;
@@ -123,6 +124,7 @@ pub async fn start(
     profile: PathBuf,
 ) -> std::io::Result<u16> {
     let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
+    let commits = Arc::new(Commits::new(profile.clone()));
     let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
@@ -132,9 +134,11 @@ pub async fn start(
                 continue;
             };
             let (token, sink, attached, quota) = (token.clone(), sink.clone(), attached.clone(), quota.clone());
-            let (recall, facts, profile) = (recall.clone(), facts.clone(), profile.clone());
+            let (recall, facts, commits, profile) = (recall.clone(), facts.clone(), commits.clone(), profile.clone());
             tokio::spawn(async move {
-                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall, &facts).await {
+                if let Some(message) =
+                    serve(stream, &token, &attached, quota.as_deref(), &recall, &facts, &commits).await
+                {
                     if message.event == "Stop" {
                         // The reply is already on the wire. GitHub never gates a client hook.
                         tokio::task::spawn_blocking(move || crate::stage::flush(&profile));
@@ -155,6 +159,7 @@ async fn serve(
     quota: Option<&QuotaNotes>,
     recall: &Arc<crate::stage::Recall>,
     facts: &Arc<crate::thread_facts::ThreadFacts>,
+    commits: &Commits,
 ) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -210,6 +215,9 @@ async fn serve(
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
+    if event != PRE_TOOL_USE_EVENT {
+        commits.saw(&session_id, &event, &payload);
+    }
     if event == "Stop" && recall.may_remind(&session_id) {
         let until = Instant::now() + REMINDER_DEADLINE;
         let (asked, sid, pl) = (Arc::clone(recall), session_id.clone(), payload.clone());
@@ -246,6 +254,11 @@ async fn serve(
             return None;
         }
         recall.note_command(&session_id, &payload);
+        commits.saw(&session_id, &event, &payload);
+    }
+    if POST_EVENTS.contains(&event.as_str()) {
+        reply(&mut stream, 200).await;
+        return None;
     }
     // A cron job: tagged with its thread, or blocked in another thread and handed to its own (held for reframe
     // while none is attached, as hooks are).
@@ -467,6 +480,7 @@ pub fn route(head: &Head, token: &str) -> Route {
         && event != OPEN_THREAD_EVENT
         && event != PRE_TOOL_USE_EVENT
         && !HOOK_EVENTS.contains(&event)
+        && !POST_EVENTS.contains(&event)
     {
         return Route::Status(404);
     }

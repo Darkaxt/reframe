@@ -16,6 +16,7 @@ mod agyhook;
 mod audit;
 mod claude_quota;
 mod cli_request;
+mod commits;
 mod cron;
 mod deleteguard;
 mod files;

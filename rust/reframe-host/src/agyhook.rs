@@ -116,7 +116,12 @@ pub fn guard_payload(input: &Value) -> Option<Value> {
         ),
         _ => return None,
     };
-    Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd, "reframe_agy": true }))
+    let mut body = json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd, "reframe_agy": true });
+    // For the record of commits (commits.rs): after this long the command goes on beside agy.
+    if let Some(wait) = args.get("WaitMsBeforeAsync").and_then(Value::as_i64) {
+        body["wait_ms"] = json!(wait);
+    }
+    Some(body)
 }
 
 /// agy's PreToolUse answer for the host's: a deny is agy's `deny`; anything else is `fallback` (allow or ask).
@@ -177,7 +182,10 @@ pub fn run(args: &[String]) -> i32 {
                 "ask"
             };
             answer = json!({ "decision": fallback });
-            if let Some(body) = guard_payload(&parsed) {
+            if let Some(mut body) = guard_payload(&parsed) {
+                if is_subagent(&parsed) {
+                    body["agent_id"] = parsed["conversationId"].clone();
+                }
                 let url = format!("{base}PreToolUse");
                 if let Some(reply) = crate::statusline::post_for_answer(&url, token, body.to_string().as_bytes()) {
                     answer = guard_answer(&serde_json::from_str(&reply).unwrap_or(Value::Null), fallback);

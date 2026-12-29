@@ -21,8 +21,10 @@ use crate::audit::{self, field};
 use crate::tasks::{self, Tasks};
 
 use self::format::{FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT, POINTERS_LIMIT};
+pub(crate) use self::role::resolve as resolve_role;
 use self::role::ThreadIdentity;
 use self::skills::{AttachedStatus, SkillDoc, SkillRoots};
+pub(crate) use self::store::{exclusive, replace};
 use self::transcript::{ClaudeSnapshot, Seed, SkillCopy, SEED_READ_LIMIT, TAIL_READ_LIMIT};
 
 /// Number of parallel `SessionStart` management-skill hook slots configured in `spawn_plan.rs`.

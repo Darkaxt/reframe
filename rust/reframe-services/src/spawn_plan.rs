@@ -392,7 +392,10 @@ pub use providers::proxy_runs;
 use providers::{claude_env, provider_env, provider_settings, thread_window, with_task_list};
 
 /// The tools whose calls the host's delete guard checks.
-pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Write|Edit";
+pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Monitor|Write|Edit";
+/// The tools that run a shell command: the host is told when a call ends, for its record of commits (reframe-host's
+/// commits.rs).
+const SHELL_MATCHER: &str = "Bash|PowerShell|Monitor";
 
 /// settings.ts hookSettingsJson.
 fn hook_settings_json(
@@ -453,6 +456,16 @@ fn hook_settings_json(
         "headers": { HOOK_TOKEN_HEADER: token },
     }] }));
     hooks.insert("PreToolUse".into(), Value::Array(pre));
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        hooks.insert(
+            event.into(),
+            json!([{ "matcher": SHELL_MATCHER, "hooks": [{
+                "type": "http",
+                "url": format!("http://127.0.0.1:{port}/hook/{id}/{event}"),
+                "headers": { HOOK_TOKEN_HEADER: token },
+            }] }]),
+        );
+    }
     let mut out = Map::new();
     out.insert("hooks".into(), Value::Object(hooks));
     if let Some(line) = status_line {

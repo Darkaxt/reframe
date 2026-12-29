@@ -1,4 +1,4 @@
-//! The delete guard: Reframe's PreToolUse hook (matcher `Bash|PowerShell|Write|Edit`, spawn_plan's
+//! The delete guard: Reframe's PreToolUse hook (matcher `Bash|PowerShell|Monitor|Write|Edit`, spawn_plan's
 //! hook_settings_json) refuses a thread's delete of a protected path (LLM Coordinator, the elevation broker,
 //! transactional-cleanup's state, Reframe's own install, drive roots and the Temp roots themselves) and of another
 //! thread's scratch folder (a direct child of a Temp root). Threads run with permissions bypassed, so this hook is
@@ -177,7 +177,7 @@ impl Guard {
             scan.claims.push(cwd.clone());
         }
         let command = match tool {
-            "Bash" | "PowerShell" => {
+            "Bash" | "PowerShell" | "Monitor" => {
                 let command = text("command")?;
                 self.scan_command(command, cwd.clone(), &mut scan, 0);
                 command
