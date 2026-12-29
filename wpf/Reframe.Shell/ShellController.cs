@@ -667,6 +667,24 @@ sealed partial class ShellController
         foreach (var window in windows.Values) window.ShowChatViews(show);
     }
 
+    /// <summary>Whether the threads-at-work strip in the chat view is folded: holds for every thread and is kept.</summary>
+    public void SetChatThreadsFolded(bool folded)
+    {
+        State.Preferences.ChatThreadsFolded = folded;
+        SaveSoon();
+        foreach (var window in windows.Values) window.ShowChatThreadsFolded();
+    }
+
+    /// <summary>If another window already holds this session, brings that window forward and focuses its tile.</summary>
+    public bool FocusExistingWindow(string currentWindowId, string sessionId)
+    {
+        var owner = State.Windows.FirstOrDefault(w => w.Id != currentWindowId && LayoutActions.WindowHasSession(w, sessionId));
+        if (owner is null || !windows.TryGetValue(owner.Id, out var window)) return false;
+        window.BringForward();
+        window.FocusTile(sessionId);
+        return true;
+    }
+
     public void Saved()
     {
         Save();

@@ -200,7 +200,8 @@ public partial class MainWindow : Window
             if (chat.Ref.SessionId is { } id) TasksDialog.OpenFor(this, shell, id, target);
         };
         shell.TasksChanged += TasksChangedHere;
-        Closed += (_, _) => shell.TasksChanged -= TasksChangedHere;
+        shell.RunningWorkChanged += RunningWorkChangedHere;
+        Closed += (_, _) => { shell.TasksChanged -= TasksChangedHere; shell.RunningWorkChanged -= RunningWorkChangedHere; };
         sidebar.SelectionMenu += ShowSelectionMenu;
         sidebar.RestoreArchive += RestoreArchiveAsync;
         sidebar.StartWsl += distro => _ = shell.StartWslAsync(distro);
@@ -369,6 +370,7 @@ public partial class MainWindow : Window
     public void HostStatusChanged(string sessionId)
     {
         UpdateTileStatus(sessionId);
+        NotifyChatThreads();
         RequestRefresh();
     }
 
@@ -376,8 +378,19 @@ public partial class MainWindow : Window
     public void BackgroundWorkChanged(IReadOnlyList<string> sessionIds)
     {
         foreach (var id in sessionIds) UpdateTileStatus(id);
+        NotifyChatThreads();
         // Only the text changed: set in place, the rows are not built again (a status change refreshes the list itself).
         sidebar.UpdateBackground();
+    }
+
+    void NotifyChatThreads()
+    {
+        foreach (var tile in tiles.Values) tile.Chat?.Invoke()?.ThreadsChanged();
+    }
+
+    void RunningWorkChangedHere(string sessionId)
+    {
+        if (tiles.TryGetValue(sessionId, out var tile)) tile.Chat?.Invoke()?.ThreadsChanged();
     }
 
     /// <summary>What the sessions use now (<c>monitor.sample</c>): each tile's meters; a tile not in it shows none.</summary>
