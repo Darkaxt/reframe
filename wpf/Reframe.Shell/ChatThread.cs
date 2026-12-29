@@ -50,6 +50,8 @@ sealed class ChatThread
     public Action<string> ShowThread { get; init; } = _ => { };
     public Func<bool> ThreadsFolded { get; init; } = () => false;
     public Action<bool> SetThreadsFolded { get; init; } = _ => { };
+    public Func<ProviderSignInState?> SignInState { get; init; } = () => null;
+    public Action SignInAct { get; init; } = () => { };
 
     public bool Gemini => Provider() == "gemini";
 }

@@ -773,6 +773,16 @@ sealed partial class ShellController
     /// brings the windows up instead.</summary>
     void FocusFromNotification(string sessionId)
     {
+        if (sessionId == ProviderSignIn.SignInToastAction)
+        {
+            _ = ProxySignInAsync();
+            return;
+        }
+        if (sessionId == ProviderSignIn.ProxyStartToastAction)
+        {
+            _ = ProxyActionAsync("start");
+            return;
+        }
         var owner = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId));
         if (owner is null || !windows.TryGetValue(owner.Id, out var window))
         {

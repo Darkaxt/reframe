@@ -59,6 +59,7 @@ public partial class MainWindow : Window
     readonly SessionSidebar sidebar = new();
     readonly FrameworkElement empty;
     readonly Button sessionsButton, singleButton, tiledButton, infoButton;
+    readonly SignInButton[] signInButtons;
     readonly StackPanel captionButtons = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
 
     readonly ShellController shell;
@@ -130,6 +131,15 @@ public partial class MainWindow : Window
         exitFullscreenButton.Visibility = Visibility.Collapsed;
         right.Children.Add(exitFullscreenButton);
         right.Children.Add(BroadcastButtons());
+        signInButtons = ["chatgpt", "anthropic", "gemini"]
+            .Select(p =>
+            {
+                var button = new SignInButton(p, inTitleBar: true);
+                button.Click += (_, _) => shell.ActOnSignIn(p);
+                right.Children.Add(button);
+                return button;
+            })
+            .ToArray();
         right.Children.Add(WarningsButton());
         var gearButton = IconButton("gear", "Settings", "Settings (Ctrl+,)");
         gearButton.Click += (_, _) => OpenSettings();
@@ -220,6 +230,7 @@ public partial class MainWindow : Window
         shell.StatusChanged += ShowStatus;
         shell.QuotaChanged += ShowQuota;
         shell.ProxyChanged += ShowProxy;
+        ShowProxy();
         sidebar.SubagentsToggled += chat =>
         {
             subagentsShown[chat.Key] = !chat.SubagentsShown;

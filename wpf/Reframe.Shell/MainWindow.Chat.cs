@@ -115,6 +115,11 @@ public partial class MainWindow
             },
             ThreadsFolded = () => state.Preferences.ChatThreadsFolded,
             SetThreadsFolded = shell.SetChatThreadsFolded,
+            SignInState = () => Record()?.Launch.Provider is { } p ? shell.SignInStateOf(p) : null,
+            SignInAct = () =>
+            {
+                if (Record()?.Launch.Provider is { } p) shell.ActOnSignIn(p);
+            },
         };
     }
 }

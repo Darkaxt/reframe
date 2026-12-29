@@ -62,6 +62,7 @@ sealed partial class ChatView : Border
     readonly TextBox timelineFilter;
     readonly TextBlock timelineCount;
     readonly TextBlock titleText = Text("", "textBrush", "Text13");
+    SignInButton? signInButton;
     readonly DispatcherTimer timer;
     List<ChatTurn> turns = [];
     bool working;
@@ -144,14 +145,23 @@ sealed partial class ChatView : Border
         toggle.Click += (_, _) => ToggleSide();
         var timeline = HeaderButton("\uE81C", "Timeline", "Timeline of your messages: jump to any point of the conversation");
         timeline.Click += (_, _) => ShowTimeline(!timelineOpen);
+        var provider = thread.Provider() ?? "chatgpt";
+        signInButton = new SignInButton(provider) { Margin = new Thickness(0, 0, 4, 0) };
+        signInButton.Click += (_, _) => thread.SignInAct();
+        SignInChanged();
         var header = new DockPanel { Margin = new Thickness(16, 6, 10, 2) };
-        foreach (var button in new[] { toggle, timeline, more })
+        foreach (var button in new FrameworkElement[] { toggle, timeline, more, signInButton })
         {
             DockPanel.SetDock(button, Dock.Right);
             header.Children.Add(button);
         }
         header.Children.Add(titleText);
         return header;
+    }
+
+    public void SignInChanged()
+    {
+        if (signInButton is not null && thread.SignInState() is { } state) signInButton.Update(state);
     }
 
     /// <summary>A selection made with the mouse gets an "Add to chat" button: the text goes in the message box as a quote.</summary>

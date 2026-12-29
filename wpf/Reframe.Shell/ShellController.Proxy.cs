@@ -55,6 +55,7 @@ sealed partial class ShellController
     {
         proxyTimer?.Stop();
         proxyTimer = null;
+        StopLoginWatch();
     }
 
     static Uri? ProxyUrl() => ProxyUrl(out _);
@@ -185,11 +186,13 @@ sealed partial class ShellController
         proxyCheckedAt = DateTimeOffset.Now;
         var change = proxy.Observe(answered);
         if (proxy.State == Core.ProxyState.Up && (change != ProxyChange.None || DateTimeOffset.Now - signInCheckedAt > SignInEvery)) await CheckSignInAsync();
+        await CheckOtherSignInsAsync();
         if (change == ProxyChange.None) return;
         Trace.WriteLine($"proxy: {proxyAt} {(change == ProxyChange.Down ? "is not answering" : change == ProxyChange.Recovered ? "answers again" : "answers")}");
+        SyncLoginWatch();
         ProxyChanged?.Invoke();
         if (change == ProxyChange.Display || ChatGptRunning == 0) return;
-        if (change == ProxyChange.Down) toasts?.Show("", "Proxy not answering", "The ChatGPT threads cannot reach their model until it is back.");
+        if (change == ProxyChange.Down) toasts?.Show(ProviderSignIn.ProxyStartToastAction, "Proxy not answering", "The ChatGPT threads cannot reach their model until it is back. Click here or the ChatGPT button at the top right to start it.");
         else toasts?.Show("", "Proxy is back", "The ChatGPT threads can reach their model again.");
     }
 
@@ -216,9 +219,10 @@ sealed partial class ShellController
         var was = signedIn;
         signedIn = now;
         Trace.WriteLine($"proxy: ChatGPT {(now == true ? "signed in" : "signed out")}");
+        SyncLoginWatch();
         ProxyChanged?.Invoke();
         if (now == false && State.Sessions.Values.Any(r => r.Launch.Provider == "chatgpt"))
-            toasts?.Show("", "ChatGPT signed out", "The proxy's ChatGPT sign-in has expired, so ChatGPT threads get no answers. Sign in from the proxy row at the foot of the thread list.");
+            toasts?.Show(ProviderSignIn.SignInToastAction, "ChatGPT signed out", "The proxy's ChatGPT sign-in has expired, so ChatGPT threads get no answers. Click here or the ChatGPT button at the top right to sign in.");
         else if (now == true && was == false)
             toasts?.Show("", "ChatGPT signed in", "The ChatGPT threads can reach their model again; send the last message again where one failed.");
     }
@@ -231,6 +235,7 @@ sealed partial class ShellController
     {
         if (ProxyExe is not { } exe || proxyBusy is not null || !Writable) return;
         proxyBusy = "Signing in…";
+        SyncLoginWatch();
         ProxyChanged?.Invoke();
         Process? login = null;
         try
@@ -274,7 +279,8 @@ sealed partial class ShellController
             proxyBusy = null;
         }
         await CheckSignInAsync();
+        SyncLoginWatch();
         ProxyChanged?.Invoke();
-        if (signedIn != true) toasts?.Show("", "ChatGPT not signed in", "The proxy still says it is not signed in. Try Sign in again.");
+        if (signedIn != true) toasts?.Show(ProviderSignIn.SignInToastAction, "ChatGPT not signed in", "The proxy still says it is not signed in. Click here or the ChatGPT button at the top right to try again.");
     }
 }
