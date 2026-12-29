@@ -28,7 +28,7 @@ public sealed class RetireFailureTests : IDisposable
 
     static void Plain(RetireFailure failure)
     {
-        foreach (var word in new[] { "Expecting", "codec", "attribute", "Errno", "WinError", "char 0", "receipt", "registration", "\n" })
+        foreach (var word in new[] { "Expecting", "codec", "attribute", "Errno", "WinError", "char 0", "receipt", "registration", "Traceback", "Error:", "a new plan", "\n" })
             Assert.DoesNotContain(word, failure.Text);
     }
 
@@ -74,20 +74,44 @@ public sealed class RetireFailureTests : IDisposable
     }
 
     [Fact]
-    public void Anything_else_says_that_it_failed_and_the_helpers_own_line()
+    public void Anything_else_is_said_in_plain_words_too()
     {
-        // A parser's text with every session file in order: it is about another file.
+        // #971. A parser's text with every session file in order: it is about another file.
         var damaged = Replay("shared-index-damaged");
+        Plain(damaged);
         Assert.Equal(RetireProblem.Other, damaged.Problem);
-        Assert.StartsWith("Deleting it failed in the thread-cleanup helper, which said: Expecting property name", damaged.Text);
-        Assert.EndsWith("create a new plan", Replay("changed-since", "archive").Text);
-        Assert.StartsWith("Archiving it failed", Replay("changed-since", "archive").Text);
-        var trace = RetireFailure.Of("Chat operation failed; originals/recovery receipts are kept. Traceback:\n  File \"x.py\", line 3\nMemoryError: no room\n", "delete", home);
-        Assert.EndsWith("which said: MemoryError: no room", trace.Text);
+        Assert.StartsWith("A history or session file of Claude Code could not be read, and it is not known which.", damaged.Text);
+        Assert.Contains("may not be archived completely", Replay("shared-index-damaged", "archive").Text);
+        const string traceback = "Chat operation failed; originals/recovery receipts are kept. Traceback:\n  File \"x.py\", line 3\n";
+        Assert.Equal(damaged, RetireFailure.Of(traceback + "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n", "delete", home));
+        Assert.StartsWith("The conversation changed while it was being archived", Replay("changed-since", "archive").Text);
+        Assert.Contains("no history file of this conversation", Replay("no-conversation").Text);
+        foreach (var said in new[] { traceback + "MemoryError: no room\n", "KeyError: 'sessionId'", "[Errno 28] No space left on device", "", null })
+        {
+            var unknown = RetireFailure.Of(said, "restore", home);
+            Plain(unknown);
+            Assert.StartsWith("The conversation could not be restored: ", unknown.Text);
+            Assert.EndsWith("in Reframe's log.", unknown.Text);
+        }
         Assert.Equal(RetireProblem.TimeLimit, RetireFailure.Of("Command 'x' timed out after 30 seconds", "delete", home).Problem);
         Assert.DoesNotContain("helper", RetireFailure.Of("the pty host connection closed", "delete", home, "unavailable").Text);
         // The same again, in another folder and for another id, is the same reason.
         Assert.Equal(RetireFailure.Of(@"No room at D:\ops\1a at 12", "delete", home).Key, RetireFailure.Of(@"No room at D:\ops\2b at 13", "delete", home).Key);
+    }
+
+    [Fact]
+    public void No_recorded_answer_is_shown_as_it_came()
+    {
+        var all = JsonNode.Parse(File.ReadAllText(Path.Combine(TokenTestsRoot.Root, "fixtures", "history-failures", "claude.json")))!.AsObject();
+        foreach (var (_, recorded) in all)
+        {
+            var answer = recorded!["answer"]!;
+            var said = (string)(answer["result"]?["results"]?[0] ?? answer)["error"]!;
+            // No session file is out of order: nothing can be named.
+            var failure = RetireFailure.Of(said, "delete", home);
+            Plain(failure);
+            Assert.DoesNotContain(said, failure.Text);
+        }
     }
 
     [Fact]

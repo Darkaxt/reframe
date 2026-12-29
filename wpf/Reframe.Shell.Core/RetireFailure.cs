@@ -39,12 +39,23 @@ public sealed partial record RetireFailure(RetireProblem Problem, string Text)
         if (Held(said, operation) is { } held) return held;
         if (TimedOut().IsMatch(said))
             return new(RetireProblem.TimeLimit, "The helper took too long and was stopped by its time limit. What it had not reached is unchanged.");
-        // The helper stops at the first session file it cannot read, and does not say which.
-        if (ParserText().IsMatch(said) && Unreadable(home) is { Count: > 0 } files) return SessionFile(files, process);
-        var where = action switch { "archive" => "Archiving", "restore" => "Restoring", _ => "Deleting" };
-        var line = said.Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.Length > 0) ?? "nothing";
-        return new(RetireProblem.Other, $"{where} it failed in the thread-cleanup helper, which said: {(line.Length > 300 ? line[..300] + "…" : line)}");
+        if (ParserText().IsMatch(said))
+            // The helper stops at the first session file it cannot read, and does not say which.
+            return Unreadable(home) is { Count: > 0 } files ? SessionFile(files, process)
+                : new(RetireProblem.Other, "A history or session file of Claude Code could not be read, and it is not known which. "
+                    + $"The conversation may not be {Done(action)} completely: look in the list, then try again.");
+        if (said.Contains("changed after review", StringComparison.Ordinal))
+            return new(RetireProblem.Other, $"The conversation changed while it was being {Done(action)}, so it was left alone. Try again.");
+        if (said.Contains("one exact project history", StringComparison.Ordinal))
+            return new(RetireProblem.Other, "Claude Code's folder has no history file of this conversation, or more than one, so it was left alone.");
+        if (said.Contains("partial", StringComparison.Ordinal))
+            return new(RetireProblem.Other, $"The conversation is only partly {Done(action)}, and it is not known what stopped it. What is done stays done: look in the list, then try again.");
+        // Whatever else it said is not for reading: it is in the log.
+        return new(RetireProblem.Other, $"The conversation could not be {Done(action)}: the thread-cleanup helper failed, and Reframe does not know this failure. "
+            + "What the helper said is in Reframe's log.");
     }
+
+    static string Done(string action) => action switch { "archive" => "archived", "restore" => "restored", _ => "deleted" };
 
     /// <summary>A file of the conversation that Reframe deletes itself (Gemini's).</summary>
     public static RetireFailure OfFile(string path, Exception error) => (error.HResult & 0xFFFF) is 32 or 33
@@ -162,8 +173,8 @@ public sealed partial record RetireFailure(RetireProblem Problem, string Text)
     [GeneratedRegex(@"timed out|time limit|TimeoutExpired", RegexOptions.IgnoreCase)]
     private static partial Regex TimedOut();
 
-    /// <summary>Python's words for a file that is no JSON, no UTF-8 or no object.</summary>
-    [GeneratedRegex(@"^(Expecting |Extra data|Unterminated string|Invalid (control|\\)|Unexpected UTF-8 BOM|'utf-8' codec|'\w+' object has no attribute)")]
+    /// <summary>Python's words for a file that is no JSON, no UTF-8 or no object, alone or at the end of a traceback.</summary>
+    [GeneratedRegex(@"(^|: )(Expecting |Extra data|Unterminated string|Invalid (control|\\)|Unexpected UTF-8 BOM|'utf-8' codec|'\w+' object has no attribute)", RegexOptions.Multiline)]
     private static partial Regex ParserText();
 
     [GeneratedRegex(@"[A-Za-z]:[\\/][^\s'""]+|[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}|\d+")]
