@@ -436,12 +436,71 @@ public class InputGuardTests
     [InlineData("one\\\u0003two\u007f\r", true)]
     [InlineData("\u001b[A\u007f\r", true)]                 // an old prompt: what it ends in is not known
     [InlineData("one\\\rtwo\r", true)]
+    [InlineData("one\\x\u001b[D\u001b[3~\r", false)]     // Left, Delete: the backslash is before the cursor
+    [InlineData("C:\\x\\y\u001b[D\u001b[Dz\r", false)]     // a path edited in the middle: only the turn tells
+    [InlineData("one\\\u001b\u001b\r", false)]           // Esc twice may have cleared it
+    [InlineData("one two\u001b[D\u001b[D\u001b[3~x\r", true)] // never a backslash
+    [InlineData("one two\u0017\u001b[H\u007f\r", true)]
     public void A_deletion_that_leaves_a_backslash_at_the_end_keeps_the_prompt_after_Enter(string keys, bool free)
     {
         InputGuard.NoteUser("b1", keys);
         Assert.Equal(!free, InputGuard.Unsent().Contains("b1"));
         InputGuard.Forget("b1");
         InputGuard.ForgetSent("b1");
+    }
+
+    [Fact]
+    public void A_backslash_far_before_the_deleted_text_is_not_forgotten()
+    {
+        InputGuard.NoteUser("b2", "one\\" + new string('x', 100) + new string('\u007f', 100) + "\r");
+        Assert.Contains("b2", InputGuard.Unsent());
+        InputGuard.Forget("b2");
+        // Within what is kept, and without one: known.
+        InputGuard.NoteUser("b2", "one\\" + new string('x', 100) + new string('\u007f', 50) + "\r");
+        Assert.DoesNotContain("b2", InputGuard.Unsent());
+        InputGuard.NoteUser("b2", "one" + new string('x', 200) + new string('\u007f', 150) + "\r");
+        Assert.DoesNotContain("b2", InputGuard.Unsent());
+        InputGuard.Forget("b2");
+        InputGuard.ForgetSent("b2");
+    }
+
+    [Fact]
+    public void An_Enter_that_may_have_added_a_line_sent_the_prompt_when_the_turn_starts()
+    {
+        const string edited = "C:\\x\\y\u001b[D\u001b[Dz\r";
+        var maybe = 0;
+        void Maybe(string id) { if (id == "o1") maybe++; }
+        InputGuard.MaybeSent += Maybe;
+        try
+        {
+            var at = DateTimeOffset.Now;
+            bool Freed(string keys, Action? between = null, double seconds = 1)
+            {
+                InputGuard.NoteUser("o1", keys, at);
+                between?.Invoke();
+                Assert.Contains("o1", InputGuard.Unsent());
+                var freed = InputGuard.TurnStarted("o1", at.AddSeconds(seconds));
+                Assert.Equal(!freed, InputGuard.Unsent().Contains("o1"));
+                InputGuard.Forget("o1");
+                return freed;
+            }
+            Assert.True(Freed(edited));
+            Assert.Equal(1, maybe);
+            // Enter coming up, in the console's own form, is no key after it; the terminal's report neither.
+            Assert.True(Freed(edited, () => InputGuard.NoteUser("o1", "\u001b[13;28;13;0;0;1_\u001b[I", at)));
+            Assert.False(Freed(edited, () => InputGuard.NoteUser("o1", "n", at)));
+            Assert.False(Freed(edited, () => InputGuard.NoTurnStarted("o1")));
+            Assert.False(Freed(edited, seconds: 60));
+            // A line added for certain, and a prompt being written.
+            Assert.False(Freed("one\\\r"));
+            Assert.False(Freed("one"));
+        }
+        finally
+        {
+            InputGuard.MaybeSent -= Maybe;
+            InputGuard.Forget("o1");
+            InputGuard.ForgetSent("o1");
+        }
     }
 
     [Fact]

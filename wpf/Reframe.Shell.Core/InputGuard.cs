@@ -37,9 +37,16 @@ public static partial class InputGuard
         /// <summary>The prompt's text may take more than one row, and the cursor may not be at its end: what Ctrl+U leaves is
         /// then not known. Void once the prompt is empty.</summary>
         public bool Several, Moved;
-        /// <summary>The last characters the user typed or pasted, as far as the keys tell: after a backslash, also one that a
-        /// deletion brought to the end, Enter adds a line and sends nothing. Void once the prompt is empty.</summary>
+        /// <summary>The last characters before the cursor: after a backslash, also one that a deletion brought there, Enter adds a
+        /// line and sends nothing. Known only until the cursor moves (<see cref="Moved"/>) or a key does what the count of
+        /// characters does not tell (TailLost). Cut: text before them was not kept; Pasted: some of the text was pasted, and the
+        /// client may delete that whole. Backslash: there was one anywhere in what was typed or pasted. All void once the
+        /// prompt is empty.</summary>
         public string Tail = "";
+        public bool TailLost, Cut, Pasted, Backslash;
+        /// <summary>When Enter was the last key and may have sent the prompt or added a line to it, as the tail is not known:
+        /// a turn that starts then tells that it was sent (<see cref="TurnStarted"/>).</summary>
+        public DateTimeOffset? Open;
         /// <summary>The user typed or pasted text or sent something since the process started, also when it was deleted
         /// again (<see cref="UserWrote"/>).</summary>
         public bool Wrote;
@@ -97,7 +104,8 @@ public static partial class InputGuard
                 var enter = Apply(draft, piece, columns);
                 if (enter == Enter.Nothing) continue;
                 SentAt[sessionId] = now;
-                sent = enter == Enter.Sent || sent && enter != Enter.Line;
+                if (enter == Enter.Open) draft.Open = now;
+                sent = enter == Enter.Sent || sent && enter == Enter.Maybe;
                 maybe |= enter != Enter.Sent;
             }
             if (!keyed) return;
@@ -114,27 +122,31 @@ public static partial class InputGuard
         else if (maybe) MaybeSent?.Invoke(sessionId);
     }
 
-    /// <summary>What an Enter did: sent the prompt, may have, or added a line to it.</summary>
-    enum Enter { Nothing, Sent, Maybe, Line }
+    /// <summary>What an Enter did: sent the prompt, may have (it is empty either way), added a line to it, or one of these two.</summary>
+    enum Enter { Nothing, Sent, Maybe, Line, Open }
 
     /// <summary>What the piece does to the prompt.</summary>
     static Enter Apply(Draft draft, Piece piece, int columns)
     {
         if (draft.Chars == 0 && !draft.Unknown)
         {
-            draft.Several = draft.Moved = false;
+            draft.Several = draft.Moved = draft.TailLost = draft.Cut = draft.Pasted = draft.Backslash = false;
             draft.Tail = "";
         }
+        if (piece.Kind != PieceKind.Idle) draft.Open = null;
         switch (piece.Kind)
         {
             case PieceKind.Paste:
                 Write(draft, piece.Text);
+                draft.Pasted = true;
                 draft.Several |= piece.Text.Any(t => t is '\r' or '\n' or >= Wide);
                 break;
             case PieceKind.Sequence:
                 draft.Edited = true;
                 // Delete, Shift+Tab (the client's mode) and Esc leave the cursor where it is.
                 draft.Moved |= piece.Text is not ("3~" or "Z" or "9;2u" or "27u");
+                // Esc twice clears the prompt.
+                draft.TailLost |= piece.Text == "27u";
                 if (piece.Text is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
                 else if (piece.Text == "3~" && draft.Moved) Deleted(draft);     // at the end of the text it removes nothing
                 break;
@@ -159,8 +171,6 @@ public static partial class InputGuard
             return;
         }
         draft.Edited = draft.Moved = true;
-        // Alt+Backspace deletes a word.
-        draft.Tail = key is "\u007f" or "\b" ? WithoutWord(draft.Tail) : "";
         if (key is "OA" or "OB") draft.Unknown = true;
         // Alt+V pastes an image (PasteText.ImagePasteKey): a prompt of its own.
         else if (key is "v" or "V") draft.Unknown = draft.Wrote = draft.Typed = true;
@@ -170,18 +180,19 @@ public static partial class InputGuard
     {
         draft.Edited |= c < ' ' && c is not ('\r' or '\n') || c == '\u007f';
         draft.Moved |= c < ' ' && c is not ('\r' or '\n' or '\b' or '\u001b' or '\u0015');
-        var tail = draft.Tail;
-        if (c < ' ') draft.Tail = "";
+        // Esc, Ctrl+U and Ctrl+Backspace: how much of the text they take is not known.
+        draft.TailLost |= c is '\u001b' or '\u0015' or '\b';
         switch (c)
         {
             case '\r':
                 var unsure = draft.Edited || draft.Unknown;
                 // After a backslash Claude Code adds a line instead: nothing is sent, and the prompt stays.
-                if (tail.EndsWith('\\'))
+                var known = !draft.Moved && !draft.TailLost;
+                if (known ? draft.Tail.EndsWith('\\') : draft.Backslash)
                 {
-                    draft.Tail = tail[..^1] + "\n";
+                    if (known) draft.Tail = draft.Tail[..^1] + "\n";
                     draft.Unknown = draft.Several = true;
-                    return Enter.Line;
+                    return known ? Enter.Line : Enter.Open;
                 }
                 var some = draft.Chars > 0;
                 // Sent: the prompt is empty again.
@@ -200,8 +211,7 @@ public static partial class InputGuard
                 draft.Unknown = false;
                 break;
             case '\u007f' or '\b':
-                // Ctrl+Backspace deletes a word; an emoji goes whole.
-                draft.Tail = c == '\b' ? WithoutWord(tail) : tail.Length == 0 ? "" : tail[..^(tail.Length > 1 && char.IsLowSurrogate(tail[^1]) ? 2 : 1)];
+                TailDeleted(draft);
                 Deleted(draft);
                 break;
             case '\u0017' or '\u0016' or '\u0019' or '\u001f' or '\u0010' or '\u000e' or '\u0012' or '\u0013' or '\u0007':
@@ -209,10 +219,8 @@ public static partial class InputGuard
                 // Ctrl+V pastes an image; Ctrl+W deletes a word; Ctrl+Y and Ctrl+_ bring back what was cleared, Ctrl+P
                 // and Ctrl+N an old prompt, Ctrl+R a found one, Ctrl+S a stashed one, Ctrl+G the editor's text.
                 if (c == '\u0016') draft.Wrote = draft.Typed = true;
-                if (c == '\u0017') draft.Tail = WithoutWord(tail);
                 break;
             case '\n':
-                draft.Tail = tail;
                 Write(draft, "\n");
                 draft.Several = true;
                 break;
@@ -232,17 +240,25 @@ public static partial class InputGuard
         draft.Chars += text.Length;
         draft.Wrote |= text.Length > 0;
         draft.Typed |= text.Length > 0;
+        draft.Backslash |= text.Contains('\\');
         draft.Tail += text;
-        if (draft.Tail.Length > TailLength) draft.Tail = draft.Tail[^TailLength..];
+        if (draft.Tail.Length <= TailLength) return;
+        draft.Tail = draft.Tail[^TailLength..];
+        draft.Cut = true;
     }
 
-    /// <summary>The text without its last word, and what follows that word.</summary>
-    static string WithoutWord(string text)
+    /// <summary>Backspace at the end of the text. The tail is lost when the deletion reaches what was not kept of it, and when the
+    /// client may delete more than one character: pasted text, an emoji, a letter with its accents.</summary>
+    static void TailDeleted(Draft draft)
     {
-        var end = text.Length;
-        while (end > 0 && !char.IsLetterOrDigit(text[end - 1])) end--;
-        while (end > 0 && char.IsLetterOrDigit(text[end - 1])) end--;
-        return text[..end];
+        if (draft.Tail.Length > 0)
+        {
+            var last = draft.Tail[^1];
+            draft.TailLost |= draft.Pasted || char.IsSurrogate(last) || char.GetUnicodeCategory(last)
+                is System.Globalization.UnicodeCategory.NonSpacingMark or System.Globalization.UnicodeCategory.EnclosingMark or System.Globalization.UnicodeCategory.Format;
+            draft.Tail = draft.Tail[..^1];
+        }
+        draft.TailLost |= draft.Cut && draft.Tail.Length == 0;
     }
 
     /// <summary>A character deleted. The last one leaves the prompt empty only when the cursor stayed at the end of the text:
@@ -284,6 +300,38 @@ public static partial class InputGuard
             if (Drafts.Remove(sessionId, out var draft)) changed = draft.Changed;
         }
         changed?.TrySetResult();
+    }
+
+    /// <summary>How soon after an Enter a turn that starts is the one it sent.</summary>
+    public static readonly TimeSpan TurnStarts = TimeSpan.FromSeconds(10);
+
+    /// <summary>The session began a turn while it was not at work and asked nothing: when the user's last key was an Enter that sent
+    /// the prompt or added a line to it, it sent it, and the prompt is empty. True when that freed it.</summary>
+    public static bool TurnStarted(string sessionId) => TurnStarted(sessionId, DateTimeOffset.Now);
+
+    public static bool TurnStarted(string sessionId, DateTimeOffset now)
+    {
+        TaskCompletionSource changed;
+        lock (Gate)
+        {
+            if (!Drafts.TryGetValue(sessionId, out var draft) || draft.Open is not { } enter) return false;
+            draft.Open = null;
+            if (now - enter >= TurnStarts) return false;
+            draft.Chars = 0;
+            draft.Unknown = draft.Edited = false;
+            changed = draft.Changed;
+            draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+        changed.TrySetResult();
+        return true;
+    }
+
+    /// <summary>The session's status changed in another way (its turn ended, it asks something): a turn that starts later is not
+    /// told from one the user's Enter sent.</summary>
+    public static void NoTurnStarted(string sessionId)
+    {
+        lock (Gate)
+            if (Drafts.TryGetValue(sessionId, out var draft)) draft.Open = null;
     }
 
     /// <summary>The user says the prompt holds nothing of theirs (the key count can be wrong): it is free once the quiet

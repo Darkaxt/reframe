@@ -90,17 +90,23 @@ sealed partial class ShellController
     }
 
     /// <summary>When the user pressed Enter in each paused thread that was not at work, after keys that do not tell whether
-    /// something was sent: a turn that starts within <see cref="TurnStarts"/> does.</summary>
+    /// something was sent: a turn that starts within <see cref="InputGuard.TurnStarts"/> does.</summary>
     readonly Dictionary<string, DateTimeOffset> maybeSentAt = [];
 
-    static readonly TimeSpan TurnStarts = TimeSpan.FromSeconds(10);
+    /// <summary>A turn that starts tells that the user's Enter, which may only have added a line, sent the prompt.</summary>
+    static void PromptStatusChanged(string sessionId, string? before, string now)
+    {
+        if (before == now) return;
+        if (now != "busy" || before is null or "waiting") InputGuard.NoTurnStarted(sessionId);
+        else if (InputGuard.TurnStarted(sessionId)) TaskLog($"{sessionId}: its turn started: the prompt was sent and is free");
+    }
 
     void PauseStatusChanged(string sessionId)
     {
         var status = StatusOf(sessionId);
         if (status == "waiting") maybeSentAt.Remove(sessionId);
         if (status != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
-        if (DateTimeOffset.Now - at < TurnStarts) SetPaused(sessionId, false, "the user sent a prompt in it");
+        if (DateTimeOffset.Now - at < InputGuard.TurnStarts) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 
     /// <summary>The threads the message would go to: those of <paramref name="scope"/> (null: every session).</summary>
