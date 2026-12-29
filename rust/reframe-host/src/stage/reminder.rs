@@ -134,16 +134,7 @@ impl Recall {
                 }
             }
         }
-        // agy tells why a turn ended: one that was cancelled, failed or cut off is left alone.
-        let cut_off = payload["termination"].as_str().is_some_and(|why| {
-            let why = why.to_ascii_lowercase();
-            ["cancel", "error", "max_"].iter().any(|part| why.contains(part))
-        });
-        if payload["stop_hook_active"] == true
-            || payload["background"] == true
-            || !payload["error"].is_null()
-            || cut_off
-        {
+        if !crate::commits::ended_itself(payload) {
             return None;
         }
         let dir = record::dir(&self.profile);

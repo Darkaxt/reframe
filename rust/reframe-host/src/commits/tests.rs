@@ -2,9 +2,8 @@ use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
-use super::record::{Author, Entry, Lines, Operation};
+use super::record::{Author, Classes, Entry, Lines, Operation};
 use super::*;
-use serde_json::json;
 
 /// A folder of a test's own, gone with it.
 pub(super) struct Folder(pub PathBuf);
@@ -121,6 +120,11 @@ impl Host {
 
     fn last(&self) -> Entry {
         self.entries().pop().unwrap()
+    }
+
+    fn note(&self, thread: &str, event: &str, payload: &Value) -> Option<String> {
+        let given = self.commits.give(thread, event, payload, None)?;
+        Some(given["hookSpecificOutput"]["additionalContext"].as_str()?.to_owned())
     }
 }
 
@@ -335,4 +339,172 @@ fn copies_keep_their_source_and_a_squash_is_nobodys_work() {
         git(&repo.0, &["merge", "-q", "main"]);
     });
     assert_eq!(host.entries().len(), count, "a fast-forward makes no commit");
+    assert!(!host.commits.has_note("m"), "nothing of it is its own work");
+}
+
+#[test]
+fn a_manager_is_told_once_for_a_piece_of_work() {
+    let (host, repo) = (Host::new(), Folder::repository());
+    let here = format!("cd {} && git commit -m x", repo.text());
+    let commit = |thread: &str, path: &str, text: &str| {
+        host.runs(thread, &here, || {
+            repo.write(path, text);
+            repo.commit("x");
+        });
+    };
+    commit("m", "notes.md", "1\n");
+    commit("w", "a.rs", "1\n");
+    commit("s", "b.rs", "1\n");
+    for thread in ["m", "w", "s"] {
+        assert!(!host.commits.has_note(thread), "{thread}");
+    }
+    commit("m", "src/c.rs", "1\n2\n");
+    let shell = call_of("1", "ls");
+    let mut inner = shell.clone();
+    inner["agent_id"] = json!("inner");
+    assert_eq!(host.note("m", "PostToolUse", &inner), None, "an inner agent's hook");
+    assert_eq!(host.note("m", "Stop", &json!({ "stop_hook_active": true })), None);
+    assert_eq!(host.note("m", "Notification", &json!({})), None);
+    let note = host.note("m", "PreToolUse", &shell).unwrap();
+    let commit_id = host.last().commit;
+    for part in [
+        &commit_id[..10],
+        "main",
+        "2 changed lines of code and 0 of tests",
+        "src/c.rs",
+        "is this merging",
+        "hand the rest over",
+        "`Own work:",
+        "there is nothing to do",
+    ] {
+        assert!(note.contains(part), "{part}: {note}");
+    }
+    assert!(!note.contains("conflict"), "that limit is not told: {note}");
+    commit("m", "src/c.rs", "1\n");
+    assert!(!host.commits.has_note("m"), "the same piece of work");
+    git(&repo.0, &["switch", "-qc", "topic"]);
+    commit("m", "tests/c.rs", "1\n");
+    assert!(host.note("m", "Stop", &json!({})).unwrap().contains("topic"));
+}
+
+fn own(time: i64, operation: Operation, lines: u64) -> Entry {
+    Entry {
+        time,
+        operation,
+        commit: "a".repeat(40),
+        threads: vec![Author {
+            thread: "m".into(),
+            role: "manager".into(),
+            ..Default::default()
+        }],
+        lines: Some(Classes {
+            product: Lines(lines, 0),
+            ..Default::default()
+        }),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn a_piece_of_work_ends_after_a_quiet_day() {
+    let told = |before: &[Entry], entry: &Entry| note::due(before, entry, &[]).is_some();
+    let day = 86_400;
+    let chain = [own(0, Operation::Commit, 1), own(day, Operation::Commit, 1)];
+    assert!(told(&[], &chain[0]));
+    assert!(!told(&chain, &own(2 * day - 1, Operation::Amend, 1)));
+    assert!(told(&chain, &own(2 * day + 1, Operation::Commit, 1)));
+    // Merges of a manager's own trade neither tell nor count.
+    let merge = [own(0, Operation::Merge, 20)];
+    assert!(!told(&[], &merge[0]));
+    assert!(told(&merge, &own(1, Operation::Merge, 21)));
+    for copy in [Operation::CherryPick, Operation::Rebase, Operation::Squash] {
+        assert!(!told(&[], &own(0, copy, 100)));
+    }
+    let mut unknown = own(0, Operation::Commit, 9);
+    unknown.threads.push(Author::default());
+    assert!(!told(&[], &unknown));
+}
+
+#[test]
+fn a_note_joins_what_the_hook_says_already() {
+    let host = Host::new();
+    let add = || host.commits.notes.add("m".into(), "note".into());
+    let give =
+        |event: &str, payload: Value, answer: Value| host.commits.give("m", event, &payload, Some(answer)).unwrap();
+    add();
+    let refused = json!({ "hookSpecificOutput": { "permissionDecision": "deny" } });
+    assert_eq!(give("PreToolUse", json!({}), refused.clone()), refused);
+    let said = json!({ "hookSpecificOutput": { "additionalContext": "quota" } });
+    let given = give("UserPromptSubmit", json!({}), said.clone());
+    assert_eq!(given["hookSpecificOutput"]["additionalContext"], "quota\nnote");
+    add();
+    let full =
+        json!({ "hookSpecificOutput": { "additionalContext": "x".repeat(crate::thread_facts::HOOK_TEXT_LIMIT) } });
+    assert_eq!(give("UserPromptSubmit", json!({}), full.clone()), full);
+    assert!(host.commits.has_note("m"), "kept for the next hook");
+    let agy = give("UserPromptSubmit", json!({ "reframe_agy": true }), said);
+    assert_eq!(
+        agy["hookSpecificOutput"]["additionalContexts"],
+        json!(["quota", "note"])
+    );
+    assert!(!host.commits.has_note("m"));
+}
+
+#[tokio::test]
+async fn the_hooks_carry_the_note_within_the_turn() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (host, repo) = (Host::new(), Folder::repository());
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let attached = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let port = crate::hooks::start("tok".into(), tx, attached, None, host.profile.0.clone())
+        .await
+        .unwrap();
+    let post = |event: &'static str, body: Value| async move {
+        let body = body.to_string();
+        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let request = format!(
+            "POST /hook/m/{event} HTTP/1.1\r\nX-Reframe-Token: tok\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        stream.write_all(request.as_bytes()).await.unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).await.unwrap();
+        answer
+    };
+    let call = call_of("1", &format!("cd {} && git commit -m x", repo.text()));
+    let commit = || {
+        repo.write("a.rs", &crate::files::random_hex(4));
+        repo.commit("x");
+    };
+    assert!(post("PreToolUse", call.clone()).await.ends_with("{}"));
+    commit();
+    post("PostToolUse", call.clone()).await;
+    let mut answer = String::new();
+    for _ in 0..200 {
+        answer = post("PostToolUseFailure", call_of("2", "false")).await;
+        if answer.contains("Own work") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answer.contains(r#""hookEventName":"PostToolUseFailure""#), "{answer}");
+    assert!(rx.try_recv().is_err(), "calls are not told to reframe");
+
+    // The last hook of a turn: it goes on, so it is no stop for reframe.
+    git(&repo.0, &["switch", "-qc", "topic"]);
+    post("PreToolUse", call.clone()).await;
+    commit();
+    post("PostToolUse", call).await;
+    let mut passed_on = String::new();
+    for _ in 0..200 {
+        answer = post("Stop", json!({})).await;
+        passed_on = rx.recv().await.unwrap().event;
+        if answer.contains("Own work") {
+            break;
+        }
+        assert_eq!(passed_on, "Stop");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(answer.contains("topic"), "{answer}");
+    assert_eq!(passed_on, crate::hooks::STAGE_REMINDER_EVENT);
 }

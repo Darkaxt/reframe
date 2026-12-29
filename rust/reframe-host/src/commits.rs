@@ -1,10 +1,12 @@
-//! Who did the work (docs/manager-work-spec.md): a record of the commits threads make.
+//! Who did the work (docs/manager-work-spec.md): a record of the commits threads make, and a note to a manager that commits
+//! code itself.
 //!
 //! A thread is known to have committed, not to have typed the lines. The hooks only hand over what they saw; one thread of
 //! the host reads the logs and asks git (track.rs).
 
 mod log;
 mod measure;
+mod note;
 mod patch;
 mod places;
 mod record;
@@ -13,10 +15,12 @@ mod track;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
+use std::sync::{Arc, Mutex};
 
-use serde_json::Value;
+use serde_json::{json, Value};
 
 use self::track::{Event, Started, Tracker, What};
 
@@ -25,17 +29,41 @@ pub(crate) const POST_EVENTS: [&str; 2] = ["PostToolUse", "PostToolUseFailure"];
 /// The keys the client may name a background task by in a tool's answer.
 const TASK_KEYS: [&str; 3] = ["backgroundTaskId", "taskId", "task_id"];
 
+/// The notes that wait for their thread's next hook.
+#[derive(Default)]
+struct Notes(Mutex<HashMap<String, Vec<String>>>);
+
+impl Notes {
+    fn add(&self, thread: String, text: String) {
+        if let Ok(mut notes) = self.0.lock() {
+            notes.entry(thread).or_default().push(text);
+        }
+    }
+
+    fn take(&self, thread: &str) -> Option<String> {
+        Some(self.0.lock().ok()?.remove(thread)?.join("\n"))
+    }
+
+    fn put_back(&self, thread: &str, text: String) {
+        if let Ok(mut notes) = self.0.lock() {
+            notes.entry(thread.to_owned()).or_default().insert(0, text);
+        }
+    }
+}
+
 pub(crate) struct Commits {
     events: Sender<Event>,
+    notes: Arc<Notes>,
 }
 
 impl Commits {
     pub(crate) fn new(profile: PathBuf) -> Self {
         let (events, received) = channel();
-        let tracker = Tracker::new(profile);
+        let notes = Arc::new(Notes::default());
+        let tracker = Tracker::new(profile, Arc::clone(&notes));
         // Ends when the hooks do.
         std::thread::spawn(move || tracker.follow(&received));
-        Self { events }
+        Self { events, notes }
     }
 
     /// Hands over what a hook tells of the thread's commands. A call that is refused never ran: not for it.
@@ -49,6 +77,77 @@ impl Commits {
             what,
         });
     }
+
+    pub(crate) fn has_note(&self, id: &str) -> bool {
+        self.notes.0.lock().is_ok_and(|notes| notes.contains_key(id))
+    }
+
+    /// The hook's answer with the thread's note, if one waits and this hook can carry it.
+    pub(crate) fn give(&self, id: &str, event: &str, payload: &Value, answer: Option<Value>) -> Option<Value> {
+        if !carries(event, payload, answer.as_ref()) {
+            return answer;
+        }
+        let Some(note) = self.notes.take(id) else {
+            return answer;
+        };
+        let mut given = answer.clone().unwrap_or_else(|| json!({}));
+        let output = &mut given["hookSpecificOutput"];
+        output["hookEventName"] = json!(event);
+        let before = output["additionalContext"].as_str().unwrap_or_default().to_owned();
+        if payload["reframe_agy"] == true && event != "Stop" {
+            let mut notes = match output["additionalContexts"].take() {
+                Value::Array(notes) => notes,
+                _ if before.is_empty() => Vec::new(),
+                _ => vec![json!(before)],
+            };
+            notes.push(json!(note));
+            output["additionalContexts"] = Value::Array(notes);
+            return Some(given);
+        }
+        let text = if before.is_empty() {
+            note.clone()
+        } else {
+            format!("{before}\n{note}")
+        };
+        // The next hook has room.
+        if text.chars().count() > crate::thread_facts::HOOK_TEXT_LIMIT && !before.is_empty() {
+            self.notes.put_back(id, note);
+            return answer;
+        }
+        output["additionalContext"] = json!(text);
+        Some(given)
+    }
+}
+
+/// Whether the answer to this hook reaches the thread's model: not an inner agent's, nor one that refuses.
+fn carries(event: &str, payload: &Value, answer: Option<&Value>) -> bool {
+    let refuses = answer.is_some_and(|a| {
+        a["decision"].is_string()
+            || matches!(
+                a["hookSpecificOutput"]["permissionDecision"].as_str(),
+                Some("deny" | "ask")
+            )
+    });
+    if refuses || payload["agent_id"].is_string() {
+        return false;
+    }
+    match event {
+        "Stop" => ended_itself(payload),
+        "UserPromptSubmit" => true,
+        // agy takes no text with a call.
+        "PreToolUse" => payload["reframe_agy"] != true,
+        _ => POST_EVENTS.contains(&event),
+    }
+}
+
+/// Whether the turn came to its own end, so that the thread may be asked to go on: not one that goes on already, that has
+/// background work, or that was cancelled, failed or cut off (agy tells why).
+pub(crate) fn ended_itself(stop: &Value) -> bool {
+    let cut_off = stop["termination"].as_str().is_some_and(|why| {
+        let why = why.to_ascii_lowercase();
+        ["cancel", "error", "max_"].iter().any(|part| why.contains(part))
+    });
+    stop["stop_hook_active"] != true && stop["background"] != true && stop["error"].is_null() && !cut_off
 }
 
 fn what(event: &str, payload: &Value) -> Option<What> {

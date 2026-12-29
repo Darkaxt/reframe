@@ -8,11 +8,13 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
+use std::sync::Arc;
 
 use super::log::{self, Made};
 use super::measure::{measure, Measured};
 use super::places::{checkouts, plain, split, Checkout};
 use super::record::{self, Author, Entry, Operation};
+use super::{note, Notes};
 use crate::audit::{self, field};
 use crate::thread_facts::resolve_role;
 
@@ -84,6 +86,7 @@ impl Run {
 
 pub(super) struct Tracker {
     profile: PathBuf,
+    notes: Arc<Notes>,
     runs: Vec<Run>,
     /// The checkouts of the runs, with the branch each was last seen on: kept when one is removed.
     places: HashMap<String, (Checkout, Option<String>)>,
@@ -93,9 +96,10 @@ pub(super) struct Tracker {
 }
 
 impl Tracker {
-    pub(super) fn new(profile: PathBuf) -> Self {
+    pub(super) fn new(profile: PathBuf, notes: Arc<Notes>) -> Self {
         Self {
             profile,
+            notes,
             runs: Vec::new(),
             places: HashMap::new(),
             seen: HashSet::new(),
@@ -259,7 +263,9 @@ impl Tracker {
         );
         let measured = measure(&checkout.common, &made.commit, made.operation, &made.before);
         let lines = measured.as_ref().ok().map(|m| m.lines);
-        let Measured { parents, patch, .. } = measured.unwrap_or_default();
+        let Measured {
+            parents, patch, code, ..
+        } = measured.unwrap_or_default();
         let mut entry = Entry {
             time: made.time,
             repository: checkout.repository(),
@@ -293,6 +299,9 @@ impl Tracker {
         });
         if there || record::append(&self.profile, &entry, now_ms / 1_000).is_err() {
             return;
+        }
+        if let Some((thread, text)) = note::due(known, &entry, &code) {
+            self.notes.add(thread, text);
         }
         known.push(entry);
     }

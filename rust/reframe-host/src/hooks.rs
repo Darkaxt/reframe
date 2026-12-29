@@ -33,11 +33,12 @@ const PRE_COMPACT_EVENT: &str = "PreCompact";
 pub const STATUS_LINE_EVENT: &str = "StatusLine";
 /// A session's thread tools asking reframe to open another thread (threads.rs).
 pub const OPEN_THREAD_EVENT: &str = "OpenThread";
-/// Claude Code's PreToolUse hook: CronCreate's (cron.rs), and Bash/PowerShell/Write/Edit's (deleteguard.rs).
+/// Claude Code's PreToolUse hook: CronCreate's (cron.rs), and that of the shell, Write and Edit (deleteguard.rs, commits.rs).
 pub const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 /// A cron job blocked in a thread that is not its own, for reframe to deliver to its own (cron.rs): not a route.
 pub const HAND_OFF_EVENT: &str = "HandOff";
-/// A Stop answered with the stage reminder (stage/reminder.rs): the turn goes on, so it is no Stop for reframe. Not a route.
+/// A Stop answered with the stage reminder (stage/reminder.rs) or a note (commits.rs): the turn goes on, so it is no Stop for
+/// reframe. Not a route.
 pub const STAGE_REMINDER_EVENT: &str = "StageReminder";
 const TOKEN_HEADER: &str = "x-reframe-token";
 const MAX_BODY: usize = 1024 * 1024;
@@ -218,28 +219,13 @@ async fn serve(
     if event != PRE_TOOL_USE_EVENT {
         commits.saw(&session_id, &event, &payload);
     }
-    if event == "Stop" && recall.may_remind(&session_id) {
-        let until = Instant::now() + REMINDER_DEADLINE;
-        let (asked, sid, pl) = (Arc::clone(recall), session_id.clone(), payload.clone());
-        let decided = tokio::task::spawn_blocking(move || asked.remind(&sid, &pl, until));
-        // Late, failed or for a client that is gone: an ordinary stop.
-        let answer = tokio::time::timeout_at(until.into(), decided).await;
-        if let Ok(Ok(Some(answer))) = answer {
-            if !hung_up(&stream).await && reply_with(&mut stream, 200, &answer.to_string()).await {
-                return Some(HookMessage {
-                    session_id,
-                    event: STAGE_REMINDER_EVENT.into(),
-                    payload,
-                });
-            }
-        } else {
-            reply(&mut stream, 200).await;
-        }
-        return Some(HookMessage {
+    if event == "Stop" && (recall.may_remind(&session_id) || commits.has_note(&session_id)) {
+        let message = HookMessage {
             session_id,
             event,
             payload,
-        });
+        };
+        return Some(stop(&mut stream, recall, commits, message).await);
     }
     if event == PRE_COMPACT_EVENT {
         facts.compacting(&session_id, &payload);
@@ -257,13 +243,19 @@ async fn serve(
         commits.saw(&session_id, &event, &payload);
     }
     if POST_EVENTS.contains(&event.as_str()) {
-        reply(&mut stream, 200).await;
+        let answer = commits
+            .give(&session_id, &event, &payload, None)
+            .unwrap_or_else(|| json!({}));
+        reply_with(&mut stream, 200, &answer.to_string()).await;
         return None;
     }
     // A cron job: tagged with its thread, or blocked in another thread and handed to its own (held for reframe
     // while none is attached, as hooks are).
     match cron::answer(&session_id, &event, &payload) {
         Some(cron::Answer::Reply(answer)) => {
+            let answer = commits
+                .give(&session_id, &event, &payload, Some(answer))
+                .unwrap_or_default();
             reply_with(&mut stream, 200, &answer.to_string()).await;
             None
         }
@@ -280,7 +272,10 @@ async fn serve(
             })
         }
         None => {
-            let answer = given_to_model(facts, recall, quota, &session_id, &event, &payload).await;
+            let mut answer = given_to_model(facts, recall, quota, &session_id, &event, &payload).await;
+            if event == "UserPromptSubmit" {
+                answer = commits.give(&session_id, &event, &payload, answer);
+            }
             match answer {
                 Some(answer) => {
                     reply_with(&mut stream, 200, &answer.to_string()).await;
@@ -297,6 +292,34 @@ async fn serve(
             })
         }
     }
+}
+
+/// Answers a Stop that may have the thread go on: with the stage reminder, or with the note on commits.
+async fn stop(
+    stream: &mut TcpStream,
+    recall: &Arc<crate::stage::Recall>,
+    commits: &Commits,
+    mut message: HookMessage,
+) -> HookMessage {
+    let until = Instant::now() + REMINDER_DEADLINE;
+    let (asked, id, payload) = (Arc::clone(recall), message.session_id.clone(), message.payload.clone());
+    let decided = tokio::task::spawn_blocking(move || asked.remind(&id, &payload, until));
+    // Late, failed or for a client that is gone: an ordinary stop.
+    let answer = tokio::time::timeout_at(until.into(), decided).await;
+    let mut answer = answer.ok().and_then(Result::ok).flatten();
+    let gone = hung_up(stream).await;
+    if !gone {
+        answer = commits.give(&message.session_id, &message.event, &message.payload, answer);
+    }
+    match answer {
+        Some(answer) => {
+            if !gone && reply_with(stream, 200, &answer.to_string()).await {
+                message.event = STAGE_REMINDER_EVENT.into();
+            }
+        }
+        None => reply(stream, 200).await,
+    }
+    message
 }
 
 /// What a hook's answer gives the model: the stage, the thread's facts and skills, a move, the quota.
