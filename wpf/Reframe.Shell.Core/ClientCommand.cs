@@ -10,10 +10,10 @@ public sealed record ClientCommand(ClientCommand.What Kind, string Text)
     public static ClientCommand? Parse(string text)
     {
         var t = text.TrimStart();
-        if (t.Length == 0 || t[0] != '<') return null;
+        if (t.Length == 0 || t[0] != '<' || PastedText.Split(t) is [{ IsPasted: true }, ..]) return null;
         if (Tag(t, "command-name") is { } name)
-            return new ClientCommand(What.Typed, ((name.StartsWith('/') ? name : "/" + name) + " " + Tag(t, "command-args")).Trim());
-        if (Tag(t, "bash-input") is { } shell) return new ClientCommand(What.Typed, "! " + shell);
+            return new ClientCommand(What.Typed, ((name.StartsWith('/') ? name : "/" + name) + " " + PastedText.Plain(Tag(t, "command-args") ?? "")).Trim());
+        if (Tag(t, "bash-input") is { } shell) return new ClientCommand(What.Typed, "! " + PastedText.Plain(shell));
         if (t.StartsWith("<local-command-caveat>", StringComparison.Ordinal)) return new ClientCommand(What.Note, "");
         if (t.StartsWith("<local-command-std", StringComparison.Ordinal) || t.StartsWith("<bash-std", StringComparison.Ordinal))
             return new ClientCommand(What.Printed, Plain(string.Join("\n",

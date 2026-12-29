@@ -85,7 +85,7 @@ public static class TranscriptFork
         var model = new TranscriptModel();
         model.Append([Encoding.UTF8.GetString(message)]);
         if (model.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } said) return ("", []);
-        return (ImageMarks.Words(ClientCommand.Parse(said.Text)?.Text ?? said.Text, said.Images.Count), [.. said.Images.Select(p => p.File ?? save(p)).OfType<string>()]);
+        return (ImageMarks.Words(ClientCommand.Parse(said.Text)?.Text ?? PastedText.Plain(said.Text), said.Images.Count), [.. said.Images.Select(p => p.File ?? save(p)).OfType<string>()]);
     }
 
     /// <summary>One of the line's own values: its kind, where it is, and whether it is a text written with escapes. Null when it has

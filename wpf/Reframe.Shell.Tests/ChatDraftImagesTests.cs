@@ -10,12 +10,19 @@ public sealed class ChatDraftImagesTests : IDisposable
     readonly string folder = Path.Combine(Path.GetTempPath(), "reframe-drafts-" + Guid.NewGuid().ToString("N"));
     DateTimeOffset now = new(2026, 12, 1, 8, 0, 0, 200, TimeSpan.Zero);
 
+    readonly List<ChatDrafts> made = [];
+
     public void Dispose()
     {
+        foreach (var drafts in made) Assert.True(drafts.Written().Wait(TimeSpan.FromSeconds(10)));
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
     }
 
-    ChatDrafts New() => new(folder, () => now);
+    ChatDrafts New()
+    {
+        made.Add(new(folder, () => now));
+        return made[^1];
+    }
 
     ChatDrafts Restarted(ChatDrafts drafts)
     {

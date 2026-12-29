@@ -16,7 +16,7 @@ public static class SubmittedPrompt
     public static bool IsUsers(string? prompt, Wakeup? wake, DateTimeOffset now)
     {
         if (wake is not null && wake.At - now < WakeMargin) return false;
-        var text = prompt?.Trim() ?? "";
+        var text = prompt is null ? "" : PastedText.UnwrapSingle(prompt).Trim();
         return !Others.Any(start => text.StartsWith(start, StringComparison.Ordinal))
             && !(text.Length > 0 && text == wake?.Prompt?.Trim());
     }

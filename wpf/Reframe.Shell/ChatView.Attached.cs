@@ -119,7 +119,7 @@ sealed partial class ChatView
     void ShowSendable() => sendButton.Opacity = input.Text.Trim().Length > 0 || thread.Drafts.Of(thread.Id).Images.Count > 0 ? 1 : 0.35;
 
     /// <summary>A message of the conversation, to recall: without its images' marks. The files of its images are made when it is.</summary>
-    static SentMessage SentBefore(UserMessageItem user) => new(user.Key, ImageMarks.Words(ClientCommand.Parse(user.Text)?.Text ?? user.Text, user.Images.Count))
+    static SentMessage SentBefore(UserMessageItem user) => new(user.Key, ImageMarks.Words(ClientCommand.Parse(user.Text)?.Text ?? PastedText.Plain(user.Text), user.Images.Count))
     {
         Load = user.Images.Count == 0 ? null : () => [.. user.Images.Select(PictureFile).OfType<string>()],
     };
