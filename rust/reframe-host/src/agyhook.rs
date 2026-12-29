@@ -78,8 +78,19 @@ fn is_subagent(input: &Value) -> bool {
     first.contains("\"SYSTEM_MESSAGE\"") && first.contains("sender=")
 }
 
+/// agy's tools that write one file, named by `Path` (agy 1.6) or `TargetFile` (older ones).
+const FILE_TOOLS: [&str; 6] = [
+    "write_file",
+    "edit_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "file_change",
+];
+
 /// agy's PreToolUse as Claude Code's, for the host's delete guard (deleteguard.rs): run_command is a Bash call,
-/// delete_directory an `rm -rf` of each path it is given, a file tool with a TargetFile a Write. None: not checked.
+/// delete_directory an `rm -rf` of each path it is given, one of FILE_TOOLS a Write. None: not checked. A tool added
+/// here also goes in spawn_plan's AGY_DELETE_GUARD_MATCHER.
 pub fn guard_payload(input: &Value) -> Option<Value> {
     let call = input.get("toolCall")?;
     let args = call.get("args").cloned().unwrap_or(Value::Null);
@@ -99,7 +110,11 @@ pub fn guard_payload(input: &Value) -> Option<Value> {
                 .collect();
             ("Bash", json!({ "command": paths.join(" && ") }))
         }
-        _ => ("Write", json!({ "file_path": text("TargetFile")? })),
+        name if FILE_TOOLS.contains(&name) => (
+            "Write",
+            json!({ "file_path": text("Path").or_else(|| text("TargetFile"))? }),
+        ),
+        _ => return None,
     };
     Some(json!({ "tool_name": tool, "tool_input": tool_input, "cwd": cwd, "reframe_agy": true }))
 }
@@ -366,6 +381,97 @@ mod tests {
     }
 
     #[test]
+    fn agy_file_tool_fixtures_become_a_write_of_their_path() {
+        for (fixture, file) in [
+            ("PreToolUse-write_file.json", "C:/Users/user/project/notes/new.txt"),
+            ("PreToolUse-edit_file.json", "C:/Users/user/project/notes/new.txt"),
+            ("PreToolUse-edit_file-list.json", "notes/new.txt"),
+        ] {
+            assert_eq!(
+                guard_payload(&fixture_hook(fixture)).unwrap(),
+                json!({ "tool_name": "Write", "tool_input": { "file_path": file }, "cwd": "C:/Users/user/project", "reframe_agy": true }),
+                "{fixture}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_hook_matches_exactly_the_tools_the_guard_reads() {
+        let mut matched: Vec<&str> = reframe_services::spawn_plan::AGY_DELETE_GUARD_MATCHER
+            .split('|')
+            .collect();
+        let mut read = vec!["run_command", "delete_directory"];
+        read.extend(FILE_TOOLS);
+        matched.sort_unstable();
+        read.sort_unstable();
+        assert_eq!(matched, read);
+        for name in matched {
+            for path in ["Path", "TargetFile"] {
+                let input = json!({ "toolCall": { "name": name, "args": { path: "D:/p/a", "CommandLine": "ls" } } });
+                assert!(guard_payload(&input).is_some(), "{name} with {path}");
+            }
+        }
+    }
+
+    /// A folder made only with agy's file tools is the thread's: it may delete it, another thread may not, and the folder
+    /// ledger names it. A relative path is one in the folder agy works in.
+    #[test]
+    fn a_folder_made_with_a_file_tool_is_owned_and_in_the_ledger() {
+        use crate::deleteguard::{Guard, Roots};
+        let slash = |p: &Path| p.to_string_lossy().replace('\\', "/");
+        let dir = std::env::temp_dir().join(format!("reframe-agy-files-{}", crate::files::random_hex(6)));
+        let (temp, host) = (dir.join("temp"), dir.join("host"));
+        std::fs::create_dir_all(&temp).unwrap();
+        std::fs::create_dir_all(&host).unwrap();
+        let root = slash(&temp);
+        let roots = Roots::new(&[], std::slice::from_ref(&root));
+        let guard = Guard::new(roots, Default::default(), Some(host.join("owners.json")), None);
+        let call = |name: &str, args: Value| {
+            guard_payload(&json!({ "toolCall": { "name": name, "args": args }, "cwd": root })).unwrap()
+        };
+        let edits = json!([{ "Target": "a", "Replacement": "b" }]);
+        for (folder, payload) in [
+            (
+                "written",
+                call(
+                    "write_file",
+                    json!({ "Path": format!("{root}/written/a.txt"), "Content": "a" }),
+                ),
+            ),
+            (
+                "edited",
+                call(
+                    "edit_file",
+                    json!({ "Path": format!("{root}/edited/a.txt"), "Edits": edits }),
+                ),
+            ),
+            (
+                "relative",
+                call("write_file", json!({ "Path": "relative/a.txt", "Content": "a" })),
+            ),
+            (
+                "older",
+                call("write_to_file", json!({ "TargetFile": format!("{root}/older/a.txt") })),
+            ),
+        ] {
+            assert_eq!(guard.decide("gemini", &payload), None);
+            std::fs::create_dir_all(temp.join(folder)).unwrap();
+            let key = format!("{root}/{folder}").to_lowercase();
+            assert_eq!(guard.owner(&key).as_deref(), Some("gemini"), "{folder}");
+            let ledger: Value =
+                serde_json::from_slice(&std::fs::read(host.join("folder-ledger.json")).unwrap()).unwrap();
+            assert_eq!(ledger["folders"][&key]["thread"], "gemini", "{folder}");
+            let delete = call(
+                "run_command",
+                json!({ "CommandLine": format!("rm -rf {root}/{folder}") }),
+            );
+            assert!(guard.decide("another", &delete).is_some(), "{folder}");
+            assert_eq!(guard.decide("gemini", &delete), None, "{folder}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn pre_tool_use_goes_to_the_delete_guard() {
         let run = json!({ "toolCall": { "name": "run_command", "args": { "CommandLine": "rm -rf x", "Cwd": "D:/p" } }, "cwd": "D:/q" });
         assert_eq!(
@@ -382,7 +488,11 @@ mod tests {
             guard_payload(&write).unwrap()["tool_input"]["file_path"],
             json!("E:/Temp/a/b.txt")
         );
-        assert!(guard_payload(&json!({ "toolCall": { "name": "view_file", "args": {} } })).is_none());
+        // Reading a file claims nothing.
+        for name in ["view_file", "read_file"] {
+            let read = json!({ "toolCall": { "name": name, "args": { "Path": "E:/Temp/a/b.txt" } } });
+            assert!(guard_payload(&read).is_none(), "{name}");
+        }
         let deny = crate::deleteguard::deny_answer("no");
         assert_eq!(
             guard_answer(&deny, "allow"),

@@ -1,0 +1,9 @@
+{
+  "hookEventName": "PreToolUse",
+  "conversationId": "33333333-3333-4333-8333-333333333333",
+  "transcriptPath": "C:/Users/user/.gemini/antigravity-cli/brain/33333333-3333-4333-8333-333333333333/.system_generated/logs/transcript_full.jsonl",
+  "cwd": "C:/Users/user/project",
+  "modelName": "gemini-example-high",
+  "toolCall": { "id": "call_example", "name": "write_file", "args": {"Path": "C:/Users/user/project/notes/new.txt", "Content": "Sample text.\n", "Overwrite": true} },
+  "stepIdx": 2
+}
