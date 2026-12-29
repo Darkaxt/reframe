@@ -256,6 +256,8 @@ public class HostStartTests
             Assert.Equal(pid, descriptor.Pid);
             Assert.True(File.Exists(Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}", HostLauncher.Exe)));
 
+            await RunningWorkTests.FollowsAThreadAsync(result.Connection, profile);
+
             // A later client (here a take-over) finds the running host: no second host is started.
             var again = await ShellAttach.AttachAsync(profile, takeOver: true,
                 start: (_, _, _) => throw new InvalidOperationException("started a second host"));

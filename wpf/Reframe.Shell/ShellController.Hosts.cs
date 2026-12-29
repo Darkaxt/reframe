@@ -50,6 +50,7 @@ sealed partial class ShellController
             olderHosts.Remove(id);
             HostSessions.Remove(id);
             HostStatus.Remove(id);
+            RunningEnded(id);
             SessionChanged(id);
         }
     }

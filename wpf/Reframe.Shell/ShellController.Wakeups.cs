@@ -4,27 +4,30 @@ using Reframe.Shell.Core;
 namespace Reframe.Shell;
 
 /// <summary>Threads waiting on a wake-up they scheduled (<see cref="Wakeups"/>): read off the UI thread from the
-/// transcript's tail when a Claude Code or ChatGPT thread becomes idle, dropped when it is not idle any more; shown as
+/// transcript's tail when a Claude Code or ChatGPT thread becomes idle, or waits for its background work, dropped when it is neither any more; shown as
 /// the display status "scheduled" (<see cref="DisplayStatusOf"/>) until the time passes. The shell's own decisions keep
-/// using <see cref="StatusOf"/>: a scheduled thread is idle and takes prompts.</summary>
+/// using <see cref="StatusOf"/>: a scheduled thread takes prompts.</summary>
 sealed partial class ShellController
 {
     readonly Dictionary<string, Wakeup> wakeups = [];
     DispatcherTimer? wakeupTimer;
 
-    /// <summary>The status to show: "scheduled" for an idle thread with a wake-up ahead, else <see cref="StatusOf"/>.</summary>
+    /// <summary>The status to show: "scheduled" for a thread at its prompt with a wake-up ahead, else <see cref="StatusOf"/>.</summary>
     public string DisplayStatusOf(string sessionId)
     {
         var status = StatusOf(sessionId);
-        return status == "idle" && wakeups.TryGetValue(sessionId, out var wake) && wake.At > DateTimeOffset.Now ? "scheduled" : status;
+        return AtPrompt(status) && wakeups.TryGetValue(sessionId, out var wake) && wake.At > DateTimeOffset.Now ? "scheduled" : status;
     }
 
     public Wakeup? WakeupOf(string sessionId) =>
         DisplayStatusOf(sessionId) == "scheduled" ? wakeups[sessionId] : null;
 
+    /// <summary>Its turn is over, also when work of its own goes on.</summary>
+    static bool AtPrompt(string status) => status is "idle" or "background";
+
     void WakeupStatusChanged(string sessionId)
     {
-        if (StatusOf(sessionId) != "idle")
+        if (!AtPrompt(StatusOf(sessionId)))
         {
             wakeups.Remove(sessionId);
             return;
@@ -46,8 +49,8 @@ sealed partial class ShellController
             TaskLog($"{sessionId}: wake-up not read: {e.Message}");
             return;
         }
-        // Still idle (a prompt may have come meanwhile).
-        if (StatusOf(sessionId) != "idle") return;
+        // Still at its prompt (one may have come meanwhile).
+        if (!AtPrompt(StatusOf(sessionId))) return;
         var had = wakeups.Remove(sessionId);
         if (wake is not null) wakeups[sessionId] = wake;
         if (!had && wake is null) return;

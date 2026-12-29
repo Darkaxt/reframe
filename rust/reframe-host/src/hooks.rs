@@ -18,6 +18,7 @@ use crate::commits::{Commits, POST_EVENTS};
 use crate::cron;
 use crate::deleteguard;
 use crate::protocol::same_token;
+use crate::running::Running;
 
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
 /// SessionStart: agy's (relayed by `reframe-host --agy-hook`, agyhook.rs), naming its conversation.
@@ -50,6 +51,8 @@ pub struct HookMessage {
     pub session_id: String,
     pub event: String,
     pub payload: Value,
+    /// Its number among those handed to running.rs.
+    pub heard: u64,
 }
 
 impl HookMessage {
@@ -123,9 +126,10 @@ pub async fn start(
     attached: Arc<AtomicBool>,
     quota: Option<Arc<QuotaNotes>>,
     profile: PathBuf,
+    running: Running,
 ) -> std::io::Result<u16> {
     let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
-    let commits = Arc::new(Commits::new(profile.clone()));
+    let commits = Arc::new(Commits::new(profile.clone(), running));
     let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();
@@ -216,14 +220,16 @@ async fn serve(
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
+    let mut heard = 0;
     if event != PRE_TOOL_USE_EVENT {
-        commits.saw(&session_id, &event, &payload);
+        heard = commits.saw(&session_id, &event, &payload);
     }
     if event == "Stop" && (recall.may_remind(&session_id) || commits.has_note(&session_id)) {
         let message = HookMessage {
             session_id,
             event,
             payload,
+            heard,
         };
         return Some(stop(&mut stream, recall, commits, message).await);
     }
@@ -269,6 +275,7 @@ async fn serve(
                 session_id,
                 event: HAND_OFF_EVENT.into(),
                 payload: json!({ "to": to }),
+                heard,
             })
         }
         None => {
@@ -289,6 +296,7 @@ async fn serve(
                 session_id,
                 event,
                 payload,
+                heard,
             })
         }
     }
@@ -629,9 +637,16 @@ mod tests {
     async fn serves_hooks_over_http() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let attached = Arc::new(AtomicBool::new(false));
-        let port = start("tok".into(), tx, attached.clone(), None, PathBuf::from("unused"))
-            .await
-            .unwrap();
+        let port = start(
+            "tok".into(),
+            tx,
+            attached.clone(),
+            None,
+            PathBuf::from("unused"),
+            crate::running::tests::nothing_told(),
+        )
+        .await
+        .unwrap();
         let send = |request: String| async move {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();

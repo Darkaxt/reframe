@@ -35,13 +35,16 @@ impl Status {
 
     fn from_registry(status: &str) -> Option<Self> {
         match status {
-            "idle" => Some(Status::Idle),
+            // Claude Code's own word for idle with a shell of the thread still running.
+            "idle" | SHELL => Some(Status::Idle),
             "busy" => Some(Status::Busy),
             "waiting" => Some(Status::Waiting),
             _ => None,
         }
     }
 }
+
+const SHELL: &str = "shell";
 
 /// What reframe may announce (`NotifyKind`): Claude is done, or needs the user.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -230,7 +233,7 @@ pub struct Update {
     pub notify: Option<Notify>,
     /// Claude Code's session id as last known: the registry entry's, a hook's, or the spawn's.
     pub claude_session_id: Option<String>,
-    /// Idle, with tool shells (background work) still running in claude: `done` waits until they are gone.
+    /// Idle, with work of its own still running (tool shells, agents, tool calls): `done` waits until it is over.
     pub background: bool,
 }
 
@@ -250,7 +253,7 @@ pub struct Tracker {
     /// An announcement made while no reframe was attached: the next one gets it with the statuses.
     pub held: Option<Notify>,
     claude_session_id: Option<String>,
-    /// Idle after a Stop while claude had tool shells running (see `Update::background`).
+    /// Idle while its own work goes on (see `Update::background`).
     background: bool,
     /// The host's status revision of its last change (the host keeps the counter, one for every session).
     pub revision: u64,
@@ -317,29 +320,36 @@ impl Tracker {
         }
     }
 
-    /// Claude's process, while the session is idle waiting for background work to end (for `recheck`).
-    pub fn background_pid(&self) -> Option<u32> {
-        self.background.then(|| self.claude_pid()).flatten()
+    /// Whether the session is idle waiting for its background work to end.
+    pub fn waits(&self) -> bool {
+        self.background
     }
 
-    /// A look at a session idle with background work: once no tool shell is left (and no new turn started), it is
-    /// plain idle and `done` is announced.
-    pub fn recheck(&mut self, shells: bool) -> Option<Update> {
-        if !self.background || shells || self.status != Status::Idle {
+    /// A look at an idle session: whether work of its own goes on. Once none does (and no new turn started), it is
+    /// plain idle and `done` is announced; one that left the wait for a question or the client's own list waits again.
+    pub fn recheck(&mut self, works: bool) -> Option<Update> {
+        if self.status != Status::Idle || self.background == works {
             return None;
         }
-        self.background = false;
-        Some(self.update(Some(Notify::Done)))
+        self.background = works;
+        Some(self.update((!works).then_some(Notify::Done)))
     }
 
-    /// A hook of the session, without looking for tool shells (as if there were none).
+    /// A hook of the session, without looking for background work (as if there were none).
     pub fn hook(&mut self, event: &str, payload: &Value) -> Option<Update> {
-        self.hook_with(event, payload, |_| false)
+        self.hook_with(event, payload, false, |_| false)
     }
 
-    /// A hook of the session (SessionManager.onHook); the status line is no state change. `shells` tells whether
-    /// claude (that process id) has tool shells running; it is asked only at a Stop.
-    pub fn hook_with(&mut self, event: &str, payload: &Value, shells: impl FnOnce(u32) -> bool) -> Option<Update> {
+    /// A hook of the session (SessionManager.onHook); the status line is no state change. At a Stop, `works` tells
+    /// whether the client lists work that goes on, and `shells`, asked only without, whether claude (that process id)
+    /// has tool shells running.
+    pub fn hook_with(
+        &mut self,
+        event: &str,
+        payload: &Value,
+        works: bool,
+        shells: impl FnOnce(u32) -> bool,
+    ) -> Option<Update> {
         if !self.running() {
             return None;
         }
@@ -358,9 +368,10 @@ impl Tracker {
             "SessionStart" if self.status == Status::Starting => self.set(Status::Idle).then(|| self.update(None)),
             "Stop" => {
                 self.set(Status::Idle);
-                // Background work (a shell or a monitor left running, or agy's background tasks: its relay marks such a
+                // Background work (a shell, monitor, agent or tool call left running, or agy's background tasks: its relay marks such a
                 // Stop) can start a turn of its own: not done yet.
                 self.background = payload.get("background").and_then(Value::as_bool) == Some(true)
+                    || works
                     || self.claude_pid().is_some_and(shells);
                 Some(self.update((!self.background).then_some(Notify::Done)))
             }
@@ -410,13 +421,19 @@ impl Tracker {
         // Follow the registry only when it changes, so it does not undo a fresher hook-based status.
         let status = entry.status.as_deref().and_then(Status::from_registry);
         if let Some(status) = status.filter(|_| entry.status != self.registry_status) {
-            let before = self.registry_status.replace(status.as_str().to_string());
+            let before = std::mem::replace(&mut self.registry_status, entry.status.clone());
             changed = self.set(status);
+            if entry.status.as_deref() == Some(SHELL) {
+                changed |= !self.background;
+                self.background = true;
+            } else if wsl {
+                self.background = false;
+            }
             // Without hooks (WSL), the registry is also what tells that Claude is done or needs the user.
             if wsl && status == Status::Waiting {
                 notify = Some(Notify::Waiting);
             }
-            if wsl && status == Status::Idle && before.as_deref() == Some("busy") {
+            if wsl && status == Status::Idle && !self.background && matches!(before.as_deref(), Some("busy" | SHELL)) {
                 notify = Some(Notify::Done);
             }
         } else if self.status == Status::Starting {
@@ -665,10 +682,10 @@ mod tests {
         t.registry(Some(entry(Some("busy"), "a")), None);
         t.hook("UserPromptSubmit", &json!({}));
         // Stop with a tool shell: idle with background work, nothing announced.
-        let u = t.hook_with("Stop", &json!({}), |pid| pid == 7).unwrap();
+        let u = t.hook_with("Stop", &json!({}), false, |pid| pid == 7).unwrap();
         assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, true));
         assert_eq!(update_json("s", 1, &u, 1)["background"], json!(true));
-        assert_eq!(t.background_pid(), Some(7));
+        assert!(t.waits());
         // The registry going idle keeps it waiting.
         assert_eq!(
             t.registry(Some(entry(Some("idle"), "a")), None).map(|u| u.background),
@@ -683,26 +700,26 @@ mod tests {
         );
         assert!(update_json("s", 1, &u, 2).get("background").is_none());
         assert_eq!(t.recheck(false), None);
-        assert_eq!(t.background_pid(), None);
+        assert!(!t.waits());
         // Stop without one: done at once.
-        let u = t.hook_with("Stop", &json!({}), |_| false).unwrap();
+        let u = t.hook_with("Stop", &json!({}), false, |_| false).unwrap();
         assert_eq!((u.notify, u.background), (Some(Notify::Done), false));
     }
 
     #[test]
     fn a_new_turn_ends_the_wait() {
         let mut t = direct();
-        t.hook_with("Stop", &json!({}), |_| true);
+        t.hook_with("Stop", &json!({}), false, |_| true);
         let u = t.hook("UserPromptSubmit", &json!({})).unwrap();
         assert_eq!((u.status, u.background), (Status::Busy, false));
         assert_eq!(t.recheck(false), None);
         // Claude starting a turn of its own shows in the registry.
         t.registry(Some(entry(Some("idle"), "a")), None);
-        t.hook_with("Stop", &json!({}), |_| true);
+        t.hook_with("Stop", &json!({}), false, |_| true);
         let u = t.registry(Some(entry(Some("busy"), "a")), None).unwrap();
         assert_eq!((u.status, u.background), (Status::Busy, false));
         // A question is announced as before.
-        t.hook_with("Stop", &json!({}), |_| true);
+        t.hook_with("Stop", &json!({}), false, |_| true);
         let u = t
             .hook("Notification", &json!({ "notification_type": "permission_prompt" }))
             .unwrap();
@@ -710,6 +727,46 @@ mod tests {
             (u.status, u.notify, u.background),
             (Status::Waiting, Some(Notify::Waiting), false)
         );
+    }
+
+    #[test]
+    fn work_the_client_lists_waits_without_a_shell() {
+        let mut t = direct();
+        t.registry(Some(entry(Some("busy"), "a")), None);
+        t.hook("UserPromptSubmit", &json!({}));
+        let u = t.hook_with("Stop", &json!({}), true, |_| panic!("not asked")).unwrap();
+        assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, true));
+        // The user opens the client's own task list and closes it again.
+        t.registry(Some(entry(Some("waiting"), "a")), None);
+        let u = t.registry(Some(entry(Some("idle"), "a")), None).unwrap();
+        assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, false));
+        let u = t.recheck(true).unwrap();
+        assert_eq!((u.notify, u.background), (None, true));
+        let u = t.recheck(false).unwrap();
+        assert_eq!((u.notify, u.background), (Some(Notify::Done), false));
+        assert_eq!(t.recheck(false), None);
+    }
+
+    #[test]
+    fn the_registrys_shell_is_idle_with_background_work() {
+        let mut t = direct();
+        t.registry(Some(entry(Some("waiting"), "a")), None);
+        let u = t.registry(Some(entry(Some("shell"), "a")), None).unwrap();
+        assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, true));
+        assert_eq!(t.registry(Some(entry(Some("shell"), "a")), None), None);
+        // In WSL nothing else tells of it.
+        let lookup = Lookup::Wsl {
+            home: "h".into(),
+            share: "s".into(),
+            distro: "D".into(),
+            claude_session_id: "a".into(),
+        };
+        let mut t = Tracker::new(lookup, 7, 0.0, None);
+        t.registry(Some(entry(Some("busy"), "a")), None);
+        let u = t.registry(Some(entry(Some("shell"), "a")), None).unwrap();
+        assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, true));
+        let u = t.registry(Some(entry(Some("idle"), "a")), None).unwrap();
+        assert_eq!((u.notify, u.background), (Some(Notify::Done), false));
     }
 
     #[test]
@@ -741,7 +798,9 @@ mod tests {
             claude_session_id: "a".into(),
         };
         let mut t = Tracker::new(lookup, 7, 0.0, None);
-        let u = t.hook_with("Stop", &json!({}), |_| panic!("not asked in WSL")).unwrap();
+        let u = t
+            .hook_with("Stop", &json!({}), false, |_| panic!("not asked in WSL"))
+            .unwrap();
         assert_eq!(u.notify, Some(Notify::Done));
     }
 
@@ -757,8 +816,8 @@ mod tests {
         let u = t.hook("Stop", &json!({ "background": true })).unwrap();
         assert_eq!((u.status, u.notify, u.background), (Status::Idle, None, true));
         assert_eq!(update_json("s", 1, &u, 1)["background"], json!(true));
-        // No process to look at again for agy: its fully idle Stop ends the wait.
-        assert_eq!(t.background_pid(), None);
+        // agy has no process to look at: its fully idle Stop ends the wait.
+        assert_eq!(t.claude_pid(), None);
         let u = t.hook("Stop", &json!({})).unwrap();
         assert_eq!(
             (u.status, u.notify, u.background),

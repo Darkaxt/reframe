@@ -52,6 +52,9 @@ const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long a caller waits for another's Codex read: its whole deadline and more.
 const REFRESH_WAIT: Duration = Duration::from_secs(CODEX_TIMEOUT.as_secs() + 30);
 
+mod refused;
+pub use refused::refuse;
+
 fn number(value: &Value) -> Option<f64> {
     value.as_f64().filter(|n| n.is_finite())
 }
@@ -69,7 +72,7 @@ pub fn now() -> f64 {
 }
 
 /// The store: `{ schema: 1, providers: { <id>: { windows: { "<bucket>:<minutes>": { bucket, window, reset, at,
-/// used } }, readAt?, failedAt?, error?, plan?, credits?, resetCredits? } } }`. No file is an empty store; a file that
+/// used } }, readAt?, failedAt?, error?, plan?, credits?, resetCredits?, refused? } } }`. No file is an empty store; a file that
 /// cannot be read is an error (so that it is never replaced by what little the caller knows); one that is not a store
 /// (never written by this) is an empty one.
 pub fn read_store(file: &Path) -> Result<Value, String> {
@@ -553,11 +556,13 @@ pub fn summary(store: &Value, now: f64) -> Value {
         } else {
             Value::Null
         };
-        providers.push(
-            json!({ "id": id, "label": label, "state": state, "observedAt": latest, "ageMinutes": age,
+        let mut item = json!({ "id": id, "label": label, "state": state, "observedAt": latest, "ageMinutes": age,
             "plan": data["plan"], "credits": data["credits"], "resetCredits": reset_credits, "limiting": limiting,
-            "windows": windows }),
-        );
+            "windows": windows });
+        if let Some(refused) = refused::holds(data, newest, now) {
+            item["refused"] = refused;
+        }
+        providers.push(item);
     }
     let mut answer = json!({ "schema": 1, "capturedAt": now, "times": "unix seconds", "providers": providers,
         "note": "Read by Reframe: Codex from the Codex CLI's rate-limit read, Claude from the Claude Code status line, Antigravity from the agy status line (LLM Coordinator's inbox) while an agy session runs." });

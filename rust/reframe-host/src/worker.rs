@@ -134,6 +134,23 @@ fn format_why(label: &str, reading: &Reading, now: f64, suffix: Option<&str>) ->
     }
 }
 
+/// Why Gemini or Claude is not among those to choose from, and until when; None when both are.
+fn left_out(reading: &Value, now: f64) -> Option<String> {
+    let providers = quota::providers(reading);
+    let why: Vec<String> = [("Gemini", "antigravity", "gemini"), ("Claude", "claude", "claude")]
+        .into_iter()
+        .filter_map(|(label, id, bucket)| {
+            let reading = quota::read(quota::find_provider(providers, id), bucket);
+            if reading.used_up {
+                Some(format!("{label} ({})", quota::spent(&reading, now)))
+            } else {
+                (!reading.has_reading()).then(|| format!("{label} (no current quota reading)"))
+            }
+        })
+        .collect();
+    (!why.is_empty()).then(|| format!("Left out: {}.", why.join(", ")))
+}
+
 /// Picks `(provider, why)` from a `usage quota` reading and the manager's working workers by provider.
 fn choose_provider(
     reading: &Value,
@@ -201,13 +218,14 @@ fn choose_provider(
         );
     }
 
-    let (used_label, missing_label) = if gemini.used_up {
-        ("Gemini", "Claude")
+    let (used_label, used, missing_label) = if gemini.used_up {
+        ("Gemini", &gemini, "Claude")
     } else {
-        ("Claude", "Gemini")
+        ("Claude", &claude, "Gemini")
     };
+    let spent = quota::spent(used, now);
     Err(format!(
-        "{used_label} is used up and {missing_label} has no current quota reading; nothing was guessed. Pass provider \
+        "{used_label} is out ({spent}) and {missing_label} has no current quota reading; nothing was guessed. Pass provider \
          (openai, claude or gemini) with reason (owner, image, browser or refusal) to open the worker anyway."
     ))
 }
@@ -343,8 +361,8 @@ pub fn request(
     let brief =
         std::fs::read_to_string(brief_file).map_err(|e| format!("The brief {brief_file} could not be read ({e})."))?;
 
-    let (provider, model, why) = match explicit {
-        Some(chosen) => chosen,
+    let (provider, model, why, left_out) = match explicit {
+        Some((provider, model, why)) => (provider, model, why, None),
         None => {
             let reading = quota().map_err(|why| {
                 format!(
@@ -356,8 +374,9 @@ pub fn request(
                 working.iter().filter(|w| field(w, "provider") == p).count()
                     + pending.iter().filter(|w| w.provider == p).count()
             };
-            let (p, why) = choose_provider(&reading, &count, now_ms as f64 / 1000.0)?;
-            (p, default_model(p).to_owned(), why)
+            let now = now_ms as f64 / 1000.0;
+            let (p, why) = choose_provider(&reading, &count, now)?;
+            (p, default_model(p).to_owned(), why, left_out(&reading, now))
         }
     };
 
@@ -385,7 +404,10 @@ pub fn request(
         provider: provider.to_string(),
         at_ms: now_ms,
     });
-    Ok(reply)
+    Ok(match left_out {
+        Some(left_out) => format!("{reply}\n{left_out}"),
+        None => reply,
+    })
 }
 
 /// Entry point from `threads.rs` using Reframe's live quota store.
