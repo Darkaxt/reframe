@@ -432,7 +432,7 @@ fn run() -> Result<(), String> {
         && env::var("OPENCLAUDE_STREAMLINED_OUTPUT")
             .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")))
     .then(streamlined::Counts::default);
-    let mut ui = Console {
+    let ui = Console {
         interactive,
         notices,
         outcome: String::new(),
@@ -482,9 +482,7 @@ fn run() -> Result<(), String> {
     }
     let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
     session.language_options(plugin_dirs, bare);
-    session.configure(config.as_deref(), &mut ui)?;
     let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
-    lifecycle.start(&mut session)?;
     eprintln!("Session: {}", path.display());
     let result = run_console(&mut lifecycle, config.as_deref(), session, ui, prompt, attachments);
     let end = lifecycle.finish(if interactive { "prompt_input_exit" } else { "other" });

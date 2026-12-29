@@ -119,6 +119,44 @@ fn stale_or_disconnected_selection_is_rejected_on_insert() {
 }
 
 #[test]
+fn an_empty_match_is_said_until_the_query_changes_and_never_captures_enter() {
+    let mut editor = Editor::default();
+    // The engine sends its general text with every ready response.
+    let mut query_fn = |query: &str| {
+        let items = if query == "zz" { json!([]) } else { sample_items() };
+        json!({"kind":"mcp_prepared","state":"ready","items":items,"failedServers":["bad"],
+            "text":"Prepared for your next message: 2 MCP resources of 1 servers. Type @ to choose one."})
+    };
+    type_str(&mut editor, "@zz", &mut query_fn);
+    assert!(editor.menu.is_none());
+    assert_eq!(editor.notice.as_deref(), Some("No matching MCP resources; failed: bad"));
+    // A query that matches replaces it with the menu.
+    editor.handle_key(Key::Backspace, &mut query_fn);
+    assert!(editor.menu.is_some() && editor.notice.is_none());
+    // Leaving the token clears it.
+    type_str(&mut editor, "z", &mut query_fn);
+    assert!(editor.notice.is_some());
+    type_str(&mut editor, " ", &mut query_fn);
+    assert!(editor.notice.is_none());
+    // Enter submits the unmatched text.
+    editor.handle_key(Key::Backspace, &mut query_fn);
+    assert!(editor.menu.is_none() && editor.notice.is_some());
+    assert_eq!(
+        editor.handle_key(Key::Enter, &mut query_fn),
+        Action::Submit("@zz".into())
+    );
+    assert!(editor.notice.is_none());
+}
+
+#[test]
+fn an_unprepared_mention_shows_no_empty_match() {
+    let mut editor = Editor::default();
+    let mut none = |_: &str| json!({"kind":"mcp_prepared","state":"none","items":[]});
+    type_str(&mut editor, "@zz", &mut none);
+    assert!(editor.menu.is_none() && editor.notice.is_none());
+}
+
+#[test]
 fn paste_overflow_rejects_visibly_and_refuses_prefix_submission() {
     let mut editor = Editor::default();
     let mut none = |_: &str| json!({"kind":"mcp_prepared","state":"none","items":[]});

@@ -198,9 +198,12 @@ sealed partial class ShellController
                 || !launch.UseRustAgent || before != (launch.Provider, launch.Model, launch.Effort)
                 || asker is not null && !ThreadGoals.MaySet(asker, record, State.Preferences.ManagerThread))
                 return "not changed: session changed during validation";
-            launch.Model = next;
-            launch.Effort = level;
+            if (!agentSettingsChanging.Add(record.Id)) return "not changed: another change is being applied";
+            string? refused;
+            try { refused = await AgentSettingsChange.ApplyAsync(launch, next, level, () => DiscardAgentResourcesAsync(record, connection)); }
+            finally { agentSettingsChanging.Remove(record.Id); }
             Save();
+            if (refused is not null) return refused;
             if (StatusOf(record.Id) == "idle") modelsInUse[record.Id] = new ModelInUse(wire, (string?)resolved["effort"]);
             HeaderChanged(record.Id);
             return $"next turn: {wire}, {(string?)resolved["effort"] ?? "provider default"} effort";
@@ -221,6 +224,10 @@ sealed partial class ShellController
         {
             var changeModel = control[0] == "/model";
             var result = await ChangeAgentModelAsync(record, changeModel ? value : null, changeModel ? null : value);
+            // As in the recovery console, the user's own command uses up a preparation even when it is refused.
+            if (interactive && result.StartsWith("not changed", StringComparison.Ordinal)
+                && await DiscardAgentResourcesAsync(record, connection) is { } held)
+                result += "\nPrepared MCP resources could not be released: " + held;
             if (HostSessions.GetValueOrDefault(id)?.Instance == host.Instance) agentPreviews[id] = result;
             return AgentSubmitOutcome.Accepted; // Consumed locally, including an explicit refusal. Never queue a retry.
         }
@@ -252,6 +259,7 @@ sealed partial class ShellController
         var turn = BeginAgentTurn(id, host.Instance, submission);
         var admission = interactive ? null : agentDelivery.Begin(id, host.Instance);
         AgentStatus(record, host.Instance, "busy");
+        var discards = agentResourceDiscards.GetValueOrDefault(id);
         try
         {
             var response = await connection.CallAsync("agent", "submit", request);
@@ -266,6 +274,8 @@ sealed partial class ShellController
                     FinishAgentTurn(id, host.Instance);
                     MarkAgentPreparedWaiting(id, host.Instance);
                     AgentStatus(record, host.Instance, "idle");
+                    // Released while this answer was under way: no further signal would end the wait.
+                    if (agentResourceDiscards.GetValueOrDefault(id) != discards) ReleasePreparedWait(id, host.Instance);
                 }
                 return AgentSubmitOutcome.PreparedWaiting;
             }

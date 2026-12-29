@@ -1,7 +1,7 @@
 //! Logical-session hooks, adapted from OpenClaude src/utils/hooks.ts @ 2fb88b8.
 //! Keep approved end hooks, startup status and bounded rendered maps between host turns.
 use super::*;
-use resource_prepare::{manual, Command, FOREGROUND_ONLY};
+use resource_prepare::{manual, released_status, Command, Offered, Outcome, APPROVAL_NEEDED, FOREGROUND_ONLY};
 
 /// Refusal of a message that is not the user's own while a preparation waits for one. Nothing was started or used:
 /// the client keeps the message queued.
@@ -35,7 +35,10 @@ fn guidance(root: &Path) -> Guidance {
     files.map(|path| fs::read(path?).ok())
 }
 
-const OUTDATED: &str = "Settings, instructions or a server connection changed. The preparation was released.";
+const OUTDATED: &str =
+    "Settings, instructions, the model or a server connection changed. The preparation was released.";
+const NOT_OURS: &str =
+    "The preparation was made for another model, effort or conversation and was released. /mcp prepare";
 const RELEASED: &str = "Released the prepared MCP resources.";
 const NOT_PREPARED: &str = "No MCP resources were prepared.";
 
@@ -90,8 +93,14 @@ impl Prepared {
     fn belongs_to(&self, input: &TurnInput) -> bool {
         self.session.root == input.root
             && std::path::absolute(input.path).is_ok_and(|path| path == self.session.transcript)
-            && self.session.provider.name == input.provider.name
+            && self.uses(&input.provider)
             && self.config.as_deref() == input.config
+    }
+
+    /// Both sides are resolved, so an alias of the same model with its default effort is no change.
+    fn uses(&self, provider: &Provider) -> bool {
+        let approved = &self.session.provider;
+        approved.name == provider.name && approved.model == provider.model && approved.effort == provider.effort
     }
 }
 
@@ -99,6 +108,9 @@ pub struct Lifecycle {
     prepared: Option<Prepared>,
     /// A preparation was released where no client could be told. The next input reports it.
     outdated: bool,
+    /// States and counts of the servers that ran last, for the status after their release.
+    last: Option<Outcome>,
+    offered: Offered,
     maps: repomap::Cache,
     language: lsp::Service,
     web: web::Cache,
@@ -116,6 +128,8 @@ impl Lifecycle {
         Self {
             prepared: None,
             outdated: false,
+            last: None,
+            offered: Default::default(),
             maps: Default::default(),
             language: Default::default(),
             web: Default::default(),
@@ -168,6 +182,7 @@ impl Lifecycle {
         self.lease = Arc::downgrade(&session.history.lease);
         self.writer = Arc::downgrade(&session.writer);
         session.jobs = self.jobs.clone();
+        session.resources.offered = self.offered.clone();
         session.maps = self.maps.clone();
         session.language = self.language.clone();
         session.web = self.web.clone();
@@ -179,8 +194,8 @@ impl Lifecycle {
     }
 
     /// Everything a client with one session per turn does before `turn_with_images`. `None`: an `/mcp` command that
-    /// is complete without a turn. Otherwise the caller owns the session for one turn, and dropping it afterwards
-    /// releases its connections.
+    /// is complete without a turn. Otherwise the caller owns the session for one turn and hands it to `close_turn`
+    /// afterwards, which releases its connections.
     ///
     /// After `/mcp prepare` the client checks its cancellation once more, before it reports the end of the request
     /// and while it still holds this `Lifecycle`, and calls `cancel_preparation` if it was cancelled. Later the
@@ -190,39 +205,57 @@ impl Lifecycle {
         if std::mem::take(&mut self.outdated) {
             self.report(ui, Some(OUTDATED))?;
         }
-        match Command::of(input.prompt) {
+        let command = Command::of(input.prompt);
+        // Those two end the old preparation anyway.
+        if !matches!(command, Some(Command::Prepare { .. } | Command::Discard))
+            && self.prepared.as_ref().is_some_and(|held| !held.belongs_to(&input))
+        {
+            self.discard_resources();
+            self.report(ui, Some(NOT_OURS))?;
+        }
+        match command {
             Some(Command::Prepare { .. } | Command::Discard) if !manual(ui) => return Err(FOREGROUND_ONLY.into()),
             Some(Command::Prepare { .. }) => return self.prepare(input, ui).map(|()| None),
             Some(Command::Discard) => {
                 let released = self.cancel_preparation(ui);
                 return ui.local(if released { RELEASED } else { NOT_PREPARED }).map(|()| None);
             }
-            Some(command) if command.is_passive() && manual(ui) => {
-                if let Some(held) = &mut self.prepared {
-                    let shown = held.session.resource_control(input.prompt, ui);
-                    return shown.transpose().map(|_| None);
-                }
+            // Without a preparation nothing has to wait, and no session is opened to show what is known.
+            Some(command) if command.is_passive() && (manual(ui) || self.prepared.is_none()) => {
+                return self.show(&command, &input, ui).map(|()| None);
             }
+            _ if self.prepared.is_some() && !manual(ui) => return Err(PREPARED_WAITING.into()),
+            Some(_) if !manual(ui) => return Err(APPROVAL_NEEDED.into()),
             _ => {}
         }
-        if self.prepared.is_some() && !manual(ui) {
-            return Err(PREPARED_WAITING.into());
-        }
         if let Some(held) = self.prepared.take() {
-            if held.belongs_to(&input) {
-                let mut session = held.session;
-                session.provider = input.provider;
-                session.cancel = input.cancel;
-                self.report(ui, None)?;
-                session.active()?;
-                ui.status(session.status())?;
-                return Ok(Some(session));
-            }
-            drop(held);
-            let text = "The preparation did not belong to this conversation and was released.";
-            self.report(ui, Some(text))?;
+            let mut session = held.session;
+            session.provider = input.provider;
+            session.cancel = input.cancel;
+            self.report(ui, None)?;
+            session.active()?;
+            ui.status(session.status())?;
+            return Ok(Some(session));
         }
         self.open_session(input, ui).map(Some)
+    }
+
+    /// A passive `/mcp` command. Asks nothing, runs no hook and starts no server.
+    fn show(&mut self, command: &Command, input: &TurnInput, ui: &mut dyn Ui) -> Result<(), String> {
+        if let Some(held) = &mut self.prepared {
+            return held.session.resource_control(input.prompt, ui).unwrap_or(Ok(()));
+        }
+        if *command != Command::Status {
+            return ui.local(&command.usage());
+        }
+        let last = self.last.as_ref().filter(|last| last.belongs_to(input.path));
+        ui.local(&released_status(input.root, input.config, last))
+    }
+
+    /// Ends the turn of a session from `open_input`: keeps what its servers reported for the status and releases
+    /// their connections.
+    pub fn close_turn(&mut self, mut session: Session) {
+        self.last = session.take_outcome();
     }
 
     fn open_session(&mut self, input: TurnInput, ui: &mut dyn Ui) -> Result<Session, String> {
@@ -259,7 +292,10 @@ impl Lifecycle {
         let before = guidance(input.root);
         let config = input.config.map(Path::to_owned);
         let mut session = self.open_session(input, ui)?;
-        session.prepare_listing(ui)?;
+        if let Err(error) = session.prepare_listing(ui) {
+            self.close_turn(session);
+            return Err(error);
+        }
         // The request ends now. Its flag is also set when the client merely drops it.
         session.cancel = Arc::default();
         let mut held = Prepared {
@@ -285,8 +321,15 @@ impl Lifecycle {
     /// Lets go of a preparation that could not serve a message any more. Reads settings, but starts nothing.
     fn release_outdated(&mut self) {
         if self.prepared.as_mut().is_some_and(|held| !held.current()) {
-            self.prepared = None;
-            self.outdated = true;
+            self.outdated = self.discard_resources();
+        }
+    }
+
+    /// Lets go of a preparation for another model or effort. The client normally discards it with the change; this
+    /// keeps it from holding up or serving a message even if it did not.
+    pub fn release_unless(&mut self, provider: &Provider) {
+        if self.prepared.as_ref().is_some_and(|held| !held.uses(provider)) {
+            self.outdated = self.discard_resources();
         }
     }
 
@@ -300,7 +343,11 @@ impl Lifecycle {
     /// Releases the prepared session, its connections and its hold on the transcript, for a client that is closing or
     /// gone. True if there was one.
     pub fn discard_resources(&mut self) -> bool {
-        self.prepared.take().is_some()
+        let Some(held) = self.prepared.take() else {
+            return false;
+        };
+        self.close_turn(held.session);
+        true
     }
 
     /// `discard_resources` for a client that is still there. Always reports that nothing is prepared.
@@ -312,22 +359,31 @@ impl Lifecycle {
         released
     }
 
-    /// Completion for the text after `@`, from memory. `state` is `none`, `ready` or `changed`. Reads no files.
+    /// Completion for the text after `@`, and the same again when a row is chosen. `state` is `none`, `ready` or
+    /// `changed`. Rows are only offered while the settings, policy and instructions are the approved ones; otherwise
+    /// the preparation ends here and `text` says why. Starts nothing.
     pub fn resource_suggestions(&mut self, query: &str) -> Value {
         let Some(held) = &mut self.prepared else {
             return json!({"kind":"mcp_prepared","state":"none","items":[]});
         };
-        let found = held.session.resource_suggestions(query);
+        let found = if guidance(&held.session.root) == held.guidance {
+            held.session.resource_suggestions(query)
+        } else {
+            held.session.release_prepared();
+            json!({"kind":"mcp_prepared","state":"none","items":[],"text":OUTDATED})
+        };
         if !held.session.resources.is_prepared() {
-            // It lost a server.
-            self.prepared = None;
-            self.outdated = true;
+            self.outdated = self.discard_resources();
         }
         found
     }
 
     /// `Session::console_input` for a client that keeps one session, with the same preparation. When a preparation
     /// ends, the servers of the session stop, and the next message that could use one needs a new setup approval.
+    ///
+    /// The session may be fresh from `Session::open`. The first input that needs more than the client itself then
+    /// configures and starts it; `/jobs`, `/mcp status`, `/mcp help`, `/mcp discard` and refusals do not. A refused
+    /// setup is asked for again with the next such input, but a failed start stays failed, see `start`.
     pub fn console_input(
         &mut self,
         session: &mut Session,
@@ -337,7 +393,11 @@ impl Lifecycle {
         ui: &mut dyn Ui,
     ) -> Result<(), String> {
         if !self.writer.ptr_eq(&Arc::downgrade(&session.writer)) {
-            return Err("This session is not the writer of the conversation".into());
+            let other = self.transcript.as_ref().is_some_and(|path| path != &session.transcript);
+            if other || self.prepared.is_some() || self.writer.upgrade().is_some() {
+                return Err("This session is not the writer of the conversation".into());
+            }
+            self.writer = Arc::downgrade(&session.writer);
         }
         // A job can be stopped whatever state the settings are in.
         if let Some(result) = self.job_control(prompt) {
@@ -349,18 +409,31 @@ impl Lifecycle {
         }
         match Command::of(prompt) {
             Some(Command::Prepare { .. } | Command::Discard) if !manual(ui) => return Err(FOREGROUND_ONLY.into()),
-            Some(Command::Prepare { reconnect }) => return self.prepare_console(session, config, reconnect, ui),
             Some(Command::Discard) => {
                 let released = self.cancel_console(session, ui);
                 return ui.local(if released { RELEASED } else { NOT_PREPARED });
             }
+            Some(Command::Status) if session.resources.setup_due || !session.configured => {
+                let last = session.resources.last.as_ref();
+                return ui.local(&released_status(&session.root, config, last));
+            }
             Some(command) if command.is_passive() => {
                 return session.resource_control(prompt, ui).unwrap_or(Ok(()));
             }
+            Some(_) if !manual(ui) => return Err(APPROVAL_NEEDED.into()),
             _ => {}
         }
-        if session.resources.setup_due && !(session.configured && local(prompt)) {
+        // Before anything is asked, because no approval could change it.
+        if let Some(Err(error)) = &self.started {
+            return Err(error.clone());
+        }
+        if let Some(Command::Prepare { reconnect }) = Command::of(prompt) {
+            return self.prepare_console(session, config, reconnect, ui);
+        }
+        if !session.configured || session.resources.setup_due && !local(prompt) {
             self.set_up_console(session, config, ui)?;
+        } else if self.started.is_none() {
+            self.start(session)?;
         }
         let prepared = session.resources.is_prepared();
         let result = session.console_input(prompt, images, ui);
@@ -396,6 +469,8 @@ impl Lifecycle {
     ) -> Result<(), String> {
         require_servers(&session.root, config)?;
         let usable = !reconnect
+            && session.configured
+            && self.started.is_some()
             && !session.resources.is_prepared()
             && !session.resources.setup_due
             && session.settings_current()
@@ -422,9 +497,9 @@ impl Lifecycle {
         result
     }
 
-    /// The setup of `Session::configure` once more, for the settings of now. The old servers stop before anything is
-    /// asked. The old hooks stay until the new ones are approved, but without that approval the session is not
-    /// configured and runs nothing. History, files, jobs and the model choice are untouched.
+    /// `Session::configure` for the settings of now, for the first time or once more. The old servers stop before
+    /// anything is asked. The old hooks stay until the new ones are approved, but without that approval the session
+    /// is not configured and runs nothing. History, files, jobs and the model choice are untouched.
     fn set_up_console(&mut self, session: &mut Session, config: Option<&Path>, ui: &mut dyn Ui) -> Result<(), String> {
         session.release_prepared();
         if session.needs_recovery {
@@ -438,8 +513,8 @@ impl Lifecycle {
             return Err(format!("{error}. MCP servers stay stopped and nothing was sent"));
         }
         session.resources.setup_due = false;
-        // Refreshes the end hooks. The start hooks of this conversation do not run again.
-        self.start(session)
+        // Runs the start hooks once for this conversation. Later it only refreshes the end hooks.
+        self.start(session).inspect_err(|_| session.release_prepared())
     }
 
     pub fn retire_language(&self) {

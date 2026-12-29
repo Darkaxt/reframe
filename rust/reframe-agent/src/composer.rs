@@ -135,6 +135,8 @@ pub(super) struct Editor {
     pub overflowed: bool,
     dismissed_at: Option<usize>,
     had_ready: bool,
+    /// `notice` says that nothing matches the current query, so it ends with that query.
+    no_match: bool,
 }
 
 impl Editor {
@@ -278,6 +280,9 @@ impl Editor {
             self.menu = None;
             return;
         }
+        if std::mem::take(&mut self.no_match) {
+            self.notice = None;
+        }
         let Some((token_start, _token_end, query)) = active_at_token(&self.buf, self.cursor) else {
             self.menu = None;
             self.dismissed_at = None;
@@ -305,7 +310,10 @@ impl Editor {
         self.notice = None;
         let items = parse_suggestions(&response);
         if items.is_empty() {
+            // Without a menu, Enter still submits.
             self.menu = None;
+            self.notice = Some(no_match_message(&response));
+            self.no_match = true;
             return;
         }
         let selected = self
@@ -383,6 +391,21 @@ impl Editor {
 
 fn overflow_message() -> String {
     format!("Input exceeded {MAX_LINE_BYTES} bytes and was not submitted; shorten the line or press Ctrl+C.")
+}
+
+/// Names the servers whose resources are missing, as the match could be one of theirs.
+fn no_match_message(response: &Value) -> String {
+    let failed: Vec<_> = response["failedServers"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
+    let mut text = "No matching MCP resources".to_owned();
+    if !failed.is_empty() {
+        text.push_str(&format!("; failed: {}", sanitize_terminal(&failed.join(", "))));
+    }
+    text
 }
 
 /// End byte index of a mention token starting at `start` (stops at whitespace or `"` like `mention.rs`).

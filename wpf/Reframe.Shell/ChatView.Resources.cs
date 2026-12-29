@@ -58,6 +58,24 @@ public static class AgentResourceCompletion
         fresh is { State: "ready" }
         && fresh.Instance == expectedInstance
         && fresh.Items.Any(i => i.Server == selected.Server && i.Uri == selected.Uri && i.Insert == selected.Insert);
+
+    /// <summary>The line above the suggestions. The host always sends its general text, so an empty match is said here,
+    /// first, where trimming a narrow popup cannot hide it.</summary>
+    public static string Header(AgentResourceSuggestionsResult result)
+    {
+        if (result.State == "none")
+            return string.IsNullOrWhiteSpace(result.Text)
+                ? "No prepared MCP resources. Run /mcp prepare to load @server:uri suggestions."
+                : result.Text.Trim();
+        var ready = result.State == "ready";
+        var summary = ready && result.Items.Count == 0 ? "no matching resources · " : "";
+        summary += result.State == "changed" ? "MCP resources updated" : "MCP resources";
+        if (result.Resources is { } count) summary += $" ({count})";
+        if (result.NotOffered is > 0) summary += $" · {result.NotOffered} not offered";
+        if (result.FailedServers.Count > 0) summary += $" · failed: {string.Join(", ", result.FailedServers)}";
+        if (!ready && !string.IsNullOrWhiteSpace(result.Text)) summary += $" · {result.Text.Trim()}";
+        return summary;
+    }
 }
 
 sealed partial class ChatView
@@ -69,6 +87,8 @@ sealed partial class ChatView
     TextBlock? resourceHeader;
     CancellationTokenSource? resourceCts;
     DispatcherTimer? resourceDebounce;
+    DispatcherTimer? resourceWatch;
+    string? shownResourceSnapshot;
     int resourceGeneration;
     int lastResultInstance;
     bool resourceItemsReady;
@@ -126,8 +146,15 @@ sealed partial class ChatView
             AllowsTransparency = true,
             Child = border,
         };
+        // Another thread can change the model while the user only looks at the list. Runs only while the popup is open.
+        resourceWatch = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(250) };
+        resourceWatch.Tick += (_, _) =>
+        {
+            if (CurrentResourceSnapshot() != shownResourceSnapshot) DismissResourceSuggestions();
+        };
         resourcePopup.Closed += (_, _) =>
         {
+            resourceWatch.Stop();
             resourceItemsReady = false;
             pressedResourceRow = null;
             if (resourceList is not null) resourceList.Items.Clear();
@@ -305,7 +332,7 @@ sealed partial class ChatView
             if (tooLong && resourceHeader is not null && resourcePopup is not null)
             {
                 resourceHeader.Text = "Resource query is too long (max 1024 UTF-8 bytes).";
-                resourcePopup.IsOpen = true;
+                OpenResourcePopup();
             }
             return;
         }
@@ -375,29 +402,13 @@ sealed partial class ChatView
         pressedResourceRow = null;
         lastResultInstance = result.Instance;
 
+        // Without a choice the popup only informs, and Enter submits as usual.
         if (result.State != "ready" || result.Items.Count == 0) activeAtToken = null;
-        if (result.State == "none")
-        {
-            resourceItemsReady = false;
-            resourceHeader.Text = string.IsNullOrWhiteSpace(result.Text)
-                ? "No prepared MCP resources. Run /mcp prepare to load @server:uri suggestions."
-                : result.Text.Trim();
-            resourcePopup.IsOpen = true;
-            return;
-        }
-
-        var summary = result.State == "changed" ? "MCP resources updated" : "MCP resources";
-        if (result.Resources is { } count) summary += $" ({count})";
-        if (result.NotOffered is > 0) summary += $" · {result.NotOffered} not offered";
-        if (result.FailedServers.Count > 0) summary += $" · failed: {string.Join(", ", result.FailedServers)}";
-        if (result.Items.Count == 0)
-            summary += string.IsNullOrWhiteSpace(result.Text) ? " · no matching resources" : $" · {result.Text.Trim()}";
-        resourceHeader.Text = summary;
-
+        resourceHeader.Text = AgentResourceCompletion.Header(result);
         if (result.State != "ready")
         {
             resourceItemsReady = false;
-            resourcePopup.IsOpen = true;
+            OpenResourcePopup();
             return;
         }
         foreach (var item in result.Items)
@@ -428,7 +439,15 @@ sealed partial class ChatView
 
         resourceItemsReady = resourceList.Items.Count > 0;
         if (resourceItemsReady) resourceList.SelectedIndex = 0;
+        OpenResourcePopup();
+    }
+
+    void OpenResourcePopup()
+    {
+        if (resourcePopup is null) return;
+        shownResourceSnapshot = CurrentResourceSnapshot();
         resourcePopup.IsOpen = true;
+        resourceWatch?.Start();
     }
 
     static ListBoxItem? FindResourceRow(DependencyObject? source, DependencyObject boundary)

@@ -29,6 +29,16 @@ impl Drop for TempDir {
     }
 }
 
+/// Every field by name: `Agents` has a `Drop`, so nothing can be taken over from its default.
+fn configured(config: PathBuf) -> Agents {
+    Agents {
+        turns: HashMap::new(),
+        sessions: HashMap::new(),
+        closing: Vec::new(),
+        config_override: Some(config),
+    }
+}
+
 fn open_params(root: &Path, profile: &Path) -> Value {
     json!({
         "sessionId": SESSION_ID,
@@ -331,16 +341,15 @@ fn unattended_submit_with_executable_mcp_config_refuses_pre_dispatch_without_adm
     });
     fs::write(&config_path, serde_json::to_string(&config_json).unwrap()).unwrap();
 
-    let mut agents = Agents::default();
-    agents.config_override = Some(config_path);
+    let mut agents = configured(config_path);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agents
         .request(2, "open", &open_params(&root, &profile), tx.clone())
         .unwrap();
 
-    // Use a locally rejected slash command so even on regression this test can never reach a live provider.
+    // An invalid built-in command, which no skill can define, so even on regression this never reaches a provider.
     let mut submit = open_params(&root, &profile);
-    submit["text"] = json!("/nonexistent-offline-regression-guard");
+    submit["text"] = json!("/goal   ");
     submit["interactive"] = json!(false);
     let ack = agents.request(2, "submit", &submit, tx.clone()).unwrap();
     assert_eq!(ack, json!(true));
@@ -389,7 +398,7 @@ fn unattended_submit_with_executable_mcp_config_refuses_pre_dispatch_without_adm
     if transcript.exists() {
         let content = fs::read_to_string(&transcript).unwrap();
         assert!(
-            !content.contains("/nonexistent-offline-regression-guard"),
+            !content.contains("/goal"),
             "refused unattended turn must not append user message"
         );
     }
@@ -404,10 +413,9 @@ fn refused_command_does_not_acknowledge_and_successful_local_command_does() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&profile).unwrap();
 
-    let mut agents = Agents::default();
     let empty_config = dir.path().join("empty-agent-config.json");
     fs::write(&empty_config, "{}").unwrap();
-    agents.config_override = Some(empty_config);
+    let mut agents = configured(empty_config);
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agents
         .request(2, "open", &open_params(&root, &profile), tx.clone())
@@ -510,4 +518,237 @@ fn bridge_turn_admitted_emits_once_and_marks_admitted() {
     };
     assert_eq!(ev.data["kind"], "admitted");
     assert!(rx.try_recv().is_err(), "admitted must be emitted only once");
+}
+
+const SETUP: &str = "Enable MCP and hook commands for this session worker";
+const LIST: &str = "ListMcpResourcesTool";
+/// Logs its start and every request. The first `$fails` lists are errors on a connection that stays usable.
+const SERVER: &str = r#"
+$out = [Console]::Out
+[IO.File]::AppendAllText($log, "start`n")
+while ($null -ne ($line = [Console]::ReadLine())) {
+    $rpc = $line | ConvertFrom-Json
+    if ($rpc.method -eq 'notifications/initialized') { continue }
+    [IO.File]::AppendAllText($log, "$($rpc.method)`n")
+    $answer = switch ($rpc.method) {
+        'initialize' { '"result":{"protocolVersion":"2025-03-26","capabilities":{"resources":{}}}' }
+        'resources/list' {
+            if ($fails-- -gt 0) { '"error":{"code":-32000,"message":"private"}' }
+            else { '"result":{"resources":[{"name":"row","uri":"x:row"}]}' }
+        }
+        default { exit 3 }
+    }
+    $out.WriteLine('{"jsonrpc":"2.0","id":' + $rpc.id + ',' + $answer + '}')
+    $out.Flush()
+}
+"#;
+
+/// The host with one open session and one configured server.
+struct Desk {
+    agents: Agents,
+    params: Value,
+    log: PathBuf,
+    tx: UnboundedSender<Input>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<Input>,
+    asked: Vec<String>,
+    _dir: TempDir,
+}
+
+impl Desk {
+    fn new(fails: usize) -> Self {
+        let dir = TempDir::new("resource-lifetime");
+        let (root, profile) = (dir.path().join("workspace"), dir.path().join("profile"));
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&profile).unwrap();
+        let log = dir.path().join("log");
+        let script = format!("$log = '{}'\n$fails = {fails}\n{SERVER}", log.display());
+        let server = json!({"command":"pwsh","args":["-NoProfile","-NonInteractive","-Command",script]});
+        let config = dir.path().join("config.json");
+        fs::write(&config, json!({"mcpServers":{"docs":server}}).to_string()).unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut desk = Self {
+            agents: configured(config),
+            params: open_params(&root, &profile),
+            log,
+            tx,
+            rx,
+            asked: Vec::new(),
+            _dir: dir,
+        };
+        desk.request("open").unwrap();
+        desk
+    }
+
+    fn request(&mut self, method: &str) -> Result<Value, String> {
+        self.agents.request(2, method, &self.params, self.tx.clone())
+    }
+
+    fn submit(&mut self, text: &str, interactive: bool) {
+        let mut submit = self.params.clone();
+        submit["text"] = json!(text);
+        submit["interactive"] = json!(interactive);
+        let accepted = self.agents.request(2, "submit", &submit, self.tx.clone());
+        assert_eq!(accepted, Ok(json!(true)), "{text}");
+    }
+
+    /// Relays events until one of this kind, and accepts every other approval on the way.
+    fn until(&mut self, kind: &str) -> Value {
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(std::time::Instant::now() < deadline, "no {kind} event");
+            let Ok(Input::Agent(event)) = self.rx.try_recv() else {
+                std::thread::sleep(Duration::from_millis(10));
+                continue;
+            };
+            let Some(relayed) = self.agents.event(event) else {
+                continue;
+            };
+            let data = relayed["data"].clone();
+            if data["kind"] == "approve" {
+                self.asked.push(data["name"].as_str().unwrap().to_owned());
+            }
+            if data["kind"] == kind {
+                return data;
+            }
+            if data["kind"] == "approve" {
+                self.accept(&data);
+            }
+        }
+    }
+
+    fn accept(&mut self, data: &Value) {
+        let answer = json!({"sessionId":SESSION_ID,"instance":1,"token":data["token"],"approved":true});
+        self.agents.request(2, "answer", &answer, self.tx.clone()).unwrap();
+    }
+
+    fn run(&mut self, text: &str) -> Value {
+        self.submit(text, true);
+        self.until("done")
+    }
+
+    fn requests(&self) -> Vec<String> {
+        let log = fs::read_to_string(&self.log).unwrap_or_default();
+        log.lines().map(str::to_owned).collect()
+    }
+}
+
+#[test]
+fn passive_mcp_commands_on_an_idle_host_ask_and_start_nothing() {
+    let mut desk = Desk::new(0);
+    for interactive in [true, false] {
+        for (text, expected) in [
+            ("/mcp status", "docs: not started"),
+            ("/mcp help", "/mcp prepare reconnect"),
+            ("/mcp read docs", "Unknown or incomplete"),
+        ] {
+            desk.submit(text, interactive);
+            let done = desk.until("done");
+            assert!(done["error"].is_null(), "{done}");
+            assert!(done["local"].as_str().unwrap().contains(expected), "{done}");
+        }
+    }
+    assert!(desk.asked.is_empty() && desk.requests().is_empty());
+}
+
+#[test]
+fn a_failed_list_is_retried_on_the_same_process_and_its_result_stays_in_the_status() {
+    let mut desk = Desk::new(1);
+    let done = desk.run("/mcp list");
+    assert!(done["error"].is_null(), "{done}");
+    assert!(done["local"].as_str().unwrap().contains("x:row"), "{done}");
+    let retry = "Retry the failed MCP servers on their current connections";
+    assert_eq!(desk.asked, [SETUP, LIST, retry, LIST]);
+    let requests = ["start", "initialize", "resources/list", "resources/list"];
+    assert_eq!(desk.requests(), requests);
+
+    let done = desk.run("/mcp status");
+    let shown = done["local"].as_str().unwrap();
+    assert!(shown.contains("docs: disconnected; last known: "), "{shown}");
+    assert!(shown.contains("resources loaded (1)"), "{shown}");
+    assert_eq!(desk.asked.len(), 4);
+    assert_eq!(desk.requests(), requests);
+}
+
+#[test]
+fn discarding_resources_is_for_the_owner_and_releases_an_idle_preparation() {
+    let mut desk = Desk::new(0);
+    assert_eq!(desk.request("discardResources"), Ok(json!(true)));
+    assert_eq!(desk.run("/mcp prepare")["prepared"], true);
+    for (key, value) in [
+        ("instance", json!(2)),
+        ("conversation", json!("33333333-3333-3333-3333-333333333333")),
+        ("cwd", json!("C:\\elsewhere")),
+        ("sessionId", json!("44444444-4444-4444-4444-444444444444")),
+    ] {
+        let mut wrong = desk.params.clone();
+        wrong[key] = value;
+        let refused = desk.agents.request(2, "discardResources", &wrong, desk.tx.clone());
+        assert!(refused.is_err(), "{key}");
+    }
+    let other = desk
+        .agents
+        .request(9, "discardResources", &desk.params, desk.tx.clone());
+    assert!(other.is_err());
+    assert_eq!(desk.request("resourceSuggestions").unwrap()["state"], "ready");
+
+    for _ in 0..2 {
+        assert_eq!(desk.request("discardResources"), Ok(json!(true)));
+        assert_eq!(desk.request("resourceSuggestions").unwrap()["state"], "none");
+    }
+    assert_eq!(desk.asked, [SETUP, LIST]);
+    assert_eq!(desk.requests(), ["start", "initialize", "resources/list"]);
+}
+
+#[test]
+fn discarding_during_a_turn_keeps_the_turn_but_nothing_it_prepared() {
+    // While the worker waits for an approval, and after it already sent its last event.
+    for late in [false, true] {
+        let mut desk = Desk::new(0);
+        desk.submit("/mcp prepare", true);
+        let setup = desk.until("approve");
+        if !late {
+            assert_eq!(desk.request("discardResources"), Ok(json!(true)));
+        }
+        desk.accept(&setup);
+        if late {
+            let list = desk.until("approve");
+            desk.accept(&list);
+            // Without reading its events: only the router can still catch this one.
+            let deadline = std::time::Instant::now() + Duration::from_secs(60);
+            let lifecycle = desk.agents.sessions[SESSION_ID].lifecycle.clone();
+            while !lifecycle.try_lock().is_ok_and(|mut life| life.holds_resources()) {
+                assert!(std::time::Instant::now() < deadline, "nothing was prepared");
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert_eq!(desk.request("discardResources"), Ok(json!(true)));
+        }
+        let cancel = desk.agents.turns[SESSION_ID].cancel.clone();
+        let done = desk.until("done");
+        assert!(!cancel.load(Ordering::Acquire), "{late}");
+        assert!(done["error"].is_null(), "{late}: {done}");
+        assert_eq!(done["prepared"], false, "{late}");
+        assert_eq!(done["local"], DISCARDED, "{late}");
+        assert_eq!(desk.request("resourceSuggestions").unwrap()["state"], "none", "{late}");
+        assert_eq!(desk.asked, [SETUP, LIST], "{late}");
+
+        // It counts for that turn only.
+        assert_eq!(desk.run("/mcp prepare")["prepared"], true, "{late}");
+    }
+}
+
+#[test]
+fn a_queued_message_does_not_wait_for_a_preparation_of_another_effort() {
+    let mut desk = Desk::new(0);
+    assert_eq!(desk.run("/mcp prepare")["prepared"], true);
+    let mut queued = desk.params.clone();
+    queued["text"] = json!("/goal   ");
+    queued["interactive"] = json!(false);
+    let waiting = desk.agents.request(2, "submit", &queued, desk.tx.clone());
+    assert_eq!(waiting, Ok(json!({"preparedWaiting": true})));
+    queued["effort"] = json!("low");
+    let accepted = desk.agents.request(2, "submit", &queued, desk.tx.clone());
+    assert_eq!(accepted, Ok(json!(true)));
+    let done = desk.until("done");
+    assert_eq!((&done["prepared"], &done["admitted"]), (&json!(false), &json!(false)));
+    assert_eq!(desk.asked, [SETUP, LIST]);
 }

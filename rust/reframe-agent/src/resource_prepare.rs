@@ -15,11 +15,15 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 mod command;
 mod mention;
+mod retry;
+mod status;
 mod suggest;
 /// The user's own input in a client that can ask. Queued messages, tasks and `-p` never are.
 pub(crate) use crate::resource_dispatch::attended as manual;
-pub(crate) use command::{Command, FOREGROUND_ONLY};
+pub(crate) use command::{Command, APPROVAL_NEEDED, FOREGROUND_ONLY};
 use mention::Mention;
+pub(crate) use mention::Offered;
+pub(crate) use status::{released_status, Outcome};
 use suggest::line;
 #[cfg(test)]
 mod tests;
@@ -34,6 +38,10 @@ pub(crate) struct State {
     prepared: Option<Prepared>,
     /// The servers were stopped with a preparation. Using any again needs the approval of the whole setup.
     pub(crate) setup_due: bool,
+    /// What was known of them when they stopped, for the status only.
+    pub(crate) last: Option<Outcome>,
+    /// Shared by all sessions of one open conversation.
+    pub(crate) offered: Offered,
 }
 
 struct Prepared {
@@ -132,13 +140,18 @@ impl Session {
         let listing = self.approved_listing(ui)?;
         self.active()?;
         if listing.answered.is_empty() && !listing.failures.is_empty() {
-            return Err(format!("No MCP server listed resources: {}", failed(&listing.failures)));
+            return Err(format!(
+                "No MCP server listed resources: {}. /mcp list offers a retry before the servers stop",
+                failed(&listing.failures)
+            ));
         }
         let watch = Watch {
             cancel: &self.cancel,
             until: None,
         };
         let index = listing.resources.index(watch).map_err(RpcError::into_string)?;
+        let offered = &self.resources.offered;
+        offered.add(&listing.resources, watch).map_err(RpcError::into_string)?;
         // One that answered and ended at once counts as lost, too.
         let mut connected = self.extensions.connected(&self.cancel);
         connected.extend(listing.answered.iter().map(|row| row.server.clone()));
@@ -161,9 +174,18 @@ impl Session {
 
     /// Ends a preparation: its rows, its connections and the consent to them. Hooks stay in force.
     pub(crate) fn release_prepared(&mut self) {
+        self.resources.last = self.take_outcome();
         self.resources.clear();
         self.resources.setup_due = true;
         self.extensions.release_servers();
+    }
+
+    /// What is known of the servers now or, once they were released, what was known then.
+    pub(crate) fn take_outcome(&mut self) -> Option<Outcome> {
+        if self.resources.setup_due {
+            return self.resources.last.take();
+        }
+        Outcome::of(self)
     }
 
     /// Reads waiting notifications of the live connections, but sends nothing.
@@ -176,15 +198,26 @@ impl Session {
     }
 
     /// `kind` is `mcp_prepared`. `state` is `none`, `ready` or `changed`: the list is out of date, and a mention
-    /// needs a new approved listing. Releases a preparation that lost a server. Reads no files.
+    /// needs a new approved listing. Releases a preparation that lost a server or whose settings or policy are no
+    /// longer the approved ones. Reads the settings, but starts nothing.
     pub(crate) fn preparation(&mut self) -> Value {
+        if self.resources.is_prepared() && !self.settings_current() {
+            self.release_prepared();
+            return json!({"kind":"mcp_prepared","state":"none",
+                "text":"The settings changed. The preparation was released. /mcp prepare"});
+        }
         if self.preparation_lost() {
             self.release_prepared();
             return json!({"kind":"mcp_prepared","state":"none",
                 "text":"A prepared MCP server disconnected. The preparation was released. /mcp prepare"});
         }
         let current = self.listing_current();
-        let Some(Prepared { listing, index, .. }) = &self.resources.prepared else {
+        let Some(Prepared {
+            listing,
+            index,
+            connected,
+        }) = &self.resources.prepared
+        else {
             return json!({"kind":"mcp_prepared","state":"none","text":"No MCP resources prepared. /mcp prepare"});
         };
         let (count, servers) = (listing.resources.len(), listing.answered.len());
@@ -198,17 +231,33 @@ impl Session {
             text.push_str(&format!(" {hidden} are not offered here; see /mcp list."));
         }
         if !listing.failures.is_empty() {
-            text.push_str(&format!(
-                " Incomplete, failed servers: {}. To retry: /mcp prepare reconnect",
-                failed(&listing.failures)
-            ));
+            text.push_str(&format!(" Incomplete, failed servers: {}.", failed(&listing.failures)));
+            let (live, lost): (Vec<_>, Vec<_>) = listing
+                .failures
+                .iter()
+                .map(|failure| failure.server.as_str())
+                .partition(|server| connected.iter().any(|name| name == server));
+            if !live.is_empty() {
+                let commands: Vec<_> = live.iter().map(|server| format!("/mcp list {server}")).collect();
+                text.push_str(&format!(
+                    " To retry on the same connection, which uses up this preparation: {}.",
+                    commands.join(" or ")
+                ));
+            }
+            if !lost.is_empty() {
+                text.push_str(&format!(
+                    " Not connected any more: {}. /mcp prepare reconnect starts all servers again.",
+                    lost.join(", ")
+                ));
+            }
         }
         let failures: Vec<_> = listing.failures.iter().map(|f| f.server.as_str()).collect();
         json!({"kind":"mcp_prepared","state":if current {"ready"} else {"changed"},"resources":count,
             "servers":servers,"notOffered":hidden,"failedServers":failures,"text":text})
     }
 
-    /// `preparation` with `items` for the text after `@`. Never starts, asks, lists or reads anything.
+    /// `preparation` with `items` for the text after `@`, both while typing and when a row is chosen. Never starts,
+    /// asks, lists or reads a resource.
     pub fn resource_suggestions(&mut self, query: &str) -> Value {
         let mut status = self.preparation();
         status["items"] = json!([]);
@@ -275,28 +324,27 @@ impl Session {
         };
         let pairs: Vec<_> = wanted
             .iter()
-            .flat_map(|m| {
-                let uris = [Some(&m.uri), m.trimmed.as_ref()].into_iter().flatten();
-                uris.map(move |uri| (m.server.as_str(), uri.as_str()))
-            })
+            .flat_map(|m| m.candidates().into_iter().map(move |uri| (m.server.as_str(), uri)))
             .collect();
         let listed = self.listed(&pairs);
         self.active()?;
         let blocked = blocked.or_else(|| listed.as_ref().err().map(|e| reason(e)));
         let found = listed.unwrap_or_default();
         let matched = wanted.into_iter().map(|m| {
-            let named = |uri: &String| {
-                let name = found.get(&(m.server.clone(), uri.clone()))?;
-                Some((uri.clone(), name.clone()))
-            };
+            // The longest text that is listed, or was offered before. The latter is gone: a shorter one that is still
+            // listed is another resource, which the user did not choose.
+            let named = m.candidates().into_iter().find_map(|uri| {
+                if let Some(name) = found.get(&(m.server.clone(), uri.to_owned())) {
+                    return Some(Some((uri.to_owned(), name.clone())));
+                }
+                self.resources.offered.contains(&m.server, uri).then_some(None)
+            });
             let result = if !self.mentionable(&m.server) {
                 Err("not permitted by policy".into())
             } else if let Some(reason) = &blocked {
                 Err(reason.clone())
-            } else if let Some(row) = named(&m.uri).or_else(|| m.trimmed.as_ref().and_then(named)) {
-                Ok(row)
             } else {
-                Err(self.missing(&m.server))
+                named.flatten().ok_or_else(|| self.missing(&m.server))
             };
             (m, result)
         });

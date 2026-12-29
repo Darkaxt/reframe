@@ -4,27 +4,83 @@
 use super::suggest::hidden;
 use crate::process::{
     frame::json::{JsonText, Watch},
-    resources::{ReadResourceOutput, ResourceContentBody},
+    resources::{ReadResourceOutput, ResourceContentBody, ResourceRows},
     RpcError,
 };
 use serde_json::Value;
-use std::sync::OnceLock;
+use std::{
+    collections::HashSet,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+};
 
 /// JavaScript string units for all attachments of one message together. A larger resource is not attached at all.
 pub(super) const CONTEXT_UNITS: usize = 50_000;
 const MIME: u64 = 128;
+/// A longer mention cannot be typed.
+const LONGEST: u64 = 128 * 1024;
+/// What may end a sentence around a typed mention. Not a slash or a letter of any script: those belong to the URI.
+const PROSE: &[char] = &[
+    '.', ',', ';', ':', '!', '?', ')', ']', '}', '>', '\'', '’', '”', '»', '…', '。', '，', '、', '；', '：', '！',
+    '？', '）', '】', '」', '』', '》',
+];
+/// More of them at the end than this are not read as prose.
+const PROSE_LENGTH: usize = 8;
 
 #[derive(Debug, PartialEq, Eq)]
 pub(super) struct Mention {
     pub server: String,
     /// What was typed up to the next space or quote.
     pub uri: String,
-    /// Without the punctuation at the end, as the original reads it. None if there is none.
-    pub trimmed: Option<String>,
 }
 
-/// Unique mentions in order. The original always drops punctuation at the end, so it can never match a URI ending in
-/// a slash. Here the listing decides: first the exact text, then the text without the punctuation.
+impl Mention {
+    /// What the text can name, longest first: all of it, then with ever less of the punctuation at its end.
+    pub(super) fn candidates(&self) -> Vec<&str> {
+        let mut found = vec![self.uri.as_str()];
+        while let Some(shorter) = found[found.len() - 1].strip_suffix(PROSE) {
+            if shorter.is_empty() || found.len() > PROSE_LENGTH {
+                break;
+            }
+            found.push(shorter);
+        }
+        found
+    }
+}
+
+/// Resources that were offered for completion and end like a sentence. Text that names one of them always means that
+/// one, also after it left the list, and never a shorter neighbour. Kept as hashes for the whole conversation, as a
+/// draft can outlive its preparation. An equal hash only costs a fallback.
+#[derive(Clone, Default)]
+pub(crate) struct Offered(Arc<Mutex<HashSet<u64>>>);
+
+impl Offered {
+    fn hash(server: &str, uri: &str) -> u64 {
+        let mut hasher = DefaultHasher::new();
+        (server, uri).hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub(super) fn add(&self, rows: &ResourceRows, watch: Watch) -> Result<(), RpcError> {
+        for row in rows.iter(watch) {
+            let row = row?;
+            let (uri, complete) = row.uri.prefix(LONGEST)?;
+            if complete && uri.ends_with(PROSE) {
+                let mut offered = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+                offered.insert(Self::hash(&row.server, &uri));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn contains(&self, server: &str, uri: &str) -> bool {
+        let offered = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        offered.contains(&Self::hash(server, uri))
+    }
+}
+
+/// Unique mentions in order. The original always drops all punctuation at the end, so it can never match a URI ending
+/// in a slash. Here the listing decides between the `candidates`.
 pub(super) fn mentions(text: &str) -> Vec<Mention> {
     static RE: OnceLock<regex::Regex> = OnceLock::new();
     let re = RE.get_or_init(|| regex::Regex::new(r#"(?:^|\s)@([^\s"]+)"#).expect("valid mention regex"));
@@ -37,11 +93,9 @@ pub(super) fn mentions(text: &str) -> Vec<Mention> {
         if server.is_empty() || uri.is_empty() || drive {
             continue;
         }
-        let word = uri.trim_end_matches(|c: char| !c.is_ascii_alphanumeric() && c != '_');
         let mention = Mention {
             server: server.to_owned(),
             uri: uri.to_owned(),
-            trimmed: (word != uri && !word.is_empty()).then(|| word.to_owned()),
         };
         if !found.contains(&mention) {
             found.push(mention);
@@ -137,9 +191,9 @@ pub(super) fn render(
 mod tests {
     use super::*;
 
-    fn found(text: &str) -> Vec<(String, String, Option<String>)> {
+    fn found(text: &str) -> Vec<(String, String)> {
         let rows = mentions(text).into_iter();
-        rows.map(|m| (m.server, m.uri, m.trimmed)).collect()
+        rows.map(|m| (m.server, m.uri)).collect()
     }
 
     #[test]
@@ -159,19 +213,33 @@ mod tests {
     }
 
     #[test]
-    fn a_mention_keeps_later_colons_and_offers_the_text_without_punctuation_second() {
-        let row = |server: &str, uri: &str, trimmed: Option<&str>| {
-            (server.to_owned(), uri.to_owned(), trimmed.map(str::to_owned))
-        };
+    fn a_mention_keeps_later_colons_and_drops_only_sentence_punctuation() {
+        let row = |server: &str, uri: &str| (server.to_owned(), uri.to_owned());
         assert_eq!(
             found("please check @server:res here\n@a-b:x:y/1 @server:res, @d:file:///dir/ @server:res"),
             [
-                row("server", "res", None),
-                row("a-b", "x:y/1", None),
-                row("server", "res,", Some("res")),
-                row("d", "file:///dir/", Some("file:///dir")),
+                row("server", "res"),
+                row("a-b", "x:y/1"),
+                row("server", "res,"),
+                row("d", "file:///dir/"),
             ]
         );
+        for (uri, expected) in [
+            ("res", &["res"][..]),
+            ("res.)", &["res.)", "res.", "res"][..]),
+            ("res。", &["res。", "res"][..]),
+            ("dir/", &["dir/"][..]),
+            ("dir/,", &["dir/,", "dir/"][..]),
+            ("café", &["café"][..]),
+            ("a#", &["a#"][..]),
+            ("...", &["...", "..", "."][..]),
+        ] {
+            let mention = Mention {
+                server: "s".into(),
+                uri: uri.into(),
+            };
+            assert_eq!(mention.candidates(), expected, "{uri}");
+        }
         assert!(is_exact("d:file:///dir/"));
         for label in ["d:a b", "d:a\"b", "C:/x", "d:", "d:a\u{202e}b"] {
             assert!(!is_exact(label), "{label}");

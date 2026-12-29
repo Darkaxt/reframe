@@ -11,12 +11,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod lifetime;
+
 const SETUP: &str = "Enable MCP and hook commands for this session worker";
 const LIST: &str = "ListMcpResourcesTool";
 const READ: &str = "ReadMcpResourceTool";
 const SETUP_END: &str = "Enable these commands for this worker and SessionEnd on session close";
 /// Every read announces that the list changed. The server holds `log.lock` while it runs, so a second one cannot start
-/// beside it. If `log.then` exists it waits for `log.go` after a listing, then does what `log.then` says.
+/// beside it. If `log.then` exists it waits for `log.go` after a listing, then does what `log.then` says. `log.list`
+/// replaces the listed rows.
 const SERVER: &str = r#"
 $lock = [IO.File]::Open("$log.lock", 'OpenOrCreate', 'ReadWrite', 'None')
 $out = [Console]::Out
@@ -26,7 +29,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
     [IO.File]::AppendAllText($log, "$($rpc.method) $($rpc.params.uri)".Trim() + "`n")
     $result = switch ($rpc.method) {
         'initialize' { '{"protocolVersion":"2025-03-26","capabilities":{"resources":{"listChanged":true}}}' }
-        'resources/list' { '{"resources":[{"name":"Alpha notes","uri":"x:a"},{"name":"Beta notes","uri":"x:b"}]}' }
+        'resources/list' {
+            if (Test-Path "$log.list") { [IO.File]::ReadAllText("$log.list") }
+            else { '{"resources":[{"name":"Alpha notes","uri":"x:a"},{"name":"Beta notes","uri":"x:b"}]}' }
+        }
         'resources/read' {
             $out.WriteLine('{"jsonrpc":"2.0","method":"notifications/resources/list_changed"}')
             '{"contents":[{"uri":"x:a","text":"alpha text"},{"uri":"x:a","mimeType":"image/png","blob":"AQID"}]}'
@@ -60,6 +66,8 @@ struct Client {
     shown: Vec<String>,
     /// Runs while the approval of a listing waits, and decides it.
     during: Box<dyn FnMut() -> bool>,
+    /// Decides everything that is not a setup, by name.
+    answer: Box<dyn FnMut(&str) -> bool>,
     /// Held by a running server.
     lock: PathBuf,
     refuse_setup: bool,
@@ -86,7 +94,7 @@ impl Ui for Client {
             });
             return !self.refuse_setup;
         }
-        name != LIST || (self.during)()
+        (self.answer)(name) && (name != LIST || (self.during)())
     }
     fn status(&mut self, status: Value) -> Result<(), String> {
         let fails = self.broken && status["state"] == "ready";
@@ -138,6 +146,7 @@ impl Desk {
                 events: Vec::new(),
                 shown: Vec::new(),
                 during: Box::new(|| true),
+                answer: Box::new(|_| true),
             },
         }
     }

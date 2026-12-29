@@ -4,7 +4,7 @@ use reframe_agent::{Provider, Session, Ui};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -30,6 +30,39 @@ struct OpenSession {
     jobs: reframe_agent::Jobs,
     generation: Arc<AtomicBool>,
     prepared: bool,
+    /// `discardResources` during the running turn. Each turn has its own.
+    discard: Arc<AtomicBool>,
+}
+const DISCARDED: &str = "The MCP preparation was released because the model, effort or settings changed.";
+
+/// The files of one conversation, as every request names them.
+struct Place {
+    path: PathBuf,
+    root: PathBuf,
+    profile: PathBuf,
+}
+impl Place {
+    fn of(id: &str, p: &Value) -> Result<Self, String> {
+        let string = |key: &str| {
+            p[key]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| format!("Missing {key}"))
+        };
+        let conversation = string("conversation")?;
+        for value in [id, conversation] {
+            if value.len() != 36 || !value.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
+                return Err("Invalid session identifier".into());
+            }
+        }
+        let root = PathBuf::from(string("cwd")?);
+        let profile = PathBuf::from(string("profile")?);
+        if !profile.is_absolute() {
+            return Err("Expected an absolute profile".into());
+        }
+        let path = profile.join("agent-sessions").join(format!("{conversation}.jsonl"));
+        Ok(Self { path, root, profile })
+    }
 }
 impl Drop for Agents {
     fn drop(&mut self) {
@@ -206,19 +239,24 @@ impl Agents {
         if data["kind"] == "done" {
             let cancelled = t.cancel.load(Ordering::Acquire);
             if let Some(mut finished) = self.turns.remove(&event.id) {
-                if cancelled {
-                    if let Some(session) = self.sessions.get_mut(&event.id) {
-                        if let Ok(mut life) = session.lifecycle.lock() {
-                            life.discard_resources();
+                if let Some(session) = self.sessions.get_mut(&event.id) {
+                    // The worker checks both once more itself, but may have sent `done` before.
+                    let discarded = session.discard.load(Ordering::Acquire);
+                    if cancelled || discarded {
+                        let life = session.lifecycle.lock();
+                        life.unwrap_or_else(|e| e.into_inner()).discard_resources();
+                        if discarded && data["prepared"] == true {
+                            data["local"] = json!(DISCARDED);
                         }
-                        session.prepared = false;
+                        data["prepared"] = json!(false);
                     }
+                    session.prepared = data["prepared"] == true;
+                }
+                if cancelled {
                     data["prepared"] = json!(false);
                     if data["error"].is_null() {
                         data["error"] = json!("Cancelled; inspect any actions already started before retrying");
                     }
-                } else if let Some(session) = self.sessions.get_mut(&event.id) {
-                    session.prepared = data["prepared"] == true;
                 }
                 finished.completed = true;
             }
@@ -291,6 +329,9 @@ impl Agents {
         }
         let id = string("sessionId")?.to_owned();
         let instance = p["instance"].as_u64().ok_or("Missing instance")?;
+        if method == "discardResources" {
+            return self.discard_resources(conn, &id, instance, &Place::of(&id, p)?);
+        }
         if let Some(t) = self.turns.get_mut(&id) {
             if t.conn != conn || t.instance != instance {
                 return Err("Stale session instance".into());
@@ -324,21 +365,9 @@ impl Agents {
         if !matches!(method, "submit" | "open" | "resourceSuggestions") {
             return Err("No active agent turn".into());
         }
-        let conversation = string("conversation")?;
-        for value in [id.as_str(), conversation] {
-            if value.len() != 36 || !value.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-                return Err("Invalid session identifier".into());
-            }
-        }
-        let root = PathBuf::from(string("cwd")?);
-        let profile = PathBuf::from(string("profile")?);
-        if !profile.is_absolute() {
-            return Err("Expected an absolute profile".into());
-        }
-        let dir = profile.join("agent-sessions");
-        let path = dir.join(format!("{conversation}.jsonl"));
+        let place = Place::of(&id, p)?;
         if method == "resourceSuggestions" {
-            return self.resource_suggestions(conn, &id, instance, &path, &root, p);
+            return self.resource_suggestions(conn, &id, instance, &place, p);
         }
         let provider = Self::provider(p)?;
         if method == "open" {
@@ -347,16 +376,41 @@ impl Agents {
             let owner = OpenSession {
                 instance,
                 conn,
-                path,
-                root,
+                path: place.path,
+                root: place.root,
                 generation: Arc::default(),
                 jobs: lifecycle.jobs(),
                 lifecycle: Arc::new(std::sync::Mutex::new(lifecycle)),
                 prepared: false,
+                discard: Arc::default(),
             };
             return self.open(id, owner, resume, provider);
         }
-        self.submit_turn(conn, id, instance, path, root, profile, provider, p, inputs)
+        self.submit_turn(conn, id, instance, place, provider, p, inputs)
+    }
+
+    fn owned(&mut self, conn: u64, id: &str, instance: u64, place: &Place) -> Result<&mut OpenSession, String> {
+        self.sessions
+            .get_mut(id)
+            .filter(|s| s.instance == instance && s.conn == conn && s.path == place.path && s.root == place.root)
+            .ok_or_else(|| "Open the matching agent session first".into())
+    }
+
+    /// Releases a preparation because the client changed what it was approved for. True once none can be used any
+    /// more, also if there was none. A running turn goes on: it may use what it already holds, but whatever it
+    /// prepared is released with its end.
+    fn discard_resources(&mut self, conn: u64, id: &str, instance: u64, place: &Place) -> Result<Value, String> {
+        let running = self.turns.contains_key(id);
+        let opened = self.owned(conn, id, instance, place)?;
+        if running {
+            opened.discard.store(true, Ordering::Release);
+        } else {
+            // No worker holds this lock without a turn. After a panic the preparation still has to go.
+            let mut life = opened.lifecycle.lock().unwrap_or_else(|e| e.into_inner());
+            life.discard_resources();
+            opened.prepared = false;
+        }
+        Ok(json!(true))
     }
 
     fn resource_suggestions(
@@ -364,15 +418,10 @@ impl Agents {
         conn: u64,
         id: &str,
         instance: u64,
-        path: &Path,
-        root: &Path,
+        place: &Place,
         p: &Value,
     ) -> Result<Value, String> {
-        let opened = self
-            .sessions
-            .get_mut(id)
-            .filter(|s| s.instance == instance && s.conn == conn && s.path == path && s.root == root)
-            .ok_or("Open the matching agent session before requesting resource suggestions")?;
+        let opened = self.owned(conn, id, instance, place)?;
         let query = match p.get("query") {
             None | Some(Value::Null) => "",
             Some(Value::String(s)) => s.as_str(),
@@ -401,18 +450,15 @@ impl Agents {
         conn: u64,
         id: String,
         instance: u64,
-        path: PathBuf,
-        root: PathBuf,
-        profile: PathBuf,
+        place: Place,
         provider: Provider,
         p: &Value,
         inputs: UnboundedSender<Input>,
     ) -> Result<Value, String> {
-        let opened = self
-            .sessions
-            .get_mut(&id)
-            .filter(|s| s.instance == instance && s.conn == conn && s.path == path && s.root == root)
-            .ok_or("Open the matching agent session before submitting")?;
+        #[cfg(test)]
+        let config_override = self.config_override.clone();
+        let opened = self.owned(conn, &id, instance, &place)?;
+        let Place { path, root, profile } = place;
         let prompt = p["text"]
             .as_str()
             .filter(|s| !s.is_empty())
@@ -423,17 +469,19 @@ impl Agents {
         }
         let interactive = p["interactive"] == true;
         if !interactive && opened.prepared {
-            let held = opened
+            let mut life = opened
                 .lifecycle
                 .lock()
-                .map_err(|_| "Previous agent worker panicked; reopen the session")?
-                .holds_resources();
-            if held {
+                .map_err(|_| "Previous agent worker panicked; reopen the session")?;
+            life.release_unless(&provider);
+            if life.holds_resources() {
                 return Ok(json!({"preparedWaiting": true}));
             }
             opened.prepared = false;
         }
         let lifecycle = opened.lifecycle.clone();
+        let discard = Arc::<AtomicBool>::default();
+        opened.discard = discard.clone();
         let cancel = Arc::<AtomicBool>::default();
         let mut images = Self::attachments(p, &provider)?;
         let (answers, rx) = mpsc::sync_channel(1);
@@ -454,8 +502,6 @@ impl Agents {
             interactive,
             admitted: false,
         };
-        #[cfg(test)]
-        let config_override = self.config_override.clone();
         let turn = Turn {
             review_cancel: ui.review_cancel.clone(),
             instance,
@@ -500,7 +546,7 @@ impl Agents {
                             Ok(None) => Ok(()),
                             Ok(Some(mut session)) => {
                                 let result = session.turn_with_images(&prompt, &mut images, &mut ui);
-                                drop(session);
+                                lifecycle.close_turn(session);
                                 result
                             }
                             Err(e) => Err(e),
@@ -508,6 +554,8 @@ impl Agents {
                     };
                     if ui.cancel.load(Ordering::Acquire) {
                         lifecycle.cancel_preparation(&mut ui);
+                    } else if discard.load(Ordering::Acquire) && lifecycle.cancel_preparation(&mut ui) {
+                        ui.local = Some(DISCARDED.into());
                     }
                     let prepared = lifecycle.holds_resources();
                     (outcome, prepared)
