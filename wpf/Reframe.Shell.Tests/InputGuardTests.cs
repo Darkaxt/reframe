@@ -504,6 +504,51 @@ public class InputGuardTests
     }
 
     [Fact]
+    public void A_turn_that_Reframes_own_message_starts_does_not_free_what_the_user_typed()
+    {
+        const string line = "one\\x\u001b[D\u001b[3~\r";
+        void Kept(string id)
+        {
+            Assert.False(InputGuard.TurnStarted(id));
+            Assert.Null(InputGuard.TakeNow(id, out var why));
+            Assert.Equal(InputGuard.Blocked.Unsent, why);
+        }
+        try
+        {
+            // Typed while Reframe types: it waits behind that message.
+            using (InputGuard.TakeNow("h1", out _))
+            {
+                InputGuard.NoteUser("h1", line);
+                Assert.False(InputGuard.TurnStarted("h1"));
+            }
+            Kept("h1");
+            // Typed just after it, before the message's turn started.
+            InputGuard.TakeNow("h2", out _)!.Dispose();
+            InputGuard.NoteUser("h2", line);
+            Kept("h2");
+            // Typed just before Reframe takes the session.
+            InputGuard.NoteUser("h3", line);
+            using (InputGuard.Hold("h3")) Assert.False(InputGuard.TurnStarted("h3"));
+            Kept("h3");
+            // Long after Reframe typed, and with a new process, the turn is the user's again.
+            InputGuard.NoteUser("h2", line, DateTimeOffset.Now + InputGuard.TurnStarts * 2);
+            Assert.True(InputGuard.TurnStarted("h2", DateTimeOffset.Now + InputGuard.TurnStarts * 2));
+            InputGuard.Forget("h1");
+            InputGuard.NoteUser("h1", line);
+            Assert.True(InputGuard.TurnStarted("h1"));
+            Assert.DoesNotContain("h1", InputGuard.Unsent());
+        }
+        finally
+        {
+            foreach (var id in new[] { "h1", "h2", "h3" })
+            {
+                InputGuard.Forget(id);
+                InputGuard.ForgetSent(id);
+            }
+        }
+    }
+
+    [Fact]
     public void A_character_in_the_consoles_own_form_is_text_in_the_prompt()
     {
         const string a = "\u001b[65;30;97;1;0;1_\u001b[65;30;97;0;0;1_", at = "\u001b[81;16;64;1;9;1_";

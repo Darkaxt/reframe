@@ -93,11 +93,12 @@ sealed partial class ShellController
     /// something was sent: a turn that starts within <see cref="InputGuard.TurnStarts"/> does.</summary>
     readonly Dictionary<string, DateTimeOffset> maybeSentAt = [];
 
-    /// <summary>A turn that starts tells that the user's Enter, which may only have added a line, sent the prompt.</summary>
+    /// <summary>A turn that starts tells that the user's Enter, which may only have added a line, sent the prompt. Only from idle: a
+    /// starting thread begins with its first prompt, and one with work in the background or a wake-up goes on by itself.</summary>
     static void PromptStatusChanged(string sessionId, string? before, string now)
     {
         if (before == now) return;
-        if (now != "busy" || before is null or "waiting") InputGuard.NoTurnStarted(sessionId);
+        if (now != "busy" || before != "idle") InputGuard.NoTurnStarted(sessionId);
         else if (InputGuard.TurnStarted(sessionId)) TaskLog($"{sessionId}: its turn started: the prompt was sent and is free");
     }
 

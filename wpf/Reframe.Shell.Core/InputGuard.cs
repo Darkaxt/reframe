@@ -26,6 +26,9 @@ public static partial class InputGuard
     static readonly Dictionary<string, DateTimeOffset> SentAt = new();
     static readonly Dictionary<string, SemaphoreSlim> Turns = new();
 
+    /// <summary>When Reframe last ended typing into each session: a turn that starts soon after can be its message's.</summary>
+    static readonly Dictionary<string, DateTimeOffset> TypedAt = new();
+
     sealed class Draft
     {
         /// <summary>About how many characters the user's prompt holds; Unknown when a key's effect is not known.</summary>
@@ -45,7 +48,8 @@ public static partial class InputGuard
         public string Tail = "";
         public bool TailLost, Cut, Pasted, Backslash;
         /// <summary>When Enter was the last key and may have sent the prompt or added a line to it, as the tail is not known:
-        /// a turn that starts then tells that it was sent (<see cref="TurnStarted"/>).</summary>
+        /// a turn that starts then tells that it was sent (<see cref="TurnStarted"/>). Null once Reframe types into the session: the
+        /// turn can be its own.</summary>
         public DateTimeOffset? Open;
         /// <summary>The user typed or pasted text or sent something since the process started, also when it was deleted
         /// again (<see cref="UserWrote"/>).</summary>
@@ -104,7 +108,9 @@ public static partial class InputGuard
                 var enter = Apply(draft, piece, columns);
                 if (enter == Enter.Nothing) continue;
                 SentAt[sessionId] = now;
-                if (enter == Enter.Open) draft.Open = now;
+                // Not while Reframe types, nor just after: the Enter waits behind its message, and the turn is that one's.
+                if (enter == Enter.Open && !Sessions.ContainsKey(sessionId)
+                    && !(TypedAt.TryGetValue(sessionId, out var typed) && now - typed < TurnStarts)) draft.Open = now;
                 sent = enter == Enter.Sent || sent && enter == Enter.Maybe;
                 maybe |= enter != Enter.Sent;
             }
@@ -297,6 +303,7 @@ public static partial class InputGuard
         TaskCompletionSource? changed = null;
         lock (Gate)
         {
+            TypedAt.Remove(sessionId);
             if (Drafts.Remove(sessionId, out var draft)) changed = draft.Changed;
         }
         changed?.TrySetResult();
@@ -498,6 +505,7 @@ public static partial class InputGuard
 
     static IDisposable HoldLocked(string sessionId)
     {
+        if (Drafts.TryGetValue(sessionId, out var draft)) draft.Open = null;
         Sessions[sessionId] = Sessions.TryGetValue(sessionId, out var held) ? (held.Holds + 1, held.Waiting) : (1, []);
         return new Release(sessionId);
     }
@@ -528,6 +536,7 @@ public static partial class InputGuard
                 else
                 {
                     Sessions.Remove(sessionId);
+                    TypedAt[sessionId] = DateTimeOffset.Now;
                     flush = waiting;
                 }
             }
