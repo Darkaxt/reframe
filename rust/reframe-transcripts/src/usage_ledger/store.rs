@@ -94,6 +94,9 @@ pub struct FileLedger {
     pub is_subagent: bool,
     pub mtime_ms: u64,
     pub size: u64,
+    /// Windows file identity from `GetFileInformationByHandle` (`0` when unavailable or from an older ledger, #879).
+    pub volume_serial: u32,
+    pub file_index: u64,
     pub fingerprint: u64,
     pub fingerprint_len: u64,
     /// FNV-1a fingerprint of up to the last KiB ending at `size`, to catch replaced-end rewrites (#879).
@@ -106,7 +109,7 @@ pub struct FileLedger {
     /// Start hour (UTC unix seconds) of the authoritative range of this entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scanned_from: Option<i64>,
-    /// Unix milliseconds when the scan that produced this entry STARTED (U6, #880).
+    /// Unix milliseconds taken immediately before this file was statted and read (U6, #880).
     pub updated_at_ms: i64,
     /// In-hour window boundary timestamps applied to this file's hours.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -134,11 +137,19 @@ impl FileLedger {
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h >= min_hour));
     }
 
+    /// Whether `incoming` supersedes `self`: strictly later `updated_at_ms` wins; on an exact tie between hosts,
+    /// the larger `size` wins; on a full tie, `self` stays (#880).
+    pub(crate) fn supersedes(&self, incoming: &FileLedger) -> bool {
+        (incoming.updated_at_ms, incoming.size) > (self.updated_at_ms, self.size)
+    }
+
     /// Applies an authoritative delta (`incoming`, covering `hour >= incoming.scanned_from`) onto an existing on-disk
-    /// entry. Strictly later `updated_at_ms` wins; a tie keeps `self`. Hours strictly before `incoming.scanned_from`
-    /// are never injected from `incoming` (prevents stale caches from resurrecting hours removed by another host, #880).
+    /// entry. Because `updated_at_ms` is taken right before reading each file, when `apply_delta` refuses `incoming`
+    /// because disk already has a later reading, that on-disk reading saw a later state of the file, so a caller like
+    /// `capture_session` returning `saved: true` remains accurate (#880). Hours strictly before `incoming.scanned_from`
+    /// are never injected from `incoming` (prevents stale caches from resurrecting hours removed by another host).
     pub fn apply_delta(&mut self, incoming: &FileLedger) {
-        if incoming.updated_at_ms <= self.updated_at_ms {
+        if !self.supersedes(incoming) {
             return;
         }
         let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
@@ -153,6 +164,8 @@ impl FileLedger {
         }
         self.mtime_ms = incoming.mtime_ms;
         self.size = incoming.size;
+        self.volume_serial = incoming.volume_serial;
+        self.file_index = incoming.file_index;
         self.fingerprint = incoming.fingerprint;
         self.fingerprint_len = incoming.fingerprint_len;
         self.tail_fingerprint = incoming.tail_fingerprint;
@@ -165,14 +178,14 @@ impl FileLedger {
         self.boundaries_applied.clone_from(&incoming.boundaries_applied);
     }
 
-    /// Merges two unsaved pending deltas for the same file within this host: the strictly later scan wins for its
-    /// covered hours while the earliest unsaved `scanned_from` and its earlier unsaved hours are preserved (#899).
+    /// Merges two unsaved pending deltas for the same file within this host: the superseding scan wins for its
+    /// covered hours while the earliest unsaved `scanned_from` and its earlier unsaved hours are preserved (#899, #880).
     pub fn merge_pending(&mut self, incoming: &FileLedger) {
         let earliest = match (self.scanned_from, incoming.scanned_from) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        if incoming.updated_at_ms > self.updated_at_ms {
+        if self.supersedes(incoming) {
             let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
             self.buckets
                 .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
@@ -190,6 +203,8 @@ impl FileLedger {
             }
             self.mtime_ms = incoming.mtime_ms;
             self.size = incoming.size;
+            self.volume_serial = incoming.volume_serial;
+            self.file_index = incoming.file_index;
             self.fingerprint = incoming.fingerprint;
             self.fingerprint_len = incoming.fingerprint_len;
             self.tail_fingerprint = incoming.tail_fingerprint;
@@ -294,7 +309,7 @@ impl PendingDelta {
         }
         for (k, f) in &flushed.files {
             let remove = self.files.get(k).is_some_and(|cur| {
-                cur.updated_at_ms <= f.updated_at_ms
+                !f.supersedes(cur)
                     && match (cur.scanned_from, f.scanned_from) {
                         (Some(c), Some(fl)) => c >= fl,
                         (None, None) => true,

@@ -40,6 +40,8 @@ sealed class FakeHost : IAsyncDisposable
     /// <summary>How long a capture takes (then they run side by side), and the most that ran at once.</summary>
     public TimeSpan CaptureTime { get; set; }
     public int MostCaptures { get; private set; }
+    /// <summary>The conversation whose capture is never answered.</summary>
+    public string? Unanswered { get; set; }
     int captures;
     readonly SemaphoreSlim capturedSend = new(1, 1);
 
@@ -166,7 +168,7 @@ sealed class FakeHost : IAsyncDisposable
             case "svc":
                 var id = (int)request["id"]!;
                 var key = $"{request["service"]}.{request["method"]}";
-                if (key == "overview.capture" && Captured is null) break;
+                if (key == "overview.capture" && (Captured is null || Unanswered is { } never && (string?)request["params"]!["sessionId"] == never)) break;
                 if (key == "overview.capture" && CaptureTime > TimeSpan.Zero)
                 {
                     lock (capturedSend) MostCaptures = Math.Max(MostCaptures, ++captures);
