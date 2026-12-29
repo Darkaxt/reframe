@@ -25,6 +25,37 @@ public class SalesPageTests
         Assert.Equal(warning.Id, Notifications.SessionFromActivation("reframe-session=" + Uri.EscapeDataString(warning.Id)));
     }
 
+    static MonitorWarning Asked(string thread, string page) =>
+        MonitorWarning.OfPage(thread, "Nightly", new JsonObject { ["url"] = $"https://{page}?from=cli", ["page"] = page }, 5)!;
+
+    /// <summary>What is remembered hangs on nothing but the thread's process: not on the warnings shown, dismissed or kept.</summary>
+    [Fact]
+    public void A_page_is_told_once_while_the_threads_process_runs()
+    {
+        var told = new ToldPages();
+        var first = Asked("s1", "claude.ai/upgrade");
+        Assert.True(told.Add(first));
+        for (var i = 0; i < 60; i++) Assert.True(told.Add(Asked($"other {i}", "claude.ai/upgrade")));
+        Assert.False(told.Add(Asked("s1", "claude.ai/upgrade")));
+        Assert.True(told.Add(Asked("s1", "claude.ai/pricing")));
+        // An outstanding notice still opens its page.
+        Assert.Same(first, told.Find(first.Id));
+
+        told.Forget("s1");
+        Assert.Null(told.Find(first.Id));
+        Assert.False(told.Add(Asked("other 1", "claude.ai/upgrade")));
+        Assert.True(told.Add(Asked("s1", "claude.ai/upgrade")));
+    }
+
+    [Fact]
+    public void A_client_that_asks_for_ever_new_pages_repeats_none_and_fills_nothing()
+    {
+        var told = new ToldPages();
+        Assert.Equal(ToldPages.PerThread, Enumerable.Range(0, 1000).Count(i => told.Add(Asked("s1", $"claude.ai/upgrade/{i}"))));
+        Assert.False(told.Add(Asked("s1", "claude.ai/upgrade/0")));
+        Assert.True(told.Add(Asked("s2", "claude.ai/upgrade/0")));
+    }
+
     [Theory]
     [InlineData("file:///C:/Windows/notepad.exe", "x")]
     [InlineData("claude://upgrade", "x")]

@@ -139,6 +139,7 @@ sealed partial class ShellController
         // A new process starts with an empty prompt, and with its launch model and effort until it reports.
         if (InputGuard.UserWrote(id)) TakenOver(id, "the user wrote in its terminal");
         InputGuard.Forget(id);
+        toldPages.Forget(id);
         modelsInUse.Remove(id);
         HostSessions.Remove(id);
         LeaveOlderHost(id);
@@ -705,6 +706,7 @@ sealed partial class ShellController
         WriteThreadMap();
         foreach (var note in await SpawnFiles.WriteAsync(plan)) Log($"session start: {record.Id} {note}");
         var instance = ++instances;
+        toldPages.Forget(record.Id);
         startErrors.Remove(record.Id);
         LeaveOlderHost(record.Id);
         HostSessions[record.Id] = new HostSession(record.Id, instance, 0, null, (string?)plan.Meta["claudeHome"], record.ClaudeSessionId);
