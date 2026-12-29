@@ -42,10 +42,12 @@ pub(super) struct Saw {
     pub refused: Option<Refusal>,
 }
 
+type OnRefused = Box<dyn Fn(&str, Refusal) + Send>;
+
 /// Who gets what was found.
 pub(super) struct Tellers {
     pub told: Box<dyn Fn(Value) + Send>,
-    pub refused: Box<dyn Fn(&str, Refusal) + Send>,
+    pub refused: OnRefused,
 }
 
 pub(super) enum Tell {
