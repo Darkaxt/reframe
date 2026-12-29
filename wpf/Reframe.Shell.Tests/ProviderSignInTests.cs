@@ -168,10 +168,10 @@ public class ProviderSignInTests
     public void ProviderOf_defaults_existing_null_provider_to_chatgpt_and_missing_record_to_null()
     {
         Assert.Null(ProviderSignIn.ProviderOf(null));
-        Assert.Equal("chatgpt", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = null } }));
-        Assert.Equal("chatgpt", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = "chatgpt" } }));
-        Assert.Equal("anthropic", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = "anthropic" } }));
-        Assert.Equal("gemini", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = "gemini" } }));
+        Assert.Equal("chatgpt", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new LaunchOptions { Provider = null } }));
+        Assert.Equal("chatgpt", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new LaunchOptions { Provider = "chatgpt" } }));
+        Assert.Equal("anthropic", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new LaunchOptions { Provider = "anthropic" } }));
+        Assert.Equal("gemini", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new LaunchOptions { Provider = "gemini" } }));
     }
 
     [Fact]
