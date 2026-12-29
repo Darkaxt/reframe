@@ -77,6 +77,14 @@ public sealed class PastedTextTests
         // User words before a pasted block holding a Reframe header is NOT a Reframe message.
         var userQuoting = "Why did it say:\n<pasted_content id=\"d8d8\">\n[Reframe: note]\n</pasted_content id=\"d8d8\">";
         Assert.Null(InjectedMessage.Parse(userQuoting));
+
+        // B9: CronCreate scheduled job named after its prompt, with no thread id.
+        var cronJob = "<pasted_content id=\"c1c1\">\n[Reframe: a scheduled job of the thread b8bd3ad3-1111-2222-3333-444444444444]\nCheck the nightly build and report failures.\n</pasted_content id=\"c1c1\">";
+        var parsedJob = InjectedMessage.Parse(cronJob);
+        Assert.NotNull(parsedJob);
+        Assert.Equal("Scheduled job: Check the nightly build and report failures.", parsedJob!.Title);
+        Assert.DoesNotContain("b8bd3ad3", parsedJob.Title);
+        Assert.Equal("Check the nightly build and report failures.", parsedJob.Body);
     }
 
     [Fact]

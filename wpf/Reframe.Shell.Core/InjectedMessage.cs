@@ -46,6 +46,12 @@ public sealed record InjectedMessage(string Title, string Body)
         const string Named = "Reframe thread \"";
         if (SenderName(head, Named) is { Length: > 0 } sender)
             return new InjectedMessage("Message from " + sender, body.Length > 0 ? body : head);
+        if (head.StartsWith("Reframe: a scheduled job of the thread ", StringComparison.Ordinal))
+        {
+            var words = string.Join(' ', body.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+            var title = words.Length > 90 ? words[..89] + "…" : words;
+            return new InjectedMessage(title.Length > 0 ? "Scheduled job: " + title : "Scheduled job", body);
+        }
         if (head.StartsWith("Reframe watch ", StringComparison.Ordinal))
         {
             var name = head["Reframe watch ".Length..];

@@ -291,8 +291,10 @@ sealed partial class ChatView
     /// it under it.</summary>
     FrameworkElement Injected(StackPanel column, UserMessageItem user, InjectedMessage message)
     {
-        const string TaskPrefix = "Scheduled task: ", From = "Message from ";
+        const string TaskPrefix = "Scheduled task: ", JobPrefix = "Scheduled job: ", From = "Message from ";
         var (head, by) = message.Title.StartsWith(TaskPrefix, StringComparison.Ordinal) ? (message.Title[TaskPrefix.Length..], "Sent by scheduled task")
+            : message.Title.StartsWith(JobPrefix, StringComparison.Ordinal) ? (message.Title[JobPrefix.Length..], "Sent by a scheduled job")
+            : message.Title == "Scheduled job" ? (message.Title, "Sent by a scheduled job")
             : message.Title.StartsWith(From, StringComparison.Ordinal) ? (message.Title, "Sent by " + message.Title[From.Length..])
             : (message.Title, "");
         column.Children.Add(Bubble(Fold("injected:" + user.Key, head, () => new Border { Margin = new Thickness(0, 4, 0, 2), Child = Markdown(message.Body) })));
