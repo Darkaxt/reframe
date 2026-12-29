@@ -29,15 +29,20 @@ use gets a ledger of its own.
   read backwards from its end, only as far as the start of the last hour read before, and those hours are replaced. A compaction leaves some
   old lines in the transcript, so one old line does not end the reading; what was moved is looked for in the history too. A file that changed
   in another way than by growing is read again over the first reading's range.
+  A file put in place of the old one is another file and is read again whole; a figure edited in place in the middle of a file that
+  also grows is not seen, as nothing writes a transcript that way.
 - **U5** A thread's use is read when it stops working and when its process ends, so a thread deleted afterwards keeps
   its figures and its name: ending a thread counts as stopping, and a deletion first has its last use read (`overview.capture`, at most 10 seconds;
   the deletion then goes on). Everything else is brought up to date when the page asks. No polling, no watcher.
+  A deletion of several reads four at a time and at most 60 seconds in all; once one is not answered in 10 seconds, no more are
+  asked for and the deletion goes on.
 - **U6** The first time, the last 8 days are read in the background at background priority; the answer says so meanwhile. 35 days
   are kept, in one file in the profile, written whole through a temporary file. Two hosts at once never lose each
   other's figures: the later reading of a file wins, and a host writes only what it read itself since its last
   good write, never old figures it still holds in memory. A failed write is tried again after a minute, whoever asked for it, and nothing read is
   dropped meanwhile. A damaged file is started again, not an error; one that cannot be
   read just now is not taken for damaged.
+  Of two readings of a file the one that began later counts. Other homes for the same record keep what is not written yet.
 - **U7** The quota's own readings are kept: each change of a window's used share, with its time and reset, for 35 days, in the
   store the readings are already in (`usage.rs`). A reset is a reset time more than an
   hour later, or a use that fell by 2 points or more to less than half: idle threads repeat old readings, so a small fall is no reset. Within
