@@ -514,6 +514,14 @@ public partial class MainWindow : Window
     }
 
     string? shownSignature;
+    readonly CommitShareCache commitShares = new();
+
+    async Task RefreshCommitSharesAsync()
+    {
+        if (services is null) return;
+        if (await commitShares.RefreshIfDueAsync(services.CommitShareAsync, IsVisible && WindowState != System.Windows.WindowState.Minimized, DateTimeOffset.UtcNow))
+            _ = Dispatcher.BeginInvoke(Render);
+    }
 
     void Render()
     {
@@ -527,7 +535,8 @@ public partial class MainWindow : Window
         // Projects start closed, like folders in a tree: the header tells how many chats there are and what runs, and
         // the chats' rows are built only when the user opens it.
         expanded ??= [];
-        var sections = SidebarView.Build(list with { ExpandedProjects = [.. expanded] }, Now, subagentsShown: subagentsShown);
+        var sections = SidebarView.Build(list with { ExpandedProjects = [.. expanded] }, Now, subagentsShown: subagentsShown, commitShares: commitShares.Shares);
+        if (services is not null && IsVisible && WindowState != System.Windows.WindowState.Minimized) _ = RefreshCommitSharesAsync();
         // The same list as shown, with the same scheduled-task clocks: nothing is built again.
         var signature = sections.Signature() + string.Join(",", sections.Ordered().Select(r => $"{sidebar.TaskCount?.Invoke(r)}{(sidebar.TaskRunning?.Invoke(r) == true ? "r" : "")}{sidebar.Bell?.Invoke(r)}{(sidebar.Unsent?.Invoke(r) == true ? "u" : "")}"));
         if (signature == shownSignature) return;

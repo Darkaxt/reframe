@@ -159,6 +159,10 @@ public sealed class HostServices
     public async Task<Dictionary<string, SessionUsage>> MonitorSampleAsync() =>
         Offers("monitor") ? SessionUsage.ParseSample(await connection.CallAsync("monitor", "sample", new JsonObject())) : [];
 
+    /// <summary><c>commits.share {}</c> (Rust host only): each manager thread's own vs workers' committed lines over 7 days.</summary>
+    public async Task<JsonNode?> CommitShareAsync() =>
+        Offers("commits") ? await connection.CallAsync("commits", "share", new JsonObject()) : null;
+
     /// <summary>The <c>overview</c> service (Rust host only), or null without it.</summary>
     public IOverviewSource? Overview => Offers("overview") ? new HostOverviewSource(connection) : null;
 
