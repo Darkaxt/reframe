@@ -338,9 +338,8 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
 }
 
 /// The latest verdict from the auditor a request was given to. A wake names that thread's id. A launch's thread had
-/// no id yet: the first verdict naming the request from a thread the manager opened on that provider (only the
-/// launched auditor was given the request id) binds its id, whatever it is called by then, and only that thread's
-/// later verdicts count. Those of the manager's auditor on the other seat count too (seats.rs), the latest of all being
+/// no id yet: the first verdict naming the request from the auditor on that seat (seats.rs) binds its id, whatever it is
+/// called later, and only that thread's later verdicts count. Those of the manager's auditor on the other seat count too (seats.rs), the latest of all being
 /// the answer. Deferred and pending requests went to no auditor.
 fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
     let mut verdicts = entries
@@ -350,10 +349,7 @@ fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
         "wake" => field(request, "auditorId"),
         "launch" => verdicts
             .clone()
-            .find(|v| {
-                field(v, "auditorOpenedBy") == field(request, "manager")
-                    && field(v, "auditorProvider") == field(request, "provider")
-            })
+            .find(|v| seats::is_launched(request, v))
             .map_or("", |v| field(v, "auditor")),
         _ => return None,
     };

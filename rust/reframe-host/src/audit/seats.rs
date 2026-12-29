@@ -27,6 +27,23 @@ pub(super) fn of(threads: &[Value], entries: &[Value], request: &str, giver: &Va
     (persistent || field(request, "auditorId") == id).then_some(seat.label)
 }
 
+/// Whether this verdict on a launch comes from the auditor it opened: given on the request's own seat. A worker on the same
+/// provider that passes a verdict on has no seat.
+pub(super) fn is_launched(request: &Value, verdict: &Value) -> bool {
+    if field(verdict, "auditorOpenedBy") != field(request, "manager")
+        || field(verdict, "auditorProvider") != field(request, "provider")
+    {
+        return false;
+    }
+    match verdict.get("seat") {
+        Some(given) => SEATS
+            .iter()
+            .any(|seat| seat.provider == field(request, "provider") && given == seat.label),
+        // Recorded before the seat was kept: any thread this manager opened on that provider.
+        None => true,
+    }
+}
+
 /// Whether this verdict on the request comes from the manager's auditor on the seat it did not go to.
 pub(super) fn is_other(request: &Value, verdict: &Value) -> bool {
     let provider = field(verdict, "auditorProvider");
@@ -65,7 +82,7 @@ pub(super) fn note(request: &Value, verdict: &Value) -> String {
 mod tests {
     use std::time::Duration;
 
-    use super::super::{append, ledger_entries, note_verdict, status};
+    use super::super::{append, ledger_entries, note_verdict, stage_verdict, status};
     use super::*;
     use crate::tasks::Tasks;
     use serde_json::json;
@@ -86,6 +103,7 @@ mod tests {
             failed,
             thread("a2", "Reframe Auditor", "claude", json!("m1")),
             thread("w1", "Worker", "claude", json!("m1")),
+            thread("w2", "Worker 2", "openai", json!("m1")),
             thread("g1", "Reframe Auditor", "gemini", json!("m1")),
             thread("b2", "Other Auditor", "claude", json!("m2")),
             thread("c2", "Reframe Auditor", "claude", json!("m2")),
@@ -168,6 +186,58 @@ mod tests {
             assert!(!back["note"].as_str().unwrap().contains("other seat"));
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    // #966
+    #[test]
+    fn a_worker_that_passes_a_verdict_on_first_does_not_stand_for_the_launched_auditor() {
+        for (provider, worker, auditor) in [("openai", "w2", "a1"), ("claude", "w1", "a2")] {
+            let dir = profile(&format!("relayed-{provider}"));
+            let checkout = std::path::Path::new("C:/work/reframe");
+            let mut launch = request("launch");
+            launch["provider"] = json!(provider);
+            launch["checkout"] = json!("C:/work/reframe");
+            append(&dir, &launch).unwrap();
+            says(&dir, worker, "AUTHORIZE at bad0bad", 1_200);
+            let relayed = ask(&dir, Duration::ZERO);
+            assert!(
+                relayed["verdict"].is_null() && relayed["lastAuthorized"].is_null(),
+                "{relayed}"
+            );
+            assert_eq!(stage_verdict(&dir, checkout), None);
+
+            says(&dir, auditor, "BLOCK at abcdef0", 1_300);
+            let corrected = ask(&dir, Duration::ZERO);
+            assert_eq!(corrected["verdict"]["auditor"], auditor);
+            assert_eq!(corrected["verdict"]["verdict"], "BLOCK");
+            assert!(corrected["lastAuthorized"].is_null(), "{corrected}");
+            assert_eq!(stage_verdict(&dir, checkout).unwrap(), "BLOCK at abcdef0");
+
+            says(&dir, auditor, "AUTHORIZE at abcdef1", 1_400);
+            says(&dir, worker, "BLOCK at bad0bad", 1_500);
+            assert_eq!(ask(&dir, Duration::ZERO)["lastAuthorized"], "abcdef1");
+            assert_eq!(stage_verdict(&dir, checkout).unwrap(), "AUTHORIZE at abcdef1");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_launch_is_answered_from_its_own_seat_and_older_records_by_provider() {
+        let launch = request("launch");
+        let given = json!({ "auditorName": "Renamed", "auditorProvider": "openai", "auditorOpenedBy": "m1" });
+        assert!(is_launched(&launch, &given), "recorded before the seat was kept");
+        for (seat, counts) in [
+            (json!(SEATS[0].label), true),
+            (json!(SEATS[1].label), false),
+            (Value::Null, false),
+        ] {
+            let mut verdict = given.clone();
+            verdict["seat"] = seat;
+            assert_eq!(is_launched(&launch, &verdict), counts, "{verdict}");
+        }
+        let mut stranger = given.clone();
+        stranger["auditorOpenedBy"] = json!("m2");
+        assert!(!is_launched(&launch, &stranger));
     }
 
     #[test]
