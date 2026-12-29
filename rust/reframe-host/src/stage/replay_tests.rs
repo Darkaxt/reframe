@@ -19,7 +19,15 @@ fn commit_in(dir: &Path, file: &str, content: &str, msg: &str) -> String {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     };
     run(&["add", file]);
-    run(&["commit", "-m", msg]);
+    run(&[
+        "-c",
+        "user.name=Test",
+        "-c",
+        "user.email=test@example.invalid",
+        "commit",
+        "-m",
+        msg,
+    ]);
     run(&["rev-parse", "HEAD"])
 }
 
