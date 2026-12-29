@@ -77,6 +77,10 @@ public class QuotaFeedTests
         // The next weekly window ends it, or a week without a reading.
         Assert.True(Quota.Spent(older, [older], WeekFrom(now - 12 * hour), now));
         Assert.True(Quota.Spent(older, [older], [], older.PublishedAt + week));
+        // Not one whose start is still to come (#904), also for a reset classed as other news.
+        Assert.False(Quota.Spent(older, [older], WeekFrom(now + 30 * 60_000), now));
+        Assert.True(Quota.Spent(older, [older], WeekFrom(now), now));
+        Assert.False(Quota.Spent(Item("other", now - 2 * day, "Holiday Gemini quota reset"), [], WeekFrom(now + 30 * 60_000), now));
         // An announced reset holds until its time, or until a reset comes; without a time only a reset ends it.
         var ahead = Item("announced", now - hour) with { ExpectedAt = now + hour };
         Assert.False(Quota.Spent(ahead, [ahead, older], [], now));
