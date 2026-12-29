@@ -127,6 +127,9 @@ impl State {
 
 struct Inner {
     state: Mutex<State>,
+    /// Serializes disk flushes (`pending` clone -> file write -> `saved` update) so `saved` never goes backwards
+    /// (#899). Always acquired outside `state` lock; `state` lock is never held during file I/O.
+    flush: Mutex<()>,
     wake: Condvar,
     gemini_reader: Arc<dyn GeminiDbReader>,
     threads_loader: Arc<dyn Fn() -> ThreadsSnapshot + Send + Sync>,
@@ -170,6 +173,7 @@ impl UsageLedger {
                     stop: false,
                     worker_started: false,
                 }),
+                flush: Mutex::new(()),
                 wake: Condvar::new(),
                 gemini_reader,
                 threads_loader,
@@ -305,18 +309,21 @@ impl UsageLedger {
         build_usage_response(&ledger, hours, false, readings, threads, &live_main, now_sec)
     }
 
-    /// Merges `pass_delta` into `state.pending` under the lock, then flushes `pending` to disk outside the lock.
-    /// On success, removes only what was flushed and updates `state.saved`; on failure, wakes the worker with backoff.
+    /// Merges `pass_delta` into `state.pending`, then serializes the disk flush under `self.inner.flush` (never
+    /// holding `state` during file I/O) so `state.saved` never regresses across concurrent commits (#899).
     fn commit_delta(&self, cfg: &LedgerConfig, pass_delta: PendingDelta, now_sec: i64) -> io::Result<()> {
-        let (to_flush, fallback) = {
+        if !pass_delta.is_empty() {
             let mut state = self.lock();
             if state.config.as_ref() != Some(cfg) {
                 return Ok(());
             }
-            if !pass_delta.is_empty() {
-                state.pending.merge_from(pass_delta);
-            }
-            if state.pending.is_empty() {
+            state.pending.merge_from(pass_delta);
+        }
+
+        let _flush = self.inner.flush.lock().unwrap_or_else(|e| e.into_inner());
+        let (to_flush, fallback) = {
+            let state = self.lock();
+            if state.config.as_ref() != Some(cfg) || state.pending.is_empty() {
                 return Ok(());
             }
             (state.pending.clone(), state.saved.clone())

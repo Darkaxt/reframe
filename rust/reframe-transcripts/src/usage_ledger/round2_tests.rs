@@ -458,3 +458,83 @@ fn round2_3_rescan_without_boundaries_clears_marks_so_resplit_runs_when_readings
     assert!(cells[1]["percent"].is_null());
     ul.stop();
 }
+
+#[test]
+fn round2_flush_serialization_keeps_all_concurrent_captures_visible() {
+    for round in 0..5 {
+        let dir = TestDir::new();
+        let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
+        let ul = UsageLedger::new(
+            Arc::new(NullGeminiDbReader),
+            Arc::new(ThreadsSnapshot::default),
+            Arc::new(ProviderQuotaReadings::default),
+            || {},
+        )
+        .with_clock(controlled_clock(HOUR_13));
+        ul.configure(LedgerConfig {
+            ledger_file: ledger_path,
+            homes: vec![Home {
+                provider: "claude".into(),
+                home: dir.path().to_path_buf(),
+            }],
+            agy_home: None,
+        });
+        wait_ready(&ul, HOUR_13);
+
+        let count = 16usize;
+        let mut paths = Vec::with_capacity(count);
+        for i in 0..count {
+            let sid = format!("r{round}-c{i}");
+            let p = dir.write(
+                &format!("projects/p1/{sid}.jsonl"),
+                asst("2026-12-28T12:10:00Z", &format!("m-{i}"), "claude-opus-5-6", 100, 10) + "\n",
+            );
+            paths.push((sid, p));
+        }
+
+        let barrier = Arc::new(std::sync::Barrier::new(count));
+        let handles: Vec<_> = paths
+            .iter()
+            .enumerate()
+            .map(|(i, (sid, _))| {
+                let ul = ul.clone();
+                let sid = sid.clone();
+                let b = barrier.clone();
+                std::thread::spawn(move || {
+                    b.wait();
+                    ul.capture_session(
+                        &sid,
+                        &ProviderQuotaReadings::default(),
+                        &ThreadsSnapshot::default(),
+                        (HOUR_13 + 10) * 1000 + i as i64,
+                    )
+                    .unwrap()
+                })
+            })
+            .collect();
+        for h in handles {
+            assert!(h.join().unwrap());
+        }
+
+        // Delete every transcript right after capture; the same UsageLedger instance must still show all of them (#899).
+        for (_, p) in &paths {
+            std::fs::remove_file(p).unwrap();
+        }
+        let resp = ul.query_usage(
+            24,
+            &ProviderQuotaReadings::default(),
+            &ThreadsSnapshot::default(),
+            HOUR_13 + 30,
+        );
+        let seen: std::collections::BTreeSet<&str> = provider(&resp, "claude")["cells"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c["thread"].as_str())
+            .collect();
+        for (sid, _) in &paths {
+            assert!(seen.contains(sid.as_str()), "round {round} missing {sid}");
+        }
+        ul.stop();
+    }
+}
