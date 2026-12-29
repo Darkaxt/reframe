@@ -166,9 +166,13 @@ public static class Quota
         if (announced.ExpectedAt is not { } expected) return false;
         var earliest = expected - EarlyResetMarginMs;
         return windows.Any(w => w.Minutes == WeekMinutes
-            && w.ResetsAt - WeekMinutes * 60_000 is var start
-            && start > announced.PublishedAt && start >= earliest && start <= now);
+            && StartedAt(w, now) is { } start && start > announced.PublishedAt && start >= earliest);
     }
+
+    /// <summary>When the weekly window started, from its reset; null when that is still to come (the reset is more than a week
+    /// away, as after a clock change): nothing began yet.</summary>
+    static double? StartedAt(QuotaWindow window, double now) =>
+        window.ResetsAt - WeekMinutes * 60_000 is { } start && start <= now ? start : null;
 
     /// <summary>Whether <paramref name="item"/>, one of <paramref name="items"/> (its source's), has no effect any more at
     /// <paramref name="now"/> (ms): a boost that ended; an announced reset whose time passed or that was followed by a
@@ -181,7 +185,7 @@ public static class Quota
         if (item.Kind == "announced") return replaced || item.ExpectedAt <= now || AnnouncementArrived(item, windows, now);
         if (!IsPublishedReset(item, now)) return false;
         return replaced || now - item.PublishedAt >= WeekMinutes * 60_000
-            || windows.Any(w => w.Minutes == WeekMinutes && w.ResetsAt - WeekMinutes * 60_000 > item.PublishedAt + DayMs);
+            || windows.Any(w => w.Minutes == WeekMinutes && StartedAt(w, now) > item.PublishedAt + DayMs);
     }
 
     // A provider's own reset may be classed as other news ("Holiday Gemini quota reset in Antigravity").
