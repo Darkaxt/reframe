@@ -32,7 +32,7 @@ pub(super) fn add(
     let mut path = folder;
     // Without that of a thread reframe itself was started from.
     let inherited = env.get(&key).and_then(Value::as_str).unwrap_or("");
-    for dir in inherited.split(';').filter(|dir| !is_gate(dir)) {
+    for dir in inherited.split(';').filter(|dir| !is_gate(dir, home)) {
         path.push(';');
         path.push_str(dir);
     }
@@ -46,11 +46,22 @@ pub(super) fn add(
     Some(json!({ "file": file, "content": format!("{url}\n{token}\n") }))
 }
 
-fn is_gate(dir: &str) -> bool {
-    let dir = dir.trim().trim_matches('"').trim_end_matches(['\\', '/']);
-    dir.rsplit(['\\', '/'])
-        .next()
-        .is_some_and(|name| name.eq_ignore_ascii_case(GATE_FOLDER))
+/// Whether `dir` of a PATH is the gate's folder of the host in `home`, or of an earlier release's host, whose copy lies
+/// beside that one (`shell-rust-<hash>`, HostLauncher.cs). Any other folder of that name is somebody else's.
+fn is_gate(dir: &str, home: &str) -> bool {
+    fn plain(path: &str) -> String {
+        let path = path.trim().trim_matches('"').replace('/', "\\");
+        path.trim_end_matches('\\').to_ascii_lowercase()
+    }
+    fn copies(host: &str) -> Option<&str> {
+        let (root, name) = host.rsplit_once('\\')?;
+        name.starts_with("shell-rust-").then_some(root)
+    }
+    let (dir, home) = (plain(dir), plain(home));
+    let Some((host, GATE_FOLDER)) = dir.rsplit_once('\\') else {
+        return false;
+    };
+    host == home || copies(host).is_some_and(|root| copies(&home) == Some(root))
 }
 
 #[cfg(test)]
@@ -89,12 +100,12 @@ mod tests {
     fn every_windows_thread_has_the_gate_first_in_its_path() {
         for provider in ["gemini", "anthropic", "chatgpt"] {
             for mode in ["new", "resume"] {
-                let path = "C:\\w;\"C:\\a b\";;C:\\old\\Page-Gate\\;C:\\Windows\\System32";
+                let path = "C:\\w;\"C:\\a b\";;C:/H/Page-Gate/;D:\\tools\\page-gate;C:\\Windows\\System32";
                 let plan = plan(provider, mode, ("Path", path), true);
                 assert_eq!(plan["ok"], json!(true), "{provider} {mode}: {plan}");
                 assert_eq!(
                     plan["env"]["Path"],
-                    json!("C:\\h\\page-gate;C:\\w;\"C:\\a b\";;C:\\Windows\\System32"),
+                    json!("C:\\h\\page-gate;C:\\w;\"C:\\a b\";;D:\\tools\\page-gate;C:\\Windows\\System32"),
                     "{provider} {mode}"
                 );
                 assert!(plan["env"].get("PATH").is_none());
@@ -106,6 +117,33 @@ mod tests {
                 assert_eq!(plan["warnings"], json!([]), "{provider} {mode}");
             }
         }
+    }
+
+    #[test]
+    fn only_reframes_own_gate_is_taken_out_of_the_path() {
+        let home = "D:\\Tools\\Reframe\\ptyhost\\shell-rust-0a1b";
+        for own in [
+            "D:\\Tools\\Reframe\\ptyhost\\shell-rust-0a1b\\page-gate",
+            " \"d:/tools/reframe/ptyhost/Shell-Rust-0A1B/Page-Gate/\" ",
+            // An earlier release's host, whose thread Reframe was started from.
+            "D:\\Tools\\Reframe\\ptyhost\\shell-rust-ffff\\page-gate",
+        ] {
+            assert!(is_gate(own, home), "{own}");
+        }
+        for other in [
+            "D:\\Projects\\page-gate",
+            "D:\\Tools\\Reframe\\ptyhost\\page-gate",
+            "D:\\Tools\\Reframe\\ptyhost\\mine\\page-gate",
+            "D:\\Other\\ptyhost\\shell-rust-ffff\\page-gate",
+            "D:\\Tools\\Reframe\\ptyhost\\shell-rust-0a1b\\page-gate\\bin",
+            "D:\\Tools\\Reframe\\ptyhost\\shell-rust-0a1b",
+            "page-gate",
+            "",
+        ] {
+            assert!(!is_gate(other, home), "{other}");
+        }
+        // A host that runs from another folder has no copies beside it.
+        assert!(!is_gate("C:\\shell-rust-ffff\\page-gate", "C:\\h"));
     }
 
     #[test]
