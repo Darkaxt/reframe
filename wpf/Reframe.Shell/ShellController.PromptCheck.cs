@@ -99,20 +99,11 @@ sealed partial class ShellController
     bool GoesOnLater(string sessionId) => Runs(sessionId) && (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not null
         || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId));
 
-    /// <summary>When the host was last asked whether a thread's limit still holds.</summary>
-    readonly Dictionary<string, DateTimeOffset> limitLooked = [];
-    static readonly TimeSpan LimitLookEvery = TimeSpan.FromMinutes(5);
-
-    /// <summary>Until when a thread with something waiting is held by its limit; null when it goes on. The host is asked now and then,
-    /// as a reset credit can end it earlier, and once more when the time has come.</summary>
+    /// <summary>Until when a thread with something waiting is held by its limit; null when it goes on (<see cref="GeminiTurnErrors.Holds"/>).</summary>
     DateTimeOffset? LimitHolds(string sessionId)
     {
-        if (turnErrors.LimitOf(sessionId) is not { } until) return null;
-        var now = DateTimeOffset.Now;
-        var looked = limitLooked.GetValueOrDefault(sessionId);
-        if (now >= until ? looked >= until : now - looked < LimitLookEvery) return until > now ? until : null;
-        limitLooked[sessionId] = now;
-        _ = AskHostForLimitAsync(sessionId);
+        var (until, ask) = turnErrors.Holds(sessionId, DateTimeOffset.Now);
+        if (ask) _ = AskHostForLimitAsync(sessionId);
         return until;
     }
 
@@ -145,11 +136,10 @@ sealed partial class ShellController
         // At once, so that a stop of Reframe keeps it; the time follows.
         void GoesOnThen()
         {
-            if (first || turnErrors.LimitOf(id) is not { } reset || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == id)) return;
-            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-            WakeRun(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", GeminiTurnErrors.GoOn, now, KeptSince: now, NotBefore: reset.ToUnixTimeMilliseconds(), GoesOn: true), resume: false);
+            if (first || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == id)) return;
+            if (turnErrors.GoOnLater(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), DateTimeOffset.Now) is { } goOn) WakeRun(goOn, resume: false);
         }
-        limitLooked[id] = DateTimeOffset.Now;
+        turnErrors.Looked(id, DateTimeOffset.Now);
         GoesOnThen();
         // The host writes the refusal down beside passing the Stop on.
         for (var tries = 0; tries < 3; tries++)

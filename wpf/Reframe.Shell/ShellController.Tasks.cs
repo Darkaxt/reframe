@@ -274,8 +274,7 @@ sealed partial class ShellController
         if (now - prunedHooksAt > TimeSpan.FromHours(1))
         {
             prunedHooksAt = now;
-            var known = State.Sessions.Keys.ToHashSet();
-            if (Writable) _ = System.Threading.Tasks.Task.Run(() => PruneHooks(known));
+            if (Writable) PruneHooks();
         }
     }
 
@@ -386,7 +385,7 @@ sealed partial class ShellController
             Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? LegacyReportOf(message),
             Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt), Continues = message.Continues, GoesOn = message.GoesOn,
         };
-        if (message.NotBefore is { } until) turnErrors.Restore(message.TargetId, DateTimeOffset.FromUnixTimeMilliseconds(until));
+        turnErrors.Restore(message);
         // The messages held for a running thread (e.g. kept at the last stop, before the first tick queued them) go into
         // its queue first, so a new one does not pass them.
         if (!Quitting && Runs(message.TargetId) && Held.Any(m => m.TargetId == message.TargetId))
@@ -501,8 +500,8 @@ sealed partial class ShellController
         // A Continue stays one (its thread stays paused, and it goes in first at the next start); a superseded one is dropped.
         if (run.Continues && run.Superseded) { }
         else if (run.Wake is not null)
-            Held.Add(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf,
-                NotBefore: turnErrors.LimitedUntil(run.Task.TargetThreadId, DateTimeOffset.Now)?.ToUnixTimeMilliseconds(), GoesOn: run.GoesOn));
+            Held.Add(turnErrors.Keep(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf,
+                GoesOn: run.GoesOn), DateTimeOffset.Now));
         else if (run.WatchItems is { } items)
         {
             // Its items are kept with the watch and given again at the next start, as the watch's own run.

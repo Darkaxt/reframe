@@ -69,6 +69,42 @@ public class GeminiTurnErrorsTests
         Assert.Null(again.LimitedUntil("a", Now));
     }
 
+    /// <summary>What the window does with it, without the window: kept in the file at a stop, back at the next start.</summary>
+    [Fact]
+    public void A_refused_thread_goes_on_after_the_reset_also_over_a_restart_and_its_opener_is_told_once()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"limit-{Guid.NewGuid():N}", "held.json");
+        try
+        {
+            var errors = new GeminiTurnErrors();
+            // Wait is what has the opener told; a second one would tell it again.
+            Assert.Equal(GeminiTurnErrors.Action.Wait, errors.Stopped("a", Refused(" Resets in 1h."), Now));
+            errors.Looked("a", Now);
+            var goOn = errors.GoOnLater("a", "Worker", Now)!;
+            Assert.Null(errors.GoOnLater("b", "Other", Now));
+            HeldMessages.Save(file, [errors.Keep(goOn, Now.AddMinutes(1)), errors.Keep(goOn with { TargetId = "b" }, Now)]);
+
+            var again = new GeminiTurnErrors();
+            var held = HeldMessages.Load(file);
+            held.ForEach(again.Restore);
+            Assert.True(held[0].GoesOn && held[0].Text == GeminiTurnErrors.GoOn);
+            var reset = Now.AddMinutes(61);
+            Assert.Equal((reset, true), again.Holds("a", Now.AddMinutes(2)));
+            Assert.Equal((null, false), again.Holds("b", Now.AddMinutes(2)));
+            Assert.Equal(GeminiTurnErrors.Action.None, again.Stopped("a", Refused(" Resets in 57m."), Now.AddMinutes(3)));
+            Assert.Equal((reset, false), again.Holds("a", Now.AddMinutes(4)));
+            // The time has come: the host is asked once more, then it goes on.
+            Assert.Equal((reset, true), again.Holds("a", reset));
+            Assert.Equal((null, false), again.Holds("a", reset.AddSeconds(20)));
+            // Kept after the reset it waits for nothing.
+            Assert.Null(again.Keep(held[0], reset.AddSeconds(20)).NotBefore);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, true);
+        }
+    }
+
     static Quota.Refusal? Host(string antigravity) => Quota.RefusalOf(System.Text.Json.Nodes.JsonNode.Parse(
         "{\"schema\":1,\"providers\":[{\"id\":\"codex\",\"windows\":[]},{\"id\":\"antigravity\",\"windows\":[]" + antigravity + "}]}"), "antigravity");
 
