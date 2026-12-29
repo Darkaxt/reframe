@@ -45,11 +45,14 @@ public static class ImageFile
 public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data, int Rows)?>> look, Func<Task> output, Func<string?> stop)
 {
     /// <summary>How long one image may take, and how long other text than a mark has to stand to count as the answer.</summary>
-    public TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(20);
+    public TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(45);
     public TimeSpan Settled { get; init; } = TimeSpan.FromSeconds(2);
 
     /// <summary>Why the images are not all in, or null when they are. <paramref name="Left"/>: something written may still stand in the prompt.</summary>
     public readonly record struct Outcome(string? Error, bool Left = false);
+
+    // The client has not answered the last image yet: a large one takes seconds, and the prompt looks empty until its mark is there.
+    bool open;
 
     const string ClearLine = "\u0015";
 
@@ -61,6 +64,7 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         for (var n = 0; n < images.Count; n++)
         {
             if (stop() is { } why) return await UndoAsync(why, n);
+            open = true;
             await write(PasteText.Prepare(images[n].Typed, true));
             if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", n + 1);
         }
@@ -81,29 +85,38 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
             if (await look() is var (data, rows) && PromptScreen.TextOf(data, rows) is { } text)
             {
                 var (marks, more) = ImageMarks.In(text);
-                if (marks == count && !more) return null;
+                if (marks == count && !more)
+                {
+                    open = false;
+                    return null;
+                }
                 if (!more) other = ("", default);
                 else if (other.Text != text) other = (text, DateTime.UtcNow);
-                else if (DateTime.UtcNow - other.Since > Settled) return "";
+                else if (DateTime.UtcNow - other.Since > Settled)
+                {
+                    open = false;
+                    return "";
+                }
             }
             await next;
         }
         return "";
     }
 
-    /// <summary>Takes out what was written: one Ctrl+U for each row it may take.</summary>
+    /// <summary>Takes out what was written: Ctrl+U empties the cursor's row, and once more joins it to the one before. What was not
+    /// answered may still come.</summary>
     async Task<Outcome> UndoAsync(string error, int written)
     {
         if (written == 0) return new(error);
-        for (var tries = 0; tries < 4 + 2 * written; tries++)
+        for (var tries = 0; tries < 8 + 2 * written; tries++)
         {
             // A question on the screen would get the key.
             if (await look() is not var (data, rows) || PromptScreen.TextOf(data, rows) is null) break;
-            if (PromptScreen.IsEmpty(data, rows)) return new(error);
+            if (PromptScreen.IsEmpty(data, rows)) return new(error, open);
             var next = output();
             await write(ClearLine);
             await next;
         }
-        return new(error, !await EmptyAsync());
+        return new(error, open || !await EmptyAsync());
     }
 }

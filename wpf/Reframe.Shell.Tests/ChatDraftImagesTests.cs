@@ -67,6 +67,7 @@ public sealed class ChatDraftImagesTests : IDisposable
     [Theory]
     [InlineData("What is this?", "[Image #7][Image #8] What is this?")]
     [InlineData("What is this?", "[Image #7] [Image #8]\nWhat is this?")]
+    [InlineData("What is this?", "[Image #7] [Image #8] \n\n<pasted_content id=\"ab\">\nWhat is this?\n</pasted_content id=\"ab\">")]
     [InlineData("", "[Image #7][Image #8]")]
     public void The_record_of_a_message_with_images_confirms_it(string text, string recorded)
     {

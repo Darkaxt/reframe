@@ -81,6 +81,8 @@ public sealed class ImagePasteTests : IDisposable
     {
         var outcome = await new Prompt { Slow = 100_000_000 }.Put("a.png");
         Assert.Contains("a.png", outcome.Error);
+        // The prompt is empty now, but the image can still come.
+        Assert.True(outcome.Left);
     }
 
     [Theory]
