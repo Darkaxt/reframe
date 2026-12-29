@@ -33,19 +33,97 @@ fn strict_agent_preserves_default_and_empty_selections() {
     }
 }
 
-/// `docs` answers normally until it is asked for templates, which ends it.
-fn session() -> (tempfile::TempDir, Session) {
+fn bare_session() -> (tempfile::TempDir, Session) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
     let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
     let mut session = Session::open(dir.path(), &path, false, provider, Arc::default()).unwrap();
-    let script = include_str!("../../tests/resources.ps1");
-    let command = format!("$env:MCP_RESOURCE_FIXTURE_MODE = 'dies'; {script}");
-    let args = json!(["-NoProfile", "-NonInteractive", "-Command", command]);
-    let config = json!({"mcpServers":{"docs":{"command":"pwsh","args":args}}});
-    session.extensions = process::Extensions::open(dir.path(), &config, &session.cancel).unwrap();
     session.configured = true;
     (dir, session)
+}
+
+fn docs(before: &str) -> Value {
+    let script = include_str!("../../tests/resources.ps1");
+    let args = json!([
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        format!("{before}; {script}")
+    ]);
+    json!({"mcpServers":{"docs":{"command":"pwsh","args":args}}})
+}
+
+/// `docs` answers normally until it is asked for templates, which ends it.
+fn session() -> (tempfile::TempDir, Session) {
+    let (dir, mut session) = bare_session();
+    let config = docs("$env:MCP_RESOURCE_FIXTURE_MODE = 'dies'");
+    session.extensions = process::Extensions::open(dir.path(), &config, &session.cancel).unwrap();
+    (dir, session)
+}
+
+/// Approves everything and remembers for what.
+struct Approver(Vec<String>);
+
+impl Ui for Approver {
+    fn approve(&mut self, name: &str, _: &Value) -> bool {
+        self.0.push(name.to_owned());
+        true
+    }
+    fn delta(&mut self, _: &str) -> Result<(), String> {
+        Ok(())
+    }
+}
+
+#[test]
+fn a_cold_wrapper_call_waits_for_the_approved_startup_but_passive_queries_do_not() {
+    for (helper, input, expected) in [
+        (HELPERS[2], json!({"server":"docs","uri":"fixture:two"}), "MAGNOLIA-59"),
+        (HELPERS[1], json!({}), "fixture:{id}"),
+    ] {
+        let (dir, mut session) = bare_session();
+        // Answers `initialize` only when the test allows it, so what comes first does not depend on time.
+        let go = dir.path().join("go");
+        let config = docs(&format!(
+            "while (-not [IO.File]::Exists('{}')) {{ Start-Sleep -Milliseconds 20 }}",
+            go.display()
+        ));
+        session.extensions = process::Extensions::begin(dir.path(), &config, &session.cancel).unwrap();
+        assert!(session.resource_inventory().is_empty());
+        session.resource_generation().unwrap();
+        assert!(session.resource_suggestions("")["items"].as_array().unwrap().is_empty());
+        // A refusal needs no server, so it does not wait either.
+        session.policy = permissions::Policy::parse(&json!({"permissions":{"deny":[helper]}})).unwrap();
+        assert!(session.resource_guard(helper, &input, Surface::Wrapper).is_err());
+        session.policy = permissions::Policy::default();
+        assert_eq!(session.resource_status()["startup"], "connecting");
+
+        let mut ui = Approver(Vec::new());
+        let result = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                std::fs::write(&go, "x").unwrap();
+            });
+            session.invoke_resource(helper, &input, &mut ui).unwrap()
+        });
+        assert_eq!(result["isError"], false);
+        assert!(result["content"].to_string().contains(expected), "{result}");
+        assert_eq!(ui.0, [helper]);
+        assert_eq!(session.resource_status()["startup"], "ready");
+    }
+}
+
+#[test]
+fn a_search_beside_a_failed_server_names_what_is_missing() {
+    let (dir, mut session) = bare_session();
+    let mut config = docs("$env:MCP_RESOURCE_FIXTURE_MODE = ''");
+    config["mcpServers"]["gone"] = json!({"command":"reframe-missing-fixture"});
+    session.extensions = process::Extensions::begin(dir.path(), &config, &session.cancel).unwrap();
+    let query = json!({"query":format!("select:{}", HELPERS[0])});
+    let found = session.discover(&query, false).unwrap();
+    assert!(
+        found.contains(HELPERS[0]) && found.contains("gone (not_started)"),
+        "{found}"
+    );
 }
 
 fn helpers(tools: Vec<Value>) -> Vec<String> {

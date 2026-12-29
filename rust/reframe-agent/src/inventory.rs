@@ -88,10 +88,16 @@ impl Session {
         }
         self.refresh_language_inventory();
         self.extensions.lsp = self.language_selection(interactive, Surface::Parent);
-        self.extensions.search(&self.policy, input, &self.cancel)
+        let mut found = self.extensions.search(&self.policy, input, &self.cancel)?;
+        if let Some(note) = self.extensions.startup_note() {
+            found.push('\n');
+            found.push_str(&note);
+        }
+        Ok(found)
     }
     /// Checks one resource helper call, before and again after consent. Returns the permitted servers by name, also
-    /// disconnected ones. Only the parent selects tools with ToolSearch, so only it must have loaded the helper.
+    /// disconnected ones. Only the parent selects tools with ToolSearch, so only it must have loaded the helper. The
+    /// others may be the first to need the approved servers, so they wait for a startup that is still running.
     pub(crate) fn resource_guard(
         &mut self,
         name: &str,

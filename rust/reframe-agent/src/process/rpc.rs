@@ -127,10 +127,6 @@ impl Envelope {
 }
 
 impl Server {
-    pub(super) fn send(&self, frame: &Value, until: Instant, cancel: &AtomicBool) -> Result<()> {
-        self.send_rpc(frame, until, cancel).map_err(RpcError::into_string)
-    }
-
     pub(super) fn send_rpc(
         &self,
         frame: &Value,

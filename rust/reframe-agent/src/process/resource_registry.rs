@@ -1,6 +1,7 @@
 //! Which approved servers offer resources, who may use them now, and what the last listing found.
 //! OpenClaude 2fb88b8 src/tools.ts, services/mcp/client.ts and components/mcp/CapabilitiesSection.tsx.
 use super::resources::{ResourceError, ServerCount, ServerFailure};
+use super::startup::Failure;
 use super::*;
 use crate::permissions::{Decision, Policy};
 use std::sync::atomic::AtomicU64;
@@ -11,9 +12,13 @@ pub(super) fn next_generation() -> u64 {
     NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
-/// One approved server. Unlike its connection it is kept after a disconnect, so lost coverage can still be named.
+/// One approved server. Unlike its connection it is kept after a disconnect or a failed start, so lost coverage can
+/// still be named.
 pub(super) struct Known {
     pub(super) name: String,
+    /// Why it never connected. Its capabilities are unknown then.
+    pub(super) failure: Option<Failure>,
+    /// Offers resources, or might have offered them if it had started. A list without it is incomplete.
     pub(super) resources: bool,
     tools: bool,
     prompts: bool,
@@ -26,10 +31,23 @@ impl Known {
     pub(super) fn new(server: &Server) -> Self {
         Self {
             name: server.name.clone(),
+            failure: None,
             resources: server.resources,
             tools: server.tools,
             prompts: server.prompts,
             seen: Some(server.resource_changes),
+            listed: [None, None],
+        }
+    }
+
+    pub(super) fn failed(name: &str, failure: Failure) -> Self {
+        Self {
+            name: name.to_owned(),
+            failure: Some(failure),
+            resources: true,
+            tools: false,
+            prompts: false,
+            seen: None,
             listed: [None, None],
         }
     }
@@ -104,8 +122,8 @@ impl Extensions {
         self.has_live_resources(|server| policy.resource_server_allowed(server, helper))
     }
 
-    /// Checks one helper call without contacting a server. `deferred` callers must have loaded the helper with
-    /// ToolSearch. Returns every permitted resource server in name order, also a disconnected one, so that an
+    /// Checks one helper call without sending anything. `deferred` callers must have loaded the helper with ToolSearch,
+    /// which already waited for the approved startup. For all others this waits for it, after the policy check. Returns every permitted resource server in name order, also a disconnected one, so that an
     /// unfiltered list names what it is missing.
     pub(crate) fn resource_guard(
         &mut self,
@@ -121,7 +139,7 @@ impl Extensions {
         if policy.decide(name, &json!({})) == Decision::Deny {
             return Err(format!("{name} is denied by policy"));
         }
-        self.finish_discovery(false, cancel)?;
+        self.finish_discovery(!deferred, cancel)?;
         let permitted = |resources_only: bool| -> Vec<String> {
             let known = self.registry.iter().filter(|known| known.resources || !resources_only);
             let names = known.map(|known| known.name.clone());
@@ -186,9 +204,12 @@ impl Extensions {
         live.map(|server| server.name.clone()).collect()
     }
 
-    /// Whether an approved server was lost since its start.
+    /// Whether a server was lost since its start, or none is running. One that failed to start beside running ones is
+    /// no loss: it is named in every list, and only an explicit reconnect starts it again.
     pub(crate) fn lost_connection(&mut self, cancel: &AtomicBool) -> bool {
-        self.connected(cancel).len() < self.registry.len()
+        let connected = self.connected(cancel).len();
+        let started = self.registry.iter().filter(|known| known.failure.is_none()).count();
+        connected < started || connected == 0 && !self.registry.is_empty()
     }
 
     /// Stops every server, also one that is still starting, and forgets its tools. The hooks stay in force. The names
@@ -281,19 +302,27 @@ impl Extensions {
 
     /// Capabilities and counts of every approved server. Asks nothing and contains no resource metadata.
     pub(crate) fn resource_status(&self) -> Value {
-        let startup = if self.pending.is_some() {
-            "connecting"
-        } else if self.startup_failed {
-            "failed"
-        } else {
-            "ready"
-        };
+        let startup = self.startup_state();
         let servers = self.registry.iter().enumerate();
         let servers: Vec<_> = servers.map(|(index, known)| self.server_status(index, known)).collect();
         json!({"startup":startup,"servers":servers})
     }
 
     fn server_status(&self, index: usize, known: &Known) -> Value {
+        if let Some(failure) = &known.failure {
+            // Null, not false: it never said what it offers.
+            let unknown = json!({"state":"error","lastError":failure.label});
+            return json!({
+                "server": known.name,
+                "connected": false,
+                "startupError": failure.reason,
+                "capabilities": {"tools": null, "resources": null, "prompts": null},
+                "tools": unknown,
+                "summary": "error",
+                "resources": unknown,
+                "templates": unknown
+            });
+        }
         let live = self.live(index);
         let changes = live.map(|server| server.resource_changes);
         let list = |kind: ListKind| list_state(known.resources, changes, known.listed[kind as usize].as_ref());

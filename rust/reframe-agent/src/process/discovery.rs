@@ -63,10 +63,11 @@ impl Server {
         capacity: usize,
         until: Instant,
         cancel: &AtomicBool,
-    ) -> Result<Vec<Tool>> {
+    ) -> std::result::Result<Vec<Tool>, RpcError> {
         if !self.tools {
             return Ok(Vec::new());
         }
+        let invalid = |message: &str| RpcError::Invalid(message.into());
         self.dirty = false;
         let mut tools: Vec<Tool> = Vec::new();
         let mut params = json!({});
@@ -76,45 +77,42 @@ impl Server {
             until: Some(until),
         };
         for _ in 0..16 {
-            let result = self
-                .request_rpc("tools/list", params, until, cancel)
-                .map_err(RpcError::into_string)?;
+            let result = self.request_rpc("tools/list", params, until, cancel)?;
             if self.dirty {
-                return Err("MCP tool list changed during discovery; incomplete generation discarded".into());
+                return Err(invalid(
+                    "MCP tool list changed during discovery; incomplete generation discarded",
+                ));
             }
-            let [list, cursor] = result
-                .fields(["tools", "nextCursor"], watch)
-                .map_err(RpcError::into_string)?;
-            let list = list.filter(Json::is_array).ok_or("missing MCP tool list")?;
+            let [list, cursor] = result.fields(["tools", "nextCursor"], watch)?;
+            let list = list
+                .filter(Json::is_array)
+                .ok_or_else(|| invalid("missing MCP tool list"))?;
             for tool in list.items(watch) {
                 // Fields this client does not use, such as icons and output schemas, may have any size.
-                let [name, description, input, meta] = tool
-                    .and_then(|tool| tool.fields(["name", "description", "inputSchema", "_meta"], watch))
-                    .map_err(RpcError::into_string)?;
+                let [name, description, input, meta] =
+                    tool?.fields(["name", "description", "inputSchema", "_meta"], watch)?;
                 let remote = name
                     .and_then(|name| name.text()?.within(64).ok())
                     .filter(|s| tool_component(s))
-                    .ok_or("invalid MCP tool name")?;
+                    .ok_or_else(|| invalid("invalid MCP tool name"))?;
                 let local = format!("mcp__{}__{remote}", self.name);
                 if tools.len() >= capacity || local.len() > 64 || tools.iter().any(|t| t.schema["name"] == local) {
-                    return Err("too many, duplicate or oversized MCP tool names".into());
+                    return Err(invalid("too many, duplicate or oversized MCP tool names"));
                 }
-                let input = input.map_or(Ok(Value::Null), |input| input.value(ITEM_LIMIT));
-                let input = input.map_err(RpcError::into_string)?;
+                let input = input.map_or(Ok(Value::Null), |input| input.value(ITEM_LIMIT))?;
                 if input["type"] != "object" {
-                    return Err("MCP tool requires an object inputSchema".into());
+                    return Err(invalid("MCP tool requires an object inputSchema"));
                 }
                 let description = match description.and_then(|text| text.text()) {
-                    Some(text) => text.within(INPUT as u64).map_err(RpcError::into_string)?,
+                    Some(text) => text.within(INPUT as u64)?,
                     None => String::new(),
                 };
-                let always = match meta {
-                    Some(meta) => meta.fields(["anthropic/alwaysLoad"], watch),
-                    None => Ok([None]),
+                let [always] = match meta {
+                    Some(meta) => meta.fields(["anthropic/alwaysLoad"], watch)?,
+                    None => [None],
                 };
-                let [always] = always.map_err(RpcError::into_string)?;
                 let schema = json!({"name":local,"description":description,"input_schema":input});
-                message_bytes(&schema)?;
+                message_bytes(&schema).map_err(RpcError::Oversized)?;
                 tools.push(Tool {
                     server: slot,
                     remote,
@@ -129,18 +127,20 @@ impl Server {
                 .text()
                 .and_then(|cursor| cursor.within(INPUT as u64).ok())
                 .filter(|s| !s.is_empty() && cursors.insert(s.clone()))
-                .ok_or("invalid or repeated MCP pagination cursor")?;
+                .ok_or_else(|| invalid("invalid or repeated MCP pagination cursor"))?;
             params = json!({"cursor":cursor});
         }
-        Err("MCP tool list exceeded pagination limit".into())
+        Err(invalid("MCP tool list exceeded pagination limit"))
     }
 }
 
 // Discovery is owned by one Session. Hooks are resolved synchronously; only
 // approved stdio startup overlaps inference. Never detach workers on teardown.
 pub(super) struct Pending {
+    /// The servers that are starting, to name them if the startup is given up.
+    names: Vec<String>,
     stop: std::sync::Arc<AtomicBool>,
-    ready: Receiver<Result<Extensions>>,
+    ready: Receiver<Result<startup::Started>>,
     worker: Option<thread::JoinHandle<()>>,
 }
 impl Drop for Pending {
@@ -153,29 +153,14 @@ impl Drop for Pending {
 }
 
 impl Extensions {
+    /// As `open`, but the servers of a valid configuration start in the background.
     pub fn begin(root: &Path, config: &Value, cancel: &AtomicBool) -> Result<Self> {
-        let Some(servers) = config.get("mcpServers") else {
-            return Self::open(root, config, cancel);
-        };
-        let map = servers.as_object().ok_or("expected mcpServers object")?;
-        if map.is_empty() {
-            return Self::open(root, config, cancel);
+        let (mut ext, launches) = Self::configured(root, config)?;
+        if launches.is_empty() {
+            return Ok(ext);
         }
-        if map.len() > 8
-            || map
-                .keys()
-                .any(|name| !tool_component(name) || name.len() > 64 || name.contains("__"))
-        {
-            return Err("Invalid MCP server list".into());
-        }
-        let mut ext = Self {
-            root: root_path(root)?,
-            hooks: hook_list(config)?,
-            generation: resource_registry::next_generation(),
-            ..Self::default()
-        };
-        let root = ext.root.opened.clone();
-        let config = json!({"mcpServers":servers});
+        let root = ext.root.clone();
+        let names = launches.iter().map(|launch| launch.name.clone()).collect();
         // Dropping discovery (including after a successful receive) must not cancel the turn.
         let stop = std::sync::Arc::new(AtomicBool::new(false));
         let flag = stop.clone();
@@ -184,17 +169,20 @@ impl Extensions {
         let worker = thread::Builder::new()
             .name("agent-mcp-discovery".into())
             .spawn(move || {
-                let result = Self::open(&root, &config, &flag);
+                let result = startup::start(&root, &launches, RPC_TIMEOUT, &flag);
                 let _ = tx.send(result);
             })
             .map_err(io_error)?;
         ext.pending = Some(Pending {
+            names,
             stop,
             ready,
             worker: Some(worker),
         });
         Ok(ext)
     }
+    /// Adopts the approved startup if it is ready. With `wait`, for explicit operations only, also waits for it. An
+    /// error means that no server is running. A failure beside running servers only shows in the status and in lists.
     pub(crate) fn finish_discovery(&mut self, wait: bool, cancel: &AtomicBool) -> Result<()> {
         if let Some(error) = self.startup_error.take() {
             return Err(error);
@@ -204,9 +192,7 @@ impl Extensions {
         };
         let result = loop {
             if cancel.load(Ordering::Acquire) {
-                self.pending = None;
-                self.startup_failed = true;
-                return Err("MCP discovery cancelled".into());
+                break Err("MCP discovery cancelled".to_owned());
             }
             match pending.ready.recv_timeout(if wait { TICK } else { Duration::ZERO }) {
                 Ok(result) => break result,
@@ -215,16 +201,19 @@ impl Extensions {
                 Err(RecvTimeoutError::Disconnected) => break Err("MCP discovery worker stopped".into()),
             }
         };
-        self.pending = None;
+        // Dropping it stops and joins whatever still runs.
+        let names = self
+            .pending
+            .take()
+            .map(|mut pending| std::mem::take(&mut pending.names));
         self.updated = true;
-        self.startup_failed = result.is_err();
-        let discovered = result?;
-        self.servers = discovered.servers;
-        self.registry = discovered.registry;
-        self.generation = discovered.generation;
-        self.tools = discovered.tools;
-        self.clear_resource_selection();
-        Ok(())
+        match result {
+            Ok(started) => self.install(started),
+            Err(error) => {
+                let _ = self.install(startup::Started::none(names.unwrap_or_default(), &error));
+                Err(error)
+            }
+        }
     }
     pub fn refresh(&mut self, cancel: &AtomicBool) -> Result<bool> {
         self.finish_discovery(false, cancel)?;
@@ -235,7 +224,7 @@ impl Extensions {
             let Some(server) = slot.as_mut() else {
                 continue;
             };
-            let result = server.drain(until, cancel).and_then(|()| {
+            let result = server.drain_rpc(until, cancel).and_then(|()| {
                 if !server.dirty {
                     return Ok(None);
                 }
@@ -258,6 +247,7 @@ impl Extensions {
                     self.tools.retain(|t| t.server != index);
                     *slot = None;
                     self.prune_stale_resource_selection();
+                    let error = error.into_string();
                     return Err(format!("MCP discovery stopped; no call replayed: {error}"));
                 }
             }

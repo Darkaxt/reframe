@@ -74,13 +74,19 @@ pub(crate) fn direct_command(root: &Path, exe: &Path) -> Result<Command> {
     command(&root_path(root)?, exe)
 }
 
+const EXECUTABLE_FORM: &str = "expected an absolute executable or a bare PATH executable name";
+
+fn bare_name(name: &str) -> bool {
+    !(name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == "..")
+}
+
 pub(crate) fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
     let path = Path::new(name);
     if path.is_absolute() {
         return exe_at(path).ok_or_else(|| "configured executable is not an existing .exe".into());
     }
-    if name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == ".." {
-        return Err("expected an absolute executable or a bare PATH executable name".into());
+    if !bare_name(name) {
+        return Err(EXECUTABLE_FORM.into());
     }
     let file = if path.extension().is_none() {
         format!("{name}.exe")
@@ -396,6 +402,7 @@ mod resource_registry;
 pub(crate) mod resources;
 mod rpc;
 mod search;
+mod startup;
 
 use frame::json::Watch;
 use frame::reply::ToolReply;
@@ -416,83 +423,6 @@ struct Server {
     write_errors: Receiver<String>,
     frames: Receiver<frame::Frame>,
     id: u64,
-}
-
-impl Server {
-    fn open(root: &Workspace, name: &str, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
-        let config = config.as_object().ok_or("expected MCP server configuration object")?;
-        if config
-            .keys()
-            .any(|key| !matches!(key.as_str(), "type" | "command" | "args"))
-            || config.get("type").is_some_and(|v| v != "stdio")
-        {
-            return Err("MCP supports only stdio command/args configuration (no env overrides)".into());
-        }
-        let exe = resolve(
-            &root.canonical,
-            config
-                .get("command")
-                .and_then(Value::as_str)
-                .ok_or("MCP command required")?,
-        )?;
-        let mut cmd = command(root, drive_path(&exe).unwrap_or(&exe))?;
-        if let Some(args) = config.get("args") {
-            for arg in args.as_array().ok_or("expected MCP args array")? {
-                cmd.arg(arg.as_str().ok_or("expected MCP argument string")?);
-            }
-        }
-        checkpoint(cancel, until)?;
-        cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
-        let mut child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
-        let (writer, write_errors) = write_pipe(child.0.stdin.take().expect("piped stdin"));
-        let frames = frame::read_frames(child.0.stdout.take().expect("piped stdout"));
-        let mut server = Self {
-            name: name.into(),
-            dirty: false,
-            resource_changes: 0,
-            watch_tools: false,
-            prompts: false,
-            resources: false,
-            tools: false,
-            _child: child,
-            writer,
-            write_errors,
-            frames,
-            id: 0,
-        };
-        let result = server.request_rpc("initialize", json!({"protocolVersion":"2025-03-26","clientInfo":{"name":"reframe-agent","version":env!("CARGO_PKG_VERSION")},"capabilities":{}}), until, cancel).map_err(RpcError::into_string)?;
-        let watch = Watch {
-            cancel,
-            until: Some(until),
-        };
-        // Only these fields: server information may embed icons of any size.
-        let [version, capabilities] = result
-            .fields(["protocolVersion", "capabilities"], watch)
-            .map_err(RpcError::into_string)?;
-        let version = version.and_then(|version| version.text()?.within(64).ok());
-        let [prompts, resources, tools] = match capabilities {
-            Some(capabilities) => capabilities.fields(["prompts", "resources", "tools"], watch),
-            None => Ok([None, None, None]),
-        }
-        .map_err(RpcError::into_string)?;
-        match version.as_deref() {
-            Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25") => {}
-            _ => return Err("unsupported MCP protocol version".into()),
-        }
-        server.prompts = prompts.is_some_and(|prompts| prompts.is_object());
-        server.resources = resources.is_some_and(|resources| resources.is_object());
-        if let Some(tools) = tools.filter(frame::json::Json::is_object) {
-            let [changes] = tools.fields(["listChanged"], watch).map_err(RpcError::into_string)?;
-            server.tools = true;
-            server.watch_tools = changes.and_then(|changes| changes.boolean()) == Some(true);
-        }
-        server.send(
-            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
-            until,
-            cancel,
-        )?;
-        Ok(server)
-    }
 }
 
 /// Why a tool call or a prompt request has no reply.
@@ -571,9 +501,8 @@ pub struct Extensions {
     selected: std::collections::HashSet<String>,
     updated: bool,
     root: Workspace,
-    /// A startup failure `poll_resources` met and the next turn still has to report.
+    /// No server started, and the next operation or turn still has to report it.
     startup_error: Option<String>,
-    startup_failed: bool,
     servers: Vec<Option<Server>>,
     /// Same order and length as `servers`.
     registry: Vec<resource_registry::Known>,
@@ -785,39 +714,6 @@ fn tool_component(name: &str) -> bool {
 }
 
 impl Extensions {
-    pub fn open(root: &Path, config: &Value, cancel: &AtomicBool) -> Result<Self> {
-        if !config.is_object() && !config.is_null() {
-            return Err("expected extension configuration object".into());
-        }
-        let mut ext = Self {
-            root: root_path(root)?,
-            hooks: hook_list(config)?,
-            ..Self::default()
-        };
-        let Some(servers) = config.get("mcpServers") else {
-            return Ok(ext);
-        };
-        let servers = servers.as_object().ok_or("expected mcpServers object")?;
-        if servers.len() > 8 {
-            return Err("too many MCP servers".into());
-        }
-        let until = Instant::now() + RPC_TIMEOUT;
-        for (name, config) in servers {
-            if !tool_component(name) || name.len() > 64 || name.contains("__") {
-                return Err("invalid MCP server name".into());
-            }
-            let mut server =
-                Server::open(&ext.root, name, config, until, cancel).map_err(|e| format!("MCP {name}: {e}"))?;
-            let index = ext.servers.len();
-            ext.tools
-                .extend(server.discover(index, MAX_TOOLS - ext.tools.len(), until, cancel)?);
-            ext.registry.push(resource_registry::Known::new(&server));
-            ext.servers.push(Some(server));
-        }
-        ext.generation = resource_registry::next_generation();
-        Ok(ext)
-    }
-
     pub fn schemas(&self) -> Vec<Value> {
         let mut schemas: Vec<_> = self.tools.iter().map(|tool| tool.schema.clone()).collect();
         if self.has_live_resource_server() {
