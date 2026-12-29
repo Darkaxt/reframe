@@ -260,6 +260,7 @@ public class HostStartTests
             Assert.True(File.Exists(Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}", "page-gate", "rundll32.exe")));
 
             await RunningWorkTests.FollowsAThreadAsync(result.Connection, profile);
+            await GatedParentTests.IsNotSpokenForByItsParentAsync(result.Connection, profile, Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}"));
 
             // A later client (here a take-over) finds the running host: no second host is started.
             var again = await ShellAttach.AttachAsync(profile, takeOver: true,

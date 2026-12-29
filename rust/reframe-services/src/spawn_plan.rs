@@ -943,11 +943,12 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         session["used"] = json!(false);
         patch = Some(json!({ "claudeSessionId": id, "used": false }));
     }
-    let env = input
+    let mut env = input
         .get("env")
         .and_then(Value::as_object)
         .cloned()
         .ok_or("env must be an object")?;
+    page_gate::leave_parents(&mut env, nonempty(input, "statusLineRelay"));
     let claude_home = required(input, "claudeHome")?;
     let settings_dir = required(input, "settingsDir")?;
     let hooks = input
