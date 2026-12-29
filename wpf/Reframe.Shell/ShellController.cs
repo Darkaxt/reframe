@@ -762,6 +762,7 @@ sealed partial class ShellController
             _ = ProxyActionAsync("start");
             return;
         }
+        if (OpenPageFromToast(sessionId)) return;
         var owner = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId));
         if (owner is null || !windows.TryGetValue(owner.Id, out var window))
         {

@@ -10,7 +10,7 @@ namespace Reframe.Shell;
 
 /// <summary>The top bar's warnings button (right, before the gear; shown once there was a warning, with the count of
 /// those open) and its dropdown: each open warning with its thread, what it is about and when, and Notify thread,
-/// Kill process and Dismiss; then the earlier ones (resolved, killed or dismissed) and Clear.</summary>
+/// Kill process and Dismiss (of a page that was not opened: Open page); then the earlier ones (resolved, killed or dismissed) and Clear.</summary>
 public partial class MainWindow
 {
     Button? warningsButton;
@@ -96,35 +96,63 @@ public partial class MainWindow
         header.Children.Add(new TextBlock { Text = "Earlier", Style = S("Text12"), FontWeight = FontWeights.SemiBold, Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center });
         warningsList.Children.Add(new Border { Height = 1, Background = B("borderBrush"), Margin = new Thickness(0, 4, 0, 0) });
         warningsList.Children.Add(header);
-        foreach (var (warning, how, at) in shell.ResolvedWarnings)
+        foreach (var (warning, how, at) in shell.ResolvedWarnings) warningsList.Children.Add(EarlierRow(warning, how, at, now));
+    }
+
+    FrameworkElement EarlierRow(MonitorWarning warning, string how, long at, long now)
+    {
+        var row = new StackPanel { Margin = new Thickness(12, 4, 12, 4) };
+        row.Children.Add(new TextBlock
         {
-            var row = new StackPanel { Margin = new Thickness(12, 4, 12, 4) };
-            row.Children.Add(new TextBlock
-            {
-                Text = $"{warning.Title} · {ThreadOf(warning)} · {how} {MonitorWarning.Ago(at, now)}", Style = S("Text12"),
-                Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
-            });
-            row.Children.Add(new TextBlock { Text = warning.Message, Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap });
-            AutomationProperties.SetName(row, $"{warning.Title}, {how}: {warning.Message}");
-            warningsList.Children.Add(row);
+            Text = $"{warning.Title} · {ThreadOf(warning)} · {how} {MonitorWarning.Ago(at, now)}", Style = S("Text12"),
+            Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        row.Children.Add(new TextBlock { Text = warning.Message, Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap });
+        AutomationProperties.SetName(row, $"{warning.Title}, {how}: {warning.Message}");
+        if (warning.Page is not null)
+        {
+            row.Children.Add(new TextBlock { Text = warning.CommandLine, Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
+            var open = OpenPageButton(warning);
+            open.HorizontalAlignment = HorizontalAlignment.Left;
+            open.Margin = new Thickness(0, 4, 0, 0);
+            row.Children.Add(open);
         }
+        return row;
+    }
+
+    Button OpenPageButton(MonitorWarning warning)
+    {
+        var open = RowButton("Open page", "Opens it in your browser");
+        open.Click += (_, _) => shell.OpenPage(warning);
+        return open;
     }
 
     /// <summary>A thread that could not be deleted at first is gone from the list later: its name is kept in the warning.</summary>
     string ThreadOf(MonitorWarning warning) => warning.OfProcess ? LabelOf(warning.SessionId) : warning.Name;
 
-    /// <summary>The warning of a run's thread that cannot be deleted, as the dropdown shows it.</summary>
+    /// <summary>The warnings of a run's thread that cannot be deleted and of a page that was not opened, as the dropdown shows them.</summary>
     async Task CaptureUndeletedAsync(string dir)
     {
         var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
         var reason = RetireFailure.Of("sessions/4242.json", "delete", @"C:\Users\sam\.claude", process: _ => null);
         var run = new UndeletedRun("vs-run", "Nightly dependency check 12-29 17:40", 3, reason.Text, [reason.Key], now - 25 * 60_000);
-        var frame = new Border { Width = 440, Background = B("surfaceBrush"), Child = WarningRow(MonitorWarning.Of(run), now) };
+        await SaveWarningAsync(WarningRow(MonitorWarning.Of(run), now), dir, "warning-undeleted");
+        var asked = new System.Text.Json.Nodes.JsonObject { ["url"] = "https://one.google.com/ai/credits?email=sam%40example.com", ["page"] = "one.google.com/ai/credits" };
+        var page = MonitorWarning.OfPage("vs-run", "Draft the release notes", asked, now - 3 * 60_000)!;
+        var both = new StackPanel();
+        both.Children.Add(WarningRow(page, now));
+        both.Children.Add(EarlierRow(page, "dismissed", now - 60_000, now));
+        await SaveWarningAsync(both, dir, "warning-page");
+    }
+
+    async Task SaveWarningAsync(FrameworkElement shown, string dir, string name)
+    {
+        var frame = new Border { Width = 440, Background = B("surfaceBrush"), Child = shown };
         System.Windows.Documents.TextElement.SetForeground(frame, B("textBrush"));
         frame.Measure(new Size(440, double.PositiveInfinity));
         frame.Arrange(new Rect(frame.DesiredSize));
         await DiagCapture.SettleAsync(Dispatcher, 200);
-        DiagCapture.SaveElement(frame, dir, "warning-undeleted");
+        DiagCapture.SaveElement(frame, dir, name);
     }
 
     FrameworkElement WarningRow(MonitorWarning warning, long now)
@@ -175,6 +203,7 @@ public partial class MainWindow
             }
         };
         if (warning.OfProcess) buttons.Children.Add(kill);
+        if (warning.Page is not null) buttons.Children.Add(OpenPageButton(warning));
         var dismiss = RowButton("Dismiss", "Hides this warning");
         dismiss.Click += (_, _) => shell.DismissWarning(warning);
         buttons.Children.Add(dismiss);

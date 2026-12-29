@@ -1,7 +1,7 @@
 namespace Reframe.Shell.Core;
 
 /// <summary>The files Reframe keeps for each thread by its id: hook settings (<c>&lt;id&gt;.json</c>, an agy thread's <c>&lt;id&gt;-agy</c>
-/// folder) and compaction logs (reframe-host's thread_facts).</summary>
+/// folder, the page gate's <c>&lt;id&gt;-pages.txt</c>) and compaction logs (reframe-host's thread_facts).</summary>
 public static class ThreadLeftovers
 {
     /// <summary>Removes those of threads that are not among <paramref name="known"/>, untouched for an hour (a thread being created is not
@@ -17,7 +17,7 @@ public static class ThreadLeftovers
             {
                 var leaf = Path.GetFileName(entry);
                 var id = leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? leaf[..^5] : leaf.EndsWith("-agy", StringComparison.Ordinal) ? leaf[..^4]
-                    : leaf.EndsWith("-skills.md", StringComparison.Ordinal) ? leaf[..^10] : null;
+                    : leaf.EndsWith("-skills.md", StringComparison.Ordinal) || leaf.EndsWith("-pages.txt", StringComparison.Ordinal) ? leaf[..^10] : null;
                 if (id is null || !Guid.TryParse(id, out _) || known.Contains(id)) continue;
                 try
                 {

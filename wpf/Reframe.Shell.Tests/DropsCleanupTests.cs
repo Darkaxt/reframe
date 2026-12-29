@@ -115,7 +115,7 @@ public sealed class DropsCleanupTests : IDisposable
     {
         string listed = Guid.NewGuid().ToString(), running = Guid.NewGuid().ToString(), gone = Guid.NewGuid().ToString(), starting = Guid.NewGuid().ToString();
         string PathOf(string leaf) => Path.Combine(folder, leaf);
-        foreach (var leaf in new[] { listed + ".json", running + ".json", gone + ".json", gone + "-skills.md", starting + ".json", "notes.json" })
+        foreach (var leaf in new[] { listed + ".json", running + ".json", gone + ".json", gone + "-skills.md", gone + "-pages.txt", running + "-pages.txt", starting + ".json", "notes.json" })
         {
             File.WriteAllText(PathOf(leaf), "{}");
             File.SetLastWriteTimeUtc(PathOf(leaf), leaf.StartsWith(starting) ? Now.AddMinutes(-5) : Now.AddDays(-3));
@@ -125,8 +125,8 @@ public sealed class DropsCleanupTests : IDisposable
             Directory.CreateDirectory(PathOf(id + "-agy"));
             Directory.SetLastWriteTimeUtc(PathOf(id + "-agy"), Now.AddDays(-3));
         }
-        Assert.Equal(3, ThreadLeftovers.Prune(folder, new HashSet<string> { listed, running }, Now));
-        Assert.All([listed + ".json", running + ".json", starting + ".json", "notes.json"], leaf => Assert.True(File.Exists(PathOf(leaf))));
+        Assert.Equal(4, ThreadLeftovers.Prune(folder, new HashSet<string> { listed, running }, Now));
+        Assert.All([listed + ".json", running + ".json", running + "-pages.txt", starting + ".json", "notes.json"], leaf => Assert.True(File.Exists(PathOf(leaf))));
         Assert.True(Directory.Exists(PathOf(running + "-agy")));
         Assert.False(Directory.Exists(PathOf(gone + "-agy")));
     }

@@ -387,6 +387,7 @@ fn cmd_command_line(script: &str, args: &[String]) -> String {
 
 // ----- the environment and provider settings (env.ts, providers.ts): providers.rs -----
 
+mod page_gate;
 mod providers;
 pub use providers::proxy_runs;
 use providers::{claude_env, provider_env, provider_settings, thread_window, with_task_list};
@@ -1025,13 +1026,23 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         // agy's own auto-updater (agy takes "true", not "1") starts a copy of agy in a console of its own (a terminal window pops up on the
         // desktop at a thread's start); a thread's agy leaves updating to `agy update`.
         extra.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), json!("true"));
+        let mut agy_env = claude_env(&env, &extra);
+        let place = (settings_dir, id.as_str());
+        files.extend(page_gate::add(
+            &mut agy_env,
+            relay,
+            place,
+            (port, token),
+            fs,
+            &mut warnings,
+        ));
         let mut plan = Map::new();
         plan.insert("ok".into(), json!(true));
         plan.insert("mode".into(), json!(mode));
         plan.insert("file".into(), json!(agy));
         plan.insert("args".into(), json!(agy_args(&session, mode, root.as_deref())));
         plan.insert("cwd".into(), json!(cwd));
-        plan.insert("env".into(), Value::Object(claude_env(&env, &extra)));
+        plan.insert("env".into(), Value::Object(agy_env));
         plan.insert("files".into(), Value::Array(files));
         plan.insert(
             "meta".into(),
@@ -1150,16 +1161,19 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
     if claude.via_cmd.is_some() {
         meta.insert("launched".into(), json!({ "claudeSessionId": claude_session_id }));
     }
+    let mut claude_env = provider_env(claude_env(&env, &extra), provider);
+    let place = (settings_dir, id.as_str());
+    let gate = page_gate::add(&mut claude_env, relay, place, (port, token), fs, &mut warnings);
     let mut plan = Map::new();
     plan.insert("ok".into(), json!(true));
     plan.insert("mode".into(), json!(mode));
     plan.insert("file".into(), json!(claude.file));
     plan.insert("args".into(), args);
     plan.insert("cwd".into(), json!(cwd));
-    plan.insert(
-        "env".into(),
-        Value::Object(provider_env(claude_env(&env, &extra), provider)),
-    );
+    plan.insert("env".into(), Value::Object(claude_env));
+    if let Some(gate) = gate {
+        plan.insert("files".into(), json!([gate]));
+    }
     plan.insert("settings".into(), json!({ "file": file, "content": content }));
     plan.insert("meta".into(), Value::Object(meta));
     finish(plan, patch, warnings)

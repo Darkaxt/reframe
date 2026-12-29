@@ -3,11 +3,11 @@
 The Windows release package since the cutover (S14): the native WPF shell and the Rust PTY host, no Electron.
 Takes CI's artifacts as they are (never builds): -ShellDir is the `reframe-shell` artifact (the self-contained
 `dotnet publish` of wpf/Reframe.Shell, with the terminal control), -HostDir the `reframe-host` artifact
-(reframe-host.exe, conpty.dll, OpenConsole.exe). Writes <PackageDirectory>\reframe-<version>-win-portable\ and its .zip:
+(reframe-host.exe, conpty.dll, OpenConsole.exe, page-gate\rundll32.exe). Writes <PackageDirectory>\reframe-<version>-win-portable\ and its .zip:
 
   reframe.exe                      the shell (its apphost, renamed: the managed scripts look for reframe.exe)
   Reframe.Shell.dll, ...           the rest of the self-contained publish (.NET runtime, WPF, terminal control)
-  reframe-host\                    reframe-host.exe, conpty.dll, OpenConsole.exe (HostLauncher's default source)
+  reframe-host\                    reframe-host.exe, conpty.dll, OpenConsole.exe, page-gate\rundll32.exe (HostLauncher's default source)
   history_backend.py               the history jobs' backend (beside the shell, where it looks first)
   resources\maintenance\windows\   stop-managed.ps1 and release-files.ps1 (the deploy runs the candidate's stop script)
   LICENSE
@@ -26,7 +26,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Version) { $Version = (Get-Content -LiteralPath (Join-Path $root 'package.json') -Raw | ConvertFrom-Json).version }
 $ShellDir = [IO.Path]::GetFullPath($ShellDir); $HostDir = [IO.Path]::GetFullPath($HostDir)
-$hostFiles = @('reframe-host.exe', 'conpty.dll', 'OpenConsole.exe')
+$hostFiles = @('reframe-host.exe', 'conpty.dll', 'OpenConsole.exe', 'page-gate\rundll32.exe')
 $terminal = @('Microsoft.Terminal.Wpf.dll', 'Microsoft.Terminal.Control.dll')
 foreach ($f in @('Reframe.Shell.exe', 'Reframe.Shell.dll', 'Reframe.Shell.runtimeconfig.json') + $terminal) {
     if (-not (Test-Path -LiteralPath (Join-Path $ShellDir $f) -PathType Leaf)) { throw "$ShellDir is not the reframe-shell artifact: $f missing" }
@@ -50,7 +50,7 @@ foreach ($file in Get-ChildItem -LiteralPath $ShellDir -File -Recurse) {
     [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
     [IO.File]::Copy($file.FullName, $target)
 }
-[IO.Directory]::CreateDirectory((Join-Path $folder 'reframe-host')) | Out-Null
+[IO.Directory]::CreateDirectory((Join-Path $folder 'reframe-host\page-gate')) | Out-Null
 foreach ($f in $hostFiles) { [IO.File]::Copy((Join-Path $HostDir $f), (Join-Path $folder "reframe-host\$f")) }
 $sources = [ordered]@{
     'history_backend.py' = 'maintenance\history_backend.py'

@@ -20,6 +20,13 @@ public sealed class HostLauncher(string sourceDir, string version)
     /// <summary>What a Rust host runs from (RUST_HOST_FILES in src/main/ptyhost-files.ts).</summary>
     public static readonly string[] Files = ["reframe-host.exe", "conpty.dll", "OpenConsole.exe"];
     public const string Exe = "reframe-host.exe";
+
+    /// <summary>What stands in for rundll32 in the PATH of threads, in a folder of its own. A host without it runs too: sales pages
+    /// then open as before, and the log says so at each thread's start.</summary>
+    public static readonly string PageGate = Path.Combine("page-gate", "rundll32.exe");
+
+    static IEnumerable<string> Shipped(string sourceDir) => File.Exists(Path.Combine(sourceDir, PageGate)) ? Files.Append(PageGate) : Files;
+
     static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(20);
 
     public string SourceDir { get; } = sourceDir;
@@ -80,7 +87,7 @@ public sealed class HostLauncher(string sourceDir, string version)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes("rust"));
-        foreach (var file in Files)
+        foreach (var file in Shipped(sourceDir))
         {
             hash.AppendData(Encoding.UTF8.GetBytes(file));
             hash.AppendData(File.ReadAllBytes(Path.Combine(sourceDir, file)));
@@ -97,16 +104,23 @@ public sealed class HostLauncher(string sourceDir, string version)
         var temp = Path.Combine(root, $"{name}.tmp-{Environment.ProcessId}");
         if (Directory.Exists(temp)) Directory.Delete(temp, true);
         Directory.CreateDirectory(temp);
-        foreach (var file in Files) File.Copy(Path.Combine(sourceDir, file), Path.Combine(temp, file));
+        var files = Shipped(sourceDir).ToList();
+        if (files.Contains(PageGate)) Directory.CreateDirectory(Path.Combine(temp, Path.GetDirectoryName(PageGate)!));
+        foreach (var file in files) File.Copy(Path.Combine(sourceDir, file), Path.Combine(temp, file));
         try
         {
             Directory.Move(temp, target);
         }
         catch (IOException)
         {
-            // Another client made it meanwhile.
+            // Another client made it meanwhile, or it was pruned but for a file still in use then: the rest again, the host itself last.
+            if (!File.Exists(Path.Combine(target, Exe)))
+                foreach (var file in files.OrderBy(f => f == Exe))
+                {
+                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(target, file))!);
+                    if (!File.Exists(Path.Combine(target, file))) File.Copy(Path.Combine(temp, file), Path.Combine(target, file));
+                }
             Directory.Delete(temp, true);
-            if (!File.Exists(Path.Combine(target, Exe))) throw;
         }
         return target;
     }
@@ -134,6 +148,9 @@ public sealed class HostLauncher(string sourceDir, string version)
                 var exe = Path.Combine(dir, Exe);
                 if (File.Exists(exe)) File.Delete(exe);
                 foreach (var file in Directory.GetFiles(dir)) File.Delete(file);
+                var gate = Path.Combine(dir, PageGate);
+                if (File.Exists(gate)) File.Delete(gate);
+                if (Path.GetDirectoryName(gate) is { } folderOfGate && Directory.Exists(folderOfGate)) Directory.Delete(folderOfGate);
                 if (Directory.GetFileSystemEntries(dir).Length == 0) { Directory.Delete(dir); removed++; }
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }

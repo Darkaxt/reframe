@@ -63,6 +63,11 @@ sealed partial class ShellController
                 _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : body.ContainsKey("move") ? MoveThreadAsync(asked) : body.ContainsKey("rename") ? RenameThreadAsync(asked) : body.ContainsKey("setGoal") ? SetGoalAsync(asked) : body.ContainsKey("setModel") ? SetThreadModelAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
                 return;
             }
+            if (message["message"] is JsonObject sold && (string?)sold["event"] == "SalesPage")
+            {
+                SalesPageAsked(sold);
+                return;
+            }
             if (message["message"] is JsonObject handed && (string?)handed["event"] == "HandOff")
             {
                 _ = HandOffAsync(handed);

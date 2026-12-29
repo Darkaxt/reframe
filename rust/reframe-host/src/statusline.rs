@@ -6,13 +6,12 @@
 //! command's. The post never holds the status line up for long: two seconds at most, and a failed one is ignored.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::Duration;
+
+pub(crate) use reframe_services::hook_post::{post, post_for_answer};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-const POST_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
 
 pub fn relay(args: &[String]) -> i32 {
@@ -60,47 +59,6 @@ fn inject_part(input: &[u8], part: &str) -> Vec<u8> {
     value.to_string().into_bytes()
 }
 
-/// `http://127.0.0.1:<port><path>` only: the host's own hook server.
-fn split_url(url: &str) -> Option<(u16, &str)> {
-    let rest = url.strip_prefix("http://127.0.0.1:")?;
-    let slash = rest.find('/')?;
-    Some((rest[..slash].parse().ok()?, &rest[slash..]))
-}
-
-/// Whether the hook server answered 200 (also the thread tools' post, threads.rs).
-pub(crate) fn post(url: &str, token: &str, body: &[u8]) -> std::io::Result<bool> {
-    let mut stream = send(url, token, body)?;
-    // The answer (200) only says it arrived.
-    let mut answer = [0u8; 256];
-    let n = stream.read(&mut answer).unwrap_or(0);
-    Ok(answer[..n].starts_with(b"HTTP/1.1 200"))
-}
-
-/// The body of the hook server's 200 answer (the agy relay's PreToolUse, agyhook.rs); None for any other answer.
-pub(crate) fn post_for_answer(url: &str, token: &str, body: &[u8]) -> Option<String> {
-    let stream = send(url, token, body).ok()?;
-    let mut answer = Vec::new();
-    let _ = stream.take(1024 * 1024).read_to_end(&mut answer);
-    let answer = String::from_utf8(answer).ok()?;
-    let (head, body) = answer.split_once("\r\n\r\n")?;
-    head.starts_with("HTTP/1.1 200").then(|| body.to_string())
-}
-
-fn send(url: &str, token: &str, body: &[u8]) -> std::io::Result<TcpStream> {
-    let (port, path) = split_url(url).ok_or(std::io::ErrorKind::InvalidInput)?;
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&address, POST_TIMEOUT)?;
-    stream.set_read_timeout(Some(POST_TIMEOUT))?;
-    stream.set_write_timeout(Some(POST_TIMEOUT))?;
-    let head = format!(
-        "POST {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nX-Reframe-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
-    stream.write_all(head.as_bytes())?;
-    stream.write_all(body)?;
-    Ok(stream)
-}
-
 fn decode_hex(hex: &str) -> Option<String> {
     if hex.len() % 2 != 0 {
         return None;
@@ -141,15 +99,6 @@ mod tests {
         assert_eq!(decode_hex(&hex).as_deref(), Some("\"C:\\a b\\x.exe\" go"));
         assert_eq!(decode_hex("4"), None);
         assert_eq!(decode_hex("zz"), None);
-    }
-
-    #[test]
-    fn takes_only_the_local_hook_server() {
-        assert_eq!(
-            split_url("http://127.0.0.1:4100/hook/a/StatusLine"),
-            Some((4100, "/hook/a/StatusLine"))
-        );
-        assert_eq!(split_url("http://example.com:80/hook"), None);
     }
 
     #[test]

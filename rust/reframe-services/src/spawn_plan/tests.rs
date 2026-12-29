@@ -288,7 +288,7 @@ fn status_line_is_captured_and_relayed_to_the_users_own() {
 }
 
 /// A fixture's made-up disk (spawn-plan.fixtures.test.ts fixtureFs).
-struct FixtureFs(Value);
+pub(super) struct FixtureFs(pub(super) Value);
 
 impl PlanFs for FixtureFs {
     fn is_file(&self, file: &str) -> bool {

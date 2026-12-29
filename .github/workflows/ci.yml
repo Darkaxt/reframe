@@ -26,7 +26,9 @@ jobs:
         shell: bash
         run: |
           version=1.1.0
-          mkdir -p dist-host ../.node-pty
+          mkdir -p dist-host/page-gate ../.node-pty
+          # What stands in for rundll32 in the PATH of threads (rust/reframe-host/src/bin/page-gate.rs).
+          cp target/release/page-gate.exe dist-host/page-gate/rundll32.exe
           npm pack "node-pty@$version" --pack-destination ../.node-pty
           tar -xzf "../.node-pty/node-pty-$version.tgz" -C ../.node-pty
           cp target/release/reframe-host.exe ../.node-pty/package/prebuilds/win32-x64/conpty/conpty.dll             ../.node-pty/package/prebuilds/win32-x64/conpty/OpenConsole.exe dist-host/

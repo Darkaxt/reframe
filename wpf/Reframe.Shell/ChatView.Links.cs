@@ -54,7 +54,7 @@ sealed partial class ChatView
 
     static Hyperlink WebLink(Inline words, string address) => LinkOf(words, address, () => Browse(address), [("Open", () => Browse(address)), ("Copy address", () => ToClipboard(address))]);
 
-    static void Browse(string address)
+    internal static void Browse(string address)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "mailto")) return;
         try { Launch(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }

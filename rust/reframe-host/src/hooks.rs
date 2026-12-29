@@ -7,6 +7,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub use reframe_services::hook_post::decode_uri_component;
+use reframe_services::pages::SALES_PAGE_EVENT;
 use reframe_services::usage;
 use reframe_sessions::STOP_FAILURE;
 
@@ -540,6 +542,7 @@ pub fn route(head: &Head, token: &str) -> Route {
     }
     if event != STATUS_LINE_EVENT
         && event != OPEN_THREAD_EVENT
+        && event != SALES_PAGE_EVENT
         && event != PRE_TOOL_USE_EVENT
         && !HOOK_EVENTS.contains(&event)
         && !POST_EVENTS.contains(&event)
@@ -553,24 +556,6 @@ pub fn route(head: &Head, token: &str) -> Route {
         },
         None => Route::Status(400),
     }
-}
-
-/// JavaScript's decodeURIComponent: %XX escapes to UTF-8; None where it would throw.
-pub fn decode_uri_component(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
@@ -637,6 +622,11 @@ mod tests {
             Route::Status(403)
         );
         assert_eq!(route(&head("POST", "/hook/s/Other", Some(t)), t), Route::Status(404));
+        assert!(matches!(
+            route(&head("POST", "/hook/s/SalesPage", Some(t)), t),
+            Route::Hook { .. }
+        ));
+        assert_eq!(route(&head("POST", "/hook/s/SalesPage", None), t), Route::Status(403));
         assert_eq!(
             route(&head("POST", "/hook/%E0%A4%A/Stop", Some(t)), t),
             Route::Status(400)

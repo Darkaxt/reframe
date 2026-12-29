@@ -11,7 +11,9 @@
 pub mod adoption;
 pub mod cleanup;
 pub mod history;
+pub mod hook_post;
 pub mod launch;
+pub mod pages;
 pub mod quota;
 pub mod reset_time;
 pub mod spawn_plan;

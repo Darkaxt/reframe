@@ -37,7 +37,7 @@ it copies the host first to a versioned folder, `REFRAME_PTYHOST_ROOT` (the mana
 `D:\Tools\Reframe\ptyhost`) or `<userData>/ptyhost/runtimes`:
 
 - Node: `<version>-<hash12>` with reframe's executable as `reframe-ptyhost.exe`, its libraries and `app.asar`.
-- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll` and `OpenConsole.exe`.
+- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` and `page-gate\rundll32.exe`.
 
 Copies whose host executable can be deleted (no host runs from them) are removed when a host is started.
 
@@ -381,13 +381,17 @@ Event `running.changed { sessionId, work }`: that session's list is another one.
 ## Hooks
 
 `POST /hook/<encodeURIComponent(sessionId)>/<event>` with `X-Reframe-Token: <hooks.token>`, where `event` is
-`UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
+`UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `StatusLine` or (the Rust host) `OpenThread` and `SalesPage`; the body is Claude Code's JSON (at most 1 MiB). The
 answer is `{}` with 200, 404 (not POST or not that path, or another event), 403 (token) or 400 (an id that does not
 decode). The hook goes to the attached reframe; without one, up to 200 (status lines and `OpenThread` excepted) are held for the next.
 `PreCompact` stays in the host: its answer is 200 with an empty body, as Claude Code would take a text for instructions to
 the summary, and it is neither passed on nor held. The tool events stay in the host too: a `PreToolUse` of the
 main conversation makes an `idle` session `busy`; `PostToolUse` and
 `PostToolUseFailure` tell it when a shell command of a thread is over (the record of commits below).
+`SalesPage { url, page }` tells of a page that sells something (`rust/reframe-services/src/pages.rs` lists them), which a
+client of the thread wanted to open in the user's browser: the page gate, `page-gate\rundll32.exe` first in the PATH of a
+Windows thread, did not open it. The spawn plan names the gate's file (`<session id>-pages.txt`: the hook's address and
+the token) in `REFRAME_PAGES`. The shell shows each page of a thread once, with a click that opens it.
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's
 folder unless `folder` is given), places it in the window showing the opener and starts it with the prompt after a line
