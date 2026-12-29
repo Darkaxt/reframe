@@ -394,8 +394,10 @@ impl PendingDelta {
     }
 
     /// Removes only entries whose host-local `seq` still matches what `flushed` settled; conflicts and newer readings
-    /// that arrived during the flush stay pending (#880, #899).
-    pub fn remove_settled(&mut self, flushed: &PendingDelta, settled_files: &BTreeSet<String>) {
+    /// that arrived during the flush stay pending. A pending thread name is settled only when `disk` (after `prune`)
+    /// actually holds it at this time or later; otherwise it stays pending while any pending or saved file backs that
+    /// session, and is dropped when no file backs it so `pending` cannot loop forever (#880, #899).
+    pub fn remove_settled(&mut self, flushed: &PendingDelta, settled_files: &BTreeSet<String>, disk: &Ledger) {
         if flushed.initial_fill_complete {
             self.initial_fill_complete = false;
         }
@@ -408,8 +410,15 @@ impl PendingDelta {
                 self.files.remove(k);
             }
         }
-        for (sid, t) in &flushed.threads {
-            if self.threads.get(sid).is_some_and(|cur| cur.is_covered_by(t)) {
+        let pending_sessions: BTreeSet<&str> = self.files.values().map(|pf| pf.entry.session_id.as_str()).collect();
+        let saved_sessions: BTreeSet<&str> = disk.files.values().map(|f| f.session_id.as_str()).collect();
+        for sid in flushed.threads.keys() {
+            let drop_thread = self.threads.get(sid).is_some_and(|cur| {
+                let persisted = disk.threads.get(sid).is_some_and(|saved| cur.is_covered_by(saved));
+                let has_file = pending_sessions.contains(sid.as_str()) || saved_sessions.contains(sid.as_str());
+                persisted || !has_file
+            });
+            if drop_thread {
                 self.threads.remove(sid);
             }
         }

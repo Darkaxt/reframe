@@ -18,6 +18,8 @@ mod round2_tests;
 #[cfg(test)]
 mod round3_tests;
 #[cfg(test)]
+mod round5_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -377,7 +379,9 @@ impl UsageLedger {
             {
                 let mut state = self.lock();
                 state.saved = outcome.disk.clone();
-                state.pending.remove_settled(&to_flush, &outcome.settled_files);
+                state
+                    .pending
+                    .remove_settled(&to_flush, &outcome.settled_files, &outcome.disk);
                 if to_flush.initial_fill_complete {
                     state.filling = false;
                 }
