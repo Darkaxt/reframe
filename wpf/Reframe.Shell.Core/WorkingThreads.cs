@@ -66,23 +66,25 @@ public static class WorkingThreads
             if (!children.TryGetValue(parent, out var list)) children[parent] = list = [];
             list.Add(id);
         }
+        foreach (var list in children.Values)
+            list.Sort((a, b) =>
+            {
+                var cmp = sessions[b].LastActiveAt.CompareTo(sessions[a].LastActiveAt);
+                return cmp != 0 ? cmp : string.CompareOrdinal(a, b);
+            });
         var result = new List<WorkingThread>();
-        var queue = new Queue<(string Id, string? ParentName)>();
         var visited = new HashSet<string>(StringComparer.Ordinal) { rootId };
-        if (children.TryGetValue(rootId, out var direct))
-            foreach (var childId in direct)
-                if (visited.Add(childId)) queue.Enqueue((childId, null));
-        while (queue.Count > 0)
+        void Visit(string id, string? parentName)
         {
-            var (id, parentName) = queue.Dequeue();
             var record = sessions[id];
+            var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
             var status = statusOf(id);
             if (IsAtWork(status, record.PausedAt))
             {
                 var bg = status == "background" ? backgroundOf?.Invoke(id) : null;
                 result.Add(new WorkingThread(
                     id,
-                    string.IsNullOrEmpty(record.Name) ? "Thread" : record.Name,
+                    label,
                     parentName,
                     status,
                     record.Launch.Provider,
@@ -91,17 +93,15 @@ public static class WorkingThreads
                     bg?.Label,
                     bg?.Since));
             }
-            if (children.TryGetValue(id, out var grand))
-            {
-                var name = string.IsNullOrEmpty(record.Name) ? "Thread" : record.Name;
-                foreach (var childId in grand)
-                    if (visited.Add(childId)) queue.Enqueue((childId, name));
-            }
+            if (children.TryGetValue(id, out var kids))
+                foreach (var childId in kids)
+                    if (visited.Add(childId)) Visit(childId, label);
         }
+        if (children.TryGetValue(rootId, out var direct))
+            foreach (var childId in direct)
+                if (visited.Add(childId)) Visit(childId, null);
         return result
             .OrderBy(t => t.Status == "waiting" ? 0 : 1)
-            .ThenByDescending(t => t.LastActiveAt)
-            .ThenBy(t => t.Id, StringComparer.Ordinal)
             .ToList();
     }
 
@@ -111,17 +111,21 @@ public static class WorkingThreads
         return (threads.Take(MaxVisible).ToList(), threads.Count - MaxVisible);
     }
 
-    /// <summary>Combined limit of four lines for threads and the thread's own running work together; threads (needs-you first) come before own work,
-    /// keeping at least one slot for running work when any is present.</summary>
+    /// <summary>Combined limit of four lines for threads and the thread's own running work together; questions come first,
+    /// then own running work, then other threads.</summary>
     public static (IReadOnlyList<WorkingThread> Threads, IReadOnlyList<RunningWork> Running, int Hidden) VisibleCombined(
         IReadOnlyList<WorkingThread> threads, IReadOnlyList<RunningWork> running, bool showAll)
     {
         var total = threads.Count + running.Count;
         if (showAll || total <= MaxVisible) return (threads, running, 0);
-        var maxThreads = running.Count > 0 ? Math.Min(threads.Count, MaxVisible - 1) : MaxVisible;
-        var shownThreads = threads.Take(maxThreads).ToList();
-        var rem = MaxVisible - shownThreads.Count;
-        var shownRunning = rem > 0 ? running.Take(rem).ToList() : [];
+        var waiting = threads.Count(t => t.Status == "waiting");
+        var shownWaiting = Math.Min(waiting, MaxVisible);
+        var rem = MaxVisible - shownWaiting;
+        var shownRunningCount = Math.Min(running.Count, rem);
+        rem -= shownRunningCount;
+        var shownOther = Math.Min(threads.Count - waiting, rem);
+        var shownThreads = threads.Take(shownWaiting + shownOther).ToList();
+        var shownRunning = running.Take(shownRunningCount).ToList();
         return (shownThreads, shownRunning, total - (shownThreads.Count + shownRunning.Count));
     }
 

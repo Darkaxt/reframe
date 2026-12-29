@@ -28,7 +28,14 @@ public static partial class DropsCleanup
     {
         try
         {
-            foreach (var name in texts.SelectMany(t => Drop().Matches(t)).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase))
+            var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var text in texts)
+            {
+                foreach (Match m in Drop().Matches(text)) names.Add(m.Groups[1].Value);
+                if (LongMessages.PointerPath(text) is { } pointer)
+                    foreach (Match m in Drop().Matches(File.ReadAllText(pointer))) names.Add(m.Groups[1].Value);
+            }
+            foreach (var name in names)
                 if (Directory.Exists(Path.Combine(dir, name))) Directory.SetLastWriteTimeUtc(Path.Combine(dir, name), now);
             return true;
         }

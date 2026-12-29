@@ -213,19 +213,43 @@ public class WorkingThreadsTests
         };
         Assert.Equal("2 threads at work, 1 needs you, 1 shell, 1 monitor, 1 agent", WorkingThreads.Summary(threads, running));
         var (shownT, shownR, hidden) = WorkingThreads.VisibleCombined(threads, running, showAll: false);
-        Assert.Equal(2, shownT.Count);
-        Assert.Equal(2, shownR.Count);
+        Assert.Equal(1, shownT.Count);
+        Assert.Equal("waiting", shownT[0].Status);
+        Assert.Equal(3, shownR.Count);
         Assert.Equal(1, hidden);
-        Assert.Equal("1 agent more", WorkingThreads.HiddenSummary(threads.Skip(shownT.Count).ToList(), running.Skip(shownR.Count).ToList()));
+        Assert.Equal("1 thread more", WorkingThreads.HiddenSummary(threads.Skip(shownT.Count).ToList(), running.Skip(shownR.Count).ToList()));
         Assert.Equal("1 shell", WorkingThreads.Summary([], [running[0]]));
 
-        // With 4+ threads and running work, at least 1 of the 4 slots is kept for running work.
+        // #934: Four questions fill all four lines; own running work does not displace a question.
+        var fourQuestions = Enumerable.Range(1, 4).Select(i => new WorkingThread($"q{i}", $"Q{i}", null, "waiting", "anthropic", 500 - i, $"c{i}")).ToList();
+        var (qt, qr, qh) = WorkingThreads.VisibleCombined(fourQuestions, running.Take(2).ToList(), showAll: false);
+        Assert.Equal(4, qt.Count);
+        Assert.Empty(qr);
+        Assert.Equal(2, qh);
+
+        // With 1 question, 4 busy threads and 2 running items: question (1), running (2), other thread (1).
         var fiveThreads = Enumerable.Range(1, 5).Select(i => new WorkingThread($"t{i}", $"T{i}", null, i == 1 ? "waiting" : "busy", "anthropic", 500 - i, $"c{i}")).ToList();
         var (st, sr, h) = WorkingThreads.VisibleCombined(fiveThreads, running.Take(2).ToList(), showAll: false);
-        Assert.Equal(3, st.Count);
-        Assert.Equal(1, sr.Count);
+        Assert.Equal(2, st.Count);
+        Assert.Equal(2, sr.Count);
         Assert.Equal(3, h);
-        Assert.Equal("2 threads, 1 monitor more", WorkingThreads.HiddenSummary(fiveThreads.Skip(3).ToList(), running.Skip(1).Take(1).ToList()));
+        Assert.Equal("3 threads more", WorkingThreads.HiddenSummary(fiveThreads.Skip(2).ToList(), running.Skip(2).ToList()));
+    }
+
+    [Fact]
+    public void Select_preserves_nested_sidebar_order_and_unnamed_labels()
+    {
+        var sessions = new Dictionary<string, SessionRecord>
+        {
+            ["mgr"] = Record("mgr", "Manager"),
+            ["parent"] = Record("parent", "Parent", openedBy: "mgr", lastActive: 100),
+            ["grand"] = Record("grand", "Grand", openedBy: "parent", lastActive: 900),
+            ["sibling"] = Record("sibling", "", openedBy: "mgr", lastActive: 200) with { Cwd = @"C:\Projects\Demo" },
+        };
+        var list = WorkingThreads.Select("mgr", sessions, _ => "busy");
+        // Sibling (200) comes before Parent (100), and Parent comes before its own child Grand (900).
+        Assert.Equal(["sibling", "parent", "grand"], list.Select(t => t.Id));
+        Assert.Equal("Demo", list[0].Name);
     }
 
     [Fact]

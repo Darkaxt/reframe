@@ -59,6 +59,33 @@ public sealed class DropsCleanupTests : IDisposable
         Assert.True(File.Exists(needed));
     }
 
+    [Fact]
+    public async Task Drops_behind_a_message_pointer_are_preserved_and_unreadable_pointer_skips_cleanup()
+    {
+        var msgDir = Path.Combine(folder, "messages");
+        string inPointer = Drop(90), inInboxPointer = Drop(90), old = Drop(31);
+        var pointer = LongMessages.Prepare($"Look at {inPointer}", msgDir, Now, inlineLimit: 0)!;
+        var inboxPointer = LongMessages.Prepare($"Also {inInboxPointer}", msgDir, Now, inlineLimit: 0, inbox: "t1")!;
+        Assert.True(LongMessages.IsPointer(pointer));
+        Assert.True(LongMessages.IsPointer(inboxPointer));
+
+        Assert.Equal(1, await DropsCleanup.RunAsync([pointer, inboxPointer], DraftFiles, Host, Root, Now));
+        Assert.True(File.Exists(inPointer));
+        Assert.True(File.Exists(inInboxPointer));
+        Assert.False(File.Exists(old));
+
+        // If a pointer's file cannot be read, delete nothing in that run.
+        var anotherOld = Drop(90);
+        File.Delete(LongMessages.PointerPath(pointer)!);
+        Assert.Null(await DropsCleanup.RunAsync([pointer], DraftFiles, (_, _) => throw new InvalidOperationException("asked"), Root, Now));
+        Assert.True(File.Exists(anotherOld));
+
+        // Reusing an old drop path refreshes its folder write time.
+        var reused = Drop(90);
+        Drops.Touch(reused, Root, Now);
+        Assert.Equal(Now, Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(reused)!));
+    }
+
     [Theory]
     [InlineData(0, null)]
     [InlineData(1, null)]

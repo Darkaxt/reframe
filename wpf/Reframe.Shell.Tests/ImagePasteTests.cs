@@ -158,6 +158,9 @@ public sealed class ImagePasteTests : IDisposable
     [InlineData("Compare [Image #4] with [Image #5].\n[image]\n[image]", 2, "Compare image 1 with image 2.")]
     [InlineData("[Image #4]\n[image]", 1, "")]
     [InlineData("What does [Image #4] mean?", 0, "What does [Image #4] mean?")]
+    [InlineData("Format example:\n[image]\nend", 0, "Format example:\n[image]\nend")]
+    [InlineData("Format example:\n[image]\n[image]", 1, "Format example:\n[image]")]
+    [InlineData("[Image #1]\n[Image #2]", 1, "[Image #2]")]
     public void A_message_shown_with_its_images_has_no_marks(string text, int images, string words) => Assert.Equal(words, ImageMarks.Words(text, images));
 
     [Fact]
