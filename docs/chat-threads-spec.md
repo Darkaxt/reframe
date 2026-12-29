@@ -7,7 +7,12 @@ The owner, 29 December 2026:
 
 > The pasted clips could probably use a different popup style and remove the the paste id labels
 
-Original: none for either request. They touch rows D9 and H13 of [the parity list](chat-view-parity.md), which stay with their parts.
+> Not a single reference to the shells and monitors running
+
+(with a picture of a thread that waits for its background commands: the chat view shows none of them, and the tile's header says
+"Background: WATCHDOG_ID=42907bac sh -c")
+
+Original: none for these requests. They touch rows D9 and H13 of [the parity list](chat-view-parity.md), which stay with their parts.
 
 ## T: the threads at work, above the message box
 
@@ -29,6 +34,29 @@ Original: none for either request. They touch rows D9 and H13 of [the parity lis
   request to the host per tool call. A transcript that cannot be read leaves the action out.
 - T8 Claude, ChatGPT and Gemini threads; single window, tiles and further windows. The terminal view has no message box of ours: not
   there; the sidebar shows the threads.
+
+## B: the thread's own shells and monitors
+
+- B1 The same list above the message box also shows what this thread itself keeps running: commands in the background, monitors, and any
+  other background work the client reports (helper agents, tool calls). They stand under the threads, one line each: its kind in a
+  word and a mark ("Shell", "Monitor", "Agent"), its name, how long it runs, and for a monitor when it ends by itself. They show while the thread
+  works and while it waits.
+- B2 The name is the description the thread gave. Without one it is the command, without what only launches it (a `WATCHDOG_ID=` or other
+  variable in front, `cd … &&`, `sh -c`, a gate's own arguments when it names the task).
+- B3 A click opens the line in place: the whole command and the last lines of its output, read when it is opened and again while it is
+  open and the file grows. "Show where it started" goes to the step in the conversation when that part is there.
+- B4 The folded line counts them too: "2 threads at work, 1 shell, 1 monitor". The limit of four lines holds for threads and own work
+  together; what needs you comes first.
+- B5 The column at the right has a section "Running" with the same lines, between the progress and the scheduled tasks; it is not there when nothing runs.
+- B6 The list is right: a shell or monitor appears when it starts, goes when it ends, is stopped or runs out, and none stays after the
+  thread's process is gone. It is also right after the window or the host was restarted, after a compaction, and when the start lies in a part
+  of the conversation that is not loaded. The source is what the client itself says (tool results, its list at the end of a turn, its notices),
+  not the process table.
+- B7 The tile's header, the sidebar's row and a thread's line in another chat (T3) take the name from the same source, so "Background:
+  WATCHDOG_ID=… sh -c" is gone; the process table stays only for a client that says nothing.
+- B8 Claude and ChatGPT threads; Gemini threads as far as their client tells it, with what was found out written down. As light as T7: no
+  polling while nothing runs or nothing shows it.
+- B9 A scheduled job's card is named after its task, not "a scheduled job of the thread <id>".
 
 ## P: pasted text and Reframe's messages
 
@@ -54,7 +82,9 @@ pastes, so it no longer knows them.
 | Part | Files | Interface |
 |---|---|---|
 | T | new `ChatView.Threads.cs`, new core file for order, text and limits, `ChatThread.cs`, `MainWindow.Chat.cs`, one line each in `ChatView.cs` | `ChatThread` gets one function that gives the threads at work and one action that shows a thread |
-| P | `InjectedMessage.cs`, `PromptHistory.cs`, a new core file for the pasted block, `ChatView.Turns.cs`, `ChatView.Cards.cs`, the host's readers | `PastedText.Split(text)` gives the pieces: your words, or a pasted block |
+| B, data | the host (it already follows background tasks for the commit record), a new core file, `ShellController.Background.cs`, `BackgroundWork.cs` | `RunningWork(Id, Kind, Name, Command, Since, Until, OutputPath)`; the shell gives a thread's list and says when it changed |
+| B, view | `ChatView.Threads.cs`, `ChatView.Side.cs`, `ChatThread.cs` (one function that gives the list) | uses `RunningWork` |
+| P, and B9 | `InjectedMessage.cs`, `PromptHistory.cs`, a new core file for the pasted block, `ChatView.Turns.cs`, `ChatView.Cards.cs`, the host's readers | `PastedText.Split(text)` gives the pieces: your words, or a pasted block |
 
 ## Review focus
 
