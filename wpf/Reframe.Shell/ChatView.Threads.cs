@@ -49,7 +49,7 @@ sealed partial class ChatView
         if (IsVisible) ShowThreads();
     }
 
-    bool ThreadsWindowMinimized() => Window.GetWindow(this)?.WindowState == WindowState.Minimized;
+    bool ThreadsWindowMinimized() => Window.GetWindow(this)?.WindowState == System.Windows.WindowState.Minimized;
 
     void ShowThreads()
     {
