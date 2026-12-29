@@ -822,8 +822,8 @@ public partial class MainWindow : Window
                         {
                             fixture.Statuses["vs-checkout-fix"] = rowStatus;
                             await RefreshAsync();
-                            await SaveRowAsync(popup, dir, stateId, "checkout-fix");
                             UpdateTileStatus("vs-checkout-fix");
+                            await SaveRowAsync(popup, dir, stateId, "checkout-fix");
                             if (rowStatus == "background") DiagCapture.Save(popup, root, dir, "main-background");
                         }
                         fixture.Statuses["vs-checkout-fix"] = "idle";
