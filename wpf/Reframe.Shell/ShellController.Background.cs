@@ -3,8 +3,8 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>What "background" threads run (their claude ended its turn, its commands still run), as the client tells it
-/// (ShellController.Running). For a client that says nothing the process table names the work, off the UI thread: 2 s after
+/// <summary>What "background" threads run (their claude ended its turn, work of its own goes on), as the client tells it
+/// (ShellController.Running). For a client that says nothing, or lists nothing (a server a command left behind), the process table names the work, off the UI thread: 2 s after
 /// the thread becomes so and then every 20 s, when the texts' minutes tick too. Nothing runs while no thread is background.</summary>
 sealed partial class ShellController
 {
@@ -25,8 +25,8 @@ sealed partial class ShellController
             return (text, text);
         }
         if (StatusOf(sessionId) != "background") return null;
-        if (ToldRunning(sessionId) is { } told)
-            return told.Count == 0 ? null : (BackgroundWork.Text(RunningWork.Label(told), told[0].Since.UtcDateTime, DateTime.UtcNow), string.Join("\n", told.Select(w => w.Name)));
+        if (ToldRunning(sessionId) is { Count: > 0 } told)
+            return (BackgroundWork.Text(RunningWork.Label(told), told[0].Since.UtcDateTime, DateTime.UtcNow), string.Join("\n", told.Select(w => w.Name)));
         return backgroundWork.TryGetValue(sessionId, out var work) ? (BackgroundWork.Text(work.Label, work.Since, DateTime.UtcNow), work.Label) : null;
     }
 
@@ -56,9 +56,9 @@ sealed partial class ShellController
         if (readingBackground) return;
         var pids = new Dictionary<string, int>();
         foreach (var (id, record) in State.Sessions)
-            if (record.Pid is double pid && pid > 0 && StatusOf(id) == "background" && ToldRunning(id) is null) pids[id] = (int)pid;
+            if (record.Pid is double pid && pid > 0 && StatusOf(id) == "background" && ToldRunning(id) is not { Count: > 0 }) pids[id] = (int)pid;
         if (pids.Count == 0) backgroundWork.Clear();
-        var told = State.Sessions.Keys.Where(id => StatusOf(id) == "background" && ToldRunning(id) is not null).ToList();
+        var told = State.Sessions.Keys.Where(id => StatusOf(id) == "background" && ToldRunning(id) is { Count: > 0 }).ToList();
         if (told.Count > 0) foreach (var window in windows.Values) window.BackgroundWorkChanged(told);
         if (pids.Count == 0)
         {

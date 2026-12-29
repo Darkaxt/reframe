@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::claude::Calls;
 use super::tasks::Tasks;
-use super::{agy, claude, of, Lists};
+use super::{agy, claude, of, Lists, Told};
 
 /// The client writes its lines a moment after its hooks: the transcript is looked at this often …
 const SOON: Duration = Duration::from_millis(500);
@@ -21,11 +21,15 @@ const SOON: Duration = Duration::from_millis(500);
 const SETTLES: Duration = Duration::from_secs(3);
 /// While something runs, its end can come without a hook: the transcript's length is asked for this often.
 const WHILE_RUNNING: Duration = Duration::from_secs(2);
+/// … and this often while no window shows it: the thread's status still follows.
+const UNSEEN: Duration = Duration::from_secs(20);
 /// So many bytes before the place read to tell whether the transcript is still the same one.
 const MARK: usize = 64;
 
 pub(super) struct Saw {
     pub thread: String,
+    /// Its number (`Running::saw`).
+    pub heard: u64,
     pub at_ms: i64,
     pub agy: bool,
     /// A new client process.
@@ -36,6 +40,8 @@ pub(super) struct Saw {
 }
 
 pub(super) enum Tell {
+    /// The client starts, with this temporary folder.
+    Starts(String, PathBuf),
     Saw(Saw),
     Gone(String, i64),
 }
@@ -43,6 +49,9 @@ pub(super) enum Tell {
 #[derive(Default)]
 struct Thread {
     agy: bool,
+    heard: u64,
+    /// Where the client makes its temporary files; the host's own place when its start did not say.
+    temp: Option<PathBuf>,
     file: Option<PathBuf>,
     /// Read up to here, and the bytes before it.
     offset: u64,
@@ -52,6 +61,7 @@ struct Thread {
     /// Its client told something: an empty list means that nothing runs.
     told: bool,
     next: Option<Instant>,
+    looked: Option<Instant>,
     settles: Option<Instant>,
 }
 
@@ -88,6 +98,7 @@ impl Follower {
                 },
             };
             match tell {
+                Some(Tell::Starts(id, temp)) => self.thread(&id).temp = Some(temp),
                 Some(Tell::Saw(saw)) => self.saw(saw),
                 Some(Tell::Gone(id, at_ms)) => self.gone(&id, at_ms),
                 None => {}
@@ -96,14 +107,19 @@ impl Follower {
         }
     }
 
-    fn saw(&mut self, saw: Saw) {
+    fn thread(&mut self, id: &str) -> &mut Thread {
         let started_ms = self.started_ms;
-        let thread = self.threads.entry(saw.thread.clone()).or_insert_with(|| {
+        self.threads.entry(id.to_owned()).or_insert_with(|| {
             let mut thread = Thread::default();
             // Sessions end with their host: what an older line tells of is gone.
             thread.tasks.since_ms = started_ms;
             thread
-        });
+        })
+    }
+
+    fn saw(&mut self, saw: Saw) {
+        let thread = self.thread(&saw.thread);
+        thread.heard = thread.heard.max(saw.heard);
         thread.agy = saw.agy;
         if saw.file.is_some() && saw.file != thread.file {
             thread.file = saw.file;
@@ -158,7 +174,7 @@ impl Follower {
                 continue;
             };
             let settling = thread.settles.is_some_and(|until| now < until);
-            if attached || settling {
+            if attached || settling || thread.looked.is_none_or(|at| now.duration_since(at) >= UNSEEN) {
                 thread.look();
                 thread.tasks.expire(crate::tasks::now_ms());
             }
@@ -176,13 +192,20 @@ impl Follower {
             return;
         };
         if let Some(file) = thread.file.as_deref().filter(|_| !thread.agy) {
-            thread.tasks.find_folder(file, &std::env::temp_dir());
+            let temp = thread.temp.clone().unwrap_or_else(std::env::temp_dir);
+            thread.tasks.find_folder(file, &temp);
         }
         let work = thread.tasks.to_json();
         let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
-        if lists.get(id) != Some(&work) {
-            lists.insert(id.to_owned(), work.clone());
-            drop(lists);
+        let before = lists.insert(
+            id.to_owned(),
+            Told {
+                work: work.clone(),
+                heard: thread.heard,
+            },
+        );
+        drop(lists);
+        if before.is_none_or(|before| before.work != work) {
             (self.told)(of(id, &work));
         }
     }
@@ -210,6 +233,7 @@ impl Thread {
 
     /// Reads what was added. A transcript that cannot be read now is read the next time.
     fn look(&mut self) {
+        self.looked = Some(Instant::now());
         if self.read().is_ok() {
             self.told = true;
         }
@@ -263,15 +287,15 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn while_no_window_is_there_what_runs_is_not_looked_at() {
+    fn while_no_window_is_there_what_runs_is_looked_at_less() {
         let folder = std::env::temp_dir().join(format!("reframe-follow-{}", crate::files::random_hex(8)));
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("s.jsonl");
         std::fs::write(&file, "").unwrap();
-        let attached = Arc::new(AtomicBool::new(false));
-        let mut follower = Follower::new(Arc::clone(&attached), Lists::default(), Box::new(|_| {}), 0);
+        let mut follower = Follower::new(Arc::default(), Lists::default(), Box::new(|_| {}), 0);
         follower.saw(Saw {
             thread: "t".into(),
+            heard: 1,
             at_ms: 1,
             agy: false,
             began: false,
@@ -282,17 +306,18 @@ mod tests {
         let row = json!({ "type": "queue-operation", "operation": "enqueue", "content": notice,
             "timestamp": "2026-12-29T10:00:00Z" });
         std::fs::write(&file, format!("{row}\n")).unwrap();
-        let mut look = || {
+        let mut look = |looked: Instant| {
             let thread = follower.threads.get_mut("t").unwrap();
+            thread.looked = Some(looked);
             (thread.settles, thread.next) = (None, Some(Instant::now()));
             follower.look_at_due();
             let thread = &follower.threads["t"];
             (thread.tasks.any(), thread.next.is_some())
         };
-        assert_eq!(look(), (true, true));
-        attached.store(true, Ordering::SeqCst);
-        // Its end was read, and with nothing left the looking ends.
-        assert_eq!(look(), (false, false));
+        let now = Instant::now();
+        assert_eq!(look(now), (true, true));
+        // Its end is read, and with nothing left the looking ends.
+        assert_eq!(look(now.checked_sub(UNSEEN).unwrap()), (false, false));
         let _ = std::fs::remove_dir_all(&folder);
     }
 }

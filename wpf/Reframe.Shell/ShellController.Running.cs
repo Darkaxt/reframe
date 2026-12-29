@@ -51,11 +51,12 @@ sealed partial class ShellController
     void TakeRunning(string sessionId, IReadOnlyList<RunningWork> work)
     {
         runningWork[sessionId] = work;
-        backgroundWork.Remove(sessionId);
+        if (work.Count > 0) backgroundWork.Remove(sessionId);
         RunningWorkChanged?.Invoke(sessionId);
         if (StatusOf(sessionId) != "background") return;
         foreach (var window in windows.Values) window.BackgroundWorkChanged([sessionId]);
-        ScheduleBackground(BackgroundEvery);
+        // Something else goes on when the list is empty: the process table names it.
+        ScheduleBackground(work.Count > 0 ? BackgroundEvery : BackgroundSoon);
     }
 
     /// <summary>The thread's host is gone, and its work with it.</summary>

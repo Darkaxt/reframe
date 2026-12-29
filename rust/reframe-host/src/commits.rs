@@ -69,17 +69,19 @@ impl Commits {
         Self { events, notes, running }
     }
 
-    /// Hands over what a hook tells of the thread's commands, also to what follows those that go on (running.rs). A call that is refused never ran: not for it.
-    pub(crate) fn saw(&self, id: &str, event: &str, payload: &Value) {
-        self.running.saw(id, event, payload);
+    /// Hands over what a hook tells of the thread's commands, also to what follows those that go on (running.rs), whose
+    /// number for it is given back. A call that is refused never ran: not for it.
+    pub(crate) fn saw(&self, id: &str, event: &str, payload: &Value) -> u64 {
+        let heard = self.running.saw(id, event, payload);
         let Some(what) = what(event, payload) else {
-            return;
+            return heard;
         };
         let _ = self.events.send(Event {
             thread: id.to_owned(),
             at_ms: crate::tasks::now_ms(),
             what,
         });
+        heard
     }
 
     pub(crate) fn has_note(&self, id: &str) -> bool {

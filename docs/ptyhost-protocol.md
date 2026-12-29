@@ -173,16 +173,17 @@ own entry found by its session id once and then by its process id, while that pr
   is not ready in 1.5 seconds or the client is gone, it is an ordinary `Stop`. The time of the reminder is `ms`
   in `stages/reminded/<thread id>.json`, which only the host writes; reframe judges by it whether a report sent before
   was the thread's report.
-- **Background work** (version 2): at a `Stop`, the host looks at claude's own Windows process (the spawn's process
+- **Background work** (version 2): at a `Stop`, work in the client's list (`running` below) counts, and else the host looks at claude's own Windows process (the spawn's process
   for `claudeHome`, the registry entry's with `launched`; never in WSL, nor before a launched claude's entry was
   found) for *tool shells*: direct children named `bash.exe`, `sh.exe`, `pwsh.exe`, `powershell.exe` or `cmd.exe`
   (any case), at least 5 s old (status line and hook commands are younger) and not older than claude. With any, the
   session is `idle` with `background: true`, and nothing is announced: Claude Code starts a turn of its own when that
-  work ends. Only such sessions are looked at again, every 20 s (`REFRAME_PTYHOST_BACKGROUND_MS` in the host's
-  environment, for tests); once none is left (still idle), `background` goes and `done` is announced. Any other status
+  work ends. It is looked at again when its list changes and every 20 s (`REFRAME_PTYHOST_BACKGROUND_MS`, for tests): an
+  agent or tool call counts while listed, a shell or monitor while its process is there; once none is left (still idle),
+  `background` goes and `done` is announced. A registry `shell` is `idle` with `background`. Any other status
   (`UserPromptSubmit`, a registry `busy` or `waiting`, a `Notification`, the exit) ends the wait; a registry `idle`
-  does not. Each look is one toolhelp snapshot of the system's processes (CreateToolhelp32Snapshot; koffi in the Node
-  host) and the creation time of claude's children: a few milliseconds. The registry is read once a second (one
+  does not. Each look is one toolhelp snapshot of the system's processes and the creation time of
+  claude's children: a few milliseconds. The registry is read once a second (one
   read per session at a time, off the host's task): an entry under the process id older than the process (its
   `procStart` differs, or without one, its `startedAt` is more than 2 s before the spawn) is ignored; a registry
   `status` that changed is taken (in WSL, which has no hooks, `waiting` announces `waiting`, and `idle` after

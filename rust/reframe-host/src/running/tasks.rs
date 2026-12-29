@@ -128,11 +128,7 @@ impl Tasks {
 
     /// The client's whole list at the end of a turn: it decides.
     pub fn listed(&mut self, list: &[Value], at_ms: i64) {
-        let on = |entry: &&Value| {
-            let status = entry["status"].as_str().unwrap_or("running");
-            entry["id"].is_string() && !is_over(status)
-        };
-        let list: Vec<&Value> = list.iter().filter(on).collect();
+        let list: Vec<&Value> = list.iter().filter(|entry| super::goes_on(entry)).collect();
         let gone: Vec<String> = self
             .work
             .iter()
@@ -184,7 +180,7 @@ impl Tasks {
 
     /// Looks up where the client writes the outputs of the session with this transcript, for one that names no file itself.
     pub fn find_folder(&mut self, transcript: &Path, base: &Path) {
-        if self.folder.is_some() || !std::mem::take(&mut self.unplaced) {
+        if self.folder.is_some() || !self.unplaced || !self.any() {
             return;
         }
         let Some(session) = transcript.file_stem() else {
@@ -194,6 +190,8 @@ impl Tasks {
         self.folder = folders
             .map(|folder| folder.path().join(session).join("tasks"))
             .find(|tasks| tasks.is_dir());
+        // Not there yet: it is looked for again with the next look at the transcript.
+        self.unplaced = self.folder.is_none();
     }
 
     fn output(&self, id: &str) -> Option<PathBuf> {

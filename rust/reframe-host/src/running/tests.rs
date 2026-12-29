@@ -458,3 +458,21 @@ fn a_thread_first_heard_of_in_mid_turn_is_read_from_its_start_but_not_what_is_ol
         std::thread::yield_now();
     }
 }
+
+#[test]
+fn an_output_is_found_in_the_clients_own_temporary_folder_also_when_that_is_made_later() {
+    let session = Session::new();
+    let runtime = session.folder.join("runtime");
+    let env = json!({ "Path": "x", "Temp": runtime });
+    session.running.starts("t", env.as_object().unwrap());
+    session.write(json!({ "type": "user" }));
+    session.hook(
+        "Stop",
+        json!({ "background_tasks": [{ "id": "m1", "type": "monitor" }] }),
+    );
+    let next = || session.told.recv_timeout(Duration::from_secs(20)).unwrap()["work"][0].clone();
+    assert_eq!(next()["output"], Value::Null);
+    let tasks = runtime.join("claude").join("project").join("s").join("tasks");
+    std::fs::create_dir_all(&tasks).unwrap();
+    assert_eq!(next()["output"], json!(tasks.join("m1.output")));
+}

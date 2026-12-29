@@ -15,50 +15,75 @@ pub(crate) mod tests;
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use self::follow::{Follower, Saw, Tell};
 
 pub(crate) const SERVICE: &str = "running";
 
-/// The last list told of each thread its client told anything of.
-type Lists = Arc<Mutex<BTreeMap<String, Value>>>;
+/// A shell's process is not there from its first moment (`TOOL_SHELL_MIN_AGE_MS`): so long its listing alone counts.
+const YOUNG_MS: i64 = 10_000;
+
+/// The last list told of a thread.
+struct Told {
+    work: Value,
+    /// The last of its hooks that is worked in.
+    heard: u64,
+}
+
+/// Of each thread its client told anything of.
+type Lists = Arc<Mutex<BTreeMap<String, Told>>>;
 
 #[derive(Clone)]
 pub(crate) struct Running {
     tells: Sender<Tell>,
     lists: Lists,
+    heard: Arc<AtomicU64>,
 }
 
 impl Running {
-    /// `told` gets each thread's list when it is another one. While no window is attached, what runs is not looked at.
+    /// `told` gets each thread's list when it is another one. While no window is attached, what runs is looked at less.
     pub(crate) fn new(attached: Arc<AtomicBool>, told: impl Fn(Value) + Send + 'static) -> Self {
         let (tells, received) = channel();
         let lists = Lists::default();
         let follower = Follower::new(attached, Arc::clone(&lists), Box::new(told), crate::tasks::now_ms());
         // Ends when the host does.
         std::thread::spawn(move || follower.follow(&received));
-        Self { tells, lists }
+        Self {
+            tells,
+            lists,
+            heard: Arc::default(),
+        }
     }
 
-    /// Hands over what a hook or status line tells.
-    pub(crate) fn saw(&self, thread: &str, event: &str, payload: &Value) {
+    /// The thread's client is started with this environment.
+    pub(crate) fn starts(&self, thread: &str, env: &Map<String, Value>) {
+        if let Some(temp) = temp_of(env) {
+            self.tell(Tell::Starts(thread.to_owned(), temp));
+        }
+    }
+
+    /// Hands over what a hook or status line tells, and gives its number.
+    pub(crate) fn saw(&self, thread: &str, event: &str, payload: &Value) -> u64 {
+        let heard = self.heard.fetch_add(1, Ordering::SeqCst) + 1;
         let agy = payload["reframe_agy"] == true;
         let began =
             event == "SessionStart" && (agy || matches!(payload["source"].as_str(), Some("startup" | "resume")));
         let file = payload["transcript_path"].as_str().filter(|path| !path.is_empty());
         self.tell(Tell::Saw(Saw {
             thread: thread.to_owned(),
+            heard,
             at_ms: crate::tasks::now_ms(),
             agy,
             began,
             file: file.map(PathBuf::from),
             listed: (event == "Stop").then(|| listed(payload)).flatten(),
         }));
+        heard
     }
 
     /// The thread's process is gone, and all it ran with it.
@@ -70,10 +95,24 @@ impl Running {
         let _ = self.tells.send(tell);
     }
 
+    /// Whether what the thread's client lists keeps the thread waiting; None while the hook `heard` is not worked in yet.
+    /// A shell or monitor does by its process (host/background.rs), which its missed end cannot leave behind.
+    pub(crate) fn keeps_waiting(&self, thread: &str, heard: u64, now_ms: i64) -> Option<bool> {
+        let lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(told) = lists.get(thread) else {
+            return (heard == 0).then_some(false);
+        };
+        let lasts = |work: &Value| {
+            !matches!(work["kind"].as_str(), Some("shell" | "monitor"))
+                || work["since"].as_i64().is_some_and(|since| since + YOUNG_MS > now_ms)
+        };
+        (told.heard >= heard).then(|| told.work.as_array().is_some_and(|work| work.iter().any(lasts)))
+    }
+
     /// `running.list`: a thread that is missing told nothing yet.
     pub(crate) fn list(&self) -> Value {
         let lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
-        let sessions: Vec<Value> = lists.iter().map(|(id, work)| of(id, work)).collect();
+        let sessions: Vec<Value> = lists.iter().map(|(id, told)| of(id, &told.work)).collect();
         json!({ "sessions": sessions })
     }
 }
@@ -90,6 +129,19 @@ pub(crate) fn listed(stop: &Value) -> Option<Vec<Value>> {
         return (stop["background"] != true).then(Vec::new);
     }
     stop["background_tasks"].as_array().cloned()
+}
+
+/// Whether an entry of that list is one that still runs.
+pub(crate) fn goes_on(entry: &Value) -> bool {
+    entry["id"].is_string() && !tasks::is_over(entry["status"].as_str().unwrap_or("running"))
+}
+
+/// The temporary folder of a client with this environment: its own setting, else the system's.
+fn temp_of(env: &Map<String, Value>) -> Option<PathBuf> {
+    ["CLAUDE_CODE_TMPDIR", "TEMP", "TMP"].iter().find_map(|name| {
+        let (_, value) = env.iter().find(|(key, _)| key.eq_ignore_ascii_case(name))?;
+        value.as_str().filter(|path| !path.is_empty()).map(PathBuf::from)
+    })
 }
 
 /// The background task a shell tool's answer names: a command's, or a monitor's.

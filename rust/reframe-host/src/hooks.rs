@@ -51,6 +51,8 @@ pub struct HookMessage {
     pub session_id: String,
     pub event: String,
     pub payload: Value,
+    /// Its number among those handed to running.rs.
+    pub heard: u64,
 }
 
 impl HookMessage {
@@ -218,14 +220,16 @@ async fn serve(
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
+    let mut heard = 0;
     if event != PRE_TOOL_USE_EVENT {
-        commits.saw(&session_id, &event, &payload);
+        heard = commits.saw(&session_id, &event, &payload);
     }
     if event == "Stop" && (recall.may_remind(&session_id) || commits.has_note(&session_id)) {
         let message = HookMessage {
             session_id,
             event,
             payload,
+            heard,
         };
         return Some(stop(&mut stream, recall, commits, message).await);
     }
@@ -271,6 +275,7 @@ async fn serve(
                 session_id,
                 event: HAND_OFF_EVENT.into(),
                 payload: json!({ "to": to }),
+                heard,
             })
         }
         None => {
@@ -291,6 +296,7 @@ async fn serve(
                 session_id,
                 event,
                 payload,
+                heard,
             })
         }
     }
