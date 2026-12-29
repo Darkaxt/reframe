@@ -129,12 +129,13 @@ public static class Quota
     }
 
     /// <summary>When the newest announced reset among <paramref name="items"/> (one source's) is expected (ms): while it is
-    /// still ahead and no reset was reported after it was announced; else null.</summary>
-    public static double? PendingReset(IEnumerable<FeedItem> items, double now)
+    /// still ahead and no reset was reported or weekly window started for it after it was announced; else null.</summary>
+    public static double? PendingReset(IEnumerable<FeedItem> items, IEnumerable<QuotaWindow> windows, double now)
     {
         var list = items as IReadOnlyCollection<FeedItem> ?? items.ToList();
         var announced = list.Where(i => i.Kind == "announced").MaxBy(i => i.PublishedAt);
         if (announced?.ExpectedAt is not { } at || at <= now) return null;
+        if (AnnouncementArrived(announced, windows)) return null;
         return list.Any(i => IsPublishedReset(i, now) && i.PublishedAt > announced.PublishedAt) ? null : at;
     }
 
@@ -156,6 +157,18 @@ public static class Quota
     /// <summary>The length of the weekly window (minutes): the one resets renew.</summary>
     const double WeekMinutes = 10080;
     const double DayMs = 24 * 60 * 60_000d;
+    const double EarlyResetMarginMs = 2 * 60 * 60_000d;
+
+    /// <summary>Whether an announced reset already arrived: the provider's weekly window started after the announcement
+    /// was published and no earlier than 2 hours before its expected time.</summary>
+    static bool AnnouncementArrived(FeedItem announced, IEnumerable<QuotaWindow> windows)
+    {
+        if (announced.ExpectedAt is not { } expected) return false;
+        var earliest = expected - EarlyResetMarginMs;
+        return windows.Any(w => w.Minutes == WeekMinutes
+            && w.ResetsAt - WeekMinutes * 60_000 is var start
+            && start > announced.PublishedAt && start >= earliest);
+    }
 
     /// <summary>Whether <paramref name="item"/>, one of <paramref name="items"/> (its source's), has no effect any more at
     /// <paramref name="now"/> (ms): a boost that ended; an announced reset whose time passed or that was followed by a
@@ -165,7 +178,7 @@ public static class Quota
     {
         if (item.BoostUntil is { } until) return until <= now;
         var replaced = items.Any(i => IsPublishedReset(i, now) && i.PublishedAt > item.PublishedAt);
-        if (item.Kind == "announced") return replaced || item.ExpectedAt <= now;
+        if (item.Kind == "announced") return replaced || item.ExpectedAt <= now || AnnouncementArrived(item, windows);
         if (!IsPublishedReset(item, now)) return false;
         return replaced || now - item.PublishedAt >= WeekMinutes * 60_000
             || windows.Any(w => w.Minutes == WeekMinutes && w.ResetsAt - WeekMinutes * 60_000 > item.PublishedAt + DayMs);
