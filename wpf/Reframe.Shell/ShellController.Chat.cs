@@ -180,7 +180,7 @@ sealed partial class ShellController
                 if (text.Length > 0 && !await typer.SeenAsync(text))
                 {
                     began = !await typer.TakeOutAsync();
-                    return (SendOutcome.NotWritten, "The session's prompt did not take the text, so it was not sent." + (began ? " Part of it may still stand there: look in its terminal." : ""));
+                    return (SendOutcome.NotWritten, "The session's prompt did not take the text, so it was not sent." + (began || left ? " Part of it may still stand there: clear it in its terminal (Ctrl+U) before you send again." : ""));
                 }
                 await view.InputAsync("\r");
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke before its Enter was written.");
