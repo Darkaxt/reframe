@@ -1,20 +1,22 @@
 using System.IO;
+using System.Text;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
-using System.Windows.Threading;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>Descendant threads currently at work, shown above the message box and below the waiting cards.</summary>
+/// <summary>Descendant threads at work and this thread's own running shells/monitors, shown above the message box and below the waiting cards.</summary>
 sealed partial class ChatView
 {
     const int ThreadTailBytes = 64 * 1024, ThreadTailMax = 256 * 1024;
+    const int OutputTailBytes = 16 * 1024, OutputMaxLines = 24;
     static readonly TimeSpan ThreadReadInterval = TimeSpan.FromSeconds(2);
 
     sealed record ThreadActionCache(string File, long Length, DateTime LastWriteUtc, string? Action, DateTimeOffset? Since);
+    sealed record OutputTailCache(string File, long Length, DateTime LastWriteUtc, string Text);
 
     readonly Border workingThreads = new()
     {
@@ -25,11 +27,15 @@ sealed partial class ChatView
         BorderThickness = new Thickness(1),
     };
     readonly Dictionary<string, ThreadActionCache> threadActions = new(StringComparer.Ordinal);
+    readonly Dictionary<string, OutputTailCache> runningOutputs = new(StringComparer.Ordinal);
+    readonly HashSet<string> openRunning = new(StringComparer.Ordinal);
     readonly List<TextBlock> threadTimes = [];
     string threadsShown = "";
     bool threadsExpanded;
     bool readingThreads;
+    bool readingOutputs;
     DateTime lastThreadReadUtc;
+    DateTime lastOutputReadUtc;
 
     /// <summary>For tests: locates a child thread's transcript by conversation id and whether it is Gemini.</summary>
     internal Func<string, bool, string?>? LocateThread { get; init; }
@@ -43,10 +49,22 @@ sealed partial class ChatView
         workingThreads.SizeChanged += (_, _) => FitThreads();
     }
 
-    /// <summary>Called when any session's status, background work, or fold preference changes.</summary>
+    /// <summary>Called when any session's status, background work, running work, or fold preference changes.</summary>
     public void ThreadsChanged()
     {
-        if (IsVisible) ShowThreads();
+        if (!IsVisible) return;
+        ShowThreads();
+        RefreshSide();
+    }
+
+    /// <summary>Opens a running item in place in the strip above the message box (called from the right column's Running section).</summary>
+    void OpenRunningItem(string id)
+    {
+        if (thread.ThreadsFolded()) thread.SetThreadsFolded(false);
+        threadsExpanded = true;
+        openRunning.Add(id);
+        lastOutputReadUtc = DateTime.MinValue;
+        ShowThreads();
     }
 
     bool ThreadsWindowMinimized() => Window.GetWindow(this)?.WindowState == System.Windows.WindowState.Minimized;
@@ -54,7 +72,8 @@ sealed partial class ChatView
     void ShowThreads()
     {
         var list = thread.WorkingThreads();
-        if (list.Count == 0)
+        var running = thread.RunningWork();
+        if (list.Count == 0 && running.Count == 0)
         {
             workingThreads.Visibility = Visibility.Collapsed;
             workingThreads.Child = null;
@@ -63,22 +82,36 @@ sealed partial class ChatView
             return;
         }
         var folded = thread.ThreadsFolded();
-        var (shown, hidden) = folded ? ((IReadOnlyList<WorkingThread>)[], 0) : WorkingThreads.Visible(list, threadsExpanded);
+        var (shownThreads, shownRunning, hidden) = folded
+            ? ((IReadOnlyList<WorkingThread>)[], (IReadOnlyList<RunningWork>)[], 0)
+            : WorkingThreads.VisibleCombined(list, running, threadsExpanded);
         var now = DateTimeOffset.Now;
-        var sigParts = new List<string> { folded ? "1" : "0", threadsExpanded ? "1" : "0", WorkingThreads.Summary(list) };
-        foreach (var item in shown)
+        var summary = WorkingThreads.Summary(list, running);
+        var sigParts = new List<string> { folded ? "1" : "0", threadsExpanded ? "1" : "0", summary };
+        foreach (var item in shownThreads)
         {
             var (action, duration) = ResolveThreadAction(item, now);
-            sigParts.Add(string.Join('\u0002', item.Id, item.Status, item.Provider ?? "", WorkingThreads.DisplayName(item), action ?? "", duration ?? ""));
+            sigParts.Add(string.Join('\u0002', "T", item.Id, item.Status, item.Provider ?? "", WorkingThreads.DisplayName(item), action ?? "", duration ?? ""));
+        }
+        foreach (var item in shownRunning)
+        {
+            var (duration, until) = RunningTimes(item, now);
+            var isOpen = openRunning.Contains(item.Id);
+            var output = isOpen && runningOutputs.TryGetValue(item.Id, out var c) ? c.Text : "";
+            sigParts.Add(string.Join('\u0002', "R", item.Id, item.Kind, item.Name, duration ?? "", until ?? "", isOpen ? "1" : "0", output));
         }
         var sig = string.Join('\u0001', sigParts);
         workingThreads.Visibility = Visibility.Visible;
         if (sig != threadsShown)
         {
             threadsShown = sig;
-            BuildThreadsVisual(list, shown, hidden, folded, now);
+            BuildThreadsVisual(list, running, shownThreads, shownRunning, hidden, folded, summary, now);
         }
-        if (!folded && IsVisible && !ThreadsWindowMinimized()) MaybeReadThreadActions(shown);
+        if (!folded && IsVisible && !ThreadsWindowMinimized())
+        {
+            MaybeReadThreadActions(shownThreads);
+            MaybeReadRunningOutputs(shownRunning);
+        }
     }
 
     (string? Action, string? Duration) ResolveThreadAction(WorkingThread item, DateTimeOffset now)
@@ -96,17 +129,31 @@ sealed partial class ChatView
         return (null, null);
     }
 
-    void BuildThreadsVisual(IReadOnlyList<WorkingThread> list, IReadOnlyList<WorkingThread> shown, int hidden, bool folded, DateTimeOffset now)
+    static (string? Duration, string? Until) RunningTimes(RunningWork item, DateTimeOffset now)
+    {
+        var dur = now - item.Since is { Ticks: > 0 } took ? Span(took) : null;
+        var until = item.Until is { } u && u - now is { Ticks: > 0 } left ? "ends in " + Span(left) : null;
+        return (dur, until);
+    }
+
+    void BuildThreadsVisual(
+        IReadOnlyList<WorkingThread> list,
+        IReadOnlyList<RunningWork> running,
+        IReadOnlyList<WorkingThread> shownThreads,
+        IReadOnlyList<RunningWork> shownRunning,
+        int hidden,
+        bool folded,
+        string summary,
+        DateTimeOffset now)
     {
         threadTimes.Clear();
         var root = new StackPanel();
-        var summary = WorkingThreads.Summary(list);
         var header = new Button
         {
             Style = S("BareButton"),
             HorizontalAlignment = HorizontalAlignment.Stretch,
             HorizontalContentAlignment = HorizontalAlignment.Stretch,
-            ToolTip = folded ? "Show the threads at work" : "Fold to one line",
+            ToolTip = folded ? "Show what is running" : "Fold to one line",
         };
         var headRow = new StackPanel { Orientation = Orientation.Horizontal };
         headRow.Children.Add(new TextBlock
@@ -133,12 +180,15 @@ sealed partial class ChatView
         if (!folded)
         {
             var rowsPanel = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-            foreach (var item in shown) rowsPanel.Children.Add(ThreadRow(item, now));
-            if (threadsExpanded && shown.Count > WorkingThreads.MaxVisible)
-                root.Children.Add(new ScrollViewer { MaxHeight = 220, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = rowsPanel });
+            foreach (var item in shownThreads) rowsPanel.Children.Add(ThreadRow(item, now));
+            foreach (var item in shownRunning) rowsPanel.Children.Add(RunningRow(item, now));
+            var totalShown = shownThreads.Count + shownRunning.Count;
+            if ((threadsExpanded && totalShown > WorkingThreads.MaxVisible) || openRunning.Count > 0)
+                root.Children.Add(new ScrollViewer { MaxHeight = 260, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = rowsPanel });
             else
                 root.Children.Add(rowsPanel);
 
+            var totalAll = list.Count + running.Count;
             if (hidden > 0)
             {
                 var more = new Button
@@ -146,13 +196,13 @@ sealed partial class ChatView
                     Style = S("BareButton"),
                     Margin = new Thickness(0, 4, 0, 0),
                     Content = Text($"{hidden} more", "mutedBrush", "Text12"),
-                    ToolTip = "Show all threads at work",
+                    ToolTip = "Show all",
                 };
-                AutomationProperties.SetName(more, $"Show {hidden} more threads at work");
+                AutomationProperties.SetName(more, $"Show {hidden} more");
                 more.Click += (_, _) => { threadsExpanded = true; ShowThreads(); };
                 root.Children.Add(more);
             }
-            else if (threadsExpanded && list.Count > WorkingThreads.MaxVisible)
+            else if (threadsExpanded && totalAll > WorkingThreads.MaxVisible)
             {
                 var less = new Button
                 {
@@ -160,7 +210,7 @@ sealed partial class ChatView
                     Margin = new Thickness(0, 4, 0, 0),
                     Content = Text("Show fewer", "mutedBrush", "Text12"),
                 };
-                AutomationProperties.SetName(less, "Show fewer threads at work");
+                AutomationProperties.SetName(less, "Show fewer");
                 less.Click += (_, _) => { threadsExpanded = false; ShowThreads(); };
                 root.Children.Add(less);
             }
@@ -227,6 +277,135 @@ sealed partial class ChatView
         return button;
     }
 
+    FrameworkElement RunningRow(RunningWork item, DateTimeOffset now)
+    {
+        var (duration, until) = RunningTimes(item, now);
+        var isOpen = openRunning.Contains(item.Id);
+        var dock = new DockPanel { LastChildFill = true };
+
+        var glyph = new TextBlock
+        {
+            Text = item.Kind switch { RunningKind.Shell => "\uE756", RunningKind.Monitor => "\uE7B3", RunningKind.Agent => "\uE77B", _ => "\uE713" },
+            FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"),
+            FontSize = 12,
+            Foreground = B("mutedBrush"),
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 6, 0),
+        };
+        DockPanel.SetDock(glyph, Dock.Left);
+        dock.Children.Add(glyph);
+
+        var kindWord = Text(WorkingThreads.KindWord(item.Kind), "mutedBrush", "Text12");
+        kindWord.VerticalAlignment = VerticalAlignment.Center;
+        kindWord.Margin = new Thickness(0, 0, 8, 0);
+        DockPanel.SetDock(kindWord, Dock.Left);
+        dock.Children.Add(kindWord);
+
+        var timeText = string.Join(" · ", new[] { duration, until }.OfType<string>());
+        if (!string.IsNullOrEmpty(timeText))
+        {
+            var time = Text(timeText, "mutedBrush", "Text12");
+            time.VerticalAlignment = VerticalAlignment.Center;
+            time.Margin = new Thickness(10, 0, 0, 0);
+            DockPanel.SetDock(time, Dock.Right);
+            dock.Children.Add(time);
+            threadTimes.Add(time);
+        }
+
+        var name = Text(item.Name, "textBrush", "Text12");
+        name.FontWeight = FontWeights.SemiBold;
+        name.VerticalAlignment = VerticalAlignment.Center;
+        name.TextTrimming = TextTrimming.CharacterEllipsis;
+        dock.Children.Add(name);
+
+        var button = new Button
+        {
+            Style = S("BareButton"),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            HorizontalContentAlignment = HorizontalAlignment.Stretch,
+            Padding = new Thickness(2, 3, 2, 3),
+            Content = dock,
+            ToolTip = isOpen ? "Close details" : "Show command and output",
+        };
+        var id = item.Id;
+        AutomationProperties.SetName(button, WorkingThreads.AccessibleName(item, duration, until));
+        button.Click += (_, _) =>
+        {
+            if (!openRunning.Add(id)) openRunning.Remove(id);
+            else lastOutputReadUtc = DateTime.MinValue;
+            ShowThreads();
+        };
+        if (!isOpen) return button;
+
+        var panel = new StackPanel();
+        panel.Children.Add(button);
+        panel.Children.Add(RunningDetail(item));
+        return panel;
+    }
+
+    Border RunningDetail(RunningWork item)
+    {
+        var body = new StackPanel();
+        if (!string.IsNullOrWhiteSpace(item.Command))
+        {
+            var cmd = new TextBlock
+            {
+                Text = item.Command,
+                FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New"),
+                FontSize = 11.5,
+                Foreground = B("textBrush"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 6),
+            };
+            body.Children.Add(cmd);
+        }
+        var outputText = runningOutputs.TryGetValue(item.Id, out var cached) && !string.IsNullOrEmpty(cached.Text)
+            ? cached.Text
+            : "No output yet.";
+        body.Children.Add(new TextBlock
+        {
+            Text = outputText,
+            FontFamily = new FontFamily("Cascadia Mono, Consolas, Courier New"),
+            FontSize = 11,
+            Foreground = B("mutedBrush"),
+            TextWrapping = TextWrapping.Wrap,
+        });
+        if (FindStartingCall(item) is { } call)
+        {
+            var jump = new Button
+            {
+                Style = S("BareButton"),
+                Margin = new Thickness(0, 6, 0, 0),
+                Content = Text("Show where it started", "textBrush", "Text12"),
+            };
+            AutomationProperties.SetName(jump, $"Show where {item.Name} started");
+            jump.Click += (_, _) => ShowCall(call);
+            body.Children.Add(jump);
+        }
+        return new Border
+        {
+            Margin = new Thickness(18, 2, 0, 6),
+            Padding = new Thickness(8, 6, 8, 6),
+            CornerRadius = new CornerRadius(6),
+            Background = B("terminalBrush"),
+            BorderBrush = B("borderBrush"),
+            BorderThickness = new Thickness(1),
+            Child = body,
+        };
+    }
+
+    ToolCallItem? FindStartingCall(RunningWork item)
+    {
+        foreach (var turn in turns)
+            foreach (var call in turn.Calls)
+            {
+                if (!string.IsNullOrEmpty(item.Id) && call.Id == item.Id) return call;
+                if (!string.IsNullOrEmpty(item.OutputPath) && call.Result is { } res && res.Contains(item.OutputPath, StringComparison.OrdinalIgnoreCase)) return call;
+                if (!string.IsNullOrEmpty(item.Command) && (call.Input.Contains(item.Command, StringComparison.Ordinal) || call.Summary == item.Name)) return call;
+            }
+        return null;
+    }
+
     static FrameworkElement ProviderMark(string? provider)
     {
         FrameworkElement icon = provider switch
@@ -272,6 +451,61 @@ sealed partial class ChatView
             if (IsVisible && !ThreadsWindowMinimized()) ShowThreads();
         }
         finally { readingThreads = false; }
+    }
+
+    async void MaybeReadRunningOutputs(IReadOnlyList<RunningWork> shown)
+    {
+        if (readingOutputs || openRunning.Count == 0) return;
+        var nowUtc = DateTime.UtcNow;
+        if (nowUtc - lastOutputReadUtc < ThreadReadInterval) return;
+        var targets = shown.Where(r => openRunning.Contains(r.Id) && !string.IsNullOrEmpty(r.OutputPath)).ToList();
+        if (targets.Count == 0) return;
+
+        readingOutputs = true;
+        lastOutputReadUtc = nowUtc;
+        var snapshot = new Dictionary<string, OutputTailCache>(runningOutputs, StringComparer.Ordinal);
+        try
+        {
+            var updates = await Task.Run(() => ReadOutputTails(targets, snapshot));
+            if (updates.Count == 0) return;
+            foreach (var (id, cache) in updates) runningOutputs[id] = cache;
+            if (IsVisible && !ThreadsWindowMinimized()) ShowThreads();
+        }
+        finally { readingOutputs = false; }
+    }
+
+    static List<(string Id, OutputTailCache Cache)> ReadOutputTails(List<RunningWork> targets, Dictionary<string, OutputTailCache> snapshot)
+    {
+        var results = new List<(string, OutputTailCache)>();
+        foreach (var item in targets)
+        {
+            try
+            {
+                var file = item.OutputPath!;
+                if (!File.Exists(file)) continue;
+                var info = new FileInfo(file);
+                if (snapshot.TryGetValue(item.Id, out var prev) && prev.File == file && prev.Length == info.Length && prev.LastWriteUtc == info.LastWriteTimeUtc)
+                    continue;
+                using var stream = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+                var len = stream.Length;
+                var startPos = Math.Max(0, len - OutputTailBytes);
+                stream.Seek(startPos, SeekOrigin.Begin);
+                var buf = new byte[(int)(len - startPos)];
+                var read = 0;
+                while (read < buf.Length)
+                {
+                    var n = stream.Read(buf, read, buf.Length - read);
+                    if (n == 0) break;
+                    read += n;
+                }
+                var text = Encoding.UTF8.GetString(buf, 0, read).Replace("\r\n", "\n").TrimEnd('\n');
+                var lines = text.Split('\n');
+                var tail = lines.Length > OutputMaxLines ? string.Join("\n", lines[^OutputMaxLines..]) : text;
+                results.Add((item.Id, new OutputTailCache(file, info.Length, info.LastWriteTimeUtc, tail)));
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        }
+        return results;
     }
 
     static List<(string Id, ThreadActionCache Cache)> ReadThreadTails(

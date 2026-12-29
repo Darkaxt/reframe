@@ -44,6 +44,8 @@ sealed class ChatThread
     public Func<ChatWidth> Width { get; init; } = () => ChatWidth.Comfortable;
     /// <summary>Descendant threads currently at work, in display order.</summary>
     public Func<IReadOnlyList<WorkingThread>> WorkingThreads { get; init; } = () => [];
+    /// <summary>What this thread itself keeps running (shells, monitors, helper agents).</summary>
+    public Func<IReadOnlyList<RunningWork>> RunningWork { get; init; } = () => [];
     /// <summary>Shows a thread as a click in the sidebar does (in this window or the one that already has it).</summary>
     public Action<string> ShowThread { get; init; } = _ => { };
     public Func<bool> ThreadsFolded { get; init; } = () => false;

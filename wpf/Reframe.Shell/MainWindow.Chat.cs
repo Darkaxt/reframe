@@ -108,6 +108,7 @@ public partial class MainWindow
             WrapCode = () => state.Preferences.WrapCode,
             Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
             WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.StatusOf, shell.BackgroundWorkOf),
+            RunningWork = () => shell.RunningWorkOf(sessionId),
             ShowThread = id =>
             {
                 if (!shell.FocusExistingWindow(WindowId, id)) ShowSession(id);

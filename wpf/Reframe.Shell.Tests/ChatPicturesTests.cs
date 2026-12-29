@@ -60,6 +60,8 @@ public class ChatPicturesTests
     [InlineData("opened", 907, 1200, "comfortable")]
     [InlineData("threads", 907, 1000, "comfortable")]
     [InlineData("threads-narrow", 390, 900, "comfortable")]
+    [InlineData("threads-and-running", 907, 1000, "comfortable")]
+    [InlineData("idle-shell", 907, 1000, "comfortable")]
     public void It_can_be_drawn(string name, int width, int height, string column)
     {
         using var file = Transcript();
@@ -68,14 +70,26 @@ public class ChatPicturesTests
             var thread = new ChatThread
             {
                 Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader",
-                Status = () => name == "cards" ? "waiting" : "busy", Model = () => new("Opus 5.6 · medium"), Width = () => ChatWidths.Parse(column),
-                WorkingThreads = () => name.StartsWith("threads", StringComparison.Ordinal) ?
+                Status = () => name == "cards" ? "waiting" : name == "idle-shell" ? "idle" : "busy", Model = () => new("Opus 5.6 · medium"), Width = () => ChatWidths.Parse(column),
+                WorkingThreads = () => name is "threads" or "threads-narrow" ?
                 [
                     new WorkingThread("w1", "Search", "Auditor", "waiting", "anthropic", 500, "c1"),
                     new WorkingThread("w2", "Parser", null, "busy", "chatgpt", 400, "c2"),
                     new WorkingThread("w3", "Builder", null, "background", "anthropic", 300, "c3", "dotnet test", DateTime.UtcNow.AddMinutes(-2)),
                     new WorkingThread("w4", "Reviewer", null, "starting", "gemini", 200, "c4"),
                     new WorkingThread("w5", "Docs", null, "busy", "anthropic", 100, "c5"),
+                ] : name == "threads-and-running" ?
+                [
+                    new WorkingThread("w1", "Search", "Auditor", "waiting", "anthropic", 500, "c1"),
+                    new WorkingThread("w2", "Parser", null, "busy", "chatgpt", 400, "c2"),
+                ] : [],
+                RunningWork = () => name == "threads-and-running" ?
+                [
+                    new RunningWork("r1", RunningKind.Shell, "Run test suite", "dotnet test Reframe.Shell.sln", DateTimeOffset.UtcNow.AddMinutes(-3), null, null),
+                    new RunningWork("r2", RunningKind.Monitor, "Watch CI build", "gh run watch", DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(9), null),
+                ] : name == "idle-shell" ?
+                [
+                    new RunningWork("r1", RunningKind.Shell, "Dev server", "npm run dev", DateTimeOffset.UtcNow.AddMinutes(-4), null, null),
                 ] : [],
             };
             if (name == "cards")

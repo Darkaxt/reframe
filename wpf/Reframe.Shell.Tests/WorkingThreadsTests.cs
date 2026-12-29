@@ -196,4 +196,65 @@ public class WorkingThreadsTests
             finally { window.Close(); }
         });
     }
+
+    [Fact]
+    public void Summary_and_VisibleCombined_include_threads_shells_and_monitors()
+    {
+        var threads = new List<WorkingThread>
+        {
+            new("t1", "Auditor", null, "waiting", "anthropic", 200, "c1"),
+            new("t2", "Builder", null, "busy", "chatgpt", 100, "c2"),
+        };
+        var running = new List<RunningWork>
+        {
+            new("r1", RunningKind.Shell, "dotnet test", "dotnet test --filter Foo", DateTimeOffset.UtcNow.AddMinutes(-2), null, null),
+            new("r2", RunningKind.Monitor, "Watch CI", "gh run watch", DateTimeOffset.UtcNow.AddMinutes(-1), DateTimeOffset.UtcNow.AddMinutes(5), null),
+            new("r3", RunningKind.Agent, "Helper", "Check logs", DateTimeOffset.UtcNow.AddSeconds(-30), null, null),
+        };
+        Assert.Equal("2 threads at work, 1 needs you, 1 shell, 1 monitor, 1 agent", WorkingThreads.Summary(threads, running));
+        var (shownT, shownR, hidden) = WorkingThreads.VisibleCombined(threads, running, showAll: false);
+        Assert.Equal(2, shownT.Count);
+        Assert.Equal(2, shownR.Count);
+        Assert.Equal(1, hidden);
+        Assert.Equal("1 shell", WorkingThreads.Summary([], [running[0]]));
+    }
+
+    [Fact]
+    public void ChatView_opens_running_shell_in_place_reads_output_and_shows_when_thread_is_idle()
+    {
+        using var mgrFile = new SyntheticTranscript().You("u1", "Start server").Runs("call-1", "npm start", "Starts server").Ends("call-1", "started");
+        var outFile = Path.Combine(Path.GetTempPath(), $"reframe-running-{Guid.NewGuid():N}.log");
+        File.WriteAllText(outFile, "line 1\nServer listening on 3000\n");
+        try
+        {
+            WpfThread.Run(() =>
+            {
+                var running = new List<RunningWork>
+                {
+                    new("call-1", RunningKind.Shell, "Dev server", "npm start --port 3000", DateTimeOffset.UtcNow.AddMinutes(-1), null, outFile),
+                };
+                var thread = new ChatThread
+                {
+                    Id = "mgr",
+                    Drafts = WpfThread.Drafts(),
+                    Conversation = () => "conv-mgr",
+                    Status = () => "idle",
+                    RunningWork = () => running,
+                };
+                var (view, window) = WpfThread.Chat(mgrFile.File, width: 900, height: 800, thread: thread);
+                using (window)
+                {
+                    view.ThreadsChanged();
+                    view.UpdateLayout();
+                    var rowBtn = WpfThread.All<Button>(view).FirstOrDefault(b => AutomationProperties.GetName(b).StartsWith("Shell, Dev server", StringComparison.Ordinal));
+                    Assert.NotNull(rowBtn);
+                    rowBtn!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                    WpfThread.Until(() => WpfThread.All<TextBlock>(view).Any(t => t.Text.Contains("Server listening on 3000", StringComparison.Ordinal)));
+                    Assert.Contains(WpfThread.All<TextBlock>(view), t => t.Text.Contains("npm start --port 3000", StringComparison.Ordinal));
+                    Assert.Contains(WpfThread.All<Button>(view), b => AutomationProperties.GetName(b).Contains("Show where Dev server started", StringComparison.Ordinal));
+                }
+            });
+        }
+        finally { if (File.Exists(outFile)) File.Delete(outFile); }
+    }
 }

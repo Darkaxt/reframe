@@ -111,12 +111,55 @@ public static class WorkingThreads
         return (threads.Take(MaxVisible).ToList(), threads.Count - MaxVisible);
     }
 
-    public static string Summary(IReadOnlyList<WorkingThread> threads)
+    /// <summary>Combined limit of four lines for threads and the thread's own running work together; threads (needs-you first) come before own work.</summary>
+    public static (IReadOnlyList<WorkingThread> Threads, IReadOnlyList<RunningWork> Running, int Hidden) VisibleCombined(
+        IReadOnlyList<WorkingThread> threads, IReadOnlyList<RunningWork> running, bool showAll)
     {
-        var count = threads.Count;
-        var waiting = threads.Count(t => t.Status == "waiting");
-        var head = count == 1 ? "1 thread at work" : $"{count} threads at work";
-        return waiting > 0 ? $"{head}, {waiting} needs you" : head;
+        var total = threads.Count + running.Count;
+        if (showAll || total <= MaxVisible) return (threads, running, 0);
+        var shownThreads = threads.Take(MaxVisible).ToList();
+        var rem = MaxVisible - shownThreads.Count;
+        var shownRunning = rem > 0 ? running.Take(rem).ToList() : [];
+        return (shownThreads, shownRunning, total - MaxVisible);
+    }
+
+    public static string KindWord(RunningKind kind) => kind switch
+    {
+        RunningKind.Shell => "Shell",
+        RunningKind.Monitor => "Monitor",
+        RunningKind.Agent => "Agent",
+        _ => "Running",
+    };
+
+    public static string Summary(IReadOnlyList<WorkingThread> threads, IReadOnlyList<RunningWork>? running = null)
+    {
+        var parts = new List<string>();
+        if (threads.Count > 0)
+        {
+            var waiting = threads.Count(t => t.Status == "waiting");
+            var head = threads.Count == 1 ? "1 thread at work" : $"{threads.Count} threads at work";
+            parts.Add(waiting > 0 ? $"{head}, {waiting} needs you" : head);
+        }
+        if (running is { Count: > 0 })
+        {
+            var shells = running.Count(r => r.Kind == RunningKind.Shell);
+            var monitors = running.Count(r => r.Kind == RunningKind.Monitor);
+            var agents = running.Count(r => r.Kind == RunningKind.Agent);
+            var other = running.Count - shells - monitors - agents;
+            if (shells > 0) parts.Add(shells == 1 ? "1 shell" : $"{shells} shells");
+            if (monitors > 0) parts.Add(monitors == 1 ? "1 monitor" : $"{monitors} monitors");
+            if (agents > 0) parts.Add(agents == 1 ? "1 agent" : $"{agents} agents");
+            if (other > 0) parts.Add(other == 1 ? "1 task" : $"{other} tasks");
+        }
+        return string.Join(", ", parts);
+    }
+
+    public static string AccessibleName(RunningWork work, string? duration, string? until)
+    {
+        var parts = new List<string> { KindWord(work.Kind), work.Name };
+        if (!string.IsNullOrEmpty(duration)) parts.Add(duration);
+        if (!string.IsNullOrEmpty(until)) parts.Add(until);
+        return string.Join(", ", parts);
     }
 
     public static string Verb(ToolCallItem call) => (call.Name switch
