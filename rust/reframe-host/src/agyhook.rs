@@ -321,6 +321,13 @@ mod tests {
     }
 
     #[test]
+    fn a_command_tells_how_long_agy_waits_for_it() {
+        let mut input = fixture_hook("PreToolUse.json");
+        input["toolCall"]["args"]["WaitMsBeforeAsync"] = json!(5000);
+        assert_eq!(guard_payload(&input).unwrap()["wait_ms"], 5000);
+    }
+
+    #[test]
     fn agy_sub_conversation_fixture_is_filtered_by_its_first_line() {
         let mut input = fixture_hook("SessionStart.json");
         let file = Path::new(AGY_FIXTURES)
