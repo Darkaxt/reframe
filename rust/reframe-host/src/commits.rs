@@ -11,6 +11,7 @@ mod patch;
 mod places;
 mod record;
 mod share;
+mod shell;
 mod track;
 
 #[cfg(test)]

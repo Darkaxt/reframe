@@ -124,7 +124,7 @@ fn cut(text: &str) -> &str {
 
 /// The words of a command of Bash or PowerShell, without quotes. A quoted text with spaces is a path or a command of its
 /// own: both are given.
-pub(super) fn split(text: &str, words: &mut Vec<String>, nested: bool) {
+fn split(text: &str, words: &mut Vec<String>, nested: bool) {
     let mut word = String::new();
     let mut quote = None;
     let mut quoted = false;

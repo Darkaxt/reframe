@@ -99,6 +99,8 @@ pub(crate) struct Author {
     pub conversation: String,
     /// An inner agent of the thread ran the command.
     pub inner: bool,
+    /// Its command names a git operation that makes commits.
+    pub named: bool,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -138,7 +140,8 @@ fn file(profile: &Path) -> PathBuf {
     profile.join(FILE)
 }
 
-/// The record, oldest first. A commit that two hosts wrote down for a thread of theirs each has both.
+/// The record, oldest first. A commit that two hosts wrote down for a thread of theirs each has both, unless only one of
+/// them named the operation.
 pub(crate) fn read(profile: &Path) -> io::Result<Vec<Entry>> {
     let bytes = match std::fs::read(file(profile)) {
         Ok(bytes) => bytes,
@@ -157,6 +160,11 @@ pub(crate) fn read(profile: &Path) -> io::Result<Vec<Entry>> {
                 at.insert(entry.commit.clone(), entries.len());
                 entries.push(entry);
             }
+        }
+    }
+    for entry in &mut entries {
+        if entry.threads.iter().filter(|author| author.named).count() == 1 {
+            entry.threads.retain(|author| author.named);
         }
     }
     Ok(entries)
@@ -241,6 +249,13 @@ mod tests {
         assert_eq!(entries.len(), 80);
         let both = entries.iter().find(|e| e.commit == "a0").unwrap();
         assert_eq!((both.threads.len(), both.author()), (2, None));
+        // The other host's thread only ran something there.
+        let mut made = entry("a1", "c", 1_000);
+        made.threads[0].named = true;
+        append(&profile.0, &made, 1_000).unwrap();
+        let decided = read(&profile.0).unwrap();
+        let decided = decided.iter().find(|e| e.commit == "a1").unwrap();
+        assert_eq!(decided.threads, made.threads);
         assert!(entries
             .iter()
             .filter(|e| e.commit != "a0")

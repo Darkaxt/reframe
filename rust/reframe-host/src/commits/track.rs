@@ -2,7 +2,8 @@
 //!
 //! One thread of the host does it all, in the order the hooks came, so no hook waits for a file or for git. A checkout's log
 //! is read when a command ends and when its thread is heard of while it goes on. A commit is a command's when the command
-//! ran in its second and has the checkout in its folder or text. An ended command has seen its checkouts' logs, so a later
+//! ran in its second and has the checkout in its folder or text. Of several, the one that names a git
+//! operation that commits made it: the others may only wait or look there. An ended command has seen its checkouts' logs, so a later
 //! line there is not its own.
 
 use std::collections::{HashMap, HashSet};
@@ -12,9 +13,9 @@ use std::sync::Arc;
 
 use super::log::{self, Made};
 use super::measure::{measure, Measured};
-use super::places::{checkouts, plain, split, Checkout};
+use super::places::{checkouts, plain, Checkout};
 use super::record::{self, Author, Entry, Operation};
-use super::{note, Notes};
+use super::{note, shell, Notes};
 use crate::audit::{self, field};
 use crate::thread_facts::resolve_role;
 
@@ -72,6 +73,8 @@ struct Run {
     started: Started,
     /// Its background task's id.
     task: Option<String>,
+    /// Its text names a git operation that makes commits.
+    commits: bool,
     /// Its text has a squash merge whose commit was not seen yet.
     squash: bool,
     checkouts: Vec<String>,
@@ -120,7 +123,8 @@ impl Tracker {
             What::Started(started) => {
                 self.runs.retain(|run| run.start_ms > at_ms - LONGEST_MS);
                 let mut run = Run {
-                    squash: squashes(&started.command),
+                    commits: shell::commits(&started.command),
+                    squash: shell::squashes(&started.command),
                     thread,
                     start_ms: at_ms,
                     end_ms: None,
@@ -223,22 +227,34 @@ impl Tracker {
             if runs.is_empty() {
                 continue;
             }
+            let named: HashSet<&str> = runs.iter().filter(|r| r.commits).map(|r| r.thread.as_str()).collect();
+            if named.len() == 1 {
+                runs.retain(|run| run.commits);
+            }
             if made.operation == Operation::Commit {
                 let said = runs.iter_mut().find(|run| run.squash).map(|run| run.squash = false);
                 if self.squashed.remove(key) || said.is_some() {
                     made.operation = Operation::Squash;
                 }
             }
-            let mut by: Vec<(String, bool)> = Vec::new();
+            let mut by: Vec<Author> = Vec::new();
             for run in &runs {
-                match by.iter_mut().find(|(thread, _)| *thread == run.thread) {
-                    Some((_, inner)) => *inner &= run.started.inner,
-                    None => by.push((run.thread.clone(), run.started.inner)),
+                match by.iter_mut().find(|author| author.thread == run.thread) {
+                    Some(author) => {
+                        author.inner &= run.started.inner;
+                        author.named |= run.commits;
+                    }
+                    None => by.push(Author {
+                        thread: run.thread.clone(),
+                        inner: run.started.inner,
+                        named: run.commits,
+                        ..Author::default()
+                    }),
                 }
             }
             self.seen.insert(made.commit.clone());
             let known = known.get_or_insert_with(|| record::read(&self.profile).unwrap_or_default());
-            self.write(&checkout, made, &by, known, now_ms, gone);
+            self.write(&checkout, made, by, known, now_ms, gone);
         }
         if checkout.git.join("SQUASH_MSG").exists() {
             self.squashed.insert(key.to_owned());
@@ -249,7 +265,7 @@ impl Tracker {
         &self,
         checkout: &Checkout,
         made: Made,
-        by: &[(String, bool)],
+        by: Vec<Author>,
         known: &mut Vec<Entry>,
         now_ms: i64,
         gone: &mut HashSet<String>,
@@ -277,10 +293,7 @@ impl Tracker {
             replaces: (made.operation == Operation::Amend).then_some(made.before),
             source: None,
             patch,
-            threads: by
-                .iter()
-                .map(|(thread, inner)| self.author(&threads, thread, *inner))
-                .collect(),
+            threads: by.into_iter().map(|author| self.author(&threads, author)).collect(),
             lines,
         };
         if entry.operation.is_copy() {
@@ -306,12 +319,13 @@ impl Tracker {
         known.push(entry);
     }
 
-    fn author(&self, threads: &[serde_json::Value], id: &str, inner: bool) -> Author {
+    /// Fills in the thread as the list has it now.
+    fn author(&self, threads: &[serde_json::Value], seen: Author) -> Author {
+        let id = seen.thread.as_str();
         let who = resolve_role(&self.profile, threads, id);
         let me = threads.iter().find(|t| field(t, "id") == id);
         let get = |key: &str| me.map(|t| field(t, key)).unwrap_or_default().to_owned();
         Author {
-            thread: id.to_owned(),
             name: get("name"),
             role: who.role.label().to_owned(),
             opener: get("openedBy"),
@@ -322,45 +336,7 @@ impl Tracker {
                 .unwrap_or_default(),
             provider: who.provider,
             conversation: who.conversation_id.unwrap_or_default(),
-            inner,
-        }
-    }
-}
-
-/// Whether the command has a `git merge --squash`: git's log calls its commit an ordinary one.
-fn squashes(command: &str) -> bool {
-    if !command.contains("--squash") {
-        return false;
-    }
-    let mut words = Vec::new();
-    split(command, &mut words, true);
-    let (mut git, mut merge) = (false, false);
-    words.iter().any(|word| {
-        match word.rsplit(['/', '\\']).next().unwrap_or_default() {
-            "git" | "git.exe" => (git, merge) = (true, false),
-            "gh" | "gh.exe" => (git, merge) = (false, false),
-            "merge" => merge = git,
-            "--squash" => return merge,
-            _ => {}
-        }
-        false
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_squash_merge_is_seen_in_the_command() {
-        for (command, expected) in [
-            ("git merge --squash topic && git commit -m x", true),
-            ("cd a && git -C b merge topic --squash", true),
-            ("gh pr merge 5 --squash", false),
-            ("git status; gh pr merge 5 --squash", false),
-            ("git merge topic", false),
-        ] {
-            assert_eq!(squashes(command), expected, "{command}");
+            ..seen
         }
     }
 }

@@ -176,6 +176,7 @@ fn a_commit_is_written_down_with_its_thread_although_its_worktree_is_gone() {
         provider: "gemini".into(),
         conversation: "c-w".into(),
         inner: true,
+        named: true,
     };
     assert_eq!(entry.threads, [author]);
     let kept = std::fs::read_to_string(host.profile.0.join("commits.jsonl")).unwrap();
@@ -216,6 +217,30 @@ fn a_commit_two_threads_may_have_made_is_not_known() {
         repo.commit("three");
     });
     assert_eq!(thread_of(&host.last()), Some("w"));
+}
+
+#[test]
+fn a_command_that_names_the_operation_counts_before_one_that_waits_there() {
+    let (host, repo) = (Host::new(), Folder::repository());
+    let here = |rest: &str| format!("cd {} && {rest}", repo.text());
+    let mut number = 0;
+    let mut made_by = |first: &str, second: &str| {
+        host.starts("m", "1", &here(first));
+        host.starts("w", "1", &here(second));
+        number += 1;
+        repo.write("a.rs", &format!("{number}\n"));
+        repo.commit("x");
+        host.ends("m", "1");
+        host.ends("w", "1");
+        let threads = host.last().threads.into_iter().map(|a| a.thread);
+        threads.collect::<Vec<_>>()
+    };
+    let wait = "while sleep 9; do git log -1; git status; grep 'git commit' a; done";
+    assert_eq!(made_by(wait, "git add -A && git commit -qm x"), ["w"]);
+    assert_eq!(made_by("git merge topic", "git commit -m x"), ["m", "w"]);
+    assert_eq!(made_by("./wait.sh", "./all.sh"), ["m", "w"]);
+    assert_eq!(made_by("git status", "git log"), ["m", "w"]);
+    assert!(!host.commits.has_note("m"), "none is known to be the manager's");
 }
 
 #[test]
