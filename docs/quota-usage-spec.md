@@ -19,7 +19,8 @@ use gets a ledger of its own.
   output tokens. A request counts once, however many lines it takes (the last line of a message id has its figures).
 - **U2** Claude and ChatGPT threads: from the transcript, its moved `history/history.jsonl` and every transcript under
   `<session id>/subagents/` (counted for the thread they belong to). `<synthetic>` models are left out. A conversation counts once wherever its files are: a thread
-  moved to another folder keeps one set of figures, and what a fork copied from its original is not counted again.
+  moved to another folder keeps one set of figures, and what a fork copied from its original is not counted again. The mark on a copied
+  line (`forkedFrom`) tells it; forks Reframe made before .264 have none, so their copied requests of the last 8 days count twice in the first reading.
 - **U3** Gemini threads: from agy's conversation database `<agy home>/conversations/<conversation id>.db`, opened read only.
   `steps.metadata` is a protobuf: field 1.1 is the time (unix seconds); field 9 the request's use: 9.1 the model's number, 9.2
   new input, 9.3 output, 9.5 cached input. The model's name is field 1.19 of `gen_metadata.data` (its number: 1.4.1). A step without
@@ -33,7 +34,9 @@ use gets a ledger of its own.
   the deletion then goes on). Everything else is brought up to date when the page asks. No polling, no watcher.
 - **U6** The first time, the last 8 days are read in the background at background priority; the answer says so meanwhile. 35 days
   are kept, in one file in the profile, written whole through a temporary file. Two hosts at once never lose each
-  other's figures: the later reading of a file wins. A failed write is tried again. A damaged file is started again, not an error; one that cannot be
+  other's figures: the later reading of a file wins, and a host writes only what it read itself since its last
+  good write, never old figures it still holds in memory. A failed write is tried again after a minute, whoever asked for it, and nothing read is
+  dropped meanwhile. A damaged file is started again, not an error; one that cannot be
   read just now is not taken for damaged.
 - **U7** The quota's own readings are kept: each change of a window's used share, with its time and reset, for 35 days, in the
   store the readings are already in (`usage.rs`). A reset is a reset time more than an
@@ -48,7 +51,8 @@ use gets a ledger of its own.
   figure is called an estimate wherever it is shown. A model without a known price counts as its provider's regular
   top model, and the answer names it.
 - **U10** Without a reading for a window there is no percentage, only tokens. Never a zero or a guess. Use after a window's end and before the
-  next one's start has none either. A figure that covers only a part of its hours says so ("at least 12%").
+  next one's start has none either. A figure that covers only a part of its hours says so ("at least 12%"), rounded down, and
+  "more than 0%" below one percent.
 
 **The page (WPF)**
 
