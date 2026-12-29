@@ -61,3 +61,120 @@ fn load_quota_readings_maps_all_three_weekly_windows() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn rfc3339_utc(unix_sec: i64) -> String {
+    // Civil date from days since 1970-01-01 (Howard Hinnant's algorithm).
+    let days = unix_sec.div_euclid(86_400);
+    let secs = unix_sec.rem_euclid(86_400);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    let h = secs / 3600;
+    let min = (secs % 3600) / 60;
+    let s = secs % 60;
+    format!("{y:04}-{m:02}-{d:02}T{h:02}:{min:02}:{s:02}Z")
+}
+
+#[test]
+fn round3_879_rename_replaced_file_detected_by_windows_file_identity() {
+    use reframe_transcripts::usage_ledger::store::Ledger;
+    use reframe_transcripts::usage_ledger::{now_unix_sec, LedgerConfig};
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("reframe-host-r3-879-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let proj = dir.join("projects").join("p1");
+    std::fs::create_dir_all(&proj).unwrap();
+
+    let now_sec = now_unix_sec();
+    let hour_now = now_sec.div_euclid(3600) * 3600;
+    let hour_10 = hour_now - 7200;
+    let hour_11 = hour_now - 3600;
+
+    let pad = format!(r#"{{"type":"user","text":"{}"}}"#, "x".repeat(2048));
+    let asst = |ts_sec: i64, id: &str, inp: u64, out: u64| {
+        format!(
+            r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"{id}","model":"claude-opus-5-6","usage":{{"input_tokens":{inp},"output_tokens":{out}}}}}}}"#,
+            rfc3339_utc(ts_sec)
+        )
+    };
+
+    let tx = proj.join("rep-1.jsonl");
+    let v1 = format!(
+        "{pad}\n{}\n{pad}\n{}\n{pad}\n",
+        asst(hour_10 + 600, "m1", 100, 10),
+        asst(hour_11 + 600, "m2", 50, 5),
+    );
+    std::fs::write(&tx, &v1).unwrap();
+
+    let ledger_file = dir.join("quota-usage.json");
+    let ul = new_ledger(dir.clone(), dir.join("quota.json"));
+    ul.configure(LedgerConfig {
+        ledger_file: ledger_file.clone(),
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.clone(),
+        }],
+        agy_home: None,
+    });
+
+    for _ in 0..80 {
+        let v = ul.query_usage(
+            24,
+            &ProviderQuotaReadings::default(),
+            &ThreadsSnapshot::default(),
+            now_sec,
+        );
+        if !v["filling"].as_bool().unwrap_or(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    let disk1 = Ledger::load(&ledger_file).unwrap();
+    let entry1 = &disk1.files["rep-1"];
+    assert_ne!(entry1.volume_serial, 0);
+    assert_ne!(entry1.file_index, 0);
+    assert_eq!(entry1.buckets[&hour_10.to_string()]["claude-opus-5-6"].input, 100);
+    assert_eq!(entry1.buckets[&hour_11.to_string()]["claude-opus-5-6"].input, 50);
+
+    // Auditor's case (#879): same 2 KiB pads at start, between, and at prev.size; middle 100 -> 777 (same width),
+    // plus a new 11:20 request appended; swapped in by fs::rename over the transcript.
+    let tmp = proj.join("rep-1.jsonl.new");
+    let v2 = format!(
+        "{pad}\n{}\n{pad}\n{}\n{pad}\n{}\n",
+        asst(hour_10 + 600, "m1", 777, 10),
+        asst(hour_11 + 600, "m2", 50, 5),
+        asst(hour_11 + 1200, "m3", 25, 2),
+    );
+    std::fs::write(&tmp, &v2).unwrap();
+    std::fs::rename(&tmp, &tx).unwrap();
+
+    let _ = ul.query_usage(
+        24,
+        &ProviderQuotaReadings::default(),
+        &ThreadsSnapshot::default(),
+        now_sec,
+    );
+    let disk2 = Ledger::load(&ledger_file).unwrap();
+    let entry2 = &disk2.files["rep-1"];
+    assert_ne!(
+        (entry1.volume_serial, entry1.file_index),
+        (entry2.volume_serial, entry2.file_index)
+    );
+    assert_eq!(
+        entry2.buckets[&hour_10.to_string()]["claude-opus-5-6"].input,
+        777,
+        "renamed replacement file must trigger full rescan from default_cutoff"
+    );
+    assert_eq!(entry2.buckets[&hour_11.to_string()]["claude-opus-5-6"].input, 75);
+
+    ul.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}

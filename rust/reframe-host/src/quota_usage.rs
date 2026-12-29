@@ -44,6 +44,7 @@ pub fn new_ledger(profile_dir: PathBuf, quota_file: PathBuf) -> UsageLedger {
             reframe_conpty::background_thread();
         },
     )
+    .with_file_identity(reframe_conpty::file_identity)
 }
 
 /// Parses `overview.usage { hours }` (1..=840, default 24).

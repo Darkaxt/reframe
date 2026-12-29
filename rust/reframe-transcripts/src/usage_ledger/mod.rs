@@ -16,12 +16,15 @@ mod audit_tests;
 #[cfg(test)]
 mod round2_tests;
 #[cfg(test)]
+mod round3_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs::File;
 use std::io;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -132,6 +135,9 @@ struct Inner {
     threads_loader: Arc<dyn Fn() -> ThreadsSnapshot + Send + Sync>,
     quota_loader: Arc<dyn Fn() -> ProviderQuotaReadings + Send + Sync>,
     clock: Arc<dyn Fn() -> i64 + Send + Sync>,
+    /// Guarantees readings produced by this host are strictly increasing even within the same millisecond (#880).
+    last_ts_ms: AtomicI64,
+    file_identity: fn(&File) -> (u32, u64),
     on_start: fn(),
     retry_backoff: Duration,
     worker_passes: AtomicU64,
@@ -176,10 +182,35 @@ impl UsageLedger {
                 threads_loader,
                 quota_loader,
                 clock: Arc::new(now_unix_ms),
+                last_ts_ms: AtomicI64::new(i64::MIN),
+                file_identity: |_| (0, 0),
                 on_start,
                 retry_backoff: SAVE_RETRY_BACKOFF,
                 worker_passes: AtomicU64::new(0),
             }),
+        }
+    }
+
+    /// Configures a platform file-identity reader (e.g. `GetFileInformationByHandle` on Windows, #879).
+    pub fn with_file_identity(mut self, file_identity: fn(&File) -> (u32, u64)) -> Self {
+        Arc::get_mut(&mut self.inner).expect("unique").file_identity = file_identity;
+        self
+    }
+
+    /// Returns a strictly increasing timestamp for this host, at least the current clock reading (#880).
+    fn next_ts_ms(&self) -> i64 {
+        let now = (self.inner.clock)();
+        let mut prev = self.inner.last_ts_ms.load(Ordering::Relaxed);
+        loop {
+            let next = now.max(prev.saturating_add(1));
+            match self
+                .inner
+                .last_ts_ms
+                .compare_exchange_weak(prev, next, Ordering::Relaxed, Ordering::Relaxed)
+            {
+                Ok(_) => return next,
+                Err(actual) => prev = actual,
+            }
         }
     }
 
@@ -204,17 +235,53 @@ impl UsageLedger {
         self.inner.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Configures the ledger file and homes. Loads the existing ledger and, if the initial 8-day fill has not
-    /// completed yet, starts it in the background at background priority (U6).
+    /// Configures the ledger file and homes. Same `ledger_file` with updated homes preserves `saved`, `pending`,
+    /// `pending_sessions` and `retry_after`; switching to a different `ledger_file` flushes pending work of the old
+    /// ledger first outside the state lock (#899), then loads the new ledger and starts the 8-day fill if needed (U6).
     pub fn configure(&self, config: LedgerConfig) {
+        let old_to_flush = {
+            let mut state = self.lock();
+            if state.config.as_ref() == Some(&config) {
+                return;
+            }
+            if state
+                .config
+                .as_ref()
+                .is_some_and(|c| c.ledger_file == config.ledger_file)
+            {
+                state.config = Some(config);
+                self.inner.wake.notify_all();
+                return;
+            }
+            match state.config.clone() {
+                Some(old_cfg) if !state.pending.is_empty() => Some(old_cfg),
+                _ => None,
+            }
+        };
+        if let Some(old_cfg) = old_to_flush {
+            let now_sec = (self.inner.clock)().div_euclid(1000);
+            if let Err(err) = self.commit_delta(&old_cfg, PendingDelta::default(), now_sec) {
+                eprintln!("quota-usage: failed to flush previous ledger before switching: {err}");
+            }
+        }
+        let loaded = Ledger::load(&config.ledger_file).unwrap_or_default();
         let mut state = self.lock();
         if state.config.as_ref() == Some(&config) {
             return;
         }
-        let loaded = Ledger::load(&config.ledger_file).unwrap_or_default();
+        if state
+            .config
+            .as_ref()
+            .is_some_and(|c| c.ledger_file == config.ledger_file)
+        {
+            state.config = Some(config);
+            self.inner.wake.notify_all();
+            return;
+        }
         state.filling = !loaded.initial_fill_complete;
         state.saved = loaded;
         state.pending = PendingDelta::default();
+        state.pending_sessions.clear();
         state.retry_after = None;
         state.early_session = false;
         state.config = Some(config);
@@ -245,6 +312,10 @@ impl UsageLedger {
 
     /// Synchronously reads and durably saves one conversation's usage (`overview.capture`, U5, #884).
     /// Never holds the state lock during file I/O so captures never wait for the first fill.
+    /// Because each file's `updated_at_ms` is taken right before reading that file, if `apply_delta` refuses an entry
+    /// on disk because disk already holds a later reading, that on-disk reading saw a later state of the file, so
+    /// returning `Ok(true)` (`saved: true`) stays right (#880). Returns `Err` if the ledger file changed mid-capture
+    /// (#899) or if any transcript could not be read or the ledger could not be written.
     pub fn capture_session(
         &self,
         session_id: &str,
@@ -262,7 +333,7 @@ impl UsageLedger {
         let now_sec = now_ms.div_euclid(1000);
         let boundaries = readings.all_boundaries(now_sec);
         let (delta, read_error, _) =
-            self.scan_sessions(&cfg, &base, &[session_id.to_owned()], &boundaries, threads, now_ms);
+            self.scan_sessions(&cfg, &base, &[session_id.to_owned()], &boundaries, threads, now_sec);
         self.commit_delta(&cfg, delta, now_sec)?;
         if let Some(err) = read_error {
             return Err(err);
@@ -295,8 +366,7 @@ impl UsageLedger {
         let (ledger, live_main) = match config {
             Some(cfg) => {
                 let boundaries = readings.all_boundaries(now_sec);
-                let scan_started_ms = (self.inner.clock)();
-                let delta = self.scan_all(&cfg, &base, &boundaries, threads, scan_started_ms, now_sec, false);
+                let delta = self.scan_all(&cfg, &base, &boundaries, threads, now_sec, false);
                 let _ = self.commit_delta(&cfg, delta, now_sec);
                 let effective = self.lock().effective_ledger();
                 (effective, live_main_sessions(&cfg))
@@ -308,19 +378,27 @@ impl UsageLedger {
 
     /// Merges `pass_delta` into `state.pending`, then serializes the disk flush under `self.inner.flush` (never
     /// holding `state` during file I/O) so `state.saved` never regresses across concurrent commits (#899).
+    /// Compares `ledger_file` only (home updates on the same ledger file do not discard pending work); returns `Err`
+    /// if `ledger_file` changed before the delta was written so callers like `capture_session` never report `saved: true`.
     fn commit_delta(&self, cfg: &LedgerConfig, pass_delta: PendingDelta, now_sec: i64) -> io::Result<()> {
-        if !pass_delta.is_empty() {
+        let same_file = |s: &State| s.config.as_ref().is_some_and(|c| c.ledger_file == cfg.ledger_file);
+        {
             let mut state = self.lock();
-            if state.config.as_ref() != Some(cfg) {
-                return Ok(());
+            if !same_file(&state) {
+                return Err(io::Error::other("ledger file changed"));
             }
-            state.pending.merge_from(pass_delta);
+            if !pass_delta.is_empty() {
+                state.pending.merge_from(pass_delta);
+            }
         }
 
         let _flush = self.inner.flush.lock().unwrap_or_else(|e| e.into_inner());
         let (to_flush, fallback) = {
             let state = self.lock();
-            if state.config.as_ref() != Some(cfg) || state.pending.is_empty() {
+            if !same_file(&state) {
+                return Err(io::Error::other("ledger file changed"));
+            }
+            if state.pending.is_empty() {
                 return Ok(());
             }
             (state.pending.clone(), state.saved.clone())
@@ -329,7 +407,7 @@ impl UsageLedger {
         match update_ledger_delta(&cfg.ledger_file, now_sec, &to_flush, &fallback) {
             Ok(disk_saved) => {
                 let mut state = self.lock();
-                if state.config.as_ref() == Some(cfg) {
+                if same_file(&state) {
                     state.saved = disk_saved;
                     state.pending.remove_flushed(&to_flush);
                     if to_flush.initial_fill_complete {
@@ -343,7 +421,7 @@ impl UsageLedger {
             }
             Err(err) => {
                 let mut state = self.lock();
-                if state.config.as_ref() == Some(cfg) {
+                if same_file(&state) {
                     state.retry_after = Some(Instant::now() + self.inner.retry_backoff);
                     self.inner.wake.notify_all();
                 }
@@ -398,15 +476,15 @@ impl UsageLedger {
             let boundaries = (self.inner.quota_loader)().all_boundaries(now_sec);
 
             if do_fill {
-                let delta = self.scan_all(&cfg, &base, &boundaries, &threads, now_ms, now_sec, true);
+                let delta = self.scan_all(&cfg, &base, &boundaries, &threads, now_sec, true);
                 let _ = self.commit_delta(&cfg, delta, now_sec);
             } else if !sessions.is_empty() {
                 let (delta, read_err, failed_sessions) =
-                    self.scan_sessions(&cfg, &base, &sessions, &boundaries, &threads, now_ms);
+                    self.scan_sessions(&cfg, &base, &sessions, &boundaries, &threads, now_sec);
                 let _ = self.commit_delta(&cfg, delta, now_sec);
                 if !failed_sessions.is_empty() || read_err.is_some() {
                     let mut state = self.lock();
-                    if state.config.as_ref() == Some(&cfg) {
+                    if state.config.as_ref().is_some_and(|c| c.ledger_file == cfg.ledger_file) {
                         for sid in failed_sessions {
                             state.pending_sessions.insert(sid);
                         }
@@ -421,19 +499,18 @@ impl UsageLedger {
     }
 
     /// Scans all Claude/ChatGPT and Gemini files against `base`, returning ONLY the changed files/threads delta.
-    #[allow(clippy::too_many_arguments)]
     fn scan_all(
         &self,
         cfg: &LedgerConfig,
         base: &Ledger,
         boundaries: &[i64],
         threads: &ThreadsSnapshot,
-        scan_started_ms: i64,
         now_sec: i64,
         mark_initial_complete: bool,
     ) -> PendingDelta {
         let mut delta = PendingDelta::default();
         let default_cutoff = (now_sec - INITIAL_FILL_SECS).div_euclid(3600) * 3600;
+        let next_ts = || self.next_ts_ms();
 
         for file in dedup_claude_files(list_claude_files(&cfg.homes)) {
             let _ = refresh_claude_file(
@@ -443,7 +520,8 @@ impl UsageLedger {
                 default_cutoff,
                 boundaries,
                 threads,
-                scan_started_ms,
+                self.inner.file_identity,
+                &next_ts,
             );
         }
         if let Some(agy_home) = &cfg.agy_home {
@@ -457,11 +535,11 @@ impl UsageLedger {
                     default_cutoff,
                     boundaries,
                     threads,
-                    scan_started_ms,
+                    &next_ts,
                 );
             }
         }
-        collect_thread_name_updates(base, &mut delta, threads, scan_started_ms);
+        collect_thread_name_updates(base, &mut delta, threads, &next_ts);
         if mark_initial_complete && !base.initial_fill_complete {
             delta.initial_fill_complete = true;
         }
@@ -476,14 +554,14 @@ impl UsageLedger {
         sessions: &[String],
         boundaries: &[i64],
         threads: &ThreadsSnapshot,
-        scan_started_ms: i64,
+        now_sec: i64,
     ) -> (PendingDelta, Option<io::Error>, Vec<String>) {
-        let now_sec = scan_started_ms.div_euclid(1000);
         let wanted: BTreeSet<&str> = sessions.iter().map(String::as_str).collect();
         let mut delta = PendingDelta::default();
         let mut read_error: Option<io::Error> = None;
         let mut failed_sessions: Vec<String> = Vec::new();
         let default_cutoff = (now_sec - INITIAL_FILL_SECS).div_euclid(3600) * 3600;
+        let next_ts = || self.next_ts_ms();
 
         for file in dedup_claude_files(list_claude_files(&cfg.homes)) {
             if !wanted.contains(file.session_id.as_str()) {
@@ -496,7 +574,8 @@ impl UsageLedger {
                 default_cutoff,
                 boundaries,
                 threads,
-                scan_started_ms,
+                self.inner.file_identity,
+                &next_ts,
             ) {
                 if read_error.is_none() {
                     read_error = Some(e);
@@ -519,7 +598,7 @@ impl UsageLedger {
                     default_cutoff,
                     boundaries,
                     threads,
-                    scan_started_ms,
+                    &next_ts,
                 ) {
                     if read_error.is_none() {
                         read_error = Some(e);
@@ -530,21 +609,25 @@ impl UsageLedger {
         }
         for sid in sessions {
             if let Some(tm) = threads.threads.get(sid) {
+                if tm.name.is_none() && tm.provider.is_none() {
+                    continue;
+                }
                 let current = base.threads.get(sid);
-                let needs_update = current.is_none_or(|rec| {
-                    scan_started_ms > rec.updated_at_ms
-                        && ((tm.name.is_some() && rec.name != tm.name)
-                            || (tm.provider.is_some() && rec.provider != tm.provider))
+                let changed = current.is_none_or(|rec| {
+                    (tm.name.is_some() && rec.name != tm.name) || (tm.provider.is_some() && rec.provider != tm.provider)
                 });
-                if needs_update && (tm.name.is_some() || tm.provider.is_some()) {
-                    delta.record_thread(
-                        sid.clone(),
-                        ThreadRecord {
-                            name: tm.name.clone(),
-                            provider: tm.provider.clone(),
-                            updated_at_ms: scan_started_ms,
-                        },
-                    );
+                if changed {
+                    let read_at_ms = next_ts();
+                    if current.is_none_or(|rec| read_at_ms > rec.updated_at_ms) {
+                        delta.record_thread(
+                            sid.clone(),
+                            ThreadRecord {
+                                name: tm.name.clone(),
+                                provider: tm.provider.clone(),
+                                updated_at_ms: read_at_ms,
+                            },
+                        );
+                    }
                 }
             }
         }
