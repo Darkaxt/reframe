@@ -1116,7 +1116,7 @@ sealed partial class ShellController
 
     /// <summary>What became of a message for a thread: typed in, not typed, or not written and waiting (in the thread's
     /// queue as a notice; with <c>requeue</c> false, the caller keeps it).</summary>
-    enum Typed { No, Yes, Held }
+    internal enum Typed { No, Yes, Held }
 
     /// <summary><see cref="TypeIntoAsync"/>, telling a message held back by a pause from one typed in. Reframe's own
     /// (queued) messages for a paused thread wait in its queue, checked again once it is their turn to type (the
@@ -1150,7 +1150,7 @@ sealed partial class ShellController
             return await SubmitAgentWithOutcomeAsync(agent, text, images, interactive: interactive, submission: submission) switch
             {
                 AgentSubmitOutcome.Accepted => Typed.Yes,
-                AgentSubmitOutcome.PreparedWaiting => Typed.Held,
+                AgentSubmitOutcome.PreparedWaiting => HandleAgentPreparedWaiting(agent, text, queued, requeue),
                 _ => Typed.No,
             };
         }

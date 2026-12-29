@@ -28,6 +28,7 @@ sealed partial class ShellController
     void FinishAgentTurn(string id, int instance)
     {
         if (agentTurns.Remove((id, instance), out var turn)) turn.Pending = false;
+        agentDelivery.Cancel(id, instance, AgentSubmitOutcome.Failed);
     }
 
     readonly Dictionary<string, ContextFill> agentContexts = [];
@@ -249,6 +250,7 @@ sealed partial class ShellController
         // Reserve turn and busy status before await for both interactive and unattended submits so no second submission
         // can race in and replace BeginAgentTurn, and a fast `done` event before the RPC reply is never overwritten.
         var turn = BeginAgentTurn(id, host.Instance, submission);
+        var admission = interactive ? null : agentDelivery.Begin(id, host.Instance);
         AgentStatus(record, host.Instance, "busy");
         try
         {
@@ -260,11 +262,20 @@ sealed partial class ShellController
             {
                 if (stillActiveTurn)
                 {
+                    agentDelivery.Cancel(id, host.Instance, AgentSubmitOutcome.PreparedWaiting);
                     FinishAgentTurn(id, host.Instance);
                     MarkAgentPreparedWaiting(id, host.Instance);
                     AgentStatus(record, host.Instance, "idle");
                 }
                 return AgentSubmitOutcome.PreparedWaiting;
+            }
+            if (admission is not null)
+            {
+                var outcome = await admission;
+                if (outcome != AgentSubmitOutcome.Accepted) return outcome;
+                stillActiveTurn = ReferenceEquals(connection, Connection)
+                    && HostSessions.GetValueOrDefault(id)?.Instance == host.Instance
+                    && ReferenceEquals(agentTurns.GetValueOrDefault((id, host.Instance)), turn);
             }
             if (!interactive && stillActiveTurn)
             {
@@ -496,12 +507,16 @@ sealed partial class ShellController
                 AgentStatus(record, instance, "busy");
                 _ = ControlAgentAsync(id, "answer", reply);
                 break;
+            case "admitted":
+                agentDelivery.OnAdmitted(id, instance);
+                break;
             case "mcp_prepared":
             case "mcp_resource":
             case "resource_result":
                 HandleAgentResourceEvent(id, instance, data);
                 break;
             case "done":
+                agentDelivery.OnDone(id, instance, data);
                 FinishAgentTurn(id, instance);
                 CloseInterview(id, instance);
                 taskWaits.Remove(id);

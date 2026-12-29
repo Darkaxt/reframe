@@ -18,6 +18,8 @@ pub struct Agents {
     turns: HashMap<String, Turn>,
     sessions: HashMap<String, OpenSession>,
     closing: Vec<std::thread::JoinHandle<()>>,
+    #[cfg(test)]
+    config_override: Option<PathBuf>,
 }
 struct OpenSession {
     instance: u64,
@@ -450,7 +452,10 @@ impl Agents {
             local: None,
             review_cancel: Arc::default(),
             interactive,
+            admitted: false,
         };
+        #[cfg(test)]
+        let config_override = self.config_override.clone();
         let turn = Turn {
             review_cancel: ui.review_cancel.clone(),
             instance,
@@ -478,6 +483,10 @@ impl Agents {
                     let outcome = if let Some(result) = lifecycle.job_control(&prompt) {
                         result.and_then(|text| ui.local(&text))
                     } else {
+                        #[cfg(test)]
+                        let config =
+                            config_override.or_else(|| std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from));
+                        #[cfg(not(test))]
                         let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
                         let input = reframe_agent::TurnInput {
                             prompt: &prompt,
@@ -514,7 +523,14 @@ impl Agents {
                 } else {
                     outcome.err()
                 };
-                let _ = ui.event(json!({"kind":"done","error":error,"local":ui.local,"prepared":prepared}));
+                let admitted = ui.admitted || error.is_none();
+                let _ = ui.event(json!({
+                    "kind": "done",
+                    "error": error,
+                    "local": ui.local,
+                    "prepared": prepared,
+                    "admitted": admitted
+                }));
             })
             .map_err(|e| e.to_string())?;
         self.turns.insert(id, turn);
@@ -533,6 +549,7 @@ struct Bridge {
     token: u64,
     local: Option<String>,
     interactive: bool,
+    admitted: bool,
 }
 impl Bridge {
     fn interact(&mut self, mut data: Value) -> Result<Value, String> {
@@ -647,6 +664,12 @@ impl Ui for Bridge {
         }
         self.local = Some(text.into());
         Ok(())
+    }
+    fn turn_admitted(&mut self) {
+        if !self.admitted {
+            self.admitted = true;
+            let _ = self.event(json!({"kind": "admitted"}));
+        }
     }
     fn delta(&mut self, text: &str) -> Result<(), String> {
         if self.cancel.load(Ordering::Acquire) {

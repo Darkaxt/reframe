@@ -88,6 +88,8 @@ pub trait Ui {
     fn local(&mut self, text: &str) -> Result<(), String> {
         self.delta(text)
     }
+    /// Called once the user prompt has been validated, hooked, and appended to conversation history.
+    fn turn_admitted(&mut self) {}
     fn interview(&mut self, _view: Value) -> Result<Value, String> {
         Err("Questions unavailable".into())
     }
@@ -865,6 +867,7 @@ impl Session {
             .append(&self.provider.name, message, "")
             .inspect_err(|_| self.history.plan = before)?;
         *images = Attachments::default();
+        ui.turn_admitted();
         let tools = self.prompt_tools(ui);
         let mut failures = HashMap::<String, usize>::new();
         for _ in 0..64 {
