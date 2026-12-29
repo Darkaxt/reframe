@@ -136,17 +136,18 @@ public static class SidebarView
         return result;
     }
 
-    static ChatRow Nested(SidebarChat chat, int depth, int subagents, int ended, bool shown, string section, double now) =>
-        Row(chat, section, now) with { Depth = depth, Subagents = subagents, SubagentsEnded = ended, SubagentsShown = shown };
+    static ChatRow Nested(SidebarChat chat, int depth, int subagents, int ended, bool shown, string section, double now,
+        IReadOnlyDictionary<string, ManagerCommitShare>? commitShares = null) =>
+        Row(chat, section, now, commitShares) with { Depth = depth, Subagents = subagents, SubagentsEnded = ended, SubagentsShown = shown };
 
     public static SidebarSections Build(SessionList list, double now, int limit = SessionListBuilder.Page, string? activeProject = null,
-        IReadOnlyDictionary<string, bool>? subagentsShown = null)
+        IReadOnlyDictionary<string, bool>? subagentsShown = null, IReadOnlyDictionary<string, ManagerCommitShare>? commitShares = null)
     {
         var catalogue = SidebarChats.Build(list);
         var activity = ProjectView.Activity(list.App.Select(a => (a.Cwd, a.Status)));
         var pinned = list.PinnedChats.Select(key => catalogue.FirstOrDefault(c => c.Key == key)).OfType<SidebarChat>()
-            .Select(c => Row(c, "pinned", now)).ToList();
-        var recents = Nest(catalogue, subagentsShown, limit).Select(n => Nested(n.Chat, n.Depth, n.Subagents, n.Ended, n.Shown, "recents", now)).ToList();
+            .Select(c => Row(c, "pinned", now, commitShares)).ToList();
+        var recents = Nest(catalogue, subagentsShown, limit).Select(n => Nested(n.Chat, n.Depth, n.Subagents, n.Ended, n.Shown, "recents", now, commitShares)).ToList();
         // A subagent stands under the thread that opened it, wherever its own folder is: it is listed in the project of
         // its topmost listed opener (a thread opened by a thread another one opened goes with the first), not its own.
         var byKey = catalogue.ToDictionary(c => c.Key);
@@ -172,7 +173,7 @@ public static class SidebarView
             return new ProjectRow(project.Id, project.Name, project.Cwd, project.SessionIds.Count, busy, state,
                 list.ExpandedProjects.Contains(project.Id), activeProject == project.Id,
                 busy is null ? paths : $"{paths}\n{busy.Count} running · {state}",
-                Nest(chats, subagentsShown, limit).Select(n => Nested(n.Chat, n.Depth, n.Subagents, n.Ended, n.Shown, section, now)).ToList(),
+                Nest(chats, subagentsShown, limit).Select(n => Nested(n.Chat, n.Depth, n.Subagents, n.Ended, n.Shown, section, now, commitShares)).ToList(),
                 chats.Count > limit, project.Locations);
         }).Where(p => !nestedAway.Contains(p.Id)).ToList();
         return new SidebarSections(pinned, projects, recents, list.HasMore || catalogue.Count > limit)
@@ -199,7 +200,8 @@ public static class SidebarView
         return ([key], key, true);
     }
 
-    public static ChatRow Row(SidebarChat chat, string section, double now)
+    public static ChatRow Row(SidebarChat chat, string section, double now,
+        IReadOnlyDictionary<string, ManagerCommitShare>? commitShares = null)
     {
         var item = chat.Item;
         var managed = item.Kind == ListItemKind.App ? item : null;
@@ -211,9 +213,12 @@ public static class SidebarView
         var meta = string.Join(" · ", new[] { section.StartsWith("project:", StringComparison.Ordinal) ? "" : FolderName(chat.Cwd), item.Distro ?? "", status }
             .Where(s => s != ""));
         var hint = managed?.WindowId is not null ? ShowHint : OpenHint;
+        var shareLine = commitShares is not null && chat.Ref.SessionId is { Length: > 0 } sid && commitShares.TryGetValue(sid, out var share)
+            ? CommitShare.Line(share)
+            : "";
         var tooltip = string.Join("\n", new[]
         {
-            chat.Label, managed?.Why ?? "", chat.Cwd, hint, chat.LastActiveAt != 0 ? $"Last used {RelativeTime.Exact(chat.LastActiveAt)}" : "",
+            chat.Label, managed?.Why ?? "", chat.Cwd, hint, chat.LastActiveAt != 0 ? $"Last used {RelativeTime.Exact(chat.LastActiveAt)}" : "", shareLine,
         }.Where(s => s != ""));
         return new ChatRow(chat.Key, section, chat.Label, chat.Status, item.Kind == ListItemKind.Running, chat.Provider,
             chat.Defaulted, stamp, meta, tooltip, chat.Ref, chat);
