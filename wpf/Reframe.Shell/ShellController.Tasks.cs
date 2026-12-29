@@ -884,11 +884,13 @@ sealed partial class ShellController
                 if (attempt == 4 || !Runs(sessionId)) break;
                 if (await typer.HoldsAsync(text)) await view.InputAsync("\r");
             }
+            // Still there: taken out, for a later try.
+            if (Runs(sessionId) && await typer.HoldsAsync(text) && !turned.Task.IsCompleted) return await NotSeenAsync(sessionId, text, requeue && queued, typer, entered: true);
             if (submitWaits.GetValueOrDefault(sessionId) == turned) submitWaits.Remove(sessionId);
+            if (!Runs(sessionId)) return turned.Task.IsCompleted ? Typed.Yes : Typed.No;
             // Gone from the prompt: it was sent, and its turn ended before it was seen (a refusal).
-            var there = await typer.HoldsAsync(text);
-            TaskLog($"typing into {sessionId}: {(there ? "the prompt was not taken" : "sent, but it was not seen working")} ({text.Length} characters; still {StatusOf(sessionId)})");
-            return there ? Typed.No : Typed.Yes;
+            TaskLog($"typing into {sessionId}: sent, but it was not seen working ({text.Length} characters; still {StatusOf(sessionId)})");
+            return Typed.Yes;
         }
         catch (Exception e)
         {

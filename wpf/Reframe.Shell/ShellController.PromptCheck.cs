@@ -49,15 +49,17 @@ sealed partial class ShellController
         return Typed.Held;
     }
 
-    /// <summary>The text was typed and is not seen in the prompt: no Enter. It is taken out again and waits; what cannot be taken out
+    /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
     /// counts as a text of the user's, so that nothing else is typed behind it.</summary>
-    async Task<Typed> NotSeenAsync(string sessionId, string text, bool requeue, PromptTyper typer)
+    async Task<Typed> NotSeenAsync(string sessionId, string text, bool requeue, PromptTyper typer, bool entered = false)
     {
-        submitWaits.Remove(sessionId);
         var clean = await typer.TakeOutAsync();
-        TaskLog($"typing into {sessionId}: the text ({text.Length} characters) was not seen in the prompt, so no Enter; {(clean ? "the prompt is empty again" : "it may still stand there")}");
+        // Without its wait, the client took it after all.
+        if (entered && !submitWaits.ContainsKey(sessionId)) return Typed.Yes;
+        submitWaits.Remove(sessionId);
+        TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
         if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
-        return Limited(sessionId, text, requeue) ?? Elsewhere(sessionId, text, requeue, "its prompt did not take the text");
+        return Limited(sessionId, text, requeue) ?? Elsewhere(sessionId, text, requeue, entered ? "its client does not take what is sent" : "its prompt did not take the text");
     }
 
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>
