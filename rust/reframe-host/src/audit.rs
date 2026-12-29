@@ -3,7 +3,8 @@
 //! Reframe's threads.json and the model catalog, then opens or messages the manager's persistent auditor thread, or
 //! schedules the audit once at the quota's reset. Requests and verdicts (an auditor's message_thread starting with
 //! `VERDICT:`) are kept in `audits.jsonl` in the profile. Each request has an id the auditor names in its verdict line (`VERDICT: AUTHORIZE at
-//! <commit> for <id>`), and a verdict counts only from the auditor thread the request went to; the last authorized
+//! <commit> for <id>`), and a verdict counts only from the auditor thread the request went to or the same manager's
+//! auditor on the other seat (audit/seats.rs); the last authorized
 //! commit is the next audit's base, and `status` reports them.
 
 use std::io::Write;
@@ -16,6 +17,7 @@ use crate::sign_in;
 use crate::tasks::Tasks;
 
 mod failed;
+mod seats;
 
 const EFFORT: &str = "high";
 pub const LEDGER: &str = "audits.jsonl";
@@ -223,18 +225,22 @@ pub(crate) fn find_auditor<'a>(
     names: &[&str],
     manager_id: &str,
 ) -> Option<&'a Value> {
-    let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
-        let wanted = key(name) + "auditor";
+        let wanted = name_key(name) + "auditor";
         threads.iter().find(|t| {
             field(t, "provider") == provider
                 && t["named"].as_bool() != Some(false)
-                && key(field(t, "name")) == wanted
+                && name_key(field(t, "name")) == wanted
                 && field(t, "id") != manager_id
                 && (field(t, "openedBy").is_empty()
                     || t.get("parent").unwrap_or(&t["openedBy"]).as_str() == Some(manager_id))
         })
     })
+}
+
+/// A name as auditors are compared by: without case and spaces.
+fn name_key(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 fn ledger_entries(dir: &Path) -> Vec<Value> {
@@ -304,10 +310,8 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
         }
     };
     let dir = profile(tasks);
-    let Some(me) = read_threads(&dir)
-        .ok()
-        .and_then(|threads| threads.into_iter().find(|t| field(t, "id") == tasks.session_id))
-    else {
+    let threads = read_threads(&dir).unwrap_or_default();
+    let Some(me) = threads.iter().find(|t| field(t, "id") == tasks.session_id) else {
         return Some(
             " Your verdict was not recorded: Reframe's thread list does not show this thread yet. Send it again in a \
              minute."
@@ -323,8 +327,9 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
         .map(|()| report.display().to_string());
     let entry = json!({
         "kind": "verdict", "at": now_ms, "request": request, "verdict": verdict, "head": head,
-        "auditor": tasks.session_id, "auditorName": field(&me, "name"), "auditorProvider": field(&me, "provider"),
-        "auditorOpenedBy": field(&me, "openedBy"), "report": report,
+        "auditor": tasks.session_id, "auditorName": field(me, "name"), "auditorProvider": field(me, "provider"),
+        "auditorOpenedBy": field(me, "openedBy"), "report": report,
+        "seat": seats::of(&threads, &ledger_entries(&dir), &request, me),
     });
     Some(match append(&dir, &entry) {
         Ok(()) => format!(" Reframe recorded your {verdict} at {head} for {request}."),
@@ -335,7 +340,8 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
 /// The latest verdict from the auditor a request was given to. A wake names that thread's id. A launch's thread had
 /// no id yet: the first verdict naming the request from a thread the manager opened on that provider (only the
 /// launched auditor was given the request id) binds its id, whatever it is called by then, and only that thread's
-/// later verdicts count. Deferred and pending requests went to no auditor.
+/// later verdicts count. Those of the manager's auditor on the other seat count too (seats.rs), the latest of all being
+/// the answer. Deferred and pending requests went to no auditor.
 fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
     let mut verdicts = entries
         .iter()
@@ -348,13 +354,10 @@ fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
                 field(v, "auditorOpenedBy") == field(request, "manager")
                     && field(v, "auditorProvider") == field(request, "provider")
             })
-            .map(|v| field(v, "auditor"))?,
+            .map_or("", |v| field(v, "auditor")),
         _ => return None,
     };
-    if auditor.is_empty() {
-        return None;
-    }
-    verdicts.rfind(|v| field(v, "auditor") == auditor)
+    verdicts.rfind(|v| (!auditor.is_empty() && field(v, "auditor") == auditor) || seats::is_other(request, v))
 }
 
 /// How long a `status` with `wait` watches for the verdict before it answers that the audit still runs.
@@ -454,10 +457,10 @@ fn status(
                 None => (None, None),
             };
             let note = match (unread, verdict) {
-                (Some(_), _) => {
-                    "A new verdict. The same report may also come to you as a message: it is not another verdict."
-                        .to_owned()
-                }
+                (Some(v), _) => format!(
+                    "A new verdict. The same report may also come to you as a message: it is not another verdict.{}",
+                    last.map_or_else(String::new, |(request, _)| seats::note(request, v))
+                ),
                 (None, _) if failed.is_some() => failed.map_or_else(String::new, |auditor| {
                     let reading = quota().map(|reading| sign_in::marked(dir, reading));
                     failed::note(auditor, reading, now_ms as f64 / 1_000.0)

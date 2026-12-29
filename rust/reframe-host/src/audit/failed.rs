@@ -33,7 +33,8 @@ pub(super) fn other_seat(
     statuses: &[quota::SeatStatus],
 ) -> Option<usize> {
     let (request, verdict) = last?;
-    let failed = auditor(threads, request, verdict.as_ref())?;
+    // Also when the other seat answered in its place: the one asked still stands at its error.
+    let failed = auditor(threads, request, verdict.as_ref()).or_else(|| auditor(threads, request, None))?;
     (0..SEATS.len()).find(|&i| SEATS[i].provider != field(failed, "provider") && statuses[i].eligible)
 }
 
@@ -71,7 +72,8 @@ pub(super) fn note(auditor: &Value, reading: Result<Value, String>, now: f64) ->
         })
         .collect();
     format!(
-        "No verdict: the auditor \"{name}\" stopped on an error: \"{}\". {next} {} A verdict it gives later still counts.",
+        "No verdict: the auditor \"{name}\" stopped on an error: \"{}\". {next} {} \
+         A verdict for this request still counts, from either seat.",
         field(error, "text"),
         others.join(" ")
     )
@@ -182,6 +184,9 @@ mod tests {
         let both = seats(&quota_of(80.0, 60.0));
         assert_eq!(quota::choose_seat(&both), Some(0));
         assert_eq!(other_seat(&threads, Some(&last), &both), Some(1));
+        // The other seat's auditor did the audit meanwhile: the failed one is still left out.
+        let answered = (last.0.clone(), Some(json!({ "auditor": "a2", "verdict": "AUTHORIZE" })));
+        assert_eq!(other_seat(&threads, Some(&answered), &both), Some(1));
         // The other cannot: the same one is asked again.
         assert_eq!(other_seat(&threads, Some(&last), &seats(&quota_of(80.0, 5.0))), None);
         assert_eq!(other_seat(&[json!({ "id": "a1" })], Some(&last), &both), None);
