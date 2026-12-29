@@ -8,3 +8,5 @@
 - `retried`: two errors that the client tried again by itself. Nothing tells of them.
 - `helperFails`: an agent the turn started fails. Its `StopFailure` has an `agent_id`; the turn goes on.
 - `interrupted`: no hook at all.
+
+`told.json` has what the host tells of `queued` and `queuedBehindError`, with the registry read on each full second (`at` in ms from the start): each change of the status, and what is announced with it. `turn_ends.rs` checks that the host tells exactly that; `wpf/Reframe.Shell.Tests/DoneNoticesTests.cs` counts the notices the user gets from it.

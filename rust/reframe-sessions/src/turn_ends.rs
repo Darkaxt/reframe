@@ -3,13 +3,14 @@
 use serde_json::{json, Value};
 
 use super::registry::parse_entry;
-use super::{Lookup, Status, Tracker};
+use super::{Lookup, Notify, Status, Tracker};
 
 const BASE: i64 = 1_798_538_400_000;
 
 struct Moment {
     at: i64,
     status: Status,
+    notify: Option<Notify>,
     error: Option<(String, bool)>,
 }
 
@@ -36,9 +37,9 @@ fn play(steps: &[Value], phase: i64) -> Vec<Moment> {
     events.sort_by_key(|(at, _)| *at);
     let mut moments = Vec::new();
     for (at, hook) in events {
-        if let Some(hook) = hook {
+        let told = if let Some(hook) = hook {
             let event = hook["hook_event_name"].as_str().unwrap();
-            tracker.hook_with(event, hook, at as f64, false, |_| false);
+            tracker.hook_with(event, hook, at as f64, false, |_| false)
         } else {
             let written = steps
                 .iter()
@@ -47,12 +48,13 @@ fn play(steps: &[Value], phase: i64) -> Vec<Moment> {
                 parse_entry(&json!({ "pid": 7, "sessionId": "s", "status": step["status"],
                     "statusUpdatedAt": step["statusUpdatedAt"] }))
             });
-            tracker.registry(entry, None);
-        }
+            tracker.registry(entry, None)
+        };
         let error = tracker.update(None).error.map(|error| (error.text, error.sign_in));
         moments.push(Moment {
             at: at - BASE,
             status: tracker.status(),
+            notify: told.and_then(|update| update.notify),
             error,
         });
     }
@@ -73,6 +75,32 @@ fn a_queued_message_keeps_the_thread_busy_after_the_turn_it_waited_for() {
             assert_eq!(moment.status, Status::Busy, "{} at phase {phase}", moment.at);
         }
         assert_eq!(moments.last().unwrap().status, Status::Idle, "phase {phase}");
+    });
+}
+
+// #973: the window's test counts the notices by the same file.
+#[test]
+fn what_is_told_of_a_queued_message_is_what_the_window_is_tested_with() {
+    let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/turn-ends/told.json");
+    let expected: Value = serde_json::from_slice(&std::fs::read(file).unwrap()).unwrap();
+    for case in ["queued", "queuedBehindError"] {
+        let mut before = Status::Starting;
+        let mut told = Vec::new();
+        for moment in play(&steps(case), 0) {
+            if moment.status != before || moment.notify.is_some() {
+                let mut step = json!({ "at": moment.at, "status": moment.status.as_str() });
+                if let Some(notify) = moment.notify {
+                    step["notify"] = json!(notify.as_str());
+                }
+                told.push(step);
+            }
+            before = moment.status;
+        }
+        assert_eq!(json!(told), expected[case], "{case}");
+    }
+    at_every_phase(&steps("queued"), |moments, phase| {
+        let done = moments.iter().filter(|m| m.notify == Some(Notify::Done)).count();
+        assert_eq!(done, 2, "each stop is told, phase {phase}");
     });
 }
 
@@ -142,6 +170,7 @@ fn a_tool_call_of_its_own_shows_that_a_turn_goes_on() {
     };
     hook("UserPromptSubmit", json!({}), 1.0);
     assert_eq!(hook("Stop", json!({}), 2.0), Status::Idle);
+    assert_eq!(hook("PreToolUse", json!({}), 1.5), Status::Idle, "came late");
     assert_eq!(hook("PreToolUse", json!({ "agent_id": "a1" }), 3.0), Status::Idle);
     assert_eq!(hook("PreToolUse", json!({}), 4.0), Status::Busy);
     // A question stands until it is answered.
