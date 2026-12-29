@@ -17,14 +17,14 @@ sealed partial class ShellController
 
     /// <summary>Puts the images in the session's empty prompt, or tells why not. They are looked at first: when one is no image,
     /// nothing is written at all.</summary>
-    async Task<ImagePaste.Outcome> PutImagesAsync(string sessionId, HostView view, IReadOnlyList<string> images)
+    async Task<ImagePaste.Outcome> PutImagesAsync(string sessionId, HostView view, IReadOnlyList<string> images, Func<int, Task<string?>> ready)
     {
         string Name(int n) => images.Count == 1 ? $"The image {Path.GetFileName(images[n])}" : $"Image {n + 1} ({Path.GetFileName(images[n])})";
         var refused = await Task.Run(() => images.Select(ImageFile.Refusal).ToList());
         if (refused.FindIndex(r => r is not null) is >= 0 and var bad) return new($"{Name(bad)} {refused[bad]}. Take it out or add it again, then send.");
         PasteText.Wsl? wsl = State.Sessions.GetValueOrDefault(sessionId) is { } record && WslPaths.Parse(record.Cwd) is { } place ? new(place.Distro, WslPaths.DefaultMountRoot) : null;
         var paste = new ImagePaste(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view),
-            () => TakesNoMessage(sessionId) ?? (view.Connected ? null : "The connection to the session broke while its images were added."));
+            () => TakesNoMessage(sessionId) ?? (view.Connected ? null : "The connection to the session broke while its images were added."), ready);
         return await paste.PutInAsync([.. images.Select((file, n) => (Name(n), PasteText.FormatPaths([file], true, wsl).TrimEnd()))]);
     }
 
@@ -60,7 +60,7 @@ sealed partial class ShellController
                 Drafts.Everything(),
             };
             unsent.AddRange(Held.Select(m => m.Text));
-            unsent.AddRange(pendingRuns.Values.Select(RunTextOf));
+            unsent.AddRange(pendingRuns.Values.Select(r => r.Text));
             unsent.AddRange(firstPrompts.Values.Select(p => p.Text ?? ""));
             unsent.AddRange(State.Sessions.Values.Where(s => s.Used != true).Select(s => s.Launch.InitialPrompt ?? ""));
             foreach (var id in State.Sessions.Keys.Where(Runs).ToList())

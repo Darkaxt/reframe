@@ -189,7 +189,7 @@ sealed partial class ShellController
         }
         if (!Runs(id) || !State.Sessions.TryGetValue(id, out var record)) return Typed.No;
         Mine();
-        QueueNotice(record, text, why == InputGuard.Blocked.Unsent ? "a broadcast; the user is writing in its thread" : "a broadcast; its thread takes nothing now");
+        QueueNotice(record, text, why == InputGuard.Blocked.Unsent ? "a broadcast; the user is writing in its thread" : "a broadcast; its thread takes nothing now", theirs: kind == Broadcast.Custom);
         return Typed.Held;
     }
 
@@ -226,25 +226,25 @@ sealed partial class ShellController
         if (held.Count > 0) SaveHeld();
         var now = DateTimeOffset.Now;
         var first = pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order).DefaultIfEmpty(now).Min();
-        var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now);
+        var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now, theirs: true);
         run.Continues = true;
         _ = AdvanceAsync(run);
     }
 
     /// <summary>Reframe's own message for a thread, delivered as a wake-up is (in its queue by <paramref name="order"/>,
     /// default now; kept over a restart; held if the thread has ended), instead of typed in now.</summary>
-    PendingRun QueueNotice(SessionRecord record, string text, string why, DateTimeOffset? order = null)
+    PendingRun QueueNotice(SessionRecord record, string text, string why, DateTimeOffset? order = null, bool theirs = false)
     {
         var name = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
         var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
         var at = order?.ToUnixTimeMilliseconds() ?? now;
-        var run = WakeRun(new HeldMessage(record.Id, name, "", "Reframe", text, at, KeptSince: now), resume: false);
+        var run = WakeRun(new HeldMessage(record.Id, name, "", "Reframe", text, at, KeptSince: now, Theirs: theirs), resume: false);
         TaskLog($"{run.Task.Id}: {why}: a notice of {text.Length} characters for {record.Id} waits in its queue");
         return run;
     }
 
     /// <summary>Whether a queued message for a paused thread is held back (<see cref="TypeInAsync"/>): null to type it.</summary>
-    Typed? HeldBack(string sessionId, string text, bool requeue)
+    Typed? HeldBack(string sessionId, string text, bool requeue, bool theirs)
     {
         if (!State.Sessions.TryGetValue(sessionId, out var record) || record.PausedAt is null) return null;
         // A new Gemini thread's starting message: its handshake finishes; its first prompt then waits in its queue.
@@ -252,7 +252,7 @@ sealed partial class ShellController
         // A goal would send it back to work: not given now (SyncGoals gives it once the thread continues).
         if (text.StartsWith("/goal", StringComparison.Ordinal)) return Typed.No;
         if (text.StartsWith('/')) return null;
-        if (requeue) QueueNotice(record, text, "paused");
+        if (requeue) QueueNotice(record, text, "paused", theirs: theirs);
         return Typed.Held;
     }
 }

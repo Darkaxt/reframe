@@ -180,6 +180,10 @@ public class PromptTyperTests
         public Func<string, string> Draws = text => text;
         public int Elsewhere;
         public readonly List<string> Sent = [], Keys = [];
+        /// <summary>Until when the provider takes nothing, set by the menu too; the menus noted.</summary>
+        public DateTimeOffset? Limit;
+        public DateTimeOffset MenuLimits = DateTimeOffset.Now.AddHours(1);
+        public int Noted;
         string? coming;
 
         public Task Write(string data)
@@ -221,7 +225,8 @@ public class PromptTyperTests
             return Task.FromResult<(string, int)?>((screen, 50));
         }
 
-        public PromptTyper Typer => new(Write, Look, async () => await Task.Yield(), gemini)
+        public PromptTyper Typer => new(Write, Look, async () => await Task.Yield(), gemini,
+            _ => (Limit, Noted) = (MenuLimits, Noted + 1), () => Limit > DateTimeOffset.Now ? Limit : null)
         {
             Patience = TimeSpan.FromSeconds(Late > 0 ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = TimeSpan.FromSeconds(0.05),
         };
@@ -230,7 +235,7 @@ public class PromptTyperTests
         public async Task<Delivery?> Type(PromptTyper typer, string text, Task? taken = null)
         {
             var sent = new SentText(text);
-            if (await typer.ReadyAsync(again: sent) is not null) return null;
+            if (await typer.ReadyAsync(sent) is not null) return null;
             await typer.PasteAsync(sent);
             return await typer.SeenAsync(sent) ? await typer.EnterAsync(sent, taken ?? new TaskCompletionSource().Task) : Delivery.NotSeen;
         }
@@ -247,13 +252,14 @@ public class PromptTyperTests
     {
         var client = new Client(gemini) { Menu = true };
         var typer = client.Typer;
-        Assert.Null(await typer.ReadyAsync());
+        Assert.Equal((DateTimeOffset?)client.MenuLimits, (await typer.ReadyAsync(new SentText("Go on.")))?.Until);
         Assert.Equal(["\u001b"], client.Keys);
+        Assert.Equal(1, client.Noted);
         // That the prompt is back does not end the limit (#941).
         Assert.True(typer.LimitSeen);
         Assert.Equal(gemini, typer.LimitResets is not null);
         var none = new Client(gemini).Typer;
-        Assert.Null(await none.ReadyAsync());
+        Assert.Null(await none.ReadyAsync(new SentText("Go on.")));
         Assert.False(none.LimitSeen);
     }
 
@@ -284,7 +290,7 @@ public class PromptTyperTests
         var client = new Client(gemini) { OnPaste = c => c.Update = true };
         var typer = client.Typer;
         Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Please review the changes"));
-        Assert.False(await typer.TakeOutAsync(new SentText("Please review the changes")));
+        Assert.False(await typer.TakeOutAsync());
         Assert.Single(client.Keys);
         Assert.Equal(0, client.Elsewhere);
     }
@@ -349,19 +355,83 @@ public class PromptTyperTests
         var typer = client.Typer;
         Assert.Null(await client.Type(typer, "Go on."));
         Assert.Empty(client.Keys);
-        Assert.False(await typer.TakeOutAsync(new SentText("Go on.")));
+        Assert.False(await typer.TakeOutAsync());
         // Added to all the same: only the client's whole row could be cleared, so nothing is.
         client.Prompt = "What I write Go on.";
         Assert.False(await typer.TakeOutAsync(new SentText("Go on.")));
         Assert.Empty(client.Keys);
     }
 
-    [Fact]
-    public async Task What_an_earlier_try_left_in_the_prompt_is_taken_out_before_the_next()
+    /// <summary>The user's own draft equals what is sent, or is a paste that its client shows with a mark that fits any one line (#927).</summary>
+    [Theory]
+    [InlineData("Go on.")]
+    [InlineData("[Pasted text #3]")]
+    [InlineData("[Pasted text #4 +1 lines]")]
+    public async Task A_draft_that_looks_like_the_text_is_the_users(string draft)
     {
-        var client = new Client(gemini: false) { Prompt = "Go on." };
-        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on."));
+        foreach (var text in new[] { "Go on.", "Go on.\nThen report." })
+        {
+            var client = new Client(gemini: false) { Prompt = draft };
+            var typer = client.Typer;
+            Assert.Null(await client.Type(typer, text));
+            // Nothing was pasted here, so nothing is taken out either.
+            Assert.False(await typer.TakeOutAsync());
+            Assert.Equal((draft, 0), (client.Prompt, client.Keys.Count));
+        }
+    }
+
+    [Fact]
+    public async Task What_an_earlier_send_left_goes_first_by_its_record_and_nothing_else_does()
+    {
+        var left = new SentText("/model neon");
+        var client = new Client(gemini: false) { Prompt = "/model neon" };
+        Assert.Null(await client.Typer.ReadyAsync(new SentText("Go on."), left: left));
+        Assert.Equal("", client.Prompt);
+        client = new Client(gemini: false) { Prompt = "What I write" };
+        Assert.NotNull(await client.Typer.ReadyAsync(new SentText("Go on."), left: left));
+        Assert.Empty(client.Keys);
+    }
+
+    /// <summary>No text goes in where nobody looked, or not since the last one.</summary>
+    [Fact]
+    public async Task A_paste_needs_a_look_of_its_own()
+    {
+        var client = new Client();
+        var typer = client.Typer;
+        await Assert.ThrowsAsync<InvalidOperationException>(() => typer.PasteAsync(new SentText("Go on.")));
+        await client.Type(typer, "Go on.");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => typer.PasteAsync(new SentText("Go on.")));
         Assert.Equal(["Go on."], client.Sent);
+    }
+
+    /// <summary>The menu is closed and its prompt is back: only a command goes in before the reset (#941).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Behind_a_closed_limit_menu_only_a_command_goes_in(bool gemini)
+    {
+        var client = new Client(gemini) { Menu = true };
+        Assert.Null(await client.Type(client.Typer, "Go on."));
+        Assert.Null(await client.Type(client.Typer, "Go on."));
+        Assert.Equal((0, 1), (client.Enters, client.Noted));
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "/compact"));
+        client.Limit = null;
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on."));
+        Assert.Equal(["/compact", "Go on."], client.Sent);
+    }
+
+    /// <summary>The refusal comes between the paste and the Enter, or before the Enter is repeated.</summary>
+    [Fact]
+    public async Task A_limit_reached_after_the_paste_gets_no_Enter_and_the_text_goes_out_again()
+    {
+        var client = new Client(gemini: false) { OnPaste = c => c.Limit = c.MenuLimits };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Go on."));
+        Assert.True(await typer.TakeOutAsync());
+        Assert.Equal((0, ""), (client.Enters, client.Prompt));
+        client = new Client(gemini: false) { OnEnter = c => c.Limit = c.MenuLimits };
+        Assert.Equal(Delivery.Still, await client.Type(client.Typer, "Go on."));
+        Assert.Equal(1, client.Enters);
     }
 
     /// <summary>The first Enter is lost and then nothing can be seen (#929).</summary>
@@ -390,7 +460,7 @@ public class PromptTyperTests
         var client = new Client { Deaf = true };
         var typer = client.Typer;
         Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Go on."));
-        Assert.True(await typer.TakeOutAsync(new SentText("Go on.")));
+        Assert.True(await typer.TakeOutAsync());
         Assert.Equal(0, client.Enters);
     }
 
@@ -400,7 +470,7 @@ public class PromptTyperTests
         var client = new Client(gemini: false) { OnEnter = _ => { } };
         var typer = client.Typer;
         Assert.Equal(Delivery.Still, await client.Type(typer, "Go on.\nThen report."));
-        Assert.True(await typer.TakeOutAsync(new SentText("Go on.\nThen report.")));
+        Assert.True(await typer.TakeOutAsync());
         Assert.Equal("", client.Prompt);
     }
 
@@ -409,8 +479,8 @@ public class PromptTyperTests
     public async Task A_mention_at_the_end_is_closed_with_a_blank()
     {
         var client = new Client();
-        await client.Typer.PasteAsync(new SentText("Look at @src"));
-        await client.Typer.PasteAsync(new SentText("Mail a@b.c"));
-        Assert.Equal(["\u001b[200~Look at @src \u001b[201~", "\u001b[200~Mail a@b.c\u001b[201~"], client.Keys);
+        await client.Type(client.Typer, "Look at @src");
+        await client.Type(client.Typer, "Mail a@b.c");
+        Assert.Equal(["\u001b[200~Look at @src \u001b[201~", "\u001b[200~Mail a@b.c\u001b[201~"], client.Keys.Where(k => k != "\r"));
     }
 }

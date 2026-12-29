@@ -145,6 +145,19 @@ sealed partial class ShellController
             : $"Its provider's usage limit is reached until {until.LocalDateTime.ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture)}, so it was not sent. Send it after that. In the session's terminal you can still try.";
     }
 
+    /// <summary>Whether your message may go in now that so many of its images are there: null, or why not, with the time of a limit
+    /// (<see cref="PromptTyper.ReadyAsync"/>).</summary>
+    async Task<string?> NotNowForChatAsync(string sessionId, string text, PromptTyper typer, int images)
+    {
+        for (var again = false; ; again = true)
+        {
+            if (await typer.ReadyAsync(new SentText(text, images), images) is not { } no) return null;
+            if (no.Until is not null && await LimitForChatAsync(sessionId, text) is { } limit) return limit;
+            // The host says that the limit has ended: once more.
+            if (no.Until is null || again) return $"Nothing was typed, as {no.Why}. Look in its terminal, then try again.";
+        }
+    }
+
     /// <summary>Types your message into the session through a view of its own: its images, each seen taken as one, then the text as one
     /// paste, then Enter, each only after a look that shows all of the message and nothing else (#926, #928). Nothing is written
     /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.
@@ -169,30 +182,26 @@ sealed partial class ShellController
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
                 var typer = TyperOf(sessionId, view);
-                var other = await typer.ReadyAsync();
-                NoteLimit(sessionId, typer);
-                // Its menu was there: that it is closed does not end the limit.
-                if (typer.LimitSeen && await LimitForChatAsync(sessionId, text) is { } reached) return (SendOutcome.NotWritten, reached);
-                if (other is not null) return (SendOutcome.NotWritten, $"Nothing was typed, as {other}. Look in its terminal, then try again.");
+                if (await NotNowForChatAsync(sessionId, text, typer, 0) is { } no) return (SendOutcome.NotWritten, no);
+                SeenEmpty(sessionId);
                 if (TakesNoMessage(sessionId) is { } changed) return (SendOutcome.NotWritten, changed);
                 writesBeforeEnter++;
                 writing = true;
                 if (images.Count > 0)
                 {
                     left = true;
-                    (var refused, left) = await PutImagesAsync(sessionId, view, images);
+                    (var refused, left) = await PutImagesAsync(sessionId, view, images, n => NotNowForChatAsync(sessionId, text, typer, n));
                     if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? Partly : ""));
-                    left = true;
                     // From here on its prompt holds the images.
-                    if (await typer.ReadyAsync(images.Count) is { } over) return (SendOutcome.NotWritten, $"The text was not typed, as {over}. The images may still stand in its prompt: look in its terminal.");
+                    left = true;
                 }
                 chatSentAt[sessionId] = DateTimeOffset.Now;
                 TakenOver(sessionId, "the user wrote to it in the chat view");
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
                 began = true;
                 Drafts.Dispatch(sessionId, waiting, State.Sessions[sessionId].ClaudeSessionId);
-                var (words, sent) = (new SentText(text), new SentText(text, images.Count));
-                if (text.Length > 0) await typer.PasteAsync(words);
+                var sent = new SentText(text, images.Count);
+                await typer.PasteAsync(sent);
                 // A write that failed closes the connection and says nothing.
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
                 await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
@@ -201,14 +210,14 @@ sealed partial class ShellController
                     (entered, writing) = (true, false);
                     WriteEntered();
                 }) : Delivery.NotSeen;
-                NoteLimit(sessionId, typer);
                 if (became == Delivery.Taken) return (SendOutcome.Written, "");
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was sent.");
                 if (became == Delivery.Unsure) return (SendOutcome.Uncertain, "It was typed in, but the session's terminal did not show that it was sent. Look there before you send it again.");
                 // Taken out, images and all.
                 entered = false;
-                left = began = !(await typer.TakeOutAsync(sent) && await typer.ReadyAsync() is null);
-                return (SendOutcome.NotWritten, (became == Delivery.Still ? "The session did not take the message." : "The session's prompt did not show the whole message, so it was not sent.") + (left ? Partly : ""));
+                left = began = !await typer.TakeOutAsync();
+                userTurns.NotTheirs(sessionId);
+                return (SendOutcome.NotWritten, (await LimitForChatAsync(sessionId, text) is { } reached ? reached : became == Delivery.Still ? "The session did not take the message." : "The session's prompt did not show the whole message, so it was not sent.") + (left ? Partly : ""));
             }
             catch (Exception e)
             {
@@ -265,7 +274,11 @@ sealed partial class ShellController
             });
             if (read.Records is null) return;
             confirmedAt[sessionId] = read.Looked;
+            var unsure = Drafts.Of(sessionId).Waiting.Where(w => w.State == WaitingState.Uncertain && !w.Text.StartsWith('/')).ToList();
             Drafts.Seen(sessionId, conversation, read.Records, read.Queued);
+            // Your own words, found out late to have arrived.
+            var open = Drafts.Of(sessionId).Waiting;
+            if (unsure.Where(w => !open.Contains(w)).Select(w => (DateTimeOffset?)w.At).Max() is { } sentAt) TheirsArrived(sessionId, sentAt);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {

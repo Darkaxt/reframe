@@ -22,18 +22,32 @@ namespace Reframe.Shell.Core;
 /// <param name="UnsureText">All that was typed in then.</param>
 /// <param name="UnsureClient">The process it was typed into.</param>
 /// <param name="UnsureEntered"><see cref="UnsureDelivery.Entered"/>.</param>
+/// <param name="UnsureOwn"><see cref="UnsureDelivery.Own"/>; not when an older file does not say.</param>
+/// <param name="Theirs">The user's own words (a broadcast of theirs, Continue): they make an older word to go on obsolete once they are taken.</param>
+/// <param name="Run">The task's run that it is, for one that was typed in and is not known to have arrived.</param>
 public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false,
-    long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true)
+    long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false,
+    bool Theirs = false, TaskRun? Run = null)
 {
     /// <summary>What is not known of it, or null.</summary>
-    public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered) : null;
+    public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn) : null;
 
     /// <summary>The message as it is kept while it is not known whether it arrived; null: that is over.</summary>
     public HeldMessage With(UnsureDelivery? unsure) => this with
     {
         UnsureSince = unsure?.Since.ToUnixTimeMilliseconds(), UnsureText = unsure?.Text.Text, UnsureClient = unsure?.Client ?? 0, UnsureEntered = unsure?.Entered ?? true,
+        UnsureOwn = unsure?.Own ?? false,
     };
+
+    /// <summary>The task it is a run of; null when that was deleted, or its runs go to another thread now.</summary>
+    public ScheduledTask? TaskIn(IEnumerable<ScheduledTask> tasks) =>
+        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !t.NewChat) : null;
 }
+
+/// <summary>Which run of which task a kept message is.</summary>
+/// <param name="Before">The task's runs before it was taken.</param>
+/// <param name="WatchItems">The items a watch's wake brings.</param>
+public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

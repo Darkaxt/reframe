@@ -10,26 +10,26 @@ sealed partial class ShellController
     readonly Dictionary<string, DateTimeOffset> elsewhere = [];
     static readonly TimeSpan LookAgainAfter = TimeSpan.FromMinutes(1);
 
-    PromptTyper TyperOf(string sessionId, HostView view) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), IsGemini(sessionId));
+    PromptTyper TyperOf(string sessionId, HostView view) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), IsGemini(sessionId),
+        resets => NoteLimit(sessionId, resets), () => LimitedUntil(sessionId));
 
-    /// <summary>Whether a message may be typed into the thread now: null, or what becomes of it. The menu of a reached limit is closed first;
-    /// that its prompt is back does not end the limit (#941).</summary>
-    async Task<Typed?> NotNowAsync(string sessionId, SentText sent, bool requeue, PromptTyper typer)
+    /// <summary>Whether a message may be typed into the thread now: null, or what becomes of it (<see cref="PromptTyper.ReadyAsync"/>). What an
+    /// earlier send left in the prompt goes only by its own record (#927).</summary>
+    async Task<Typed?> NotNowAsync(string sessionId, SentText sent, bool requeue, bool theirs, PromptTyper typer)
     {
-        if (Limited(sessionId, sent.Text, requeue) is { } limited) return limited;
-        var why = await typer.ReadyAsync(again: sent);
-        NoteLimit(sessionId, typer);
-        if (why is not null) return Limited(sessionId, sent.Text, requeue) ?? NotAtPrompt(sessionId, sent.Text, requeue, why);
+        if (Limited(sessionId, sent.Text, requeue, theirs) is { } limited) return limited;
+        if (await typer.ReadyAsync(sent, left: LeftBehind(sessionId)) is { } no)
+            return Limited(sessionId, sent.Text, requeue, theirs) ?? NotAtPrompt(sessionId, sent.Text, requeue, theirs, no.Why);
         elsewhere.Remove(sessionId);
-        // The refusal can have come meanwhile.
-        return Limited(sessionId, sent.Text, requeue);
+        SeenEmpty(sessionId);
+        // The sign-in can be lost meanwhile.
+        return Limited(sessionId, sent.Text, requeue, theirs);
     }
 
     /// <summary>Keeps in mind that the menu of a reached limit was seen on the thread's screen, until its provider takes requests again.</summary>
-    void NoteLimit(string sessionId, PromptTyper typer)
+    void NoteLimit(string sessionId, DateTimeOffset? resets)
     {
-        if (!typer.LimitSeen) return;
-        turnErrors.Observed(sessionId, typer.LimitResets, QuotaOf(sessionId), DateTimeOffset.Now);
+        turnErrors.Observed(sessionId, resets, QuotaOf(sessionId), DateTimeOffset.Now);
         if (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is { } until) TaskLog($"{sessionId}: its client shows that its provider's limit is reached, until {until.LocalDateTime:ddd HH:mm}");
     }
 
@@ -48,14 +48,14 @@ sealed partial class ShellController
     }
 
     /// <summary>Until the limit of its provider resets, a thread takes only commands.</summary>
-    Typed? Limited(string sessionId, string text, bool requeue)
+    Typed? Limited(string sessionId, string text, bool requeue, bool theirs)
     {
-        if (SignedOut(sessionId, text, requeue) is { } signedOut) return signedOut;
+        if (SignedOut(sessionId, text, requeue, theirs) is { } signedOut) return signedOut;
         if (text.StartsWith('/') || LimitedUntil(sessionId) is not { } until) return null;
-        return Kept(sessionId, text, requeue, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
+        return Kept(sessionId, text, requeue, theirs, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
     }
 
-    Typed NotAtPrompt(string sessionId, string text, bool requeue, string why)
+    Typed NotAtPrompt(string sessionId, string text, bool requeue, bool theirs, string why)
     {
         if (!Runs(sessionId)) return requeue ? Typed.No : Typed.Held;
         if (!elsewhere.ContainsKey(sessionId))
@@ -64,31 +64,32 @@ sealed partial class ShellController
             if (text != Starting) toasts?.Show(sessionId, $"A message waits: {State.Sessions.GetValueOrDefault(sessionId)?.Name ?? "thread"}", $"It is not typed in, as {why}. Look in its terminal.");
         }
         elsewhere[sessionId] = DateTimeOffset.Now;
-        return Kept(sessionId, text, requeue, why);
+        return Kept(sessionId, text, requeue, theirs, why);
     }
 
-    Typed Kept(string sessionId, string text, bool requeue, string why)
+    Typed Kept(string sessionId, string text, bool requeue, bool theirs, string why)
     {
         if (!requeue) return Typed.Held;
         if (text.StartsWith('/') || text == Starting || !State.Sessions.TryGetValue(sessionId, out var record)) return Typed.No;
-        QueueNotice(record, text, why);
+        QueueNotice(record, text, why, theirs: theirs);
         return Typed.Held;
     }
 
     /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
     /// counts as a text of the user's, so that nothing else is typed behind it.</summary>
-    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, PromptTyper typer, bool entered = false)
+    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool theirs, PromptTyper typer, bool entered = false)
     {
         var text = sent.Text;
         // While Reframe stops it was kept as it stands there: the next start takes it out.
-        var clean = !Quitting && await typer.TakeOutAsync(sent);
-        NoteLimit(sessionId, typer);
+        var clean = !Quitting && await typer.TakeOutAsync();
         // Without its wait, the client took it after all.
         if (entered && !submitWaits.ContainsKey(sessionId)) return Typed.Yes;
         submitWaits.Remove(sessionId);
+        if (!clean && Quitting) return NotKnown(sessionId, sent, requeue, theirs);
+        if (entered) userTurns.NotTheirs(sessionId);
         TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
         if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
-        return Limited(sessionId, text, requeue) ?? NotAtPrompt(sessionId, text, requeue, entered ? "its client does not take what is sent" : "its prompt did not take the text");
+        return Limited(sessionId, text, requeue, theirs) ?? NotAtPrompt(sessionId, text, requeue, theirs, entered ? "its client does not take what is sent" : "its prompt did not take the text");
     }
 
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>
@@ -118,15 +119,16 @@ sealed partial class ShellController
     }
 
     /// <summary>The thread went on by itself or by its user, or has ended: it is not told to.</summary>
-    void WentOn(string sessionId)
+    /// <param name="at">When, if that was found out late: a word to go on from after it is for a newer turn.</param>
+    void WentOn(string sessionId, DateTimeOffset? at = null)
     {
-        foreach (var run in pendingRuns.Values.Where(r => r.GoesOn && r.Task.TargetThreadId == sessionId).ToList())
+        foreach (var run in pendingRuns.Values.Where(r => r.GoesOn && r.Task.TargetThreadId == sessionId && !(r.Order > at)).ToList())
         {
             // One waiting for its turn to be typed in is not written any more.
             run.Superseded = true;
             if (!run.Busy) pendingRuns.Remove(run.Task.Id);
         }
-        if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId) > 0) SaveHeld();
+        if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId && !(m.HeldAt > at?.ToUnixTimeMilliseconds())) > 0) SaveHeld();
     }
 
     readonly UserTurns userTurns = new();
@@ -139,9 +141,22 @@ sealed partial class ShellController
         WentOn(sessionId);
     }
 
-    /// <summary>Whether it will be told to go on. One that got its Enter does not count: when that turn is refused too, another has to follow.</summary>
-    bool GoOnWaits(string sessionId) =>
-        pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Unsure is not { Entered: true } && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId);
+    /// <summary>The user's own words, sent at <paramref name="since"/>, are found out late to have arrived.</summary>
+    void TheirsArrived(string sessionId, DateTimeOffset since)
+    {
+        if (!Writable || !userTurns.Arrived(sessionId, since)) return;
+        turnErrors.UserSent(sessionId, since);
+        WentOn(sessionId, since);
+    }
+
+    /// <summary>Whether it will be told to go on. One that got its Enter does not count: when that turn is refused too, another has to follow. Nor
+    /// one that the user's own words end once they are known to have arrived.</summary>
+    bool GoOnWaits(string sessionId)
+    {
+        var theirs = pendingRuns.Values.FirstOrDefault(r => r.Theirs && r.Unsure is { Entered: true } && r.Task.TargetThreadId == sessionId)?.Unsure!.Since;
+        return pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Unsure is not { Entered: true } && r.Task.TargetThreadId == sessionId && !(r.Order < theirs))
+            || Held.Any(m => m.GoesOn && m.TargetId == sessionId);
+    }
 
     /// <summary>A running thread that waits for its provider's limit to reset; also right after a start of Reframe.</summary>
     bool GoesOnLater(string sessionId) => Runs(sessionId) && (IsGemini(sessionId) && LimitedUntil(sessionId) is not null || GoOnWaits(sessionId));
@@ -244,8 +259,7 @@ sealed partial class ShellController
             {
                 await view.OpenAsync();
                 var typer = TyperOf(sessionId, view);
-                TaskLog($"{sessionId}: {await typer.ReadyAsync() ?? "the menu of its reached limit is closed"}");
-                NoteLimit(sessionId, typer);
+                TaskLog($"{sessionId}: {await typer.CloseMenuAsync() ?? "the menu of its reached limit is closed"}");
             }
             catch (Exception e)
             {

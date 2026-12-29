@@ -92,8 +92,8 @@ sealed partial class ShellController
     }
 
     /// <summary>A text for a ChatGPT thread while the sign-in is lost: kept. Null when it can go in.</summary>
-    Typed? SignedOut(string sessionId, string text, bool requeue) =>
+    Typed? SignedOut(string sessionId, string text, bool requeue, bool theirs) =>
         !text.StartsWith('/') && (State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider ?? "chatgpt") == "chatgpt" && Fixture is null
             && proxyAt is not null && signInHold.Holds(DateTimeOffset.Now)
-            ? Kept(sessionId, text, requeue, "ChatGPT is not signed in") : null;
+            ? Kept(sessionId, text, requeue, theirs, "ChatGPT is not signed in") : null;
 }

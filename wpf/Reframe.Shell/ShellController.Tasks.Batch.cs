@@ -13,8 +13,9 @@ sealed partial class ShellController
         // The other messages waiting for this thread go in with this one, oldest first (one sent just now
         // does not pass those that waited, e.g. while the thread was paused). One a minute, a busy thread
         // with many reporting children got its reports an hour late.
-        var waiting = run.Wake is null ? new List<PendingRun> { run } : pendingRuns.Values.Where(r => r == run || !r.Busy && r.Wake is not null && r.Unsure is null
-            && r.Task.TargetThreadId == record.Id).OrderBy(r => r.Order).ToList();
+        // The user's own words among them leave an older word to go on out.
+        var waiting = run.Wake is null ? new List<PendingRun> { run } : PendingRun.Together(pendingRuns.Values.Where(r => r == run || !r.Busy && r.Wake is not null && r.Unsure is null
+            && r.Task.TargetThreadId == record.Id));
         var batch = new List<PendingRun>();
         var parts = new List<string>();
         var files = new List<string?>();
@@ -22,7 +23,7 @@ sealed partial class ShellController
         {
             // A message over the inline limit goes in as a short line naming its file: room for one more.
             if (batch.Count > 0 && parts.Sum(p => p.Length) > BatchedMessagesLimit - LongMessages.InlineLimit) break;
-            parts.Add(ThroughFile(record, RunTextOf(next), out var file));
+            parts.Add(ThroughFile(record, next.Text, out var file));
             files.Add(file);
             next.File = file;
             batch.Add(next);
@@ -33,20 +34,23 @@ sealed partial class ShellController
         if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
         var continues = batch.Any(b => b.Continues);
         var text = string.Join("\n\n", parts);
-        var unsure = new UnsureDelivery(new SentText(text), DateTimeOffset.Now, ProcessOf(record.Id), Entered: false);
         var typed = Typed.No;
         try
         {
             // Checked again just before it is written (the thread may have turned busy, been paused or the
             // shell begun to stop while it waited for its turn).
-            typed = await TypeInAsync(record.Id, text, requeue: false, continues: continues,
-                ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () => batch.ForEach(b =>
+            typed = await TypeInAsync(record.Id, text, requeue: false, continues: continues, theirs: batch.Any(b => b.Theirs),
+                ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () =>
                 {
-                    b.Writing = true;
-                    // Until it is known: what a stop of Reframe keeps.
-                    b.Unsure = unsure;
-                    ArmReport(b);
-                }));
+                    // Until it is known: what a stop of Reframe keeps, and the record that Reframe wrote it.
+                    var unsure = new UnsureDelivery(new SentText(text), DateTimeOffset.Now, ProcessOf(record.Id), Entered: false);
+                    foreach (var b in batch)
+                    {
+                        b.Writing = true;
+                        b.Unsure = unsure;
+                        ArmReport(b);
+                    }
+                });
         }
         finally
         {
@@ -55,6 +59,7 @@ sealed partial class ShellController
                 other.Typing = false;
                 other.Writing = false;
                 if (typed != Typed.Unsure) other.Unsure = null;
+                if (typed == Typed.Held) other.WaitsAgain();
                 if (other != run) other.Busy = false;
             }
         }

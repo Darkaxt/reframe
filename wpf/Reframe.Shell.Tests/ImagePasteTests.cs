@@ -26,10 +26,19 @@ public sealed class ImagePasteTests : IDisposable
         /// <summary>Once so many are in, one goes again.</summary>
         public int LosesAfter = 100;
         public readonly List<string> Written = [];
+        /// <summary>Whether the message may still go in with so many images.</summary>
+        public Func<int, Task<string?>> Ready = _ => Task.FromResult<string?>(null);
+        /// <summary>The menu of a reached limit in the prompt's place once so many images are in; Esc closes it.</summary>
+        public int LimitAfter = 100;
 
         public Task Write(string data)
         {
             Written.Add(data);
+            if (data == "\u001b")
+            {
+                LimitAfter = 100;
+                return Task.CompletedTask;
+            }
             if (data == "\u0015")
             {
                 // The cursor's row, or the end of the one before it.
@@ -53,12 +62,13 @@ public sealed class ImagePasteTests : IDisposable
                 taken++;
             }
             else if (taken >= LosesAfter) Rows = [""];
+            if (taken >= LimitAfter) return Task.FromResult<(string, int)?>(("What do you want to do?\r\n\r\n  ❯ 1. Stop and wait for limit to reset\r\n    2. Upgrade your plan\r\n\r\n  Enter to confirm · Esc to cancel\r\n", 40));
             var below = taken >= MenuAfter ? "\r\n  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel" : "";
             var prompt = Asks ? "Do you want to proceed?\r\n❯ 1. Yes" : $"{Rule}\r\n❯\u00a0{string.Join("\r\n  ", Rows)}\u001b[0;7m \u001b[0m\r\n{Rule}\r\n  hints{below}";
             return Task.FromResult<(string, int)?>(("before\r\n" + prompt, 40));
         }
 
-        public ImagePaste Paste => new(Write, Look, async () => await Task.Yield(), () => Stopped) { Patience = TimeSpan.FromSeconds(Stuck || Slow > 1000 ? 0.2 : 20), Settled = TimeSpan.Zero };
+        public ImagePaste Paste => new(Write, Look, async () => await Task.Yield(), () => Stopped, Ready) { Patience = TimeSpan.FromSeconds(Stuck || Slow > 1000 ? 0.2 : 20), Settled = TimeSpan.Zero };
 
         public Task<ImagePaste.Outcome> Put(params string[] paths) => Paste.PutInAsync([.. paths.Select(p => (p, p))]);
     }
@@ -93,6 +103,25 @@ public sealed class ImagePasteTests : IDisposable
         Assert.Equal(["\u001b[200~a.png\u001b[201~"], prompt.Written);
     }
 
+    /// <summary>The menu of a limit comes up after an image, the last one too: it is closed, and neither text nor Enter follows (#941).</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task A_limit_reached_after_an_image_takes_the_images_out_again(int after)
+    {
+        var prompt = new Prompt { LimitAfter = after };
+        DateTimeOffset? limit = null;
+        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => limit = DateTimeOffset.Now.AddHours(1), () => limit)
+            { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1), Closing = TimeSpan.FromSeconds(0.05) };
+        // As the chat asks, for images alone too.
+        prompt.Ready = async n => (await typer.ReadyAsync(new SentText("", n), n))?.Why;
+        var outcome = await prompt.Put("a.png", "b.png");
+        Assert.Contains("usage limit", outcome.Error);
+        Assert.Equal(after, prompt.Written.Count(w => w.Contains(".png")));
+        Assert.Equal([""], prompt.Rows);
+        Assert.DoesNotContain("\r", prompt.Written);
+    }
+
     /// <summary>What goes before the Enter of a message with images: all of them, and nothing over the prompt.</summary>
     [Theory]
     [InlineData("", 100, 100, Delivery.Taken)]
@@ -104,7 +133,7 @@ public sealed class ImagePasteTests : IDisposable
     {
         var prompt = new Prompt { MenuAfter = menuAfter, LosesAfter = losesAfter };
         await prompt.Put("a.png");
-        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
+        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => { }, () => null) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
         if (text.Length > 0) prompt.Rows[^1] += text;
         Assert.Equal(expected, await typer.EnterAsync(new SentText(text, 1), Task.CompletedTask));
         Assert.Equal(expected == Delivery.Taken, prompt.Written.Contains("\r"));
@@ -153,7 +182,7 @@ public sealed class ImagePasteTests : IDisposable
         {
             await prompt.Write(data);
             prompt.Asks = true;
-        }, prompt.Look, async () => await Task.Yield(), () => prompt.Stopped);
+        }, prompt.Look, async () => await Task.Yield(), () => prompt.Stopped, prompt.Ready);
         Assert.True((await paste.PutInAsync([("a.png", "a.png")])).Left);
         Assert.Single(prompt.Written);
     }

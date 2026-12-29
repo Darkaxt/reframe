@@ -42,7 +42,8 @@ public static class ImageFile
 /// <param name="look">The session's screen as it is now; null when it cannot be read.</param>
 /// <param name="output">Ends when the session writes something, or after a moment.</param>
 /// <param name="stop">Why nothing more may be written now, or null.</param>
-public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data, int Rows)?>> look, Func<Task> output, Func<string?> stop)
+/// <param name="ready">Whether the message may still go in now that so many images are there (<see cref="PromptTyper.ReadyAsync"/>): null, or why not.</param>
+public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data, int Rows)?>> look, Func<Task> output, Func<string?> stop, Func<int, Task<string?>> ready)
 {
     /// <summary>How long one image may take, and how long other text than a mark has to stand to count as the answer.</summary>
     public TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(45);
@@ -69,6 +70,8 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
             open = true;
             await write(PasteText.Prepare(images[n].Typed, true));
             if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", images, n + 1);
+            // The limit can be reached meanwhile (#941).
+            if (await ready(n + 1) is { } no) return await UndoAsync(no, images, n + 1);
         }
         return default;
     }
@@ -86,7 +89,14 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         {
             if (stop() is { } why) return why;
             var next = output();
-            if (await LookAsync() is { At: Standing.Prompt, Text: var text })
+            var now = await LookAsync();
+            if (now is { At: Standing.LimitMenu })
+            {
+                if (await ready(count) is { } no) return no;
+                open = false;
+                return null;
+            }
+            if (now is { At: Standing.Prompt, Text: var text })
             {
                 var (marks, more) = ImageMarks.In(text);
                 if (marks == count && !more)

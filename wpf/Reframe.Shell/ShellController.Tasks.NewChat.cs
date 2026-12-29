@@ -24,7 +24,7 @@ sealed partial class ShellController
         if (task.Model is not null) follows.Remove("model");
         if (task.Effort is not null) follows.Remove("effort");
         var parent = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
-        var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + RunTextOf(run);
+        var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + run.Text;
         // A prompt longer than a new thread takes goes through a file, as a long message typed in does.
         var newName = ScheduledTasks.RunThreadName(task, run.Since);
         if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text, out _, newName);

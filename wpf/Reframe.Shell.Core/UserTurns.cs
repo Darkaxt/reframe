@@ -9,6 +9,7 @@ public sealed class UserTurns
 
     readonly Dictionary<string, DateTimeOffset> entered = new(StringComparer.Ordinal);
     readonly Dictionary<string, int> turns = new(StringComparer.Ordinal);
+    readonly Dictionary<string, DateTimeOffset> sent = new(StringComparer.Ordinal);
 
     /// <summary>The user pressed Enter in the thread's terminal, and what it did is not known yet.</summary>
     public void Entered(string sessionId, DateTimeOffset now) => entered[sessionId] = now;
@@ -20,17 +21,27 @@ public sealed class UserTurns
     public void NotTheirs(string sessionId) => entered.Remove(sessionId);
 
     /// <summary>The thread began to work, or ended a turn. True when that is what the user sent.</summary>
-    public bool Worked(string sessionId, DateTimeOffset now) => entered.Remove(sessionId, out var at) && now - at < Follows && Sent(sessionId);
+    public bool Worked(string sessionId, DateTimeOffset now) => entered.Remove(sessionId, out var at) && now - at < Follows && Sent(sessionId, now);
 
     /// <summary>The client tells that it took a prompt; <paramref name="prompt"/> is null when it does not tell which. True when it is the user's.</summary>
     public bool Submitted(string sessionId, string? prompt, Wakeup? wake, DateTimeOffset now) =>
-        prompt is null ? Worked(sessionId, now) : SubmittedPrompt.IsUsers(prompt, wake, now) && Sent(sessionId);
+        prompt is null ? Worked(sessionId, now) : SubmittedPrompt.IsUsers(prompt, wake, now) && Sent(sessionId, now);
 
     /// <summary>What the user sent was taken for certain.</summary>
-    public bool Sent(string sessionId)
+    public bool Sent(string sessionId, DateTimeOffset now)
     {
         entered.Remove(sessionId);
+        sent[sessionId] = now;
         turns[sessionId] = Count(sessionId) + 1;
+        return true;
+    }
+
+    /// <summary>Found out late: what the user sent at <paramref name="since"/> has arrived. True when nothing told so before. It is no new turn
+    /// now: what was begun since then can be of that one.</summary>
+    public bool Arrived(string sessionId, DateTimeOffset since)
+    {
+        if (sent.TryGetValue(sessionId, out var at) && at >= since) return false;
+        sent[sessionId] = since;
         return true;
     }
 

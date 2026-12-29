@@ -36,7 +36,11 @@ public sealed partial class GeminiTurnErrors
     }
 
     /// <summary>The user sent the thread something: a menu seen before says nothing about that.</summary>
-    public void UserSent(string sessionId) => seen.Remove(sessionId);
+    /// <param name="at">When, if that was found out late: a menu seen since then counts.</param>
+    public void UserSent(string sessionId, DateTimeOffset? at = null)
+    {
+        if (seen.TryGetValue(sessionId, out var menu) && !(menu.At > at)) seen.Remove(sessionId);
+    }
 
     /// <summary>What the thread is told after an error of its model's server; of no use once it went on.</summary>
     public static HeldMessage RetryNow(string sessionId, string name, string error, DateTimeOffset now) =>

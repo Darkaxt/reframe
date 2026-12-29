@@ -19,10 +19,35 @@ public class UnsureDeliveryTests
         Assert.Equal(UnsureDelivery.Verdict.Wait, Report.On(new(Standing.Other, ""), [], Now.AddMinutes(1)));
         Assert.Equal(UnsureDelivery.Verdict.Wait, Report.On(Prompt("Another draft"), [("Another message", Now.AddSeconds(3))], Now.AddMinutes(1)));
         Assert.Equal(UnsureDelivery.Verdict.Unknown, Report.On(null, [], Now + UnsureDelivery.GivesUp));
-        // The prompt took it, or still holds it.
-        Assert.Equal(UnsureDelivery.Verdict.Arrived, Report.On(Prompt(""), [], Now.AddMinutes(1)));
+        // The Enter was lost behind a menu, which the user closed, and then cleared the prompt: empty tells nothing.
+        Assert.Equal(UnsureDelivery.Verdict.Wait, Report.On(Prompt(""), [], Now.AddMinutes(1)));
         Assert.Equal(UnsureDelivery.Verdict.NotSent, Report.On(Prompt("[Reframe: go on.] And report."), [], Now.AddMinutes(1)));
+        // It still stands there, and could not be taken out all the time: that ends too, and so does an empty prompt.
+        Assert.Equal(UnsureDelivery.Verdict.Unknown, Report.On(Prompt("[Reframe: go on.] And report."), [], Now + UnsureDelivery.GivesUp));
+        Assert.Equal(UnsureDelivery.Verdict.Unknown, Report.On(Prompt(""), [], Now + UnsureDelivery.GivesUp));
+        Assert.Equal(UnsureDelivery.Verdict.Arrived, Report.On(null, [(Report.Text.Text, Now)], Now + UnsureDelivery.GivesUp));
         Assert.Contains("\"Worker\"", UnsureDelivery.NotKnown("Worker"));
+    }
+
+    /// <summary>What stands there is Reframe's only by its record, however much it looks like it (#927).</summary>
+    [Fact]
+    public void The_record_ends_with_a_key_another_process_or_a_prompt_seen_without_it()
+    {
+        var there = Prompt("[Reframe: go on.] And report.");
+        Assert.Equal(Report, Report.After(there, 7, Now.AddSeconds(-1)));
+        Assert.Equal(Report, Report.After(there, 7, null));
+        // A screen that shows no prompt says nothing of it.
+        Assert.Equal(Report, Report.After(null, 7, null));
+        Assert.Equal(Report, Report.After(new(Standing.LimitMenu, ""), 7, null));
+        foreach (var ended in new[] { Report.After(there, 7, Now.AddSeconds(1)), Report.After(there, 8, null), Report.After(there, 0, null), Report.After(Prompt(""), 7, null),
+            Report.After(Prompt("Another draft"), 7, null) })
+        {
+            Assert.False(ended.Own);
+            Assert.False(ended.StillOwn(7, null));
+            // The same text, or a mark for it, that comes to stand there afterwards.
+            Assert.Equal(UnsureDelivery.Verdict.Wait, ended.On(there, [], Now.AddMinutes(1)));
+            Assert.Equal(UnsureDelivery.Verdict.Wait, ended.On(Prompt("[Pasted text #3 +2 lines]"), [], Now.AddMinutes(1)));
+        }
     }
 
     [Fact]
@@ -38,7 +63,7 @@ public class UnsureDeliveryTests
         Assert.False(Report.Text.IsIn(null));
     }
 
-    /// <summary>Reframe stops between the paste and its Enter: an empty prompt then says that it never arrived.</summary>
+    /// <summary>Reframe stops between the paste and its Enter: nothing is typed again only because it starts.</summary>
     [Fact]
     public void It_is_kept_over_a_restart_as_what_it_was()
     {
@@ -46,13 +71,20 @@ public class UnsureDeliveryTests
         try
         {
             var message = new HeldMessage("a", "Worker", "b", "Opener", "Go on.", Now.ToUnixTimeMilliseconds());
-            HeldMessages.Save(file, [message.With(Report), message.With(Report with { Entered = false }), message.With(Report).With(null)]);
+            HeldMessages.Save(file, [message.With(Report), message.With(Report with { Entered = false }), message.With(Report).With(null), message.With(Report with { Own = false })]);
             var held = HeldMessages.Load(file);
             Assert.Equal(Report, held[0].Unsure());
-            Assert.Equal(UnsureDelivery.Verdict.NotSent, held[1].Unsure()!.On(Prompt(""), [], Now.AddMinutes(1)));
+            Assert.Equal(UnsureDelivery.Verdict.Wait, held[1].Unsure()!.On(Prompt(""), [], Now.AddMinutes(1)));
             Assert.Equal(UnsureDelivery.Verdict.Arrived, held[1].Unsure()!.On(Prompt(""), [(Report.Text.Text, Now)], Now.AddMinutes(1)));
             Assert.Null(held[2].Unsure());
             Assert.Equal(message, held[2]);
+            Assert.False(held[3].Unsure()!.Own);
+            // A file from before the record: it is looked for, and nothing is taken out for it.
+            File.WriteAllText(file, """[{"TargetId":"a","TargetName":"Worker","AskerId":"","AskerName":"","Text":"Go on.","HeldAt":3,"UnsureSince":3,"UnsureClient":7}]""");
+            var old = Assert.Single(HeldMessages.Load(file));
+            Assert.False(old.Unsure()!.Own);
+            Assert.False(old.Theirs);
+            Assert.Null(old.Run);
         }
         finally
         {
@@ -103,5 +135,11 @@ public class UnsureDeliveryTests
         Assert.False(turns.Submitted("a", GeminiTurnErrors.GoOn, null, Now));
         Assert.False(turns.Submitted("a", null, null, Now));
         Assert.Equal(2, turns.Count("a"));
+        // Found out late: news only when no turn has told of it since, and no new turn (#940).
+        Assert.False(turns.Arrived("a", Now.AddMinutes(-1)));
+        Assert.True(turns.Arrived("a", Now.AddMinutes(1)));
+        Assert.False(turns.Arrived("a", Now.AddMinutes(1)));
+        Assert.True(turns.Arrived("b", Now));
+        Assert.Equal((2, 0), (turns.Count("a"), turns.Count("b")));
     }
 }

@@ -14,20 +14,50 @@ sealed partial class ShellController
     UnsureDelivery? UnsureIn(string sessionId) =>
         pendingRuns.Values.Where(r => r.Unsure is not null && r.Task.TargetThreadId == sessionId).OrderBy(r => r.Unsure!.Since).FirstOrDefault()?.Unsure;
 
+    /// <summary>Session id → a text that nobody looks for (a command, a starting message) and that may still stand in its prompt.</summary>
+    readonly Dictionary<string, UnsureDelivery> leftBehind = [];
+
+    /// <summary>What may be taken out of the thread's prompt before the next text; not while a message is looked for there.</summary>
+    SentText? LeftBehind(string sessionId)
+    {
+        if (UnsureIn(sessionId) is not null || !leftBehind.TryGetValue(sessionId, out var left)) return null;
+        if (left.StillOwn(ProcessOf(sessionId), InputGuard.LastUserKey(sessionId))) return left.Text;
+        leftBehind.Remove(sessionId);
+        return null;
+    }
+
+    /// <summary>A task's waiting run ends with its task, or with its place in this thread: nothing of it is given or accounted any more.</summary>
+    void DropRun(string taskId)
+    {
+        if (pendingRuns.Remove(taskId, out var run) && run.Unsure is { } unsure) leftBehind[run.Task.TargetThreadId] = unsure;
+    }
+
+    /// <summary>The thread's prompt was seen empty: no text that stands there later is the one Reframe wrote before.</summary>
+    void SeenEmpty(string sessionId)
+    {
+        leftBehind.Remove(sessionId);
+        foreach (var run in pendingRuns.Values.Where(r => r.Unsure is not null && r.Task.TargetThreadId == sessionId)) run.Unsure = run.Unsure! with { Own = false };
+    }
+
+    /// <summary>It as a stop of Reframe keeps it: the keys of the user are not known to the next start.</summary>
+    UnsureDelivery? AsKept(string sessionId, UnsureDelivery? unsure) => unsure?.After(null, ProcessOf(sessionId), InputGuard.LastUserKey(sessionId));
+
     /// <summary>The runs that were typed in together.</summary>
     List<PendingRun> RunsOf(string sessionId, UnsureDelivery unsure) => [.. pendingRuns.Values.Where(r => !r.Typing && r.Unsure == unsure && r.Task.TargetThreadId == sessionId)];
 
     /// <summary>It got its Enter, and nothing told what became of it. A note of Reframe's own (<paramref name="requeue"/>) is looked for in the
     /// thread's queue; a command, or a new thread's starting message, is not: it does no harm when it is given again.</summary>
-    Typed NotKnown(string sessionId, SentText sent, bool requeue)
+    Typed NotKnown(string sessionId, SentText sent, bool requeue, bool theirs)
     {
+        var unsure = new UnsureDelivery(sent, DateTimeOffset.Now, ProcessOf(sessionId));
         TaskLog($"typing into {sessionId}: it is not known whether the text ({sent.Text.Length} characters) arrived");
         if (requeue && !sent.Text.StartsWith('/') && sent.Text != Starting && State.Sessions.TryGetValue(sessionId, out var record))
         {
-            var now = DateTimeOffset.Now;
-            WakeRun(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", sent.Text, now.ToUnixTimeMilliseconds(), KeptSince: now.ToUnixTimeMilliseconds())
-                .With(new UnsureDelivery(sent, now, ProcessOf(sessionId))), resume: false);
+            var now = unsure.Since.ToUnixTimeMilliseconds();
+            WakeRun(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", sent.Text, now, KeptSince: now, Theirs: theirs).With(unsure), resume: false);
         }
+        // One that waits in the queue keeps it itself.
+        else if (UnsureIn(sessionId) is null) leftBehind[sessionId] = unsure;
         return Typed.Unsure;
     }
 
@@ -43,42 +73,48 @@ sealed partial class ShellController
     async Task SettleAsync(SessionRecord record, UnsureDelivery unsure)
     {
         var id = record.Id;
-        var view = default((string Data, int Rows)?);
-        if (unsure.Client != 0 && ProcessOf(id) == unsure.Client) view = await ScreenOfAsync(id);
+        var view = unsure.Client != 0 && ProcessOf(id) == unsure.Client ? await ScreenOfAsync(id) : null;
         var look = view is var (data, rows) ? ClientScreen.Of(data, rows, record.Launch.Provider == "gemini") : (ClientScreen.Look?)null;
-        var verdict = unsure.On(look, [], DateTimeOffset.Now);
-        if (verdict != UnsureDelivery.Verdict.Arrived) verdict = unsure.On(look, await SaidInAsync(record, unsure.Since), DateTimeOffset.Now);
+        var said = await SaidInAsync(record, unsure.Since);
         // Settled meanwhile, or Reframe stops: it was kept.
-        if (Quitting || RunsOf(id, unsure).Count == 0) return;
-        switch (verdict)
+        if (Quitting || RunsOf(id, unsure) is not { Count: > 0 } runs) return;
+        var now = unsure.After(look, ProcessOf(id), InputGuard.LastUserKey(id));
+        foreach (var run in runs) run.Unsure = now;
+        switch (now.On(look, said, DateTimeOffset.Now))
         {
             case UnsureDelivery.Verdict.Arrived:
-                Arrived(id, unsure, "delivered, as was seen later");
+                Arrived(id, now, "delivered, as was seen later");
                 break;
             case UnsureDelivery.Verdict.NotSent:
-                await BackInQueueAsync(id, unsure);
+                await BackInQueueAsync(id, now);
                 break;
             case UnsureDelivery.Verdict.Unknown:
-                foreach (var run in RunsOf(id, unsure)) GiveUp(run);
+                // What stands there now is the user's.
+                if (look is { At: Standing.Cropped } or { At: Standing.Prompt, Text.Length: > 0 } && !InputGuard.HasUnsent(id)) InputGuard.Restore(id, InputGuard.UserWrote(id));
+                foreach (var run in runs) GiveUp(run);
                 break;
         }
     }
 
-    void Arrived(string sessionId, UnsureDelivery unsure, string how) => Delivered(sessionId, RunsOf(sessionId, unsure), how);
+    void Arrived(string sessionId, UnsureDelivery unsure, string how)
+    {
+        var runs = RunsOf(sessionId, unsure);
+        if (runs.Any(r => r.Theirs)) TheirsArrived(sessionId, unsure.Since);
+        Delivered(sessionId, runs, how);
+    }
 
     /// <summary>It was not sent: taken out of the prompt, it waits for its turn again.</summary>
     async Task BackInQueueAsync(string sessionId, UnsureDelivery unsure)
     {
         using var hold = InputGuard.TakeNow(sessionId, out _);
-        if (hold is null || ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return;
+        if (hold is null || !unsure.StillOwn(ProcessOf(sessionId), InputGuard.LastUserKey(sessionId))
+            || ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return;
         var view = connection.CreateView(sessionId);
         try
         {
             await view.OpenAsync();
             var typer = TyperOf(sessionId, view);
-            var clean = await typer.TakeOutAsync(unsure.Text);
-            NoteLimit(sessionId, typer);
-            if (!clean) return;
+            if (!await typer.TakeOutAsync(unsure.Text)) return;
         }
         catch (Exception e)
         {
@@ -89,10 +125,11 @@ sealed partial class ShellController
         {
             view.Close();
         }
+        userTurns.NotTheirs(sessionId);
         TaskLog($"typing into {sessionId}: the text ({unsure.Text.Text.Length} characters) had not been sent; it waits again");
         foreach (var run in Enumerable.Reverse(RunsOf(sessionId, unsure)))
         {
-            run.Unsure = null;
+            run.WaitsAgain();
             run.WaitingSince = DateTimeOffset.Now;
             DisarmReport(run);
             if (run.File is { } file) DiscardUnsent([file]);
@@ -111,6 +148,7 @@ sealed partial class ShellController
         if (run.Wake is not null) return;
         ScheduledTasks.WriteRuns(TasksDir, task.Id, ScheduledTasks.ReadRuns(TasksDir, task.Id) with { LastResult = Result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds() });
         TasksChanged?.Invoke();
+        WakeForLater(run);
     }
 
     /// <summary>What the thread's conversation holds of its user's messages since then.</summary>

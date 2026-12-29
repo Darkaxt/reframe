@@ -15,61 +15,6 @@ namespace Reframe.Shell;
 /// </summary>
 sealed partial class ShellController
 {
-    /// <summary>A run taken and not delivered yet.</summary>
-    sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
-    {
-        public ScheduledTask Task { get; } = task;
-        public DateTimeOffset Since { get; } = since;
-        /// <summary>Its place in its thread's queue: when it was sent (a held message keeps its first time across a
-        /// restart), the oldest going in first.</summary>
-        public DateTimeOffset Order { get; init; } = since;
-        /// <summary>Since when it waits for its thread to take it (TaskWaitLimit): time paused does not count.</summary>
-        public DateTimeOffset WaitingSince { get; set; } = since;
-        /// <summary>A scheduled run: the task's runs before it was taken, written back if the shell stops before it is
-        /// given (then it is due again at the next start).</summary>
-        public TaskRuns? Before { get; init; }
-        public DateTimeOffset? ResumedAt { get; set; }
-        public bool Busy { get; set; }
-        /// <summary>For a wake-up: the thread that sent it, told when it could not be delivered.</summary>
-        public string? AskerId { get; init; }
-        /// <summary>The text to type instead of the task's prompt: a wake-up from another thread (message_thread), which
-        /// is not a saved task (nothing of it is written, only a failure is told).</summary>
-        public string? Wake { get; init; }
-        /// <summary>A message_thread message without wake: held again instead of resuming its thread, should the thread
-        /// end before it is typed in.</summary>
-        public HeldMessage? HoldIfEnded { get; init; }
-        /// <summary><see cref="HeldMessage.Awaits"/>: whose wait for the thread's report starts as it is typed in.</summary>
-        public string? Awaits { get; init; }
-        /// <summary><see cref="HeldMessage.ReportOf"/>: dropped if its thread no longer lists the target as its parent.</summary>
-        public string? ReportOf { get; init; }
-        /// <summary>When <see cref="ArmReport"/> armed its wait, and the arm before (back if not taken).</summary>
-        public double? ArmedAt { get; set; }
-        public double? PriorArmedAt { get; set; }
-        /// <summary>A watch's wake: the new item lines it brings (more merge in while it waits), typed in as
-        /// <see cref="Watches.WakeText"/>. A watch's run is a saved task's run (unlike <see cref="Wake"/>).</summary>
-        public List<string>? WatchItems { get; set; }
-        /// <summary>The log told it waits for the user's unsent prompt.</summary>
-        public bool WaitedForUser { get; set; }
-        /// <summary>The top bar's Continue: its thread stays paused until it is typed in (the rest of the queue follows it).</summary>
-        public bool Continues { get; set; }
-        /// <summary>A Continue dropped (a new Pause, the user's prompt) while it was being given: not written, and if
-        /// written already, it does not unmark the thread.</summary>
-        public bool Superseded { get; set; }
-        /// <summary>In a batch waiting for its turn to type (not written yet: kept if the shell stops meanwhile).</summary>
-        public bool Typing { get; set; }
-        /// <summary>Its batch is being written into the thread: if the shell stops now, whether it went in is unknown and it
-        /// is not given again.</summary>
-        public bool Writing { get; set; }
-        /// <summary>The thread status the log last said it waits for (told once per status).</summary>
-        public string? WaitedFor { get; set; }
-        /// <summary><see cref="HeldMessage.GoesOn"/>.</summary>
-        public bool GoesOn { get; init; }
-        /// <summary>It got its Enter and it is not known whether it arrived: looked for, and not typed in again meanwhile (<see cref="SettleAsync"/>).</summary>
-        public UnsureDelivery? Unsure { get; set; }
-        /// <summary>The file its text went to, for a long one.</summary>
-        public string? File { get; set; }
-    }
-
     static readonly TimeSpan TaskWaitLimit = TimeSpan.FromHours(12);
     /// <summary>Characters typed in at most when several waiting messages go into a thread together.</summary>
     const int BatchedMessagesLimit = 8000;
@@ -186,6 +131,7 @@ sealed partial class ShellController
             ReloadTasks();
         };
         ReloadTasks();
+        RestoreUnsureRuns();
         RestoreWatchWakes();
         // The first look comes after the sessions resumed at start had a moment to come up.
         taskTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
@@ -200,13 +146,29 @@ sealed partial class ShellController
         taskTimer.Start();
     }
 
+    /// <summary>The tasks' runs that were typed in when the shell last stopped, and are not known to have arrived: their tasks' runs again before
+    /// anything is scheduled, so that none is taken beside them (#972).</summary>
+    void RestoreUnsureRuns()
+    {
+        if (!Held.Exists(m => m.Run is not null)) return;
+        while (Held.Find(m => m.Run is not null) is { } message)
+        {
+            Held.Remove(message);
+            var run = WakeRun(message, resume: message.Wake);
+            if (!run.Gone) TaskLog($"{run.Task.Id}: its run typed in before the restart is looked for");
+        }
+        SaveHeld();
+    }
+
     /// <summary>The watch wakes that had not reached their thread when the shell last stopped: queued again as the
     /// watch's own runs (in its thread, or a new one with its model).</summary>
     void RestoreWatchWakes()
     {
         foreach (var task in tasks)
         {
-            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state || pendingRuns.ContainsKey(task.Id)) continue;
+            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state) continue;
+            var waiting = pendingRuns.GetValueOrDefault(task.Id);
+            if (waiting is { WatchItems: null }) continue;
             try
             {
                 Watches.WriteState(TasksDir, task.Id, state with { Pending = null });
@@ -217,7 +179,9 @@ sealed partial class ShellController
                 TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
                 continue;
             }
-            pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
+            // Behind the one that is looked for.
+            if (waiting is not null) waiting.Found(items);
+            else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
             TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
         }
     }
@@ -225,6 +189,12 @@ sealed partial class ShellController
     public void ReloadTasks()
     {
         tasks = ScheduledTasks.Load(TasksDir);
+        // Deleted or handed over by a thread's tool: as DeleteTask and MoveTask do it.
+        foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName)))).ToList())
+        {
+            DropRun(run.Task.Id);
+            TaskLog($"{run.Task.Id}: deleted or moved; its waiting run is dropped");
+        }
         TasksChanged?.Invoke();
     }
 
@@ -383,12 +353,13 @@ sealed partial class ShellController
     /// is held again if the thread has ended by then.</summary>
     PendingRun WakeRun(HeldMessage message, bool resume)
     {
-        var task = new ScheduledTask($"wake-{Guid.NewGuid():N}", "heartbeat", message.TargetName, message.Text, "ACTIVE", "", message.TargetId, "important", 0, 0, new Dictionary<string, object>());
-        var run = new PendingRun(task, DateTimeOffset.Now)
+        // Its task's run, for one that is: the tasks may not be read yet.
+        var run = PendingRun.Of(message, resume, message.Run is null ? [] : tasks.Count > 0 ? tasks : ScheduledTasks.Load(TasksDir), DateTimeOffset.Now, LegacyReportOf(message));
+        if (run.Gone || message.Run is not null && pendingRuns.ContainsKey(run.Task.Id))
         {
-            Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? LegacyReportOf(message),
-            Order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt), Continues = message.Continues, GoesOn = message.GoesOn, Unsure = message.Unsure(),
-        };
+            TaskLog($"{message.Run!.TaskId}: its run of before the restart is not looked for: {(run.Gone ? "the task was deleted or moved" : "another one waits")}");
+            return run;
+        }
         turnErrors.Restore(message);
         // The messages held for a running thread (e.g. kept at the last stop, before the first tick queued them) go into
         // its queue first, so a new one does not pass them.
@@ -483,7 +454,7 @@ sealed partial class ShellController
                 continue;
             }
             var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-            Held.Add(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", waiting.Text, now, KeptSince: now).With(waiting.Typed));
+            Held.Add(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", waiting.Text, now, KeptSince: now).With(AsKept(id, waiting.Typed)));
             firstPrompts.Remove(id);
             GaveFirstPrompt(record);
             TaskLog($"first prompt: {id} has not had its first prompt yet; kept for the next start");
@@ -499,29 +470,30 @@ sealed partial class ShellController
     /// back (the task's runs as they were before it was taken), so it is due again at the next start.</summary>
     bool KeepForNextStart(PendingRun run)
     {
-        var at = run.Order.ToUnixTimeMilliseconds();
-        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
         // A Continue stays one (its thread stays paused, and it goes in first at the next start); a superseded one is dropped.
         if (run.Superseded) { }
-        // Whatever it is, it was typed in: only looked for.
+        // Whatever it is, it was typed in: only looked for, as the run it is.
         else if (run.Unsure is { } unsure)
-            Held.Add(turnErrors.Keep(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", RunTextOf(run), at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf,
-                GoesOn: run.GoesOn).With(unsure), DateTimeOffset.Now));
-        else if (run.Wake is not null)
-            Held.Add(turnErrors.Keep(new HeldMessage(run.Task.TargetThreadId, run.Task.Name, run.AskerId ?? "", "", run.Wake, at, Wake: run.HoldIfEnded is null, KeptSince: now, Continues: run.Continues, Awaits: run.Awaits, ReportOf: run.ReportOf,
-                GoesOn: run.GoesOn), DateTimeOffset.Now));
-        else if (run.WatchItems is { } items)
         {
-            // Its items are kept with the watch and given again at the next start, as the watch's own run.
-            var state = Watches.ReadState(TasksDir, run.Task.Id) ?? new WatchState(Watches.CommandKey(run.Task), new Dictionary<string, string>(), 0);
-            // With any kept earlier and not claimed yet (merged, the later line winning).
-            Watches.WriteState(TasksDir, run.Task.Id, state with { Pending = Watches.Merge(state.Pending ?? [], items) });
+            if (run.Later is { } later) KeepItems(run.Task, later);
+            run.Unsure = AsKept(run.Task.TargetThreadId, unsure);
+            Held.Add(turnErrors.Keep(run.Keep(DateTimeOffset.Now), DateTimeOffset.Now));
         }
+        else if (run.Wake is not null) Held.Add(turnErrors.Keep(run.Keep(DateTimeOffset.Now), DateTimeOffset.Now));
+        // Given again at the next start, as the watch's own run.
+        else if (run.WatchItems is { } items) KeepItems(run.Task, run.Later is { } later ? Watches.Merge(items, later) : items);
         else if (run.Before is { } before)
             ScheduledTasks.WriteRuns(TasksDir, run.Task.Id, before);
         else return false;
         pendingRuns.Remove(run.Task.Id);
         return true;
+    }
+
+    /// <summary>Keeps a watch's items with it, behind any kept earlier and not claimed yet (merged, the later line winning).</summary>
+    static void KeepItems(ScheduledTask task, List<string> items)
+    {
+        var state = Watches.ReadState(TasksDir, task.Id) ?? new WatchState(Watches.CommandKey(task), new Dictionary<string, string>(), 0);
+        Watches.WriteState(TasksDir, task.Id, state with { Pending = Watches.Merge(state.Pending ?? [], items) });
     }
 
     /// <summary><see cref="KeepForNextStart"/>; a file that cannot be written leaves the run as it is and the stop goes on.</summary>
@@ -618,6 +590,12 @@ sealed partial class ShellController
         // Set again below only while the user holds the thread's prompt (a pause or a busy thread holds it otherwise).
         var waitedForUser = run.WaitedForUser;
         run.WaitedForUser = false;
+        // The user's words went in without it, and ended it.
+        if (run is { GoesOn: true, Superseded: true, Unsure: null })
+        {
+            pendingRuns.Remove(run.Task.Id);
+            return;
+        }
         if (Quitting)
         {
             if (KeepSafely(run)) SaveHeld();
@@ -737,10 +715,6 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>What a run types in: a wake-up's text, a watch's new items, else the task's prompt.</summary>
-    static string RunTextOf(PendingRun run) =>
-        run.Wake ?? (run.WatchItems is { } items ? Watches.WakeText(run.Task, items) : ScheduledTasks.RunText(run.Task));
-
     /// <summary>Where long messages for threads are kept (<see cref="LongMessages"/>).</summary>
     public static string MessagesDir => Path.Combine(App.ProfileDir, "messages");
 
@@ -818,6 +792,13 @@ sealed partial class ShellController
         TasksChanged?.Invoke();
         var tell = delivered ? task.NotificationPolicy == "all" : true;
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);
+        WakeForLater(run);
+    }
+
+    /// <summary>What the watch found while its last wake was typed in and looked for gets a wake of its own.</summary>
+    void WakeForLater(PendingRun run)
+    {
+        if (!Quitting && run.Later is { Count: > 0 } later && tasks.Find(t => t.Id == run.Task.Id) is { IsWatch: true } task) WakeWatch(task, later);
     }
 
     /// <summary>Messages being written that have not had their first Enter yet (<see cref="DrainWritesAsync"/>).</summary>
@@ -907,18 +888,18 @@ sealed partial class ShellController
 
     /// <summary>Just before a queued message is written: the shell stopping keeps it (in the queue for the next start), a
     /// thread that can no longer take it (<paramref name="ready"/>) or was paused meanwhile leaves it waiting.</summary>
-    Typed? LastCheck(string sessionId, string text, bool requeue, bool continues, Func<bool>? ready)
+    Typed? LastCheck(string sessionId, string text, bool requeue, bool theirs, bool continues, Func<bool>? ready)
     {
         if (Quitting)
         {
             if (!requeue) return Typed.Held;
             if (text.StartsWith('/') || text == Starting) return Typed.No;
-            if (State.Sessions.TryGetValue(sessionId, out var record)) QueueNotice(record, text, "the shell stops");
+            if (State.Sessions.TryGetValue(sessionId, out var record)) QueueNotice(record, text, "the shell stops", theirs: theirs);
             return Typed.Held;
         }
         if (ready?.Invoke() == false) return Typed.Held;
-        if (Limited(sessionId, text, requeue) is { } limited) return limited;
-        return continues ? null : HeldBack(sessionId, text, requeue);
+        if (Limited(sessionId, text, requeue, theirs) is { } limited) return limited;
+        return continues ? null : HeldBack(sessionId, text, requeue, theirs);
     }
 
     // ---------- the tasks dialog's changes ----------
@@ -942,7 +923,7 @@ sealed partial class ShellController
     public void MoveTask(ScheduledTask task, string threadId)
     {
         if (task.TargetThreadId == threadId) return;
-        pendingRuns.Remove(task.Id);
+        DropRun(task.Id);
         TaskLog($"{task.Id}: moved from {task.TargetThreadId} to {threadId}");
         ChangeTask(task, new Dictionary<string, object> { ["target_thread_id"] = threadId });
     }
@@ -965,7 +946,7 @@ sealed partial class ShellController
 
     public void DeleteTask(ScheduledTask task)
     {
-        pendingRuns.Remove(task.Id);
+        DropRun(task.Id);
         try
         {
             ScheduledTasks.Delete(TasksDir, task.Id);
