@@ -218,6 +218,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
         ..Default::default()
     };
     validate_and_queue(
+        Path::new(""),
         &mut entry,
         &issue,
         Args {
@@ -228,6 +229,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
     )
     .unwrap();
     validate_and_queue(
+        Path::new(""),
         &mut entry,
         &issue,
         serde_json::from_value(json!({"decision":{"text":"Keep it","reason":"Evidence"}})).unwrap(),
@@ -235,6 +237,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
     )
     .unwrap();
     validate_and_queue(
+        Path::new(""),
         &mut entry,
         &issue,
         Args {
@@ -372,6 +375,7 @@ fn queued_refusal_survives_a_success_and_is_shown_once_on_an_update() {
         ..Default::default()
     });
     validate_and_queue(
+        &profile.0,
         &mut entry,
         &Issue::parse(ISSUE).unwrap(),
         Args {
