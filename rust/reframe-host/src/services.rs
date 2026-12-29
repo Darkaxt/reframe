@@ -13,7 +13,7 @@ use reframe_services::adoption::{adopted_client, Hashes};
 use reframe_services::state::{StateError, StateFiles};
 use reframe_services::{launch, quota, spawn_plan, usage, usage_feed};
 use reframe_transcripts::overview::{self, Config as OverviewConfig, Home, OffsetFn, Overview};
-use reframe_transcripts::usage_ledger::{now_unix_sec, LedgerConfig, UsageLedger, LEDGER_FILE};
+use reframe_transcripts::usage_ledger::{now_unix_ms, now_unix_sec, LedgerConfig, UsageLedger, LEDGER_FILE};
 use serde_json::{json, Value};
 
 use crate::jobs::Jobs;
@@ -192,48 +192,7 @@ impl Services {
                     Ok(json!({ "revision": revision }))
                 })
             }
-            ("overview", "configure") => {
-                let config = overview_config(params)?;
-                let index = self.overview.clone();
-                let ledger = self.usage_ledger.clone();
-                let ledger_cfg = LedgerConfig {
-                    ledger_file: config.cache_file.with_file_name(LEDGER_FILE),
-                    agy_home: quota_usage::resolve_agy_home(&config.homes),
-                    homes: config.homes.clone(),
-                };
-                // Off the host's task: a new configuration loads its cache file.
-                Box::new(move || {
-                    ledger.configure(ledger_cfg);
-                    Ok(json!(index.configure(config)))
-                })
-            }
-            ("overview", "usage") => {
-                let hours = quota_usage::parse_hours(params).map_err(bad)?;
-                let ledger = self.usage_ledger.clone();
-                let quota_file = self.quota_file.clone();
-                let profile_dir = quota_file.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
-                Box::new(move || {
-                    let readings = quota_usage::load_quota_readings(&quota_file);
-                    let threads = quota_usage::load_threads(&profile_dir);
-                    Ok(ledger.query_usage(hours, &readings, &threads, now_unix_sec()))
-                })
-            }
-            ("overview", method @ ("summary" | "threads" | "breakdown" | "timeline" | "status")) => {
-                let index = self.overview.clone();
-                let params = params.clone();
-                let method = method.to_owned();
-                Box::new(move || {
-                    let today = index.today();
-                    let outcome = match method.as_str() {
-                        "summary" => index.query(|c| overview::summary(c, &params, &today)),
-                        "threads" => index.query(|c| overview::threads(c, &params)),
-                        "breakdown" => index.query(|c| overview::breakdown(c, &params, &today)),
-                        "timeline" => index.query(overview::timeline),
-                        _ => Ok(json!(index.status())),
-                    };
-                    outcome.map_err(bad)
-                })
-            }
+            ("overview", method) => self.overview_work(method, params)?,
             (service, method) if crate::jobs::serves(service) => self.jobs.work(service, method, params)?,
             _ => {
                 return Err(SvcError {
@@ -253,6 +212,74 @@ impl Services {
             answer(outcome);
         })?;
         Ok(())
+    }
+
+    /// Selects the worker closure for `overview.*` requests (split from `request`, #894).
+    fn overview_work(&self, method: &str, params: &Value) -> Result<Work, SvcError> {
+        match method {
+            "configure" => {
+                let config = overview_config(params)?;
+                let index = self.overview.clone();
+                let ledger = self.usage_ledger.clone();
+                let ledger_cfg = LedgerConfig {
+                    ledger_file: config.cache_file.with_file_name(LEDGER_FILE),
+                    agy_home: quota_usage::resolve_agy_home(&config.homes),
+                    homes: config.homes.clone(),
+                };
+                Ok(Box::new(move || {
+                    ledger.configure(ledger_cfg);
+                    Ok(json!(index.configure(config)))
+                }))
+            }
+            "usage" => {
+                let hours = quota_usage::parse_hours(params).map_err(bad)?;
+                let ledger = self.usage_ledger.clone();
+                let quota_file = self.quota_file.clone();
+                let profile_dir = quota_file.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                Ok(Box::new(move || {
+                    let readings = quota_usage::load_quota_readings(&quota_file);
+                    let threads = quota_usage::load_threads(&profile_dir);
+                    Ok(ledger.query_usage(hours, &readings, &threads, now_unix_sec()))
+                }))
+            }
+            "capture" => {
+                let session_id = text(params, "sessionId")?;
+                let ledger = self.usage_ledger.clone();
+                let quota_file = self.quota_file.clone();
+                let profile_dir = quota_file.parent().unwrap_or_else(|| Path::new(".")).to_path_buf();
+                Ok(Box::new(move || {
+                    let readings = quota_usage::load_quota_readings(&quota_file);
+                    let threads = quota_usage::load_threads(&profile_dir);
+                    let saved = ledger
+                        .capture_session(&session_id, &readings, &threads, now_unix_ms())
+                        .map_err(|e| SvcError {
+                            code: "io",
+                            message: e.to_string(),
+                        })?;
+                    Ok(json!({ "saved": saved }))
+                }))
+            }
+            "summary" | "threads" | "breakdown" | "timeline" | "status" => {
+                let index = self.overview.clone();
+                let params = params.clone();
+                let method = method.to_owned();
+                Ok(Box::new(move || {
+                    let today = index.today();
+                    let outcome = match method.as_str() {
+                        "summary" => index.query(|c| overview::summary(c, &params, &today)),
+                        "threads" => index.query(|c| overview::threads(c, &params)),
+                        "breakdown" => index.query(|c| overview::breakdown(c, &params, &today)),
+                        "timeline" => index.query(overview::timeline),
+                        _ => Ok(json!(index.status())),
+                    };
+                    outcome.map_err(bad)
+                }))
+            }
+            _ => Err(SvcError {
+                code: "unknown-method",
+                message: format!("overview.{method}"),
+            }),
+        }
     }
 }
 

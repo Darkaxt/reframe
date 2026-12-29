@@ -310,16 +310,19 @@ schema is dropped and built again.
 | `overview.threads { limit? }` | `{ threads: [{ sessionId, provider, title, titleSource, folder, turns, prompts, activeMinutes, lastActive, gone }] }`: the most active transcripts (most turns, then latest), at most `limit` (10, up to 1000). |
 | `overview.breakdown { year? }` | `{ from, to, providers, models, tools }`: turns per provider and model, tool uses per kind (every kind, zeros included), in the range as for `summary`. |
 | `overview.timeline {}` | `{ months: [{ month, sessions, prompts, turns, activeMinutes, folderCount, folders: [{ folder, sessions, prompts, turns, activeMinutes }] }] }`, newest month first, folders by turns. |
-| `overview.usage { hours? }` (version 2) | `{ from, to, filling, updatedAt, missing, providers: [{ id, window, resets, unknownModels, threads, cells }] }`: per UTC hour, thread and model token use and estimated share of the weekly quota over the last `hours` (1 to 840; default 24; `from`/`to` unix seconds on UTC hour boundaries; `id` is `openai`, `claude` or `gemini`). `window` is `{ start, reset, used, at }` for the active weekly window or null without a reading; `resets` are window reset times inside `[from, to)`; `unknownModels` lists models priced as their provider's regular top model; `threads` maps each thread key to `{ name, sessionId, gone }`; each cell has `{ hour, thread, model, requests, input, cached, written, output, units, percent }` (`percent` is null without a window reading; an hour containing a reset may have separate before/after cells). `missing` includes `"wsl"` when any WSL thread is present. Observers may ask it. |
+| `overview.usage { hours? }` (version 2) | `{ from, to, filling, updatedAt, missing, providers: [{ id, window, resets, unknownModels, threads, cells }] }`: per UTC hour, thread and model token use and estimated share of the weekly quota over the last `hours` (1 to 840; default 24; `from`/`to` unix seconds on UTC hour boundaries; `id` is `openai`, `claude` or `gemini`). `window` is `{ start, reset, used, at }` for the active weekly window or null without a reading; `resets` are window start times inside `[from, to)`; `unknownModels` lists models priced as their provider's regular top model; `threads` maps each thread key to `{ name, sessionId, gone }`; each cell has `{ hour, thread, model, requests, input, cached, written, output, units, percent, since? }` (`percent` is null without a window reading or in an uncovered gap after a window's end; `since` is the slice's start when a window start or end divides the hour, omitted when equal to `hour`). `missing` includes `"wsl"` when any WSL thread is present. Observers may ask it. |
+| `overview.capture { sessionId }` (version 2) | `{ saved }`: reads `sessionId`'s files (Claude, ChatGPT or Gemini) off the event loop and writes the ledger durably before answering `{ saved: true }` (`saved: false` if unconfigured; `io` on save failure). Primary only (forbidden for observers). |
 
-Version 2 keeps a separate per-hour token ledger in `<profile>/quota-usage.json` (written whole via a temporary file
-under `<profile>/quota-usage.json.lock`, 35-day retention, damaged file started anew; never keeps prompt text or
-account identity). Claude and ChatGPT transcripts (with moved `history/history.jsonl` and `<session id>/subagents/`)
-are scanned backwards to the start of the last hour read; Gemini conversations (`<agy home>/conversations/<id>.db`) are
-read read-only through Windows' `winsqlite3.dll`. On first use, the last 8 days are filled in the background at
-background priority (`filling: true` meanwhile); thereafter a thread is refreshed when it stops working or exits, and
-changed files are brought up to date when `overview.usage` is called. Weekly quota readings and resets are kept for
-35 days in `<profile>/quota.json` (`providers.<id>.history`).
+Version 2 keeps a separate per-hour token ledger in `<profile>/quota-usage.json` (schema 2: path-free opaque keys
+`<session id>` / `<session id>/<helper>` / Gemini conversation id, written whole via a temporary file under
+`<profile>/quota-usage.json.lock`, 35-day retention, damaged file started anew while transient read errors fail
+without overwriting; never keeps prompt text, account identity or paths). Claude and ChatGPT transcripts (with moved
+`history/history.jsonl` and `<session id>/subagents/`, skipping `forkedFrom` lines) are scanned backwards; Gemini
+conversations (`<agy home>/conversations/<id>.db`) are read read-only through Windows' `winsqlite3.dll`. On first
+use, the last 8 days are filled in the background at background priority (`filling: true` meanwhile); thereafter a
+thread is refreshed when it stops working, exits or is disposed, and changed files are brought up to date when
+`overview.usage` or `overview.capture` is called. Weekly quota readings and resets are kept for 35 days in
+`<profile>/quota.json` (`providers.<id>.history`).
 
 Every method but `configure` answers from the index as it is (during the first pass, what was read so far); observers
 may ask them. Footprint measured on fixtures (`cargo test -p reframe-transcripts --release -- --ignored --nocapture

@@ -45,8 +45,6 @@ const MAX_INPUT: u64 = 4 * 1024 * 1024;
 const HISTORY_SECONDS: f64 = 35.0 * 86_400.0;
 /// A reset time moving forward (or backward) by more than this counts as a different window (U7).
 const RESET_JUMP_SECONDS: f64 = 3600.0;
-/// Minimum used-share increase (in percentage points) to record a new history sample (keeps quota.json small).
-const HISTORY_MIN_STEP: f64 = 0.5;
 /// Minimum drop (in percentage points) required alongside falling below half to count as a reset (U7).
 const RESET_MIN_DROP: f64 = 2.0;
 /// How long a writer waits for the store's lock.
@@ -253,8 +251,9 @@ fn observe(store: &mut Value, id: &str, bucket: &str, window: i64, reset: f64, u
     true
 }
 
-/// Appends to `history[key]` when the used share rose by at least 0.5 points or a reset occurred, ignoring readings
-/// from an earlier window (reset >1 h before the last known one) and pruning entries older than 35 days.
+/// Appends to `history[key]` on every upward change of the used share or on a reset (keeping the window peak so the
+/// reset rule sees it, #882), ignoring readings from an earlier window (reset >1 h before the last known one) and
+/// pruning entries older than 35 days.
 fn record_history(prov: &mut Map<String, Value>, key: &str, at: f64, used: f64, reset: f64) {
     if !prov.get("history").is_some_and(Value::is_object) {
         prov.insert("history".into(), json!({}));
@@ -278,7 +277,7 @@ fn record_history(prov: &mut Map<String, Value>, key: &str, at: f64, used: f64, 
             if is_earlier_window(prev.reset, next.reset) {
                 false
             } else {
-                is_reset(&prev, &next) || next.used >= prev.used + HISTORY_MIN_STEP
+                is_reset(&prev, &next) || next.used > prev.used + 1e-6
             }
         }
     };

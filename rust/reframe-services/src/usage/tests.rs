@@ -337,21 +337,14 @@ fn the_note_gives_each_provider_s_current_windows() {
 fn history_records_changes_detects_resets_and_prunes_after_35_days() {
     let mut store = load(Path::new("missing"));
     let reset1 = NOW + 7.0 * 86_400.0;
-    // First reading is recorded.
-    ingest_codex(&mut store, &codex_answer(10.0, reset1), NOW).unwrap();
-    // Sub-0.5% increment: not added to stored history, but window_history includes it as latest.
-    ingest_codex(&mut store, &codex_answer(10.3, reset1), NOW + 60.0).unwrap();
-    assert_eq!(
-        store["providers"]["codex"]["history"]["codex:10080"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let with_latest = window_history(&store, "codex", "codex:10080");
-    assert_eq!(with_latest.len(), 2);
-    assert_eq!(with_latest[1].used, 10.3);
-    assert_eq!(with_latest[1].at, NOW + 60.0);
+    // Small increase (1.8 -> 2.2) is recorded so the peak is kept and a subsequent drop to 0 is detected as a reset (#882).
+    ingest_codex(&mut store, &codex_answer(1.8, reset1), NOW).unwrap();
+    ingest_codex(&mut store, &codex_answer(2.2, reset1), NOW + 30.0).unwrap();
+    ingest_codex(&mut store, &codex_answer(0.0, reset1), NOW + 60.0).unwrap();
+    let early = window_history(&store, "codex", "codex:10080");
+    assert_eq!(early.len(), 3);
+    assert_eq!(early[1].used, 2.2);
+    assert!(is_reset(&early[1], &early[2]));
     // Small fall (idle thread repeating old reading) is neither recorded nor a reset.
     ingest_codex(&mut store, &codex_answer(40.0, reset1), NOW + 100.0).unwrap();
     ingest_codex(&mut store, &codex_answer(41.0, reset1), NOW + 110.0).unwrap();

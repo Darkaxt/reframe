@@ -1,6 +1,6 @@
 //! Persistent ledger storage, cross-process file locking, atomic writes, merging and 35-day pruning (U6, U8).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -9,8 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// Schema version of `quota-usage.json`; another version is dropped and rebuilt.
-pub const SCHEMA: u32 = 1;
+/// Schema version of `quota-usage.json`; v2 uses path-free opaque identity keys (U8, #876, #885).
+/// Older schemas are dropped and rebuilt cleanly.
+pub const SCHEMA: u32 = 2;
 /// Retention window in seconds (U6: 35 days).
 pub const RETENTION_SECS: i64 = 35 * 86_400;
 /// Initial background backfill window in seconds (U6: 8 days).
@@ -18,17 +19,17 @@ pub const INITIAL_FILL_SECS: i64 = 8 * 86_400;
 /// How long a writer waits for the ledger's lock file.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// `(hour_start_utc, slice_start_utc)`: normally `(hour, hour)`; when a reset `r` falls strictly inside
-/// `(hour, hour + 3600)`, requests at or after `r` use `(hour, r)`.
+/// `(hour_start_utc, slice_start_utc)`: normally `(hour, hour)`; when a window start or end boundary `b` falls
+/// strictly inside `(hour, hour + 3600)`, requests at or after `b` use `(hour, b)`.
 pub type SliceKey = (i64, i64);
 
-pub fn slice_key(ts_sec: i64, resets: &[i64]) -> SliceKey {
+pub fn slice_key(ts_sec: i64, boundaries: &[i64]) -> SliceKey {
     let hour = ts_sec.div_euclid(3600) * 3600;
     let end = hour + 3600;
     let mut best = hour;
-    for &r in resets {
-        if r > hour && r < end && ts_sec >= r && r > best {
-            best = r;
+    for &b in boundaries {
+        if b > hour && b < end && ts_sec >= b && b > best {
+            best = b;
         }
     }
     (hour, best)
@@ -84,7 +85,7 @@ impl Bucket {
     }
 }
 
-/// What was read of one transcript or Gemini `.db` file.
+/// What was read of one transcript or Gemini `.db` file (keyed by opaque identity, never a path).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct FileLedger {
@@ -93,25 +94,35 @@ pub struct FileLedger {
     pub is_subagent: bool,
     pub mtime_ms: u64,
     pub size: u64,
+    pub fingerprint: u64,
+    pub fingerprint_len: u64,
     pub history_mtime_ms: u64,
     pub history_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_hour: Option<i64>,
-    /// Start hour (UTC unix seconds) of the most recent scan applied to this entry.
+    /// Start hour (UTC unix seconds) of the most recent scan applied to this entry (or earliest unsaved scan).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scanned_from: Option<i64>,
-    pub updated_at: i64,
-    /// In-hour reset timestamps already applied to this file so we do not rescan when one side is empty.
+    /// Earliest `cutoff_hour` across consecutive scans whose save has not succeeded yet (in-memory only).
+    #[serde(skip)]
+    pub unsaved_from: Option<i64>,
+    /// Unix milliseconds when the scan that produced this entry STARTED (U6, #880).
+    pub updated_at_ms: i64,
+    /// In-hour window boundary timestamps already applied to this file so we do not rescan when one side is empty.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub resets_applied: Vec<i64>,
+    pub boundaries_applied: Vec<i64>,
     /// Keyed by encoded `SliceKey` (`"<hour>"` or `"<hour>:<since>"`), then model name.
     pub buckets: BTreeMap<String, BTreeMap<String, Bucket>>,
 }
 
 impl FileLedger {
     /// Replaces all slices with `hour >= cutoff_hour` with `scanned`.
+    /// Keeps `scanned_from` at the earliest unsaved cutoff until a save succeeds so a later scan cannot hide
+    /// unsaved earlier hours during `merge_from`.
     pub fn apply_scan(&mut self, cutoff_hour: i64, scanned: BTreeMap<SliceKey, BTreeMap<String, Bucket>>) {
-        self.scanned_from = Some(cutoff_hour);
+        let effective = self.unsaved_from.map_or(cutoff_hour, |u| u.min(cutoff_hour));
+        self.unsaved_from = Some(effective);
+        self.scanned_from = Some(effective);
         self.buckets
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff_hour));
         for (slice, models) in scanned {
@@ -127,17 +138,15 @@ impl FileLedger {
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h >= min_hour));
     }
 
-    /// Merges another host's `FileLedger` for the same file without losing earlier hours or doubling split hours (U6).
-    /// When `incoming` is newer, every slice of every hour from `incoming.scanned_from` onward is replaced wholesale
-    /// (never slice by slice, so stale `"h"` / `"h:r"` pairs cannot coexist).
+    /// Merges another host's `FileLedger` for the same identity without losing earlier hours or doubling split hours
+    /// (U6, #880). Strictly later `updated_at_ms` wins; a tie keeps `self` (what is on disk).
     pub fn merge_from(&mut self, incoming: &FileLedger) {
-        let incoming_newer = incoming.updated_at >= self.updated_at;
-        if incoming_newer {
+        if incoming.updated_at_ms > self.updated_at_ms {
             let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
             self.buckets
                 .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
             // For hours strictly older than `cutoff`, only take whole hours that `self` has no slice of at all.
-            let kept_hours: std::collections::BTreeSet<i64> = self
+            let kept_hours: BTreeSet<i64> = self
                 .buckets
                 .keys()
                 .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
@@ -151,15 +160,19 @@ impl FileLedger {
             }
             self.mtime_ms = incoming.mtime_ms;
             self.size = incoming.size;
+            self.fingerprint = incoming.fingerprint;
+            self.fingerprint_len = incoming.fingerprint_len;
             self.history_mtime_ms = incoming.history_mtime_ms;
             self.history_size = incoming.history_size;
-            self.updated_at = incoming.updated_at;
+            self.updated_at_ms = incoming.updated_at_ms;
             self.scanned_from = incoming.scanned_from;
-            self.resets_applied.clone_from(&incoming.resets_applied);
+            self.last_hour = incoming.last_hour;
+            self.boundaries_applied.clone_from(&incoming.boundaries_applied);
         } else {
-            // `self` is newer: only take whole hours strictly older than `self.scanned_from` that `self` lacks.
+            // `self` is newer or tied (disk wins on tie): only take whole hours strictly older than `self.scanned_from`
+            // that `self` has no slice of at all.
             let self_cutoff = self.scanned_from.unwrap_or(i64::MAX);
-            let existing_hours: std::collections::BTreeSet<i64> = self
+            let existing_hours: BTreeSet<i64> = self
                 .buckets
                 .keys()
                 .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
@@ -172,14 +185,10 @@ impl FileLedger {
                 }
             }
         }
-        self.last_hour = match (self.last_hour, incoming.last_hour) {
-            (Some(a), Some(b)) => Some(a.max(b)),
-            (a, b) => a.or(b),
-        };
     }
 }
 
-/// Last known display name and provider of a conversation id (survives thread deletion, U5).
+/// Last known display name and provider of a conversation id (survives thread deletion, U5, #880).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ThreadRecord {
@@ -187,10 +196,12 @@ pub struct ThreadRecord {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
+    /// Unix milliseconds when this record was read (a name only replaces another when from a strictly later reading).
+    pub updated_at_ms: i64,
 }
 
 /// The profile's quota-usage ledger (`<profile>/quota-usage.json`).
-/// Holds only counts, model ids and thread names: never prompt text or account identity (U8).
+/// Holds only opaque identity keys, counts, model ids and thread names: never prompt text, account identity or paths (U8).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Ledger {
@@ -214,47 +225,67 @@ impl Default for Ledger {
 }
 
 impl Ledger {
-    /// Loads the ledger from `file`; missing or damaged files start fresh without error (U6).
-    pub fn load(file: &Path) -> Self {
-        fs::read(file)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Ledger>(&bytes).ok())
-            .filter(|l| l.schema == SCHEMA)
-            .unwrap_or_default()
+    /// Loads the ledger from `file`.
+    /// - Missing file (`NotFound`) or damaged JSON / unknown schema -> `Ok(Ledger::default())` (U6).
+    /// - Any other I/O error (transient lock, permissions, etc.) -> `Err(e)` so a good ledger is never wiped (#899).
+    pub fn load(file: &Path) -> io::Result<Self> {
+        match fs::read(file) {
+            Ok(bytes) => Ok(serde_json::from_slice::<Ledger>(&bytes)
+                .ok()
+                .filter(|l| l.schema == SCHEMA)
+                .unwrap_or_default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// Clears in-memory `unsaved_from` markers after a durable save succeeds.
+    pub fn clear_unsaved(&mut self) {
+        for entry in self.files.values_mut() {
+            entry.unsaved_from = None;
+        }
     }
 
     /// Drops data older than 35 days (U6).
     pub fn prune(&mut self, now_sec: i64) {
         let min_hour = (now_sec - RETENTION_SECS).div_euclid(3600) * 3600;
+        let min_ms = min_hour * 1000;
         for entry in self.files.values_mut() {
             entry.prune(min_hour);
         }
         self.files
-            .retain(|_, entry| !entry.buckets.is_empty() || entry.updated_at >= min_hour);
-        let active_sessions: std::collections::BTreeSet<&str> =
-            self.files.values().map(|f| f.session_id.as_str()).collect();
+            .retain(|_, entry| !entry.buckets.is_empty() || entry.updated_at_ms >= min_ms);
+        let active_sessions: BTreeSet<&str> = self.files.values().map(|f| f.session_id.as_str()).collect();
         self.threads.retain(|sid, _| active_sessions.contains(sid.as_str()));
     }
 
-    /// Merges `incoming` into `self` so concurrent hosts never overwrite each other's updates (U6).
+    /// Merges `incoming` into `self` so concurrent hosts never overwrite newer scans or names (U6, #880).
     pub fn merge_from(&mut self, incoming: &Ledger) {
         self.initial_fill_complete |= incoming.initial_fill_complete;
         self.updated_at = self.updated_at.max(incoming.updated_at);
-        for (path, entry) in &incoming.files {
-            match self.files.get_mut(path) {
+        for (key, entry) in &incoming.files {
+            match self.files.get_mut(key) {
                 Some(existing) => existing.merge_from(entry),
                 None => {
-                    self.files.insert(path.clone(), entry.clone());
+                    self.files.insert(key.clone(), entry.clone());
                 }
             }
         }
         for (sid, rec) in &incoming.threads {
-            let slot = self.threads.entry(sid.clone()).or_default();
-            if rec.name.is_some() {
-                slot.name.clone_from(&rec.name);
-            }
-            if rec.provider.is_some() {
-                slot.provider.clone_from(&rec.provider);
+            match self.threads.get_mut(sid) {
+                Some(slot) if rec.updated_at_ms > slot.updated_at_ms => {
+                    if rec.name.is_some() {
+                        slot.name.clone_from(&rec.name);
+                    }
+                    if rec.provider.is_some() {
+                        slot.provider.clone_from(&rec.provider);
+                    }
+                    slot.updated_at_ms = rec.updated_at_ms;
+                }
+                None => {
+                    self.threads.insert(sid.clone(), rec.clone());
+                }
+                _ => {}
             }
         }
     }
@@ -307,10 +338,10 @@ fn save_atomic(file: &Path, ledger: &Ledger) -> io::Result<()> {
 }
 
 /// Reads `file` under its exclusive lock, applies `change`, prunes to 35 days, and saves atomically (U6).
-/// Returns the merged ledger; a damaged file starts fresh rather than failing.
+/// Transient read errors fail without overwriting `file` (#899); missing or damaged files start fresh.
 pub fn update_ledger(file: &Path, now_sec: i64, change: impl FnOnce(&mut Ledger)) -> io::Result<Ledger> {
     let _lock = acquire_lock(file.with_extension("json.lock"), LOCK_WAIT)?;
-    let mut ledger = Ledger::load(file);
+    let mut ledger = Ledger::load(file)?;
     change(&mut ledger);
     ledger.prune(now_sec);
     save_atomic(file, &ledger)?;
