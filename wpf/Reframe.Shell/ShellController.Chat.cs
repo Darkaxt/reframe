@@ -135,11 +135,13 @@ sealed partial class ShellController
         return (hold, why);
     }
 
-    /// <summary>Until its provider takes requests again a message stays in the box: sent, it would only be refused (#941). Commands go in. The
-    /// host is asked first, as a limit can end early.</summary>
+    /// <summary>Until its provider takes requests again, or is signed in again, a message stays in the box: sent, it would only be refused (#941,
+    /// #996). Commands go in. The host is asked first, as a limit can end early.</summary>
     async Task<string?> LimitForChatAsync(string sessionId, string text)
     {
-        if (text.StartsWith('/') || LimitedUntil(sessionId) is null) return null;
+        if (text.StartsWith('/')) return null;
+        if (SignedOutOf(sessionId) is { } lost) return $"{lost}, so it was not sent. Sign in, then send it again.";
+        if (LimitedUntil(sessionId) is null) return null;
         if (IsGemini(sessionId)) await AskHostForLimitAsync(sessionId);
         return LimitedUntil(sessionId) is not { } until ? null
             : $"Its provider's usage limit is reached until {until.LocalDateTime.ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture)}, so it was not sent. Send it after that. In the session's terminal you can still try.";
@@ -152,7 +154,7 @@ sealed partial class ShellController
         for (var again = false; ; again = true)
         {
             if (await typer.ReadyAsync(new SentText(text, images), images) is not { } no) return null;
-            if (no.Until is not null && await LimitForChatAsync(sessionId, text) is { } limit) return limit;
+            if (await LimitForChatAsync(sessionId, text) is { } limit) return limit;
             // The host says that the limit has ended: once more.
             if (no.Until is null || again) return $"Nothing was typed, as {no.Why}. Look in its terminal, then try again.";
         }
@@ -181,7 +183,8 @@ sealed partial class ShellController
                 await view.OpenAsync();
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
-                var typer = TyperOf(sessionId, view);
+                // Found in the conversation already, or settled by you: no more keys for it.
+                var typer = TyperOf(sessionId, view, () => Drafts.Of(sessionId).Waiting.Exists(w => w.Id == waiting) ? null : "it does not wait any more");
                 if (await NotNowForChatAsync(sessionId, text, typer, 0) is { } no) return (SendOutcome.NotWritten, no);
                 SeenEmpty(sessionId);
                 if (TakesNoMessage(sessionId) is { } changed) return (SendOutcome.NotWritten, changed);
@@ -190,7 +193,8 @@ sealed partial class ShellController
                 if (images.Count > 0)
                 {
                     left = true;
-                    (var refused, left) = await PutImagesAsync(sessionId, view, images, n => NotNowForChatAsync(sessionId, text, typer, n));
+                    (var refused, left) = await PutImagesAsync(sessionId, view, images, n => NotNowForChatAsync(sessionId, text, typer, n),
+                        () => typer.MayGo(new SentText(text, images.Count)) is { } not ? $"It was not sent, as {not.Why}." : null);
                     if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? Partly : ""));
                     // From here on its prompt holds the images.
                     left = true;
@@ -201,11 +205,11 @@ sealed partial class ShellController
                 began = true;
                 Drafts.Dispatch(sessionId, waiting, State.Sessions[sessionId].ClaudeSessionId);
                 var sent = new SentText(text, images.Count);
-                await typer.PasteAsync(sent);
+                var went = await typer.PasteAsync(sent) is null;
                 // A write that failed closes the connection and says nothing.
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
-                await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
-                var became = await typer.SeenAsync(sent) ? await EnterChatAsync(sessionId, sent, typer, () =>
+                if (went) await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
+                var became = went && await typer.SeenAsync(sent) ? await EnterChatAsync(sessionId, sent, typer, () =>
                 {
                     (entered, writing) = (true, false);
                     WriteEntered();
@@ -215,16 +219,21 @@ sealed partial class ShellController
                 if (became == Delivery.Unsure) return (SendOutcome.Uncertain, "It was typed in, but the session's terminal did not show that it was sent. Look there before you send it again.");
                 // Taken out, images and all.
                 var clean = await typer.TakeOutAsync();
-                // Taken after all, late.
-                if (became == Delivery.Still && clean && !typer.TookOut)
+                if (clean) SeenEmpty(sessionId);
+                if (became == Delivery.Still)
                 {
-                    if (!text.StartsWith('/')) TheirsTaken(sessionId);
-                    return (SendOutcome.Written, "");
+                    // Taken after all, late. A message that is gone without a proof, or that could not be cleared, is looked for (#929).
+                    if (sent.NeedsProof ? await ArrivedAsync(sessionId, typer.Sent!) : clean && !typer.TookOut)
+                    {
+                        if (sent.NeedsProof) TheirsTaken(sessionId);
+                        return (SendOutcome.Written, "");
+                    }
+                    if (sent.NeedsProof && !(clean && typer.TookOut)) return (SendOutcome.Uncertain, "It was typed in, but the session's terminal did not show that it was sent. Look there before you send it again.");
                 }
                 entered = false;
                 left = began = !clean;
                 userTurns.NotTheirs(sessionId);
-                return (SendOutcome.NotWritten, (await LimitForChatAsync(sessionId, text) is { } reached ? reached : became == Delivery.Still ? "The session did not take the message." : "The session's prompt did not show the whole message, so it was not sent.") + (left ? Partly : ""));
+                return (SendOutcome.NotWritten, (await LimitForChatAsync(sessionId, text) is { } reached ? reached : typer.Refused is { } refusal ? $"It was not sent, as {refusal.Why}." : became == Delivery.Still ? "The session did not take the message." : "The session's prompt did not show the whole message, so it was not sent.") + (left ? Partly : ""));
             }
             catch (Exception e)
             {
@@ -242,18 +251,19 @@ sealed partial class ShellController
     /// <summary>Enter for a message of yours that stands in the prompt, and what became of it.</summary>
     async Task<Delivery> EnterChatAsync(string sessionId, SentText sent, PromptTyper typer, System.Action entered)
     {
-        var wait = new SubmitWait(sent, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), StatusOf(sessionId) == "idle");
+        var wait = new SubmitWait(sent, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), StatusOf(sessionId) == "idle" && IsGemini(sessionId), typer);
         submitWaits[sessionId] = wait;
         try
         {
             var became = await typer.EnterAsync(sent, wait.Taken.Task, () =>
             {
                 entered();
+                if (sent.NeedsProof) _ = LookForAsync(sessionId, wait);
                 userTurns.Entered(sessionId, DateTimeOffset.Now);
                 InputGuard.NoteSent(sessionId);
                 idleClock.Used(sessionId, DateTimeOffset.Now);
-            }, () => !Runs(sessionId));
-            if (became == Delivery.Taken && !sent.Text.StartsWith('/')) TheirsTaken(sessionId);
+            });
+            if (became == Delivery.Taken && !sent.IsCommand) TheirsTaken(sessionId);
             return became;
         }
         finally

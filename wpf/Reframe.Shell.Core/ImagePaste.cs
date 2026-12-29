@@ -41,7 +41,7 @@ public static class ImageFile
 /// <param name="write">Writes into the session.</param>
 /// <param name="look">The session's screen as it is now; null when it cannot be read.</param>
 /// <param name="output">Ends when the session writes something, or after a moment.</param>
-/// <param name="stop">Why nothing more may be written now, or null.</param>
+/// <param name="stop">Why nothing more may be written now, or null: asked right before each image, after the last look (<see cref="SendCheck"/>).</param>
 /// <param name="ready">Whether the message may still go in now that so many images are there (<see cref="PromptTyper.ReadyAsync"/>): null, or why not.</param>
 public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data, int Rows)?>> look, Func<Task> output, Func<string?> stop, Func<int, Task<string?>> ready)
 {
@@ -64,9 +64,9 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         if (!await EmptyAsync()) return new("The session's prompt could not be seen empty, and images are only put in an empty one. Look in its terminal, then try again.");
         for (var n = 0; n < images.Count; n++)
         {
-            if (stop() is { } why) return await UndoAsync(why, images, n);
             // The one before was seen: something can have come up since (#928).
             if (n > 0 && !(await LookAsync() is { } now && new SentText("", n).StandsIn(now))) return await UndoAsync("The session's prompt changed while the images were added.", images, n);
+            if (stop() is { } why) return await UndoAsync(why, images, n);
             open = true;
             await write(PasteText.Prepare(images[n].Typed, true));
             if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", images, n + 1);
@@ -122,12 +122,17 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
     async Task<Outcome> UndoAsync(string error, IReadOnlyList<(string Name, string Typed)> images, int written)
     {
         if (written == 0) return new(error);
+        // What can stand there of it: the marks of the images so far, or behind them the path of one that was not taken. It is begun only on all of
+        // one of these, and gone on with on what is left of it (#927).
+        SentText[] ours = [.. Enumerable.Range(1, written).Select(n => new SentText("", n)), .. Enumerable.Range(0, written).Select(n => new SentText(images[n].Typed, n))];
+        var begun = false;
         for (var tries = 0; tries < 8 + 2 * written; tries++)
         {
             // A question on the screen would get the key; a text that is not ours stays.
             if (await LookAsync() is not { At: Standing.Prompt } now) break;
             if (now.Text.Length == 0) return new(error, open);
-            if (!Enumerable.Range(0, written).Any(n => new SentText(images[n].Typed, n).Owns(now)) && !new SentText("", written).Owns(now)) break;
+            if (!ours.Any(o => o.StandsIn(now) || begun && o.RestIn(now))) break;
+            begun = true;
             var next = output();
             await write(ClearLine);
             await next;

@@ -18,10 +18,10 @@ sealed partial class ShellController
     readonly Dictionary<string, UnsureDelivery> leftBehind = [];
 
     /// <summary>What may be taken out of the thread's prompt before the next text; not while a message is looked for there.</summary>
-    SentText? LeftBehind(string sessionId)
+    UnsureDelivery? LeftBehind(string sessionId)
     {
         if (UnsureIn(sessionId) is not null || !leftBehind.TryGetValue(sessionId, out var left)) return null;
-        if (left.StillOwn(ProcessOf(sessionId), InputGuard.LastUserKey(sessionId))) return left.Text;
+        if (left.StillOwn(ProcessOf(sessionId), InputGuard.LastUserKey(sessionId))) return left;
         leftBehind.Remove(sessionId);
         return null;
     }
@@ -29,7 +29,29 @@ sealed partial class ShellController
     /// <summary>A task's waiting run ends with its task, or with its place in this thread: nothing of it is given or accounted any more.</summary>
     void DropRun(string taskId)
     {
-        if (pendingRuns.Remove(taskId, out var run) && run.Unsure is { } unsure) leftBehind[run.Task.TargetThreadId] = unsure;
+        if (!pendingRuns.Remove(taskId, out var run)) return;
+        // It can be waiting for its turn to be typed in, or for its Enter, just now (#972).
+        run.Superseded = true;
+        if (run.Unsure is { } unsure) leftBehind[run.Task.TargetThreadId] = unsure;
+    }
+
+    /// <summary>Whether the run is still to be given, as it, its task and its thread are now (<see cref="PendingRun.IsLive"/>).</summary>
+    bool StillWanted(PendingRun run) =>
+        run.IsLive(pendingRuns, id => ScheduledTasks.Read(TasksDir, id), id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) && !StaleReport(run);
+
+    /// <summary>Takes just this run out of the queue: its task can have another one by now.</summary>
+    void Forget(PendingRun run)
+    {
+        if (pendingRuns.GetValueOrDefault(run.Task.Id) == run) pendingRuns.Remove(run.Task.Id);
+    }
+
+    /// <summary>What is known of a text that was typed into the thread changed (its first Enter, a removal that begins, a prompt seen without it):
+    /// wherever it is kept, so that a stop of Reframe keeps it as that.</summary>
+    void Noted(string sessionId, UnsureDelivery was, UnsureDelivery now)
+    {
+        foreach (var run in pendingRuns.Values.Where(r => r.Unsure == was && r.Task.TargetThreadId == sessionId)) run.Unsure = now;
+        if (firstPrompts.GetValueOrDefault(sessionId) is { } brief && brief.Typed == was) brief.Typed = now;
+        if (leftBehind.GetValueOrDefault(sessionId) == was) leftBehind[sessionId] = now;
     }
 
     /// <summary>The thread's prompt was seen empty: no text that stands there later is the one Reframe wrote before.</summary>
@@ -47,11 +69,12 @@ sealed partial class ShellController
 
     /// <summary>It got its Enter, and nothing told what became of it. A note of Reframe's own (<paramref name="requeue"/>) is looked for in the
     /// thread's queue; a command, or a new thread's starting message, is not: it does no harm when it is given again.</summary>
-    Typed NotKnown(string sessionId, SentText sent, bool requeue, bool theirs)
+    /// <param name="unsure">Its record, with the time and the process of its first Enter (#997).</param>
+    Typed NotKnown(string sessionId, UnsureDelivery unsure, bool requeue, bool theirs)
     {
-        var unsure = new UnsureDelivery(sent, DateTimeOffset.Now, ProcessOf(sessionId));
+        var sent = unsure.Text;
         TaskLog($"typing into {sessionId}: it is not known whether the text ({sent.Text.Length} characters) arrived");
-        if (requeue && !sent.Text.StartsWith('/') && sent.Text != Starting && State.Sessions.TryGetValue(sessionId, out var record))
+        if (requeue && sent.NeedsProof && State.Sessions.TryGetValue(sessionId, out var record))
         {
             var now = unsure.Since.ToUnixTimeMilliseconds();
             WakeRun(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", sent.Text, now, KeptSince: now, Theirs: theirs).With(unsure), resume: false);
@@ -59,14 +82,6 @@ sealed partial class ShellController
         // One that waits in the queue keeps it itself.
         else if (UnsureIn(sessionId) is null) leftBehind[sessionId] = unsure;
         return Typed.Unsure;
-    }
-
-    /// <summary>What is being typed into the thread got its Enter: a stop of Reframe keeps it as that.</summary>
-    void NoteEntered(string sessionId)
-    {
-        var now = DateTimeOffset.Now;
-        foreach (var run in pendingRuns.Values.Where(r => r.Typing && r.Unsure is not null && r.Task.TargetThreadId == sessionId)) run.Unsure = run.Unsure! with { Since = now, Entered = true };
-        if (firstPrompts.GetValueOrDefault(sessionId) is { Typed: { } typed } brief) brief.Typed = typed with { Since = now, Entered = true };
     }
 
     /// <summary>Looks what became of it: on the thread's screen, then in its conversation.</summary>
@@ -114,7 +129,8 @@ sealed partial class ShellController
         {
             await view.OpenAsync();
             var typer = TyperOf(sessionId, view);
-            if (!await typer.TakeOutAsync(unsure.Text)) return;
+            if (!await typer.TakeOutAsync(unsure)) return;
+            unsure = typer.Sent!;
             if (!typer.TookOut)
             {
                 // Gone since the look: taken late, or cleared.

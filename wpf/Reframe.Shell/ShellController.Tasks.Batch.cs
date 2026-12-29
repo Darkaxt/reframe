@@ -40,10 +40,9 @@ sealed partial class ShellController
             // Checked again just before it is written (the thread may have turned busy, been paused or the
             // shell begun to stop while it waited for its turn).
             typed = await TypeInAsync(record.Id, text, requeue: false, continues: continues, theirs: batch.Any(b => b.Theirs),
-                ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () =>
+                ready: () => CanTypeInNow(record), wanted: () => batch.TrueForAll(StillWanted), writing: unsure =>
                 {
                     // Until it is known: what a stop of Reframe keeps, and the record that Reframe wrote it.
-                    var unsure = new UnsureDelivery(new SentText(text), DateTimeOffset.Now, ProcessOf(record.Id), Entered: false);
                     foreach (var b in batch)
                     {
                         b.Writing = true;
@@ -66,15 +65,19 @@ sealed partial class ShellController
         if (typed != Typed.Yes) typedInto.Remove(record.Id);
         if (typed == Typed.Unsure)
         {
-            foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
+            foreach (var dropped in batch.Where(b => b.Superseded)) Forget(dropped);
+            // Nobody looks for it then: what still stands in the prompt goes before the next text.
+            if (UnsureIn(record.Id) is null && !leftBehind.ContainsKey(record.Id) && batch[0].Unsure is { } unsure) leftBehind[record.Id] = unsure;
             return;
         }
         if (typed != Typed.Yes) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
         if (typed == Typed.Held)
         {
             // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue
-            // is dropped).
-            foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
+            // is dropped, and so is the run of a task that was deleted or moved).
+            foreach (var dropped in batch.Where(b => b.Superseded)) Forget(dropped);
+            // Without what is not wanted any more, the others are put together again, once this run is let go.
+            if (!Quitting && !batch.TrueForAll(StillWanted) && batch.Find(StillWanted) is { } rest) _ = Ui.InvokeAsync(() => { _ = AdvanceAsync(rest); }, System.Windows.Threading.DispatcherPriority.Background);
             DiscardUnsent(files);
             if (!elsewhere.ContainsKey(record.Id)) TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
             return;

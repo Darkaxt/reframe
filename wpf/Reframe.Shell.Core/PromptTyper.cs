@@ -2,23 +2,26 @@ using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
-/// <summary>What became of a text that was typed in. NotSeen: it did not stand in the prompt, so it got no Enter. Still: it stands there after
-/// all its Enters. Unsure: it got its Enter, and then the screen did not tell; it is neither delivered nor typed again (#929).</summary>
+/// <summary>What became of a text that was typed in. Taken: that is proven (<see cref="UnsureDelivery"/>). NotSeen: it got no Enter, as it did not stand
+/// in the prompt or may not go (<see cref="PromptTyper.Refused"/>). Still: it stands there after its Enters. Unsure: it got its Enter, and nothing
+/// told; it is neither delivered nor typed again (#929).</summary>
 public enum Delivery { Taken, NotSeen, Still, Unsure }
 
 /// <summary>
 /// Types into a thread's prompt and nowhere else. One look (<see cref="ClientScreen"/>, <see cref="SentText"/>) decides before every key: a paste
 /// goes only in an empty prompt, Enter only after the whole text that Reframe put there, and only that is taken out again (#926, #927, #928):
-/// what was pasted here, or what a record of an earlier send tells (<see cref="UnsureDelivery.Own"/>). A text that only looks like it is the user's.
-/// A menu that takes the keys (a limit, a question, a dialog) gets neither.
+/// what was pasted here, or what a record of an earlier send tells (<see cref="UnsureDelivery"/>). A text that only looks like it is the user's.
+/// A menu that takes the keys (a limit, a question, a dialog) gets neither. After that look, and right before the key, <see cref="SendCheck"/> is asked.
 /// </summary>
 /// <param name="write">Writes into the session.</param>
 /// <param name="look">The session's screen as it is now; null when it cannot be read.</param>
 /// <param name="output">Ends when the session writes something, or after a moment.</param>
 /// <param name="limitSeen">Told when the menu of a reached limit is seen, with its reset if the screen tells.</param>
-/// <param name="limited">Until when the thread's provider takes nothing; null when it does.</param>
+/// <param name="check">Whether the text may still go.</param>
+/// <param name="process">The thread's client now.</param>
+/// <param name="noted">Told of each change of <see cref="Sent"/> after its paste, before the key that it is about: what it was, and what it is.</param>
 public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(string Data, int Rows)?>> look, Func<Task> output, bool gemini,
-    Action<DateTimeOffset?> limitSeen, Func<DateTimeOffset?> limited)
+    Action<DateTimeOffset?> limitSeen, SendCheck check, Func<int> process, Action<UnsureDelivery, UnsureDelivery>? noted = null)
 {
     const string Escape = "\u001b", ClearLine = "\u0015", Backspace = "\u007f";
     const int Presses = 4;
@@ -42,15 +45,29 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <summary>When that limit resets, if the screen told.</summary>
     public DateTimeOffset? LimitResets { get; private set; }
 
-    /// <summary>Why nothing may go in now. Until: its provider's limit is reached, and takes requests again then.</summary>
-    public sealed record NotNow(string Why, DateTimeOffset? Until = null);
+    /// <summary>What was typed in here last, with the time and the process of its first Enter: for whoever has to look for it.</summary>
+    public UnsureDelivery? Sent { get; private set; }
+
+    /// <summary>Why the text got no key any more, when that is why it was not sent.</summary>
+    public NotNow? Refused { get; private set; }
+
+    void Note(UnsureDelivery now)
+    {
+        if (Sent is not { } was || was == now) return;
+        Sent = now;
+        noted?.Invoke(was, now);
+    }
+
+    /// <summary>The prompt was seen without the text: what stands there later is not known to be Reframe's.</summary>
+    void NotOurs()
+    {
+        if (Sent is { Own: true } sent) Note(sent with { Own = false });
+    }
 
     /// <summary>The menu stands there.</summary>
     bool menu;
     /// <summary>How many images the prompt that was seen ready holds; null: not looked at since the last paste.</summary>
     int? ready;
-    /// <summary>What Reframe wrote there, into a prompt seen empty.</summary>
-    SentText? own;
 
     async Task<ClientScreen.Look?> LookAsync(string? command = null)
     {
@@ -68,26 +85,26 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         return now;
     }
 
-    Task<ClientScreen.Look?> LookAsync(SentText text) => LookAsync(text.Text.StartsWith('/') ? text.Text : null);
+    Task<ClientScreen.Look?> LookAsync(SentText text) => LookAsync(text.IsCommand ? text.Text : null);
 
     static bool Holds(ClientScreen.Look now, int images) => now.At == Standing.Prompt && (images == 0 ? now.Text.Length == 0 : new SentText("", images).StandsIn(now));
 
-    /// <summary>Whether <paramref name="next"/> may go in now: null, or why not. The one question before every paste: a look, whose menu of a
-    /// limit is noted, and then whether the provider takes anything, as a closed menu does not end the limit (#941). Commands go in all the
-    /// same.</summary>
+    /// <summary>Whether <paramref name="next"/> may go in now: null, or why not. A look, whose menu of a limit is noted, and then the one question,
+    /// as a closed menu does not end the limit (#941).</summary>
     /// <param name="images">How many images were put there already.</param>
     /// <param name="left">What an earlier send left in the prompt, by its record: that is taken out first.</param>
-    public async Task<NotNow?> ReadyAsync(SentText next, int images = 0, SentText? left = null)
+    public async Task<NotNow?> ReadyAsync(SentText next, int images = 0, UnsureDelivery? left = null)
     {
         ready = null;
         var why = await AtPromptAsync(images, left);
-        if (LimitFor(next) is { } until) return new($"its provider's usage limit is reached until {until.LocalDateTime:HH:mm}", until);
+        if (check.Ask(next) is { } no) return no;
         if (why is not null) return new(why);
         ready = images;
         return null;
     }
 
-    DateTimeOffset? LimitFor(SentText next) => next.Text.StartsWith('/') ? null : limited();
+    /// <summary>The one question alone, for what is written beside a text (its images).</summary>
+    public NotNow? MayGo(SentText text) => check.Ask(text);
 
     /// <summary>Closes the menu of a reached limit and types nothing: null, or what stands there still.</summary>
     public Task<string?> CloseMenuAsync() => AtPromptAsync();
@@ -95,7 +112,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <summary>Null when the client stands at its prompt and that is empty, or holds the images put there and nothing else; else what is there
     /// instead. The menu after a limit is closed with Esc, which chooses nothing; every other one is left to the user.</summary>
     /// <param name="left">What an earlier send left there, by its record: that is taken out first.</param>
-    async Task<string?> AtPromptAsync(int images = 0, SentText? left = null)
+    async Task<string?> AtPromptAsync(int images = 0, UnsureDelivery? left = null)
     {
         DateTime? other = null, pressed = null;
         for (var presses = 0; ;)
@@ -113,7 +130,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
                     await write(Escape);
                 }
             }
-            else if (left is not null && now is { Stashed: false } there && left.Owns(there))
+            else if (left is not null && now is { Stashed: false } there && left.MayTakeOut(there))
             {
                 if (!await TakeOutAsync(left)) return "its prompt holds a text that was not sent";
                 left = null;
@@ -133,13 +150,20 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
 
     [GeneratedRegex(@"(?:^|\s)@\S*$")] private static partial Regex Mentions();
 
-    /// <summary>Pastes the text behind its images, right after <see cref="ReadyAsync"/> let it. A mention at its end opens a list of files, where
-    /// Enter would choose one: a blank closes it.</summary>
-    public Task PasteAsync(SentText text)
+    /// <summary>Pastes the text behind its images, after <see cref="ReadyAsync"/> let it and when it still may go: null, or why not. A mention at its
+    /// end opens a list of files, where Enter would choose one: a blank closes it.</summary>
+    /// <param name="writing">Told right before it is written, with its record.</param>
+    public async Task<NotNow?> PasteAsync(SentText text, Action<UnsureDelivery>? writing = null)
     {
         if (ready != text.Images) throw new InvalidOperationException("The prompt was not looked at before the text.");
-        (ready, own) = (null, text);
-        return text.Text.Length == 0 ? Task.CompletedTask : write(PasteText.Prepare(text.Text.Replace(Escape, "") + (Mentions().IsMatch(text.Text) ? " " : ""), true));
+        ready = null;
+        Refused = check.Ask(text);
+        // The images that were seen there are Reframe's all the same.
+        Sent = new(Refused is null ? text : new SentText("", text.Images), DateTimeOffset.Now, process(), Entered: false, Own: Refused is null || text.Images > 0);
+        if (Refused is not null) return Refused;
+        writing?.Invoke(Sent);
+        if (text.Text.Length > 0) await write(PasteText.Prepare(text.Text.Replace(Escape, "") + (Mentions().IsMatch(text.Text) ? " " : ""), true));
+        return null;
     }
 
     /// <summary>Whether the whole text stands in the prompt now, and nothing else.</summary>
@@ -158,19 +182,23 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         }
     }
 
-    /// <summary>Sends the text that stands in the prompt: each Enter right after a look that shows all of it, and again only while it stands there.
-    /// None once its provider's limit is reached.</summary>
-    /// <param name="taken">Ends once the client tells that it took this text.</param>
+    /// <summary>Sends the text that stands in the prompt: each Enter right after a look that shows all of it and after the question whether it still
+    /// may go, and again only while it stands there.</summary>
+    /// <param name="taken">Ends once it is proven that the client took this text: its submit event, or its turn in the conversation.</param>
     /// <param name="entered">Told after the first Enter.</param>
-    /// <param name="stop">Whether no more Enters may be pressed (the session ended).</param>
-    public async Task<Delivery> EnterAsync(SentText text, Task taken, Action? entered = null, Func<bool>? stop = null)
+    public async Task<Delivery> EnterAsync(SentText text, Task taken, Action? entered = null)
     {
+        if (Sent?.Text != text) Sent = new(text, DateTimeOffset.Now, process(), Entered: false, Own: false);
+        Refused = null;
         for (var presses = 0; ;)
         {
             if (await HoldsAsync(text))
             {
-                if (LimitFor(text) is not null) return presses == 0 ? Delivery.NotSeen : Delivery.Still;
-                if (presses == Presses || presses > 0 && stop?.Invoke() == true) return Delivery.Still;
+                if (presses > 0 && taken.IsCompleted) return Delivery.Taken;
+                if (presses == Presses) return Delivery.Still;
+                if ((Refused = check.Ask(text)) is not null) return presses == 0 ? Delivery.NotSeen : Delivery.Still;
+                // Before the key: what it does can be told before the write returns.
+                if (presses == 0) Note(Sent! with { Since = DateTimeOffset.Now, Client = process(), Entered = true });
                 await write("\r");
                 if (presses++ == 0) entered?.Invoke();
             }
@@ -187,8 +215,16 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
             var next = output();
             if (taken.IsCompleted) return Delivery.Taken;
             var now = await LookAsync(text);
-            if (now is { At: Standing.Prompt, Text.Length: 0 }) return Delivery.Taken;
+            if (taken.IsCompleted) return Delivery.Taken;
             var there = now is { } prompt && text.StandsIn(prompt);
+            if (now is { At: Standing.Prompt } && !there)
+            {
+                // Empty is what follows an Enter that was taken, but also one that was lost: the proof comes right after, or it stays not known.
+                if (now is { Text.Length: 0 } && !text.NeedsProof) return Delivery.Taken;
+                NotOurs();
+            }
+            // The same text that stands there again after that is not known to be this one.
+            there &= Sent is { Own: true };
             if (DateTime.UtcNow - pressed >= (there ? Again : Patience)) return there ? Delivery.Still : Delivery.Unsure;
             await Task.WhenAny(next, taken);
         }
@@ -198,23 +234,35 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// sent.</summary>
     public bool TookOut { get; private set; }
 
-    /// <summary>Takes out what was typed here and not sent, and nothing that is not known to be it. True when the prompt is seen empty.</summary>
+    /// <summary>Whether what stands there may be taken out: by the record, or the images alone when the text behind them did not come.</summary>
+    bool Ours(ClientScreen.Look there) => Sent is { Own: true } sent && (sent.Holds(there) || sent.Text.Images > 0 && new SentText("", sent.Text.Images).StandsIn(there));
+
+    /// <summary>Takes out what was typed here and not sent, and nothing that is not known to be it. It begins only when all of it stands there, and
+    /// notes that before the first key. True when the prompt is seen empty.</summary>
     /// <param name="left">What an earlier send left there, by its record.</param>
-    public async Task<bool> TakeOutAsync(SentText? left = null)
+    public async Task<bool> TakeOutAsync(UnsureDelivery? left = null)
     {
-        own = left ?? own;
+        Sent = left ?? Sent;
         TookOut = false;
         if (LimitSeen && await AtPromptAsync() is null) return true;
         var (before, same, unknown) = (default(string), 0, (DateTime?)null);
         for (var tries = 0; tries < 400;)
         {
             var next = output();
-            var now = own is { } text ? await LookAsync(text) : await LookAsync();
-            if (now is { } prompt && Holds(prompt, 0)) return true;
-            if (now is not { } there || own?.Owns(there) != true)
+            var now = Sent is { } sent ? await LookAsync(sent.Text) : await LookAsync();
+            if (now is { } prompt && Holds(prompt, 0))
+            {
+                NotOurs();
+                return true;
+            }
+            if (now is not { } there || !Ours(there))
             {
                 // In the middle of being drawn, or something came up over the prompt: no more keys.
-                if (DateTime.UtcNow - (unknown ??= DateTime.UtcNow) >= Settles) return false;
+                if (DateTime.UtcNow - (unknown ??= DateTime.UtcNow) >= Settles)
+                {
+                    if (now is { At: Standing.Prompt }) NotOurs();
+                    return false;
+                }
                 await next;
                 continue;
             }
@@ -224,6 +272,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
             before = there.Text;
             tries++;
             TookOut = true;
+            Note(Sent! with { Begun = true });
             // Claude Code's mark for a shell command goes with a backspace of its own.
             await write(there.Text == "!" ? Backspace : ClearLine);
             await next;

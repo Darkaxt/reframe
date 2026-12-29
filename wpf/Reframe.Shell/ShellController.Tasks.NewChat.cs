@@ -39,7 +39,8 @@ sealed partial class ShellController
         run.Typing = true;
         var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, commit: () =>
         {
-            if (Quitting) return false;
+            // Its task can be deleted or moved while the thread is prepared.
+            if (Quitting || run.Superseded) return false;
             run.Writing = true;
             return true;
         }, sessionId: made);

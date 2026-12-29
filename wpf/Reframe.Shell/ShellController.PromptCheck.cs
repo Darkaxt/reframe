@@ -10,8 +10,16 @@ sealed partial class ShellController
     readonly Dictionary<string, DateTimeOffset> elsewhere = [];
     static readonly TimeSpan LookAgainAfter = TimeSpan.FromMinutes(1);
 
-    PromptTyper TyperOf(string sessionId, HostView view) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), IsGemini(sessionId),
-        resets => NoteLimit(sessionId, resets), () => LimitedUntil(sessionId));
+    /// <param name="unwanted">Why what it is for is not to be sent any more, or null (<see cref="SendCheck"/>).</param>
+    PromptTyper TyperOf(string sessionId, HostView view, Func<string?>? unwanted = null) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), IsGemini(sessionId),
+        resets => NoteLimit(sessionId, resets),
+        new SendCheck(() => LimitedUntil(sessionId), () => SignedOutOf(sessionId),
+            () => !State.Sessions.ContainsKey(sessionId) ? "its thread is not in Reframe any more" : !Runs(sessionId) ? "its client has ended" : unwanted?.Invoke()),
+        () => ProcessOf(sessionId), (was, now) => Noted(sessionId, was, now));
+
+    /// <summary>Which provider's sign-in the thread waits for, in words; null when a message can go in (<see cref="SignedOut"/> decides).</summary>
+    string? SignedOutOf(string sessionId) =>
+        SignedOut(sessionId, "", requeue: false, theirs: false) is null ? null : IsGemini(sessionId) ? "Gemini is not signed in" : "ChatGPT is not signed in";
 
     /// <summary>Whether a message may be typed into the thread now: null, or what becomes of it (<see cref="PromptTyper.ReadyAsync"/>). What an
     /// earlier send left in the prompt goes only by its own record (#927).</summary>
@@ -19,11 +27,20 @@ sealed partial class ShellController
     {
         if (Limited(sessionId, sent.Text, requeue, theirs) is { } limited) return limited;
         if (await typer.ReadyAsync(sent, left: LeftBehind(sessionId)) is { } no)
-            return Limited(sessionId, sent.Text, requeue, theirs) ?? NotAtPrompt(sessionId, sent.Text, requeue, theirs, no.Why);
+            return NotTyped(sessionId, sent, requeue, theirs, no);
         elsewhere.Remove(sessionId);
         SeenEmpty(sessionId);
         // The sign-in can be lost meanwhile.
         return Limited(sessionId, sent.Text, requeue, theirs);
+    }
+
+    /// <summary>What becomes of a text that got no key, or was taken out again.</summary>
+    Typed NotTyped(string sessionId, SentText sent, bool requeue, bool theirs, NotNow no)
+    {
+        if (!Runs(sessionId)) return requeue ? Typed.No : Typed.Held;
+        // Nothing is wrong with its client.
+        return Limited(sessionId, sent.Text, requeue, theirs)
+            ?? (no.Unwanted ? Kept(sessionId, sent.Text, requeue, theirs, no.Why) : NotAtPrompt(sessionId, sent.Text, requeue, theirs, no.Why));
     }
 
     /// <summary>Keeps in mind that the menu of a reached limit was seen on the thread's screen, until its provider takes requests again.</summary>
@@ -76,24 +93,27 @@ sealed partial class ShellController
     }
 
     /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
-    /// counts as a text of the user's, so that nothing else is typed behind it.</summary>
-    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool theirs, PromptTyper typer, bool entered = false)
+    /// counts as a text of the user's, so that nothing else is typed behind it. After an Enter only what was seen there and cleared was not sent:
+    /// gone before that, or not to be cleared, it is looked for (#929).</summary>
+    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool queued, bool theirs, PromptTyper typer)
     {
         var text = sent.Text;
+        var entered = typer.Sent is { Entered: true };
         // While Reframe stops it was kept as it stands there: the next start takes it out.
         var clean = !Quitting && await typer.TakeOutAsync();
-        // Without its wait, the client took it after all.
-        if (entered && (!submitWaits.ContainsKey(sessionId) || clean && !typer.TookOut))
+        if (clean) SeenEmpty(sessionId);
+        // Without its wait it was proven meanwhile; a command that is gone was taken.
+        if (entered && (!submitWaits.ContainsKey(sessionId) || (sent.NeedsProof ? await ArrivedAsync(sessionId, typer.Sent!) : clean && !typer.TookOut)))
         {
             if (theirs) TheirsTaken(sessionId);
             return Typed.Yes;
         }
         submitWaits.Remove(sessionId);
-        if (!clean && Quitting) return NotKnown(sessionId, sent, requeue, theirs);
+        if (!clean && Quitting || entered && sent.NeedsProof && !(clean && typer.TookOut)) return NotKnown(sessionId, typer.Sent!, requeue, theirs);
         if (entered) userTurns.NotTheirs(sessionId);
-        TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
+        TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(typer.Refused is { } why ? $"may not go now ({why.Why})" : entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
         if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
-        return Limited(sessionId, text, requeue, theirs) ?? NotAtPrompt(sessionId, text, requeue, theirs, entered ? "its client does not take what is sent" : "its prompt did not take the text");
+        return NotTyped(sessionId, sent, requeue && queued, theirs, typer.Refused ?? new NotNow(entered ? "its client does not take what is sent" : "its prompt did not take the text"));
     }
 
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>

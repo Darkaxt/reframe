@@ -111,7 +111,7 @@ public sealed class ImagePasteTests : IDisposable
     {
         var prompt = new Prompt { LimitAfter = after };
         DateTimeOffset? limit = null;
-        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => limit = DateTimeOffset.Now.AddHours(1), () => limit)
+        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => limit = DateTimeOffset.Now.AddHours(1), new SendCheck(() => limit, () => null, () => null), () => 7)
             { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1), Closing = TimeSpan.FromSeconds(0.05) };
         // As the chat asks, for images alone too.
         prompt.Ready = async n => (await typer.ReadyAsync(new SentText("", n), n))?.Why;
@@ -133,10 +133,27 @@ public sealed class ImagePasteTests : IDisposable
     {
         var prompt = new Prompt { MenuAfter = menuAfter, LosesAfter = losesAfter };
         await prompt.Put("a.png");
-        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => { }, () => null) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
+        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => { }, new SendCheck(() => null, () => null, () => null), () => 7) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
         if (text.Length > 0) prompt.Rows[^1] += text;
         Assert.Equal(expected, await typer.EnterAsync(new SentText(text, 1), Task.CompletedTask));
         Assert.Equal(expected == Delivery.Taken, prompt.Written.Contains("\r"));
+    }
+
+    /// <summary>The sign-in is lost, or the message withdrawn, while the last look before the next image is waited for (#996).</summary>
+    [Fact]
+    public async Task What_may_not_go_any_more_is_asked_after_the_last_look()
+    {
+        var prompt = new Prompt();
+        var looks = 0;
+        // Of the second image: the look that shows the first one's mark still.
+        var paste = new ImagePaste(prompt.Write, () =>
+        {
+            if (prompt.Written.Count == 1 && prompt.Rows[^1].Length > 0 && ++looks == 1) prompt.Stopped = "It was not sent, as ChatGPT is not signed in.";
+            return prompt.Look();
+        }, async () => await Task.Yield(), () => prompt.Stopped, prompt.Ready);
+        Assert.Equal(new("It was not sent, as ChatGPT is not signed in."), await paste.PutInAsync([("a.png", "a.png"), ("b.png", "b.png")]));
+        Assert.DoesNotContain(prompt.Written, w => w.Contains("b.png"));
+        Assert.Equal([""], prompt.Rows);
     }
 
     [Fact]

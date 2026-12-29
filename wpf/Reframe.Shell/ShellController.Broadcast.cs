@@ -177,8 +177,8 @@ sealed partial class ShellController
             if (hold is not null)
             {
                 // A pause request that may not have arrived is no use later either.
-                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, theirs: kind == Broadcast.Custom, writing: Mine,
-                    ready: () => !Quitting && Broadcast.Takes(StatusOf(id)) && (kind != Broadcast.Pause || Paused(id)));
+                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, theirs: kind == Broadcast.Custom, writing: _ => Mine(),
+                    ready: () => !Quitting && Broadcast.Takes(StatusOf(id)), wanted: () => kind != Broadcast.Pause || Paused(id));
                 if (typed != Typed.Held) return typed;
             }
         }
@@ -246,13 +246,15 @@ sealed partial class ShellController
     /// <summary>Whether a queued message for a paused thread is held back (<see cref="TypeInAsync"/>): null to type it.</summary>
     Typed? HeldBack(string sessionId, string text, bool requeue, bool theirs)
     {
-        if (!State.Sessions.TryGetValue(sessionId, out var record) || record.PausedAt is null) return null;
-        // A new Gemini thread's starting message: its handshake finishes; its first prompt then waits in its queue.
-        if (text == Starting && firstPrompts.ContainsKey(sessionId)) return null;
+        if (!PauseHolds(sessionId, text) || !State.Sessions.TryGetValue(sessionId, out var record)) return null;
         // A goal would send it back to work: not given now (SyncGoals gives it once the thread continues).
         if (text.StartsWith("/goal", StringComparison.Ordinal)) return Typed.No;
-        if (text.StartsWith('/')) return null;
         if (requeue) QueueNotice(record, text, "paused", theirs: theirs);
         return Typed.Held;
     }
+
+    /// <summary>Whether the thread's pause holds this text. Not a command, but for a goal; nor a new Gemini thread's starting message: its handshake
+    /// finishes, and its first prompt then waits in its queue.</summary>
+    bool PauseHolds(string sessionId, string text) =>
+        Paused(sessionId) && !(text == Starting && firstPrompts.ContainsKey(sessionId)) && (!text.StartsWith('/') || text.StartsWith("/goal", StringComparison.Ordinal));
 }

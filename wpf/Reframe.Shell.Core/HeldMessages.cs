@@ -23,20 +23,21 @@ namespace Reframe.Shell.Core;
 /// <param name="UnsureClient">The process it was typed into.</param>
 /// <param name="UnsureEntered"><see cref="UnsureDelivery.Entered"/>.</param>
 /// <param name="UnsureOwn"><see cref="UnsureDelivery.Own"/>; not when an older file does not say.</param>
+/// <param name="UnsureBegun"><see cref="UnsureDelivery.Begun"/>.</param>
 /// <param name="Theirs">The user's own words (a broadcast of theirs, Continue): they make an older word to go on obsolete once they are taken.</param>
 /// <param name="Run">The task's run that it is, for one that was typed in and is not known to have arrived.</param>
 public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false,
-    long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false,
+    long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false, bool UnsureBegun = false,
     bool Theirs = false, TaskRun? Run = null)
 {
     /// <summary>What is not known of it, or null.</summary>
-    public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn) : null;
+    public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn, UnsureBegun) : null;
 
     /// <summary>The message as it is kept while it is not known whether it arrived; null: that is over.</summary>
     public HeldMessage With(UnsureDelivery? unsure) => this with
     {
         UnsureSince = unsure?.Since.ToUnixTimeMilliseconds(), UnsureText = unsure?.Text.Text, UnsureClient = unsure?.Client ?? 0, UnsureEntered = unsure?.Entered ?? true,
-        UnsureOwn = unsure?.Own ?? false,
+        UnsureOwn = unsure?.Own ?? false, UnsureBegun = unsure?.Begun ?? false,
     };
 
     /// <summary>The task it is a run of; null when that was deleted, or its runs go to another thread now.</summary>
