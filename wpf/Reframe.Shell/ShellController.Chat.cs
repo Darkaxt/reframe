@@ -127,8 +127,7 @@ sealed partial class ShellController
     {
         var hold = InputGuard.TakeNow(sessionId, out var why);
         // The keys can say so of an empty prompt: its screen decides.
-        if (why == InputGuard.Blocked.Unsent && State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider != "gemini"
-            && await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync, PromptSettled)) hold = InputGuard.TakeNow(sessionId, out why);
+        if (why == InputGuard.Blocked.Unsent && await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync, PromptSettled)) hold = InputGuard.TakeNow(sessionId, out why);
         return (hold, why);
     }
 
