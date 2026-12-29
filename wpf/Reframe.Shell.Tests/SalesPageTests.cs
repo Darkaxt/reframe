@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using Reframe.Shell.Core;
+using Xunit;
 
 namespace Reframe.Shell.Tests;
 
