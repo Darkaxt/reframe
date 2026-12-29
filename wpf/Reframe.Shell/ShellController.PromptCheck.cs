@@ -16,7 +16,7 @@ sealed partial class ShellController
     async Task<Typed?> NotNowAsync(string sessionId, string text, bool requeue, PromptTyper typer)
     {
         if (Limited(sessionId, text, requeue) is { } limited) return limited;
-        if (await typer.ReadyAsync() is { } why) return Elsewhere(sessionId, text, requeue, why);
+        if (await typer.ReadyAsync() is { } why) return NotAtPrompt(sessionId, text, requeue, why);
         elsewhere.Remove(sessionId);
         // The refusal can have come meanwhile.
         return Limited(sessionId, text, requeue);
@@ -29,7 +29,7 @@ sealed partial class ShellController
         return Kept(sessionId, text, requeue, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
     }
 
-    Typed Elsewhere(string sessionId, string text, bool requeue, string why)
+    Typed NotAtPrompt(string sessionId, string text, bool requeue, string why)
     {
         if (!Runs(sessionId)) return requeue ? Typed.No : Typed.Held;
         if (!elsewhere.ContainsKey(sessionId))
@@ -59,7 +59,7 @@ sealed partial class ShellController
         submitWaits.Remove(sessionId);
         TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
         if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
-        return Limited(sessionId, text, requeue) ?? Elsewhere(sessionId, text, requeue, entered ? "its client does not take what is sent" : "its prompt did not take the text");
+        return Limited(sessionId, text, requeue) ?? NotAtPrompt(sessionId, text, requeue, entered ? "its client does not take what is sent" : "its prompt did not take the text");
     }
 
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>
