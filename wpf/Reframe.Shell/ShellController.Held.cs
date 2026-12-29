@@ -54,11 +54,12 @@ sealed partial class ShellController
 
     /// <summary>The keys can say a prompt holds the user's text when it is empty (Up then Down, a digit that answered a
     /// hint): the messages held for it would wait until the user's next Enter. The prompt on the thread's screen
-    /// decides: seen empty, they go in.</summary>
+    /// decides: seen empty, they go in. Also what waits outside the thread's queue (a warning's note, a goal, a rename).</summary>
     void CheckHeldPrompts(DateTimeOffset now)
     {
-        foreach (var gone in promptSeen.Keys.Where(id => !heldShown.ContainsKey(id)).ToList()) promptSeen.Remove(gone);
-        foreach (var id in heldShown.Keys.ToList())
+        var held = heldShown.Keys.Union(InputGuard.Awaited()).ToList();
+        foreach (var gone in promptSeen.Keys.Except(held).ToList()) promptSeen.Remove(gone);
+        foreach (var id in held)
         {
             // agy draws its prompt in another way.
             if (!State.Sessions.TryGetValue(id, out var record) || record.Launch.Provider == "gemini") continue;
