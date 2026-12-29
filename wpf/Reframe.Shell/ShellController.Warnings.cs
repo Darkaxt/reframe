@@ -58,6 +58,7 @@ sealed partial class ShellController
     public void DismissWarning(MonitorWarning warning)
     {
         dismissedWarnings.Add(warning.Id);
+        if (warning.Kind == MonitorWarning.Undeleted) Undeleted.Dismiss(warning.SessionId);
         if (warnings.Remove(warning)) Resolve(warning, "dismissed");
     }
 

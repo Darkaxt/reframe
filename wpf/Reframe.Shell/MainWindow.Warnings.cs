@@ -101,13 +101,30 @@ public partial class MainWindow
             var row = new StackPanel { Margin = new Thickness(12, 4, 12, 4) };
             row.Children.Add(new TextBlock
             {
-                Text = $"{warning.Title} · {LabelOf(warning.SessionId)} · {how} {MonitorWarning.Ago(at, now)}", Style = S("Text12"),
+                Text = $"{warning.Title} · {ThreadOf(warning)} · {how} {MonitorWarning.Ago(at, now)}", Style = S("Text12"),
                 Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis,
             });
             row.Children.Add(new TextBlock { Text = warning.Message, Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap });
             AutomationProperties.SetName(row, $"{warning.Title}, {how}: {warning.Message}");
             warningsList.Children.Add(row);
         }
+    }
+
+    /// <summary>A thread that could not be deleted at first is gone from the list later: its name is kept in the warning.</summary>
+    string ThreadOf(MonitorWarning warning) => warning.OfProcess ? LabelOf(warning.SessionId) : warning.Name;
+
+    /// <summary>The warning of a run's thread that cannot be deleted, as the dropdown shows it.</summary>
+    async Task CaptureUndeletedAsync(string dir)
+    {
+        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        var reason = RetireFailure.Of("sessions/4242.json", "delete", @"C:\Users\sam\.claude", process: _ => null);
+        var run = new UndeletedRun("vs-run", "Nightly dependency check 12-29 17:40", 3, reason.Text, [reason.Key], now - 25 * 60_000);
+        var frame = new Border { Width = 440, Background = B("surfaceBrush"), Child = WarningRow(MonitorWarning.Of(run), now) };
+        System.Windows.Documents.TextElement.SetForeground(frame, B("textBrush"));
+        frame.Measure(new Size(440, double.PositiveInfinity));
+        frame.Arrange(new Rect(frame.DesiredSize));
+        await DiagCapture.SettleAsync(Dispatcher, 200);
+        DiagCapture.SaveElement(frame, dir, "warning-undeleted");
     }
 
     FrameworkElement WarningRow(MonitorWarning warning, long now)
@@ -121,7 +138,7 @@ public partial class MainWindow
         title.Children.Add(new VectorIcon { Kind = "warning", Size = 13, Foreground = B("warnBrush"), VerticalAlignment = VerticalAlignment.Center });
         title.Children.Add(new TextBlock
         {
-            Text = $"{warning.Title} · {LabelOf(warning.SessionId)}", Style = S("Text13"), FontWeight = FontWeights.SemiBold,
+            Text = $"{warning.Title} · {ThreadOf(warning)}", Style = S("Text13"), FontWeight = FontWeights.SemiBold,
             Foreground = B("textBrush"), Margin = new Thickness(6, 0, 8, 0), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center,
         });
         heading.Children.Add(title);
@@ -144,7 +161,7 @@ public partial class MainWindow
             await shell.NotifyAsync(warning);
             ((TextBlock)notify.Content).Text = "Notified";
         };
-        buttons.Children.Add(notify);
+        if (warning.OfProcess) buttons.Children.Add(notify);
         var kill = RowButton(warning.Kind == "leftover" ? "Kill processes" : "Kill process",
             warning.Kind == "leftover" ? "Ends the processes the ended thread left running" : $"Ends {warning.Name} (pid {warning.Pid}) and what it started");
         kill.Click += async (_, _) =>
@@ -157,7 +174,7 @@ public partial class MainWindow
                 kill.IsEnabled = true;
             }
         };
-        buttons.Children.Add(kill);
+        if (warning.OfProcess) buttons.Children.Add(kill);
         var dismiss = RowButton("Dismiss", "Hides this warning");
         dismiss.Click += (_, _) => shell.DismissWarning(warning);
         buttons.Children.Add(dismiss);

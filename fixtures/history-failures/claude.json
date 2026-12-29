@@ -1,0 +1,230 @@
+{
+ "session-file-empty": {
+  "answer": {
+   "ok": false,
+   "error": "Expecting value: line 1 column 1 (char 0)",
+   "code": null
+  },
+  "sessionFile": ""
+ },
+ "session-file-cut-of-a-running-process": {
+  "answer": {
+   "ok": false,
+   "error": "Expecting ',' delimiter: line 1 column 10 (char 9)",
+   "code": null
+  },
+  "sessionFile": "{\"pid\": 1"
+ },
+ "session-file-not-text": {
+  "answer": {
+   "ok": false,
+   "error": "'utf-8' codec can't decode byte 0xff in position 0: invalid start byte",
+   "code": null
+  },
+  "sessionFileBytes": [
+   255,
+   254
+  ]
+ },
+ "session-file-no-entry": {
+  "answer": {
+   "ok": false,
+   "error": "'list' object has no attribute 'get'",
+   "code": null
+  },
+  "sessionFile": "[]"
+ },
+ "session-file-held": {
+  "answer": {
+   "ok": false,
+   "error": "[Errno 13] Permission denied: '{home}\\sessions\\999999.json'",
+   "code": null
+  }
+ },
+ "in-use": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Claude session has a live registration or command reference",
+      "code": "chat_active"
+     }
+    ]
+   }
+  }
+ },
+ "file-held-delete": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "locked",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 0
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "file-held-archive": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "ZIP is verified but retirement is partial; recovery and exact residual receipt are retained",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "locked",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 0
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "file-held-before-zip": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "[Errno 13] Permission denied: '{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl'",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "shared-index-held": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "[WinError 32] The process cannot access the file because it is being used by another process.",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "shared-index-damaged": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Expecting property name enclosed in double quotes: line 2 column 1 (char 3)",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "changed-since": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Session artifacts changed after review; create a new plan",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "no-conversation": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Claude session must resolve to one exact project history",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "helper-hash": {
+  "answer": {
+   "ok": false,
+   "error": "Configured thread-cleanup helper is missing or changed; review its installation binding",
+   "code": null
+  }
+ },
+ "helper-missing": {
+  "answer": {
+   "ok": false,
+   "error": "Configured thread-cleanup helper is missing or changed; review its installation binding",
+   "code": null
+  }
+ }
+}
