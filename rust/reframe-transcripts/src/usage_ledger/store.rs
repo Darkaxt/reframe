@@ -100,9 +100,12 @@ pub struct FileLedger {
     pub history_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_hour: Option<i64>,
-    /// Start hour (UTC unix seconds) of the most recent scan applied to this entry.
+    /// Start hour (UTC unix seconds) of the most recent scan applied to this entry (or earliest unsaved scan).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scanned_from: Option<i64>,
+    /// Earliest `cutoff_hour` across consecutive scans whose save has not succeeded yet (in-memory only).
+    #[serde(skip)]
+    pub unsaved_from: Option<i64>,
     /// Unix milliseconds when the scan that produced this entry STARTED (U6, #880).
     pub updated_at_ms: i64,
     /// In-hour window boundary timestamps already applied to this file so we do not rescan when one side is empty.
@@ -114,8 +117,12 @@ pub struct FileLedger {
 
 impl FileLedger {
     /// Replaces all slices with `hour >= cutoff_hour` with `scanned`.
+    /// Keeps `scanned_from` at the earliest unsaved cutoff until a save succeeds so a later scan cannot hide
+    /// unsaved earlier hours during `merge_from`.
     pub fn apply_scan(&mut self, cutoff_hour: i64, scanned: BTreeMap<SliceKey, BTreeMap<String, Bucket>>) {
-        self.scanned_from = Some(cutoff_hour);
+        let effective = self.unsaved_from.map_or(cutoff_hour, |u| u.min(cutoff_hour));
+        self.unsaved_from = Some(effective);
+        self.scanned_from = Some(effective);
         self.buckets
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff_hour));
         for (slice, models) in scanned {
@@ -229,6 +236,13 @@ impl Ledger {
                 .unwrap_or_default()),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
+        }
+    }
+
+    /// Clears in-memory `unsaved_from` markers after a durable save succeeds.
+    pub fn clear_unsaved(&mut self) {
+        for entry in self.files.values_mut() {
+            entry.unsaved_from = None;
         }
     }
 

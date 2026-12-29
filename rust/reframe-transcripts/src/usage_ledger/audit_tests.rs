@@ -619,3 +619,177 @@ fn audit_10_11_window_end_divides_hour_uncovered_gap_is_null_and_since_emitted()
     assert_eq!(cells[2]["since"], start_2);
     assert!((cells[2]["percent"].as_f64().unwrap() - 10.0).abs() < 1e-6);
 }
+
+#[test]
+fn failure_1_worker_backs_off_on_repeated_save_failure_and_stops_immediately() {
+    let dir = TestDir::new();
+    dir.write(
+        "projects/p1/s1.jsonl",
+        asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10) + "\n",
+    );
+    // Ledger path is a directory so every save fails.
+    let bad_ledger = dir.path().join("profile").join(LEDGER_FILE);
+    std::fs::create_dir_all(&bad_ledger).unwrap();
+
+    let ul = UsageLedger::with_retry_backoff(
+        Arc::new(NullGeminiDbReader),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        std::time::Duration::from_millis(80),
+    );
+    ul.configure(LedgerConfig {
+        ledger_file: bad_ledger,
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.path().to_path_buf(),
+        }],
+        agy_home: None,
+    });
+
+    std::thread::sleep(std::time::Duration::from_millis(210));
+    let passes = ul.worker_passes();
+    // With 80 ms backoff over 210 ms, only a handful of passes run (never a hot loop).
+    assert!((1..=6).contains(&passes), "expected backed-off passes, got {passes}");
+    ul.stop();
+}
+
+#[test]
+fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_files() {
+    let dir = TestDir::new();
+    let transcript = dir.write(
+        "projects/p1/locked-1.jsonl",
+        asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10) + "\n",
+    );
+    let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
+    let ul = UsageLedger::new(
+        Arc::new(NullGeminiDbReader),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    );
+    ul.configure(LedgerConfig {
+        ledger_file: ledger_path.clone(),
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.path().to_path_buf(),
+        }],
+        agy_home: None,
+    });
+    wait_ready(&ul, HOUR_13);
+
+    // A conversation with no files at all still answers Ok(true).
+    assert!(ul
+        .capture_session(
+            "no-files-session",
+            &ProviderQuotaReadings::default(),
+            &ThreadsSnapshot::default(),
+            super::now_unix_ms()
+        )
+        .unwrap());
+
+    // Open the transcript without sharing so capture_session cannot read it and must return Err.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    let held = opts.open(&transcript).unwrap();
+    let res = ul.capture_session(
+        "locked-1",
+        &ProviderQuotaReadings::default(),
+        &ThreadsSnapshot::default(),
+        super::now_unix_ms(),
+    );
+    assert!(res.is_err(), "capture_session must fail when transcript cannot be read");
+    drop(held);
+
+    // Once released, capture_session succeeds.
+    assert!(ul
+        .capture_session(
+            "locked-1",
+            &ProviderQuotaReadings::default(),
+            &ThreadsSnapshot::default(),
+            super::now_unix_ms()
+        )
+        .unwrap());
+}
+
+#[test]
+fn failure_3_failed_save_followed_by_later_scan_preserves_earlier_unsaved_hours() {
+    let dir = TestDir::new();
+    // Initial state on disk: hour 10 half read (1 request).
+    let m10a = asst("2026-12-28T10:10:00Z", "m10a", "claude-opus-5-6", 100, 10);
+    let m10b = asst("2026-12-28T10:40:00Z", "m10b", "claude-opus-5-6", 200, 20);
+    let m11 = asst("2026-12-28T11:10:00Z", "m11", "claude-opus-5-6", 300, 30);
+    let m12a = asst("2026-12-28T12:10:00Z", "m12a", "claude-opus-5-6", 400, 40);
+    let m12b = asst("2026-12-28T12:40:00Z", "m12b", "claude-opus-5-6", 500, 50);
+
+    dir.write("projects/p1/s1.jsonl", format!("{m10a}\n"));
+    let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
+    let ul = UsageLedger::new(
+        Arc::new(NullGeminiDbReader),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    );
+    ul.configure(LedgerConfig {
+        ledger_file: ledger_path.clone(),
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.path().to_path_buf(),
+        }],
+        agy_home: None,
+    });
+    wait_ready(&ul, HOUR_13);
+    assert_eq!(
+        Ledger::load(&ledger_path).unwrap().files["s1"].buckets[&HOUR_10.to_string()]["claude-opus-5-6"].requests,
+        1
+    );
+
+    // Scan 1 covers hours 10..=12, but save fails (lock held).
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{m10a}\n{m10b}\n{m11}\n{m12a}\n"));
+    let lock_path = ledger_path.with_extension("json.lock");
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    let held = opts.open(&lock_path).unwrap();
+    let _ = ul.query_usage(
+        24,
+        &ProviderQuotaReadings::default(),
+        &ThreadsSnapshot::default(),
+        HOUR_13,
+    );
+    // Disk still has only 1 request in hour 10.
+    assert_eq!(
+        Ledger::load(&ledger_path).unwrap().files["s1"].buckets[&HOUR_10.to_string()]["claude-opus-5-6"].requests,
+        1
+    );
+    drop(held);
+
+    // Scan 2 starts from last_hour = 12 (after appending m12b) and succeeds; unsaved hours 10 and 11 must reach disk.
+    std::thread::sleep(std::time::Duration::from_millis(2));
+    dir.write(
+        "projects/p1/s1.jsonl",
+        format!("{m10a}\n{m10b}\n{m11}\n{m12a}\n{m12b}\n"),
+    );
+    let _ = ul.query_usage(
+        24,
+        &ProviderQuotaReadings::default(),
+        &ThreadsSnapshot::default(),
+        HOUR_13 + 60,
+    );
+
+    let disk = Ledger::load(&ledger_path).unwrap();
+    let buckets = &disk.files["s1"].buckets;
+    assert_eq!(buckets[&HOUR_10.to_string()]["claude-opus-5-6"].requests, 2);
+    assert_eq!(buckets[&HOUR_11.to_string()]["claude-opus-5-6"].requests, 1);
+    assert_eq!(buckets[&HOUR_12.to_string()]["claude-opus-5-6"].requests, 2);
+}
