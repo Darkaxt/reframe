@@ -65,6 +65,10 @@ public class ChatPicturesTests
     public void It_can_be_drawn(string name, int width, int height, string column)
     {
         using var file = Transcript();
+        using var claudeChild = new SyntheticTranscript()
+            .You("u1", "Verify parser").Runs("c1", "dotnet test Reframe.Shell.sln --filter FullyQualifiedName~ParserTests", "Runs parser tests");
+        using var geminiChild = new SyntheticTranscript()
+            .You("u1", "Review diff").Runs("g1", "git diff --stat origin/main", "Checks diff");
         WpfThread.Run(() =>
         {
             var thread = new ChatThread
@@ -99,9 +103,20 @@ public class ChatPicturesTests
                 thread.Drafts.Edit("thread", "A message not sent yet", 5);
             }
             var (view, window) = WpfThread.Chat(file.File, width: width, height: height, thread: thread);
+            if (name is "threads" or "threads-narrow" or "threads-and-running")
+            {
+                view = new ChatView(thread)
+                {
+                    Transcript = file.File,
+                    LocateThread = (convId, _) => convId switch { "c1" => claudeChild.File, "c2" => geminiChild.File, _ => null },
+                };
+                window.Content = view;
+            }
             using (window)
             {
                 view.StatusChanged();
+                if (name is "threads" or "threads-narrow" or "threads-and-running")
+                    WpfThread.Until(() => view.ThreadReadCount >= 2);
                 if (name == "opened")
                     foreach (var row in new[] { "Worked for ", "Thought ", "Ran rg", "Edited C:", "Ran 2 commands", "Ran dotnet test" })
                     {

@@ -111,16 +111,37 @@ public static class WorkingThreads
         return (threads.Take(MaxVisible).ToList(), threads.Count - MaxVisible);
     }
 
-    /// <summary>Combined limit of four lines for threads and the thread's own running work together; threads (needs-you first) come before own work.</summary>
+    /// <summary>Combined limit of four lines for threads and the thread's own running work together; threads (needs-you first) come before own work,
+    /// keeping at least one slot for running work when any is present.</summary>
     public static (IReadOnlyList<WorkingThread> Threads, IReadOnlyList<RunningWork> Running, int Hidden) VisibleCombined(
         IReadOnlyList<WorkingThread> threads, IReadOnlyList<RunningWork> running, bool showAll)
     {
         var total = threads.Count + running.Count;
         if (showAll || total <= MaxVisible) return (threads, running, 0);
-        var shownThreads = threads.Take(MaxVisible).ToList();
+        var maxThreads = running.Count > 0 ? Math.Min(threads.Count, MaxVisible - 1) : MaxVisible;
+        var shownThreads = threads.Take(maxThreads).ToList();
         var rem = MaxVisible - shownThreads.Count;
         var shownRunning = rem > 0 ? running.Take(rem).ToList() : [];
-        return (shownThreads, shownRunning, total - MaxVisible);
+        return (shownThreads, shownRunning, total - (shownThreads.Count + shownRunning.Count));
+    }
+
+    public static string HiddenSummary(IReadOnlyList<WorkingThread> hiddenThreads, IReadOnlyList<RunningWork> hiddenRunning)
+    {
+        var parts = new List<string>();
+        if (hiddenThreads.Count > 0)
+            parts.Add(hiddenThreads.Count == 1 ? "1 thread" : $"{hiddenThreads.Count} threads");
+        if (hiddenRunning.Count > 0)
+        {
+            var shells = hiddenRunning.Count(r => r.Kind == RunningKind.Shell);
+            var monitors = hiddenRunning.Count(r => r.Kind == RunningKind.Monitor);
+            var agents = hiddenRunning.Count(r => r.Kind == RunningKind.Agent);
+            var other = hiddenRunning.Count - shells - monitors - agents;
+            if (shells > 0) parts.Add(shells == 1 ? "1 shell" : $"{shells} shells");
+            if (monitors > 0) parts.Add(monitors == 1 ? "1 monitor" : $"{monitors} monitors");
+            if (agents > 0) parts.Add(agents == 1 ? "1 agent" : $"{agents} agents");
+            if (other > 0) parts.Add(other == 1 ? "1 task" : $"{other} tasks");
+        }
+        return parts.Count > 0 ? string.Join(", ", parts) + " more" : "";
     }
 
     public static string KindWord(RunningKind kind) => kind switch

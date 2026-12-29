@@ -216,7 +216,108 @@ public class WorkingThreadsTests
         Assert.Equal(2, shownT.Count);
         Assert.Equal(2, shownR.Count);
         Assert.Equal(1, hidden);
+        Assert.Equal("1 agent more", WorkingThreads.HiddenSummary(threads.Skip(shownT.Count).ToList(), running.Skip(shownR.Count).ToList()));
         Assert.Equal("1 shell", WorkingThreads.Summary([], [running[0]]));
+
+        // With 4+ threads and running work, at least 1 of the 4 slots is kept for running work.
+        var fiveThreads = Enumerable.Range(1, 5).Select(i => new WorkingThread($"t{i}", $"T{i}", null, i == 1 ? "waiting" : "busy", "anthropic", 500 - i, $"c{i}")).ToList();
+        var (st, sr, h) = WorkingThreads.VisibleCombined(fiveThreads, running.Take(2).ToList(), showAll: false);
+        Assert.Equal(3, st.Count);
+        Assert.Equal(1, sr.Count);
+        Assert.Equal(3, h);
+        Assert.Equal("2 threads, 1 monitor more", WorkingThreads.HiddenSummary(fiveThreads.Skip(3).ToList(), running.Skip(1).Take(1).ToList()));
+    }
+
+    [Fact]
+    public void FindStartingCall_prefers_exact_id_then_output_path_then_newest_command_at_or_before_since()
+    {
+        using var file = new SyntheticTranscript()
+            .You("u1", "First run").Runs("c1", "npm test", "First").Ends("c1", "log: /tmp/a.log")
+            .You("u2", "Second run").Runs("c2", "npm test", "Second").Ends("c2", "log: /tmp/b.log");
+        var model = new TranscriptModel();
+        model.Append(new TranscriptTail().Read(file.File).Lines);
+        var turns = ChatTurns.Build(model.Items);
+
+        // Exact id wins even if command matches earlier.
+        var byId = ChatView.FindStartingCall(turns, new RunningWork("c2", RunningKind.Shell, "x", "npm test", DateTimeOffset.UtcNow, null, null));
+        Assert.Equal("c2", byId?.Id);
+
+        // Output path wins over earlier command.
+        var byPath = ChatView.FindStartingCall(turns, new RunningWork("other", RunningKind.Shell, "x", "npm test", DateTimeOffset.UtcNow, null, "/tmp/b.log"));
+        Assert.Equal("c2", byPath?.Id);
+
+        // Same command twice: picks newest at or before Since.
+        var byCmd = ChatView.FindStartingCall(turns, new RunningWork("other", RunningKind.Shell, "x", "npm test", DateTimeOffset.UtcNow.AddDays(1), null, null));
+        Assert.Equal("c2", byCmd?.Id);
+    }
+
+    [Fact]
+    public void DecodeTailBytes_drops_partial_first_line_and_split_utf8()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes("héllo\nsecond line\nthird line\n");
+        // Slice starting in the middle of 'é' (second byte of 2-byte UTF-8 sequence).
+        var slice = bytes[2..];
+        var decoded = ChatView.DecodeTailBytes(slice, slice.Length, startedInsideFile: true);
+        Assert.Equal("second line\nthird line", decoded);
+    }
+
+    [Fact]
+    public void ChatView_keeps_button_instance_and_focus_across_ticks_and_handles_ended_thread_click()
+    {
+        using var mgrFile = new SyntheticTranscript().You("u1", "Go").Says("a1", "Running.");
+        WpfThread.Run(() =>
+        {
+            var items = new List<WorkingThread>
+            {
+                new("w1", "Worker 1", null, "background", "anthropic", 200, "conv-w1", "cargo build", DateTime.UtcNow.AddSeconds(-10)),
+            };
+            var running = new List<RunningWork>
+            {
+                new("r1", RunningKind.Shell, "No-file shell", "echo hi", DateTimeOffset.UtcNow.AddSeconds(-5), null, null),
+            };
+            var shown = new List<string>();
+            var thread = new ChatThread
+            {
+                Id = "mgr",
+                Drafts = WpfThread.Drafts(),
+                Conversation = () => "conv-mgr",
+                Status = () => "idle",
+                WorkingThreads = () => items,
+                RunningWork = () => running,
+                ShowThread = id =>
+                {
+                    if (items.Any(t => t.Id == id)) shown.Add(id);
+                },
+            };
+            var (view, window) = WpfThread.Chat(mgrFile.File, width: 900, height: 800, thread: thread);
+            using (window)
+            {
+                view.ThreadsChanged();
+                view.UpdateLayout();
+                var btn1 = WpfThread.All<Button>(view).First(b => AutomationProperties.GetName(b).StartsWith("Worker 1,", StringComparison.Ordinal));
+                btn1.Focus();
+
+                // Tick updates in place: exact same Button instance kept.
+                view.ThreadsChanged();
+                view.UpdateLayout();
+                var btn2 = WpfThread.All<Button>(view).First(b => AutomationProperties.GetName(b).StartsWith("Worker 1,", StringComparison.Ordinal));
+                Assert.Same(btn1, btn2);
+
+                // Opening a running item with null OutputPath says its output is not kept in a file.
+                var shellBtn = WpfThread.All<Button>(view).First(b => AutomationProperties.GetName(b).StartsWith("Shell, No-file shell", StringComparison.Ordinal));
+                shellBtn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                view.UpdateLayout();
+                Assert.Contains(WpfThread.All<TextBlock>(view), t => t.Text == "Its output is not kept in a file.");
+
+                // Thread ends between drawing and click: no exception, nothing opened wrongly, and row goes on ThreadsChanged.
+                items.Clear();
+                btn2.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                Assert.Empty(shown);
+                view.ThreadsChanged();
+                view.UpdateLayout();
+                Assert.DoesNotContain(WpfThread.All<Button>(view), b => AutomationProperties.GetName(b).StartsWith("Worker 1,", StringComparison.Ordinal));
+            }
+        });
     }
 
     [Fact]
