@@ -16,7 +16,10 @@ while ($null -ne ($line = [Console]::ReadLine())) {
             if ($rpc.params.name -eq 'large') { '{"content":[{"type":"text","text":"' + ('\u20ac' * 49000) + '"},' + $image + ']}' }
             else { '{"isError":true,"content":[{"type":"text","text":"tool words"},' + $image + ']}' }
         }
-        'prompts/get' { '{"messages":[{"role":"user","content":' + $image + '},{"role":"assistant","content":{"type":"text","text":"prompt words"}}]}' }
+        'prompts/get' {
+            if ($rpc.params.name -eq 'overflow') { '{"messages":[{"role":"user","content":{"type":"text","text":"' + ('x' * 60000) + '"}},{"role":"assistant","content":' + $image + '}]}' }
+            else { '{"messages":[{"role":"user","content":' + $image + '},{"role":"assistant","content":{"type":"text","text":"prompt words"}}]}' }
+        }
         default { exit 3 }
     }
     $out.WriteLine('{"jsonrpc":"2.0","id":' + $rpc.id + ',"result":' + $result + '}')
@@ -346,6 +349,9 @@ fn a_large_read_stays_retrievable_by_read_unless_the_post_hook_withholds_it() {
     assert_eq!(post["tool_response"]["saved"]["readFilePath"], token);
     assert_eq!(post["tool_response"]["shortened"], true);
     assert_eq!(ui.shown[0]["kind"], "resource_result");
+    assert_eq!(ui.shown[0]["header"], "ReadMcpResourceTool docs fixture:long");
+    assert_eq!(ui.shown[0]["saved"]["readFilePath"], token);
+    assert!(ui.shown[0]["text"].as_str().unwrap().find(token).unwrap() < 4_096);
 
     let tail = json!({"file_path":format!("{token}#byte=120000")});
     let page = batch(&mut session, "Read", tail, &mut ui, false);
@@ -388,7 +394,7 @@ fn a_failed_tool_keeps_its_content_and_images_but_hooks_and_display_get_no_raw_d
 }
 
 #[test]
-fn an_approved_prompt_keeps_roles_and_ends_with_its_typed_images() {
+fn an_approved_prompt_keeps_roles_and_image_positions() {
     let dir = tempfile::tempdir().unwrap();
     let mut session = open(dir.path(), json!({"mix":pwsh(MIXED.into())}), json!({}), json!({}));
     let mut ui = Client::new();
@@ -396,14 +402,70 @@ fn an_approved_prompt_keeps_roles_and_ends_with_its_typed_images() {
     let result = session.invoke_prompt("mix", "my prompt", &arguments, &mut ui).unwrap();
     let messages = result["messages"].as_array().unwrap();
     let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
-    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert_eq!(roles, ["user", "assistant"]);
+    assert_eq!(result["messages"][0]["content"][1]["source"]["data"], GIF);
     assert_eq!(result["messages"][1]["content"][0]["text"], "prompt words");
-    assert_eq!(result["messages"][2]["content"][0]["source"]["data"], GIF);
+    assert!(!result["display"].as_str().unwrap().contains(GIF));
     let action = json!({"server":"mix","prompt":"my prompt","arguments":{"topic":"x"}});
     assert_eq!(ui.asked, [("mcp__mix__my_prompt".to_owned(), action)]);
 
     ui.accept = false;
     assert!(session.invoke_prompt("mix", "my prompt", &arguments, &mut ui).is_err());
+}
+
+#[test]
+fn cold_prompt_waits_for_startup_and_respects_policy_before_discovery() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let config = json!({"mcpServers":{"mix":pwsh(MIXED.into())}});
+    let mut session = open(root, json!({}), json!({}), json!({}));
+    session.extensions = process::Extensions::begin(root, &config, &session.cancel).unwrap();
+    let mut ui = Client::new();
+    let result = session
+        .invoke_prompt("mix", "my prompt", &BTreeMap::new(), &mut ui)
+        .unwrap();
+    let roles: Vec<_> = result["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["role"].as_str().unwrap())
+        .collect();
+    assert_eq!(roles, ["user", "assistant"]);
+    assert_eq!(result["messages"][0]["content"][1]["source"]["data"], GIF);
+
+    // A denied prompt refuses before waiting on discovery or prompting the user.
+    let mut denied = open(
+        root,
+        json!({}),
+        recorder("PermissionDenied", "prompt-denied.json"),
+        json!({"deny":["mcp__mix__my_prompt"]}),
+    );
+    let mut ui = Client::new();
+    let err = denied
+        .invoke_prompt("mix", "my prompt", &BTreeMap::new(), &mut ui)
+        .unwrap_err();
+    assert!(err.contains("denied"), "{err}");
+    assert!(ui.asked.is_empty());
+    assert_eq!(observed(root, "prompt-denied.json")["tool_name"], "mcp__mix__my_prompt");
+}
+
+#[test]
+fn persisted_overflow_prompt_preserves_assistant_image_role_without_fabricating_user_ownership() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut session = open(dir.path(), json!({"mix":pwsh(MIXED.into())}), json!({}), json!({}));
+    let mut ui = Client::new();
+    let result = session
+        .invoke_prompt("mix", "overflow", &BTreeMap::new(), &mut ui)
+        .unwrap();
+    let messages = result["messages"].as_array().unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant"]);
+    assert!(messages[0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("<persisted-output>"));
+    assert_eq!(messages[0]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(messages[1]["content"][0]["source"]["data"], GIF);
 }
 
 #[test]

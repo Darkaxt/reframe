@@ -86,11 +86,52 @@ fn decoded(block: &Value) -> usize {
     data.len() / 4 * 3 - (data.len() - data.trim_end_matches('=').len())
 }
 
+/// Where an image belongs in the converted result, preserving original message index and prompt role.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ImagePlacement {
+    pub(crate) index: usize,
+    pub(crate) role: Option<&'static str>,
+}
+
+/// A saved binary part, kept compactly so its path and Read token stay visible even after a long first text.
+#[derive(Clone)]
+pub(super) struct SavedBlob {
+    pub(super) mime: String,
+    pub(super) bytes: u64,
+    pub(super) path: String,
+    pub(super) token: String,
+}
+
+impl SavedBlob {
+    pub(super) fn from_saved(mime: Option<&str>, saved: &SavedResource) -> Self {
+        let shown: String = mime.unwrap_or("unknown type").chars().take(TYPE_SHOWN).collect();
+        let shown = displayable(&shown).replace(['\n', '\t'], " ");
+        Self {
+            mime: shown,
+            bytes: saved.bytes,
+            path: saved.path.display().to_string(),
+            token: saved.token.clone(),
+        }
+    }
+
+    pub(super) fn display_note(&self) -> String {
+        format!(
+            "Saved blob ({}, {}): {} (Read file_path={})",
+            self.mime,
+            size(self.bytes),
+            self.path,
+            self.token
+        )
+    }
+}
+
 pub(super) struct Converter<'a> {
     pub(super) origin: Origin<'a>,
     pub(super) budget: &'a mut ImageBudget,
     pub(super) out: BlockWriter,
     pub(super) images: Vec<Value>,
+    pub(super) image_placements: Vec<ImagePlacement>,
+    pub(super) saved_blobs: Vec<SavedBlob>,
 }
 
 impl Converter<'_> {
@@ -156,14 +197,24 @@ impl Converter<'_> {
     }
 
     fn binary(&mut self, mime_type: Option<&JsonText>, data: &JsonBlob) -> Result<(), String> {
-        let (_, note) = save(self.origin, mime_type, data)?;
+        let (saved, note) = save(self.origin, mime_type, data)?;
+        if let Some(saved) = saved {
+            let mime = mime(mime_type)?;
+            let known = Some(mime.as_str()).filter(|m| !m.is_empty());
+            self.saved_blobs.push(SavedBlob::from_saved(known, &saved));
+        }
         self.out.text(&note)
     }
 
     /// The original is saved whatever becomes of the preview.
     fn image(&mut self, mime_type: Option<&JsonText>, data: &JsonBlob) -> Result<(), String> {
         let session = self.origin.session;
-        let (_, note) = save(self.origin, mime_type, data)?;
+        let (saved, note) = save(self.origin, mime_type, data)?;
+        if let Some(saved) = saved {
+            let mime = mime(mime_type)?;
+            let known = Some(mime.as_str()).filter(|m| !m.is_empty());
+            self.saved_blobs.push(SavedBlob::from_saved(known, &saved));
+        }
         let preview = if self.budget.images == 0 {
             Err("No image budget remains in this batch".into())
         } else {
@@ -176,9 +227,18 @@ impl Converter<'_> {
                 self.budget.images -= 1;
                 self.budget.bytes = self.budget.bytes.saturating_sub(decoded(&block));
                 self.images.push(block);
+                self.image_placements.push(ImagePlacement {
+                    index: self.out.current_index(),
+                    role: self.out.current_role(),
+                });
                 let number = self.images.len();
+                let where_attached = if self.out.current_role().is_some() {
+                    "attached in this message"
+                } else {
+                    "attached after its text"
+                };
                 self.out
-                    .text(&format!("Image {number} of this result, attached after its text. "))?;
+                    .text(&format!("Image {number} of this result, {where_attached}. "))?;
             }
             Err(error) => self.out.text(&format!("Image not attached: {error}. "))?,
         }

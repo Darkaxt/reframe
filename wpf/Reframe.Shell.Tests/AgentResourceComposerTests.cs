@@ -128,4 +128,109 @@ public class AgentResourceComposerTests
         });
         Assert.EndsWith("… [display shortened]", shortened);
     }
+
+    [Fact]
+    public void FormatResourceResultNotice_preserves_header_coverage_saved_token_and_blob_tokens_on_long_body()
+    {
+        var notice = ShellController.FormatResourceResultNotice(new JsonObject
+        {
+            ["tool"] = "ReadMcpResourceTool",
+            ["header"] = "ReadMcpResourceTool docs fixture:mixed",
+            ["is_error"] = false,
+            ["coverage"] = "Incomplete, failed servers: bad (timeout). Answered, with number of entries: docs (2)",
+            ["saved"] = new JsonObject
+            {
+                ["path"] = @"E:\Temp\saved.txt",
+                ["readFilePath"] = "mcp-result:11111111-1111-1111-1111-111111111111",
+                ["bytes"] = 70000,
+            },
+            ["blobs"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["mimeType"] = "application/octet-stream",
+                    ["path"] = @"E:\Temp\blob.bin",
+                    ["readFilePath"] = "mcp-result:22222222-2222-2222-2222-222222222222",
+                    ["bytes"] = 3,
+                },
+            },
+            ["body"] = new string('a', 6000),
+        });
+
+        Assert.StartsWith("ReadMcpResourceTool docs fixture:mixed\n", notice);
+        Assert.Contains("Incomplete, failed servers: bad (timeout)", notice);
+        Assert.Contains("mcp-result:11111111-1111-1111-1111-111111111111", notice);
+        Assert.Contains("mcp-result:22222222-2222-2222-2222-222222222222", notice);
+        Assert.EndsWith("… [display shortened]", notice);
+    }
+
+    [Fact]
+    public void FormatResourceResultNotice_shows_requested_target_and_no_content_for_empty_read()
+    {
+        var notice = ShellController.FormatResourceResultNotice(new JsonObject
+        {
+            ["tool"] = "ReadMcpResourceTool",
+            ["header"] = "ReadMcpResourceTool docs fixture:empty",
+            ["is_error"] = false,
+            ["empty"] = true,
+            ["body"] = """{"contents":[]}""",
+        });
+
+        Assert.StartsWith("ReadMcpResourceTool docs fixture:empty\n[No content returned]", notice);
+    }
+
+    [Fact]
+    public void FormatResourceResultEntries_preserves_earlier_incomplete_coverage_and_saved_token_across_results()
+    {
+        var metas = new List<string>
+        {
+            "ListMcpResourcesTool (all servers)\n[Incomplete, failed servers: bad (timeout)]\n[Complete result saved to E:\\Temp\\list.json (Read file_path=mcp-result:aaaa)]",
+            "ReadMcpResourceTool docs fixture:two",
+        };
+
+        var combined = ShellController.FormatResourceResultEntries(metas, new string('r', 5000));
+        Assert.True(combined.Length <= 4096);
+        Assert.Contains("Incomplete, failed servers: bad (timeout)", combined);
+        Assert.Contains("Read file_path=mcp-result:aaaa", combined);
+        Assert.Contains("ReadMcpResourceTool docs fixture:two", combined);
+        Assert.EndsWith("… [display shortened]", combined);
+    }
+
+    [Fact]
+    public void FormatResourceResultNotice_includes_images_blobs_overflow_and_shortened_flags()
+    {
+        var notice = ShellController.FormatResourceResultNotice(new JsonObject
+        {
+            ["tool"] = "mcp__docs__fetch",
+            ["header"] = "mcp__docs__fetch",
+            ["is_error"] = false,
+            ["images"] = 2,
+            ["blobsOmitted"] = 32,
+            ["blobsReadFilePath"] = "mcp-result:33333333-3333-3333-3333-333333333333",
+            ["shortened"] = true,
+            ["body"] = "short body",
+        });
+
+        Assert.Contains("[2 image(s) attached for the model]", notice);
+        Assert.Contains("32 more saved blob(s); full list in Read file_path=mcp-result:33333333-3333-3333-3333-333333333333", notice);
+        Assert.Contains("[Display shortened]", notice);
+    }
+
+    [Fact]
+    public void FormatResourceResultEntries_bounds_many_metas_and_reports_omitted_count_without_silent_drop()
+    {
+        var metas = new List<string>
+        {
+            "ListMcpResourcesTool (all servers)\n[Incomplete, failed servers: bad (timeout)]\n[Complete result saved to E:\\Temp\\list.json (Read file_path=mcp-result:critical)]",
+        };
+        for (var i = 0; i < 40; i++)
+            metas.Add($"ReadMcpResourceTool docs fixture:item-{i:D2} " + new string('m', 120));
+
+        var combined = ShellController.FormatResourceResultEntries(metas, new string('b', 5000));
+        Assert.True(combined.Length <= 4096);
+        Assert.Contains("earlier resource result(s) omitted; see session history", combined);
+        Assert.Contains("Incomplete, failed servers: bad (timeout)", combined);
+        Assert.Contains("Read file_path=mcp-result:critical", combined);
+        Assert.Contains("fixture:item-39", combined);
+    }
 }

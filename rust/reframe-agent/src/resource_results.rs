@@ -31,8 +31,8 @@ mod blocks;
 mod legacy;
 mod output;
 mod text;
-use blocks::{Converter, Origin};
-use output::{brief, put, storage, BlockWriter, Body, Draft, Head};
+use blocks::{Converter, ImagePlacement, Origin, SavedBlob};
+use output::{brief, put, storage, truncate_utf8, BlockWriter, Body, Draft, Head};
 #[cfg(test)]
 mod tests;
 
@@ -54,15 +54,33 @@ pub(crate) struct Converted {
     /// these are messages with `role` and `content` instead.
     pub(crate) content: Vec<Value>,
     /// Image blocks in the order in which the text refers to them. Append them to `content` for
-    /// `Attachments::collect_read`, or for a prompt to the user message that follows.
+    /// `Attachments::collect_read`, or for a prompt attach each using `image_placements[i]`.
     pub(crate) images: Vec<Value>,
+    /// Source message/block index and original role for each image in `images`.
+    pub(crate) image_placements: Vec<ImagePlacement>,
+    /// True when the original blocks/messages were replaced by a persisted-output or unsaved-error notice.
+    pub(crate) replaced: bool,
     pub(crate) is_error: bool,
     /// For `tool_response`: `text`, `shortened`, `isError` and, where they apply, `saved`, `images` (types only),
     /// `error` (a result that could be neither saved nor shown), `incomplete`, `failedServers` and
     /// `answeredServers`. About 40,000 bytes of JSON at most, also for an error.
     pub(crate) hook: Value,
-    /// Readable text for either client with control characters escaped. Says when it is not the complete result.
+    /// Readable text for either client with control characters escaped, essential metadata first (<= 48 KiB).
     pub(crate) display: String,
+    /// Compact structured display metadata (header, empty, coverage, saved, blobs, images, shortened, body) for UI notices.
+    pub(crate) meta: Value,
+}
+
+impl Converted {
+    /// Compact display string bounded for host `resource_result` status events (essential metadata first, <= 8 KiB).
+    pub(crate) fn event_display(&self) -> String {
+        let (part, clipped) = truncate_utf8(&self.display, 8 * 1024);
+        if clipped {
+            format!("{part}\n[Display shortened]")
+        } else {
+            part.to_owned()
+        }
+    }
 }
 
 fn watch(session: &Session) -> Watch<'_> {
@@ -101,14 +119,19 @@ pub(crate) fn tool(
             budget,
             out: BlockWriter::new(reply.blocks(watch).take(2).count() > 1),
             images: Vec::new(),
+            image_placements: Vec::new(),
+            saved_blobs: Vec::new(),
         };
         for block in reply.blocks(watch) {
             converter.block(None, &block.map_err(|e| e.into_string())?)?;
         }
         let mut draft = finish(converter.out, empty(name))?;
         draft.images = converter.images;
+        draft.image_placements = converter.image_placements;
+        draft.saved_blobs = converter.saved_blobs;
         draft
     };
+    draft.header = Some(name.to_owned());
     draft.is_error = reply.is_error;
     draft.settle(session, name, slice::from_ref(&reply.server))
 }
@@ -124,6 +147,8 @@ pub(crate) fn prompt(session: &Session, reply: &PromptReply, budget: &mut ImageB
         budget,
         out: BlockWriter::new(true),
         images: Vec::new(),
+        image_placements: Vec::new(),
+        saved_blobs: Vec::new(),
     };
     for message in reply.messages(watch(session)) {
         let message = message.map_err(|e| e.into_string())?;
@@ -145,12 +170,14 @@ pub(crate) fn prompt(session: &Session, reply: &PromptReply, budget: &mut ImageB
         }
     };
     draft.images = converter.images;
+    draft.image_placements = converter.image_placements;
+    draft.saved_blobs = converter.saved_blobs;
     draft.messages = true;
     draft.settle(session, READ, slice::from_ref(&reply.server))
 }
 
 /// A direct read: exact URI, type and text of every part in order. Blobs are saved and named in their part.
-pub(crate) fn read(session: &Session, output: &ReadResourceOutput) -> Result<Converted, String> {
+pub(crate) fn read(session: &Session, requested_uri: &str, output: &ReadResourceOutput) -> Result<Converted, String> {
     let watch = watch(session);
     let cancel = &session.cancel;
     let origin = Origin {
@@ -159,8 +186,11 @@ pub(crate) fn read(session: &Session, output: &ReadResourceOutput) -> Result<Con
         tool: None,
     };
     let mut out = SpoolWriter::new();
+    let mut saved_blobs = Vec::new();
+    let mut count = 0usize;
     put(&mut out, "{\"contents\":[")?;
     for (index, item) in output.contents.iter(watch).enumerate() {
+        count += 1;
         let item = item.map_err(|e| e.into_string())?;
         put(&mut out, if index == 0 { "{\"uri\":" } else { ",{\"uri\":" })?;
         item.uri.write_json(&mut out, watch).map_err(|e| e.into_string())?;
@@ -176,6 +206,15 @@ pub(crate) fn read(session: &Session, output: &ReadResourceOutput) -> Result<Con
             ResourceContentBody::Blob(data) => {
                 let (saved, note) = blocks::save(origin, item.mime_type.as_ref(), data)?;
                 if let Some(saved) = saved {
+                    let mime_text = item
+                        .mime_type
+                        .as_ref()
+                        .map(|m| m.prefix(512).map(|(s, _)| s))
+                        .transpose()
+                        .map_err(|e| e.into_string())?
+                        .unwrap_or_default();
+                    let known = Some(mime_text.as_str()).filter(|m| !m.is_empty());
+                    saved_blobs.push(SavedBlob::from_saved(known, &saved));
                     let path = json!(saved.path);
                     let token = json!(saved.token);
                     let fields = format!(
@@ -195,13 +234,23 @@ pub(crate) fn read(session: &Session, output: &ReadResourceOutput) -> Result<Con
     put(&mut out, "]}")?;
     let body = Body::spool(out.finish().map_err(storage)?);
     let head = Head::of(&body)?;
-    Draft::new(body, head).settle(session, READ, slice::from_ref(&output.server))
+    let mut draft = Draft::new(body, head);
+    draft.header = Some(format!("{READ} {} {requested_uri}", output.server));
+    if count == 0 {
+        draft.empty_note = Some("No content returned".into());
+    }
+    draft.saved_blobs = saved_blobs;
+    draft.settle(session, READ, slice::from_ref(&output.server))
 }
 
 /// All rows of every server that answered. With failures the array is wrapped, inline and in the saved file alike:
 /// `{"incomplete":true,"failedServers":[{server,kind,message}],"answeredServers":[{server,count}],"resources":[..]}`.
 /// It is an error only if no server answered.
-pub(crate) fn list(session: &Session, output: &ListResourcesOutput) -> Result<Converted, String> {
+pub(crate) fn list(
+    session: &Session,
+    requested_server: Option<&str>,
+    output: &ListResourcesOutput,
+) -> Result<Converted, String> {
     let rows = &output.resources;
     let coverage = coverage(&output.answered, &output.failures);
     let body = if rows.is_empty() && coverage.is_none() {
@@ -216,6 +265,10 @@ pub(crate) fn list(session: &Session, output: &ListResourcesOutput) -> Result<Co
     };
     let head = Head::of(&body)?;
     let mut draft = Draft::new(body, head);
+    draft.header = Some(match requested_server {
+        Some(server) => format!("{LIST} (server: {server})"),
+        None => format!("{LIST} (all servers)"),
+    });
     draft.coverage = coverage;
     draft.is_error = none_answered(&output.answered, &output.failures);
     // A saved list closes when any server it speaks about is denied, also one that failed or had nothing.
@@ -226,13 +279,21 @@ pub(crate) fn list(session: &Session, output: &ListResourcesOutput) -> Result<Co
 }
 
 /// Like `list`, with `resourceTemplates`. The size is limited where the list is read, so it is always inline.
-pub(crate) fn templates(session: &Session, output: &ListTemplatesOutput) -> Result<Converted, String> {
+pub(crate) fn templates(
+    session: &Session,
+    requested_server: Option<&str>,
+    output: &ListTemplatesOutput,
+) -> Result<Converted, String> {
     let coverage = coverage(&output.answered, &output.failures);
     let (start, end) = around(coverage.as_ref(), "resourceTemplates");
     let rows: Vec<Value> = output.templates.iter().map(template_to_json).collect();
     let body = fixed(format!("{start}{}{end}", Value::Array(rows)));
     let head = Head::of(&body)?;
     let mut draft = Draft::new(body, head);
+    draft.header = Some(match requested_server {
+        Some(server) => format!("ListMcpResourceTemplatesTool (server: {server})"),
+        None => "ListMcpResourceTemplatesTool (all servers)".into(),
+    });
     draft.coverage = coverage;
     draft.is_error = none_answered(&output.answered, &output.failures);
     draft.unlimited = true;

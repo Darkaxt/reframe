@@ -1,5 +1,6 @@
 //! From a complete result of any size to what the model, hooks and the user get. Thresholds as OpenClaude 2fb88b8
 //! src/constants/toolLimits.ts and src/utils/toolResultStorage.ts.
+use super::blocks::{ImagePlacement, SavedBlob};
 use super::text::{active, displayable, prefix, quoted, size};
 use super::Converted;
 use crate::{
@@ -9,7 +10,7 @@ use crate::{
 use serde_json::{json, Value};
 use std::{
     fmt::Display,
-    io::{Read, Write},
+    io::{Cursor, Read, Write},
 };
 
 /// Inline up to this many UTF-16 units, saved above.
@@ -24,6 +25,24 @@ const PREVIEW: usize = 2_000;
 const HEAD: usize = 36_000;
 /// Size of the whole hook value as JSON. A payload of 64 KiB also holds the input and the session fields.
 const HOOK: usize = 40_000;
+/// Maximum inline blob metadata rows before pointing to durable Read access for the full list.
+const MAX_DISPLAY_BLOBS: usize = 8;
+/// Byte budget for blob metadata lines in `display` and UI events.
+// Leave space in the 4096-character client notice for the target, complete-result token and blob index.
+const MAX_BLOB_META_BYTES: usize = 1_900;
+
+fn preview_label(text: &str, limit: usize) -> String {
+    let (start, clipped) = truncate_utf8(text, limit);
+    if clipped {
+        format!("{start}… [shortened]")
+    } else {
+        start.to_owned()
+    }
+}
+/// Maximum size of `Converted::display` (safely inside `command.rs`'s 60 KiB local display cap).
+const MAX_DISPLAY_BYTES: usize = 48 * 1024;
+/// Maximum body preview bytes carried in structured `meta["body"]` for UI status events.
+const MAX_EVENT_BODY: usize = 4_096;
 
 /// The longest start that takes at most `room` bytes inside a JSON string, and how many it takes.
 fn cut(text: &str, room: usize) -> (&str, usize) {
@@ -170,6 +189,15 @@ impl BlockWriter {
         self.fresh = true;
     }
 
+    /// Index of the current message/block (0-based) once at least one character has been written to it.
+    pub(super) fn current_index(&self) -> usize {
+        self.count.saturating_sub(1)
+    }
+
+    pub(super) fn current_role(&self) -> Option<&'static str> {
+        self.role
+    }
+
     fn start(&mut self) -> Result<(), String> {
         if self.count > 0 {
             self.head.push("\n");
@@ -242,6 +270,12 @@ pub(super) struct Draft<'a> {
     pub(super) body: Body<'a>,
     pub(super) head: Head,
     pub(super) images: Vec<Value>,
+    pub(super) image_placements: Vec<ImagePlacement>,
+    pub(super) saved_blobs: Vec<SavedBlob>,
+    /// Display-only operation and requested target header (e.g. `ReadMcpResourceTool docs fixture:a`).
+    pub(super) header: Option<String>,
+    /// Display-only empty-read marker when `contents` is empty.
+    pub(super) empty_note: Option<String>,
     /// If data of some servers is missing: `incomplete`, `failedServers` and `answeredServers`.
     pub(super) coverage: Option<Value>,
     pub(super) is_error: bool,
@@ -257,6 +291,10 @@ impl<'a> Draft<'a> {
             body,
             head,
             images: Vec::new(),
+            image_placements: Vec::new(),
+            saved_blobs: Vec::new(),
+            header: None,
+            empty_note: None,
             coverage: None,
             is_error: false,
             messages: false,
@@ -268,9 +306,29 @@ impl<'a> Draft<'a> {
     pub(super) fn settle(self, session: &Session, helper: &str, servers: &[String]) -> Result<Converted, String> {
         active(&session.cancel)?;
         let mut is_error = self.is_error;
+        let mut replaced = false;
+        let mut saved_token: Option<String> = None;
         // Filled at the end, when it is known how much room is left.
         let mut hook = json!({"text":"","shortened":true});
+        let mut meta = json!({});
         let mut notes = Vec::new();
+        let mut header_block = String::new();
+        if let Some(header) = &self.header {
+            header_block = preview_label(&displayable(header), 768);
+            meta["header"] = json!(header_block);
+        }
+        if let Some(empty_note) = &self.empty_note {
+            notes.push(empty_note.clone());
+            meta["empty"] = json!(true);
+        }
+        if let Some(coverage) = &self.coverage {
+            let line = coverage_line(coverage);
+            meta["coverage"] = json!(line);
+            notes.push(line);
+            for (key, value) in coverage.as_object().into_iter().flatten() {
+                hook[key.as_str()] = value.clone();
+            }
+        }
         let content = if self.unlimited || self.body.units <= INLINE {
             self.body.content()?
         } else {
@@ -278,8 +336,17 @@ impl<'a> Draft<'a> {
                 Ok(saved) => {
                     let size = size(saved.bytes);
                     let path = saved.path.display();
-                    notes.push(format!("Complete result ({size}) saved to {path}"));
-                    hook["saved"] = json!({"path":saved.path,"readFilePath":saved.token,"bytes":saved.bytes});
+                    let shown_path = preview_label(&path.to_string(), 640);
+                    notes.push(format!(
+                        "Complete result ({size}) saved to {shown_path} (Read file_path={})",
+                        saved.token
+                    ));
+                    let saved_json = json!({"path":saved.path,"readFilePath":saved.token,"bytes":saved.bytes});
+                    hook["saved"] = saved_json.clone();
+                    meta["saved"] = saved_json;
+                    meta["saved"]["path"] = json!(shown_path);
+                    saved_token = Some(saved.token.clone());
+                    replaced = true;
                     let (preview, _) = prefix((self.body.open)(), PREVIEW)?;
                     self.instead(format!(
                         "<persisted-output>\nOutput too large ({size}). Complete output saved to: {path}\n\
@@ -296,6 +363,7 @@ impl<'a> Draft<'a> {
                         self.body.content()?
                     } else {
                         is_error = true;
+                        replaced = true;
                         let note = format!(
                             "The operation finished, but its result ({} characters) is too large to show and could \
                              not be saved: {}. Do not repeat side effects; request a smaller part.",
@@ -303,6 +371,7 @@ impl<'a> Draft<'a> {
                             brief(&error)
                         );
                         hook["error"] = json!(note);
+                        meta["error"] = json!(note);
                         notes.push(note.clone());
                         self.instead(note)
                     }
@@ -310,35 +379,106 @@ impl<'a> Draft<'a> {
             }
         };
         hook["isError"] = json!(is_error);
-        let mut display = displayable(&self.head.text);
-        if !self.head.complete {
-            let shown = self.head.text.encode_utf16().count();
-            notes.insert(0, format!("Display shortened: first {shown} characters"));
-        }
         if !self.images.is_empty() {
             let types: Vec<_> = self.images.iter().map(|b| &b["source"]["media_type"]).collect();
             notes.push(format!("{} image(s) attached for the model", types.len()));
             hook["images"] = json!(types);
+            meta["images"] = json!(types.len());
         }
-        if let Some(coverage) = &self.coverage {
-            notes.push(coverage_line(coverage));
-            for (key, value) in coverage.as_object().into_iter().flatten() {
-                hook[key.as_str()] = value.clone();
+        if !self.saved_blobs.is_empty() {
+            let mut blobs_json = Vec::new();
+            let mut blob_bytes = 0usize;
+            for blob in &self.saved_blobs {
+                let note = blob.display_note();
+                if blobs_json.len() >= MAX_DISPLAY_BLOBS || blob_bytes + note.len() > MAX_BLOB_META_BYTES {
+                    break;
+                }
+                blob_bytes += note.len();
+                notes.push(note);
+                blobs_json.push(json!({
+                    "mimeType": blob.mime,
+                    "bytes": blob.bytes,
+                    "path": blob.path,
+                    "readFilePath": blob.token,
+                }));
             }
+            if !blobs_json.is_empty() {
+                meta["blobs"] = Value::Array(blobs_json);
+            }
+            let omitted = self.saved_blobs.len() - meta["blobs"].as_array().map_or(0, Vec::len);
+            if omitted > 0 {
+                // Prefer the already-saved full result (which contains every blob path and Read token);
+                // otherwise persist a compact blob index so overflow metadata still has durable Read access.
+                let overflow_token = match &saved_token {
+                    Some(token) => Some(token.clone()),
+                    None => {
+                        let index_text: String = self
+                            .saved_blobs
+                            .iter()
+                            .map(SavedBlob::display_note)
+                            .collect::<Vec<_>>()
+                            .join("\n");
+                        resource_store::save_text_stream(session, Cursor::new(index_text.into_bytes()), helper, servers)
+                            .ok()
+                            .map(|saved| saved.token)
+                    }
+                };
+                meta["blobsOmitted"] = json!(omitted);
+                if let Some(token) = overflow_token {
+                    meta["blobsReadFilePath"] = json!(token);
+                    notes.push(format!(
+                        "... and {omitted} more saved blob(s); full list in Read file_path={token}"
+                    ));
+                } else {
+                    notes.push(format!(
+                        "... and {omitted} more saved blob(s); all paths and Read tokens are in the result"
+                    ));
+                }
+            }
+        }
+        let body_display = displayable(&self.head.text);
+        for note in &notes {
+            if !header_block.is_empty() {
+                header_block.push('\n');
+            }
+            header_block.push_str(&format!("[{}]", displayable(note)));
+        }
+        let body_room = MAX_DISPLAY_BYTES.saturating_sub(header_block.len() + 96);
+        let (shown_body, body_clipped) = truncate_utf8(&body_display, body_room);
+        let display_shortened = !self.head.complete || body_clipped;
+        if display_shortened {
+            let shown = shown_body.encode_utf16().count();
+            if !header_block.is_empty() {
+                header_block.push('\n');
+            }
+            header_block.push_str(&format!("[Display shortened: first {shown} characters]"));
+            meta["shortened"] = json!(true);
         }
         let room = HOOK.saturating_sub(hook.to_string().len());
         let (text, _) = cut(&self.head.text, room);
         hook["shortened"] = json!(!self.head.complete || text.len() < self.head.text.len());
         hook["text"] = json!(text);
-        for note in notes {
-            display.push_str(&format!("\n[{}]", displayable(&note)));
+        let mut display = header_block;
+        if !shown_body.is_empty() {
+            if !display.is_empty() {
+                display.push('\n');
+            }
+            display.push_str(shown_body);
         }
+        let (event_body, event_clipped) = truncate_utf8(&body_display, MAX_EVENT_BODY);
+        if event_clipped {
+            meta["shortened"] = json!(true);
+        }
+        meta["body"] = json!(event_body);
         Ok(Converted {
             content,
             images: self.images,
+            image_placements: self.image_placements,
+            replaced,
             is_error,
             hook,
             display,
+            meta,
         })
     }
 
@@ -375,4 +515,15 @@ fn coverage_line(coverage: &Value) -> String {
 
 fn field<'a>(server: &'a Value, key: &str) -> &'a str {
     server[key].as_str().unwrap_or_default()
+}
+
+pub(crate) fn truncate_utf8(text: &str, max_bytes: usize) -> (&str, bool) {
+    if text.len() <= max_bytes {
+        return (text, false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    (&text[..end], true)
 }

@@ -155,6 +155,19 @@ fn prompt_messages_use_the_same_blocks_and_keep_their_roles() {
         .map(|m| m["content"][0]["text"].as_str().unwrap())
         .collect();
     check_mixed(&s, &texts, &result);
+    assert_eq!(
+        result.image_placements,
+        [
+            ImagePlacement {
+                index: 2,
+                role: Some("user")
+            },
+            ImagePlacement {
+                index: 5,
+                role: Some("user")
+            },
+        ]
+    );
 }
 
 #[test]
@@ -240,7 +253,10 @@ fn only_text_above_the_threshold_is_saved_and_its_tail_can_be_read() {
         assert!(result.hook.to_string().len() < 40_000);
         assert_eq!(result.hook["shortened"], true);
         let path = result.hook["saved"]["path"].as_str().unwrap();
+        let read_token = result.hook["saved"]["readFilePath"].as_str().unwrap();
         assert!(result.display.contains(path) && result.display.contains("Display shortened"));
+        assert!(result.display.contains(&format!("Read file_path={read_token}")));
+        assert!(result.display.find(read_token).unwrap() < 4_096);
         assert!(!result.display.contains('\u{1}'));
     }
 }
@@ -348,10 +364,17 @@ fn direct_read_names_saved_blobs_in_place_and_shows_no_contents_as_empty() {
     let (_root, mut ext) = servers(&[("docs", "mixed-read")]);
     let mut get = |uri: &str| {
         let output = ext.read_resource("docs", uri, &["docs".into()], &LIVE).unwrap();
-        read(&s, &output).ok().unwrap()
+        read(&s, uri, &output).ok().unwrap()
     };
-    assert_eq!(texts(&get("fixture:empty").content), [r#"{"contents":[]}"#]);
+    let empty_read = get("fixture:empty");
+    assert_eq!(texts(&empty_read.content), [r#"{"contents":[]}"#]);
+    assert!(empty_read
+        .display
+        .starts_with("ReadMcpResourceTool docs fixture:empty\n"));
+    assert!(empty_read.display.contains("[No content returned]"));
+    assert_eq!(empty_read.meta["empty"], true);
     let result = get("fixture:mixed");
+    assert!(result.display.starts_with("ReadMcpResourceTool docs fixture:mixed\n"));
     let shown: Value = serde_json::from_str(texts(&result.content)[0]).unwrap();
     assert_eq!(shown["contents"][0], json!({"uri":"fixture:mixed","text":"hello"}));
     let blob = &shown["contents"][1];
@@ -374,7 +397,7 @@ fn a_saved_incomplete_list_names_failed_servers_everywhere_and_obeys_a_later_den
     let (_root, mut ext) = servers(&[("bad", "malformed-cursor"), ("good", "large-list")]);
     let both = ["bad".to_owned(), "good".to_owned()];
     let output = ext.list_resources(None, &both, &LIVE).unwrap();
-    let result = list(&s, &output).ok().unwrap();
+    let result = list(&s, None, &output).ok().unwrap();
     let shown = texts(&result.content);
     let coverage: Value = serde_json::from_str(shown[0]).unwrap();
     assert!(coverage["incomplete"] == true && !result.is_error);
@@ -406,21 +429,21 @@ fn an_empty_answer_beside_a_failure_is_incomplete_but_no_answer_is_an_error() {
     let both = ["bad".to_owned(), "empty".to_owned()];
     let some = ext.list_resource_templates(None, &both, &LIVE).unwrap();
     assert_eq!(some.answered, [count("empty", 0)]);
-    let result = templates(&s, &some).ok().unwrap();
+    let result = templates(&s, None, &some).ok().unwrap();
     assert!(!result.is_error && result.hook["incomplete"] == true);
     assert!(result.display.contains("Answered, with number of entries: empty (0)"));
 
     let (_root, mut ext) = servers(&[("bad", "malformed-cursor")]);
     let mut none = ext.list_resources(None, &both, &LIVE).unwrap();
     assert!(none.answered.is_empty() && none.resources.is_empty());
-    let result = list(&s, &none).ok().unwrap();
+    let result = list(&s, None, &none).ok().unwrap();
     assert!(result.is_error && result.hook["isError"] == true);
     assert_eq!(result.hook["failedServers"][0]["server"], "bad");
     assert!(texts(&result.content)[0].contains(r#""server":"bad""#));
     none.answered.push(count("empty", 0));
-    assert!(!list(&s, &none).ok().unwrap().is_error);
+    assert!(!list(&s, None, &none).ok().unwrap().is_error);
     none.failures.clear();
-    assert_eq!(texts(&list(&s, &none).ok().unwrap().content), [NO_RESOURCES]);
+    assert_eq!(texts(&list(&s, None, &none).ok().unwrap().content), [NO_RESOURCES]);
 }
 
 #[test]
@@ -437,7 +460,7 @@ fn hook_value_stays_bounded_when_every_server_fails_at_length() {
         answered: Vec::new(),
         failures: failures.collect(),
     };
-    let result = templates(&s, &output).ok().unwrap();
+    let result = templates(&s, None, &output).ok().unwrap();
     assert!(result.is_error && result.hook.to_string().len() <= 40_000);
     assert_eq!(result.hook["failedServers"].as_array().unwrap().len(), 8);
 }
@@ -487,8 +510,81 @@ fn templates_are_complete_and_never_saved() {
         answered: vec![count("docs", 1)],
         failures: Vec::new(),
     };
-    let result = templates(&s, &output).ok().unwrap();
+    let result = templates(&s, None, &output).ok().unwrap();
     let rows: Value = serde_json::from_str(texts(&result.content)[0]).unwrap();
     assert_eq!(rows[0]["uriTemplate"].as_str().unwrap().len(), 90_000);
     assert!(result.hook.get("saved").is_none() && !base.path().join("tool-results").exists());
+}
+
+#[test]
+fn long_first_text_with_later_blob_keeps_both_read_tokens_in_display_prefix() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let long = "a".repeat(70_000);
+    let content = json!([
+        {"type":"text","text":long},
+        {"type":"resource","resource":{"uri":"x:raw","mimeType":"application/octet-stream","blob":"AQID"}}
+    ]);
+    let result = run(&s, &json!({"content":content}).to_string());
+    let saved_token = result.hook["saved"]["readFilePath"].as_str().unwrap();
+    let blob_token = result.meta["blobs"][0]["readFilePath"].as_str().unwrap();
+    assert!(result.display.find(saved_token).unwrap() < 4_096);
+    assert!(result.display.find(blob_token).unwrap() < 4_096);
+    assert!(result.display.len() <= 48 * 1024);
+    assert!(!result.display.contains("AQID"));
+    assert!(open(&s, saved_token).is_ok());
+    assert!(open(&s, blob_token).is_ok());
+}
+
+#[test]
+fn many_saved_blobs_bound_display_and_meta_with_durable_read_access() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let blocks: Vec<_> = (0..40)
+        .map(|n| {
+            json!({
+                "type":"resource",
+                "resource":{"uri":format!("x:blob-{n}"),"mimeType":"application/octet-stream","blob":"AQID"}
+            })
+        })
+        .collect();
+    let result = run(&s, &json!({"content":blocks}).to_string());
+    assert!(result.display.len() <= 48 * 1024);
+    assert!(result.event_display().len() <= 8 * 1024 + 32);
+    assert!(result.meta["blobs"].as_array().unwrap().len() <= 8);
+    assert!(result.meta["blobsOmitted"].as_u64().unwrap() >= 32);
+    let overflow_token = result.meta["blobsReadFilePath"].as_str().unwrap();
+    assert!(result.display.contains(overflow_token));
+    let full_index = pages(&s, overflow_token);
+    assert_eq!(full_index.matches("Read file_path=mcp-result:").count(), 40);
+}
+
+#[test]
+fn prompt_coalescing_at_max_blocks_preserves_image_roles_and_indices() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let mut messages: Vec<_> = (0..1_000)
+        .map(|n| json!({"role":"user","content":{"type":"text","text":format!("u{n}")}}))
+        .collect();
+    messages.push(json!({"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
+    messages.push(json!({"role":"assistant","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
+    let raw = value(&json!({"messages":messages}).to_string());
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    assert_eq!(result.content.len(), 1_001);
+    assert_eq!(result.content[999]["role"], "user");
+    assert_eq!(result.content[1_000]["role"], "assistant");
+    assert_eq!(
+        result.image_placements,
+        [
+            ImagePlacement {
+                index: 999,
+                role: Some("user")
+            },
+            ImagePlacement {
+                index: 1_000,
+                role: Some("assistant")
+            },
+        ]
+    );
 }

@@ -202,8 +202,19 @@ impl Session {
             };
             self.resource_operation(name, &input, id, surface, ui)?
         };
-        ui.status(json!({"kind":"resource_result","tool_use_id":id,"tool":name,
-            "text":done.display,"is_error":done.is_error}))?;
+        let mut status = json!({
+            "kind": "resource_result",
+            "tool_use_id": id,
+            "tool": name,
+            "text": done.event_display(),
+            "is_error": done.is_error,
+        });
+        if let Some(meta) = done.meta.as_object() {
+            for (key, value) in meta {
+                status[key.as_str()] = value.clone();
+            }
+        }
+        ui.status(status)?;
         let mut content = done.content;
         content.extend(done.images);
         Ok((Value::Array(content), done.is_error))
@@ -221,8 +232,8 @@ impl Session {
     }
 
     /// Requests one named prompt from a connected server after approval. Hooks and rules see it, as in the original,
-    /// as `mcp__<server>__<prompt>`. Returns `messages` with their roles, `isError` and `display`. Images end the
-    /// last user message.
+    /// as `mcp__<server>__<prompt>`. Returns `messages` with their roles, `isError` and `display`. Images stay in
+    /// their original source message and role without fabricating an extra user turn.
     pub fn invoke_prompt(
         &mut self,
         server: &str,
@@ -235,8 +246,6 @@ impl Session {
         if name.is_empty() || !plausible(server) {
             return Err("Expected an MCP server and prompt name".into());
         }
-        self.extensions.refresh(&self.cancel)?;
-        self.offers_prompts(server)?;
         let local: String = name
             .chars()
             .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' })
@@ -245,6 +254,17 @@ impl Session {
         let action = json!({"server":server,"prompt":name,"arguments":arguments});
         let id = uuid::Uuid::new_v4().to_string();
         let mut payload = json!({"tool_name":qualified,"tool_input":action,"tool_use_id":id});
+        if self.closed(&qualified) {
+            let refusal = if self.history.plan.active {
+                "Plan mode forbids this operation"
+            } else {
+                "Tool denied by permission policy"
+            };
+            self.authorize(&qualified, &action, &mut payload, Some(refusal), ui)?;
+            return Err(refusal.into());
+        }
+        self.extensions.finish_discovery(true, &self.cancel)?;
+        self.offers_prompts(server)?;
         let generation = self.resource_generation()?;
         self.authorize(&qualified, &action, &mut payload, None, ui)?;
         let result = self
@@ -253,12 +273,24 @@ impl Session {
             .map(outcome);
         let done = self.settle(payload, result)?;
         let mut messages = done.content;
-        if !done.images.is_empty() {
-            let last = messages.last_mut().filter(|message| message["role"] == "user");
-            if let Some(blocks) = last.and_then(|message| message["content"].as_array_mut()) {
-                blocks.extend(done.images);
+        for (placement, image) in done.image_placements.into_iter().zip(done.images) {
+            let role = placement.role.unwrap_or("user");
+            let inline_match = !done.replaced
+                && messages
+                    .get(placement.index)
+                    .is_some_and(|message| message["role"] == role);
+            if inline_match {
+                if let Some(blocks) = messages[placement.index]["content"].as_array_mut() {
+                    blocks.push(image);
+                }
+            } else if let Some(blocks) = messages
+                .last_mut()
+                .filter(|message| message["role"] == role)
+                .and_then(|message| message["content"].as_array_mut())
+            {
+                blocks.push(image);
             } else {
-                messages.push(json!({"role":"user","content":done.images}));
+                messages.push(json!({"role": role, "content": [image]}));
             }
         }
         Ok(json!({"messages":messages,"isError":done.is_error,"display":done.display}))
@@ -452,16 +484,16 @@ impl Session {
         match target.name {
             LIST => {
                 let output = self.extensions.list_resources(server, scope, &self.cancel);
-                resource_results::list(self, &output.map_err(failed)?)
+                resource_results::list(self, server, &output.map_err(failed)?)
             }
             TEMPLATES => {
                 let output = self.extensions.list_resource_templates(server, scope, &self.cancel);
-                resource_results::templates(self, &output.map_err(failed)?)
+                resource_results::templates(self, server, &output.map_err(failed)?)
             }
             _ => {
                 let server = server.ok_or("A server is required")?;
                 let output = self.extensions.read_resource(server, &target.uri, scope, &self.cancel);
-                resource_results::read(self, &output.map_err(failed)?)
+                resource_results::read(self, &target.uri, &output.map_err(failed)?)
             }
         }
     }

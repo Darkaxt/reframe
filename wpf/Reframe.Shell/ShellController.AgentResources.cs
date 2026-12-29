@@ -41,9 +41,19 @@ sealed partial class ShellController
 
     readonly Dictionary<(string Id, int Instance), bool> agentPreparedWaiting = [];
     readonly Dictionary<string, long> agentResourceGenerations = [];
+    sealed class ResourceResultHistory
+    {
+        public List<string> Metas { get; } = [];
+        public int OmittedPriorCount { get; set; }
+        public string LatestBody { get; set; } = "";
+    }
+
+    const int MaxStoredResourceResultMetas = 64;
+
     readonly Dictionary<string, string> resourcePreparedNotices = [];
     readonly Dictionary<string, string> resourceAttachmentNotices = [];
     readonly Dictionary<string, string> resourceResultNotices = [];
+    readonly Dictionary<string, ResourceResultHistory> resourceResultHistory = [];
 
     public string AgentResourceSnapshot(string sessionId)
     {
@@ -69,6 +79,7 @@ sealed partial class ShellController
     {
         resourceAttachmentNotices.Remove(sessionId);
         resourceResultNotices.Remove(sessionId);
+        resourceResultHistory.Remove(sessionId);
     }
 
     internal void ClearAgentResourceState(string sessionId, int? instance = null)
@@ -82,6 +93,7 @@ sealed partial class ShellController
         resourcePreparedNotices.Remove(sessionId);
         resourceAttachmentNotices.Remove(sessionId);
         resourceResultNotices.Remove(sessionId);
+        resourceResultHistory.Remove(sessionId);
     }
 
     void ReleasePreparedWait(string sessionId, int instance)
@@ -201,9 +213,29 @@ sealed partial class ShellController
                 return true;
 
             case "resource_result":
-                var resultText = FormatResourceResultNotice(data);
-                if (!string.IsNullOrWhiteSpace(resultText))
-                    resourceResultNotices[id] = AppendBoundedLine(resourceResultNotices.GetValueOrDefault(id, ""), resultText);
+                var entry = ExtractResourceResultEntry(data);
+                if (!string.IsNullOrWhiteSpace(entry.Meta) || !string.IsNullOrWhiteSpace(entry.Body))
+                {
+                    if (!resourceResultHistory.TryGetValue(id, out var history))
+                    {
+                        history = new ResourceResultHistory();
+                        resourceResultHistory[id] = history;
+                    }
+                    if (history.Metas.Count >= MaxStoredResourceResultMetas)
+                    {
+                        history.Metas.RemoveAt(0);
+                        history.OmittedPriorCount++;
+                    }
+                    history.Metas.Add(entry.Meta);
+                    // Only retain the latest bounded body; prior bodies are never kept in memory.
+                    history.LatestBody = entry.Body.Length <= MaxResourcePreviewChars
+                        ? entry.Body
+                        : entry.Body[..MaxResourcePreviewChars];
+                    resourceResultNotices[id] = FormatResourceResultEntries(
+                        history.Metas,
+                        history.LatestBody,
+                        history.OmittedPriorCount);
+                }
                 return true;
 
             default:
@@ -269,15 +301,175 @@ sealed partial class ShellController
 
     public static string FormatResourceResultNotice(JsonObject data)
     {
+        var (meta, body) = ExtractResourceResultEntry(data);
+        return FormatSingleResourceResult(meta, body, MaxResourcePreviewChars);
+    }
+
+    static (string Meta, string Body) ExtractResourceResultEntry(JsonObject data)
+    {
         var tool = (string?)data["tool"] ?? "resource";
         var isError = (bool?)data["is_error"] == true;
-        var text = (string?)data["text"] ?? "";
-        var header = isError ? $"{tool} (error)" : tool;
-        if (string.IsNullOrWhiteSpace(text)) return header;
-        var formatted = $"{header}: {text.Trim()}";
-        if (formatted.Length > MaxResourcePreviewChars)
-            return formatted[..MaxResourcePreviewChars] + "… [display shortened]";
-        return formatted;
+        var headerText = (string?)data["header"];
+        var header = !string.IsNullOrWhiteSpace(headerText)
+            ? (isError ? $"{headerText.Trim()} (error)" : headerText.Trim())
+            : (isError ? $"{tool} (error)" : tool);
+
+        var metaLines = new List<string> { header };
+        if ((bool?)data["empty"] == true)
+            metaLines.Add("[No content returned]");
+        if ((string?)data["coverage"] is { Length: > 0 } coverage)
+            metaLines.Add($"[{coverage.Trim()}]");
+        if (data["saved"] is JsonObject saved)
+        {
+            var path = (string?)saved["path"] ?? "";
+            var token = (string?)saved["readFilePath"] ?? "";
+            if (!string.IsNullOrEmpty(path) || !string.IsNullOrEmpty(token))
+                metaLines.Add($"[Complete result saved to {path} (Read file_path={token})]");
+        }
+        if (data["blobs"] is JsonArray blobs)
+        {
+            foreach (var node in blobs)
+            {
+                if (node is not JsonObject blob) continue;
+                var mime = (string?)blob["mimeType"] ?? "binary";
+                var path = (string?)blob["path"] ?? "";
+                var token = (string?)blob["readFilePath"] ?? "";
+                if (!string.IsNullOrEmpty(path) || !string.IsNullOrEmpty(token))
+                    metaLines.Add($"[Saved blob ({mime}): {path} (Read file_path={token})]");
+            }
+        }
+        if ((int?)data["blobsOmitted"] is > 0 and var blobsOmitted)
+        {
+            var blobsToken = (string?)data["blobsReadFilePath"];
+            metaLines.Add(!string.IsNullOrWhiteSpace(blobsToken)
+                ? $"[... and {blobsOmitted} more saved blob(s); full list in Read file_path={blobsToken}]"
+                : $"[... and {blobsOmitted} more saved blob(s); all paths and Read tokens are in the result]");
+        }
+        var imageCount = data["images"] is JsonArray imageArr
+            ? imageArr.Count
+            : (int?)data["images"] ?? 0;
+        if (imageCount > 0)
+            metaLines.Add($"[{imageCount} image(s) attached for the model]");
+        if ((string?)data["error"] is { Length: > 0 } errorNote)
+            metaLines.Add($"[{errorNote.Trim()}]");
+        if ((bool?)data["shortened"] == true)
+            metaLines.Add("[Display shortened]");
+
+        var hasStructuredBody = data.ContainsKey("body");
+        var body = hasStructuredBody
+            ? ((string?)data["body"] ?? "").Trim()
+            : ((string?)data["text"] ?? "").Trim();
+        return (string.Join("\n", metaLines), body);
+    }
+
+    static string FormatSingleResourceResult(string meta, string body, int maxChars)
+    {
+        const string suffix = "… [display shortened]";
+        if (meta.Length > maxChars)
+        {
+            var cutMeta = Math.Max(0, maxChars - suffix.Length);
+            return meta[..cutMeta] + suffix;
+        }
+        if (string.IsNullOrWhiteSpace(body))
+            return meta;
+        var sep = meta.Contains('\n') ? "\n" : ": ";
+        if (meta.Length + sep.Length + body.Length <= maxChars)
+            return meta + sep + body;
+        var room = maxChars - meta.Length - sep.Length - suffix.Length;
+        if (room <= 0)
+        {
+            if (meta.Length + 1 + suffix.Length <= maxChars)
+                return meta + "\n" + suffix;
+            return meta;
+        }
+        var cut = Math.Min(room, body.Length);
+        return meta + sep + body[..cut] + suffix;
+    }
+
+    internal static string FormatResourceResultEntries(
+        IReadOnlyList<string> metas,
+        string latestBody,
+        int omittedPrior = 0)
+    {
+        if (metas.Count == 0) return "";
+        if (metas.Count == 1 && omittedPrior == 0)
+            return FormatSingleResourceResult(metas[0], latestBody, MaxResourcePreviewChars);
+
+        // Keep every entry's compact metadata when it fits; when metadata alone exceeds MaxResourcePreviewChars,
+        // retain the latest entry plus as many earlier entries as fit (prioritizing coverage/saved tokens) and
+        // prefix an explicit omitted count so earlier metadata is never dropped silently.
+        var latestMeta = metas[^1];
+        var priorCount = metas.Count - 1;
+        var keptPrior = new List<string>(priorCount);
+        var totalOmitted = omittedPrior;
+
+        var prefixIfAllKept = omittedPrior > 0
+            ? $"[{omittedPrior} earlier resource result(s) omitted; see session history]"
+            : null;
+        var allMetasLen = (prefixIfAllKept is null ? 0 : prefixIfAllKept.Length + 1)
+            + metas.Sum(m => m.Length) + (metas.Count - 1);
+
+        if (allMetasLen <= MaxResourcePreviewChars)
+        {
+            for (var i = 0; i < priorCount; i++) keptPrior.Add(metas[i]);
+        }
+        else
+        {
+            // Reserve room for an explicit omitted-count banner and the latest entry's metadata.
+            const int omittedBannerReserve = 72;
+            var latestBounded = latestMeta.Length <= MaxResourcePreviewChars - omittedBannerReserve
+                ? latestMeta
+                : FormatSingleResourceResult(latestMeta, "", Math.Max(64, MaxResourcePreviewChars - omittedBannerReserve));
+            var budget = MaxResourcePreviewChars - omittedBannerReserve - latestBounded.Length - 1;
+            var used = 0;
+
+            // First pass: prioritize earlier entries with incomplete coverage, saved Read tokens, or errors.
+            var critical = new List<int>();
+            var ordinary = new List<int>();
+            for (var i = 0; i < priorCount; i++)
+            {
+                var m = metas[i];
+                if (m.Contains("Incomplete, failed servers:") || m.Contains("Read file_path=") || m.Contains("(error)"))
+                    critical.Add(i);
+                else
+                    ordinary.Add(i);
+            }
+            var selected = new HashSet<int>();
+            foreach (var idx in critical.Concat(ordinary.AsEnumerable().Reverse()))
+            {
+                var cost = metas[idx].Length + 1;
+                if (used + cost <= budget)
+                {
+                    used += cost;
+                    selected.Add(idx);
+                }
+            }
+            for (var i = 0; i < priorCount; i++)
+            {
+                if (selected.Contains(i))
+                    keptPrior.Add(metas[i]);
+                else
+                    totalOmitted++;
+            }
+            latestMeta = latestBounded;
+        }
+
+        var lines = new List<string>(keptPrior.Count + 2);
+        if (totalOmitted > 0)
+            lines.Add($"[{totalOmitted} earlier resource result(s) omitted; see session history]");
+        lines.AddRange(keptPrior);
+
+        var usedBeforeLatest = lines.Count == 0 ? 0 : lines.Sum(l => l.Length) + lines.Count;
+        var roomForLatest = MaxResourcePreviewChars - usedBeforeLatest;
+        if (roomForLatest <= latestMeta.Length)
+        {
+            lines.Add(FormatSingleResourceResult(latestMeta, "", Math.Max(0, roomForLatest)));
+        }
+        else
+        {
+            lines.Add(FormatSingleResourceResult(latestMeta, latestBody, roomForLatest));
+        }
+        return string.Join("\n", lines);
     }
 
     static IReadOnlyList<string> ReadStringArray(JsonNode? node)
