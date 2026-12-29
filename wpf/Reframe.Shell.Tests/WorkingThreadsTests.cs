@@ -87,13 +87,15 @@ public class WorkingThreadsTests
     [Fact]
     public void CurrentAction_matches_pending_call_and_thinking()
     {
-        var pending = new ToolCallItem("1", "Bash", "npm test", "", IsPending: true);
-        var turnWithCall = new ChatTurn(null, [pending], [], [pending], false);
-        Assert.Equal("Running npm test", WorkingThreads.CurrentAction(turnWithCall));
+        using var callFile = new SyntheticTranscript().You("u1", "Run").Runs("1", "npm test", "Runs npm test");
+        var callModel = new TranscriptModel();
+        callModel.Append(new TranscriptTail().Read(callFile.File).Lines);
+        Assert.Equal("Running npm test", WorkingThreads.CurrentAction(ChatTurns.Build(callModel.Items).LastOrDefault()));
 
-        var thinking = new ThinkingItem("plan");
-        var turnThinking = new ChatTurn(null, [thinking], [], [], false);
-        Assert.Equal("Thinking", WorkingThreads.CurrentAction(turnThinking));
+        using var thinkFile = new SyntheticTranscript().You("u1", "Think").Thinks("t1", "Planning.");
+        var thinkModel = new TranscriptModel();
+        thinkModel.Append(new TranscriptTail().Read(thinkFile.File).Lines);
+        Assert.Equal("Thinking", WorkingThreads.CurrentAction(ChatTurns.Build(thinkModel.Items).LastOrDefault()));
 
         Assert.Null(WorkingThreads.CurrentAction(null));
     }
@@ -139,7 +141,7 @@ public class WorkingThreadsTests
                 Assert.NotNull(rowBtn);
                 rowBtn!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
                 Assert.Equal("w1", jumped);
-                Assert.Equal("keep this draft", drafts.TextOf("mgr"));
+                Assert.Equal("keep this draft", drafts.Of("mgr").Text);
 
                 // Fold persists through SetThreadsFolded.
                 var foldBtn = WpfThread.All<Button>(view).FirstOrDefault(b => AutomationProperties.GetName(b).Contains("2 threads at work, 1 needs you", StringComparison.Ordinal));
@@ -187,7 +189,7 @@ public class WorkingThreadsTests
             {
                 view.Visibility = Visibility.Visible;
                 view.ThreadsChanged();
-                WpfThread.Until(() => view.ThreadReadCount > 0, timeoutMs: 5000);
+                WpfThread.Until(() => view.ThreadReadCount > 0);
                 view.UpdateLayout();
                 Assert.Contains(WpfThread.All<Button>(view), b => AutomationProperties.GetName(b).Contains("Running npm test", StringComparison.Ordinal));
             }
