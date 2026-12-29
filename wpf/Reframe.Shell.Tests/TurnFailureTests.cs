@@ -117,6 +117,40 @@ public class TurnFailureTests
         Assert.False(hold.Holds(Now.AddSeconds(7)));
     }
 
+    [Theory]
+    [InlineData("chatgpt")]
+    [InlineData("anthropic")]
+    [InlineData("gemini")]
+    public void Periodic_check_finding_sign_out_invalidates_already_running_turns_once(string provider)
+    {
+        _ = provider;
+        var hold = new SignInHold();
+        var aIdle = new SessionStatus("a", 1, "idle", null, null, null, null);
+        var aBusy = new SessionStatus("a", 1, "busy", null, null, null, null);
+        var aDone = new SessionStatus("a", 1, "idle", null, null, null, "done");
+
+        // Thread A is already busy while signed in, then a periodic check first reports signed out.
+        Assert.False(hold.ObserveSession("a", aIdle, aBusy));
+        hold.Checked(false, Now);
+        Assert.True(hold.Holds(Now.AddSeconds(1)));
+
+        // Thread A's pre-existing turn ends cleanly: must NOT end the hold.
+        Assert.False(hold.ObserveSession("a", aBusy, aDone));
+        Assert.True(hold.Holds(Now.AddSeconds(2)));
+
+        // Next turn starts AFTER the sign-out; a repeated signed-out check while it runs must NOT invalidate it.
+        Assert.False(hold.ObserveSession("a", aIdle, aBusy));
+        hold.Checked(false, Now.AddSeconds(3));
+        Assert.True(hold.ObserveSession("a", aBusy, aDone));
+        Assert.False(hold.Holds(Now.AddSeconds(4)));
+
+        // A busy turn seen only in a startup list snapshot after a loss does NOT clear the hold either.
+        hold.Refused(Now.AddSeconds(5));
+        Assert.False(hold.ObserveSession("b", null, new SessionStatus("b", 1, "busy", null, null, null, null), fromList: true));
+        Assert.False(hold.ObserveSession("b", new SessionStatus("b", 1, "busy", null, null, null, null), new SessionStatus("b", 1, "idle", null, null, null, "done")));
+        Assert.True(hold.Holds(Now.AddSeconds(6)));
+    }
+
     [Fact]
     public void Cancelled_timed_out_or_unconfirmed_login_keeps_the_hold()
     {

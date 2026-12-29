@@ -23,16 +23,18 @@ sealed partial class ShellController
         switch (turnErrors.Stopped(id, error, DateTimeOffset.Now))
         {
             case GeminiTurnErrors.Action.Wait or GeminiTurnErrors.Action.NoTime:
+                SuppressDoneNotice(id);
                 _ = CloseLimitMenuAsync(id);
                 _ = LimitReachedAsync(record, error!, brief, tell: true);
                 break;
             case GeminiTurnErrors.Action.Again:
+                SuppressDoneNotice(id);
                 _ = CloseLimitMenuAsync(id);
                 _ = LimitReachedAsync(record, error!, brief, tell: false);
                 break;
             case GeminiTurnErrors.Action.SignIn:
                 System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" stopped on a sign-in error ({error}); telling {SidebarDrop.ShownParent(record, State.Sessions) ?? "the user"}");
-                toasts?.Show(id, $"Thread stopped on an error: {record.Name}", error!.Length > 200 ? error[..200] + "…" : error);
+                NotifyStoppedNow(id, $"Thread stopped on an error: {record.Name}", error!.Length > 200 ? error[..200] + "…" : error);
                 if (SidebarDrop.ShownParent(record, State.Sessions) is { } signInOpener
                     && ClaimFailureNotice(record, signInOpener, error, isParent: true, lastTurn: null, () => GeminiTurnErrors.Report(record.Name ?? id, error!)) is { } signInNotice)
                     _ = TypeIntoAsync(signInOpener, signInNotice);
@@ -43,7 +45,7 @@ sealed partial class ShellController
                 break;
             case GeminiTurnErrors.Action.Report:
                 System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" stopped on an error again ({error}); telling {SidebarDrop.ShownParent(record, State.Sessions) ?? "the user"}");
-                toasts?.Show(id, $"Thread stopped on an error: {record.Name}", error!.Length > 200 ? error[..200] + "…" : error);
+                NotifyStoppedNow(id, $"Thread stopped on an error: {record.Name}", error!.Length > 200 ? error[..200] + "…" : error);
                 if (SidebarDrop.ShownParent(record, State.Sessions) is { } opener
                     && ClaimFailureNotice(record, opener, error, isParent: true, lastTurn: null, () => GeminiTurnErrors.Report(record.Name ?? id, error!)) is { } reportNotice)
                     _ = TypeIntoAsync(opener, reportNotice);

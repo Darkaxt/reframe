@@ -91,4 +91,47 @@ public class DoneNoticesTests
         await EachGraceIsOver();
         Assert.Empty(shown);
     }
+
+    // #998
+    [Theory]
+    [InlineData(true, true)]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task Immediate_failure_and_done_take_one_decision_and_a_later_failure_still_shows(bool statusFirst, bool unmuted)
+    {
+        var immediate = new List<string>();
+        var err1 = new TurnFailure("Not authenticated", true, 100);
+        var status1 = new SessionStatus("g", 1, "idle", null, null, null, "done", Error: err1);
+
+        void RunStatus(SessionStatus s)
+        {
+            var before = graces.Count;
+            var task = notices.ToldAsync(s, () => unmuted);
+            if (graces.Count > before) stops.Add(task);
+        }
+
+        if (statusFirst)
+        {
+            RunStatus(status1);
+            notices.ShowNow("g", err1.At, () => unmuted, () => immediate.Add("g:100"));
+        }
+        else
+        {
+            notices.ShowNow("g", err1.At, () => unmuted, () => immediate.Add("g:100"));
+            RunStatus(status1);
+        }
+        await EachGraceIsOver();
+        Assert.Empty(shown);
+        Assert.Equal(unmuted ? ["g:100"] : [], immediate);
+
+        // A later, different failure on the same thread still shows once (even without an intervening busy).
+        var err2 = new TurnFailure("500 server error", false, 200);
+        var status2 = new SessionStatus("g", 1, "idle", null, null, null, "done", Error: err2);
+        RunStatus(status2);
+        notices.ShowNow("g", err2.At, () => unmuted, () => immediate.Add("g:200"));
+        await EachGraceIsOver();
+        Assert.Empty(shown);
+        Assert.Equal(unmuted ? ["g:100", "g:200"] : [], immediate);
+    }
 }
