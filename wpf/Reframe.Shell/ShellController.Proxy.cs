@@ -29,7 +29,7 @@ sealed partial class ShellController
     /// <summary>Whether Reframe can stop and start the proxy (its supervisor and launcher are installed).</summary>
     public bool ProxyControllable => proxyInstall is not null && Writable;
     /// <summary>How many ChatGPT threads run now (they lose their model while the proxy is down).</summary>
-    public int ChatGptRunning => State.Sessions.Values.Count(r => r.Launch.Provider == "chatgpt" && Runs(r.Id));
+    public int ChatGptRunning => State.Sessions.Values.Count(r => (r.Launch.Provider ?? "chatgpt") == "chatgpt" && Runs(r.Id));
 
     public ProxyState ProxyState => proxy.State;
     /// <summary>The health address of the last check, probed again while the settings file cannot be read.</summary>
@@ -162,6 +162,7 @@ sealed partial class ShellController
 
     async Task CheckProxyAsync()
     {
+        _ = MaybeRecheckGeminiSignInAsync();
         if (proxyBusy is not null) return;
         var url = ProxyUrl(out var unread);
         // An unreadable settings file keeps the proxy watched at its last address (its runs wait while it is down, and go
@@ -210,27 +211,38 @@ sealed partial class ShellController
     string? ProxyExe => proxyInstall is { } install && Path.Combine(install.Directory, "claude-code-proxy.exe") is var exe && File.Exists(exe) ? exe : null;
 
     /// <summary>Runs the proxy's <c>codex auth status</c> (no window, local only: no request is sent to the model); a
-    /// change is shown in the proxy row, and a sign-out is told in a toast while ChatGPT threads are there.</summary>
-    async Task CheckSignInAsync()
+    /// change is shown in the proxy row, and a sign-out is told in a toast while ChatGPT threads are there. Returns
+    /// this check's own answer (null when it could not tell), never the cached value.</summary>
+    async Task<bool?> CheckSignInAsync()
     {
-        signInCheckedAt = DateTimeOffset.Now;
-        if (ProxyExe is not { } exe) return;
+        var startedAt = DateTimeOffset.Now;
+        signInCheckedAt = startedAt;
+        if (ProxyExe is not { } exe) return null;
         var now = await Task.Run(() => ProxySignIn.Status(exe, TimeSpan.FromSeconds(20)));
         if (now is { } told)
         {
-            signInHold.Checked(told, DateTimeOffset.Now);
+            var wasHeld = signInHold.Holds(DateTimeOffset.Now);
+            signInHold.Checked(told, DateTimeOffset.Now, startedAt);
             ScheduleSignInHoldExpiry();
+            if (signInHold.Holds(DateTimeOffset.Now) != wasHeld)
+            {
+                WriteThreadMap();
+                SyncLoginWatch();
+                ProxyChanged?.Invoke();
+            }
         }
-        if (now is null || now == signedIn) return;
+        if (now is null || now == signedIn) return now;
         var was = signedIn;
         signedIn = now;
         Trace.WriteLine($"proxy: ChatGPT {(now == true ? "signed in" : "signed out")}");
+        WriteThreadMap();
         SyncLoginWatch();
         ProxyChanged?.Invoke();
-        if (now == false && State.Sessions.Values.Any(r => r.Launch.Provider == "chatgpt"))
+        if (now == false && State.Sessions.Values.Any(r => (r.Launch.Provider ?? "chatgpt") == "chatgpt"))
             toasts?.Show(ProviderSignIn.SignInToastAction, "ChatGPT signed out", "The proxy's ChatGPT sign-in has expired, so ChatGPT threads get no answers. Click here or the ChatGPT button at the top right to sign in.");
         else if (now == true && was == false)
             toasts?.Show("", "ChatGPT signed in", "The ChatGPT threads can reach their model again; send the last message again where one failed.");
+        return now;
     }
 
     /// <summary>The proxy row's Sign in: the proxy's own <c>codex auth login</c>, without a window. It prints the
@@ -244,6 +256,7 @@ sealed partial class ShellController
         SyncLoginWatch();
         ProxyChanged?.Invoke();
         Process? login = null;
+        int? exitCode = null;
         try
         {
             login = Process.Start(new ProcessStartInfo(exe, "codex auth login")
@@ -267,6 +280,7 @@ sealed partial class ShellController
                 });
                 await login.WaitForExitAsync().WaitAsync(TimeSpan.FromMinutes(15));
                 await reading;
+                exitCode = login.ExitCode;
                 if (!opened) Trace.WriteLine("proxy: the sign-in printed no address to open");
             }
         }
@@ -284,11 +298,18 @@ sealed partial class ShellController
             login?.Dispose();
             proxyBusy = null;
         }
-        await CheckSignInAsync();
-        if (signedIn == true) signInHold.Over();
+        bool? fresh = null;
+        if (exitCode == 0)
+        {
+            var checkStartedAt = DateTimeOffset.Now;
+            fresh = await CheckSignInAsync();
+            signInHold.LoginFinished(exitCode, fresh, DateTimeOffset.Now, checkStartedAt);
+        }
         ScheduleSignInHoldExpiry();
+        WriteThreadMap();
         SyncLoginWatch();
         ProxyChanged?.Invoke();
-        if (signedIn != true) toasts?.Show(ProviderSignIn.SignInToastAction, "ChatGPT not signed in", "The proxy still says it is not signed in. Click here or the ChatGPT button at the top right to try again.");
+        if (exitCode != 0 || fresh != true || signInHold.Holds(DateTimeOffset.Now))
+            toasts?.Show(ProviderSignIn.SignInToastAction, "ChatGPT not signed in", "The proxy still says it is not signed in. Click here or the ChatGPT button at the top right to try again.");
     }
 }

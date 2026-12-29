@@ -11,6 +11,19 @@ public static partial class DropsCleanup
 
     // As a path has it on Windows or in WSL, and as JSON writes it.
     [GeneratedRegex(@"\breframe-drops[\\/]+([A-Za-z0-9-]+)", RegexOptions.IgnoreCase)] private static partial Regex Drop();
+    // Claude Code and agy collapse pasted text into a placeholder (e.g. "[Pasted text #3 +2 lines]" or "[Pasted text #1 3000 chars]").
+    [GeneratedRegex(@"\[Pasted\s*text\s*#\d+(?:\s*(?:\+\d+\s*lines?|\d+\s*chars))?\]", RegexOptions.IgnoreCase)] private static partial Regex PastePlaceholder();
+
+    /// <summary>True when a running thread's terminal prompt holds a draft that cannot be read in full (a paste
+    /// placeholder, cropped lines, or text put away with Ctrl+S): nothing is deleted in that cleanup round (#931).</summary>
+    public static bool ScreenDraftUnread(string snapshot, int rows, bool gemini = false)
+    {
+        var look = ClientScreen.Of(snapshot, rows, gemini);
+        if (look.At == Standing.Cropped || look.Stashed) return true;
+        if (PastePlaceholder().IsMatch(look.Text)) return true;
+        if (PromptScreen.TextOf(snapshot, rows) is { Length: > 0 } prompt && PastePlaceholder().IsMatch(prompt)) return true;
+        return false;
+    }
 
     /// <param name="unsent">The messages not sent yet, as texts that name their files.</param>
     /// <param name="drafts">The folder of the kept drafts: one that could not be read into a box needs its files too.</param>

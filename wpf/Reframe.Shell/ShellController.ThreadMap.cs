@@ -54,7 +54,10 @@ sealed partial class ShellController
         }
         // Providers whose sign-in is lost: request_worker and request_audit give them nothing.
         var signedOut = new JsonArray();
-        if (signInHold.Holds(DateTimeOffset.Now)) signedOut.Add("openai");
+        var now = DateTimeOffset.Now;
+        if (signInHold.Holds(now)) signedOut.Add("openai");
+        if (claudeSignInHold.Holds(now)) signedOut.Add("claude");
+        if (geminiSignInHold.Holds(now)) signedOut.Add("gemini");
         var body = signedOut.ToJsonString() + list.ToJsonString();
         var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["signedOut"] = signedOut, ["threads"] = list };
         if (body == writtenMap) return;

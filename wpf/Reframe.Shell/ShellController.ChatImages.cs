@@ -70,8 +70,12 @@ sealed partial class ShellController
                     if (Runs(id)) return;
                     continue;
                 }
+                var gemini = IsGemini(id);
+                if (DropsCleanup.ScreenDraftUnread(data, rows, gemini)) return;
                 unsent.Add(data);
                 if (PromptScreen.TextOf(data, rows) is { Length: > 0 } prompt) unsent.Add(prompt);
+                var look = ClientScreen.Of(data, rows, gemini);
+                if (look.Text.Length > 0) unsent.Add(look.Text);
             }
             if (await DropsCleanup.RunAsync(unsent, DraftsDir, services.CleanDropsAsync) is not { } removed) return;
             nextDropsCleanup = DateTime.UtcNow.AddDays(1);

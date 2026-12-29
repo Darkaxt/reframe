@@ -18,8 +18,8 @@ public sealed partial class GeminiTurnErrors
     readonly HashSet<string> told = new(StringComparer.Ordinal);
 
     /// <summary>Wait: refused for the provider's limit, which resets at <see cref="LimitedUntil"/>. Again: refused for one that was told; it
-    /// still has to go on once. NoTime: refused so, without a time.</summary>
-    public enum Action { None, Retry, Report, Wait, Again, NoTime }
+    /// still has to go on once. NoTime: refused so, without a time. SignIn: refused for a lost sign-in (never retried).</summary>
+    public enum Action { None, Retry, Report, Wait, Again, NoTime, SignIn }
 
     [GeneratedRegex(@"\bquota reached\b|\bquota limit\b|\bupgrade your subscription\b", RegexOptions.IgnoreCase)] private static partial Regex Limit();
     [GeneratedRegex(@"\bresets? in (?=\d)(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:(\d+)(?:\.\d+)?s)?", RegexOptions.IgnoreCase)] private static partial Regex ResetsIn();
@@ -33,6 +33,11 @@ public sealed partial class GeminiTurnErrors
             streak.Remove(sessionId);
             Forget(sessionId);
             return Action.None;
+        }
+        if (TurnFailure.IsSignInError(error))
+        {
+            streak.Remove(sessionId);
+            return Action.SignIn;
         }
         if (Limit().IsMatch(error))
         {

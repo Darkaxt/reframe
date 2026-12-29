@@ -275,9 +275,10 @@ sealed partial class ShellController
             var isParent = to == parent && (compaction == PostReportCompaction.Worked || digest is not null);
             if (failed is not null)
             {
-                if (!FirstTold(childId, to)) continue;
                 var whose = child.OpenedBy == to ? "you opened" : "listed under you";
-                text = to == parent ? failed.Report(name, whose, child.Launch.Provider, digest) : failed.Answer(name, child.Launch.Provider);
+                if (ClaimFailureNotice(child, to, failed.Text, to == parent, digest,
+                    () => to == parent ? failed.Report(name, whose, child.Launch.Provider, digest) : failed.Answer(name, child.Launch.Provider)) is not { } notice) continue;
+                text = notice;
                 TaskLog($"report: {childId} stopped on an error; told to {to}");
             }
             else if (isParent && compaction == PostReportCompaction.Worked)

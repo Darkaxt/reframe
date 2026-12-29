@@ -11,7 +11,9 @@ sealed partial class ShellController
 {
     readonly SignInHold claudeSignInHold = new();
     readonly SignInHold geminiSignInHold = new();
-    bool claudeSigningIn, geminiSigningIn;
+    bool claudeSigningIn, geminiSigningIn, geminiChecking;
+    DateTimeOffset geminiSignInCheckedAt;
+    static readonly TimeSpan GeminiRecheckEvery = TimeSpan.FromMinutes(1);
 
     FileSystemWatcher? loginHistoryWatcher;
     long loginHistoryOffset;
@@ -53,18 +55,40 @@ sealed partial class ShellController
         }
     }
 
-    async Task CheckGeminiSignInAsync()
+    async Task MaybeRecheckGeminiSignInAsync()
     {
-        if (Fixture is not null || geminiSigningIn || AgyExe is not { } agy) return;
-        var now = await Task.Run(() => ProviderSignIn.CheckAgyStatus(agy, TimeSpan.FromSeconds(15)));
-        if (now is not { } told) return;
-        var wasHolding = geminiSignInHold.Holds(DateTimeOffset.Now);
-        geminiSignInHold.Checked(told, DateTimeOffset.Now);
-        ScheduleSignInHoldExpiry();
-        if (geminiSignInHold.Holds(DateTimeOffset.Now) != wasHolding)
+        if (Fixture is not null || geminiSigningIn || geminiChecking) return;
+        var now = DateTimeOffset.Now;
+        if (!geminiSignInHold.Holds(now) || now - geminiSignInCheckedAt < GeminiRecheckEvery) return;
+        await CheckGeminiSignInAsync();
+    }
+
+    async Task<bool?> CheckGeminiSignInAsync()
+    {
+        if (Fixture is not null || geminiSigningIn || geminiChecking || AgyExe is not { } agy) return null;
+        geminiChecking = true;
+        var startedAt = DateTimeOffset.Now;
+        geminiSignInCheckedAt = startedAt;
+        try
         {
-            Trace.WriteLine($"signin: Gemini {(told ? "signed in" : "signed out")}");
-            ProxyChanged?.Invoke();
+            var now = await Task.Run(() => ProviderSignIn.CheckAgyStatus(agy, TimeSpan.FromSeconds(15)));
+            if (now is not { } told) return null;
+            var checkNow = DateTimeOffset.Now;
+            var wasHolding = geminiSignInHold.Holds(checkNow);
+            var wasConfirmed = geminiSignInHold.Confirmed;
+            geminiSignInHold.Checked(told, checkNow, startedAt);
+            ScheduleSignInHoldExpiry();
+            if (geminiSignInHold.Holds(checkNow) != wasHolding || geminiSignInHold.Confirmed != wasConfirmed)
+            {
+                Trace.WriteLine($"signin: Gemini {(told ? "signed in" : "signed out")}");
+                WriteThreadMap();
+                ProxyChanged?.Invoke();
+            }
+            return told;
+        }
+        finally
+        {
+            geminiChecking = false;
         }
     }
 
@@ -81,7 +105,8 @@ sealed partial class ShellController
         finally
         {
             claudeSigningIn = false;
-            if (exitCode == 0) claudeSignInHold.Over();
+            claudeSignInHold.LoginFinished(exitCode, exitCode == 0 ? true : null, DateTimeOffset.Now);
+            WriteThreadMap();
             ProxyChanged?.Invoke();
         }
         if (exitCode != 0)
@@ -94,6 +119,7 @@ sealed partial class ShellController
         geminiSigningIn = true;
         ProxyChanged?.Invoke();
         int? exitCode = null;
+        bool? fresh = null;
         try
         {
             exitCode = await RunCliLoginAsync(exe, "login", "Gemini");
@@ -101,16 +127,18 @@ sealed partial class ShellController
         finally
         {
             geminiSigningIn = false;
-            if (exitCode == 0) geminiSignInHold.Over();
-            else
+            if (exitCode == 0)
             {
-                var status = await Task.Run(() => ProviderSignIn.CheckAgyStatus(exe, TimeSpan.FromSeconds(15)));
-                if (status is { } told) geminiSignInHold.Checked(told, DateTimeOffset.Now);
+                var checkStartedAt = DateTimeOffset.Now;
+                geminiSignInCheckedAt = checkStartedAt;
+                fresh = await Task.Run(() => ProviderSignIn.CheckAgyStatus(exe, TimeSpan.FromSeconds(15)));
+                geminiSignInHold.LoginFinished(exitCode, fresh, DateTimeOffset.Now, checkStartedAt);
             }
             ScheduleSignInHoldExpiry();
+            WriteThreadMap();
             ProxyChanged?.Invoke();
         }
-        if (geminiSignInHold.Holds(DateTimeOffset.Now))
+        if (exitCode != 0 || fresh != true || geminiSignInHold.Holds(DateTimeOffset.Now))
             toasts?.Show("", "Gemini not signed in", "Gemini sign-in did not finish. Try the Gemini button at the top right again, or run agy login in a terminal.");
     }
 
@@ -207,6 +235,7 @@ sealed partial class ShellController
             var changed = signInHold.Expire(tickNow) | geminiSignInHold.Expire(tickNow);
             if (changed)
             {
+                WriteThreadMap();
                 SyncLoginWatch();
                 ProxyChanged?.Invoke();
             }
@@ -245,7 +274,7 @@ sealed partial class ShellController
                 loginHistoryOffset = result.NextOffset;
                 foreach (var sessionId in result.Sessions)
                 {
-                    var isChatGpt = State.Sessions.Values.Any(r => r.Launch.Provider == "chatgpt" && r.ClaudeSessionId == sessionId);
+                    var isChatGpt = State.Sessions.Values.Any(r => (r.Launch.Provider ?? "chatgpt") == "chatgpt" && r.ClaudeSessionId == sessionId);
                     if (!isChatGpt) continue;
                     Trace.WriteLine($"signin: /login typed in ChatGPT thread {sessionId} while ChatGPT is signed out");
                     toasts?.Show(ProviderSignIn.SignInToastAction, "Wrong sign-in for ChatGPT",

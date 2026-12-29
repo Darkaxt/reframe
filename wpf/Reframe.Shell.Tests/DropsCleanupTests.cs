@@ -130,4 +130,20 @@ public sealed class DropsCleanupTests : IDisposable
         Assert.True(Directory.Exists(PathOf(running + "-agy")));
         Assert.False(Directory.Exists(PathOf(gone + "-agy")));
     }
+
+    [Fact]
+    public void Unreadable_terminal_drafts_skip_cleanup()
+    {
+        const string rule = "────────────────────────";
+        // Paste placeholder in Claude or Gemini prompt.
+        Assert.True(DropsCleanup.ScreenDraftUnread($"{rule}\r\n❯ [Pasted text #3 +2 lines]\r\n{rule}", 10));
+        Assert.True(DropsCleanup.ScreenDraftUnread($"{rule}\r\n❯ look at [Pasted text #1 3000 chars]\r\n{rule}", 10));
+        // Cropped prompt (Claude and Gemini forms).
+        Assert.True(DropsCleanup.ScreenDraftUnread($"─── ↑ 3 more ───────────\r\n  tail line\r\n{rule}", 10));
+        Assert.True(DropsCleanup.ScreenDraftUnread($"{rule}\r\n> ↑ 3 more\r\n  tail line\r\n{rule}", 10, gemini: true));
+        // Stashed draft (Ctrl+S).
+        Assert.True(DropsCleanup.ScreenDraftUnread($"  draft stashed\r\n{rule}\r\n❯ \r\n{rule}", 10));
+        // Normal readable prompt with a drop path.
+        Assert.False(DropsCleanup.ScreenDraftUnread($"{rule}\r\n❯ see C:\\Temp\\reframe-drops\\abc\\picture.png\r\n{rule}", 10));
+    }
 }

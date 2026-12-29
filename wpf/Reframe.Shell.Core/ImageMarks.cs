@@ -35,7 +35,14 @@ public static partial class ImageMarks
             lines[i] = null!;
             drop--;
         }
-        text = string.Join('\n', lines.Where(l => l is not null));
+        return StripMarks(string.Join('\n', lines.Where(l => l is not null)), images);
+    }
+
+    /// <summary>Strips only <c>[Image #N]</c> marks from text that already excludes synthetic picture blocks (<see cref="UserMessageItem.UserText"/>),
+    /// so literal <c>[image]</c> lines written by the user are never removed (#945).</summary>
+    public static string StripMarks(string text, int images)
+    {
+        if (images <= 0) return text.Trim();
         var (words, at, n) = (new StringBuilder(), 0, 0);
         foreach (Match mark in Mark().Matches(text))
         {

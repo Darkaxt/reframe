@@ -170,4 +170,48 @@ public sealed class ChatDraftImagesTests : IDisposable
         Assert.Equal([One], drafts.Of("fork").Images);
         Assert.True(Restarted(drafts).Marked("fork"));
     }
+
+    [Fact]
+    public void Literal_image_placeholder_survives_record_recall_display_and_fork()
+    {
+        var ts = now.ToString("O");
+        // 1. Single literal "[image]" without any picture.
+        var literalLine = $$$"""{"type":"user","uuid":"u1","timestamp":"{{{ts}}}","message":{"role":"user","content":"[image]"}}""";
+        var model = new TranscriptModel();
+        model.Append([literalLine]);
+        var u1 = Assert.IsType<UserMessageItem>(Assert.Single(model.Items));
+        Assert.Equal("[image]", u1.UserText);
+        Assert.Empty(u1.Images);
+        Assert.True(TranscriptIndex.IsMine(u1));
+        Assert.Equal("[image]", TranscriptIndex.Snippet(u1));
+        Assert.Equal("[image]", ImageMarks.StripMarks(u1.UserText, u1.Images.Count));
+
+        var drafts = New();
+        var (id1, _) = drafts.Begin("a", "c", "[image]", []);
+        drafts.Dispatch("a", id1, "c");
+        drafts.End("a", id1, SendOutcome.Written);
+        var records1 = ChatDrafts.RecordsOf(model.Items);
+        Assert.Single(records1);
+        Assert.True(drafts.Seen("a", "c", records1));
+        Assert.Equal(("[image]", 0), (TranscriptFork.Again(System.Text.Encoding.UTF8.GetBytes(literalLine), _ => null).Text,
+            TranscriptFork.Again(System.Text.Encoding.UTF8.GetBytes(literalLine), _ => null).Images.Count));
+
+        // 2. One actual picture plus a literal "[image]" line.
+        var withPicLine = $$$"""{"type":"user","uuid":"u2","timestamp":"{{{ts}}}","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}},{"type":"text","text":"[Image #1]\n[image]"}]}}""";
+        var model2 = new TranscriptModel();
+        model2.Append([withPicLine]);
+        var u2 = Assert.IsType<UserMessageItem>(Assert.Single(model2.Items));
+        Assert.Equal("[Image #1]\n[image]", u2.UserText);
+        Assert.Single(u2.Images);
+        Assert.Equal("[image]", ImageMarks.StripMarks(u2.UserText, u2.Images.Count));
+
+        var (id2, _) = drafts.Begin("a", "c", "[image]", [One]);
+        drafts.Dispatch("a", id2, "c");
+        drafts.End("a", id2, SendOutcome.Written);
+        var records2 = ChatDrafts.RecordsOf(model2.Items);
+        Assert.Single(records2);
+        Assert.True(drafts.Seen("a", "c", records2));
+        var forked = TranscriptFork.Again(System.Text.Encoding.UTF8.GetBytes(withPicLine), _ => One);
+        Assert.Equal(("[image]", One), (forked.Text, Assert.Single(forked.Images)));
+    }
 }

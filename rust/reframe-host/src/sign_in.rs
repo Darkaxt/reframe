@@ -16,6 +16,7 @@ pub(crate) fn marked(profile: &Path, mut reading: Value) -> Value {
         .filter_map(|provider| match provider.as_str()? {
             "openai" => Some("codex"),
             "gemini" => Some("antigravity"),
+            "anthropic" => Some("claude"),
             other => Some(other),
         })
         .collect();
@@ -24,10 +25,57 @@ pub(crate) fn marked(profile: &Path, mut reading: Value) -> Value {
     } else {
         &mut reading
     };
+    let mut seen = Vec::new();
     for provider in quota["providers"].as_array_mut().into_iter().flatten() {
-        if provider["id"].as_str().is_some_and(|id| out.contains(&id)) {
+        if let Some(id) = provider["id"].as_str().filter(|id| out.contains(id)) {
+            seen.push(id.to_owned());
             provider["signedOut"] = json!(true);
         }
     }
+    if let Some(providers) = quota["providers"].as_array_mut() {
+        for id in out {
+            if !seen.iter().any(|s| s == id) {
+                providers.push(json!({ "id": id, "signedOut": true, "windows": [] }));
+            }
+        }
+    }
     reading
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn marks_openai_gemini_and_claude_from_threads_map() {
+        let dir = std::env::temp_dir().join(format!("reframe-signin-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("threads.json"),
+            json!({ "signedOut": ["openai", "gemini", "claude"], "threads": [] }).to_string(),
+        )
+        .unwrap();
+        let reading = json!({
+            "providers": [
+                { "id": "codex", "state": "available", "windows": [] },
+                { "id": "antigravity", "state": "available", "windows": [] }
+            ]
+        });
+        let out = marked(&dir, reading);
+        let providers = out["providers"].as_array().unwrap();
+        assert_eq!(
+            providers.iter().find(|p| p["id"] == "codex").unwrap()["signedOut"],
+            true
+        );
+        assert_eq!(
+            providers.iter().find(|p| p["id"] == "antigravity").unwrap()["signedOut"],
+            true
+        );
+        assert_eq!(
+            providers.iter().find(|p| p["id"] == "claude").unwrap()["signedOut"],
+            true
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

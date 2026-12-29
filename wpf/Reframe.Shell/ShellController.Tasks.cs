@@ -629,12 +629,14 @@ sealed partial class ShellController
                 return;
             }
             if (!task.NewChat && WaitsForClient(run, record.Id)) return;
-            // A ChatGPT thread (or a new_chat run's ChatGPT thread) has no model while the proxy does not answer: what
-            // is typed in then only fails with a connection error (after a reboot, Reframe starts before the proxy).
-            // It waits, without the busy thread's time limit, until a check sees the proxy answer.
-            if ((record.Launch.Provider ?? "chatgpt") == "chatgpt" && ProxyHolds)
+            // A ChatGPT thread (while the proxy is down or signed out) or a Gemini thread (when confirmed signed out)
+            // waits without the busy thread's time limit until its provider can take requests again.
+            if (SignInBlocks(record))
             {
-                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {(proxy.State == Core.ProxyState.Up ? "ChatGPT is not signed in" : "the proxy does not answer")}");
+                var why = (record.Launch.Provider ?? "chatgpt") == "gemini"
+                    ? "Gemini is not signed in"
+                    : proxy.State == Core.ProxyState.Up ? "ChatGPT is not signed in" : "the proxy does not answer";
+                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {why}");
                 run.WaitedFor = "proxy";
                 run.WaitingSince = DateTimeOffset.Now;
                 if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;

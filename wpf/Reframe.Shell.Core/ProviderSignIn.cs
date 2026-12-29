@@ -56,6 +56,10 @@ public static class ProviderSignIn
     public const string SignInToastAction = "action:chatgpt-signin";
     public const string ProxyStartToastAction = "action:chatgpt-proxy-start";
 
+    /// <summary>Effective provider of an existing session record (defaulting null to ChatGPT, matching the terminal
+    /// header); null when the record itself is missing (#974).</summary>
+    public static string? ProviderOf(SessionRecord? record) => record is null ? null : record.Launch.Provider ?? "chatgpt";
+
     public static ProviderSignInState ChatGpt(ProxyState proxyState, bool? signedIn, string? busy, bool controllable, bool signInHeld = false)
     {
         if (busy is not null && busy.StartsWith("Signing in", StringComparison.OrdinalIgnoreCase))
