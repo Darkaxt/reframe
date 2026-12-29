@@ -120,7 +120,7 @@ fn preserves_an_outside_edit_landed_between_get_and_patch() {
     let args: Args = serde_json::from_value(json!({"next":"Implement"})).unwrap();
     let body = issue
         .write_body(&gh, "op", &Default::default(), |old, _| {
-            args.update_body(old, &Default::default(), false, &Default::default())
+            args.update_body(old, &Default::default(), false, &Default::default(), None)
         })
         .unwrap();
     assert!(body.contains("Outside text"));
