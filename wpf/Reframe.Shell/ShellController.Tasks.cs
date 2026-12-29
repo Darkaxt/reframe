@@ -358,6 +358,8 @@ sealed partial class ShellController
         if (run.Gone || message.Run is not null && pendingRuns.ContainsKey(run.Task.Id))
         {
             TaskLog($"{message.Run!.TaskId}: its run of before the restart is not looked for: {(run.Gone ? "the task was deleted or moved" : "another one waits")}");
+            // What still stands in the prompt goes before the next text, by its record.
+            if (run.Unsure is { } left) leftBehind[message.TargetId] = left;
             return run;
         }
         turnErrors.Restore(message);
