@@ -62,7 +62,7 @@ public static partial class InputGuard
     }
 
     /// <summary>What a key of the client's keyboard mode (ESC[>5u: code:shifted:base;modifiers u) sends without that mode, so
-    /// that it means the same here; null for one that only moves or edits (Esc, Tab, Alt with a letter). Letters, Enter,
+    /// that it means the same here; null for one that only moves or edits (Esc, Alt with a letter). Letters, Enter,
     /// Backspace, Delete and the arrows come plain in both; the numpad's do not. Shift+Enter is the new line it makes.</summary>
     static string? PlainKey(string sequence)
     {
@@ -74,13 +74,16 @@ public static partial class InputGuard
         return code switch
         {
             13 or 57414 => alt ? TerminalKeys.Newline : ctrl ? "\n" : shift ? TerminalKeys.Newline : "\r",
+            9 when modifiers == 0 => "\t",
             127 when alt => "\u001b\u007f",
             127 => ctrl ? "\b" : "\u007f",
             'v' when alt && !ctrl => "\u001bv",
+            'f' when alt && !ctrl && !shift => "\u001bf",
             >= 'a' and <= 'z' when ctrl && !alt => ((char)(code & 0x1f)).ToString(),
             // Ctrl with a sign may be the client's undo (Ctrl+_), whichever key the layout has it on.
             > ' ' and < 127 when ctrl && !alt => "\u001f",
             >= 57399 and <= 57413 when !alt && !ctrl => "0123456789./*-+"[code - 57399].ToString(),
+            57418 => modifiers == 0 ? "\u001b[C" : $"\u001b[1;{modifiers + 1}C",
             57419 when modifiers == 0 => "\u001b[A",
             57420 when modifiers == 0 => "\u001b[B",
             57426 when modifiers == 0 => "\u001b[3~",
@@ -94,12 +97,14 @@ public static partial class InputGuard
         && (down == "0" || key is "16" or "17" or "18" or "20" or "91" or "92" or "144" or "145");
 
     /// <summary>What a key event of the Windows console's own form (Vk;Sc;Uc;Kd;Cs;Rc_, which the ConPTY asks for until the client
-    /// sets its own keyboard mode) sends without that form: its character as the key goes down. Null for a key that has none
-    /// (an arrow, Alt with a letter).</summary>
+    /// sets its own keyboard mode) sends without that form: its character as the key goes down, or Right. Null for a key that has
+    /// none (another arrow, Alt with a letter).</summary>
     static string? ConsoleKey(string sequence)
     {
-        if (!sequence.EndsWith('_') || sequence[..^1].Split(';') is not [_, _, var unicode, "1", .. var rest]
-            || !ushort.TryParse(unicode, out var code) || code is 0 or '\u001b') return null;
+        if (!sequence.EndsWith('_') || sequence[..^1].Split(';') is not [var key, _, var unicode, "1", .. var rest]) return null;
+        if (key == "39" && unicode == "0") return "\u001b[C";
+        if (!ushort.TryParse(unicode, out var code) || code is 0 or '\u001b') return null;
+        var shift = rest is [var pressed, ..] && int.TryParse(pressed, out var keys) && (keys & 16) != 0;
         // Alt without Ctrl (both together are AltGr, which writes).
         var alt = rest is [var held, ..] && int.TryParse(held, out var state) && (state & 3) != 0 && (state & 12) == 0;
         return (char)code switch
@@ -107,6 +112,8 @@ public static partial class InputGuard
             '\r' when alt => TerminalKeys.Newline,
             '\b' when alt => "\u001b\u007f",
             'v' or 'V' when alt => "\u001bv",
+            'f' when alt => "\u001bf",
+            '\t' when shift => "\u001b[Z",
             _ when alt => null,
             // The console's Backspace; with Ctrl it is DEL there, the other way round than in a terminal.
             '\b' => "\u007f",

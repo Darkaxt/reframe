@@ -68,6 +68,11 @@ sealed partial class ShellController
                 _ = HandOffAsync(handed);
                 return;
             }
+            if (message["message"] is JsonObject submitted && (string?)submitted["event"] == "UserPromptSubmit")
+            {
+                PromptSubmitted((string?)submitted["sessionId"], submitted["payload"]?["prompt"] is JsonValue text && text.TryGetValue<string>(out var prompt) ? prompt : null);
+                return;
+            }
             if (message["message"] is JsonObject stopped && (string?)stopped["event"] == "Stop")
             {
                 GeminiStopped(stopped);

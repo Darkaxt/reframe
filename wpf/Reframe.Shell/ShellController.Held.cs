@@ -55,15 +55,14 @@ sealed partial class ShellController
     /// <summary>The keys can say a prompt holds the user's text when it is empty (Up then Down, a digit that answered a
     /// hint): the messages held for it would wait until the user's next Enter. The prompt on the thread's screen
     /// decides: seen empty twice (<see cref="InputGuard.FreeIfEmptyAsync"/>), they go in. Also what waits outside the
-    /// thread's queue (a warning's note, a goal, a rename).</summary>
+    /// thread's queue (a warning's note, a goal, a rename), and a move to a new client.</summary>
     void CheckHeldPrompts(DateTimeOffset now)
     {
-        var held = heldShown.Keys.Union(InputGuard.Awaited()).ToList();
+        var held = heldShown.Keys.Union(InputGuard.Awaited()).Union(clientWaitsForPrompt).ToList();
         foreach (var gone in promptSeen.Keys.Except(held).ToList()) promptSeen.Remove(gone);
         foreach (var id in held)
         {
-            // agy draws its prompt in another way.
-            if (!State.Sessions.TryGetValue(id, out var record) || record.Launch.Provider == "gemini") continue;
+            if (!PromptOnScreen(id)) continue;
             if (InputGuard.LastUserKey(id) is not { } key || now - key < PromptSettled
                 || promptSeen.TryGetValue(id, out var seen) && seen > key + PromptSettled && now - seen < PromptRecheck) continue;
             promptSeen[id] = now;
@@ -74,14 +73,19 @@ sealed partial class ShellController
     async Task LetInIfEmptyAsync(string sessionId)
     {
         if (!await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync, PromptSettled) || Quitting) return;
-        TaskLog($"{sessionId}: its prompt is empty on screen: the messages held for it go in");
+        TaskLog($"{sessionId}: its prompt is empty on screen: what waited for it goes on");
         LetIn(sessionId);
     }
+
+    /// <summary>Whether the thread's prompt can be read off its screen (<see cref="PromptScreen"/>): Claude Code's; agy draws its own in
+    /// another way.</summary>
+    public bool PromptOnScreen(string sessionId) => State.Sessions.GetValueOrDefault(sessionId) is { } record && record.Launch.Provider != "gemini";
 
     /// <summary>Whether the thread's prompt is seen empty on its screen; false when that cannot be told, or the shell quits.</summary>
     async Task<bool> PromptIsEmptyAsync(string sessionId)
     {
-        if (Quitting || ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return false;
+        if (Quitting || !PromptOnScreen(sessionId)) return false;
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return false;
         var view = connection.CreateView(sessionId);
         var screen = new TaskCompletionSource<(string Data, int Rows)>(TaskCreationOptions.RunContinuationsAsynchronously);
         view.Snapshot += (data, _, rows) => screen.TrySetResult((data, rows));
