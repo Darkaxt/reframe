@@ -38,6 +38,11 @@ public class ProviderSignInTests
         Assert.False(waiting.CanClick);
         Assert.Equal("…", waiting.BadgeMark);
 
+        var heldWhileProxySaysIn = ProviderSignIn.ChatGpt(ProxyState.Up, true, null, true, signInHeld: true);
+        Assert.Equal(SignInKind.SignedOut, heldWhileProxySaysIn.Kind);
+        Assert.True(heldWhileProxySaysIn.ShowsButton);
+        Assert.True(heldWhileProxySaysIn.CanClick);
+
         var offline = ProviderSignIn.ChatGpt(ProxyState.Down, null, null, true);
         Assert.Equal(SignInKind.ProxyOffline, offline.Kind);
         Assert.True(offline.ShowsButton);

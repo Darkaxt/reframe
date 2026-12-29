@@ -18,7 +18,7 @@ sealed partial class ShellController
     long loginHistoryOffset;
 
     public ProviderSignInState ChatGptSignInState =>
-        ProviderSignIn.ChatGpt(ProxyState, ProxySignedIn, ProxyBusy, ProxyControllable);
+        ProviderSignIn.ChatGpt(ProxyState, ProxySignedIn, ProxyBusy, ProxyControllable, signInHold.Holds(DateTimeOffset.Now));
 
     public ProviderSignInState SignInStateOf(string? provider) => provider switch
     {
@@ -61,7 +61,7 @@ sealed partial class ShellController
         {
             case "chatgpt":
                 if (ProxyState == Core.ProxyState.Down) _ = ProxyActionAsync("start");
-                else if (ProxySignedIn == false) _ = ProxySignInAsync();
+                else if (ChatGptSignInState.Kind == SignInKind.SignedOut) _ = ProxySignInAsync();
                 break;
             case "anthropic":
                 _ = SignInClaudeAsync();

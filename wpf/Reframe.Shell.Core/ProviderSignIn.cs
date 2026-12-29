@@ -54,14 +54,16 @@ public static class ProviderSignIn
     public const string SignInToastAction = "action:chatgpt-signin";
     public const string ProxyStartToastAction = "action:chatgpt-proxy-start";
 
-    public static ProviderSignInState ChatGpt(ProxyState proxyState, bool? signedIn, string? busy, bool controllable)
+    public static ProviderSignInState ChatGpt(ProxyState proxyState, bool? signedIn, string? busy, bool controllable, bool signInHeld = false)
     {
         if (busy is not null && busy.StartsWith("Signing in", StringComparison.OrdinalIgnoreCase))
             return new ProviderSignInState("chatgpt", SignInKind.WaitingForBrowser, false);
-        if (proxyState == ProxyState.Unknown)
-            return new ProviderSignInState("chatgpt", SignInKind.Unknown, controllable);
         if (proxyState == ProxyState.Down)
             return new ProviderSignInState("chatgpt", SignInKind.ProxyOffline, controllable && busy is null);
+        if (signInHeld)
+            return new ProviderSignInState("chatgpt", SignInKind.SignedOut, controllable && busy is null);
+        if (proxyState == ProxyState.Unknown)
+            return new ProviderSignInState("chatgpt", SignInKind.Unknown, controllable);
         return signedIn switch
         {
             false => new ProviderSignInState("chatgpt", SignInKind.SignedOut, controllable && busy is null),

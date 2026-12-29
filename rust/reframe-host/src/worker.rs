@@ -366,6 +366,7 @@ pub fn request(
                      claude or gemini) with reason (owner, image, browser or refusal) to open the worker anyway."
                 )
             })?;
+            let reading = crate::sign_in::marked(&dir, reading);
             let count = |p: &str| {
                 working.iter().filter(|w| field(w, "provider") == p).count()
                     + pending.iter().filter(|w| w.provider == p).count()

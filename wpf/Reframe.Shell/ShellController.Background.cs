@@ -19,9 +19,10 @@ sealed partial class ShellController
         StatusOf(sessionId) == "background" && backgroundWork.TryGetValue(sessionId, out var work) ? work : null;
 
     /// <summary>The tile's and row's text for a background thread ("Background: python x.py · 14 min") and its full
-    /// label, or null.</summary>
+    /// label, or null; first of all the error its last turn ended in.</summary>
     public (string Text, string Label)? BackgroundTextOf(string sessionId)
     {
+        if (TurnFailureOf(sessionId) is { } failed) return (failed.Line, failed.Line);
         // A thread waiting on the wake-up it scheduled (ShellController.Wakeups) shows when it wakes.
         if (WakeupOf(sessionId) is { } wake)
         {

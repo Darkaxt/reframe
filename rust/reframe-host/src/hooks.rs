@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reframe_services::usage;
+use reframe_sessions::STOP_FAILURE;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -23,9 +24,10 @@ use crate::running::Running;
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
 /// SessionStart: agy's (relayed by `reframe-host --agy-hook`, agyhook.rs), naming its conversation.
 /// PreCompact: why a Claude or ChatGPT thread is about to be compacted (thread_facts.rs).
-pub const HOOK_EVENTS: [&str; 5] = [
+pub const HOOK_EVENTS: [&str; 6] = [
     "UserPromptSubmit",
     "Stop",
+    STOP_FAILURE,
     "Notification",
     "SessionStart",
     PRE_COMPACT_EVENT,
@@ -53,6 +55,8 @@ pub struct HookMessage {
     pub payload: Value,
     /// Its number among those handed to running.rs.
     pub heard: u64,
+    /// When it came (ms since 1970), before it was answered.
+    pub at_ms: i64,
 }
 
 impl HookMessage {
@@ -231,7 +235,7 @@ async fn serve(
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
-    let mut heard = 0;
+    let (mut heard, at_ms) = (0, crate::tasks::now_ms());
     if event != PRE_TOOL_USE_EVENT {
         heard = commits.saw(&session_id, &event, &payload);
     }
@@ -241,6 +245,7 @@ async fn serve(
             event,
             payload,
             heard,
+            at_ms,
         };
         return Some(stop(&mut stream, recall, commits, message).await);
     }
@@ -287,6 +292,7 @@ async fn serve(
                 event: HAND_OFF_EVENT.into(),
                 payload: json!({ "to": to }),
                 heard,
+                at_ms,
             })
         }
         None => {
@@ -308,6 +314,7 @@ async fn serve(
                 event,
                 payload,
                 heard,
+                at_ms,
             })
         }
     }
