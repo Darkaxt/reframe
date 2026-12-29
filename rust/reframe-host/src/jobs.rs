@@ -209,7 +209,7 @@ impl Jobs {
                         .as_f64()
                         .filter(|n| *n >= 0.0)
                         .map(Some)
-                        .ok_or_else(|| bad(&format!("{name} must be a number, not below 0"))),
+                        .ok_or_else(|| bad(format!("{name} must be a number, not below 0"))),
                 };
                 let (now, keep) = (number("now")?, number("keepMs")?);
                 Box::new(move || {

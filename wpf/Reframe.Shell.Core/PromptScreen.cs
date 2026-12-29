@@ -66,7 +66,13 @@ public static class PromptScreen
                 cells.Add(new Cell(line[i], dim, inverse));
                 continue;
             }
-            if (i + 1 >= line.Length || line[i + 1] != '[') continue;
+            if (i + 1 >= line.Length || line[i + 1] != '[')
+            {
+                // A code without parameters, such as ESC > (the keypad's mode, at each snapshot's end): its character is not text.
+                while (i + 1 < line.Length && line[i + 1] is >= ' ' and <= '/') i++;
+                if (i + 1 < line.Length && line[i + 1] != '\u001b') i++;
+                continue;
+            }
             var end = i + 2;
             while (end < line.Length && line[end] is < '@' or > '~') end++;
             if (end >= line.Length) break;

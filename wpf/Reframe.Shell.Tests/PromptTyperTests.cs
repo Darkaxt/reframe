@@ -16,12 +16,15 @@ public class PromptTyperTests
         + "  Not now\r\n  \u001b[0;2mWait until quota resets 5:49 AM\u001b[0m\r\n\r\n"
         + "\u001b[0;1mKeyboard: \u001b[0;94m↑/↓\u001b[0m \u001b[0;90mNavigate\u001b[0m  \u001b[0;94menter\u001b[0m \u001b[0;90mSelect\u001b[0m  \u001b[0;94mesc\u001b[0m \u001b[0;90mClose\u001b[0m\r\n";
 
-    const string GeminiStatus = "Gemini Neon (Low) · ctx 6% · Gemini 5h 0% left · wk 68% left\r\n\u001b[0m\u001b[49;1H\u001b[?2004h";
+    const string GeminiStatus = "Gemini Neon (Low) · ctx 6% · Gemini 5h 0% left · wk 68% left\r\n\u001b[0m\u001b[49;1H\u001b>\u001b[?1l\u001b[?2004h";
 
     static string Gemini(string prompt, string below = "") => $"\u001b[0;90m{Old}\u001b[0m\r\n\u001b[0;1;34m> [Reframe: this thread is starting.]\u001b[0m\r\nready\r\n\r\n"
         + $"\u001b[0;90m{Wide}\u001b[0m\r\n\u001b[0;94m>\u001b[0m{(prompt == "" ? "" : " " + prompt)}\r\n\u001b[0;90m{Wide}\u001b[0m\r\n{below}{GeminiStatus}";
 
-    static string Claude(string prompt, string below = "") => $"⏺ Done.\r\n\r\n{Wide}\r\n❯\u00a0{prompt}\r\n{Wide}\r\n  Opus 5.6 · ctx 12%\r\n  ⏵⏵ bypass permissions on (shift+tab to cycle) · esc to interrupt\r\n{below}";
+    /// <summary>How the host ends each snapshot: the cursor's place and the terminal's modes, on the last line.</summary>
+    const string End = "\u001b[0m\u001b[7;3H\u001b>\u001b[?1l\u001b[?2004h\u001b[?25l";
+
+    static string Claude(string prompt, string below = "") => $"⏺ Done.\r\n\r\n{Wide}\r\n❯\u00a0{prompt}\r\n{Wide}\r\n\u001b[2C\u001b[0;38;2;168;168;168mOpus\u001b[1C5.6 · ctx 12%\u001b[0m\r\n\u001b[2C⏵⏵ bypass\u001b[1Cpermissions on (shift+tab to cycle) · esc to interrupt\r\n{below}{End}";
 
     static (Standing, string) At(string screen, bool gemini = false, bool command = false)
     {
@@ -39,6 +42,21 @@ public class PromptTyperTests
         Assert.Equal((Standing.Prompt, ""), At(Claude("\u001b[0;7m \u001b[0m")));
         Assert.Equal((Standing.Prompt, ""), At(Claude("\u001b[0;7mP\u001b[0;2mress up to edit queued messages\u001b[0m")));
         Assert.Equal((Standing.Prompt, "Go on\r\n".Trim()), At(Claude("Go on\u001b[0;7m \u001b[0m")));
+    }
+
+    /// <summary>What the codes at a snapshot's end leave is no line below the prompt: every message to the thread would wait.</summary>
+    [Theory]
+    [InlineData("\u001b>")]
+    [InlineData("\u001b=")]
+    [InlineData("\u001b(B\u001b>")]
+    [InlineData("\u001b")]
+    public void The_codes_that_end_a_snapshot_are_no_text(string codes)
+    {
+        var screen = Claude("");
+        Assert.Equal(Standing.Prompt, At(screen[..^End.Length] + "\u001b[0m\u001b[7;3H" + codes).Item1);
+        Assert.Equal(Standing.Prompt, At(screen[..^End.Length] + "\r\n\r\n" + codes).Item1);
+        // Text there still is.
+        Assert.Equal(Standing.Other, At(screen[..^End.Length] + codes + "\u001b[0mAllow this?").Item1);
     }
 
     [Fact]
