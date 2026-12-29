@@ -261,7 +261,10 @@ fn the_clients_list_at_the_end_of_a_turn_decides() {
     assert_eq!(list[0]["command"], "a long one");
     assert_eq!(
         (&list[1]["kind"], &list[1]["output"]),
-        (&json!("monitor"), &json!("C:/run/claude/x/s/tasks/b3.output"))
+        (
+            &json!("monitor"),
+            &json!(Path::new("C:/run/claude/x/s/tasks").join("b3.output"))
+        )
     );
     // A line read again brings nothing back; one that ended as the list was made is not in it any more.
     claude.second = 3;
