@@ -13,11 +13,13 @@ public class CommitShareTests
         Assert.Empty(CommitShare.Parse(null));
 
         var raw = JsonNode.Parse("""
-            [
-              { "id": "m1", "own": { "product": 74, "tests": 32 }, "others": { "product": 8077, "tests": 3415 } },
-              { "id": "m2", "own": { "product": 1 } },
-              { "own": { "product": 5 } }
-            ]
+            {
+              "managers": [
+                { "id": "m1", "own": { "product": 74, "tests": 32 }, "others": { "product": 8077, "tests": 3415 } },
+                { "id": "m2", "own": { "product": 1 } },
+                { "own": { "product": 5 } }
+              ]
+            }
             """);
         var shares = CommitShare.Parse(raw);
         Assert.Equal(2, shares.Count);
@@ -88,7 +90,7 @@ public class CommitShareTests
         Task<JsonNode?> Fetch()
         {
             calls++;
-            return Task.FromResult<JsonNode?>(JsonNode.Parse("""[{ "id": "m1", "own": { "product": 10, "tests": 2 }, "others": { "product": 100, "tests": 20 } }]"""));
+            return Task.FromResult<JsonNode?>(JsonNode.Parse("""{ "managers": [{ "id": "m1", "own": { "product": 10, "tests": 2 }, "others": { "product": 100, "tests": 20 } }] }"""));
         }
 
         // Not asked while no window shows.

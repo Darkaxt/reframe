@@ -27,11 +27,12 @@ public static class CommitShare
         Math.Max(0, Long(n?["product"])),
         Math.Max(0, Long(n?["tests"])));
 
-    /// <summary>Parses <c>commits.share</c>'s list into a map keyed by manager thread id.</summary>
+    /// <summary>Parses <c>commits.share</c>'s <c>{ "managers": [...] }</c> answer into a map keyed by manager thread id.</summary>
     public static IReadOnlyDictionary<string, ManagerCommitShare> Parse(JsonNode? node)
     {
         var result = new Dictionary<string, ManagerCommitShare>(StringComparer.Ordinal);
-        if (node is not JsonArray list) return result;
+        var list = node as JsonArray ?? (node as JsonObject)?["managers"] as JsonArray;
+        if (list is null) return result;
         foreach (var item in list)
         {
             if (item is not JsonObject obj) continue;
