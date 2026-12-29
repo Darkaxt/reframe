@@ -255,6 +255,8 @@ pub struct Tracker {
     claude_session_id: Option<String>,
     /// Idle while its own work goes on (see `Update::background`).
     background: bool,
+    /// It was so when a question or the client's own list opened: once that is closed, its work is looked at again.
+    left_waiting: bool,
     /// The host's status revision of its last change (the host keeps the counter, one for every session).
     pub revision: u64,
 }
@@ -273,6 +275,7 @@ impl Tracker {
             proc_start,
             held: None,
             background: false,
+            left_waiting: false,
             revision: 0,
         }
     }
@@ -304,6 +307,7 @@ impl Tracker {
     fn set(&mut self, status: Status) -> bool {
         let changed = self.status != status || (self.background && status != Status::Idle);
         if status != Status::Idle {
+            self.left_waiting = status == Status::Waiting && (self.background || self.left_waiting);
             self.background = false;
         }
         self.status = status;
@@ -320,17 +324,23 @@ impl Tracker {
         }
     }
 
-    /// Whether the session is idle waiting for its background work to end.
+    /// Whether the session is idle waiting for its background work to end, or was before a question.
     pub fn waits(&self) -> bool {
+        self.background || self.left_waiting
+    }
+
+    /// Whether it is told as idle with background work.
+    pub fn in_background(&self) -> bool {
         self.background
     }
 
     /// A look at an idle session: whether work of its own goes on. Once none does (and no new turn started), it is
     /// plain idle and `done` is announced; one that left the wait for a question or the client's own list waits again.
     pub fn recheck(&mut self, works: bool) -> Option<Update> {
-        if self.status != Status::Idle || self.background == works {
+        if self.status != Status::Idle || self.waits() == works && self.background == works {
             return None;
         }
+        self.left_waiting = false;
         self.background = works;
         Some(self.update((!works).then_some(Notify::Done)))
     }
@@ -368,6 +378,7 @@ impl Tracker {
             "SessionStart" if self.status == Status::Starting => self.set(Status::Idle).then(|| self.update(None)),
             "Stop" => {
                 self.set(Status::Idle);
+                self.left_waiting = false;
                 // Background work (a shell, monitor, agent or tool call left running, or agy's background tasks: its relay marks such a
                 // Stop) can start a turn of its own: not done yet.
                 self.background = payload.get("background").and_then(Value::as_bool) == Some(true)
@@ -426,8 +437,10 @@ impl Tracker {
             if entry.status.as_deref() == Some(SHELL) {
                 changed |= !self.background;
                 self.background = true;
+                self.left_waiting = false;
             } else if wsl {
                 self.background = false;
+                self.left_waiting = false;
             }
             // Without hooks (WSL), the registry is also what tells that Claude is done or needs the user.
             if wsl && status == Status::Waiting {
@@ -744,6 +757,19 @@ mod tests {
         assert_eq!((u.notify, u.background), (None, true));
         let u = t.recheck(false).unwrap();
         assert_eq!((u.notify, u.background), (Some(Notify::Done), false));
+        assert_eq!(t.recheck(false), None);
+        // It ended while the list was open: that is told once the list is closed.
+        t.hook_with("Stop", &json!({}), true, |_| false);
+        t.registry(Some(entry(Some("waiting"), "a")), None);
+        assert_eq!(t.recheck(false), None);
+        t.registry(Some(entry(Some("idle"), "a")), None);
+        assert_eq!(t.recheck(false).unwrap().notify, Some(Notify::Done));
+        // A new turn tells for itself.
+        t.hook_with("Stop", &json!({}), true, |_| false);
+        t.registry(Some(entry(Some("waiting"), "a")), None);
+        t.registry(Some(entry(Some("busy"), "a")), None);
+        t.registry(Some(entry(Some("idle"), "a")), None);
+        assert!(!t.waits());
         assert_eq!(t.recheck(false), None);
     }
 

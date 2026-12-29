@@ -9,7 +9,7 @@ use reframe_sessions::{client_server, filetime_ms, has_tool_shells, Status, Upda
 
 use super::{now_ms, Host, Session};
 use crate::hooks::HookMessage;
-use crate::running;
+use crate::running::{self, Listed};
 
 /// Whether claude (process `pid`) has tool shells running (reframe_sessions::has_tool_shells): one toolhelp
 /// snapshot of the system's processes and the creation time of claude's children, a few milliseconds.
@@ -76,7 +76,7 @@ impl Host {
         self.broadcast(json!({ "type": "svc-event", "service": running::SERVICE, "event": "changed", "data": data }));
         let id = data["sessionId"].as_str().unwrap_or_default();
         if let Some(index) = self.sessions.iter().position(|s| s.id == id) {
-            self.look_at_background(index, tool_shells);
+            self.look_at_background(index, crate::tasks::now_ms(), tool_shells);
         }
     }
 
@@ -86,26 +86,33 @@ impl Host {
         }
         self.background_checked = now;
         for index in 0..self.sessions.len() {
-            self.look_at_background(index, tool_shells);
+            self.look_at_background(index, crate::tasks::now_ms(), tool_shells);
         }
     }
 
-    /// Whether an idle session's own work goes on. The processes are looked at only for one that waits: a stopped
-    /// shell that nothing told of does not keep it waiting, nor does a shell nothing told of start the wait.
-    fn look_at_background(&mut self, index: usize, shells: impl FnOnce(u32) -> bool) {
+    /// Whether an idle session's own work goes on. The processes are looked at only for one that waits, or whose client
+    /// lists a shell: a stopped shell that nothing told of does not keep it waiting, nor does a shell nothing told of
+    /// start the wait.
+    fn look_at_background(&mut self, index: usize, now_ms: i64, shells: impl FnOnce(u32) -> bool) {
         let session = &mut self.sessions[index];
         let Some(tracker) = session.tracker.as_mut().filter(|t| t.status() == Status::Idle) else {
             return;
         };
-        let works = match &self.services.running {
-            Some(running) => running.keeps_waiting(&session.id, session.heard, crate::tasks::now_ms()),
-            None => Some(false),
+        let listed = match &self.services.running {
+            Some(running) => running.listed(&session.id, session.heard, now_ms),
+            None => Some(Listed::Nothing),
         };
         // Its last Stop is still being worked in: the next look knows.
-        let Some(works) = works else {
+        let Some(listed) = listed else {
             return;
         };
-        let on = works || (tracker.waits() && tracker.claude_pid().is_none_or(shells));
+        let waits = tracker.waits();
+        let on = match listed {
+            Listed::Work => true,
+            Listed::Nothing if !waits => false,
+            // Without a process to ask, it stays as it is.
+            Listed::Nothing | Listed::Shells => tracker.claude_pid().map_or(waits, shells),
+        };
         if let Some(update) = tracker.recheck(on) {
             let serial = session.serial;
             self.status_changed(serial, update);
