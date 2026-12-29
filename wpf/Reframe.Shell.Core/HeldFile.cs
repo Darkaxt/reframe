@@ -9,7 +9,7 @@ internal static class HeldFile
     private const uint GenericRead = 0x8000_0000, GenericWrite = 0x4000_0000, DeleteAccess = 0x0001_0000;
     private const uint ShareRead = 1, ShareWrite = 2, CreateNewFile = 1, OpenExisting = 3;
     private const uint BackupSemantics = 0x0200_0000, OpenReparsePoint = 0x0020_0000;
-    private const int FileDispositionInfo = 4;
+    private const int FileRenameInfo = 3, FileDispositionInfo = 4;
 
     /// <summary>Others may only read meanwhile. Deletable also fails while a program that forbids deletion has the file open.</summary>
     internal static FileStream Open(string path, bool deletable)
@@ -54,6 +54,25 @@ internal static class HeldFile
 
     /// <summary>Marks this exact file for deletion; it goes when the stream closes.</summary>
     internal static void Delete(FileStream file) => SetDeletion(file.SafeFileHandle, 1);
+
+    /// <summary>
+    /// Keeps a CreateNew file and gives it its final name through the handle that wrote it, so no other file can take
+    /// its place on the way. An existing target is refused, and this file then goes when its stream closes.
+    /// </summary>
+    internal static void Publish(FileStream file, string target)
+    {
+        // FILE_RENAME_INFO: replace (0: never), root folder (none), length in bytes, name and its final zero.
+        var name = System.Text.Encoding.Unicode.GetBytes(Verbatim(target));
+        var length = 2 * IntPtr.Size;
+        var info = new byte[length + sizeof(int) + name.Length + 2 * sizeof(char)];
+        BitConverter.TryWriteBytes(info.AsSpan(length), name.Length);
+        name.CopyTo(info, length + sizeof(int));
+        Keep(file);
+        if (SetFileInformationByHandle(file.SafeFileHandle, FileRenameInfo, info, (uint)info.Length)) return;
+        var failure = Failure(target);
+        Delete(file);
+        throw failure;
+    }
 
     private static void SetDeletion(SafeFileHandle file, byte delete)
     {
@@ -120,6 +139,10 @@ internal static class HeldFile
     [DllImport("kernel32.dll", SetLastError = true)]
     [return: MarshalAs(UnmanagedType.Bool)]
     private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, ref byte info, uint size);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool SetFileInformationByHandle(SafeFileHandle file, int kind, byte[] info, uint size);
 }
 
 /// <summary>A folder and its parents up to a root, none of them a link, held in place until disposed.</summary>

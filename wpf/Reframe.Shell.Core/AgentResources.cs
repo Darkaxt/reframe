@@ -8,9 +8,9 @@ internal sealed record AgentMember(string Name, long Bytes, string Sha256);
 
 /// <summary>
 /// The saved tool results a conversation owns: tool-results/&lt;conversation&gt;/&lt;uuid&gt;.&lt;ext&gt; with its
-/// &lt;uuid&gt;.receipt, written by rust/reframe-agent/src/resource_store.rs. Receipts are sealed there and stay opaque
-/// here; Rust checks them on Read. Anything else in the folder, such as LSP results without an extension or half a
-/// pair, is not owned: it is neither archived nor removed.
+/// &lt;uuid&gt;.receipt, written by rust/reframe-agent/src/resource_store.rs. The names only find a pair: its sealed
+/// receipt must bind it to this conversation (AgentReceipt), or the whole operation is refused. Anything else in the
+/// folder, such as LSP results without an extension or half a pair, is not owned: it is neither archived nor removed.
 /// </summary>
 internal static class AgentResources
 {
@@ -42,26 +42,37 @@ internal static class AgentResources
         return Pairs(names, strict: false);
     }
 
-    internal static List<AgentMember> Snapshot(HeldFolder? folder)
+    /// <summary>The complete pairs with their content, each proven by its receipt to be this conversation's.</summary>
+    internal static List<AgentMember> Snapshot(HeldFolder? folder, string id)
     {
+        var names = Names(folder);
         var members = new List<AgentMember>();
-        foreach (var name in Names(folder))
+        for (var i = 0; i < names.Count; i += 2)
         {
-            using var file = HeldFile.Open(Path.Combine(folder!.FullPath, name), deletable: false);
-            members.Add(new(name, file.Length, AgentArchive.Digest(file)));
+            using var data = HeldFile.Open(Path.Combine(folder!.FullPath, names[i]), deletable: false);
+            using var receipt = HeldFile.Open(Path.Combine(folder.FullPath, names[i + 1]), deletable: false);
+            var content = new AgentMember(names[i], data.Length, AgentArchive.Digest(data));
+            AgentReceipt.Require(receipt, content, id);
+            receipt.Position = 0;
+            members.AddRange([content, new(names[i + 1], receipt.Length, AgentArchive.Digest(receipt))]);
         }
         return members;
     }
 
-    /// <summary>Checks each confirmed file and, with a ZIP, stores the same bytes that were checked.</summary>
+    /// <summary>Checks each confirmed file and its binding and, with a ZIP, stores the same bytes that were checked.</summary>
     internal static void Verify(HeldFolder? folder, IReadOnlyList<AgentMember> members, string id, ZipArchive? zip)
     {
-        foreach (var member in members)
+        for (var i = 0; i < members.Count; i++)
         {
+            var member = members[i];
             using var file = HeldFile.Open(Path.Combine(folder!.FullPath, member.Name), deletable: true);
             if (file.Length != member.Bytes) throw Changed();
             using var entry = zip?.CreateEntry(EntryName(id, member.Name)).Open();
             if (!AgentArchive.Matches(AgentArchive.Transfer(file, entry, member.Bytes), member.Sha256)) throw Changed();
+            if (i % 2 == 0) continue;
+            // Each receipt follows its data file, whose content was just checked.
+            file.Position = 0;
+            AgentReceipt.Require(file, members[i - 1], id);
         }
     }
 
@@ -87,6 +98,18 @@ internal static class AgentResources
     {
         using var contents = entry.Open();
         return new(name, entry.Length, AgentArchive.Transfer(contents, null, entry.Length));
+    }
+
+    /// <summary>The stored pairs, each proven by its receipt to be this conversation's.</summary>
+    internal static List<AgentMember> Describe(List<(string Name, ZipArchiveEntry Entry)> stored, string id)
+    {
+        var members = stored.Select(s => Describe(s.Name, s.Entry)).ToList();
+        for (var i = 1; i < stored.Count; i += 2)
+        {
+            using var receipt = stored[i].Entry.Open();
+            AgentReceipt.Require(receipt, members[i - 1], id);
+        }
+        return members;
     }
 
     internal static JsonArray ToJson(IEnumerable<AgentMember> members) =>
@@ -146,7 +169,7 @@ internal static class AgentResources
             var receipt = $"{id}.{Receipt}";
             var data = files.Where(f => f != receipt).ToList();
             if (data.Count == 1 && files.Count == 2) pairs.AddRange([data[0], receipt]);
-            // Which of several files the sealed receipt names cannot be told here.
+            // Rust writes one data file for each receipt, so several are not its work.
             else if (strict || files.Contains(receipt) && data.Count > 1)
                 throw new InvalidDataException($"The saved resource {id} is incomplete or ambiguous.");
         }

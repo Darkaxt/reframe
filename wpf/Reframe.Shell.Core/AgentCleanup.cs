@@ -27,7 +27,8 @@ internal sealed record AgentOperation(string Kind, string Token, AgentMember Tra
 /// The record of an archive, deletion or restore: tool-results/&lt;conversation&gt;.cleanup.json, written completely
 /// before live files change and kept until the state that shows the result is on disk (AgentArchive.Confirm).
 /// The transcript decides how an interruption is settled: a removal deletes it first, a restore publishes it last.
-/// Files go only when their content is the recorded one, never by name alone. Every caller holds the conversation's lock.
+/// Files go only when their content is the recorded one, never by name alone, and those an archive must replace only
+/// while that archive is held and has its recorded content. Every caller holds the conversation's lock.
 /// </summary>
 internal static class AgentCleanup
 {
@@ -79,12 +80,26 @@ internal static class AgentCleanup
     /// <summary>What Settle found: the change a state must show, and why some files had to stay.</summary>
     internal sealed record Settled(AgentOutcome? Outcome, Exception? Failure, string RecordDigest);
 
-    /// <summary>Finishes or rolls back the files of a recorded operation; null without one. The record itself stays.</summary>
-    internal static Settled? Settle(string transcript, string id)
+    /// <summary>
+    /// Finishes or rolls back the files of a recorded operation; null without one. The record itself stays. Held is the
+    /// operation's archive when the caller has it open and checked. Without it the archive is checked and held here;
+    /// while it is missing or different, nothing is removed and no outcome is reported.
+    /// </summary>
+    internal static Settled? Settle(string transcript, string id, FileStream? held = null)
     {
         if (!Exists(transcript, id)) return null;
         var (operation, digest) = Read(Record(transcript, id), id);
         var live = AgentArchive.Attributes(transcript) is not null;
+        var whole = live && operation.Kind != Delete && StillWhole(transcript, id, operation);
+        // The chat's own files are not all there, so the archive may be its only complete copy.
+        if (operation.Kind == Delete || whole || held is not null) return Settle(transcript, id, operation, digest, live, whole);
+        FileStream? archive = null;
+        if (Try(() => archive = OpenArchive(operation.Chat)) is { } unavailable) return new(null, unavailable, digest);
+        using (archive) return Settle(transcript, id, operation, digest, live, whole);
+    }
+
+    private static Settled Settle(string transcript, string id, AgentOperation operation, string digest, bool live, bool whole)
+    {
         Exception? failure = null;
         void Attempt(Action action)
         {
@@ -97,7 +112,7 @@ internal static class AgentCleanup
         if (operation.Kind == Restore)
         {
             var kind = !live ? AgentOutcomeKind.Archived
-                : StillWhole(transcript, id, operation) ? AgentOutcomeKind.Restored : AgentOutcomeKind.ArchivedBesideNewHistory;
+                : whole ? AgentOutcomeKind.Restored : AgentOutcomeKind.ArchivedBesideNewHistory;
             outcome = new(kind, operation.Chat);
             RemoveStage(transcript, id, operation, Attempt);
         }
@@ -105,7 +120,7 @@ internal static class AgentCleanup
         {
             outcome = new(operation.Kind == Archive ? AgentOutcomeKind.Archived : AgentOutcomeKind.Deleted, operation.Chat);
         }
-        else if (operation.Kind == Delete || StillWhole(transcript, id, operation))
+        else if (operation.Kind == Delete || whole)
         {
             // Interrupted before the transcript went: nothing live has changed, only the copy goes.
             outcome = null;
@@ -113,7 +128,7 @@ internal static class AgentCleanup
         }
         else
         {
-            outcome = operation.Kind == Archive ? new(AgentOutcomeKind.ArchivedBesideNewHistory, operation.Chat) : null;
+            outcome = new(AgentOutcomeKind.ArchivedBesideNewHistory, operation.Chat);
         }
         if (!live) RemoveMembers(transcript, id, operation.Members, Attempt);
         return new(outcome, failure, digest);
@@ -124,19 +139,19 @@ internal static class AgentCleanup
     {
         if (Settle(transcript, id) is not { } settled) return;
         if (settled.Failure is { } failure)
-            throw new IOException("Files of this chat's last change are still in use: " + failure.Message, failure);
+            throw new IOException("The last change of this chat could not be finished yet: " + failure.Message, failure);
         if (settled.Outcome is not null)
             throw new IOException("The last change of this chat is not in Reframe's saved state yet. Restart Reframe and try again.");
         Drop(transcript, id, settled.RecordDigest);
     }
 
     /// <summary>Settles once more and removes the record when nothing is left to do.</summary>
-    internal static bool Finish(string transcript, string id)
+    internal static bool Finish(string transcript, string id, FileStream? held = null)
     {
         var done = false;
         Try(() =>
         {
-            if (Settle(transcript, id) is { } settled)
+            if (Settle(transcript, id, held) is { } settled)
             {
                 if (settled.Failure is not null) return;
                 Drop(transcript, id, settled.RecordDigest);
@@ -207,6 +222,25 @@ internal static class AgentCleanup
         RemoveEmpty(path);
     }
 
+    /// <summary>The recorded archive, which nobody can change, move or delete until the stream closes.</summary>
+    private static FileStream OpenArchive(ArchiveEntry chat)
+    {
+        if (!Path.IsPathFullyQualified(chat.Archive))
+            throw new InvalidDataException("The record of this chat's last change does not name its archive. Its files were left unchanged.");
+        AgentArchive.CheckAncestors(Path.GetDirectoryName(chat.Archive) ?? chat.Archive);
+        var file = HeldFile.Open(chat.Archive, deletable: false);
+        try
+        {
+            if (AgentArchive.Matches(AgentArchive.Digest(file), chat.Sha256)) return file;
+            throw new InvalidDataException($"{Path.GetFileName(chat.Archive)} is not the archive that was verified. The chat's files were left unchanged.");
+        }
+        catch
+        {
+            file.Dispose();
+            throw;
+        }
+    }
+
     private static void RemoveArchive(ArchiveEntry chat)
     {
         if (AgentArchive.Attributes(Path.GetPathRoot(chat.Archive)!) is null)
@@ -216,13 +250,16 @@ internal static class AgentCleanup
     }
 
     /// <summary>Whether the live transcript still begins with the confirmed one: the engine only appends to it.</summary>
-    private static bool StillWhole(string transcript, string id, AgentOperation operation)
+    private static bool StillWhole(string transcript, string id, AgentOperation operation) =>
+        Continues(transcript, operation.Transcript) && MembersWhole(transcript, id, operation.Members);
+
+    /// <summary>Whether every saved file is in place with its recorded content.</summary>
+    internal static bool MembersWhole(string transcript, string id, List<AgentMember> members)
     {
-        if (!Continues(transcript, operation.Transcript)) return false;
-        if (operation.Members.Count == 0) return true;
+        if (members.Count == 0) return true;
         using var folder = AgentResources.Open(transcript, id);
         if (folder is null) return false;
-        foreach (var member in operation.Members)
+        foreach (var member in members)
         {
             var path = Path.Combine(folder.FullPath, member.Name);
             if (AgentArchive.Attributes(path) is null) return false;

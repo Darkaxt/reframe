@@ -61,21 +61,27 @@ fn contents(dir: &Path) -> BTreeMap<String, Vec<u8>> {
         .collect()
 }
 
-/// Runs one step of the app's archive code in its own process and returns what it printed.
-fn app(step: &str, base: &Path, conversation: Uuid, sha256: &str) -> String {
+/// Runs one step of the app's archive code in its own process. Returns what it printed, or its error.
+fn attempt(step: &str, base: &Path, conversation: Uuid, sha256: &str) -> Result<String, String> {
     let core = std::env::var_os("REFRAME_CORE_DLL").expect("REFRAME_CORE_DLL: the built Reframe.Shell.Core.dll");
     let tool = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/test-resource-archive.ps1");
     let mut pwsh = Command::new("pwsh");
     pwsh.args(["-NoProfile", "-NonInteractive", "-File"]).arg(tool);
     pwsh.args(["-Step", step, "-Conversation", &conversation.to_string()]);
     pwsh.arg("-Core").arg(core).arg("-Base").arg(base);
+    pwsh.env("NO_COLOR", "1");
     if !sha256.is_empty() {
         pwsh.args(["-Sha256", sha256]);
     }
     let done = pwsh.output().unwrap();
-    let error = String::from_utf8_lossy(&done.stderr);
-    assert!(done.status.success(), "{step}: {error}");
-    String::from_utf8(done.stdout).unwrap().trim().to_owned()
+    if !done.status.success() {
+        return Err(format!("{step}: {}", String::from_utf8_lossy(&done.stderr)));
+    }
+    Ok(String::from_utf8(done.stdout).unwrap().trim().to_owned())
+}
+
+fn app(step: &str, base: &Path, conversation: Uuid, sha256: &str) -> String {
+    attempt(step, base, conversation, sha256).unwrap()
 }
 
 #[test]
@@ -107,6 +113,33 @@ fn mcp_replies_survive_archive_removal_and_restore() {
     let (history, files) = (fs::read(&transcript).unwrap(), contents(&results));
     // Each part has its content and its receipt, and no unfinished save is left.
     assert_eq!(files.len(), 2 * saved.len());
+
+    // A pair that is not this conversation's, or content replaced before it was confirmed, stops the retirement.
+    let refused = |name: &str| {
+        let before = contents(&results);
+        let error = attempt("Retire", base.path(), id, "").unwrap_err();
+        // PowerShell may wrap its message anywhere, with a bar before each line.
+        let text: String = error.split(|c: char| c.is_whitespace() || c == '|').collect();
+        assert!(text.contains(name), "{error}");
+        assert!(contents(&results) == before);
+        assert!(fs::read(&transcript).unwrap() == history);
+        assert!(!base.path().join("archives").exists());
+    };
+    let foreign = put(&session(&sessions), b"foreign", Some("text/plain")).unwrap().path;
+    let copies = [foreign.clone(), foreign.with_extension("receipt")].map(|file| {
+        let copy = results.join(file.file_name().unwrap());
+        fs::copy(&file, &copy).unwrap();
+        copy
+    });
+    refused(foreign.file_stem().unwrap().to_str().unwrap());
+    for copy in copies {
+        fs::remove_file(copy).unwrap();
+    }
+    let replaced = &saved[1].path;
+    let original = fs::read(replaced).unwrap();
+    fs::write(replaced, vec![0; original.len()]).unwrap();
+    refused(replaced.file_stem().unwrap().to_str().unwrap());
+    fs::write(replaced, original).unwrap();
 
     let sha256 = app("Retire", base.path(), id, "");
     assert_eq!(sha256.len(), 64, "{sha256}");

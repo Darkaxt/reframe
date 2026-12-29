@@ -20,7 +20,7 @@ sealed partial class ShellController
             var busy = HistoryBusy.ToHashSet(StringComparer.OrdinalIgnoreCase);
             var recovery = await Task.Run(() => AgentArchive.Recover(App.ProfileDir,
                 id => only is null ? !busy.Contains(id) : string.Equals(id, only, StringComparison.OrdinalIgnoreCase)));
-            if (recovery.Remaining > 0) Log($"agent history: {recovery.Remaining} interrupted operation(s) still wait for files in use");
+            if (recovery.Remaining > 0) Log($"agent history: {recovery.Remaining} interrupted operation(s) cannot be finished yet (a file is in use, or an archive or record is missing or changed); their records stay");
             if (recovery.Outcomes.Count == 0) return;
             var changed = false;
             foreach (var outcome in recovery.Outcomes)
@@ -46,7 +46,7 @@ sealed partial class ShellController
     public async Task AgentHistorySavedAsync(string conversation)
     {
         if (!await StateOnDiskAsync()) Log($"agent history: the state with {conversation} is not on disk yet; its record stays");
-        else if (!await Task.Run(() => AgentArchive.Confirm(App.ProfileDir, conversation))) Log($"agent history: files of {conversation} are still in use; its record stays");
+        else if (!await Task.Run(() => AgentArchive.Confirm(App.ProfileDir, conversation))) Log($"agent history: the last change of {conversation} cannot be finished yet (a file is in use, or its archive or record is missing or changed); its record stays");
     }
 
     async Task<bool> StateOnDiskAsync()

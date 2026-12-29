@@ -19,7 +19,7 @@ public static class AgentArchive
         AgentCleanup.RequireSettled(path, id);
         using var folder = AgentResources.Open(path, id);
         using var source = OpenRead(path);
-        var members = AgentResources.Snapshot(folder);
+        var members = AgentResources.Snapshot(folder, id);
         return new PreparedHistory(id, path, Digest(source), "agent", 1 + members.Count, source.Length + members.Sum(m => m.Bytes),
             new JsonObject { ["members"] = AgentResources.ToJson(members) });
     }
@@ -51,7 +51,7 @@ public static class AgentArchive
 
     /// <summary>
     /// The state with this chat's last change is on disk: its record goes. False when it had to stay, because a file is
-    /// still in use; a later Recover then finds the same outcome again.
+    /// still in use or the archive is not available as recorded; a later Recover then settles it again.
     /// </summary>
     public static bool Confirm(string profile, string conversation)
     {
@@ -87,32 +87,41 @@ public static class AgentArchive
             Guid.NewGuid().ToString("N"), transcript, members, entry);
         var recorded = false;
         var removed = false;
+        FileStream? archive = null;
         try
         {
-            using var folder = AgentResources.Open(path, id);
-            using var source = HeldFile.Open(path, deletable: true);
-            if (source.Length != transcript.Bytes || !Matches(Digest(source), transcript.Sha256) ||
-                !AgentResources.Names(folder).SequenceEqual(members.Select(m => m.Name)))
-                throw AgentResources.Changed();
-            using var archive = archiveRoot is null ? null : WriteArchive(archiveRoot, operation, source, folder);
-            if (archive is null) AgentResources.Verify(folder, members, id, zip: null);
+            try
+            {
+                using var folder = AgentResources.Open(path, id);
+                using var source = HeldFile.Open(path, deletable: true);
+                if (source.Length != transcript.Bytes || !Matches(Digest(source), transcript.Sha256) ||
+                    !AgentResources.Names(folder).SequenceEqual(members.Select(m => m.Name)))
+                    throw AgentResources.Changed();
+                if (archiveRoot is null) AgentResources.Verify(folder, members, id, zip: null);
+                else archive = WriteArchive(archiveRoot, operation, source, folder);
 
-            // The record names the verified archive before the archive is kept, and both before live history goes.
-            AgentCleanup.Begin(path, id, operation);
-            recorded = true;
-            if (archive is not null) HeldFile.Keep(archive);
-            HeldFile.Delete(source);
-            removed = true;
+                // The record names the verified archive before the archive is kept, and both before live history goes.
+                AgentCleanup.Begin(path, id, operation);
+                recorded = true;
+                if (archive is not null) HeldFile.Keep(archive);
+                HeldFile.Delete(source);
+                removed = true;
+            }
+            catch when (!removed && recorded)
+            {
+                archive?.Dispose();
+                AgentCleanup.Finish(path, id);
+                throw;
+            }
+            // The chat is retired from here on. A saved file that cannot go yet stays recorded:
+            // reporting a failure now would hide the archive. The archive stays held until every original is gone.
+            if (chat is null) AgentCleanup.Finish(path, id, archive);
+            else AgentCleanup.Try(() => AgentCleanup.Settle(path, id, archive));
         }
-        catch when (!removed && recorded)
+        finally
         {
-            AgentCleanup.Finish(path, id);
-            throw;
+            archive?.Dispose();
         }
-        // The chat is retired from here on. A saved file that cannot go yet stays recorded:
-        // reporting a failure now would hide the archive.
-        if (chat is null) AgentCleanup.Finish(path, id);
-        else AgentCleanup.Try(() => AgentCleanup.Settle(path, id));
         return archiveRoot is null ? null : (entry.Archive, entry.Sha256);
     }
 
@@ -158,7 +167,7 @@ public static class AgentArchive
         var (transcript, stored) = AgentResources.Entries(zip, id);
         // Reads everything once before anything is written.
         var operation = new AgentOperation(AgentCleanup.Restore, Guid.NewGuid().ToString("N"), AgentResources.Describe(id, transcript),
-            [.. stored.Select(s => AgentResources.Describe(s.Name, s.Entry))], entry);
+            AgentResources.Describe(stored, id), entry);
 
         EnsureDirectory(Path.GetDirectoryName(path)!);
         using var sessionLock = AcquireLock(path);
@@ -177,32 +186,54 @@ public static class AgentArchive
             recorded = true;
             using var stage = AgentCleanup.CreateStage(path, operation.Token);
             staged = true;
-            for (var i = 0; i < stored.Count; i++) Extract(stored[i].Entry, stage, operation.Members[i].Name, operation.Members[i]);
-            Extract(transcript, stage, id + ".jsonl", operation.Transcript);
-            foreach (var (name, _) in stored)
-                File.Move(Path.Combine(stage.FullPath, name), Path.Combine(folder!.FullPath, name), overwrite: false);
-            // Rust opens the conversation only through its transcript, so this publishes everything at once.
-            File.Move(Path.Combine(stage.FullPath, id + ".jsonl"), path, overwrite: false);
-            published = true;
+            // One file at a time, each held from its first byte until it has its final name.
+            foreach (var (member, (_, contents)) in operation.Members.Zip(stored))
+                using (var file = Extract(contents, stage, member.Name, member))
+                    HeldFile.Publish(file, Path.Combine(folder!.FullPath, member.Name));
+            using (var file = Extract(transcript, stage, id + ".jsonl", operation.Transcript))
+            {
+                // The saved files are not held any more, so they are checked again right before the transcript follows.
+                if (!AgentCleanup.MembersWhole(path, id, operation.Members))
+                    throw new IOException("A saved resource was changed while the chat was being restored. The archive was kept.");
+                // Rust opens the conversation only through its transcript, so this publishes everything at once.
+                HeldFile.Publish(file, path);
+                published = true;
+            }
         }
         finally
         {
             // By now the folders are released, so the cleanup can also remove those that are empty.
-            if (published && awaitConfirm) AgentCleanup.Try(() => AgentCleanup.Settle(path, id));
-            else if (recorded && !staged) AgentCleanup.Abandon(path, id);
-            else if (recorded) AgentCleanup.Finish(path, id);
+            // The archive that was checked above is still held.
+            if (recorded && !staged) AgentCleanup.Abandon(path, id);
+            else if (recorded && !published) AgentCleanup.Finish(path, id, archive);
         }
+
+        // Only what is in place now counts as restored. Otherwise the record stays, and Recover finds out what is there.
+        AgentCleanup.Settled? settled = null;
+        var failure = AgentCleanup.Try(() => settled = AgentCleanup.Settle(path, id, archive));
+        if (settled?.Outcome?.Kind != AgentOutcomeKind.Restored)
+            throw new IOException("The restored chat could not be confirmed: " + (failure?.Message ?? "its files were changed meanwhile.")
+                + " The archive was kept. Reframe checks the chat again at its next start.", failure);
+        if (!awaitConfirm && settled.Failure is null) AgentCleanup.Try(() => AgentCleanup.Drop(path, id, settled.RecordDigest));
     }
 
-    /// <summary>The file exists only once it is complete and verified: until then Windows deletes it with this process.</summary>
-    private static void Extract(ZipArchiveEntry entry, HeldFolder stage, string name, AgentMember expected)
+    /// <summary>The complete, verified file, held and still marked for deletion: it goes with its stream unless it is published.</summary>
+    private static FileStream Extract(ZipArchiveEntry entry, HeldFolder stage, string name, AgentMember expected)
     {
-        using var output = HeldFile.CreateNew(Path.Combine(stage.FullPath, name));
-        using var contents = entry.Open();
-        if (!Matches(Transfer(contents, output, expected.Bytes), expected.Sha256))
-            throw new InvalidDataException("The stored history did not match the archive.");
-        output.Flush(flushToDisk: true);
-        HeldFile.Keep(output);
+        var output = HeldFile.CreateNew(Path.Combine(stage.FullPath, name));
+        try
+        {
+            using var contents = entry.Open();
+            if (!Matches(Transfer(contents, output, expected.Bytes), expected.Sha256))
+                throw new InvalidDataException("The stored history did not match the archive.");
+            output.Flush(flushToDisk: true);
+            return output;
+        }
+        catch
+        {
+            output.Dispose();
+            throw;
+        }
     }
 
     private static void VerifyArchive(Stream archive, AgentOperation operation)
