@@ -39,6 +39,11 @@ impl Reading {
     pub fn has_reading(&self) -> bool {
         self.weekly.is_some() || !self.shorts.is_empty()
     }
+
+    /// Whether anything tells how it stands: its figures, or its own refusal.
+    pub fn is_known(&self) -> bool {
+        self.has_reading() || self.used_up
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -127,6 +132,14 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
     }
 }
 
+/// Why nothing can be given to a provider now: `spent`, or that nothing is known of it. None when something can.
+pub fn out(reading: &Reading, now: f64) -> Option<String> {
+    if reading.used_up {
+        return Some(spent(reading, now));
+    }
+    (!reading.has_reading()).then(|| "no current quota reading".to_owned())
+}
+
 /// Why a used-up provider is left out, and until when: "refused for its limit, resets in 35 m".
 pub fn spent(reading: &Reading, now: f64) -> String {
     let why = if reading.refused {
@@ -153,19 +166,19 @@ pub fn seat_status(provider: Option<&Value>, bucket: &str, now: f64) -> SeatStat
         return unknown("no current quota reading");
     }
     let reading = read(provider, bucket);
-    let Some(weekly) = reading.weekly else {
-        return unknown("weekly window not reported");
-    };
-    // A used-up window always blocks, even within 32 hours of a reset.
+    // A used-up window always blocks, even within 32 hours of a reset, and so does a refusal, also without any figure.
     if reading.used_up {
         return SeatStatus {
             eligible: false,
-            weekly: Some(weekly.remaining),
+            weekly: reading.weekly.map(|weekly| weekly.remaining),
             eligible_at: reading.used_up_until,
             note: spent(&reading, now),
             credited: false,
         };
     }
+    let Some(weekly) = reading.weekly else {
+        return unknown("weekly window not reported");
+    };
     let no_floor = weekly
         .resets_at
         .is_some_and(|r| r > now && r - now <= NO_FLOOR_HOURS * 3600.0);
