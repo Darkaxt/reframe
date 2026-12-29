@@ -14,8 +14,10 @@ public sealed partial record SentText(string Text, int Images = 0)
     const char Picture = '\uFFFC';
 
     [GeneratedRegex(@"\[Image\s*#\d+\]")] private static partial Regex ImageMark();
-    // Claude Code: "[Pasted text #1 +3 lines]", without a count for one line. Gemini's client: "+4 lines" for the same text, or "3000 chars".
-    [GeneratedRegex(@"^\[Pastedtext#\d+(?:\+(\d+)lines?|(\d+)chars)?\]$")] private static partial Regex PasteMark();
+    // Claude Code: "[Pasted text #1 +3 lines]", without a count for one line. Gemini's client: "+4 lines" for the same text.
+    [GeneratedRegex(@"^\[Pastedtext#\d+(?:\+(\d+)lines?)?\]$")] private static partial Regex PasteMark();
+    // Gemini's client, for one long line. With its blanks, as only they part the two numbers.
+    [GeneratedRegex(@"^\s*\[Pasted\s+text\s+#\d+\s+(\d+)\s*chars\]\s*$")] private static partial Regex LongLineMark();
 
     readonly string whole = new string(Picture, Images) + Key(Text);
     readonly int breaks = Text.Replace("\r\n", "\n").Count(c => c is '\n' or '\r');
@@ -47,7 +49,7 @@ public sealed partial record SentText(string Text, int Images = 0)
         var shown = Key(look.Text);
         if (look.At == Standing.Cropped)
             return Images == 0 && shown.Length > 0 && whole.EndsWith(shown, StringComparison.Ordinal) && whole.Length - shown.Length is > 0 and var hidden && hidden <= look.HiddenCells;
-        return look.At == Standing.Prompt && whole.Length > 0 && (shown == whole || Collapsed(shown));
+        return look.At == Standing.Prompt && whole.Length > 0 && (shown == whole || Collapsed(shown, look.Text));
     }
 
     /// <summary>Whether what stands in the prompt can only come from it: all of it, or its beginning, as clearing takes the end first.</summary>
@@ -55,17 +57,18 @@ public sealed partial record SentText(string Text, int Images = 0)
     {
         if (look.At == Standing.Cropped) return StandsIn(look);
         var shown = Key(look.Text);
-        return look.At == Standing.Prompt && shown.Length > 0 && (whole.StartsWith(shown, StringComparison.Ordinal) || Collapsed(shown));
+        return look.At == Standing.Prompt && shown.Length > 0 && (whole.StartsWith(shown, StringComparison.Ordinal) || Collapsed(shown, look.Text));
     }
 
     /// <summary>Whether a prompt that a client says it took is this one: pastes can be wrapped in tags of its own, and more can stand
     /// with it.</summary>
     public bool IsIn(string? submitted) => submitted is not null && whole.Length > Images && Key(PastedText.Plain(submitted)).Contains(Key(Text), StringComparison.Ordinal);
 
-    bool Collapsed(string shown)
+    bool Collapsed(string shown, string text)
     {
-        if (Text.Length == 0 || !shown.StartsWith(new string(Picture, Images), StringComparison.Ordinal) || PasteMark().Match(shown[Images..]) is not { Success: true } mark) return false;
-        if (mark.Groups[2].Success) return int.TryParse(mark.Groups[2].Value, out var length) && Math.Abs(length - Text.Length) <= breaks + 2;
+        if (Text.Length == 0) return false;
+        if (Images == 0 && LongLineMark().Match(text) is { Success: true } line) return int.TryParse(line.Groups[1].Value, out var length) && Math.Abs(length - Text.Length) <= breaks + 2;
+        if ( !shown.StartsWith(new string(Picture, Images), StringComparison.Ordinal) || PasteMark().Match(shown[Images..]) is not { Success: true } mark) return false;
         if (!mark.Groups[1].Success) return breaks == 0;
         return int.TryParse(mark.Groups[1].Value, out var lines) && lines - breaks is 0 or 1;
     }
