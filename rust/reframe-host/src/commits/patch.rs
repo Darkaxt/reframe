@@ -178,7 +178,7 @@ fn unquote(text: &[u8]) -> Vec<u8> {
 }
 
 /// The line with each version number replaced; None when it has none. `1.2.3` is one, with what follows it as in `1.2.3-beta.4`.
-/// Other numbers (`41`, `1.2`, `10.0.1.5`) are one only in a line that says so: a number may be a limit, a port or an address.
+/// `v1.2.3.4` is one too, by its `v`. Other numbers (`41`, `1.2`, `10.0.1.5`) are one only in a line that says so: a number may be a limit, a port or an address.
 fn mask(line: &str) -> Option<String> {
     let named = says_version(line);
     let bytes = line.as_bytes();
@@ -205,7 +205,8 @@ fn mask(line: &str) -> Option<String> {
                 break;
             }
         }
-        if parts == 3 && matches!(bytes.get(at), Some(b'-' | b'+')) {
+        let version = parts == 3 || parts == 4 && v;
+        if version && matches!(bytes.get(at), Some(b'-' | b'+')) {
             while bytes
                 .get(at)
                 .is_some_and(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'+' | b'.'))
@@ -213,7 +214,7 @@ fn mask(line: &str) -> Option<String> {
                 at += 1;
             }
         }
-        if parts == 3 || named {
+        if version || named {
             found = true;
             out.push(0);
         } else {
@@ -253,6 +254,9 @@ mod tests {
             ("versionCode = 99", "versionCode = 100"),
             ("rust-version = \"1.80\"", "rust-version = \"1.92\""),
             ("tool: v1.2.3", "tool: v2.0.0"),
+            ("tool: v0.11.0.265", "tool: v0.11.0.266"),
+            ("tool: v0.11.0-fork.264", "tool: v0.11.0.265"),
+            ("tool: v0.11.0.265-rc.1", "tool: v0.11.0.265"),
         ] {
             assert!(only_version(old, new), "{old}");
         }
@@ -260,6 +264,7 @@ mod tests {
             ("let limit = 1.5;", "let limit = 2.5;"),
             ("port = 41", "port = 42"),
             ("host = 127.0.0.1", "host = 0.0.0.0"),
+            ("dev10.0.0.1", "dev10.0.0.2"),
             ("conversion = 10", "conversion = 20"),
             ("version = \"1.2.3\"", "release = \"1.2.4\""),
             ("version = read(1.2.3)", "version = write(1.2.4)"),
