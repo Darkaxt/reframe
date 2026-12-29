@@ -32,4 +32,16 @@ public class SubmittedPromptTests
         Assert.False(SubmittedPrompt.IsUsers("something else", wake, wake.At.AddSeconds(-1)));
         Assert.False(SubmittedPrompt.IsUsers("something else", wake, wake.At.AddSeconds(2)));
     }
+
+    [Fact]
+    public void Pasted_content_wrapper_is_unwrapped_before_deciding()
+    {
+        var wake = new Wakeup(Now.AddMinutes(20), "look again", "check the run ");
+        var wrappedReframe = "<pasted_content id=\"d8d8\">\n[message from the Reframe thread \"A\"; it needs no answer]\nhello\n</pasted_content id=\"d8d8\">";
+        var wrappedWake = "<pasted_content id=\"a1b2\">\ncheck the run\n</pasted_content id=\"a1b2\">";
+        var wrappedUser = "<pasted_content id=\"c3d4\">\ngo on with the tests\n</pasted_content id=\"c3d4\">";
+        Assert.False(SubmittedPrompt.IsUsers(wrappedReframe, null, Now));
+        Assert.False(SubmittedPrompt.IsUsers(wrappedWake, wake, Now));
+        Assert.True(SubmittedPrompt.IsUsers(wrappedUser, wake, Now));
+    }
 }
