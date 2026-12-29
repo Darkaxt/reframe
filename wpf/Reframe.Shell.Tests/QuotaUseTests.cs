@@ -362,6 +362,60 @@ public class QuotaUseTests
         var t1Row = table.Rows.Single(r => r.Key == "t1");
         Assert.Equal(allRow.Cells[1].Level, t1Row.Cells[1].Level);
     }
+
+    [Fact]
+    public void WeekWindow_without_window_caps_at_168_and_drops_extra_oldest_hour()
+    {
+        const long from = 1798416000;
+        const long to = from + 169 * 3600L;
+        var json = new JsonObject
+        {
+            ["from"] = from, ["to"] = to, ["filling"] = false, ["updatedAt"] = to, ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude", ["window"] = null, ["resets"] = new JsonArray(), ["unknownModels"] = new JsonArray(),
+                ["threads"] = new JsonObject { ["t1"] = new JsonObject { ["name"] = "OldestOnly", ["sessionId"] = "s1", ["gone"] = false } },
+                ["cells"] = new JsonArray(new JsonObject
+                {
+                    ["hour"] = from, ["thread"] = "t1", ["model"] = "claude-opus-4-1",
+                    ["requests"] = 1, ["input"] = 100, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 5.0, ["percent"] = null,
+                }),
+            }),
+        };
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.WeekWindow, QuotaGrouping.Thread, Utc);
+        Assert.Equal(168, table.Columns.Count);
+        Assert.Empty(table.Rows);
+    }
+
+    [Theory]
+    [InlineData(0.4, ">0%", "estimated more than 0% of weekly quota", "Estimated more than 0% of weekly quota")]
+    [InlineData(1.6, "≥1%", "estimated at least 1% of weekly quota", "Estimated at least 1% of weekly quota")]
+    [InlineData(12.0, "≥12%", "estimated at least 12% of weekly quota", "Estimated at least 12% of weekly quota")]
+    [InlineData(0.0, "200", "200 tokens", "No quota reading for this hour")]
+    public void Partial_lower_bound_formats_label_accessible_name_and_tooltip(double knownPercent, string expectedLabel,
+        string expectedAccessible, string expectedTooltip)
+    {
+        const long from = 1798416000;
+        const long to = from + 3600L;
+        // One hour with both a known-percent slice and an uncovered slice -> partial cell and partial total.
+        var json = new JsonObject
+        {
+            ["from"] = from, ["to"] = to, ["filling"] = false, ["updatedAt"] = to, ["missing"] = new JsonArray(),
+            ["providers"] = new JsonArray(new JsonObject
+            {
+                ["id"] = "claude", ["window"] = null, ["resets"] = new JsonArray(), ["unknownModels"] = new JsonArray(),
+                ["threads"] = new JsonObject { ["t1"] = new JsonObject { ["name"] = "Mixed", ["sessionId"] = "s1", ["gone"] = false } },
+                ["cells"] = new JsonArray(
+                    new JsonObject { ["hour"] = from, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 1, ["input"] = 100, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 5.0, ["percent"] = knownPercent },
+                    new JsonObject { ["hour"] = from, ["thread"] = "t1", ["model"] = "claude-opus-4-1", ["requests"] = 1, ["input"] = 100, ["cached"] = 0, ["written"] = 0, ["output"] = 0, ["units"] = 5.0, ["percent"] = null }),
+            }),
+        };
+        var table = QuotaUse.BuildTable(QuotaUsageData.Parse(json), "claude", QuotaRange.Hours24, QuotaGrouping.Thread, Utc);
+        var row = table.Rows[1];
+        Assert.Equal(expectedLabel, row.QuotaLabel);
+        Assert.Contains(expectedAccessible, row.AccessibleName);
+        Assert.Contains(expectedTooltip, QuotaUse.CellTooltip(table, row, 0));
+    }
 }
 
 [Collection("theme")]

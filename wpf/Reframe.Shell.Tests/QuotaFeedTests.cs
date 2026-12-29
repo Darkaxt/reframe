@@ -126,6 +126,15 @@ public class QuotaFeedTests
         // No weekly window: still pending.
         Assert.False(Quota.Spent(announced, [announced], [], now));
         Assert.Equal(announced.ExpectedAt, Quota.PendingReset([announced], [], now));
+
+        // Inferred window start in the future (published 22:00, expected 00:00, now 23:30, start 00:00): still pending (#904).
+        const double expectedMidnight = 1798502400_000d;
+        var pub22 = expectedMidnight - 2 * hour;
+        var at2330 = expectedMidnight - 0.5 * hour;
+        var announcedMidnight = announced with { PublishedAt = pub22, ExpectedAt = expectedMidnight };
+        QuotaWindow[] futureStartWindow = [new("codex:10080", 10080, 0, expectedMidnight + week)];
+        Assert.False(Quota.Spent(announcedMidnight, [announcedMidnight], futureStartWindow, at2330));
+        Assert.Equal(expectedMidnight, Quota.PendingReset([announcedMidnight], futureStartWindow, at2330));
     }
 
     [Fact]
