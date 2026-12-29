@@ -182,6 +182,30 @@ public sealed class HostServices
         }
     }
 
+    /// <summary>The same for the conversations of a batch: <see cref="CapturesAtOnce"/> at a time, as the host reads for others too,
+    /// each at most <paramref name="each"/> and all at most <paramref name="all"/>. What is not read is told to
+    /// <paramref name="log"/>, those left when the time is up in one line.</summary>
+    public async Task CaptureUseAsync(IEnumerable<string> sessionIds, TimeSpan each, TimeSpan all, Action<string> log)
+    {
+        var left = new System.Collections.Concurrent.ConcurrentQueue<string>(sessionIds.Where(id => id.Length > 0).Distinct());
+        if (left.IsEmpty) return;
+        if (connection.Welcome.Services.GetValueOrDefault("overview") < 2)
+        {
+            log($"the last use of {left.Count} chat(s) was not read before they go: the host does not offer it");
+            return;
+        }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        async Task ReadAsync()
+        {
+            while (all - clock.Elapsed is var time && time > TimeSpan.Zero && left.TryDequeue(out var id))
+                if (await CaptureUseAsync(id, time < each ? time : each) is { } failure) log($"the last use of {id} was not read before it goes: {failure}");
+        }
+        await Task.WhenAll(Enumerable.Range(0, CapturesAtOnce).Select(_ => ReadAsync()));
+        if (!left.IsEmpty) log($"the last use of {left.Count} more chat(s) was not read before they go: the time was up");
+    }
+
+    public const int CapturesAtOnce = 4;
+
     sealed class HostOverviewSource(HostConnection connection) : IOverviewSource
     {
         public int Version => connection.Welcome.Services.GetValueOrDefault("overview");

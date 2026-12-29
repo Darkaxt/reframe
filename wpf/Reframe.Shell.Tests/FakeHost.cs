@@ -37,6 +37,22 @@ sealed class FakeHost : IAsyncDisposable
     public int Overview { get; set; }
     public JsonObject? Captured { get; set; } = new() { ["saved"] = true };
 
+    /// <summary>How long a capture takes (then they run side by side), and the most that ran at once.</summary>
+    public TimeSpan CaptureTime { get; set; }
+    public int MostCaptures { get; private set; }
+    int captures;
+    readonly SemaphoreSlim capturedSend = new(1, 1);
+
+    async Task CaptureAsync(Stream pipe, int id)
+    {
+        await Task.Delay(CaptureTime);
+        lock (capturedSend) captures--;
+        await capturedSend.WaitAsync();
+        try { await SendAsync(pipe, Ok(id, Captured!.DeepClone())); }
+        catch (Exception e) when (e is IOException or ObjectDisposedException) { }
+        finally { capturedSend.Release(); }
+    }
+
     readonly string token;
 
     /// <param name="profileDir">A profile whose token is there already (a host the shell starts); by default a new
@@ -151,6 +167,12 @@ sealed class FakeHost : IAsyncDisposable
                 var id = (int)request["id"]!;
                 var key = $"{request["service"]}.{request["method"]}";
                 if (key == "overview.capture" && Captured is null) break;
+                if (key == "overview.capture" && CaptureTime > TimeSpan.Zero)
+                {
+                    lock (capturedSend) MostCaptures = Math.Max(MostCaptures, ++captures);
+                    _ = CaptureAsync(pipe, id);
+                    break;
+                }
                 JsonObject answer = key switch
                 {
                     "sessions.list" => Ok(id, new JsonObject

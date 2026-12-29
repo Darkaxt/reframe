@@ -97,6 +97,42 @@ public class ShellCoreTests
     }
 
     [Fact]
+    public async Task Many_conversations_are_read_four_at_a_time_and_a_silent_host_ends_in_time()
+    {
+        var ids = Enumerable.Range(0, 80).Select(n => $"c{n}").ToList();
+        await using (var host = new FakeHost { Overview = 2, CaptureTime = TimeSpan.FromMilliseconds(20) })
+        {
+            await using var connection = await AttachAsync(host);
+            var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            await new HostServices(connection).CaptureUseAsync(ids, Wait, Wait * 6, log.Enqueue);
+            Assert.Empty(log);
+            Assert.Equal(4, host.MostCaptures);
+            Assert.Equal(ids.Order(), host.Requests.Select(r => (string)r["params"]!["sessionId"]!).Order());
+        }
+        await using (var host = new FakeHost { Overview = 2, Captured = null })
+        {
+            await using var connection = await AttachAsync(host);
+            var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await new HostServices(connection).CaptureUseAsync(ids, TimeSpan.FromMilliseconds(200), TimeSpan.FromMilliseconds(500), log.Enqueue);
+            Assert.InRange(clock.Elapsed, TimeSpan.FromMilliseconds(400), TimeSpan.FromSeconds(10));
+            // Each one asked for and not read, and one line for the rest.
+            var asked = log.Count - 1;
+            Assert.InRange(asked, 4, 16);
+            Assert.InRange(host.Requests.Count, 1, asked);
+            Assert.Equal($"the last use of {80 - asked} more chat(s) was not read before they go: the time was up", log.Last());
+        }
+        await using (var host = new FakeHost { Overview = 1 })
+        {
+            await using var connection = await AttachAsync(host);
+            var log = new List<string>();
+            await new HostServices(connection).CaptureUseAsync(ids, Wait, Wait, log.Add);
+            Assert.Contains("80 chat(s)", Assert.Single(log));
+            Assert.Empty(host.Requests);
+        }
+    }
+
+    [Fact]
     public async Task Refuses_to_attach_while_reframe_is_attached_unless_taking_over()
     {
         await using var host = new FakeHost();

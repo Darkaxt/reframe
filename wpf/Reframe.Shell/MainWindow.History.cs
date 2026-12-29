@@ -247,7 +247,10 @@ public partial class MainWindow
             }
             ui?.Phase($"{(operation == "archive" ? "Archiving" : "Deleting")} {(confirmed.Count == 1 ? $"“{LabelOfRecord(confirmed[0].Record)}”" : $"{confirmed.Count} chats")}…"
                 + (operation == "archive" ? " Each chat gets a verified ZIP first." : ""));
-            await CaptureUseAsync(confirmed);
+            // The chats' last use goes into the quota's record before their files are gone.
+            if (services is { } host)
+                await host.CaptureUseAsync(confirmed.Select(t => t.Record.ClaudeSessionId), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60),
+                    line => System.Diagnostics.Trace.WriteLine($"history: {line}"));
             var changed = false;
             foreach (var target in recordOnly)
             {
@@ -319,18 +322,6 @@ public partial class MainWindow
         {
             foreach (var target in locked) shell.HistoryBusy.Remove(target.Record.ClaudeSessionId);
         }
-    }
-
-    /// <summary>The chats' last use goes into the quota's record (<c>overview.capture</c>) before their files are gone. What cannot be
-    /// read within the time is only logged.</summary>
-    async Task CaptureUseAsync(IEnumerable<ChatTarget> targets)
-    {
-        if (services is not { } host) return;
-        await Task.WhenAll(targets.Where(t => t.Record.ClaudeSessionId.Length > 0).Select(async t =>
-        {
-            if (await host.CaptureUseAsync(t.Record.ClaudeSessionId, TimeSpan.FromSeconds(10)) is { } failure)
-                System.Diagnostics.Trace.WriteLine($"history: the last use of {t.Record.ClaudeSessionId} was not read before it goes: {failure}");
-        }));
     }
 
     // ---------- the selected chats ----------
