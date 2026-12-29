@@ -392,8 +392,8 @@ impl Tracker {
         }
         let main = payload["agent_id"].as_str().is_none_or(str::is_empty);
         let update = match event {
-            // A turn that no prompt told of: one that a Stop hook of the user's kept going.
-            "PreToolUse" if main && self.status == Status::Idle => {
+            // A turn that no prompt told of: one that a Stop hook of the user's kept going. Not a call from before the turn's end.
+            "PreToolUse" if main && self.status == Status::Idle && at >= self.heard_at => {
                 self.heard_at = at;
                 self.set(Status::Busy).then(|| self.update(None))
             }

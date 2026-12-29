@@ -293,7 +293,7 @@ sealed partial class ShellController
             WakeupStatusChanged(changed.SessionId);
             _ = ConfirmChatAsync(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);
-            if (changed.Notify is "done" or "waiting") Notify(changed.SessionId, changed.Notify);
+            NoticeStatusChanged(changed);
             if (TurnEnd.Ended(before, changed)) _ = SyncModelAsync(changed.SessionId);
             RefreshTray();
         });
@@ -304,6 +304,8 @@ sealed partial class ShellController
             {
                 HostStatus[listed.SessionId] = listed;
                 TurnFailureChanged(listed);
+                // What was announced meanwhile is not shown late, but a thread that went on meanwhile is not done.
+                NoticeStatusChanged(listed with { Notify = null });
                 BackgroundStatusChanged(listed.SessionId);
                 WakeupStatusChanged(listed.SessionId);
             }
@@ -745,26 +747,6 @@ sealed partial class ShellController
     }
 
     // ---------- notifications ----------
-
-    /// <summary>notify: a session is done or needs the user. A toast unless the user looks at its tile; waiting where
-    /// nobody looks, its window's taskbar button flashes too.</summary>
-    void Notify(string sessionId, string kind)
-    {
-        if (Fixture is not null) return;
-        var owner = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId));
-        var attentive = owner is not null && windows.TryGetValue(owner.Id, out var shown) && shown.Attentive;
-        var disabled = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Notifications.DisableVariable));
-        var decision = Notifications.Decide(State, sessionId, kind, attentive, disabled);
-        if (decision.Flash && owner is not null) windows.GetValueOrDefault(owner.Id)?.Flash();
-        if (!decision.Toast)
-        {
-            System.Diagnostics.Trace.WriteLine($"notification skipped: {sessionId} {kind} ({decision.Skipped})");
-            return;
-        }
-        var record = State.Sessions[sessionId];
-        var (title, body) = Notifications.ToastText(kind, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), TurnFailureOf(sessionId)?.Text);
-        toasts?.Show(sessionId, title, body);
-    }
 
     /// <summary>focusFromNotification: the clicked toast's session comes up in its window; one in no window any more
     /// brings the windows up instead.</summary>

@@ -13,6 +13,8 @@ use crate::files::Files;
 use crate::mirror::Mirror;
 use crate::running::Running;
 
+mod tool_calls;
+
 struct Thread {
     host: Host,
     told: UnboundedReceiver<Input>,

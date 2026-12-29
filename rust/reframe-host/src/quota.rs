@@ -77,15 +77,28 @@ pub fn providers(reading: &Value) -> &[Value] {
     root["providers"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
-/// The reading as it is now, from the profile's quota.json; a failed Codex read is an error, not low quota.
+/// The reading as it is now, from the profile's quota.json; a failed Codex read is an error, not low quota, unless ChatGPT is
+/// known to be signed out ([`usable`]).
 pub fn live(tasks: &Tasks) -> Result<Value, String> {
     let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
-    usage::require_codex(usage::quota(
+    let answer = usage::quota(
         &usage::file_in(profile),
         Some(std::path::Path::new(usage::COORDINATOR_INBOX)),
         &usage::now,
         || usage::read_codex(usage::CODEX_TIMEOUT),
-    ))
+    );
+    usable(profile, answer)
+}
+
+/// A reading with its providers' lost sign-ins marked. A Codex read that failed while ChatGPT is signed out says nothing
+/// new: that seat is out, and the others keep their figures. Any other failure, and a store that cannot be used, is an error.
+fn usable(profile: &std::path::Path, answer: Value) -> Result<Value, String> {
+    let answer = crate::sign_in::marked(profile, answer);
+    let signed_out = find_provider(providers(&answer), "codex").is_some_and(|codex| codex["signedOut"] == true);
+    if signed_out && answer["storeError"].is_null() {
+        return Ok(answer);
+    }
+    usage::require_codex(answer)
 }
 
 /// Finds a provider object by its `id` in `providers`.
@@ -281,5 +294,92 @@ pub fn format_duration(seconds: f64) -> String {
         format!("{} h", (secs / 3600.0).round() as i64)
     } else {
         format!("{} d", (secs / 86_400.0).round() as i64)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+    use crate::audit;
+
+    struct Folder(std::path::PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What `usage::quota` answers when the Codex read failed and Claude has a figure.
+    fn failed_read() -> Value {
+        json!({ "codexError": "not signed in", "providers": [
+            { "id": "codex", "state": "unavailable", "windows": [] },
+            { "id": "claude", "state": "available", "windows": [{ "bucket": "claude", "status": "current",
+                "windowMinutes": 10_080, "remainingPercent": 56.0, "resetsAt": 200_000.0 }] },
+        ] })
+    }
+
+    // #976
+    #[test]
+    fn a_signed_out_chatgpt_leaves_the_other_seat_for_a_request_and_for_wait() {
+        let folder = Folder(std::env::temp_dir().join(format!("reframe-quota-{}", crate::files::random_hex(8))));
+        std::fs::create_dir_all(folder.0.join("tasks")).unwrap();
+        let threads = |signed_out: Value, auditor: Value| {
+            let list = json!({ "signedOut": signed_out, "threads": [
+                { "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null }, auditor] });
+            std::fs::write(folder.0.join("threads.json"), list.to_string()).unwrap();
+        };
+        let mut auditor = json!({ "id": "a1", "name": "Reframe Auditor", "provider": "openai", "openedBy": "m1",
+            "model": "gpt-6.3-astra", "effort": "high" });
+        let manager = Tasks {
+            dir: folder.0.join("tasks"),
+            session_id: "m1".into(),
+        };
+        let brief = folder.0.join("brief.md");
+        std::fs::write(&brief, "Audit it.").unwrap();
+        let ask = json!({ "project": "Reframe", "head": "abc1234", "base": "0001111", "brief_file": brief,
+            "request": "Fix it", "reference": "none" });
+        let mut sent: Vec<Value> = Vec::new();
+        let mut post = |body: &[u8]| {
+            sent.push(serde_json::from_slice(body).unwrap());
+            true
+        };
+
+        // The audit runs on ChatGPT when its sign-in is lost.
+        threads(json!([]), auditor.clone());
+        let mut works = || {
+            let mut reading = failed_read();
+            reading["codexError"].take();
+            reading["providers"][0] = json!({ "id": "codex", "state": "available", "windows": [{ "bucket": "codex",
+                "status": "current", "windowMinutes": 10_080, "remainingPercent": 90.0, "resetsAt": 200_000.0 }] });
+            usable(&folder.0, reading)
+        };
+        let first = audit::request(&manager, &ask, None, &mut works, &mut post, 1_000).unwrap();
+        assert!(first.starts_with("wake"), "{first}");
+        auditor["turnError"] = json!({ "text": "Not authenticated", "signIn": true, "at": 1_100 });
+        let mut reads = || usable(&folder.0, failed_read());
+
+        // Not known to be signed out: a failed read stays an error, and nothing is sent.
+        threads(json!([]), auditor.clone());
+        let mut none = |_: &[u8]| -> bool { panic!("sent") };
+        let why = audit::request(&manager, &ask, None, &mut reads, &mut none, 2_000).unwrap_err();
+        assert!(why.contains("not signed in"), "{why}");
+
+        threads(json!(["openai"]), auditor);
+        let status = json!({ "project": "Reframe", "status": true, "wait": true });
+        let (answer, _) = audit::wait_status(&manager, &status, &|| false, &mut reads, 2_000).unwrap();
+        assert!(answer.contains("can take the audit (56% weekly left)"), "{answer}");
+        let second = audit::request(&manager, &ask, None, &mut reads, &mut post, 2_000).unwrap();
+        assert!(
+            second.starts_with("launch") && second.contains("signed out"),
+            "{second}"
+        );
+        assert_eq!(sent.last().unwrap()["provider"], "claude");
+
+        let mut unusable = failed_read();
+        unusable["storeError"] = json!("the store could not be read");
+        assert!(usable(&folder.0, unusable).is_err());
     }
 }

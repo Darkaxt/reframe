@@ -259,7 +259,7 @@ async fn serve(
     if event == PRE_TOOL_USE_EVENT {
         if let Some(answer) = deleteguard::check(&session_id, &payload) {
             reply_with(&mut stream, 200, &answer.to_string()).await;
-            return None;
+            return tool_call(session_id, &payload, at_ms);
         }
         recall.note_command(&session_id, &payload);
         commits.saw(&session_id, &event, &payload);
@@ -279,7 +279,7 @@ async fn serve(
                 .give(&session_id, &event, &payload, Some(answer))
                 .unwrap_or_default();
             reply_with(&mut stream, 200, &answer.to_string()).await;
-            None
+            tool_call(session_id, &payload, at_ms)
         }
         Some(cron::Answer::HandOff { reply, to }) => {
             reply_with(&mut stream, 200, &reply.to_string()).await;
@@ -318,6 +318,19 @@ async fn serve(
             })
         }
     }
+}
+
+/// An answered tool call as the status event it still is: it shows that the thread works, also when no prompt told of the turn
+/// (a Stop hook of the user's kept it going). Without the call itself, which may be long; none for a helper's.
+fn tool_call(session_id: String, payload: &Value, at_ms: i64) -> Option<HookMessage> {
+    let main = payload["agent_id"].as_str().is_none_or(str::is_empty);
+    main.then(|| HookMessage {
+        session_id,
+        event: PRE_TOOL_USE_EVENT.into(),
+        payload: json!({ "session_id": payload["session_id"] }),
+        heard: 0,
+        at_ms,
+    })
 }
 
 /// Answers a Stop that may have the thread go on: with the stage reminder, or with the note on commits.
@@ -712,6 +725,7 @@ mod tests {
         let answer = send(post("s1", "PreToolUse", create)).await;
         assert!(answer.contains(r#"\nCheck""#), "{answer}");
         assert!(answer.contains(r#""durable":true"#), "{answer}");
+        assert_eq!(rx.recv().await.unwrap().event, PRE_TOOL_USE_EVENT);
         let fired = json!({ "prompt": format!("{}s1]\nCheck", cron::TAG_START) }).to_string();
         let answer = send(post("s2", "UserPromptSubmit", &fired)).await;
         assert!(answer.contains(r#""decision":"block""#), "{answer}");
