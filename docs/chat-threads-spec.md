@@ -12,7 +12,10 @@ The owner, 29 December 2026:
 (with a picture of a thread that waits for its background commands: the chat view shows none of them, and the tile's header says
 "Background: WATCHDOG_ID=42907bac sh -c")
 
-Original: none for these requests. They touch rows D9 and H13 of [the parity list](chat-view-parity.md), which stay with their parts.
+> Another thing I detected is that when I use the terminal, the image is pasted as an image and renders as such in the chat view, but
+> in the chat input it is pasted as a path instead
+
+Original: none for these requests. They touch rows C8, D9, E2, H13 and I6 of [the parity list](chat-view-parity.md), which stay with their parts.
 
 ## T: the threads at work, above the message box
 
@@ -77,6 +80,25 @@ pastes, so it no longer knows them.
   and indexes. One function per language. Each place is listed as changed or with why it needs nothing.
 - P6 The stored transcript is not changed.
 
+## A: images in the message box
+
+Claude Code makes an image of a pasted path only when the paste holds nothing else. The message box puts the path into the text and sends
+all of it as one paste, so the agent gets a path to read instead of the image.
+
+- A1 An image added to the message box by paste, drop or the button shows as a small picture above the text, with its name, a remove button and
+  the larger picture on click. Its path is not in the text. Several stay in the order they were added; the keyboard reaches each.
+- A2 Sent, it reaches the agent as an image, as from the terminal: Claude Code shows "[Image #1]", the message in the chat view shows the
+  picture. The images go first, each as a paste of its own, then the text, then Enter once.
+- A3 Enter comes only when every image was taken over. One that was not (missing, too large, not an image after all) is said by name,
+  and nothing is sent; the message stays in the box with its images, and the thread's prompt is left empty.
+- A4 A message may be only images. Other files stay paths in the text, as now; so do images in the client or place that takes none (Gemini and WSL as far as
+  theirs do, with what was found out written down), and then the picture above the text says "sent as a path".
+- A5 The images belong to the draft: kept through a change of thread, another window, a restart and a failed send, and back with the message when
+  it is recalled with Up. One whose file is gone says so, as R5.3. Drafts from before, with paths in the text, stay readable.
+- A6 A message that was sent is recognized in the transcript as before and is never sent twice.
+- A7 Every way a message of yours leaves the chat view: sending, a send that waits, recall and send again, edit and fork; and the new
+  session box and the message to all threads, if they take images.
+
 ## Parts
 
 | Part | Files | Interface |
@@ -84,6 +106,7 @@ pastes, so it no longer knows them.
 | T | new `ChatView.Threads.cs`, new core file for order, text and limits, `ChatThread.cs`, `MainWindow.Chat.cs`, one line each in `ChatView.cs` | `ChatThread` gets one function that gives the threads at work and one action that shows a thread |
 | B, data | the host (it already follows background tasks for the commit record), a new core file, `ShellController.Background.cs`, `BackgroundWork.cs` | `RunningWork(Id, Kind, Name, Command, Since, Until, OutputPath)`; the shell gives a thread's list and says when it changed |
 | B, view | `ChatView.Threads.cs`, `ChatView.Side.cs`, `ChatThread.cs` (one function that gives the list) | uses `RunningWork` |
+| A | `ChatView.Composer.cs`, a new file for the pictures, `ChatDraft*.cs`, `ShellController.Chat.cs` | the draft holds text and a list of images |
 | P, and B9 | `InjectedMessage.cs`, `PromptHistory.cs`, a new core file for the pasted block, `ChatView.Turns.cs`, `ChatView.Cards.cs`, the host's readers | `PastedText.Split(text)` gives the pieces: your words, or a pasted block |
 
 ## Review focus
@@ -91,5 +114,6 @@ pastes, so it no longer knows them.
 - A thread that ends, is renamed or moved while its line is shown or clicked.
 - A manager with 20 threads below it, and a transcript of several hundred MB.
 - A message of Reframe's that itself quotes a `<pasted_content>` block.
+- Two large images and a long text sent at once to a slow client; a key of the user's in the terminal between the image and the Enter.
 - A pasted block typed together with words before and after it, and two blocks in one message.
 - Threads deleted or kept because "you wrote in it" was decided from wrapped text.
