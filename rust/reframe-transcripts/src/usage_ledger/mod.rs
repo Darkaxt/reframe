@@ -261,10 +261,7 @@ impl UsageLedger {
         let boundaries = readings.all_boundaries(now_sec);
         let (delta, read_error, _) =
             self.scan_sessions(&cfg, &base, &[session_id.to_owned()], &boundaries, threads, now_ms);
-        let save_res = self.commit_delta(&cfg, delta, now_sec);
-        if let Err(err) = save_res {
-            return Err(err);
-        }
+        self.commit_delta(&cfg, delta, now_sec)?;
         if let Some(err) = read_error {
             return Err(err);
         }
