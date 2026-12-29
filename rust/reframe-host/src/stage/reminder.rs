@@ -467,6 +467,7 @@ mod tests {
 
         // Answered, never passed on.
         post("PreToolUse", ran("git commit -m next")).await;
+        assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
         commit(&repo, &[]);
         drop(send("Stop", json!({})).await);
         let passed_on = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();
@@ -474,6 +475,7 @@ mod tests {
 
         handle(&profile.0, "first", &json!({"next":"Later"}), &gh).unwrap();
         post("PreToolUse", ran("git commit -m next")).await;
+        assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
         commit(&repo, &[]);
         assert!(post("Stop", json!({})).await.contains("update_stage"));
         let passed_on = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();

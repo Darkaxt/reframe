@@ -21,7 +21,7 @@ const MISSED_START: &str = "The following one-shot scheduled task";
 /// What the hook server answers a hook with.
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    /// The hook's answer; nothing else is told.
+    /// The hook's answer.
     Reply(Value),
     /// The prompt blocked in this thread and what goes to which thread instead: (thread, prompt).
     HandOff { reply: Value, to: Vec<(String, String)> },

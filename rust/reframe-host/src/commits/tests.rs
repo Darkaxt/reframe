@@ -614,6 +614,7 @@ async fn a_note_ready_after_the_last_stop_comes_with_the_next_prompt_also_of_ano
         let mut port = hooks(Arc::clone(&host.commits)).await.unwrap();
         let call = call_of("1", &format!("cd {} && git commit -m x", repo.text()));
         post(port, "PreToolUse", call.clone()).await;
+        assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
         repo.write("a.rs", "1\n");
         repo.commit("x");
         // Its measurement goes on until after the turn's only Stop.
@@ -658,6 +659,12 @@ async fn the_hooks_carry_the_note_within_the_turn() {
         repo.commit("x");
     };
     assert!(post("PreToolUse", call.clone()).await.ends_with("{}"));
+    let told = rx.recv().await.unwrap();
+    assert_eq!(
+        told.payload,
+        json!({ "session_id": null }),
+        "that it works, not the call"
+    );
     commit();
     post("PostToolUse", call.clone()).await;
     let mut answer = String::new();
@@ -669,11 +676,12 @@ async fn the_hooks_carry_the_note_within_the_turn() {
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
     assert!(answer.contains(r#""hookEventName":"PostToolUseFailure""#), "{answer}");
-    assert!(rx.try_recv().is_err(), "calls are not told to reframe");
+    assert!(rx.try_recv().is_err(), "nor are what calls gave");
 
     // The last hook of a turn: it goes on, so it is no stop for reframe.
     git(&repo.0, &["switch", "-qc", "topic"]);
     post("PreToolUse", call.clone()).await;
+    assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
     commit();
     post("PostToolUse", call).await;
     let mut passed_on = String::new();
