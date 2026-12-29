@@ -374,7 +374,7 @@ sealed partial class ShellController
             Hold(message with { Wake = resume });
             return run;
         }
-        pendingRuns[task.Id] = run;
+        pendingRuns[run.Task.Id] = run;
         return run;
     }
 
