@@ -398,7 +398,7 @@ pub fn mark_read(tasks: &Tasks, receipt: &Value) -> std::io::Result<()> {
 }
 
 /// `request_audit` with status: the project's last request, its latest verdict with the whole report, and the last
-/// authorized commit. With `wait`, it watches the ledger (where a verdict names its report file) until a verdict this
+/// authorized commit. With `wait` (how long at most), it watches the ledger (where a verdict names its report file) until a verdict this
 /// manager was not given yet comes, or `limit` passes; a request that went to no auditor is not waited for. A verdict
 /// given here comes with its read receipt, written once the answer is out (`mark_read`), so the next wait is for the
 /// next round's.
@@ -406,13 +406,13 @@ fn status(
     dir: &Path,
     project: &str,
     manager: &str,
-    wait: bool,
-    limit: std::time::Duration,
+    wait: Option<std::time::Duration>,
     cancelled: &dyn Fn() -> bool,
     quota: &mut dyn FnMut() -> Result<Value, String>,
     now_ms: i64,
 ) -> (String, Option<Value>) {
     let start = std::time::Instant::now();
+    let (wait, limit) = (wait.is_some(), wait.unwrap_or_default());
     loop {
         let entries = match read_ledger(dir) {
             Ok(entries) => entries,
@@ -534,8 +534,7 @@ pub fn wait_status(
         &dir,
         project,
         &tasks.session_id,
-        true,
-        WAIT_LIMIT,
+        Some(WAIT_LIMIT),
         cancelled,
         quota,
         now_ms,
@@ -709,8 +708,7 @@ pub fn request(
             &dir,
             project,
             &tasks.session_id,
-            wait,
-            WAIT_LIMIT,
+            wait.then_some(WAIT_LIMIT),
             &|| false,
             quota,
             now_ms,

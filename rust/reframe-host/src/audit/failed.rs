@@ -117,7 +117,7 @@ mod tests {
             Duration::from_secs(3_600)
         };
         let mut quota = || Ok(quota_of(80.0, claude));
-        let (answer, receipt) = status(&folder.0, "Reframe", "m1", true, limit, &|| false, &mut quota, 5_000);
+        let (answer, receipt) = status(&folder.0, "Reframe", "m1", Some(limit), &|| false, &mut quota, 5_000);
         assert_eq!(receipt, None, "no verdict was given");
         serde_json::from_str(&answer).unwrap()
     }
