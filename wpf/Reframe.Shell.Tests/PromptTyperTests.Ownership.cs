@@ -71,7 +71,7 @@ public partial class PromptTyperTests
         foreach (var hides in new Action<Client, bool>[] { (c, on) => c.Blind = on, (c, on) => c.Update = on, (c, on) => c.Dialog = on })
         {
             var looks = 0;
-            var client = new Client(gemini: false) { OnEnter = c =>
+            var client = new Client(gemini: false) { Waits = true, OnEnter = c =>
             {
                 c.OnEnter = null;
                 c.OnLook = now => hides(now, ++looks == 1);
@@ -79,7 +79,7 @@ public partial class PromptTyperTests
             Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on."));
             Assert.Equal((2, 1), (client.Enters, client.Sent.Count));
         }
-        var drawn = new Client(gemini: false) { OnPaste = c => c.OnLook = now =>
+        var drawn = new Client(gemini: false) { Waits = true, OnPaste = c => c.OnLook = now =>
         {
             Shows("Go")(now);
             now.OnLook = later => (later.Prompt, later.OnLook) = ("Go on.", null);

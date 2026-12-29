@@ -178,6 +178,8 @@ public partial class PromptTyperTests
         public Action<Client>? OnPaste, OnEnter, OnLook;
         /// <summary>How long a text stands there before its Enter is repeated.</summary>
         public TimeSpan Again = TimeSpan.FromSeconds(0.05);
+        /// <summary>Its waits are not to end by themselves: the test ends them, however slow the computer is.</summary>
+        public bool Waits;
         /// <summary>What the paste becomes.</summary>
         public Func<string, string> Draws = text => text;
         public int Elsewhere;
@@ -243,7 +245,7 @@ public partial class PromptTyperTests
             _ => (Limit, Noted) = (MenuLimits, Noted + 1),
             new SendCheck(() => Limit > DateTimeOffset.Now ? Limit : null, () => SignedOut, () => Wanted() ? null : "it is not wanted any more"), () => Process, (_, now) => Records.Add(now))
         {
-            Patience = TimeSpan.FromSeconds(Late > 0 ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = Again,
+            Patience = TimeSpan.FromSeconds(Late > 0 || Waits ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = Again,
         };
 
         /// <summary>As the shell types; null: not even pasted.</summary>
@@ -520,12 +522,17 @@ public partial class PromptTyperTests
         Assert.Equal((1, true, false), (client.Enters, typer.Sent!.Entered, typer.Sent.Own));
         // Its turn in the conversation is one, found while it is waited for.
         var found = new TaskCompletionSource();
-        client = new Client(gemini) { OnEnter = c =>
+        var looks = 0;
+        client = new Client(gemini) { Waits = true, OnEnter = c =>
         {
             c.Prompt = "";
-            _ = Task.Delay(60).ContinueWith(_ => found.TrySetResult());
+            c.OnLook = _ =>
+            {
+                if (++looks == 3) found.SetResult();
+            };
         } };
         Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on.", found.Task));
+        Assert.Equal((3, 1), (looks, client.Enters));
         // No event comes for these two: as before, the empty prompt is enough.
         foreach (var other in new[] { "/compact", SentText.Starting })
         {
@@ -643,12 +650,12 @@ public partial class PromptTyperTests
     [Fact]
     public async Task What_is_not_known_has_the_time_and_the_process_of_its_first_Enter()
     {
-        var at = DateTimeOffset.MinValue;
+        var (began, at) = (DateTimeOffset.Now, DateTimeOffset.MinValue);
         var client = new Client(gemini: false) { OnEnter = c => (at, c.Blind, c.Process) = (DateTimeOffset.Now, true, 8) };
         var typer = client.Typer;
         Assert.Equal(Delivery.Unsure, await client.Type(typer, "Go on."));
         Assert.True(DateTimeOffset.Now - at >= TimeSpan.FromSeconds(0.1));
-        Assert.InRange(typer.Sent!.Since, at.AddSeconds(-0.1), at);
+        Assert.InRange(typer.Sent!.Since, began, at);
         Assert.Equal((7, true), (typer.Sent.Client, typer.Sent.Entered));
         Assert.Equal(typer.Sent, client.Records[0]);
         // As long as the real wait is.
