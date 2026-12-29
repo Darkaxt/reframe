@@ -121,17 +121,21 @@ public class CommitShareTests
         Assert.True(await cache.RefreshIfDueAsync(Fetch, windowVisible: true, t0.AddHours(1)));
         Assert.Equal(2, calls);
 
-        // Older host answering unknown-method: no error, never asked again.
+        // Older host answering unknown-method: no error, not asked within the hour, retried after it when a newer host answers.
         var oldCache = new CommitShareCache();
         var oldCalls = 0;
-        Task<JsonNode?> OldFetch()
+        Task<JsonNode?> OldThenNewFetch()
         {
             oldCalls++;
-            throw new HostServiceException("unknown-method", "unknown method: commits.share");
+            if (oldCalls == 1) throw new HostServiceException("unknown-method", "unknown method: commits.share");
+            return Task.FromResult<JsonNode?>(JsonNode.Parse("""{ "managers": [{ "id": "m1", "own": { "product": 5, "tests": 1 }, "others": { "product": 20, "tests": 4 } }] }"""));
         }
-        Assert.False(await oldCache.RefreshIfDueAsync(OldFetch, windowVisible: true, t0));
-        Assert.True(oldCache.Unsupported);
-        Assert.False(await oldCache.RefreshIfDueAsync(OldFetch, windowVisible: true, t0.AddHours(2)));
+        Assert.False(await oldCache.RefreshIfDueAsync(OldThenNewFetch, windowVisible: true, t0));
+        Assert.Empty(oldCache.Shares);
+        Assert.False(await oldCache.RefreshIfDueAsync(OldThenNewFetch, windowVisible: true, t0.AddMinutes(59)));
         Assert.Equal(1, oldCalls);
+        Assert.True(await oldCache.RefreshIfDueAsync(OldThenNewFetch, windowVisible: true, t0.AddHours(1)));
+        Assert.Equal(2, oldCalls);
+        Assert.True(oldCache.Shares.ContainsKey("m1"));
     }
 }

@@ -53,21 +53,19 @@ public static class CommitShare
 }
 
 /// <summary>Caches <c>commits.share</c> per window: asked at most once an hour and only while the window is shown.
-/// Older hosts that answer <c>unknown-method</c> are remembered without error.</summary>
+/// Older hosts that answer <c>unknown-method</c> are retried after the hour without error (a newer host may take over).</summary>
 public sealed class CommitShareCache(TimeSpan? minInterval = null)
 {
     static readonly IReadOnlyDictionary<string, ManagerCommitShare> Empty = new Dictionary<string, ManagerCommitShare>(StringComparer.Ordinal);
     readonly TimeSpan interval = minInterval ?? TimeSpan.FromHours(1);
     DateTimeOffset? lastAsked;
-    bool unsupported;
     bool loading;
 
     public IReadOnlyDictionary<string, ManagerCommitShare> Shares { get; private set; } = Empty;
-    public bool Unsupported => unsupported;
 
     public async Task<bool> RefreshIfDueAsync(Func<Task<JsonNode?>> fetch, bool windowVisible, DateTimeOffset now)
     {
-        if (!windowVisible || unsupported || loading) return false;
+        if (!windowVisible || loading) return false;
         if (lastAsked is { } last && now - last < interval) return false;
         loading = true;
         try
@@ -77,14 +75,9 @@ public sealed class CommitShareCache(TimeSpan? minInterval = null)
             lastAsked = now;
             return true;
         }
-        catch (HostServiceException e) when (string.Equals(e.Code, "unknown-method", StringComparison.OrdinalIgnoreCase))
-        {
-            unsupported = true;
-            Shares = Empty;
-            return false;
-        }
         catch (HostServiceException)
         {
+            Shares = Empty;
             lastAsked = now;
             return false;
         }
