@@ -304,12 +304,14 @@ fn queued_update_shows_audit_from_ancestor_commit_and_omits_later_commit() {
 }
 
 #[test]
-fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_on_sibling_branch() {
-    // 1. Originating checkout deleted before replay.
+fn queued_update_keeps_frozen_audit_across_delete_recreate_and_omits_sibling_or_legacy() {
+    // 1. Originating checkout deleted and recreated at an older commit with its own verdict:
+    // the frozen verdict captured at queueing is sent, not the replacement's verdict.
     let profile = Profile::new();
-    let repo = profile.0.join("gone-repo");
-    let head = init_git_repo(&repo, "https://github.com/example/roadmap.git");
-    write_verdicts(&profile.0, &[(&repo, "r1", "AUTHORIZE", &head, 100)]);
+    let repo = profile.0.join("recreated-repo");
+    let older = init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    let queued_head = commit_in(&repo, "work.txt", "work\n", "work");
+    write_verdicts(&profile.0, &[(&repo, "r1", "HOLD", &queued_head, 100)]);
     let gh = ScriptedGh::default();
     handle(
         &profile.0,
@@ -320,16 +322,30 @@ fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_on_sibling_b
     .unwrap();
     gh.offline.set(true);
     handle(&profile.0, "first", &json!({"next": "Queued"}), &gh).unwrap();
+
+    // Remove the checkout and recreate it at the older commit with a new AUTHORIZE verdict.
     std::fs::remove_dir_all(&repo).unwrap();
+    let replacement = init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    assert_ne!(replacement, queued_head);
+    write_verdicts(
+        &profile.0,
+        &[
+            (&repo, "r1", "HOLD", &queued_head, 100),
+            (&repo, "r2", "AUTHORIZE", &older, 200),
+            (&repo, "r3", "AUTHORIZE", &replacement, 300),
+        ],
+    );
     gh.offline.set(false);
     handle(&profile.0, "first", &json!({}), &gh).unwrap();
-    assert!(!gh.edits.borrow().last().unwrap().contains("**Audit:**"));
+    let body = gh.edits.borrow().last().unwrap().clone();
+    assert!(body.contains(&format!("**Audit:** HOLD at {queued_head}")), "{body}");
+    assert!(!body.contains("AUTHORIZE"), "{body}");
 
-    // 2. Originating checkout replaced with another repository.
+    // 2. Originating checkout deleted before replay: frozen verdict still survives.
     let profile2 = Profile::new();
-    let repo2 = profile2.0.join("replaced-repo");
+    let repo2 = profile2.0.join("gone-repo");
     let head2 = init_git_repo(&repo2, "https://github.com/example/roadmap.git");
-    write_verdicts(&profile2.0, &[(&repo2, "r2", "AUTHORIZE", &head2, 100)]);
+    write_verdicts(&profile2.0, &[(&repo2, "r1", "AUTHORIZE", &head2, 100)]);
     let gh2 = ScriptedGh::default();
     handle(
         &profile2.0,
@@ -341,12 +357,19 @@ fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_on_sibling_b
     gh2.offline.set(true);
     handle(&profile2.0, "first", &json!({"next": "Queued"}), &gh2).unwrap();
     std::fs::remove_dir_all(&repo2).unwrap();
-    let _other = init_git_repo(&repo2, "https://github.com/example/other.git");
     gh2.offline.set(false);
     handle(&profile2.0, "first", &json!({}), &gh2).unwrap();
-    assert!(!gh2.edits.borrow().last().unwrap().contains("**Audit:**"));
+    assert!(
+        gh2.edits
+            .borrow()
+            .last()
+            .unwrap()
+            .contains(&format!("**Audit:** AUTHORIZE at {head2}")),
+        "{}",
+        gh2.edits.borrow().last().unwrap()
+    );
 
-    // 3. Verdict in the same checkout is on a sibling branch (another line of history).
+    // 3. Verdict in the same checkout is on a sibling branch at queueing: omitted.
     let profile3 = Profile::new();
     let repo3 = profile3.0.join("sibling-repo");
     let _base = init_git_repo(&repo3, "https://github.com/example/roadmap.git");
@@ -376,4 +399,97 @@ fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_on_sibling_b
     gh3.offline.set(false);
     handle(&profile3.0, "first", &json!({}), &gh3).unwrap();
     assert!(!gh3.edits.borrow().last().unwrap().contains("**Audit:**"));
+
+    // 4. Older queued entry without a saved audit verdict sends no audit line.
+    let profile4 = Profile::new();
+    let repo4 = profile4.0.join("legacy-audit-repo");
+    let head4 = init_git_repo(&repo4, "https://github.com/example/roadmap.git");
+    write_verdicts(&profile4.0, &[(&repo4, "r4", "AUTHORIZE", &head4, 100)]);
+    let gh4 = ScriptedGh::default();
+    handle(
+        &profile4.0,
+        "first",
+        &json!({"issue": ISSUE, "repository": repo4.to_string_lossy()}),
+        &gh4,
+    )
+    .unwrap();
+    gh4.offline.set(true);
+    handle(&profile4.0, "first", &json!({"next": "Legacy queued"}), &gh4).unwrap();
+    let dir4 = record::dir(&profile4.0);
+    let mut rec4 = record::read(&dir4, "first").unwrap();
+    rec4.pending[0].audit.clear();
+    let writer4 = Writer::wait(&dir4).unwrap();
+    writer4.save("first", &rec4).unwrap();
+    drop(writer4);
+    gh4.offline.set(false);
+    handle(&profile4.0, "first", &json!({}), &gh4).unwrap();
+    assert!(!gh4.edits.borrow().last().unwrap().contains("**Audit:**"));
+}
+
+#[test]
+fn done_refused_when_ticked_criterion_rewritten_removed_added_duplicated_or_unrecorded() {
+    for (online_body, expected_msg) in [
+        (
+            "## Criteria\n- [x] R1 Verify recovery\n",
+            "Acceptance criterion R1 changed since it was queued",
+        ),
+        (
+            "## Criteria\n",
+            "Acceptance criterion R1 was removed since the update was queued",
+        ),
+        (
+            "## Criteria\n- [x] R1 Done\n- [x] R2 Extra\n",
+            "Acceptance criterion R2 was added since the update was queued",
+        ),
+        (
+            "## Criteria\n- [x] R1 Done\n- [x] R1 Done\n",
+            "Ambiguous duplicate acceptance criterion: R1",
+        ),
+    ] {
+        let profile = Profile::new();
+        let gh = ScriptedGh::default();
+        *gh.edits.borrow_mut() = vec!["## Criteria\n- [x] R1 Done\n".into()];
+        handle(&profile.0, "first", &json!({"issue": ISSUE}), &gh).unwrap();
+
+        gh.offline.set(true);
+        handle(&profile.0, "first", &json!({"status": "done"}), &gh).unwrap();
+
+        gh.edits.borrow_mut().push(online_body.into());
+        gh.offline.set(false);
+        let reply = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+        assert!(reply.contains(expected_msg), "{reply}");
+        assert!(!gh.closed.get());
+    }
+
+    // Legacy queued `done` without saved criteria list is refused.
+    let profile = Profile::new();
+    let gh = ScriptedGh::default();
+    *gh.edits.borrow_mut() = vec!["## Criteria\n- [x] R1 Done\n".into()];
+    handle(&profile.0, "first", &json!({"issue": ISSUE}), &gh).unwrap();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"status": "done"}), &gh).unwrap();
+    let dir = record::dir(&profile.0);
+    let mut rec = record::read(&dir, "first").unwrap();
+    rec.pending[0].criteria = None;
+    let writer = Writer::wait(&dir).unwrap();
+    writer.save("first", &rec).unwrap();
+    drop(writer);
+    gh.offline.set(false);
+    let reply = handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    assert!(
+        reply.contains("Stage closure has no recorded acceptance criteria from when it was queued"),
+        "{reply}"
+    );
+    assert!(!gh.closed.get());
+
+    // `status: done` when nothing was seen of the issue at queueing (offline first call) is refused.
+    let profile2 = Profile::new();
+    let gh2 = ScriptedGh::default();
+    gh2.offline.set(true);
+    let err = handle(&profile2.0, "first", &json!({"issue": ISSUE, "status": "done"}), &gh2).unwrap_err();
+    assert!(
+        matches!(err, Error::Refused(ref text) if text.contains("no recorded acceptance criteria")),
+        "{err:?}"
+    );
+    assert!(!gh2.closed.get());
 }
