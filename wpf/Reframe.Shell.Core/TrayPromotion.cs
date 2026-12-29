@@ -79,7 +79,7 @@ public static class TrayPromotion
         return new Plan(promote, remove, mine is not null);
     }
 
-    /// <summary>The numbers in the version folder's name, in order ("0.11.0-claudegpt.35" → 0, 11, 0, 35).</summary>
+    /// <summary>The numbers in the version folder's name, in order ("0.11.0.265" or "0.11.0-claudegpt.264" → 0, 11, 0, 265/264).</summary>
     static long[] VersionKey(string executable)
     {
         var folder = Path.GetFileName(Path.GetDirectoryName(executable)) ?? "";

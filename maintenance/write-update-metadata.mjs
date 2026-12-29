@@ -9,7 +9,7 @@ import { URL } from 'node:url';
 const [archive, output] = process.argv.slice(2);
 if (!archive || !output) throw Error('Supply the completed portable ZIP and metadata directory');
 const { version } = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
-if (!/^\d+\.\d+\.\d+-claudegpt\.\d+$/.test(version)) throw Error('Expected a managed ClaudeGPT release version');
+if (!/^\d+\.\d+\.\d+(?:-claudegpt)?\.\d+$/.test(version)) throw Error('Expected a managed release version');
 const name = `reframe-${version}-win-portable.zip`;
 if (path.basename(archive) !== name) throw Error('Portable archive/version mismatch');
 const sha512 = createHash('sha512');
