@@ -31,7 +31,8 @@ use crate::overview::Home;
 use crate::titles::latest_title;
 
 use claude::{
-    file_fingerprint, file_tail_fingerprint, list_claude_files, scan_claude_transcript, ClaudeFile, ScanMode,
+    file_fingerprint, file_fingerprint_len, file_tail_fingerprint, list_claude_files, scan_claude_transcript,
+    ClaudeFile, ScanMode,
 };
 use gemini::{scan_gemini_db, GeminiDbError, GeminiDbReader};
 use store::{decode_slice_key, update_ledger_delta, FileLedger, Ledger, PendingDelta, ThreadRecord, INITIAL_FILL_SECS};
@@ -694,7 +695,18 @@ fn refresh_claude_file(
         Some(prev) => {
             let history_changed = prev.history_mtime_ms != h_mtime || prev.history_size != h_size;
             let history_grew = h_size > prev.history_size;
-            let same_start = prev.fingerprint_len == 0 || (fp_len >= prev.fingerprint_len && prev.fingerprint == fp);
+            let same_start = if prev.fingerprint_len == 0 {
+                true
+            } else if prev.fingerprint_len == fp_len {
+                prev.fingerprint == fp
+            } else if size >= prev.fingerprint_len {
+                match file_fingerprint_len(&file.path, prev.fingerprint_len) {
+                    Ok((pfp, plen)) => pfp == prev.fingerprint && plen == prev.fingerprint_len,
+                    Err(e) => return FileRefresh::Failed(e),
+                }
+            } else {
+                false
+            };
             let same_prev_end = if size > prev.size && prev.tail_fingerprint_len > 0 {
                 match file_tail_fingerprint(&file.path, prev.size) {
                     Ok((tfp, tlen)) => tfp == prev.tail_fingerprint && tlen == prev.tail_fingerprint_len,
