@@ -689,6 +689,7 @@ fn u10_without_quota_reading_window_and_percent_are_null_and_wsl_missing_reporte
     let mut threads = ThreadsSnapshot {
         threads: BTreeMap::new(),
         has_wsl: true,
+        updated_ms: None,
     };
     threads.threads.insert(
         "s1".into(),

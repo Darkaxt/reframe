@@ -442,25 +442,24 @@ impl UsageLedger {
                     self.inner.file_identity,
                     now_ms,
                 ))
-            } else if let Some(db_path) = cfg
-                .agy_home
-                .as_ref()
-                .map(|h| h.join("conversations").join(format!("{key}.db")))
-                .filter(|p| p.is_file())
-            {
-                Some(refresh_gemini_file(
-                    disk,
-                    &mut rescanned,
-                    key,
-                    &db_path,
-                    self.inner.gemini_reader.as_ref(),
-                    default_cutoff,
-                    boundaries,
-                    threads,
-                    now_ms,
-                ))
             } else {
-                None
+                cfg.agy_home
+                    .as_ref()
+                    .map(|h| h.join("conversations").join(format!("{key}.db")))
+                    .filter(|p| p.is_file())
+                    .map(|db_path| {
+                        refresh_gemini_file(
+                            disk,
+                            &mut rescanned,
+                            key,
+                            &db_path,
+                            self.inner.gemini_reader.as_ref(),
+                            default_cutoff,
+                            boundaries,
+                            threads,
+                            now_ms,
+                        )
+                    })
             };
 
             let mut state = self.lock();

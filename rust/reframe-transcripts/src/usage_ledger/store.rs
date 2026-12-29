@@ -245,19 +245,18 @@ impl ThreadRecord {
     /// Merges `incoming`: a strictly later `threads.json` timestamp replaces name/provider; `updated_at_ms == 0`
     /// only fills missing fields (#880). Returns whether `self` changed.
     pub fn merge_from(&mut self, incoming: &ThreadRecord) -> bool {
-        let mut changed = false;
         if incoming.updated_at_ms > 0 && incoming.updated_at_ms > self.updated_at_ms {
-            if incoming.name.is_some() && self.name != incoming.name {
+            if incoming.name.is_some() {
                 self.name.clone_from(&incoming.name);
-                changed = true;
             }
-            if incoming.provider.is_some() && self.provider != incoming.provider {
+            if incoming.provider.is_some() {
                 self.provider.clone_from(&incoming.provider);
-                changed = true;
             }
             self.updated_at_ms = incoming.updated_at_ms;
-            changed = true;
-        } else if incoming.updated_at_ms == 0 {
+            return true;
+        }
+        let mut changed = false;
+        if incoming.updated_at_ms == 0 {
             if self.name.is_none() && incoming.name.is_some() {
                 self.name.clone_from(&incoming.name);
                 changed = true;

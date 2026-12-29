@@ -1,6 +1,6 @@
 //! Audit regression tests for items 1–11 (#900, #879, #878, #877, #876, #885, #880, #899, #884, #881, #883, #886).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -12,7 +12,7 @@ use crate::testdir::TestDir;
 
 use super::claude::{scan_claude_transcript, ScanMode};
 use super::gemini::{scan_gemini_db, GeminiDbError, GeminiDbReader, NullGeminiDbReader};
-use super::store::{Bucket, FileLedger, Ledger, ThreadRecord};
+use super::store::{FileLedger, Ledger};
 use super::windows::{QuotaReading, WEEKLY_WINDOW_SECS};
 use super::{
     build_usage_response, LedgerConfig, ProviderQuotaReadings, ThreadMetaInput, ThreadsSnapshot, UsageLedger,
