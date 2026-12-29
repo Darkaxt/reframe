@@ -162,8 +162,10 @@ fn round5_880_200_files_advancing_clock_vs_earlier_clock_capture_both_orders() {
         let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
         let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
         if b_commits_first {
-            // Host A scans 200 files while s-199 has 1 request, then B appends + captures s-199 at an EARLIER clock
-            // and commits first; A's commit sees CAS conflict, re-scans s-199 against B's disk entry -> 2 requests.
+            // Host A scans 200 files while s-199 has 1 request (fresh mtime so a_delta includes s-199), then B
+            // appends + captures s-199 at an EARLIER clock and commits first; A's commit hits CAS conflict, re-scans
+            // s-199 against B's disk entry -> 2 requests stay.
+            dir.write("projects/p1/s-199.jsonl", format!("{line1}\n"));
             let base_a = Ledger::load(&ledger_path).unwrap();
             let a_delta = ul_a.scan_all(
                 &cfg,
@@ -174,7 +176,9 @@ fn round5_880_200_files_advancing_clock_vs_earlier_clock_capture_both_orders() {
                 HOUR_13 + 500,
                 false,
             );
+            assert!(a_delta.files.contains_key("s-199"));
 
+            std::thread::sleep(Duration::from_millis(2));
             dir.write("projects/p1/s-199.jsonl", format!("{line1}\n{line2}\n"));
             assert!(ul_b
                 .capture_session(
@@ -376,6 +380,10 @@ fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletio
         "projects/p1/s1.jsonl",
         format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
     );
+    dir.write(
+        "projects/p1/s2.jsonl",
+        format!("{}\n", asst("2026-12-28T12:12:00Z", "m2", "claude-opus-5-6", 50, 5)),
+    );
     let cfg = LedgerConfig {
         homes: vec![Home {
             provider: "claude".into(),
@@ -406,9 +414,9 @@ fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletio
     ul_b.configure(cfg.clone());
     wait_ready(&ul_b, HOUR_13 + 10);
 
-    let snap_with = |name: &str, updated_ms: Option<i64>| ThreadsSnapshot {
+    let snap_with = |sid: &str, name: &str, updated_ms: Option<i64>| ThreadsSnapshot {
         threads: BTreeMap::from([(
-            "s1".into(),
+            sid.into(),
             ThreadMetaInput {
                 name: Some(name.into()),
                 provider: Some("claude".into()),
@@ -420,7 +428,12 @@ fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletio
     };
 
     // Pass A reads threads.json with "Name A" (list updated at T1), even though A's scan clock is much later.
-    let list_a = snap_with("Name A", Some((HOUR_13 + 10) * 1000));
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write(
+        "projects/p1/s1.jsonl",
+        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
+    );
+    let list_a = snap_with("s1", "Name A", Some((HOUR_13 + 10) * 1000));
     let base_a = Ledger::load(&ledger_path).unwrap();
     let a_delta = ul_a.scan_all(
         &cfg,
@@ -431,9 +444,10 @@ fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletio
         HOUR_13 + 500,
         false,
     );
+    assert_eq!(a_delta.threads["s1"].name.as_deref(), Some("Name A"));
 
     // Capture B reads newer threads.json with "Name B" (list updated at T2 > T1) and commits FIRST.
-    let list_b = snap_with("Name B", Some((HOUR_13 + 20) * 1000));
+    let list_b = snap_with("s1", "Name B", Some((HOUR_13 + 20) * 1000));
     assert!(ul_b
         .capture_session("s1", &ProviderQuotaReadings::default(), &list_b, (HOUR_13 + 10) * 1000)
         .unwrap());
@@ -445,14 +459,14 @@ fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletio
     assert_eq!(disk.threads["s1"].name.as_deref(), Some("Name B"));
 
     // A snapshot with no readable `updated` timestamp (`None`) must NOT overwrite "Name B".
-    let list_no_ts = snap_with("Unstamped", None);
+    let list_no_ts = snap_with("s1", "Unstamped", None);
     let _ = ul_a.query_usage(24, &ProviderQuotaReadings::default(), &list_no_ts, HOUR_13 + 600);
     let disk2 = Ledger::load(&ledger_path).unwrap();
     assert_eq!(disk2.threads["s1"].name.as_deref(), Some("Name B"));
 
-    // Verify `updated_ms = None` still fills a missing name.
-    let mut empty_delta = PendingDelta::default();
-    empty_delta.record_thread(
+    // Verify `updated_ms = None` still fills a missing name on an existing session (s2).
+    let mut fill_delta = PendingDelta::default();
+    fill_delta.record_thread(
         "s2".into(),
         super::store::ThreadRecord {
             name: Some("Filled".into()),
@@ -460,7 +474,7 @@ fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletio
             updated_at_ms: 0,
         },
     );
-    let out = update_ledger_delta(&ledger_path, HOUR_13 + 600, &empty_delta, &disk2).unwrap();
+    let out = update_ledger_delta(&ledger_path, HOUR_13 + 600, &fill_delta, &disk2).unwrap();
     assert_eq!(out.disk.threads["s2"].name.as_deref(), Some("Filled"));
 
     ul_a.stop();
