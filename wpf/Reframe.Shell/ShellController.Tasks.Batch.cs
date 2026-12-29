@@ -33,7 +33,7 @@ sealed partial class ShellController
         if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
         var continues = batch.Any(b => b.Continues);
         var text = string.Join("\n\n", parts);
-        var unsure = new UnsureDelivery(new SentText(text), DateTimeOffset.Now, ClientOf(record.Id), Entered: false);
+        var unsure = new UnsureDelivery(new SentText(text), DateTimeOffset.Now, ProcessOf(record.Id), Entered: false);
         var typed = Typed.No;
         try
         {

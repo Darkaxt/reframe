@@ -138,8 +138,9 @@ sealed partial class ShellController
         WentOn(sessionId);
     }
 
+    /// <summary>Whether it will be told to go on. One that got its Enter does not count: when that turn is refused too, another has to follow.</summary>
     bool GoOnWaits(string sessionId) =>
-        pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId);
+        pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Unsure is not { Entered: true } && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId);
 
     /// <summary>A running thread that waits for its provider's limit to reset; also right after a start of Reframe.</summary>
     bool GoesOnLater(string sessionId) => Runs(sessionId) && (IsGemini(sessionId) && LimitedUntil(sessionId) is not null || GoOnWaits(sessionId));
@@ -190,7 +191,7 @@ sealed partial class ShellController
         // At once, so that a stop of Reframe keeps it; the time follows.
         void GoesOnThen()
         {
-            if (!goesOn || Old() || Quitting || !Runs(id) || GoOnWaits(id)) return;
+            if (!goesOn || Old() || !Runs(id) || GoOnWaits(id)) return;
             if (turnErrors.GoOnLater(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), DateTimeOffset.Now) is { } goOn) WakeRun(goOn, resume: false);
         }
         async Task WithBriefAsync()
@@ -243,6 +244,7 @@ sealed partial class ShellController
                 await view.OpenAsync();
                 var typer = TyperOf(sessionId, view);
                 TaskLog($"{sessionId}: {await typer.ReadyAsync() ?? "the menu of its reached limit is closed"}");
+                NoteLimit(sessionId, typer);
             }
             catch (Exception e)
             {

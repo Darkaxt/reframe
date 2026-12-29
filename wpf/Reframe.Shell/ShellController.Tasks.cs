@@ -820,10 +820,6 @@ sealed partial class ShellController
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);
     }
 
-    /// <summary>Types the text into the thread (a bracketed paste, then Enter a moment later), through a view of its own.
-    /// It waits in the thread's queue while the user writes in it.</summary>
-    async Task<bool> TypeIntoAsync(string sessionId, string text) => await TypeInAsync(sessionId, text) != Typed.No;
-
     /// <summary>Messages being written that have not had their first Enter yet (<see cref="DrainWritesAsync"/>).</summary>
     int writesBeforeEnter;
     TaskCompletionSource? writesDrained;

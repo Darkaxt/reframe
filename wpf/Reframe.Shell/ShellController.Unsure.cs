@@ -8,7 +8,7 @@ namespace Reframe.Shell;
 sealed partial class ShellController
 {
     /// <summary>The process that a thread's client is; 0 when it does not run.</summary>
-    int ClientOf(string sessionId) => HostSessions.TryGetValue(sessionId, out var hosted) && hosted.ExitCode is null ? hosted.Pid : 0;
+    int ProcessOf(string sessionId) => HostSessions.TryGetValue(sessionId, out var hosted) && hosted.ExitCode is null ? hosted.Pid : 0;
 
     /// <summary>What was typed into the thread and is not known to have arrived.</summary>
     UnsureDelivery? UnsureIn(string sessionId) =>
@@ -26,7 +26,7 @@ sealed partial class ShellController
         {
             var now = DateTimeOffset.Now;
             WakeRun(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", sent.Text, now.ToUnixTimeMilliseconds(), KeptSince: now.ToUnixTimeMilliseconds())
-                .With(new UnsureDelivery(sent, now, ClientOf(sessionId))), resume: false);
+                .With(new UnsureDelivery(sent, now, ProcessOf(sessionId))), resume: false);
         }
         return Typed.Unsure;
     }
@@ -44,7 +44,7 @@ sealed partial class ShellController
     {
         var id = record.Id;
         var view = default((string Data, int Rows)?);
-        if (unsure.Client != 0 && ClientOf(id) == unsure.Client) view = await ScreenOfAsync(id);
+        if (unsure.Client != 0 && ProcessOf(id) == unsure.Client) view = await ScreenOfAsync(id);
         var look = view is var (data, rows) ? ClientScreen.Of(data, rows, record.Launch.Provider == "gemini") : (ClientScreen.Look?)null;
         var verdict = unsure.On(look, [], DateTimeOffset.Now);
         if (verdict != UnsureDelivery.Verdict.Arrived) verdict = unsure.On(look, await SaidInAsync(record, unsure.Since), DateTimeOffset.Now);

@@ -22,6 +22,8 @@ public sealed partial class GeminiTurnErrors
     /// <param name="quota">What is known of its provider's quota.</param>
     public void Observed(string sessionId, DateTimeOffset? resets, ProviderQuota? quota, DateTimeOffset now)
     {
+        // Known already, and this menu tells nothing new.
+        if (resets is null && LimitedUntil(sessionId, now) is not null) return;
         var used = UsedUp(quota);
         var reset = resets ?? used.Where(w => w.ResetsAt > now.ToUnixTimeMilliseconds()).Select(w => (DateTimeOffset?)DateTimeOffset.FromUnixTimeMilliseconds((long)w.ResetsAt!)).Max();
         seen[sessionId] = (reset is { } at ? at + Margin : now + Untold, now, used.Count > 0);
