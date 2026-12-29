@@ -517,3 +517,70 @@ fn a_brief_names_the_auditors_skill_and_repeats_its_rules_only_without_it() {
     let whole = intent("Make it so.", "none", "", None);
     assert!(whole.contains("is a blocker") && whole.contains("Make it so."));
 }
+
+// #867
+#[test]
+fn the_brief_of_every_audit_tells_who_committed_what() {
+    let dir = temp();
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    // The thread that made it is gone from the list since.
+    let entry = json!({ "time": 1, "commit": head, "operation": "commit", "lines": { "product": [12, 3] },
+        "threads": [{ "thread": "w9", "name": "Gone", "role": "worker", "manager": "m1" }] });
+    std::fs::write(dir.join("commits.jsonl"), format!("{entry}\n")).unwrap();
+    let list = |more: Value| {
+        let manager = json!({ "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null });
+        std::fs::write(dir.join("threads.json"), json!([manager, more]).to_string()).unwrap();
+    };
+    list(json!({ "id": "x", "name": "Other", "provider": "claude", "openedBy": "m1" }));
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "Audit it.").unwrap();
+    let manager = Tasks {
+        dir: dir.join("tasks"),
+        session_id: "m1".into(),
+    };
+    let args = json!({ "project": "Reframe", "head": head, "base": base, "brief_file": brief, "repo_dir": repo,
+        "request": "own fix", "reference": "None." });
+    let models = ["gpt-6.3-astra".to_string()];
+    let mut posts: Vec<Value> = Vec::new();
+    let mut ask = |left: f64, now: i64| {
+        let mut post = |b: &[u8]| {
+            posts.push(serde_json::from_slice(b).unwrap());
+            true
+        };
+        let mut read = || Ok(quota((50.0, left), (50.0, 10.0)));
+        request(&manager, &args, Some(&models), &mut read, &mut post, now).unwrap()
+    };
+    assert!(ask(20.0, 1_000).starts_with("defer"));
+    assert!(ask(20.0, 2_000).starts_with("pending"));
+    // The deferred audit runs: a launch; then one for the auditor that is there.
+    assert!(ask(75.0, 3_000).starts_with("launch"));
+    list(
+        json!({ "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high",
+        "openedBy": "m1", "status": "ended" }),
+    );
+    assert!(ask(75.0, 4_000).starts_with("wake"));
+    let row = format!("| {} | Gone (worker) | commit | +12 -3 | 0 |", &head[..10]);
+    for (key, post) in [("prompt", posts.len() - 2), ("message", posts.len() - 1)] {
+        let text = posts[post][key].as_str().unwrap();
+        assert!(text.contains(&row), "{text}");
+        assert!(text.find("ize report").unwrap() < text.find("Who committed what").unwrap());
+        assert!(text.contains("- Not known: 0 of 1 commits."), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

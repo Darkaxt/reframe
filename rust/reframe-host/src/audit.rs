@@ -76,7 +76,7 @@ pub fn tool() -> Value {
                 "request": { "type": "string", "description": "Required for an audit: what the owner asked for, quoted in his own words (one quote per change in the range); for work he did not ask for, say so, e.g. \"own fix: ...\". The auditor checks this before the specification." },
                 "reference": { "type": "string", "description": "Required for an audit: the original the work ports, replaces, integrates or is inspired by (name, version, where its source is and where it runs, and the path of the list of what it offers), or \"none\"." },
                 "base": { "type": "string", "description": "The last audited deployment's commit. Default: the last commit an auditor authorized for this project." },
-                "repo_dir": { "type": "string", "description": "The repository's folder: its open GitHub issues labelled audit (through gh) are appended to the brief, so the auditor rechecks them, and the size report (the auditor skill's size ratchet, measured at base and head through git)." },
+                "repo_dir": { "type": "string", "description": "The repository's folder: its open GitHub issues labelled audit (through gh) are appended to the brief, so the auditor rechecks them, and the size report (the auditor skill's size ratchet, measured at base and head through git) and who committed what." },
                 "status": { "type": "boolean", "description": "Only report the project's last audit request and verdict (with its whole report)." },
                 "wait": { "type": "boolean", "description": "With status: wait until a verdict you were not given yet is recorded (up to 25 minutes)." },
             },
@@ -868,12 +868,20 @@ pub fn request(
         },
         None => String::new(),
     };
+    // Who committed what (docs/manager-work-spec.md): the auditor checks who did the work against it.
+    let work = match text("repo_dir") {
+        Some(repo) => match crate::commits::brief(&dir, Path::new(repo), base.as_str(), head) {
+            Ok(table) => format!("\n\n{table}"),
+            Err(why) => format!("\n\nWho committed what: not read ({why})."),
+        },
+        None => String::new(),
+    };
     let ask = format!(
         "\n\nThis audit's request id is {id}. Start the first line of each verdict you send me with message_thread \
          (follow-up rounds too) with `VERDICT: AUTHORIZE at <commit> for {id}` or `VERDICT: BLOCK at <commit> for {id}`, \
          naming the exact commit you reviewed: Reframe records it."
     );
-    let mut body = format!("{brief}{intent}{issues}{sizes}{ask}");
+    let mut body = format!("{brief}{intent}{issues}{sizes}{work}{ask}");
     if body.chars().count() > MAX_BRIEF {
         let folder = dir.join("audits");
         let file = folder.join(format!("{id}.md"));
