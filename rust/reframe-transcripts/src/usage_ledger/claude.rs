@@ -105,6 +105,23 @@ pub fn file_fingerprint(path: &Path) -> io::Result<(u64, u64)> {
     Ok((hash, buf.len() as u64))
 }
 
+/// FNV-1a fingerprint of up to `FINGERPRINT_BYTES` ending at byte offset `at_end` to detect replaced-end rewrites (#879).
+pub fn file_tail_fingerprint(path: &Path, at_end: u64) -> io::Result<(u64, u64)> {
+    if at_end == 0 {
+        return Ok((0, 0));
+    }
+    let mut file = File::open(path)?;
+    let start = at_end.saturating_sub(FINGERPRINT_BYTES);
+    let len = at_end - start;
+    let mut buf = Vec::with_capacity(len as usize);
+    file.seek(SeekFrom::Start(start))?;
+    file.take(len).read_to_end(&mut buf)?;
+    let hash = buf.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    Ok((hash, buf.len() as u64))
+}
+
 /// One deduplicated assistant request across all its JSONL lines.
 struct RequestRecord {
     first_ts_sec: i64,

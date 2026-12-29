@@ -1,4 +1,4 @@
-//! Persistent ledger storage, cross-process file locking, atomic writes, merging and 35-day pruning (U6, U8).
+//! Persistent ledger storage, cross-process file locking, atomic writes, pending deltas and 35-day pruning (U6, U8).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -96,19 +96,19 @@ pub struct FileLedger {
     pub size: u64,
     pub fingerprint: u64,
     pub fingerprint_len: u64,
+    /// FNV-1a fingerprint of up to the last KiB ending at `size`, to catch replaced-end rewrites (#879).
+    pub tail_fingerprint: u64,
+    pub tail_fingerprint_len: u64,
     pub history_mtime_ms: u64,
     pub history_size: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_hour: Option<i64>,
-    /// Start hour (UTC unix seconds) of the most recent scan applied to this entry (or earliest unsaved scan).
+    /// Start hour (UTC unix seconds) of the authoritative range of this entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scanned_from: Option<i64>,
-    /// Earliest `cutoff_hour` across consecutive scans whose save has not succeeded yet (in-memory only).
-    #[serde(skip)]
-    pub unsaved_from: Option<i64>,
     /// Unix milliseconds when the scan that produced this entry STARTED (U6, #880).
     pub updated_at_ms: i64,
-    /// In-hour window boundary timestamps already applied to this file so we do not rescan when one side is empty.
+    /// In-hour window boundary timestamps applied to this file's hours.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub boundaries_applied: Vec<i64>,
     /// Keyed by encoded `SliceKey` (`"<hour>"` or `"<hour>:<since>"`), then model name.
@@ -117,12 +117,8 @@ pub struct FileLedger {
 
 impl FileLedger {
     /// Replaces all slices with `hour >= cutoff_hour` with `scanned`.
-    /// Keeps `scanned_from` at the earliest unsaved cutoff until a save succeeds so a later scan cannot hide
-    /// unsaved earlier hours during `merge_from`.
     pub fn apply_scan(&mut self, cutoff_hour: i64, scanned: BTreeMap<SliceKey, BTreeMap<String, Bucket>>) {
-        let effective = self.unsaved_from.map_or(cutoff_hour, |u| u.min(cutoff_hour));
-        self.unsaved_from = Some(effective);
-        self.scanned_from = Some(effective);
+        self.scanned_from = Some(cutoff_hour);
         self.buckets
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff_hour));
         for (slice, models) in scanned {
@@ -138,14 +134,48 @@ impl FileLedger {
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h >= min_hour));
     }
 
-    /// Merges another host's `FileLedger` for the same identity without losing earlier hours or doubling split hours
-    /// (U6, #880). Strictly later `updated_at_ms` wins; a tie keeps `self` (what is on disk).
-    pub fn merge_from(&mut self, incoming: &FileLedger) {
+    /// Applies an authoritative delta (`incoming`, covering `hour >= incoming.scanned_from`) onto an existing on-disk
+    /// entry. Strictly later `updated_at_ms` wins; a tie keeps `self`. Hours strictly before `incoming.scanned_from`
+    /// are never injected from `incoming` (prevents stale caches from resurrecting hours removed by another host, #880).
+    pub fn apply_delta(&mut self, incoming: &FileLedger) {
+        if incoming.updated_at_ms <= self.updated_at_ms {
+            return;
+        }
+        let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
+        self.buckets
+            .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
+        for (k, models) in &incoming.buckets {
+            if let Some((hour, _)) = decode_slice_key(k) {
+                if hour >= cutoff {
+                    self.buckets.insert(k.clone(), models.clone());
+                }
+            }
+        }
+        self.mtime_ms = incoming.mtime_ms;
+        self.size = incoming.size;
+        self.fingerprint = incoming.fingerprint;
+        self.fingerprint_len = incoming.fingerprint_len;
+        self.tail_fingerprint = incoming.tail_fingerprint;
+        self.tail_fingerprint_len = incoming.tail_fingerprint_len;
+        self.history_mtime_ms = incoming.history_mtime_ms;
+        self.history_size = incoming.history_size;
+        self.updated_at_ms = incoming.updated_at_ms;
+        self.scanned_from = incoming.scanned_from;
+        self.last_hour = incoming.last_hour;
+        self.boundaries_applied.clone_from(&incoming.boundaries_applied);
+    }
+
+    /// Merges two unsaved pending deltas for the same file within this host: the strictly later scan wins for its
+    /// covered hours while the earliest unsaved `scanned_from` and its earlier unsaved hours are preserved (#899).
+    pub fn merge_pending(&mut self, incoming: &FileLedger) {
+        let earliest = match (self.scanned_from, incoming.scanned_from) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         if incoming.updated_at_ms > self.updated_at_ms {
             let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
             self.buckets
                 .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
-            // For hours strictly older than `cutoff`, only take whole hours that `self` has no slice of at all.
             let kept_hours: BTreeSet<i64> = self
                 .buckets
                 .keys()
@@ -162,15 +192,14 @@ impl FileLedger {
             self.size = incoming.size;
             self.fingerprint = incoming.fingerprint;
             self.fingerprint_len = incoming.fingerprint_len;
+            self.tail_fingerprint = incoming.tail_fingerprint;
+            self.tail_fingerprint_len = incoming.tail_fingerprint_len;
             self.history_mtime_ms = incoming.history_mtime_ms;
             self.history_size = incoming.history_size;
             self.updated_at_ms = incoming.updated_at_ms;
-            self.scanned_from = incoming.scanned_from;
             self.last_hour = incoming.last_hour;
             self.boundaries_applied.clone_from(&incoming.boundaries_applied);
         } else {
-            // `self` is newer or tied (disk wins on tie): only take whole hours strictly older than `self.scanned_from`
-            // that `self` has no slice of at all.
             let self_cutoff = self.scanned_from.unwrap_or(i64::MAX);
             let existing_hours: BTreeSet<i64> = self
                 .buckets
@@ -185,6 +214,14 @@ impl FileLedger {
                 }
             }
         }
+        self.scanned_from = earliest;
+    }
+
+    /// Merges another host's `FileLedger` (kept for backward-compatible unit tests; delegates to `merge_pending` when
+    /// combining two snapshots).
+    #[cfg(test)]
+    pub fn merge_from(&mut self, incoming: &FileLedger) {
+        self.merge_pending(incoming);
     }
 }
 
@@ -198,6 +235,86 @@ pub struct ThreadRecord {
     pub provider: Option<String>,
     /// Unix milliseconds when this record was read (a name only replaces another when from a strictly later reading).
     pub updated_at_ms: i64,
+}
+
+/// Per-file and per-thread readings produced by this host since its last successful disk write (#899, #880).
+#[derive(Debug, Clone, Default)]
+pub struct PendingDelta {
+    pub initial_fill_complete: bool,
+    pub files: BTreeMap<String, FileLedger>,
+    pub threads: BTreeMap<String, ThreadRecord>,
+}
+
+impl PendingDelta {
+    pub fn is_empty(&self) -> bool {
+        !self.initial_fill_complete && self.files.is_empty() && self.threads.is_empty()
+    }
+
+    pub fn record_file(&mut self, key: String, entry: FileLedger) {
+        match self.files.get_mut(&key) {
+            Some(existing) => existing.merge_pending(&entry),
+            None => {
+                self.files.insert(key, entry);
+            }
+        }
+    }
+
+    pub fn record_thread(&mut self, sid: String, rec: ThreadRecord) {
+        match self.threads.get_mut(&sid) {
+            Some(existing) if rec.updated_at_ms > existing.updated_at_ms => {
+                if rec.name.is_some() {
+                    existing.name.clone_from(&rec.name);
+                }
+                if rec.provider.is_some() {
+                    existing.provider.clone_from(&rec.provider);
+                }
+                existing.updated_at_ms = rec.updated_at_ms;
+            }
+            None => {
+                self.threads.insert(sid, rec);
+            }
+            _ => {}
+        }
+    }
+
+    pub fn merge_from(&mut self, other: PendingDelta) {
+        self.initial_fill_complete |= other.initial_fill_complete;
+        for (k, f) in other.files {
+            self.record_file(k, f);
+        }
+        for (sid, t) in other.threads {
+            self.record_thread(sid, t);
+        }
+    }
+
+    /// Removes only what `flushed` actually wrote; newer readings that arrived while `flushed` was saving stay.
+    pub fn remove_flushed(&mut self, flushed: &PendingDelta) {
+        if flushed.initial_fill_complete {
+            self.initial_fill_complete = false;
+        }
+        for (k, f) in &flushed.files {
+            let remove = self.files.get(k).is_some_and(|cur| {
+                cur.updated_at_ms <= f.updated_at_ms
+                    && match (cur.scanned_from, f.scanned_from) {
+                        (Some(c), Some(fl)) => c >= fl,
+                        (None, None) => true,
+                        _ => false,
+                    }
+            });
+            if remove {
+                self.files.remove(k);
+            }
+        }
+        for (sid, t) in &flushed.threads {
+            if self
+                .threads
+                .get(sid)
+                .is_some_and(|cur| cur.updated_at_ms <= t.updated_at_ms)
+            {
+                self.threads.remove(sid);
+            }
+        }
+    }
 }
 
 /// The profile's quota-usage ledger (`<profile>/quota-usage.json`).
@@ -225,25 +342,25 @@ impl Default for Ledger {
 }
 
 impl Ledger {
-    /// Loads the ledger from `file`.
-    /// - Missing file (`NotFound`) or damaged JSON / unknown schema -> `Ok(Ledger::default())` (U6).
-    /// - Any other I/O error (transient lock, permissions, etc.) -> `Err(e)` so a good ledger is never wiped (#899).
-    pub fn load(file: &Path) -> io::Result<Self> {
+    /// Loads the ledger from `file`, also returning whether the file was missing or damaged.
+    /// Any I/O error other than `NotFound` returns `Err(e)` so a good ledger is never wiped (#899).
+    pub fn load_with_status(file: &Path) -> io::Result<(Self, bool)> {
         match fs::read(file) {
-            Ok(bytes) => Ok(serde_json::from_slice::<Ledger>(&bytes)
+            Ok(bytes) => match serde_json::from_slice::<Ledger>(&bytes)
                 .ok()
                 .filter(|l| l.schema == SCHEMA)
-                .unwrap_or_default()),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
+            {
+                Some(ledger) => Ok((ledger, false)),
+                None => Ok((Self::default(), true)),
+            },
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok((Self::default(), true)),
             Err(e) => Err(e),
         }
     }
 
-    /// Clears in-memory `unsaved_from` markers after a durable save succeeds.
-    pub fn clear_unsaved(&mut self) {
-        for entry in self.files.values_mut() {
-            entry.unsaved_from = None;
-        }
+    /// Loads the ledger from `file`; missing or damaged files return `Ok(Ledger::default())`, transient I/O errors `Err`.
+    pub fn load(file: &Path) -> io::Result<Self> {
+        Self::load_with_status(file).map(|(l, _)| l)
     }
 
     /// Drops data older than 35 days (U6).
@@ -259,13 +376,54 @@ impl Ledger {
         self.threads.retain(|sid, _| active_sessions.contains(sid.as_str()));
     }
 
-    /// Merges `incoming` into `self` so concurrent hosts never overwrite newer scans or names (U6, #880).
+    /// Applies `delta` onto `self`, updating only files and threads present in `delta` (#880, #899).
+    /// When `self` has no entry for a file in `delta`, older cached hours from `fallback` (if any) are included.
+    pub fn apply_delta(&mut self, delta: &PendingDelta, fallback: Option<&Ledger>) {
+        self.initial_fill_complete |= delta.initial_fill_complete;
+        for (key, entry) in &delta.files {
+            match self.files.get_mut(key) {
+                Some(existing) => existing.apply_delta(entry),
+                None => {
+                    let mut inserted = entry.clone();
+                    if let Some(prev) = fallback.and_then(|fb| fb.files.get(key)) {
+                        let cutoff = inserted.scanned_from.unwrap_or(i64::MIN);
+                        for (k, models) in &prev.buckets {
+                            if decode_slice_key(k).is_some_and(|(h, _)| h < cutoff) {
+                                inserted.buckets.entry(k.clone()).or_insert_with(|| models.clone());
+                            }
+                        }
+                    }
+                    self.files.insert(key.clone(), inserted);
+                }
+            }
+        }
+        for (sid, rec) in &delta.threads {
+            match self.threads.get_mut(sid) {
+                Some(slot) if rec.updated_at_ms > slot.updated_at_ms => {
+                    if rec.name.is_some() {
+                        slot.name.clone_from(&rec.name);
+                    }
+                    if rec.provider.is_some() {
+                        slot.provider.clone_from(&rec.provider);
+                    }
+                    slot.updated_at_ms = rec.updated_at_ms;
+                }
+                None => {
+                    self.threads.insert(sid.clone(), rec.clone());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// Merges two full ledgers (used in unit tests).
+    #[cfg(test)]
     pub fn merge_from(&mut self, incoming: &Ledger) {
         self.initial_fill_complete |= incoming.initial_fill_complete;
         self.updated_at = self.updated_at.max(incoming.updated_at);
         for (key, entry) in &incoming.files {
             match self.files.get_mut(key) {
-                Some(existing) => existing.merge_from(entry),
+                Some(existing) => existing.merge_pending(entry),
                 None => {
                     self.files.insert(key.clone(), entry.clone());
                 }
@@ -337,8 +495,23 @@ fn save_atomic(file: &Path, ledger: &Ledger) -> io::Result<()> {
     written
 }
 
-/// Reads `file` under its exclusive lock, applies `change`, prunes to 35 days, and saves atomically (U6).
-/// Transient read errors fail without overwriting `file` (#899); missing or damaged files start fresh.
+/// Reads `file` under its exclusive lock, merges ONLY `delta` (or `fallback + delta` when the disk file was missing
+/// or damaged), prunes to 35 days, and saves atomically (U6, #880, #899).
+pub fn update_ledger_delta(file: &Path, now_sec: i64, delta: &PendingDelta, fallback: &Ledger) -> io::Result<Ledger> {
+    let _lock = acquire_lock(file.with_extension("json.lock"), LOCK_WAIT)?;
+    let (mut disk, missing_or_damaged) = Ledger::load_with_status(file)?;
+    if missing_or_damaged {
+        disk = fallback.clone();
+    }
+    disk.apply_delta(delta, Some(fallback));
+    disk.updated_at = disk.updated_at.max(now_sec);
+    disk.prune(now_sec);
+    save_atomic(file, &disk)?;
+    Ok(disk)
+}
+
+/// Direct locked update helper (used in unit tests).
+#[cfg(test)]
 pub fn update_ledger(file: &Path, now_sec: i64, change: impl FnOnce(&mut Ledger)) -> io::Result<Ledger> {
     let _lock = acquire_lock(file.with_extension("json.lock"), LOCK_WAIT)?;
     let mut ledger = Ledger::load(file)?;

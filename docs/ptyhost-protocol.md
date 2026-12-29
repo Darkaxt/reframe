@@ -324,8 +324,9 @@ thread is refreshed when it stops working, exits or is disposed, and changed fil
 `overview.usage` or `overview.capture` is called. Weekly quota readings and resets are kept for 35 days in
 `<profile>/quota.json` (`providers.<id>.history`).
 
-Every method but `configure` answers from the index as it is (during the first pass, what was read so far); observers
-may ask them. Footprint measured on fixtures (`cargo test -p reframe-transcripts --release -- --ignored --nocapture
+Every read method (`status`, `summary`, `threads`, `breakdown`, `timeline`, `usage`) answers from the index as it is
+(during the first pass, what was read so far); observers may ask them (`configure` and `capture` are primary-only).
+Footprint measured on fixtures (`cargo test -p reframe-transcripts --release -- --ignored --nocapture
 footprint`): see the pull request that added it.
 
 **`monitor` (version 2, since 0.11.0-claudegpt.38, warnings since 0.11.0-claudegpt.40; the Rust host only).** What each running session uses, for the

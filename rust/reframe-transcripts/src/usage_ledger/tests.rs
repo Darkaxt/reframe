@@ -205,12 +205,18 @@ fn u2_subagents_counted_for_parent_thread_and_synthetic_model_excluded() {
     assert_eq!(files.iter().filter(|f| f.is_subagent).count(), 1);
 
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
+    let tick = Arc::new(std::sync::atomic::AtomicI64::new(HOUR_13 * 1000));
+    let clock = {
+        let t = tick.clone();
+        Arc::new(move || t.fetch_add(10, std::sync::atomic::Ordering::Relaxed))
+    };
     let ul = UsageLedger::new(
         Arc::new(super::gemini::NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(clock);
     ul.configure(LedgerConfig {
         ledger_file: ledger_path,
         homes,

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 use serde_json::{json, Value};
@@ -50,6 +51,11 @@ fn provider<'a>(resp: &'a Value, id: &str) -> &'a Value {
         .unwrap()
 }
 
+fn test_clock(start_sec: i64) -> Arc<dyn Fn() -> i64 + Send + Sync> {
+    let tick = Arc::new(AtomicI64::new(start_sec * 1000));
+    Arc::new(move || tick.fetch_add(10, Ordering::Relaxed))
+}
+
 fn wait_ready(ul: &UsageLedger, now: i64) -> Value {
     for _ in 0..100 {
         let resp = ul.query_usage(24, &ProviderQuotaReadings::default(), &ThreadsSnapshot::default(), now);
@@ -76,7 +82,8 @@ fn audit_1_preserved_old_line_across_two_compactions_does_not_hide_moved_history
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: dir.path().join("profile").join(LEDGER_FILE),
         homes: vec![Home {
@@ -146,7 +153,8 @@ fn audit_1_rewritten_transcript_rebuilds_and_moves_last_hour_back() {
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: ledger_path.clone(),
         homes: vec![Home {
@@ -230,7 +238,8 @@ fn audit_4_move_does_not_double_count_and_no_paths_or_account_markers_persisted(
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: ledger_path.clone(),
         homes: vec![Home {
@@ -355,7 +364,8 @@ fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_ret
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: ledger_path.clone(),
         homes: vec![Home {
@@ -391,7 +401,7 @@ fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_ret
             "s1",
             &ProviderQuotaReadings::default(),
             &ThreadsSnapshot::default(),
-            super::now_unix_ms()
+            (HOUR_13 + 10) * 1000
         )
         .is_err());
     // Query sees 2 requests in memory but marks dirty because save failed.
@@ -441,7 +451,8 @@ fn audit_7_capture_session_writes_durably_before_deletion() {
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: ledger_path.clone(),
         homes: vec![Home {
@@ -637,6 +648,7 @@ fn failure_1_worker_backs_off_on_repeated_save_failure_and_stops_immediately() {
         Arc::new(ProviderQuotaReadings::default),
         || {},
     )
+    .with_clock(test_clock(HOUR_13))
     .with_retry_backoff(std::time::Duration::from_millis(80));
     ul.configure(LedgerConfig {
         ledger_file: bad_ledger,
@@ -667,7 +679,8 @@ fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_file
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: ledger_path.clone(),
         homes: vec![Home {
@@ -684,7 +697,7 @@ fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_file
             "no-files-session",
             &ProviderQuotaReadings::default(),
             &ThreadsSnapshot::default(),
-            super::now_unix_ms()
+            (HOUR_13 + 5) * 1000
         )
         .unwrap());
 
@@ -702,7 +715,7 @@ fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_file
         "locked-1",
         &ProviderQuotaReadings::default(),
         &ThreadsSnapshot::default(),
-        super::now_unix_ms(),
+        (HOUR_13 + 10) * 1000,
     );
     assert!(res.is_err(), "capture_session must fail when transcript cannot be read");
     drop(held);
@@ -713,7 +726,7 @@ fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_file
             "locked-1",
             &ProviderQuotaReadings::default(),
             &ThreadsSnapshot::default(),
-            super::now_unix_ms()
+            (HOUR_13 + 20) * 1000
         )
         .unwrap());
 }
@@ -735,7 +748,8 @@ fn failure_3_failed_save_followed_by_later_scan_preserves_earlier_unsaved_hours(
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
-    );
+    )
+    .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
         ledger_file: ledger_path.clone(),
         homes: vec![Home {

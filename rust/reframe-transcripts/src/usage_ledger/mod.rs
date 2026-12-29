@@ -12,6 +12,8 @@ pub use response::build_usage_response;
 #[cfg(test)]
 mod audit_tests;
 #[cfg(test)]
+mod round2_tests;
+#[cfg(test)]
 mod tests;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -28,9 +30,11 @@ use crate::backward::history_path;
 use crate::overview::Home;
 use crate::titles::latest_title;
 
-use claude::{file_fingerprint, list_claude_files, scan_claude_transcript, ClaudeFile, ScanMode};
+use claude::{
+    file_fingerprint, file_tail_fingerprint, list_claude_files, scan_claude_transcript, ClaudeFile, ScanMode,
+};
 use gemini::{scan_gemini_db, GeminiDbError, GeminiDbReader};
-use store::{decode_slice_key, update_ledger, FileLedger, Ledger, INITIAL_FILL_SECS};
+use store::{decode_slice_key, update_ledger_delta, FileLedger, Ledger, PendingDelta, ThreadRecord, INITIAL_FILL_SECS};
 use windows::{build_windows, QuotaReading, WEEKLY_WINDOW_SECS};
 
 /// File name of the usage ledger in the profile folder.
@@ -96,15 +100,28 @@ impl ProviderQuotaReadings {
 
 struct State {
     config: Option<LedgerConfig>,
-    ledger: Ledger,
+    /// (a) The ledger as last written to or read from disk.
+    saved: Ledger,
+    /// (b) Unsaved readings produced by this host since its last good write (#899, #880).
+    pending: PendingDelta,
     filling: bool,
-    /// True when a scan produced updates that have not yet been durably saved to disk (#899).
-    dirty: bool,
     retry_after: Option<Instant>,
     early_session: bool,
     pending_sessions: BTreeSet<String>,
     stop: bool,
     worker_started: bool,
+}
+
+impl State {
+    /// Combined view `saved + pending` used for queries and as the base for incremental scans.
+    fn effective_ledger(&self) -> Ledger {
+        if self.pending.is_empty() {
+            return self.saved.clone();
+        }
+        let mut combined = self.saved.clone();
+        combined.apply_delta(&self.pending, Some(&self.saved));
+        combined
+    }
 }
 
 struct Inner {
@@ -113,6 +130,7 @@ struct Inner {
     gemini_reader: Arc<dyn GeminiDbReader>,
     threads_loader: Arc<dyn Fn() -> ThreadsSnapshot + Send + Sync>,
     quota_loader: Arc<dyn Fn() -> ProviderQuotaReadings + Send + Sync>,
+    clock: Arc<dyn Fn() -> i64 + Send + Sync>,
     on_start: fn(),
     retry_backoff: Duration,
     worker_passes: AtomicU64,
@@ -123,14 +141,6 @@ enum FileRefresh {
     Unchanged,
     Changed,
     Failed(io::Error),
-}
-
-struct SessionRefreshOutcome {
-    ledger: Ledger,
-    saved_ok: bool,
-    save_error: Option<io::Error>,
-    read_error: Option<io::Error>,
-    failed_sessions: Vec<String>,
 }
 
 /// Manages the quota usage ledger, its background initial fill and U5 session refreshes.
@@ -150,9 +160,9 @@ impl UsageLedger {
             inner: Arc::new(Inner {
                 state: Mutex::new(State {
                     config: None,
-                    ledger: Ledger::default(),
+                    saved: Ledger::default(),
+                    pending: PendingDelta::default(),
                     filling: false,
-                    dirty: false,
                     retry_after: None,
                     early_session: false,
                     pending_sessions: BTreeSet::new(),
@@ -163,6 +173,7 @@ impl UsageLedger {
                 gemini_reader,
                 threads_loader,
                 quota_loader,
+                clock: Arc::new(now_unix_ms),
                 on_start,
                 retry_backoff: SAVE_RETRY_BACKOFF,
                 worker_passes: AtomicU64::new(0),
@@ -173,6 +184,12 @@ impl UsageLedger {
     #[cfg(test)]
     pub(crate) fn with_retry_backoff(mut self, backoff: Duration) -> Self {
         Arc::get_mut(&mut self.inner).expect("unique").retry_backoff = backoff;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clock(mut self, clock: Arc<dyn Fn() -> i64 + Send + Sync>) -> Self {
+        Arc::get_mut(&mut self.inner).expect("unique").clock = clock;
         self
     }
 
@@ -194,10 +211,10 @@ impl UsageLedger {
         }
         let loaded = Ledger::load(&config.ledger_file).unwrap_or_default();
         state.filling = !loaded.initial_fill_complete;
-        state.dirty = false;
+        state.saved = loaded;
+        state.pending = PendingDelta::default();
         state.retry_after = None;
         state.early_session = false;
-        state.ledger = loaded;
         state.config = Some(config);
         if !state.worker_started {
             state.worker_started = true;
@@ -225,8 +242,7 @@ impl UsageLedger {
     }
 
     /// Synchronously reads and durably saves one conversation's usage (`overview.capture`, U5, #884).
-    /// Returns `Ok(true)` once written, `Ok(false)` if unconfigured, or `Err` if saving failed or an existing file
-    /// of that conversation could not be read (after saving what could be read).
+    /// Never holds the state lock during file I/O so captures never wait for the first fill.
     pub fn capture_session(
         &self,
         session_id: &str,
@@ -234,27 +250,22 @@ impl UsageLedger {
         threads: &ThreadsSnapshot,
         now_ms: i64,
     ) -> io::Result<bool> {
-        let cfg = match self.lock().config.clone() {
-            Some(cfg) => cfg,
-            None => return Ok(false),
-        };
-        let boundaries = readings.all_boundaries(now_ms.div_euclid(1000));
-        let outcome = self.refresh_sessions_inner(&cfg, &[session_id.to_owned()], &boundaries, threads, now_ms);
-        {
-            let mut state = self.lock();
-            if state.config.as_ref() == Some(&cfg) {
-                state.ledger = outcome.ledger;
-                state.dirty = !outcome.saved_ok;
-                if outcome.saved_ok {
-                    state.ledger.clear_unsaved();
-                    state.retry_after = None;
-                }
+        let (cfg, base) = {
+            let state = self.lock();
+            match state.config.clone() {
+                Some(cfg) => (cfg, state.effective_ledger()),
+                None => return Ok(false),
             }
-        }
-        if let Some(err) = outcome.save_error {
+        };
+        let now_sec = now_ms.div_euclid(1000);
+        let boundaries = readings.all_boundaries(now_sec);
+        let (delta, read_error, _) =
+            self.scan_sessions(&cfg, &base, &[session_id.to_owned()], &boundaries, threads, now_ms);
+        let save_res = self.commit_delta(&cfg, delta, now_sec);
+        if let Err(err) = save_res {
             return Err(err);
         }
-        if let Some(err) = outcome.read_error {
+        if let Some(err) = read_error {
             return Err(err);
         }
         Ok(true)
@@ -266,7 +277,7 @@ impl UsageLedger {
     }
 
     /// Answers `overview.usage { hours }`: returns immediately with `filling: true` during the initial 8-day fill;
-    /// otherwise refreshes changed files incrementally (and retries any dirty save) before building the response.
+    /// otherwise scans changed files into `pending`, flushes to disk (waking the worker on failure), and responds.
     pub fn query_usage(
         &self,
         hours: u32,
@@ -274,53 +285,90 @@ impl UsageLedger {
         threads: &ThreadsSnapshot,
         now_sec: i64,
     ) -> Value {
-        let (config, filling, snapshot) = {
+        let (config, filling, base) = {
             let state = self.lock();
-            (state.config.clone(), state.filling, state.ledger.clone())
+            (state.config.clone(), state.filling, state.effective_ledger())
         };
         if filling {
             let live_main = config.as_ref().map(live_main_sessions).unwrap_or_default();
-            return build_usage_response(&snapshot, hours, true, readings, threads, &live_main, now_sec);
+            return build_usage_response(&base, hours, true, readings, threads, &live_main, now_sec);
         }
         let (ledger, live_main) = match config {
             Some(cfg) => {
                 let boundaries = readings.all_boundaries(now_sec);
-                let scan_started_ms = now_unix_ms();
-                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, threads, scan_started_ms, now_sec, false);
+                let scan_started_ms = (self.inner.clock)();
+                let delta = self.scan_all(&cfg, &base, &boundaries, threads, scan_started_ms, now_sec, false);
+                let _ = self.commit_delta(&cfg, delta, now_sec);
+                let effective = self.lock().effective_ledger();
+                (effective, live_main_sessions(&cfg))
+            }
+            None => (base, BTreeSet::new()),
+        };
+        build_usage_response(&ledger, hours, false, readings, threads, &live_main, now_sec)
+    }
+
+    /// Merges `pass_delta` into `state.pending` under the lock, then flushes `pending` to disk outside the lock.
+    /// On success, removes only what was flushed and updates `state.saved`; on failure, wakes the worker with backoff.
+    fn commit_delta(&self, cfg: &LedgerConfig, pass_delta: PendingDelta, now_sec: i64) -> io::Result<()> {
+        let (to_flush, fallback) = {
+            let mut state = self.lock();
+            if state.config.as_ref() != Some(cfg) {
+                return Ok(());
+            }
+            if !pass_delta.is_empty() {
+                state.pending.merge_from(pass_delta);
+            }
+            if state.pending.is_empty() {
+                return Ok(());
+            }
+            (state.pending.clone(), state.saved.clone())
+        };
+
+        match update_ledger_delta(&cfg.ledger_file, now_sec, &to_flush, &fallback) {
+            Ok(disk_saved) => {
                 let mut state = self.lock();
-                if state.config.as_ref() == Some(&cfg) {
-                    state.ledger = updated.clone();
-                    state.dirty = !saved_ok;
-                    if saved_ok {
-                        state.ledger.clear_unsaved();
+                if state.config.as_ref() == Some(cfg) {
+                    state.saved = disk_saved;
+                    state.pending.remove_flushed(&to_flush);
+                    if to_flush.initial_fill_complete {
+                        state.filling = false;
+                    }
+                    if state.pending.is_empty() {
                         state.retry_after = None;
                     }
                 }
-                (updated, live_main_sessions(&cfg))
+                Ok(())
             }
-            None => (snapshot, BTreeSet::new()),
-        };
-        build_usage_response(&ledger, hours, false, readings, threads, &live_main, now_sec)
+            Err(err) => {
+                let mut state = self.lock();
+                if state.config.as_ref() == Some(cfg) {
+                    state.retry_after = Some(Instant::now() + self.inner.retry_backoff);
+                    self.inner.wake.notify_all();
+                }
+                Err(err)
+            }
+        }
     }
 
     fn run_worker(self) {
         (self.inner.on_start)();
         loop {
-            let (cfg, do_fill, was_dirty, sessions) = {
+            let (cfg, do_fill, has_pending_delta, sessions, base) = {
                 let mut state = self.lock();
                 loop {
                     if state.stop {
                         return;
                     }
-                    let has_pending = !state.pending_sessions.is_empty();
-                    let has_work = state.config.is_some() && (state.filling || state.dirty || has_pending);
+                    let has_sessions = !state.pending_sessions.is_empty();
+                    let has_delta = !state.pending.is_empty();
+                    let has_work = state.config.is_some() && (state.filling || has_delta || has_sessions);
                     if !has_work {
                         state = self.inner.wake.wait(state).unwrap_or_else(|e| e.into_inner());
                         continue;
                     }
                     let now = Instant::now();
                     if let Some(until) = state.retry_after {
-                        if now < until && !(has_pending && state.early_session) {
+                        if now < until && !(has_sessions && state.early_session) {
                             state = self
                                 .inner
                                 .wake
@@ -335,147 +383,102 @@ impl UsageLedger {
                 state.early_session = false;
                 let cfg = state.config.clone().expect("config checked");
                 let do_fill = state.filling;
-                let was_dirty = state.dirty;
+                let has_delta = !state.pending.is_empty();
                 let sessions: Vec<String> = std::mem::take(&mut state.pending_sessions).into_iter().collect();
-                (cfg, do_fill, was_dirty, sessions)
+                let base = state.effective_ledger();
+                (cfg, do_fill, has_delta, sessions, base)
             };
 
             self.inner.worker_passes.fetch_add(1, Ordering::Relaxed);
-            let now_ms = now_unix_ms();
+            let now_ms = (self.inner.clock)();
             let now_sec = now_ms.div_euclid(1000);
             let threads = (self.inner.threads_loader)();
             let boundaries = (self.inner.quota_loader)().all_boundaries(now_sec);
 
-            if do_fill || (sessions.is_empty() && was_dirty) {
-                let (updated, saved_ok) = self.refresh_all(&cfg, &boundaries, &threads, now_ms, now_sec, do_fill);
-                let mut state = self.lock();
-                if state.config.as_ref() == Some(&cfg) {
-                    state.ledger = updated;
-                    state.dirty = !saved_ok;
-                    if saved_ok {
-                        state.ledger.clear_unsaved();
-                        if do_fill {
-                            state.filling = false;
-                        }
-                        state.retry_after = None;
-                    } else {
-                        state.retry_after = Some(Instant::now() + self.inner.retry_backoff);
-                    }
-                }
+            if do_fill {
+                let delta = self.scan_all(&cfg, &base, &boundaries, &threads, now_ms, now_sec, true);
+                let _ = self.commit_delta(&cfg, delta, now_sec);
             } else if !sessions.is_empty() {
-                let outcome = self.refresh_sessions_inner(&cfg, &sessions, &boundaries, &threads, now_ms);
-                let mut state = self.lock();
-                if state.config.as_ref() == Some(&cfg) {
-                    state.ledger = outcome.ledger;
-                    state.dirty = !outcome.saved_ok;
-                    if outcome.saved_ok {
-                        state.ledger.clear_unsaved();
-                    }
-                    for sid in outcome.failed_sessions {
-                        state.pending_sessions.insert(sid);
-                    }
-                    if !outcome.saved_ok || outcome.read_error.is_some() {
+                let (delta, read_err, failed_sessions) =
+                    self.scan_sessions(&cfg, &base, &sessions, &boundaries, &threads, now_ms);
+                let _ = self.commit_delta(&cfg, delta, now_sec);
+                if !failed_sessions.is_empty() || read_err.is_some() {
+                    let mut state = self.lock();
+                    if state.config.as_ref() == Some(&cfg) {
+                        for sid in failed_sessions {
+                            state.pending_sessions.insert(sid);
+                        }
                         state.retry_after = Some(Instant::now() + self.inner.retry_backoff);
-                    } else {
-                        state.retry_after = None;
                     }
                 }
+            } else if has_pending_delta {
+                // Retry flushing pending unsaved deltas (from an earlier failed query, capture or worker pass).
+                let _ = self.commit_delta(&cfg, PendingDelta::default(), now_sec);
             }
         }
     }
 
-    /// Scans all Claude/ChatGPT and Gemini files incrementally (or back 8 days on initial fill) and saves under lock.
-    /// Returns `(ledger, saved_ok)`; on save error `saved_ok` is false so the caller keeps `dirty = true` (#899).
-    fn refresh_all(
+    /// Scans all Claude/ChatGPT and Gemini files against `base`, returning ONLY the changed files/threads delta.
+    #[allow(clippy::too_many_arguments)]
+    fn scan_all(
         &self,
         cfg: &LedgerConfig,
+        base: &Ledger,
         boundaries: &[i64],
         threads: &ThreadsSnapshot,
         scan_started_ms: i64,
         now_sec: i64,
         mark_initial_complete: bool,
-    ) -> (Ledger, bool) {
-        let (mut working, was_dirty) = {
-            let state = self.lock();
-            (state.ledger.clone(), state.dirty)
-        };
-        let mut changed = false;
+    ) -> PendingDelta {
+        let mut delta = PendingDelta::default();
         let default_cutoff = (now_sec - INITIAL_FILL_SECS).div_euclid(3600) * 3600;
 
         for file in dedup_claude_files(list_claude_files(&cfg.homes)) {
-            if matches!(
-                refresh_claude_file(
-                    &mut working,
-                    &file,
+            let _ = refresh_claude_file(
+                base,
+                &mut delta,
+                &file,
+                default_cutoff,
+                boundaries,
+                threads,
+                scan_started_ms,
+            );
+        }
+        if let Some(agy_home) = &cfg.agy_home {
+            for (session_id, db_path) in list_gemini_dbs(agy_home) {
+                let _ = refresh_gemini_file(
+                    base,
+                    &mut delta,
+                    &session_id,
+                    &db_path,
+                    self.inner.gemini_reader.as_ref(),
                     default_cutoff,
                     boundaries,
                     threads,
                     scan_started_ms,
-                ),
-                FileRefresh::Changed
-            ) {
-                changed = true;
+                );
             }
         }
-        if let Some(agy_home) = &cfg.agy_home {
-            for (session_id, db_path) in list_gemini_dbs(agy_home) {
-                if matches!(
-                    refresh_gemini_file(
-                        &mut working,
-                        &session_id,
-                        &db_path,
-                        self.inner.gemini_reader.as_ref(),
-                        default_cutoff,
-                        boundaries,
-                        threads,
-                        scan_started_ms,
-                    ),
-                    FileRefresh::Changed
-                ) {
-                    changed = true;
-                }
-            }
+        collect_thread_name_updates(base, &mut delta, threads, scan_started_ms);
+        if mark_initial_complete && !base.initial_fill_complete {
+            delta.initial_fill_complete = true;
         }
-        if update_thread_names(&mut working, threads, scan_started_ms) {
-            changed = true;
-        }
-        if mark_initial_complete && !working.initial_fill_complete {
-            working.initial_fill_complete = true;
-            changed = true;
-        }
-        if changed || was_dirty {
-            working.updated_at = now_sec;
-            match update_ledger(&cfg.ledger_file, now_sec, |disk| {
-                disk.merge_from(&working);
-            }) {
-                Ok(saved) => (saved, true),
-                Err(_) => {
-                    working.prune(now_sec);
-                    (working, false)
-                }
-            }
-        } else {
-            (working, true)
-        }
+        delta
     }
 
-    /// Refreshes only the files belonging to `sessions` (U5), saving what could be read and keeping in-memory
-    /// updates on save failure so deleted conversations are not lost.
-    fn refresh_sessions_inner(
+    /// Scans only the files belonging to `sessions` against `base`, returning their delta and any read failures.
+    fn scan_sessions(
         &self,
         cfg: &LedgerConfig,
+        base: &Ledger,
         sessions: &[String],
         boundaries: &[i64],
         threads: &ThreadsSnapshot,
         scan_started_ms: i64,
-    ) -> SessionRefreshOutcome {
+    ) -> (PendingDelta, Option<io::Error>, Vec<String>) {
         let now_sec = scan_started_ms.div_euclid(1000);
         let wanted: BTreeSet<&str> = sessions.iter().map(String::as_str).collect();
-        let (mut working, was_dirty) = {
-            let state = self.lock();
-            (state.ledger.clone(), state.dirty)
-        };
-        let mut changed = false;
+        let mut delta = PendingDelta::default();
         let mut read_error: Option<io::Error> = None;
         let mut failed_sessions: Vec<String> = Vec::new();
         let default_cutoff = (now_sec - INITIAL_FILL_SECS).div_euclid(3600) * 3600;
@@ -484,22 +487,19 @@ impl UsageLedger {
             if !wanted.contains(file.session_id.as_str()) {
                 continue;
             }
-            match refresh_claude_file(
-                &mut working,
+            if let FileRefresh::Failed(e) = refresh_claude_file(
+                base,
+                &mut delta,
                 &file,
                 default_cutoff,
                 boundaries,
                 threads,
                 scan_started_ms,
             ) {
-                FileRefresh::Changed => changed = true,
-                FileRefresh::Unchanged => {}
-                FileRefresh::Failed(e) => {
-                    if read_error.is_none() {
-                        read_error = Some(e);
-                    }
-                    failed_sessions.push(file.session_id);
+                if read_error.is_none() {
+                    read_error = Some(e);
                 }
+                failed_sessions.push(file.session_id);
             }
         }
         if let Some(agy_home) = &cfg.agy_home {
@@ -508,8 +508,9 @@ impl UsageLedger {
                 if !db_path.is_file() {
                     continue;
                 }
-                match refresh_gemini_file(
-                    &mut working,
+                if let FileRefresh::Failed(e) = refresh_gemini_file(
+                    base,
+                    &mut delta,
                     sid,
                     &db_path,
                     self.inner.gemini_reader.as_ref(),
@@ -518,52 +519,34 @@ impl UsageLedger {
                     threads,
                     scan_started_ms,
                 ) {
-                    FileRefresh::Changed => changed = true,
-                    FileRefresh::Unchanged => {}
-                    FileRefresh::Failed(e) => {
-                        if read_error.is_none() {
-                            read_error = Some(e);
-                        }
-                        failed_sessions.push(sid.clone());
+                    if read_error.is_none() {
+                        read_error = Some(e);
                     }
+                    failed_sessions.push(sid.clone());
                 }
             }
         }
-        if update_thread_names(&mut working, threads, scan_started_ms) {
-            changed = true;
-        }
-        if changed || was_dirty {
-            working.updated_at = now_sec;
-            match update_ledger(&cfg.ledger_file, now_sec, |disk| {
-                disk.merge_from(&working);
-            }) {
-                Ok(saved) => SessionRefreshOutcome {
-                    ledger: saved,
-                    saved_ok: true,
-                    save_error: None,
-                    read_error,
-                    failed_sessions,
-                },
-                Err(e) => {
-                    working.prune(now_sec);
-                    SessionRefreshOutcome {
-                        ledger: working,
-                        saved_ok: false,
-                        save_error: Some(e),
-                        read_error,
-                        failed_sessions,
-                    }
+        for sid in sessions {
+            if let Some(tm) = threads.threads.get(sid) {
+                let current = base.threads.get(sid);
+                let needs_update = current.is_none_or(|rec| {
+                    scan_started_ms > rec.updated_at_ms
+                        && ((tm.name.is_some() && rec.name != tm.name)
+                            || (tm.provider.is_some() && rec.provider != tm.provider))
+                });
+                if needs_update && (tm.name.is_some() || tm.provider.is_some()) {
+                    delta.record_thread(
+                        sid.clone(),
+                        ThreadRecord {
+                            name: tm.name.clone(),
+                            provider: tm.provider.clone(),
+                            updated_at_ms: scan_started_ms,
+                        },
+                    );
                 }
             }
-        } else {
-            SessionRefreshOutcome {
-                ledger: working,
-                saved_ok: true,
-                save_error: None,
-                read_error,
-                failed_sessions,
-            }
         }
+        (delta, read_error, failed_sessions)
     }
 }
 
@@ -650,7 +633,9 @@ fn needs_boundary_resplit(entry: &FileLedger, boundaries: &[i64]) -> Option<i64>
     earliest
 }
 
-fn record_applied_boundaries(entry: &mut FileLedger, cutoff: i64, boundaries: &[i64]) {
+/// Replaces applied boundary marks for all rescanned hours (`>= cutoff`) with the boundaries actually used (#883).
+fn replace_applied_boundaries(entry: &mut FileLedger, cutoff: i64, boundaries: &[i64]) {
+    entry.boundaries_applied.retain(|&b| b.div_euclid(3600) * 3600 < cutoff);
     for &b in boundaries {
         let hour = b.div_euclid(3600) * 3600;
         if b != hour && hour >= cutoff && !entry.boundaries_applied.contains(&b) {
@@ -660,7 +645,8 @@ fn record_applied_boundaries(entry: &mut FileLedger, cutoff: i64, boundaries: &[
 }
 
 fn refresh_claude_file(
-    ledger: &mut Ledger,
+    base: &Ledger,
+    delta: &mut PendingDelta,
     file: &ClaudeFile,
     default_cutoff: i64,
     boundaries: &[i64],
@@ -680,14 +666,20 @@ fn refresh_claude_file(
         Ok(s) => s,
         Err(e) => return FileRefresh::Failed(e),
     };
+    let (tail_fp, tail_fp_len) = match file_tail_fingerprint(&file.path, size) {
+        Ok(s) => s,
+        Err(e) => return FileRefresh::Failed(e),
+    };
 
-    let existing = ledger.files.get(&file.key);
+    let existing = base.files.get(&file.key);
     let resplit = existing.and_then(|e| needs_boundary_resplit(e, boundaries));
     let unchanged = existing.is_some_and(|e| {
         e.mtime_ms == mtime_ms
             && e.size == size
             && e.fingerprint == fp
             && e.fingerprint_len == fp_len
+            && e.tail_fingerprint == tail_fp
+            && e.tail_fingerprint_len == tail_fp_len
             && e.history_mtime_ms == h_mtime
             && e.history_size == h_size
             && resplit.is_none()
@@ -697,25 +689,35 @@ fn refresh_claude_file(
     }
 
     // Decide scan mode and cutoff (#900, #879):
-    // - (a) GrownOnly: transcript only grew (size >= prev, same start fingerprint) and history unchanged.
-    // - (b) FullWithHistory: history changed, file shrank, or fingerprint changed.
-    //   When rewritten/shrank without history growing, restart from default_cutoff and let last_hour move back.
+    // - (a) GrownOnly: strictly grew (`size > prev.size`), start AND previous-end fingerprints match, history unchanged.
+    //   Equal size with a new stamp, shrink, or changed start/previous-end is a rewrite.
+    // - (b) FullWithHistory: history changed or rewrite; rewrite without history growing restarts from default_cutoff.
     let (mode, cutoff, reset_last_hour) = match existing {
         None => (ScanMode::FullWithHistory, default_cutoff, true),
         Some(prev) => {
             let history_changed = prev.history_mtime_ms != h_mtime || prev.history_size != h_size;
             let history_grew = h_size > prev.history_size;
             let same_start = prev.fingerprint_len == 0 || (fp_len >= prev.fingerprint_len && prev.fingerprint == fp);
-            let grew_only = !history_changed && size >= prev.size && same_start;
-            if grew_only {
-                let base = prev.last_hour.unwrap_or(default_cutoff);
-                let c = resplit.map_or(base, |r| base.min(r));
+            let same_prev_end = if size > prev.size && prev.tail_fingerprint_len > 0 {
+                match file_tail_fingerprint(&file.path, prev.size) {
+                    Ok((tfp, tlen)) => tfp == prev.tail_fingerprint && tlen == prev.tail_fingerprint_len,
+                    Err(e) => return FileRefresh::Failed(e),
+                }
+            } else {
+                true
+            };
+            let grew_only = !history_changed && size > prev.size && same_start && same_prev_end;
+            let only_resplit =
+                !history_changed && prev.mtime_ms == mtime_ms && prev.size == size && same_start && resplit.is_some();
+            if grew_only || only_resplit {
+                let base_h = prev.last_hour.unwrap_or(default_cutoff);
+                let c = resplit.map_or(base_h, |r| base_h.min(r));
                 (ScanMode::GrownOnly, c, false)
             } else if !history_grew {
                 (ScanMode::FullWithHistory, default_cutoff, true)
             } else {
-                let base = prev.last_hour.unwrap_or(default_cutoff);
-                let c = resplit.map_or(base, |r| base.min(r));
+                let base_h = prev.last_hour.unwrap_or(default_cutoff);
+                let c = resplit.map_or(base_h, |r| base_h.min(r));
                 (ScanMode::FullWithHistory, c, false)
             }
         }
@@ -726,43 +728,57 @@ fn refresh_claude_file(
         Err(e) => return FileRefresh::Failed(e),
     };
 
-    let entry = ledger.files.entry(file.key.clone()).or_insert_with(|| FileLedger {
+    let mut entry = FileLedger {
         provider_hint: file.provider_hint.clone(),
         session_id: file.session_id.clone(),
         is_subagent: file.is_subagent,
+        boundaries_applied: existing.map(|e| e.boundaries_applied.clone()).unwrap_or_default(),
         ..FileLedger::default()
-    });
+    };
     entry.apply_scan(cutoff, scan.buckets);
-    if reset_last_hour {
-        entry.last_hour = scan.newest_hour;
-    } else if let Some(newest) = scan.newest_hour {
-        entry.last_hour = Some(entry.last_hour.map_or(newest, |prev| prev.max(newest)));
-    }
+    entry.last_hour = if reset_last_hour {
+        scan.newest_hour
+    } else {
+        match (existing.and_then(|e| e.last_hour), scan.newest_hour) {
+            (Some(p), Some(n)) => Some(p.max(n)),
+            (p, n) => n.or(p),
+        }
+    };
     entry.mtime_ms = mtime_ms;
     entry.size = size;
     entry.fingerprint = fp;
     entry.fingerprint_len = fp_len;
+    entry.tail_fingerprint = tail_fp;
+    entry.tail_fingerprint_len = tail_fp_len;
     entry.history_mtime_ms = h_mtime;
     entry.history_size = h_size;
     entry.updated_at_ms = scan_started_ms;
-    record_applied_boundaries(entry, cutoff, boundaries);
+    replace_applied_boundaries(&mut entry, cutoff, boundaries);
+    delta.record_file(file.key.clone(), entry);
 
     if !file.is_subagent {
-        let rec = ledger.threads.entry(file.session_id.clone()).or_default();
+        let prev_rec = base.threads.get(&file.session_id);
         if let Some(tm) = threads.threads.get(&file.session_id) {
-            if scan_started_ms > rec.updated_at_ms {
-                if tm.name.is_some() {
-                    rec.name.clone_from(&tm.name);
-                }
-                if tm.provider.is_some() {
-                    rec.provider.clone_from(&tm.provider);
-                }
-                rec.updated_at_ms = scan_started_ms;
+            if prev_rec.is_none_or(|r| scan_started_ms > r.updated_at_ms) {
+                delta.record_thread(
+                    file.session_id.clone(),
+                    ThreadRecord {
+                        name: tm.name.clone(),
+                        provider: tm.provider.clone(),
+                        updated_at_ms: scan_started_ms,
+                    },
+                );
             }
-        } else if rec.name.is_none() {
+        } else if prev_rec.is_none_or(|r| r.name.is_none()) {
             if let Some(title) = read_transcript_title(&file.path) {
-                rec.name = Some(title);
-                rec.updated_at_ms = scan_started_ms;
+                delta.record_thread(
+                    file.session_id.clone(),
+                    ThreadRecord {
+                        name: Some(title),
+                        provider: prev_rec.and_then(|r| r.provider.clone()),
+                        updated_at_ms: scan_started_ms,
+                    },
+                );
             }
         }
     }
@@ -783,7 +799,8 @@ fn read_transcript_title(path: &Path) -> Option<String> {
 
 #[allow(clippy::too_many_arguments)]
 fn refresh_gemini_file(
-    ledger: &mut Ledger,
+    base: &Ledger,
+    delta: &mut PendingDelta,
     session_id: &str,
     db_path: &Path,
     reader: &dyn GeminiDbReader,
@@ -804,7 +821,7 @@ fn refresh_gemini_file(
     };
     let (w_mtime, w_size) = file_stamp(&wal_path).unwrap_or((0, 0));
 
-    let existing = ledger.files.get(session_id);
+    let existing = base.files.get(session_id);
     let resplit = existing.and_then(|e| needs_boundary_resplit(e, boundaries));
     let unchanged = existing.is_some_and(|e| {
         e.mtime_ms == mtime_ms
@@ -829,58 +846,68 @@ fn refresh_gemini_file(
         Err(GeminiDbError::Other(msg)) => return FileRefresh::Failed(io::Error::other(msg)),
     };
 
-    let entry = ledger.files.entry(session_id.to_owned()).or_insert_with(|| FileLedger {
+    let mut entry = FileLedger {
         provider_hint: "gemini".into(),
         session_id: session_id.to_owned(),
         is_subagent: false,
+        boundaries_applied: existing.map(|e| e.boundaries_applied.clone()).unwrap_or_default(),
         ..FileLedger::default()
-    });
+    };
     entry.apply_scan(cutoff, scan.buckets);
-    if let Some(newest) = scan.newest_hour {
-        entry.last_hour = Some(entry.last_hour.map_or(newest, |prev| prev.max(newest)));
-    }
+    entry.last_hour = match (existing.and_then(|e| e.last_hour), scan.newest_hour) {
+        (Some(p), Some(n)) => Some(p.max(n)),
+        (p, n) => n.or(p),
+    };
     entry.mtime_ms = mtime_ms;
     entry.size = size;
     entry.history_mtime_ms = w_mtime;
     entry.history_size = w_size;
     entry.updated_at_ms = scan_started_ms;
-    record_applied_boundaries(entry, cutoff, boundaries);
+    replace_applied_boundaries(&mut entry, cutoff, boundaries);
+    delta.record_file(session_id.to_owned(), entry);
 
-    let rec = ledger.threads.entry(session_id.to_owned()).or_default();
-    if scan_started_ms > rec.updated_at_ms {
-        rec.provider = Some("gemini".into());
-        if let Some(tm) = threads.threads.get(session_id) {
-            if tm.name.is_some() {
-                rec.name.clone_from(&tm.name);
-            }
-        }
-        rec.updated_at_ms = scan_started_ms;
+    let prev_rec = base.threads.get(session_id);
+    if prev_rec.is_none_or(|r| scan_started_ms > r.updated_at_ms) {
+        delta.record_thread(
+            session_id.to_owned(),
+            ThreadRecord {
+                name: threads
+                    .threads
+                    .get(session_id)
+                    .and_then(|t| t.name.clone())
+                    .or_else(|| prev_rec.and_then(|r| r.name.clone())),
+                provider: Some("gemini".into()),
+                updated_at_ms: scan_started_ms,
+            },
+        );
     }
     FileRefresh::Changed
 }
 
-fn update_thread_names(ledger: &mut Ledger, threads: &ThreadsSnapshot, scan_started_ms: i64) -> bool {
-    let mut changed = false;
+fn collect_thread_name_updates(
+    base: &Ledger,
+    delta: &mut PendingDelta,
+    threads: &ThreadsSnapshot,
+    scan_started_ms: i64,
+) {
     for (sid, tm) in &threads.threads {
-        if let Some(rec) = ledger.threads.get_mut(sid) {
+        if let Some(rec) = base.threads.get(sid) {
             if scan_started_ms > rec.updated_at_ms {
-                let mut updated = false;
-                if tm.name.is_some() && rec.name != tm.name {
-                    rec.name.clone_from(&tm.name);
-                    updated = true;
-                }
-                if tm.provider.is_some() && rec.provider != tm.provider {
-                    rec.provider.clone_from(&tm.provider);
-                    updated = true;
-                }
-                if updated {
-                    rec.updated_at_ms = scan_started_ms;
-                    changed = true;
+                let name_changed = tm.name.is_some() && rec.name != tm.name;
+                let prov_changed = tm.provider.is_some() && rec.provider != tm.provider;
+                if name_changed || prov_changed {
+                    delta.record_thread(
+                        sid.clone(),
+                        ThreadRecord {
+                            name: tm.name.clone().or_else(|| rec.name.clone()),
+                            provider: tm.provider.clone().or_else(|| rec.provider.clone()),
+                            updated_at_ms: scan_started_ms,
+                        },
+                    );
                 }
             }
         }
     }
-    changed
 }
 
 pub fn now_unix_sec() -> i64 {
