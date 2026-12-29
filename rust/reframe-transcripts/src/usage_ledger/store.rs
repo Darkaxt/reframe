@@ -9,9 +9,9 @@ use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
-/// Schema version of `quota-usage.json`; v2 uses path-free opaque identity keys (U8, #876, #885).
+/// Schema version of `quota-usage.json`; v3 adds per-file CAS `revision` and list-stamped thread names (U6, #880).
 /// Older schemas are dropped and rebuilt cleanly.
-pub const SCHEMA: u32 = 2;
+pub const SCHEMA: u32 = 3;
 /// Retention window in seconds (U6: 35 days).
 pub const RETENTION_SECS: i64 = 35 * 86_400;
 /// Initial background backfill window in seconds (U6: 8 days).
@@ -92,6 +92,11 @@ pub struct FileLedger {
     pub provider_hint: String,
     pub session_id: String,
     pub is_subagent: bool,
+    /// Monotonic non-repeating revision set under the lock file on every write of this entry; used for CAS (#880).
+    pub revision: u64,
+    /// Host-local generation of the pending entry that produced this in-memory view (`0` = came from `saved`).
+    #[serde(skip)]
+    pub(crate) pending_seq: u64,
     pub mtime_ms: u64,
     pub size: u64,
     /// Windows file identity from `GetFileInformationByHandle` (`0` when unavailable or from an older ledger, #879).
@@ -109,7 +114,7 @@ pub struct FileLedger {
     /// Start hour (UTC unix seconds) of the authoritative range of this entry.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scanned_from: Option<i64>,
-    /// Unix milliseconds taken immediately before this file was statted and read (U6, #880).
+    /// Unix milliseconds for 35-day pruning of empty entries only (never used to order readings, #880).
     pub updated_at_ms: i64,
     /// In-hour window boundary timestamps applied to this file's hours.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -137,21 +142,31 @@ impl FileLedger {
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h >= min_hour));
     }
 
-    /// Whether `incoming` supersedes `self`: strictly later `updated_at_ms` wins; on an exact tie between hosts,
-    /// the larger `size` wins; on a full tie, `self` stays (#880).
-    pub(crate) fn supersedes(&self, incoming: &FileLedger) -> bool {
-        (incoming.updated_at_ms, incoming.size) > (self.updated_at_ms, self.size)
+    /// Whether `self` and `other` describe the exact same observed file state and applied boundaries (#880).
+    pub(crate) fn same_file_state(&self, other: &FileLedger) -> bool {
+        self.volume_serial == other.volume_serial
+            && self.file_index == other.file_index
+            && self.mtime_ms == other.mtime_ms
+            && self.size == other.size
+            && self.fingerprint == other.fingerprint
+            && self.fingerprint_len == other.fingerprint_len
+            && self.tail_fingerprint == other.tail_fingerprint
+            && self.tail_fingerprint_len == other.tail_fingerprint_len
+            && self.history_mtime_ms == other.history_mtime_ms
+            && self.history_size == other.history_size
+            && self.boundaries_applied == other.boundaries_applied
     }
 
-    /// Applies an authoritative delta (`incoming`, covering `hour >= incoming.scanned_from`) onto an existing on-disk
-    /// entry. Because `updated_at_ms` is taken right before reading each file, when `apply_delta` refuses `incoming`
-    /// because disk already has a later reading, that on-disk reading saw a later state of the file, so a caller like
-    /// `capture_session` returning `saved: true` remains accurate (#880). Hours strictly before `incoming.scanned_from`
-    /// are never injected from `incoming` (prevents stale caches from resurrecting hours removed by another host).
+    /// File's own progress order used ONLY when a conflicting file is gone at retry time:
+    /// main file mtime then size, then history/wal mtime then size (#880).
+    pub(crate) fn file_progress_key(&self) -> (u64, u64, u64, u64) {
+        (self.mtime_ms, self.size, self.history_mtime_ms, self.history_size)
+    }
+
+    /// Applies an authoritative delta (`incoming`, covering `hour >= incoming.scanned_from`) onto `self`.
+    /// Callers gate this via CAS on `revision` (or gone-file state order); `self.revision` is bumped by the
+    /// disk writer on commit, never here (#880). Hours strictly before `incoming.scanned_from` are never injected.
     pub fn apply_delta(&mut self, incoming: &FileLedger) {
-        if !self.supersedes(incoming) {
-            return;
-        }
         let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
         self.buckets
             .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
@@ -178,65 +193,42 @@ impl FileLedger {
         self.boundaries_applied.clone_from(&incoming.boundaries_applied);
     }
 
-    /// Merges two unsaved pending deltas for the same file within this host: the superseding scan wins for its
-    /// covered hours while the earliest unsaved `scanned_from` and its earlier unsaved hours are preserved (#899, #880).
+    /// Merges a later unsaved scan (`incoming`) from this same host onto an earlier unsaved entry (`self`),
+    /// preserving the earliest unsaved `scanned_from` and its earlier unsaved hours (#899, #880).
     pub fn merge_pending(&mut self, incoming: &FileLedger) {
         let earliest = match (self.scanned_from, incoming.scanned_from) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         };
-        if self.supersedes(incoming) {
-            let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
-            self.buckets
-                .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
-            let kept_hours: BTreeSet<i64> = self
-                .buckets
-                .keys()
-                .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
-                .collect();
-            for (k, models) in &incoming.buckets {
-                if let Some((hour, _)) = decode_slice_key(k) {
-                    if hour >= cutoff || !kept_hours.contains(&hour) {
-                        self.buckets.insert(k.clone(), models.clone());
-                    }
-                }
-            }
-            self.mtime_ms = incoming.mtime_ms;
-            self.size = incoming.size;
-            self.volume_serial = incoming.volume_serial;
-            self.file_index = incoming.file_index;
-            self.fingerprint = incoming.fingerprint;
-            self.fingerprint_len = incoming.fingerprint_len;
-            self.tail_fingerprint = incoming.tail_fingerprint;
-            self.tail_fingerprint_len = incoming.tail_fingerprint_len;
-            self.history_mtime_ms = incoming.history_mtime_ms;
-            self.history_size = incoming.history_size;
-            self.updated_at_ms = incoming.updated_at_ms;
-            self.last_hour = incoming.last_hour;
-            self.boundaries_applied.clone_from(&incoming.boundaries_applied);
-        } else {
-            let self_cutoff = self.scanned_from.unwrap_or(i64::MAX);
-            let existing_hours: BTreeSet<i64> = self
-                .buckets
-                .keys()
-                .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
-                .collect();
-            for (k, models) in &incoming.buckets {
-                if let Some((hour, _)) = decode_slice_key(k) {
-                    if hour < self_cutoff && !existing_hours.contains(&hour) {
-                        self.buckets.insert(k.clone(), models.clone());
-                    }
+        let cutoff = incoming.scanned_from.unwrap_or(i64::MIN);
+        self.buckets
+            .retain(|k, _| decode_slice_key(k).is_some_and(|(h, _)| h < cutoff));
+        let kept_hours: BTreeSet<i64> = self
+            .buckets
+            .keys()
+            .filter_map(|k| decode_slice_key(k).map(|(h, _)| h))
+            .collect();
+        for (k, models) in &incoming.buckets {
+            if let Some((hour, _)) = decode_slice_key(k) {
+                if hour >= cutoff || !kept_hours.contains(&hour) {
+                    self.buckets.insert(k.clone(), models.clone());
                 }
             }
         }
+        self.mtime_ms = incoming.mtime_ms;
+        self.size = incoming.size;
+        self.volume_serial = incoming.volume_serial;
+        self.file_index = incoming.file_index;
+        self.fingerprint = incoming.fingerprint;
+        self.fingerprint_len = incoming.fingerprint_len;
+        self.tail_fingerprint = incoming.tail_fingerprint;
+        self.tail_fingerprint_len = incoming.tail_fingerprint_len;
+        self.history_mtime_ms = incoming.history_mtime_ms;
+        self.history_size = incoming.history_size;
+        self.updated_at_ms = incoming.updated_at_ms;
+        self.last_hour = incoming.last_hour;
+        self.boundaries_applied.clone_from(&incoming.boundaries_applied);
         self.scanned_from = earliest;
-    }
-
-    /// Merges another host's `FileLedger` (kept for backward-compatible unit tests; delegates to `merge_pending` when
-    /// combining two snapshots).
-    #[cfg(test)]
-    pub fn merge_from(&mut self, incoming: &FileLedger) {
-        self.merge_pending(incoming);
     }
 }
 
@@ -248,15 +240,94 @@ pub struct ThreadRecord {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<String>,
-    /// Unix milliseconds when this record was read (a name only replaces another when from a strictly later reading).
+    /// Unix milliseconds from `threads.json`'s own `updated` timestamp (`0` when unreadable or from transcript title).
     pub updated_at_ms: i64,
+}
+
+impl ThreadRecord {
+    /// Merges `incoming`: a strictly later `threads.json` timestamp replaces name/provider; `updated_at_ms == 0`
+    /// only fills missing fields (#880). Returns whether `self` changed.
+    pub fn merge_from(&mut self, incoming: &ThreadRecord) -> bool {
+        if incoming.updated_at_ms > 0 && incoming.updated_at_ms > self.updated_at_ms {
+            if incoming.name.is_some() {
+                self.name.clone_from(&incoming.name);
+            }
+            if incoming.provider.is_some() {
+                self.provider.clone_from(&incoming.provider);
+            }
+            self.updated_at_ms = incoming.updated_at_ms;
+            return true;
+        }
+        let mut changed = false;
+        if incoming.updated_at_ms == 0 {
+            if self.name.is_none() && incoming.name.is_some() {
+                self.name.clone_from(&incoming.name);
+                changed = true;
+            }
+            if self.provider.is_none() && incoming.provider.is_some() {
+                self.provider.clone_from(&incoming.provider);
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    fn is_covered_by(&self, flushed: &ThreadRecord) -> bool {
+        self.updated_at_ms < flushed.updated_at_ms
+            || (self.updated_at_ms == flushed.updated_at_ms
+                && (self.name.is_none() || flushed.name.is_some())
+                && (self.provider.is_none() || flushed.provider.is_some()))
+    }
+}
+
+/// Generates a non-zero revision that does not repeat across process restarts, pruned entries, or rebuilt ledgers
+/// by mixing process id, nanosecond timestamp and an atomic counter (SplitMix64 finalizer, #880).
+pub(crate) fn next_revision(prev: u64) -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let pid = u64::from(std::process::id());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = nanos ^ pid.rotate_left(32) ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    if x == 0 || x == prev {
+        x = prev.wrapping_add(1).max(1);
+    }
+    x
+}
+
+/// Host-local monotonic generation for `PendingFile` entries (never 0, #880).
+pub(crate) fn next_pending_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One unsaved file reading together with the on-disk revision and host-local pending generation it started from (#880).
+#[derive(Debug, Clone)]
+pub struct PendingFile {
+    /// Revision of the on-disk `FileLedger` that this scan started from (`None` = no entry existed).
+    pub base_revision: Option<u64>,
+    /// Host-local `pending_seq` of the pending entry this scan started from (`0` = started from `saved`).
+    pub base_pending_seq: u64,
+    /// Unique host-local generation assigned on every change to this pending entry.
+    pub seq: u64,
+    /// Set when two in-host passes raced on the same key without one being built from the other; forces a conflict
+    /// re-scan on commit before settling (#880).
+    pub needs_rescan: bool,
+    /// Set only when a conflict occurred and the source file was already deleted; settled under the lock by
+    /// `file_progress_key` instead of CAS (#880).
+    pub force_if_later_state: bool,
+    pub entry: FileLedger,
 }
 
 /// Per-file and per-thread readings produced by this host since its last successful disk write (#899, #880).
 #[derive(Debug, Clone, Default)]
 pub struct PendingDelta {
     pub initial_fill_complete: bool,
-    pub files: BTreeMap<String, FileLedger>,
+    pub files: BTreeMap<String, PendingFile>,
     pub threads: BTreeMap<String, ThreadRecord>,
 }
 
@@ -265,71 +336,94 @@ impl PendingDelta {
         !self.initial_fill_complete && self.files.is_empty() && self.threads.is_empty()
     }
 
-    pub fn record_file(&mut self, key: String, entry: FileLedger) {
+    /// Records a file scan from this host. Merging a scan built from `existing` (`base_pending_seq == existing.seq`)
+    /// keeps the FIRST `base_revision`; an unrelated in-host pass (`base_pending_seq != existing.seq`) never blindly
+    /// overwrites `existing`—it keeps the later `file_progress_key` (for the gone-file case) and flags `needs_rescan`
+    /// so commit re-scans before settling (#880).
+    pub fn record_file(&mut self, key: String, mut pf: PendingFile) {
         match self.files.get_mut(&key) {
-            Some(existing) => existing.merge_pending(&entry),
+            Some(existing) => {
+                if pf.base_pending_seq == existing.seq {
+                    existing.force_if_later_state = pf.force_if_later_state;
+                    existing.entry.merge_pending(&pf.entry);
+                    existing.seq = next_pending_seq();
+                } else if !existing.entry.same_file_state(&pf.entry) {
+                    if pf.entry.file_progress_key() > existing.entry.file_progress_key() {
+                        existing.entry.merge_pending(&pf.entry);
+                    }
+                    existing.needs_rescan = true;
+                    existing.force_if_later_state = false;
+                    existing.seq = next_pending_seq();
+                }
+            }
             None => {
-                self.files.insert(key, entry);
+                if pf.seq == 0 {
+                    pf.seq = next_pending_seq();
+                }
+                self.files.insert(key, pf);
             }
         }
     }
 
+    /// Replaces a conflicted file entry after re-scanning from the current on-disk record (#880).
+    pub fn replace_file(&mut self, key: String, mut pf: PendingFile) {
+        pf.seq = next_pending_seq();
+        pf.needs_rescan = false;
+        self.files.insert(key, pf);
+    }
+
     pub fn record_thread(&mut self, sid: String, rec: ThreadRecord) {
         match self.threads.get_mut(&sid) {
-            Some(existing) if rec.updated_at_ms > existing.updated_at_ms => {
-                if rec.name.is_some() {
-                    existing.name.clone_from(&rec.name);
-                }
-                if rec.provider.is_some() {
-                    existing.provider.clone_from(&rec.provider);
-                }
-                existing.updated_at_ms = rec.updated_at_ms;
+            Some(existing) => {
+                existing.merge_from(&rec);
             }
             None => {
                 self.threads.insert(sid, rec);
             }
-            _ => {}
         }
     }
 
     pub fn merge_from(&mut self, other: PendingDelta) {
         self.initial_fill_complete |= other.initial_fill_complete;
-        for (k, f) in other.files {
-            self.record_file(k, f);
+        for (k, pf) in other.files {
+            self.record_file(k, pf);
         }
         for (sid, t) in other.threads {
             self.record_thread(sid, t);
         }
     }
 
-    /// Removes only what `flushed` actually wrote; newer readings that arrived while `flushed` was saving stay.
-    pub fn remove_flushed(&mut self, flushed: &PendingDelta) {
+    /// Removes only entries whose host-local `seq` still matches what `flushed` settled; conflicts and newer readings
+    /// that arrived during the flush stay pending (#880, #899).
+    pub fn remove_settled(&mut self, flushed: &PendingDelta, settled_files: &BTreeSet<String>) {
         if flushed.initial_fill_complete {
             self.initial_fill_complete = false;
         }
-        for (k, f) in &flushed.files {
-            let remove = self.files.get(k).is_some_and(|cur| {
-                !f.supersedes(cur)
-                    && match (cur.scanned_from, f.scanned_from) {
-                        (Some(c), Some(fl)) => c >= fl,
-                        (None, None) => true,
-                        _ => false,
-                    }
-            });
+        for k in settled_files {
+            let remove = flushed
+                .files
+                .get(k)
+                .is_some_and(|f| self.files.get(k).is_some_and(|cur| cur.seq == f.seq));
             if remove {
                 self.files.remove(k);
             }
         }
         for (sid, t) in &flushed.threads {
-            if self
-                .threads
-                .get(sid)
-                .is_some_and(|cur| cur.updated_at_ms <= t.updated_at_ms)
-            {
+            if self.threads.get(sid).is_some_and(|cur| cur.is_covered_by(t)) {
                 self.threads.remove(sid);
             }
         }
     }
+}
+
+/// Result of one locked CAS commit attempt (`update_ledger_delta`, #880).
+pub struct CommitOutcome {
+    /// Full ledger currently on disk after applying all non-conflicting entries.
+    pub disk: Ledger,
+    /// Keys from `delta.files` that were settled (written, identical state, or gone-file resolved).
+    pub settled_files: BTreeSet<String>,
+    /// Keys from `delta.files` whose on-disk revision no longer matched `base_revision` and whose state differed.
+    pub conflicts: Vec<String>,
 }
 
 /// The profile's quota-usage ledger (`<profile>/quota-usage.json`).
@@ -391,74 +485,31 @@ impl Ledger {
         self.threads.retain(|sid, _| active_sessions.contains(sid.as_str()));
     }
 
-    /// Applies `delta` onto `self`, updating only files and threads present in `delta` (#880, #899).
-    /// When `self` has no entry for a file in `delta`, older cached hours from `fallback` (if any) are included.
-    pub fn apply_delta(&mut self, delta: &PendingDelta, fallback: Option<&Ledger>) {
+    /// Applies this host's unsaved `delta` onto an in-memory `saved` clone for queries and incremental scans,
+    /// tagging overlaid entries with their host-local `pending_seq` (#880).
+    pub fn apply_pending_in_memory(&mut self, delta: &PendingDelta) {
         self.initial_fill_complete |= delta.initial_fill_complete;
-        for (key, entry) in &delta.files {
+        for (key, pf) in &delta.files {
             match self.files.get_mut(key) {
-                Some(existing) => existing.apply_delta(entry),
+                Some(existing) => {
+                    existing.apply_delta(&pf.entry);
+                    existing.pending_seq = pf.seq;
+                }
                 None => {
-                    let mut inserted = entry.clone();
-                    if let Some(prev) = fallback.and_then(|fb| fb.files.get(key)) {
-                        let cutoff = inserted.scanned_from.unwrap_or(i64::MIN);
-                        for (k, models) in &prev.buckets {
-                            if decode_slice_key(k).is_some_and(|(h, _)| h < cutoff) {
-                                inserted.buckets.entry(k.clone()).or_insert_with(|| models.clone());
-                            }
-                        }
-                    }
+                    let mut inserted = pf.entry.clone();
+                    inserted.pending_seq = pf.seq;
                     self.files.insert(key.clone(), inserted);
                 }
             }
         }
         for (sid, rec) in &delta.threads {
             match self.threads.get_mut(sid) {
-                Some(slot) if rec.updated_at_ms > slot.updated_at_ms => {
-                    if rec.name.is_some() {
-                        slot.name.clone_from(&rec.name);
-                    }
-                    if rec.provider.is_some() {
-                        slot.provider.clone_from(&rec.provider);
-                    }
-                    slot.updated_at_ms = rec.updated_at_ms;
+                Some(slot) => {
+                    slot.merge_from(rec);
                 }
                 None => {
                     self.threads.insert(sid.clone(), rec.clone());
                 }
-                _ => {}
-            }
-        }
-    }
-
-    /// Merges two full ledgers (used in unit tests).
-    #[cfg(test)]
-    pub fn merge_from(&mut self, incoming: &Ledger) {
-        self.initial_fill_complete |= incoming.initial_fill_complete;
-        self.updated_at = self.updated_at.max(incoming.updated_at);
-        for (key, entry) in &incoming.files {
-            match self.files.get_mut(key) {
-                Some(existing) => existing.merge_pending(entry),
-                None => {
-                    self.files.insert(key.clone(), entry.clone());
-                }
-            }
-        }
-        for (sid, rec) in &incoming.threads {
-            match self.threads.get_mut(sid) {
-                Some(slot) if rec.updated_at_ms > slot.updated_at_ms => {
-                    if rec.name.is_some() {
-                        slot.name.clone_from(&rec.name);
-                    }
-                    if rec.provider.is_some() {
-                        slot.provider.clone_from(&rec.provider);
-                    }
-                    slot.updated_at_ms = rec.updated_at_ms;
-                }
-                None => {
-                    self.threads.insert(sid.clone(), rec.clone());
-                }
-                _ => {}
             }
         }
     }
@@ -510,19 +561,93 @@ fn save_atomic(file: &Path, ledger: &Ledger) -> io::Result<()> {
     written
 }
 
-/// Reads `file` under its exclusive lock, merges ONLY `delta` (or `fallback + delta` when the disk file was missing
-/// or damaged), prunes to 35 days, and saves atomically (U6, #880, #899).
-pub fn update_ledger_delta(file: &Path, now_sec: i64, delta: &PendingDelta, fallback: &Ledger) -> io::Result<Ledger> {
+/// Reads `file` under its exclusive lock and applies `delta` using per-file CAS on `revision` (U6, #880, #899).
+/// Non-conflicting entries (and identical states or gone-file resolutions) are settled and written atomically;
+/// conflicting keys are returned in `CommitOutcome::conflicts` so the caller can re-scan them outside the lock.
+pub fn update_ledger_delta(
+    file: &Path,
+    now_sec: i64,
+    delta: &PendingDelta,
+    fallback: &Ledger,
+) -> io::Result<CommitOutcome> {
     let _lock = acquire_lock(file.with_extension("json.lock"), LOCK_WAIT)?;
     let (mut disk, missing_or_damaged) = Ledger::load_with_status(file)?;
     if missing_or_damaged {
         disk = fallback.clone();
     }
-    disk.apply_delta(delta, Some(fallback));
-    disk.updated_at = disk.updated_at.max(now_sec);
-    disk.prune(now_sec);
-    save_atomic(file, &disk)?;
-    Ok(disk)
+
+    let mut dirty = missing_or_damaged || (delta.initial_fill_complete && !disk.initial_fill_complete);
+    disk.initial_fill_complete |= delta.initial_fill_complete;
+
+    for (sid, rec) in &delta.threads {
+        match disk.threads.get_mut(sid) {
+            Some(slot) => dirty |= slot.merge_from(rec),
+            None => {
+                disk.threads.insert(sid.clone(), rec.clone());
+                dirty = true;
+            }
+        }
+    }
+
+    let mut settled_files = BTreeSet::new();
+    let mut conflicts = Vec::new();
+    for (key, pf) in &delta.files {
+        if pf.needs_rescan && !pf.force_if_later_state {
+            conflicts.push(key.clone());
+            continue;
+        }
+        match disk.files.get_mut(key) {
+            Some(existing) => {
+                if existing.same_file_state(&pf.entry) {
+                    settled_files.insert(key.clone());
+                } else if pf.force_if_later_state {
+                    if pf.entry.file_progress_key() > existing.file_progress_key() {
+                        existing.apply_delta(&pf.entry);
+                        existing.revision = next_revision(existing.revision);
+                        dirty = true;
+                    }
+                    settled_files.insert(key.clone());
+                } else if pf.base_revision == Some(existing.revision) {
+                    existing.apply_delta(&pf.entry);
+                    existing.revision = next_revision(existing.revision);
+                    dirty = true;
+                    settled_files.insert(key.clone());
+                } else {
+                    conflicts.push(key.clone());
+                }
+            }
+            None => {
+                if pf.base_revision.is_none() || pf.force_if_later_state || missing_or_damaged {
+                    let mut inserted = pf.entry.clone();
+                    if let Some(prev) = fallback.files.get(key) {
+                        let cutoff = inserted.scanned_from.unwrap_or(i64::MIN);
+                        for (k, models) in &prev.buckets {
+                            if decode_slice_key(k).is_some_and(|(h, _)| h < cutoff) {
+                                inserted.buckets.entry(k.clone()).or_insert_with(|| models.clone());
+                            }
+                        }
+                    }
+                    inserted.revision = next_revision(0);
+                    disk.files.insert(key.clone(), inserted);
+                    dirty = true;
+                    settled_files.insert(key.clone());
+                } else {
+                    conflicts.push(key.clone());
+                }
+            }
+        }
+    }
+
+    if dirty {
+        disk.updated_at = disk.updated_at.max(now_sec);
+        disk.prune(now_sec);
+        save_atomic(file, &disk)?;
+    }
+    Ok(CommitOutcome {
+        disk,
+        settled_files,
+        conflicts,
+    })
 }
 
 /// Direct locked update helper (used in unit tests).

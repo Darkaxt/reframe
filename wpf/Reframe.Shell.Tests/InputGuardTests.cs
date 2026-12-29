@@ -19,7 +19,7 @@ public class InputGuardTests
         Assert.Empty(sent);
         hold.Dispose();
         hold.Dispose();
-        for (var i = 0; i < 100 && sent.Count < 2; i++) await Task.Delay(20);
+        await InputGuard.WrittenAsync(TimeSpan.FromSeconds(10));
         Assert.Equal(["a", "b"], sent);
         Assert.False(InputGuard.Defer("g1", Send("after")));
     }
@@ -576,29 +576,117 @@ public class InputGuardTests
     }
 
     [Fact]
-    public void A_screen_seen_before_the_keys_that_waited_reached_it_frees_nothing()
+    public async Task The_session_is_held_until_the_keys_that_waited_are_written()
     {
         const string id = "o2";
         try
         {
             var at = DateTimeOffset.Now.AddMinutes(-1);
+            var written = new TaskCompletionSource();
+            var sent = new List<string>();
+            Func<Task> Send(string s) => () => { lock (sent) sent.Add(s); return Task.CompletedTask; };
             using (InputGuard.TakeNow(id, out _))
             {
                 InputGuard.NoteUser(id, Uncertain, at);
-                Assert.True(InputGuard.Defer(id, () => Task.CompletedTask));
+                Assert.True(InputGuard.Defer(id, () => written.Task));
                 // Empty on screen: Reframe's message was sent, and the user's keys are not in yet.
                 Assert.False(InputGuard.ReleaseDraft(id, at));
             }
-            Assert.False(InputGuard.ReleaseDraft(id, at));
+            // Being written: no look at the screen counts, nobody gets the prompt, and what is typed now goes behind it.
+            var during = InputGuard.LastUserKey(id);
+            Assert.False(InputGuard.ReleaseDraft(id, during));
+            Assert.True(InputGuard.Held(id));
+            Assert.False(InputGuard.Free(id));
             Assert.Null(InputGuard.TakeNow(id, out var why));
             Assert.Equal(InputGuard.Blocked.Unsent, why);
+            Assert.True(InputGuard.Defer(id, Send("a")));
+            Assert.True(InputGuard.Defer(id, Send("b")));
+            var next = InputGuard.TakeAsync(id);
+            await Task.Delay(100);
+            Assert.Empty(sent);
+            written.SetResult();
+            await InputGuard.WrittenAsync(TimeSpan.FromSeconds(10));
+            Assert.Equal(["a", "b"], sent);
+            Assert.False(InputGuard.Held(id));
+            // A look begun before the end does not count, one from now on does.
+            Assert.False(InputGuard.ReleaseDraft(id, during));
+            Assert.Null(InputGuard.TakeNow(id, out why));
+            Assert.Equal(InputGuard.Blocked.Unsent, why);
+            Assert.False(next.IsCompleted);
             Assert.True(InputGuard.ReleaseDraft(id, InputGuard.LastUserKey(id)));
-            Assert.DoesNotContain(id, InputGuard.Unsent());
+            (await next.WaitAsync(TimeSpan.FromSeconds(10))).Dispose();
         }
         finally
         {
             InputGuard.Forget(id);
             InputGuard.ForgetSent(id);
+        }
+    }
+
+    [Fact]
+    public async Task The_next_message_waits_for_the_writes_also_when_the_prompt_is_free()
+    {
+        const string id = "o3";
+        var written = new TaskCompletionSource();
+        using (InputGuard.TakeNow(id, out _)) InputGuard.Defer(id, () => written.Task);
+        var next = InputGuard.TakeAsync(id);
+        Assert.Null(InputGuard.TakeNow(id, out var why));
+        Assert.Equal(InputGuard.Blocked.Busy, why);
+        await Task.Delay(100);
+        Assert.False(next.IsCompleted);
+        written.SetResult();
+        (await next.WaitAsync(TimeSpan.FromSeconds(10))).Dispose();
+        Assert.True(InputGuard.Free(id));
+    }
+
+    [Fact]
+    public async Task A_write_that_fails_or_never_ends_does_not_hold_the_session()
+    {
+        const string id = "o4";
+        var sent = 0;
+        Func<Task>[] bad = [() => throw new InvalidOperationException(), () => Task.FromException(new InvalidOperationException()), () => new TaskCompletionSource().Task];
+        using (InputGuard.TakeNow(id, out _))
+            foreach (var send in bad)
+            {
+                InputGuard.Defer(id, send);
+                InputGuard.Defer(id, () => { Interlocked.Increment(ref sent); return Task.CompletedTask; });
+            }
+        await InputGuard.WrittenAsync(TimeSpan.FromSeconds(30));
+        Assert.Equal(3, sent);
+        Assert.False(InputGuard.Held(id));
+    }
+
+    [Fact]
+    public async Task A_prompt_seen_empty_just_after_a_key_is_looked_at_again()
+    {
+        const string id = "o5";
+        var settled = TimeSpan.FromMilliseconds(300);
+        async Task<(bool Freed, int Looks)> Look(DateTimeOffset key, Func<int, bool> empty)
+        {
+            InputGuard.Forget(id);
+            InputGuard.NoteUser(id, "\u001b[A", key);
+            var looks = 0;
+            var freed = await InputGuard.FreeIfEmptyAsync(id, _ => Task.FromResult(empty(++looks)), settled);
+            Assert.Equal(!freed, InputGuard.Unsent().Contains(id));
+            return (freed, looks);
+        }
+        try
+        {
+            Assert.Equal((true, 1), await Look(DateTimeOffset.Now.AddMinutes(-1), _ => true));
+            Assert.Equal((true, 2), await Look(DateTimeOffset.Now, _ => true));
+            // The key was drawn meanwhile; text seen at once is told at once.
+            Assert.Equal((false, 2), await Look(DateTimeOffset.Now, look => look == 1));
+            Assert.Equal((false, 1), await Look(DateTimeOffset.Now, _ => false));
+            // Another key while it waits.
+            Assert.Equal((false, 1), await Look(DateTimeOffset.Now, _ =>
+            {
+                InputGuard.NoteUser(id, "\u001b[B", DateTimeOffset.Now.AddSeconds(1));
+                return true;
+            }));
+        }
+        finally
+        {
+            InputGuard.Forget(id);
         }
     }
 
