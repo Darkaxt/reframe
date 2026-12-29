@@ -441,7 +441,7 @@ fn images_survive_resume_and_follow_all_paired_results_on_each_wire() {
     fs::write(root.join("a.png"), b"\x89PNG\r\n\x1a\n").unwrap();
     fs::write(root.join("b.jpg"), b"\xff\xd8\xff").unwrap();
     let images = Attachments::from_paths(root, &["a.png".into(), "b.jpg".into()]).unwrap();
-    let prompt = Session::attached_message("compare", "", images);
+    let prompt = Session::attached_message("compare", "", "", images);
     let answer = json!({"role":"assistant","content":[
             {"type":"tool_use","id":"a","name":"Read","input":{"file_path":"a.png"}},
             {"type":"tool_use","id":"b","name":"Read","input":{"file_path":"b.jpg"}}]});

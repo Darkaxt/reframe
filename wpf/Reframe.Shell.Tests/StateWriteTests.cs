@@ -76,6 +76,22 @@ public class StateStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Says_whether_the_state_reached_the_disk()
+    {
+        var store = new StateStore(File_, (IStateFiles?)null);
+        // A folder in the file's place: the write fails and is only logged.
+        Directory.CreateDirectory(File_);
+        store.Save(AppState.CreateDefault());
+        Assert.False(await store.SavedAsync(TimeSpan.FromSeconds(30)));
+        Directory.Delete(File_);
+        store.Save(AppState.CreateDefault());
+        Assert.True(await store.SavedAsync(TimeSpan.FromSeconds(30)));
+        Assert.True(File.Exists(File_));
+        store.ReadOnly = true;
+        Assert.False(await store.SavedAsync(TimeSpan.FromSeconds(30)));
+    }
+
+    [Fact]
     public async Task Reads_again_and_writes_the_newest_after_a_conflict()
     {
         var host = new MemoryStateFiles();

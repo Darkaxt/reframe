@@ -37,7 +37,22 @@ Replace-Body 'reframe-host/src/audit/admission.rs' '    let mut quota = || {' ' 
         {"status":"current","windowMinutes":300,"remainingPercent":90},
         {"status":"current","windowMinutes":10080,"remainingPercent":90}]}]}));
 '@
+# Synthetic MCP resources (#386). Both executables are also their own fixture servers. Only a workspace marked for the
+# fixture has its fixed operations decided without a window; the attended checks before each approval stay as they are.
+Copy-Item "$copy/maintenance/offline-resources.rs" reframe-agent/src/resource_fixture.rs
+Add-Content 'reframe-agent/src/lib.rs' "`nmod resource_fixture;"
+Replace-Body 'reframe-agent/src/preview.rs' '    crate::files::resource_image::worker();' '    if std::env::args_os()' @'
+    crate::resource_fixture::serve();
+    crate::files::resource_image::worker();
+'@
+Replace-Body 'reframe-agent/src/lib.rs' '            if !ui.approve(title,' '                return Err("Extension configuration not approved"' @'
+            let setup = json!({"sources":snapshot.sources,"configuration":config});
+            if !resource_fixture::approve(&self.root, title, &setup, ui) {
+'@
+Replace-Body 'reframe-agent/src/approval.rs' '                (!ui.approve(name, input))' '.then_some("User rejected tool use")' @'
+                (!crate::resource_fixture::approve(&self.root, name, input, ui))
+'@
 cargo build --locked -p reframe-host -p reframe-agent
 if ($LASTEXITCODE) { throw 'Offline fixture build failed' }
 $dest = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/interview-fixture"
-Copy-Item target/debug/reframe-host.exe,target/debug/reframe-agent.exe $dest
+Copy-Item target/debug/reframe-host.exe,target/debug/reframe-agent.exe,"$copy/maintenance/New-ResourceFixture.ps1" $dest

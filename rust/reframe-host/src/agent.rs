@@ -4,7 +4,7 @@ use reframe_agent::{Provider, Session, Ui};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
         mpsc, Arc,
@@ -27,6 +27,7 @@ struct OpenSession {
     lifecycle: Arc<std::sync::Mutex<reframe_agent::Lifecycle>>,
     jobs: reframe_agent::Jobs,
     generation: Arc<AtomicBool>,
+    prepared: bool,
 }
 impl Drop for Agents {
     fn drop(&mut self) {
@@ -46,6 +47,7 @@ struct Turn {
     pending: Option<(u64, Interaction)>,
     answers: mpsc::SyncSender<(u64, Value)>,
     interrupt: Box<dyn Fn() + Send + Sync>,
+    completed: bool,
 }
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Interaction {
@@ -91,7 +93,9 @@ impl Turn {
 }
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.stop();
+        if !self.completed {
+            self.stop();
+        }
     }
 }
 #[derive(Clone)]
@@ -190,16 +194,34 @@ impl Agents {
         if t.instance != event.instance || t.conn != event.conn || !Arc::ptr_eq(&event.turn, &t.cancel) {
             return None;
         }
-        if let Some(question) = Interaction::from_event(&event.data) {
+        let mut data = event.data;
+        if let Some(question) = Interaction::from_event(&data) {
             if t.cancel.load(Ordering::Acquire) || t.pending.is_some() {
                 return None;
             }
-            t.pending = Some((event.data["token"].as_u64()?, question));
+            t.pending = Some((data["token"].as_u64()?, question));
         }
-        if event.data["kind"] == "done" {
-            self.turns.remove(&event.id);
+        if data["kind"] == "done" {
+            let cancelled = t.cancel.load(Ordering::Acquire);
+            if let Some(mut finished) = self.turns.remove(&event.id) {
+                if cancelled {
+                    if let Some(session) = self.sessions.get_mut(&event.id) {
+                        if let Ok(mut life) = session.lifecycle.lock() {
+                            life.discard_resources();
+                        }
+                        session.prepared = false;
+                    }
+                    data["prepared"] = json!(false);
+                    if data["error"].is_null() {
+                        data["error"] = json!("Cancelled; inspect any actions already started before retrying");
+                    }
+                } else if let Some(session) = self.sessions.get_mut(&event.id) {
+                    session.prepared = data["prepared"] == true;
+                }
+                finished.completed = true;
+            }
         }
-        Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":event.data}))
+        Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":data}))
     }
     fn attachments(p: &Value, provider: &Provider) -> Result<reframe_agent::Attachments, String> {
         let Some(list) = p.get("images") else {
@@ -297,7 +319,7 @@ impl Agents {
             }
             return Ok(json!(true));
         }
-        if method != "submit" && method != "open" {
+        if !matches!(method, "submit" | "open" | "resourceSuggestions") {
             return Err("No active agent turn".into());
         }
         let conversation = string("conversation")?;
@@ -313,8 +335,10 @@ impl Agents {
         }
         let dir = profile.join("agent-sessions");
         let path = dir.join(format!("{conversation}.jsonl"));
+        if method == "resourceSuggestions" {
+            return self.resource_suggestions(conn, &id, instance, &path, &root, p);
+        }
         let provider = Self::provider(p)?;
-        let cancel = Arc::<AtomicBool>::default();
         if method == "open" {
             let resume = p["resume"] == true;
             let lifecycle = reframe_agent::Lifecycle::new(resume);
@@ -326,19 +350,89 @@ impl Agents {
                 generation: Arc::default(),
                 jobs: lifecycle.jobs(),
                 lifecycle: Arc::new(std::sync::Mutex::new(lifecycle)),
+                prepared: false,
             };
             return self.open(id, owner, resume, provider);
         }
+        self.submit_turn(conn, id, instance, path, root, profile, provider, p, inputs)
+    }
+
+    fn resource_suggestions(
+        &mut self,
+        conn: u64,
+        id: &str,
+        instance: u64,
+        path: &Path,
+        root: &Path,
+        p: &Value,
+    ) -> Result<Value, String> {
         let opened = self
             .sessions
-            .get(&id)
+            .get_mut(id)
+            .filter(|s| s.instance == instance && s.conn == conn && s.path == path && s.root == root)
+            .ok_or("Open the matching agent session before requesting resource suggestions")?;
+        let query = match p.get("query") {
+            None | Some(Value::Null) => "",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => return Err("Expected query string".into()),
+        };
+        if query.len() > 1024 {
+            return Err("Resource suggestion query too long".into());
+        }
+        let result = opened
+            .lifecycle
+            .try_lock()
+            .map_err(|e| match e {
+                std::sync::TryLockError::WouldBlock => "Agent session is busy".to_owned(),
+                std::sync::TryLockError::Poisoned(_) => "Previous agent worker panicked; reopen the session".to_owned(),
+            })?
+            .resource_suggestions(query);
+        if result["state"] == "none" {
+            opened.prepared = false;
+        }
+        Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn submit_turn(
+        &mut self,
+        conn: u64,
+        id: String,
+        instance: u64,
+        path: PathBuf,
+        root: PathBuf,
+        profile: PathBuf,
+        provider: Provider,
+        p: &Value,
+        inputs: UnboundedSender<Input>,
+    ) -> Result<Value, String> {
+        let opened = self
+            .sessions
+            .get_mut(&id)
             .filter(|s| s.instance == instance && s.conn == conn && s.path == path && s.root == root)
             .ok_or("Open the matching agent session before submitting")?;
-        let lifecycle = opened.lifecycle.clone();
-        let prompt = string("text")?.to_owned();
+        let prompt = p["text"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or("Missing text")?
+            .to_owned();
         if prompt.trim_start().starts_with('/') && p["images"].as_array().is_some_and(|v| !v.is_empty()) {
             return Err("Send images with a message, not a slash command".into());
         }
+        let interactive = p["interactive"] == true;
+        if !interactive && opened.prepared {
+            let held = opened
+                .lifecycle
+                .lock()
+                .map_err(|_| "Previous agent worker panicked; reopen the session")?
+                .holds_resources();
+            if held {
+                return Ok(json!({"preparedWaiting": true}));
+            }
+            opened.prepared = false;
+        }
+        let lifecycle = opened.lifecycle.clone();
+        let cancel = Arc::<AtomicBool>::default();
         let mut images = Self::attachments(p, &provider)?;
         let (answers, rx) = mpsc::sync_channel(1);
         let mut ui = Bridge {
@@ -355,7 +449,7 @@ impl Agents {
             token: 0,
             local: None,
             review_cancel: Arc::default(),
-            interactive: p["interactive"] == true,
+            interactive,
         };
         let turn = Turn {
             review_cancel: ui.review_cancel.clone(),
@@ -365,41 +459,62 @@ impl Agents {
             pending: None,
             answers,
             interrupt: Box::new(provider.interrupt()),
+            completed: false,
         };
         std::thread::Builder::new()
             .name("agent-turn".into())
             .stack_size(4 * 1024 * 1024)
             .spawn(move || {
-                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let mut lifecycle = lifecycle
-                        .lock()
-                        .map_err(|_| "Previous agent worker panicked; reopen the session")?;
+                let (outcome, prepared) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut lifecycle = match lifecycle.lock() {
+                        Ok(guard) => guard,
+                        Err(_) => return (Err("Previous agent worker panicked; reopen the session".into()), false),
+                    };
                     if cancel.load(Ordering::Acquire) {
-                        return Err("Cancelled".into());
+                        lifecycle.cancel_preparation(&mut ui);
+                        return (Err("Cancelled".into()), false);
                     }
                     // A broken transcript or rejected new hook config must never prevent stopping an owned job.
-                    if let Some(result) = lifecycle.job_control(&prompt) {
-                        return ui.local(&result?);
+                    let outcome = if let Some(result) = lifecycle.job_control(&prompt) {
+                        result.and_then(|text| ui.local(&text))
+                    } else {
+                        let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
+                        let input = reframe_agent::TurnInput {
+                            prompt: &prompt,
+                            root: &root,
+                            path: &path,
+                            provider,
+                            cancel: cancel.clone(),
+                            config: config.as_deref(),
+                        };
+                        match lifecycle.open_input(input, &mut ui) {
+                            Ok(None) => Ok(()),
+                            Ok(Some(mut session)) => {
+                                let result = session.turn_with_images(&prompt, &mut images, &mut ui);
+                                drop(session);
+                                result
+                            }
+                            Err(e) => Err(e),
+                        }
+                    };
+                    if ui.cancel.load(Ordering::Acquire) {
+                        lifecycle.cancel_preparation(&mut ui);
                     }
-                    let prepared = lifecycle
-                        .resume_turn(&root, &path, provider, cancel)
-                        .and_then(|mut session| {
-                            ui.status(session.status())?;
-                            let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
-                            session.configure(config.as_deref(), &mut ui)?;
-                            lifecycle.start(&mut session)?;
-                            Ok(session)
-                        });
-                    let mut session = prepared.inspect_err(|_| lifecycle.retire_language())?;
-                    session.turn_with_images(&prompt, &mut images, &mut ui)
+                    let prepared = lifecycle.holds_resources();
+                    (outcome, prepared)
                 }))
-                .unwrap_or_else(|_| Err("Agent turn panicked; inspect side effects before retrying".into()));
+                .unwrap_or_else(|_| {
+                    (
+                        Err("Agent turn panicked; inspect side effects before retrying".into()),
+                        false,
+                    )
+                });
                 let error = if ui.cancel.load(Ordering::Acquire) {
                     Some("Cancelled; inspect any actions already started before retrying".to_owned())
                 } else {
                     outcome.err()
                 };
-                let _ = ui.event(json!({"kind":"done","error":error,"local":ui.local}));
+                let _ = ui.event(json!({"kind":"done","error":error,"local":ui.local,"prepared":prepared}));
             })
             .map_err(|e| e.to_string())?;
         self.turns.insert(id, turn);
@@ -421,6 +536,9 @@ struct Bridge {
 }
 impl Bridge {
     fn interact(&mut self, mut data: Value) -> Result<Value, String> {
+        if !self.interactive {
+            return Err("Interactive prompt unavailable".into());
+        }
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
         self.token = NEXT.fetch_add(1, Ordering::Relaxed);
         data["token"] = json!(self.token);
@@ -461,6 +579,9 @@ impl reframe_agent::ReviewSeat for crate::audit::PlanSeat {
     }
 }
 impl Ui for Bridge {
+    fn interactive(&self) -> bool {
+        self.interactive
+    }
     fn interviews_allowed(&self) -> bool {
         self.interactive
     }
@@ -534,6 +655,9 @@ impl Ui for Bridge {
         self.event(json!({"kind":"delta","text":text}))
     }
     fn approve(&mut self, name: &str, input: &Value) -> bool {
+        if !self.interactive {
+            return false;
+        }
         self.interact(json!({"kind":"approve","name":name,"input":input}))
             .is_ok_and(|v| v == true)
     }
@@ -603,6 +727,7 @@ mod tests {
                 pending: None,
                 answers,
                 interrupt: Box::new(|| {}),
+                completed: false,
             },
         );
         let answer = |agents: &mut Agents, token: u64| {
@@ -670,3 +795,7 @@ mod tests {
         assert_eq!(rx.try_recv().unwrap(), (0, Value::Null));
     }
 }
+
+#[cfg(test)]
+#[path = "agent_resource_tests.rs"]
+mod resource_tests;

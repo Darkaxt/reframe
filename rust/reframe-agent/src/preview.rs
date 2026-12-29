@@ -183,6 +183,7 @@ fn render(ext: &str, spec: &str, data: &[u8]) -> Result<Value> {
 
 /// Private entry point shared by the packaged CLI and host, before either opens a session.
 pub fn preview_worker() {
+    crate::files::resource_image::worker();
     if std::env::args_os().nth(1).as_deref() != Some(std::ffi::OsStr::new("--preview-worker")) {
         return;
     }

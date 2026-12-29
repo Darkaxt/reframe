@@ -25,6 +25,8 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
     public const int KeepRejected = 5;
     readonly object gate = new();
     string? unsaved, newest;
+    // Saves asked for, the one being written and the last one that reached the disk.
+    long asked, taken, saved;
     bool writing, abandoned;
     Task written = Task.CompletedTask;
     (long Revision, bool Good)? remote;
@@ -91,6 +93,7 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
         lock (gate)
         {
             newest = unsaved = text;
+            asked++;
             if (writing) return;
             writing = true;
             written = Task.Run(DrainAsync);
@@ -139,6 +142,23 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
 
     public Task Settle() { lock (gate) return written; }
 
+    /// <summary>Whether the last state given to <see cref="Save"/> (or a newer one) reached the disk within the limit.
+    /// A failed write is only logged, so <see cref="FlushAsync"/> does not tell; unlike its deadline, this one never
+    /// gives up on the host.</summary>
+    public async Task<bool> SavedAsync(TimeSpan limit)
+    {
+        long wanted;
+        Task done;
+        lock (gate)
+        {
+            if (ReadOnly || abandoned) return false;
+            wanted = asked;
+            done = written;
+        }
+        await Task.WhenAny(done, Task.Delay(limit));
+        lock (gate) return saved >= wanted;
+    }
+
     /// <summary>Resolves once the newest state (a coalesced one too) is on disk. With a deadline, a host that has not
     /// written it by then is given up on: the newest state is written here, and so is everything after.</summary>
     public async Task FlushAsync(int? deadlineMs = null)
@@ -183,6 +203,7 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
             {
                 text = unsaved;
                 unsaved = null;
+                taken = asked;
                 if (text is null)
                 {
                     writing = false;
@@ -196,6 +217,7 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
                     try
                     {
                         await SaveThereAsync(served, text);
+                        lock (gate) saved = taken;
                         continue;
                     }
                     catch (Exception e)
@@ -205,7 +227,11 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
                 }
                 bool latest;
                 lock (gate) latest = unsaved is null && ReferenceEquals(text, newest);
-                if (latest) SaveHere(text);
+                if (latest)
+                {
+                    SaveHere(text);
+                    lock (gate) saved = taken;
+                }
             }
             catch (Exception e)
             {
@@ -239,6 +265,7 @@ public sealed class StateStore(string file, Func<IStateFiles?> host, Action<stri
                     {
                         text = unsaved;
                         unsaved = null;
+                        taken = asked;
                     }
                 }
                 log?.Invoke("info", "the state file changed since the pty host last wrote it; reading it again");

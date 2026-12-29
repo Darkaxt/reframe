@@ -7,33 +7,21 @@ pub(super) fn agent_schema() -> Value {
     entry
 }
 
-#[test]
-fn strict_agent_preserves_default_and_empty_selections() {
-    let transformed = crate::codex_schema::tools(&[agent_schema()]);
-    let schema = &transformed[0]["parameters"];
-    assert!(schema["required"].as_array().unwrap().contains(&json!("tools")));
-    assert_eq!(schema["properties"]["tools"]["type"], json!(["array", "null"]));
-    for input in [json!({}), json!({"tools":null}), json!({"tools":["*"]})] {
-        assert!(Surface::Explore(&input).accepts("LSP"));
-    }
-    assert!(!Surface::Explore(&json!({"tools":[]})).accepts("LSP"));
-}
-
 // The classifier and REPL wrapper decide eligibility, never consent. Local /lsp query
 // uses the same nonprimitive dispatch gate as an explicitly selected Explore tool.
 #[derive(Clone, Copy)]
-pub(super) enum Surface<'a> {
+pub(crate) enum Surface<'a> {
     Parent,
     Explore(&'a Value),
     Wrapper,
 }
 impl Surface<'_> {
     pub(super) fn accepts(self, name: &str) -> bool {
-        let safe_read = matches!(name, "Read" | "Glob" | "Grep" | "WebSearch" | "LSP");
-        let nonprimitive = matches!(name, "WebSearch" | "LSP");
+        let nonprimitive = matches!(name, "WebSearch" | "LSP") || process::is_resource_tool(name);
+        let safe_read = nonprimitive || matches!(name, "Read" | "Glob" | "Grep");
         match self {
             Self::Parent => true,
-            Self::Wrapper => nonprimitive && safe_read,
+            Self::Wrapper => nonprimitive,
             Self::Explore(input) => {
                 safe_read
                     && input["run_in_background"] != true
@@ -54,6 +42,7 @@ impl Session {
             .into_iter()
             .chain(interactive.then(|| search::schema(self)).flatten())
             .chain(self.language_selection(interactive, surface))
+            .chain(self.extensions.resource_helpers(&self.policy).into_iter().cloned())
             .filter(|s| s["name"].as_str().is_some_and(|n| surface.accepts(n)) && self.visible(s))
             .collect()
     }
@@ -94,9 +83,52 @@ impl Session {
         self.policy.decide(name, &json!({})) != permissions::Decision::Deny
     }
     pub(super) fn discover(&mut self, input: &Value, interactive: bool) -> Result<String, String> {
+        if self.history.plan.active {
+            return Err("ToolSearch is unavailable in plan mode".into());
+        }
         self.refresh_language_inventory();
         self.extensions.lsp = self.language_selection(interactive, Surface::Parent);
         self.extensions.search(&self.policy, input, &self.cancel)
+    }
+    /// Checks one resource helper call, before and again after consent. Returns the permitted servers by name, also
+    /// disconnected ones. Only the parent selects tools with ToolSearch, so only it must have loaded the helper.
+    pub(crate) fn resource_guard(
+        &mut self,
+        name: &str,
+        input: &Value,
+        surface: Surface<'_>,
+    ) -> Result<Vec<String>, String> {
+        if self.history.plan.active {
+            return Err(format!("{name} is unavailable in plan mode"));
+        }
+        if !surface.accepts(name) {
+            return Err(format!("{name} is not available to this caller"));
+        }
+        let deferred = matches!(surface, Surface::Parent);
+        self.extensions
+            .resource_guard(name, input, &self.policy, deferred, &self.cancel)
+    }
+    pub(super) fn resource_server_allowed(&self, server: &str, helper: &str) -> bool {
+        self.policy.resource_server_allowed(server, helper)
+    }
+    /// Changes when a server is replaced or lost, or announces another resource list. Reads only what connected
+    /// servers already sent.
+    pub(crate) fn resource_generation(&mut self) -> Result<u64, String> {
+        self.extensions.resource_generation(&self.cancel)
+    }
+    /// The resource helpers an approved embedding may call now. Offering them neither starts a server nor loads
+    /// them for the model.
+    pub fn resource_inventory(&mut self) -> Vec<Value> {
+        self.extensions.poll_resources(&self.cancel);
+        let helpers = self.extensions.resource_helpers(&self.policy).into_iter();
+        helpers
+            .filter(|s| s["name"].as_str().is_some_and(|n| Surface::Wrapper.accepts(n)) && self.visible(s))
+            .cloned()
+            .collect()
+    }
+    /// Capabilities and last known counts per approved server, without their content.
+    pub fn resource_status(&self) -> Value {
+        self.extensions.resource_status()
     }
     pub(super) fn inventory(
         &mut self,
@@ -141,3 +173,6 @@ impl Session {
         Ok(available)
     }
 }
+
+#[cfg(test)]
+mod tests;

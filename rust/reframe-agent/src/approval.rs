@@ -113,6 +113,50 @@ impl Session {
         }
         self.active()
     }
+    pub(super) fn after_tool(
+        &mut self,
+        name: &str,
+        mut payload: Value,
+        result: Result<Value, String>,
+        launched: Option<String>,
+    ) -> Result<Value, String> {
+        let event = match &result {
+            Ok(value) => {
+                payload["tool_response"] = if name == "LSP" && value.is_object() {
+                    self.language_hook(&payload, value)
+                } else if value.is_string() {
+                    value.clone()
+                } else if matches!(name, "AskUserQuestion" | "ExitPlanMode") {
+                    value[0]["text"].clone()
+                } else {
+                    json!("Structured Read result")
+                };
+                "PostToolUse"
+            }
+            Err(error) => {
+                payload["error"] = json!(error);
+                payload["is_interrupt"] = json!(self.cancel.load(Ordering::Acquire));
+                "PostToolUseFailure"
+            }
+        };
+        if let Err(e) = self.hook(event, payload) {
+            if let Some(id) = launched {
+                let _ = self.jobs.control(&format!("stop {id}"));
+            }
+            if name == "Read" {
+                // A failed post hook withholds the result from the model.
+                self.files = files::Files::default();
+            }
+            Err(format!(
+                "Post hook failed; operation already attempted, do not repeat: {e}"
+            ))
+        } else {
+            if let Some(id) = launched {
+                self.jobs.accept_stream(&id);
+            }
+            result
+        }
+    }
     pub(super) fn direct_refusal(&self, child: bool) -> Option<&'static str> {
         if child {
             Some("Read-only subagents cannot use Exec")

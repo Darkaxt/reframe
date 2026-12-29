@@ -1,6 +1,14 @@
 //! Parent and read-only child tool batches share interaction and output boundaries.
 use super::*;
 
+/// The first text of a failed result, to recognize a repeated failure.
+pub(super) fn failure_text(content: &Value) -> &str {
+    content
+        .as_str()
+        .or_else(|| content[0]["text"].as_str())
+        .unwrap_or_default()
+}
+
 impl Session {
     pub(super) fn child(&mut self, prompt: &str, input: &Value, ui: &mut dyn Ui) -> Result<String, String> {
         if input["run_in_background"] == true {
@@ -45,6 +53,15 @@ impl Session {
         ui: &mut dyn Ui,
         child: bool,
     ) -> Result<Value, String> {
+        let names = tools.iter().filter_map(|tool| tool["name"].as_str());
+        let offered = child.then(|| names.map(str::to_owned).collect());
+        // A child runs inside a batch of its parent.
+        let outer = std::mem::replace(&mut self.child_tools, offered);
+        let result = self.run_batch(answer, tools, ui, child);
+        self.child_tools = outer;
+        result
+    }
+    fn run_batch(&mut self, answer: &Value, tools: &[Value], ui: &mut dyn Ui, child: bool) -> Result<Value, String> {
         let calls: Vec<_> = answer["content"]
             .as_array()
             .ok_or("Missing response content")?
@@ -64,6 +81,9 @@ impl Session {
         for call in calls {
             let name = permissions::canonical_name(call["name"].as_str().ok_or("Missing tool name")?);
             let interactive = matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode");
+            let external = resource_dispatch::external(name);
+            // A server's own error is a result with content, unlike a call that has none.
+            let mut reported = false;
             // An interview ends this batch. Later LSP calls can only emit short refusals.
             let result = if self.history.plan.active != initial_mode || self.interview_boundary {
                 Err("Review the interaction result before requesting further actions".into())
@@ -74,22 +94,30 @@ impl Session {
                 Err("Request the interview in a separate batch to preserve answers and images".into())
             } else if tools.iter().any(|s| s["name"] == name) || name == "Exec" && self.direct_refusal(child).is_some()
             {
-                self.call(
-                    name,
-                    &call["input"],
-                    call["id"].as_str().ok_or("Missing tool use ID")?,
-                    ui,
-                    child,
-                )
+                let id = call["id"].as_str().ok_or("Missing tool use ID")?;
+                if external {
+                    self.external(name, &call["input"], id, ui, child, &mut images.remaining())
+                        .map(|(content, failed)| {
+                            reported = failed;
+                            content
+                        })
+                } else {
+                    self.call(name, &call["input"], id, ui, child)
+                }
             } else {
                 Err("Unknown tool".into())
             };
-            let mut error = result.is_err();
+            if let (true, Err(reason)) = (external, &result) {
+                ui.status(json!({"kind":"resource_result","tool_use_id":call["id"],"tool":name,
+                    "text":reason,"is_error":true}))?;
+            }
+            let mut error = result.is_err() || reported;
             let mut content = result.unwrap_or_else(Value::String);
             if self.interview_boundary {
                 reserved = 0;
             }
-            if name == "Read" || interactive {
+            let attached = images.mark();
+            if name == "Read" || interactive || external {
                 if let Err(reason) = images.collect_read(&self.provider.name, &mut content) {
                     error = true;
                     content = Value::String(reason);
@@ -112,6 +140,8 @@ impl Session {
             let size = content.to_string().len();
             if size > text_left.saturating_sub(reserved) {
                 error = true;
+                // Without its text the model could not tell what these images are.
+                images.roll_back(attached);
                 content = json!("[Output omitted: batch transcript limit; do not repeat side effects]");
             } else {
                 text_left -= size;

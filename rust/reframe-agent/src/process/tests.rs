@@ -1,5 +1,15 @@
 use super::*;
 
+/// The complete reply of one tool call without arguments, as JSON text.
+pub(super) fn tool_text(ext: &mut Extensions, name: &str) -> Result<String> {
+    let cancel = AtomicBool::new(false);
+    let reply = ext
+        .call_tool(name, &json!({}), &cancel)
+        .map_err(CallError::into_string)?;
+    let value = reply.raw().value(OUTPUT as u64).map_err(RpcError::into_string)?;
+    Ok(value.to_string())
+}
+
 #[test]
 fn review_reason_is_bounded_and_only_comes_from_ask() {
     let mut out = HookOutput::default();
@@ -59,14 +69,7 @@ fn hook_config_rejects_unsupported_matchers_and_actions() {
 }
 
 #[test]
-fn frame_bound_and_line_end() {
-    let valid = read_frames(&b"{\"id\":1}\r\n"[..]);
-    assert_eq!(valid.recv().unwrap().unwrap()["id"], 1);
-    assert!(read_frames(&b"{}"[..]).recv().unwrap().is_err());
-    assert!(read_frames(std::io::Cursor::new(vec![b' '; OUTPUT + 1]))
-        .recv()
-        .unwrap()
-        .is_err());
+fn request_bound() {
     assert!(message_bytes(&json!("X".repeat(INPUT - 2))).is_ok());
     assert!(message_bytes(&json!("X".repeat(INPUT))).is_err());
 }

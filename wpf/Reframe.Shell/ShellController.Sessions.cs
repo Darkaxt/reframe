@@ -245,7 +245,7 @@ sealed partial class ShellController
                 else agentWindow.PlaceSession(record.Id, null);
             }
             else Save();
-            if (record.Launch.InitialPrompt is { Length: > 0 } initial) await SubmitAgentAsync(record, initial);
+            if (record.Launch.InitialPrompt is { Length: > 0 } initial) await SubmitAgentAsync(record, initial, interactive: false);
             return (null, null);
         }
         FirstPromptThroughFile(record);

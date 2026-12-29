@@ -217,6 +217,8 @@ public partial class MainWindow
                 {
                     try
                     {
+                        // An earlier operation on this chat whose state never reached the disk is finished first.
+                        await shell.RecoverAgentHistoryAsync(target.Record.ClaudeSessionId);
                         CheckAgent(target.Record);
                         var id = target.Record.ClaudeSessionId;
                         prepared[id] = await Task.Run(() => AgentArchive.Prepare(App.ProfileDir, id));
@@ -277,12 +279,14 @@ public partial class MainWindow
                     var root = operation == "archive" ? ChatHistory.ArchiveRoot(state.Preferences.ArchiveRoot,
                         Environment.GetEnvironmentVariable("REFRAME_ARCHIVE_ROOT"), App.ProfileDir) : null;
                     var plan = prepared[record.ClaudeSessionId];
-                    var result = await Task.Run(() => AgentArchive.Retire(App.ProfileDir, plan, root));
                     var label = LabelOfRecord(record);
+                    var chat = ChatHistory.ArchiveOf(record, label, "", "", plan.Operation);
+                    var result = await Task.Run(() => AgentArchive.Retire(App.ProfileDir, plan, root, chat));
                     ChatHistory.WithoutHistory(state, record.ClaudeSessionId);
                     if (result is { } stored)
                         ChatHistory.AddArchive(state, record, label, stored.Archive, stored.Sha256, plan.Operation);
                     Saved();
+                    await shell.AgentHistorySavedAsync(record.ClaudeSessionId);
                     results.Add(new(target.Key, label, "completed"));
                 }
                 catch (Exception e) when (e is HistoryError or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)
@@ -619,9 +623,10 @@ public partial class MainWindow
         {
             if (entry.AgentThreadId is { } thread)
             {
+                await shell.RecoverAgentHistoryAsync(entry.Id);
                 if (state.Sessions.ContainsKey(thread) || state.Sessions.Values.Any(r => r.ClaudeSessionId == entry.Id))
                     return "This Agent thread or conversation already exists; unchanged.";
-                await Task.Run(() => AgentArchive.Restore(App.ProfileDir, entry));
+                await Task.Run(() => AgentArchive.Restore(App.ProfileDir, entry, awaitConfirm: true));
             }
             else
             {
@@ -630,6 +635,7 @@ public partial class MainWindow
             }
             ChatHistory.Restored(state, entry, Guid.NewGuid().ToString(), DateTimeOffset.Now.ToUnixTimeMilliseconds());
             Saved();
+            if (entry.AgentThreadId is not null) await shell.AgentHistorySavedAsync(entry.Id);
             return null;
         }
         catch (Exception e) when (e is HistoryError or HostServiceException or IOException or InvalidDataException or UnauthorizedAccessException or ArgumentException or InvalidOperationException)

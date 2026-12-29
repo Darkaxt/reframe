@@ -23,7 +23,7 @@ mod job;
 mod lifecycle;
 mod lsp;
 mod plugins;
-pub use lifecycle::Lifecycle;
+pub use lifecycle::{Lifecycle, TurnInput, PREPARED_WAITING};
 pub use process::background::Jobs;
 mod approval;
 mod batches;
@@ -47,6 +47,10 @@ mod provider;
 mod question;
 pub use question::check_reply as check_question_reply;
 mod repomap;
+mod resource_dispatch;
+mod resource_prepare;
+mod resource_results;
+mod resource_store;
 mod search;
 mod stream;
 mod task_list;
@@ -147,6 +151,7 @@ pub struct Session {
     jobs: process::background::Jobs,
     writer: Arc<()>,
     extensions: process::Extensions,
+    resources: resource_prepare::State,
     policy: permissions::Policy,
     cancel: Arc<AtomicBool>,
     system: String,
@@ -160,6 +165,8 @@ pub struct Session {
     can_clear_plan: bool,
     initial_planning: bool,
     review_task: Option<String>,
+    /// What the running read-only child was offered. None in the parent.
+    child_tools: Option<HashSet<String>>,
 }
 
 fn bounded(path: &Path) -> Result<String, String> {
@@ -232,7 +239,7 @@ impl Session {
                 system.push_str(&content);
             }
         }
-        Ok(Self {
+        let session = Self {
             provider,
             root: root.into(),
             transcript: std::path::absolute(path).map_err(|e| e.to_string())?,
@@ -247,6 +254,7 @@ impl Session {
             jobs: Default::default(),
             writer: Arc::new(()),
             extensions: Default::default(),
+            resources: Default::default(),
             policy: Default::default(),
             configured: false,
             cancel,
@@ -260,7 +268,12 @@ impl Session {
             can_clear_plan: false,
             initial_planning: false,
             review_task: None,
-        })
+            child_tools: None,
+        };
+        // This instance owns the transcript, so no save of the session is running. A folder that cannot be cleaned
+        // must not lock the user out of the conversation: saving and reading check it again and report it.
+        let _ = resource_store::recover(&session);
+        Ok(session)
     }
     /// Approve exactly the executable snapshot we will use, never reopen a
     /// potentially replaced file after approval. No executable config on open.
@@ -300,7 +313,12 @@ impl Session {
         if let Some(servers) = config.get_mut("mcpServers").and_then(Value::as_object_mut) {
             servers.retain(|name, _| !self.policy.server_denied(name));
         }
-        if config.get("hooks").is_some() || config.get("mcpServers").is_some() {
+        // Nothing is left to approve when every server is denied.
+        let present = |v: &Value| v.as_object().is_none_or(|entries| !entries.is_empty());
+        if config.get("hooks").is_some_and(present) || config.get("mcpServers").is_some_and(present) {
+            if !resource_dispatch::attended(ui) {
+                return Err("Hooks and MCP servers need approval in an interactive turn; none started".into());
+            }
             let title = if config["hooks"].get("SessionEnd").is_some() {
                 "Enable these commands for this worker and SessionEnd on session close"
             } else {
@@ -322,7 +340,8 @@ impl Session {
 
     pub fn status(&self) -> Value {
         json!({"kind":"status","model":self.provider.model,"effort":self.provider.effort,
-            "inputTokens":self.history.input_tokens,"window":models::context(&self.provider.model)})
+            "inputTokens":self.history.input_tokens,"window":models::context(&self.provider.model),
+            "resources":self.resource_status()})
     }
     fn active(&self) -> Result<(), String> {
         if self.cancel.load(Ordering::Acquire) {
@@ -378,7 +397,7 @@ impl Session {
         self.active()?;
         let mut body = json!({"model":self.provider.model,"messages":messages,"stream":true,"max_tokens":8192,"system":self.system});
         if !tools.is_empty() {
-            let reminder = if !child {
+            let mut reminder = if !child {
                 let interview = std::env::var("OPENCLAUDE_PLAN_MODE_INTERVIEW_PHASE")
                     .is_ok_and(|s| matches!(s.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"));
                 self.history.plan.reminder(interview)
@@ -387,6 +406,7 @@ impl Session {
             } else {
                 String::new()
             };
+            reminder.push_str(&self.resource_guidance(tools, child));
             if !reminder.is_empty() {
                 body["system"] = json!(format!("{}{reminder}", self.system));
             }
@@ -538,17 +558,7 @@ impl Session {
         } else if document {
             self.history.plan.access(name, input).map(Value::String)
         } else if name == "Read" {
-            self.read_lsp_result(input).unwrap_or_else(|| {
-                self.files
-                    .media(&self.root, input, &self.cancel)
-                    .and_then(|media| match media {
-                        Some(blocks) => Ok(blocks),
-                        None => self
-                            .files
-                            .run_cancellable(&self.root, name, input, &self.cancel)
-                            .map(Value::String),
-                    })
-            })
+            self.read_approved(input)
         } else {
             match name {
                 "TaskOutput" | "TaskStop" => self.jobs.task(name, input, &self.cancel, ui),
@@ -586,13 +596,9 @@ impl Session {
                     self.files = parent_reads;
                     result
                 }
-                "ListMcpResourcesTool" | "ListMcpResourceTemplatesTool" | "ReadMcpResourceTool" => {
-                    self.extensions.resource(name, input, &self.cancel)
-                }
                 "RepoMap" if !child => self.maps.run(&self.root, input, &self.cancel, local),
                 "snip" if !child => self.history.queue_snip(input),
                 "ToolSearch" if !child => self.discover(input, ui.interactive()),
-                _ if name.starts_with("mcp__") => self.extensions.run(name, input, &self.cancel),
                 _ => ui.call(name, input),
             }
             .map(Value::String)
@@ -612,57 +618,19 @@ impl Session {
         }
         result
     }
-    fn after_tool(
-        &mut self,
-        name: &str,
-        mut payload: Value,
-        result: Result<Value, String>,
-        launched: Option<String>,
-    ) -> Result<Value, String> {
-        let event = match &result {
-            Ok(value) => {
-                payload["tool_response"] = if name == "LSP" && value.is_object() {
-                    self.language_hook(&payload, value)
-                } else if value.is_string() {
-                    value.clone()
-                } else if matches!(name, "AskUserQuestion" | "ExitPlanMode") {
-                    value[0]["text"].clone()
-                } else {
-                    json!("Structured Read result")
-                };
-                "PostToolUse"
-            }
-            Err(error) => {
-                payload["error"] = json!(error);
-                payload["is_interrupt"] = json!(self.cancel.load(Ordering::Acquire));
-                "PostToolUseFailure"
-            }
-        };
-        if let Err(e) = self.hook(event, payload) {
-            if let Some(id) = launched {
-                let _ = self.jobs.control(&format!("stop {id}"));
-            }
-            if name == "Read" {
-                // A failed post hook withholds the result from the model.
-                self.files = files::Files::default();
-            }
-            Err(format!(
-                "Post hook failed; operation already attempted, do not repeat: {e}"
-            ))
-        } else {
-            if let Some(id) = launched {
-                self.jobs.accept_stream(&id);
-            }
-            result
-        }
-    }
-    fn attached_message(prompt: &str, context: &str, images: Attachments) -> Value {
+    /// `resources` is the untrusted text of mentioned MCP resources.
+    fn attached_message(prompt: &str, context: &str, resources: &str, images: Attachments) -> Value {
         let mut message = Self::prompt_message(prompt, context);
-        if !images.blocks.is_empty() {
+        let mut blocks = Vec::new();
+        if !resources.is_empty() {
+            blocks.push(resource_dispatch::resource_block(resources));
+        }
+        blocks.extend(images.blocks);
+        if !blocks.is_empty() {
             if message["content"].is_string() {
                 message["content"] = json!([{"type":"text","text":prompt}]);
             }
-            message["content"].as_array_mut().unwrap().extend(images.blocks);
+            message["content"].as_array_mut().unwrap().extend(blocks);
         }
         message
     }
@@ -740,6 +708,9 @@ impl Session {
         if self.language_command(prompt, ui)? {
             return Ok(());
         }
+        if let Some(result) = self.resource_control(prompt, ui) {
+            return result;
+        }
         if let Some(args) = prompt
             .trim()
             .strip_prefix("/search")
@@ -804,6 +775,8 @@ impl Session {
             && images.blocks.is_empty()
             && (!task.starts_with('/') || task.starts_with("/plan ") || task.starts_with("/goal ")))
         .then(|| prompt.to_owned());
+        // Only what the user typed for this turn, never expanded skills, goals or queued messages.
+        let mentions = resource_dispatch::attended(ui) && !task.starts_with('/');
         let prompt = if let Some(args) = prompt
             .trim()
             .strip_prefix("/plan")
@@ -832,7 +805,7 @@ impl Session {
         } else {
             prompt.to_owned()
         };
-        self.submit_prompt(&prompt, images, ui)
+        self.submit_prompt(&prompt, images, mentions, ui)
     }
 
     fn prompt_tools(&self, ui: &dyn Ui) -> Vec<Value> {
@@ -866,9 +839,20 @@ impl Session {
         tools.extend(ui.schemas());
         tools
     }
-    fn submit_prompt(&mut self, prompt: &str, images: &mut Attachments, ui: &mut dyn Ui) -> Result<(), String> {
+    fn submit_prompt(
+        &mut self,
+        prompt: &str,
+        images: &mut Attachments,
+        mentions: bool,
+        ui: &mut dyn Ui,
+    ) -> Result<(), String> {
         let context = self.hook("UserPromptSubmit", json!({"prompt":prompt}))?.context;
-        let message = Self::attached_message(prompt, &context, images.clone());
+        let resources = if mentions {
+            self.resource_mentions(prompt, ui)?
+        } else {
+            String::new()
+        };
+        let message = Self::attached_message(prompt, &context, &resources, images.clone());
         if self.history.should_compact(&self.provider.model, 350_000)
             || (message["content"].is_array() && self.history.bytes + message.to_string().len() > 3500 * 1024)
         {
@@ -955,7 +939,7 @@ impl Session {
             {
                 let name = call["name"].as_str().unwrap_or_default();
                 if r["is_error"] == true {
-                    let category: String = r["content"].as_str().unwrap_or_default().chars().take(120).collect();
+                    let category: String = batches::failure_text(&r["content"]).chars().take(120).collect();
                     let key = format!("{name}\0{category}");
                     if seen.insert(key.clone()) {
                         *failures.entry(key).or_default() += 1;

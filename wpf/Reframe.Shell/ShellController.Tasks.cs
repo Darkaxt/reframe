@@ -1021,7 +1021,7 @@ sealed partial class ShellController
     /// thread asks something (a permission or a question: typing would answer it), nor into a busy Gemini thread (agy
     /// does not queue what is typed). A Gemini thread with background work takes it: its turn ended at its prompt while
     /// its background tasks go on (a Stop not fully idle). A new Gemini thread takes none before its first prompt.</summary>
-    bool CanTypeInNow(SessionRecord record) => !AwaitsFirstPrompt(record.Id) && StatusOf(record.Id) switch
+    bool CanTypeInNow(SessionRecord record) => !AwaitsFirstPrompt(record.Id) && !IsAgentPreparedWaiting(record.Id) && StatusOf(record.Id) switch
     {
         "idle" => true,
         "background" when record.Launch.Provider == "gemini" => true,
@@ -1103,7 +1103,7 @@ sealed partial class ShellController
                 WriteEntered();
             }
         }
-        else if (running) sent = await TypeInAsync(sessionId, text, queued: false, images: images, submission: submission) == Typed.Yes;
+        else if (running) sent = await TypeInAsync(sessionId, text, queued: false, images: images, submission: submission, interactive: true) == Typed.Yes;
         TaskLog($"chat: {text.Length} characters to {sessionId}: {(sent ? "typed" : running ? "typing failed" : "not running")}");
         return sent;
     }
@@ -1123,7 +1123,7 @@ sealed partial class ShellController
     /// thread may have been paused while they waited); /goal waits for Continue (not given), other slash commands such as
     /// /model or /rename go in (they start no turn); a Gemini thread's starting message too.</summary>
     async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, bool queued = true, bool requeue = true,
-        bool continues = false, Func<bool>? ready = null, Action? writing = null, byte[][]? images = null, AgentSubmission? submission = null)
+        bool continues = false, Func<bool>? ready = null, Action? writing = null, byte[][]? images = null, AgentSubmission? submission = null, bool interactive = false)
     {
         // Not written, for certain: a queued batch (requeue false) stays in the queue.
         var notWritten = requeue ? Typed.No : Typed.Held;
@@ -1147,7 +1147,12 @@ sealed partial class ShellController
             if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } held) return held;
             if (StatusOf(sessionId) != "idle") return notWritten;
             writing?.Invoke();
-            return await SubmitAgentAsync(agent, text, images, interactive: !queued, submission: submission) ? Typed.Yes : Typed.No;
+            return await SubmitAgentWithOutcomeAsync(agent, text, images, interactive: interactive, submission: submission) switch
+            {
+                AgentSubmitOutcome.Accepted => Typed.Yes,
+                AgentSubmitOutcome.PreparedWaiting => Typed.Held,
+                _ => Typed.No,
+            };
         }
         if (images is not null) return notWritten;
         var view = connection.CreateView(sessionId);

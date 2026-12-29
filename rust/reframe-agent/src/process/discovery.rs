@@ -1,41 +1,60 @@
 //! Stdio counterpart of OpenClaude useManageMCPConnections.ts at 2fb88b8.
 //! Publish complete tool generations only, tied to the live transport slot.
+use super::frame::json::{Json, Watch, ITEM_LIMIT};
+use super::rpc::Envelope;
 use super::*;
 use std::sync::mpsc::TryRecvError;
 
 impl Server {
-    pub(super) fn notification(&mut self, frame: &Value, until: Instant, cancel: &AtomicBool) -> Result<()> {
-        let method = frame["method"].as_str().ok_or("unexpected unsolicited MCP response")?;
-        if let Some(id) = frame.get("id") {
+    pub(super) fn notification_rpc(
+        &mut self,
+        message: Envelope,
+        until: Instant,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<(), RpcError> {
+        let method = message
+            .method
+            .and_then(|method| method.text()?.within(INPUT as u64).ok())
+            .ok_or_else(|| RpcError::MalformedFrame("unexpected unsolicited MCP response".into()))?;
+        if let Some(id) = message.id {
             let mut reply = json!({"jsonrpc":"2.0","id":id});
             if method == "ping" {
                 reply["result"] = json!({});
             } else {
                 reply["error"] = json!({"code":-32601,"message":"Method not supported"});
             }
-            self.send(&reply, until, cancel)?;
+            self.send_rpc(&reply, until, cancel)?;
         } else if self.watch_tools && method == "notifications/tools/list_changed" {
             self.dirty = true;
+        } else if method == "notifications/resources/list_changed" {
+            self.resource_changes += 1;
         }
         Ok(())
     }
 
-    pub(super) fn drain(&mut self, until: Instant, cancel: &AtomicBool) -> Result<()> {
+    pub(super) fn drain_rpc(&mut self, until: Instant, cancel: &AtomicBool) -> std::result::Result<(), RpcError> {
+        let watch = Watch {
+            cancel,
+            until: Some(until),
+        };
         for _ in 0..128 {
-            checkpoint(cancel, until)?;
+            rpc_checkpoint(cancel, until)?;
             match self.frames.try_recv() {
                 Ok(frame) => {
-                    let frame = frame?;
-                    if frame["jsonrpc"] != "2.0" {
-                        return Err("invalid MCP JSON-RPC version".into());
-                    }
-                    self.notification(&frame, until, cancel)?;
+                    let message = Envelope::parse(&frame?, watch)?;
+                    self.notification_rpc(message, until, cancel)?;
                 }
                 Err(TryRecvError::Empty) => return Ok(()),
-                Err(TryRecvError::Disconnected) => return Err("MCP stdout closed".into()),
+                Err(TryRecvError::Disconnected) => {
+                    return Err(RpcError::Disconnected("MCP stdout closed".into()));
+                }
             }
         }
-        Err("MCP unsolicited frame limit exceeded".into())
+        Err(RpcError::MalformedFrame("MCP unsolicited frame limit exceeded".into()))
+    }
+
+    pub(super) fn drain(&mut self, until: Instant, cancel: &AtomicBool) -> Result<()> {
+        self.drain_rpc(until, cancel).map_err(RpcError::into_string)
     }
 
     pub(super) fn discover(
@@ -52,38 +71,64 @@ impl Server {
         let mut tools: Vec<Tool> = Vec::new();
         let mut params = json!({});
         let mut cursors = std::collections::HashSet::new();
+        let watch = Watch {
+            cancel,
+            until: Some(until),
+        };
         for _ in 0..16 {
-            let result = self.request("tools/list", params, until, cancel)?;
+            let result = self
+                .request_rpc("tools/list", params, until, cancel)
+                .map_err(RpcError::into_string)?;
             if self.dirty {
                 return Err("MCP tool list changed during discovery; incomplete generation discarded".into());
             }
-            for tool in result["tools"].as_array().ok_or("missing MCP tool list")? {
-                let remote = tool["name"]
-                    .as_str()
+            let [list, cursor] = result
+                .fields(["tools", "nextCursor"], watch)
+                .map_err(RpcError::into_string)?;
+            let list = list.filter(Json::is_array).ok_or("missing MCP tool list")?;
+            for tool in list.items(watch) {
+                // Fields this client does not use, such as icons and output schemas, may have any size.
+                let [name, description, input, meta] = tool
+                    .and_then(|tool| tool.fields(["name", "description", "inputSchema", "_meta"], watch))
+                    .map_err(RpcError::into_string)?;
+                let remote = name
+                    .and_then(|name| name.text()?.within(64).ok())
                     .filter(|s| tool_component(s))
                     .ok_or("invalid MCP tool name")?;
                 let local = format!("mcp__{}__{remote}", self.name);
                 if tools.len() >= capacity || local.len() > 64 || tools.iter().any(|t| t.schema["name"] == local) {
                     return Err("too many, duplicate or oversized MCP tool names".into());
                 }
-                if tool["inputSchema"]["type"] != "object" {
+                let input = input.map_or(Ok(Value::Null), |input| input.value(ITEM_LIMIT));
+                let input = input.map_err(RpcError::into_string)?;
+                if input["type"] != "object" {
                     return Err("MCP tool requires an object inputSchema".into());
                 }
-                let schema = json!({"name":local,"description":tool["description"].as_str().unwrap_or(""),"input_schema":tool["inputSchema"]});
+                let description = match description.and_then(|text| text.text()) {
+                    Some(text) => text.within(INPUT as u64).map_err(RpcError::into_string)?,
+                    None => String::new(),
+                };
+                let always = match meta {
+                    Some(meta) => meta.fields(["anthropic/alwaysLoad"], watch),
+                    None => Ok([None]),
+                };
+                let [always] = always.map_err(RpcError::into_string)?;
+                let schema = json!({"name":local,"description":description,"input_schema":input});
                 message_bytes(&schema)?;
                 tools.push(Tool {
                     server: slot,
-                    remote: remote.to_owned(),
+                    remote,
                     schema,
-                    always: tool["_meta"]["anthropic/alwaysLoad"] == true,
+                    always: always.and_then(|flag| flag.boolean()) == Some(true),
                 });
             }
-            let Some(cursor) = result.get("nextCursor") else {
+            let Some(cursor) = cursor else {
                 return Ok(tools);
             };
             let cursor = cursor
-                .as_str()
-                .filter(|s| !s.is_empty() && cursors.insert(s.to_string()))
+                .text()
+                .and_then(|cursor| cursor.within(INPUT as u64).ok())
+                .filter(|s| !s.is_empty() && cursors.insert(s.clone()))
                 .ok_or("invalid or repeated MCP pagination cursor")?;
             params = json!({"cursor":cursor});
         }
@@ -126,6 +171,7 @@ impl Extensions {
         let mut ext = Self {
             root: root_path(root)?,
             hooks: hook_list(config)?,
+            generation: resource_registry::next_generation(),
             ..Self::default()
         };
         let root = ext.root.opened.clone();
@@ -149,13 +195,17 @@ impl Extensions {
         });
         Ok(ext)
     }
-    pub(super) fn finish_discovery(&mut self, wait: bool, cancel: &AtomicBool) -> Result<()> {
+    pub(crate) fn finish_discovery(&mut self, wait: bool, cancel: &AtomicBool) -> Result<()> {
+        if let Some(error) = self.startup_error.take() {
+            return Err(error);
+        }
         let Some(pending) = self.pending.as_ref() else {
             return Ok(());
         };
         let result = loop {
             if cancel.load(Ordering::Acquire) {
                 self.pending = None;
+                self.startup_failed = true;
                 return Err("MCP discovery cancelled".into());
             }
             match pending.ready.recv_timeout(if wait { TICK } else { Duration::ZERO }) {
@@ -167,15 +217,19 @@ impl Extensions {
         };
         self.pending = None;
         self.updated = true;
+        self.startup_failed = result.is_err();
         let discovered = result?;
         self.servers = discovered.servers;
-        self.resource_servers = discovered.resource_servers;
+        self.registry = discovered.registry;
+        self.generation = discovered.generation;
         self.tools = discovered.tools;
+        self.clear_resource_selection();
         Ok(())
     }
     pub fn refresh(&mut self, cancel: &AtomicBool) -> Result<bool> {
         self.finish_discovery(false, cancel)?;
         let until = Instant::now() + RPC_TIMEOUT;
+        let generation = self.generation;
         let mut changed = std::mem::take(&mut self.updated);
         for (index, slot) in self.servers.iter_mut().enumerate() {
             let Some(server) = slot.as_mut() else {
@@ -199,24 +253,28 @@ impl Extensions {
                     changed = true;
                 }
                 Err(error) => {
+                    let prefix = format!("mcp__{}__", server.name);
+                    self.selected.retain(|name| !name.starts_with(&prefix));
                     self.tools.retain(|t| t.server != index);
-                    self.resource_servers.retain(|_, i| *i != index);
                     *slot = None;
+                    self.prune_stale_resource_selection();
                     return Err(format!("MCP discovery stopped; no call replayed: {error}"));
                 }
             }
         }
         let before = self.tools.len();
         self.tools.retain(|t| self.servers[t.server].is_some());
-        let resources = self.resource_servers.len();
-        self.resource_servers.retain(|_, i| self.servers[*i].is_some());
-        Ok(changed || self.tools.len() != before || self.resource_servers.len() != resources)
+        // Lost servers stay in the registry, so later lists still name them.
+        changed |= self.sync_generation() != generation;
+        let pruned_selected = self.prune_stale_resource_selection();
+        Ok(changed || self.tools.len() != before || pruned_selected)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::tests::tool_text;
     #[test]
     fn abandoning_discovery_stops_only_its_worker() {
         let dir = tempfile::tempdir().unwrap();
@@ -238,17 +296,14 @@ mod tests {
         let mut ext = Extensions::open(dir.path(), &config, &cancel).unwrap();
         let old = "mcp__fixture__before";
         assert_eq!(ext.schemas()[0]["name"], old);
-        assert!(ext.run(old, &json!({}), &cancel).unwrap().contains("changed"));
-        assert!(ext.run(old, &json!({}), &cancel).unwrap_err().contains("changed"));
+        assert!(tool_text(&mut ext, old).unwrap().contains("changed"));
+        assert!(tool_text(&mut ext, old).unwrap_err().contains("changed"));
         assert!(ext.refresh(&cancel).unwrap());
         let updated = ext.schemas();
         assert_eq!(updated.len(), 2);
         assert_eq!(updated[0]["name"], "mcp__fixture__after");
         assert_eq!(updated[1]["name"], "mcp__fixture__second");
-        assert!(ext.run(old, &json!({}), &cancel).is_err());
-        assert!(ext
-            .run("mcp__fixture__after", &json!({}), &cancel)
-            .unwrap()
-            .contains("fresh"));
+        assert!(tool_text(&mut ext, old).is_err());
+        assert!(tool_text(&mut ext, "mcp__fixture__after").unwrap().contains("fresh"));
     }
 }

@@ -1,7 +1,7 @@
 // Hook conventions adapted from https://github.com/Twigpine/openclaude/blob/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78/src/types/hooks.ts
 use crate::job::OwnedChild;
 use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -237,7 +237,7 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
     Ok(())
 }
 
-pub(crate) use search::{lsp_paths, lsp_visible};
+pub(crate) use search::{is_resource_tool, lsp_paths, lsp_visible};
 
 pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
     let root = root_path(root)?;
@@ -389,96 +389,36 @@ pub(crate) mod background;
 pub(crate) mod execute;
 mod redact;
 
-fn read_frames(stdout: impl Read + Send + 'static) -> Receiver<Result<Value>> {
-    let (tx, rx) = mpsc::sync_channel(4);
-    thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
-        loop {
-            let mut bytes = Vec::new();
-            let frame = match reader.by_ref().take((OUTPUT + 1) as u64).read_until(b'\n', &mut bytes) {
-                Ok(0) => break,
-                Ok(n) if n > OUTPUT || bytes.last() != Some(&b'\n') => {
-                    Err("oversized or unterminated MCP frame".into())
-                }
-                Ok(_) => serde_json::from_slice(&bytes).map_err(|e| format!("invalid MCP JSON: {e}")),
-                Err(e) => Err(io_error(e)),
-            };
-            let invalid = frame.is_err();
-            if tx.send(frame).is_err() || invalid {
-                break;
-            }
-        }
-    });
-    rx
-}
-
 mod discovery;
-mod resources;
+pub(crate) mod frame;
+mod prompts;
+mod resource_registry;
+pub(crate) mod resources;
+mod rpc;
 mod search;
+
+use frame::json::Watch;
+use frame::reply::ToolReply;
+use rpc::rpc_checkpoint;
+pub(crate) use rpc::RpcError;
 
 struct Server {
     name: String,
     watch_tools: bool,
     dirty: bool,
+    /// Resource list changes announced on this connection.
+    resource_changes: u64,
+    prompts: bool,
     resources: bool,
     tools: bool,
     _child: OwnedChild,
     writer: SyncSender<Vec<u8>>,
     write_errors: Receiver<String>,
-    frames: Receiver<Result<Value>>,
+    frames: Receiver<frame::Frame>,
     id: u64,
 }
 
 impl Server {
-    fn send(&self, frame: &Value, until: Instant, cancel: &AtomicBool) -> Result<()> {
-        let mut bytes = message_bytes(frame)?;
-        bytes.push(b'\n');
-        loop {
-            checkpoint(cancel, until)?;
-            match self.writer.try_send(bytes) {
-                Ok(()) => return Ok(()),
-                Err(TrySendError::Full(returned)) => bytes = returned,
-                Err(TrySendError::Disconnected(_)) => return Err("MCP stdin closed".into()),
-            }
-            thread::sleep(TICK);
-        }
-    }
-
-    fn request(&mut self, method: &str, params: Value, until: Instant, cancel: &AtomicBool) -> Result<Value> {
-        self.id = self.id.checked_add(1).ok_or("MCP request ID overflow")?;
-        let id = self.id;
-        self.send(
-            &json!({"jsonrpc":"2.0","id":id,"method":method,"params":params}),
-            until,
-            cancel,
-        )?;
-        loop {
-            checkpoint(cancel, until)?;
-            if let Ok(error) = self.write_errors.try_recv() {
-                return Err(format!("MCP stdin write failed: {error}"));
-            }
-            let frame = match self.frames.recv_timeout(TICK) {
-                Ok(frame) => frame?,
-                Err(RecvTimeoutError::Timeout) => continue,
-                Err(RecvTimeoutError::Disconnected) => return Err("MCP stdout closed".into()),
-            };
-            if frame["jsonrpc"] != "2.0" {
-                return Err("invalid MCP JSON-RPC version".into());
-            }
-            if frame.get("method").is_some() {
-                self.notification(&frame, until, cancel)?;
-                continue;
-            }
-            if frame["id"].as_u64() != Some(id) {
-                return Err("unexpected MCP response ID".into());
-            }
-            if let Some(error) = frame.get("error") {
-                return Err(format!("MCP error: {error}"));
-            }
-            return frame.get("result").cloned().ok_or_else(|| "missing MCP result".into());
-        }
-    }
-
     fn open(root: &Workspace, name: &str, config: &Value, until: Instant, cancel: &AtomicBool) -> Result<Self> {
         let config = config.as_object().ok_or("expected MCP server configuration object")?;
         if config
@@ -505,11 +445,13 @@ impl Server {
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
         let mut child = OwnedChild::spawn(&mut cmd).map_err(io_error)?;
         let (writer, write_errors) = write_pipe(child.0.stdin.take().expect("piped stdin"));
-        let frames = read_frames(child.0.stdout.take().expect("piped stdout"));
+        let frames = frame::read_frames(child.0.stdout.take().expect("piped stdout"));
         let mut server = Self {
             name: name.into(),
             dirty: false,
+            resource_changes: 0,
             watch_tools: false,
+            prompts: false,
             resources: false,
             tools: false,
             _child: child,
@@ -518,20 +460,68 @@ impl Server {
             frames,
             id: 0,
         };
-        let result = server.request("initialize", json!({"protocolVersion":"2025-03-26","clientInfo":{"name":"reframe-agent","version":env!("CARGO_PKG_VERSION")},"capabilities":{}}), until, cancel)?;
-        match result["protocolVersion"].as_str() {
+        let result = server.request_rpc("initialize", json!({"protocolVersion":"2025-03-26","clientInfo":{"name":"reframe-agent","version":env!("CARGO_PKG_VERSION")},"capabilities":{}}), until, cancel).map_err(RpcError::into_string)?;
+        let watch = Watch {
+            cancel,
+            until: Some(until),
+        };
+        // Only these fields: server information may embed icons of any size.
+        let [version, capabilities] = result
+            .fields(["protocolVersion", "capabilities"], watch)
+            .map_err(RpcError::into_string)?;
+        let version = version.and_then(|version| version.text()?.within(64).ok());
+        let [prompts, resources, tools] = match capabilities {
+            Some(capabilities) => capabilities.fields(["prompts", "resources", "tools"], watch),
+            None => Ok([None, None, None]),
+        }
+        .map_err(RpcError::into_string)?;
+        match version.as_deref() {
             Some("2024-11-05" | "2025-03-26" | "2025-06-18" | "2025-11-25") => {}
             _ => return Err("unsupported MCP protocol version".into()),
         }
-        server.resources = result["capabilities"]["resources"].is_object();
-        server.tools = result["capabilities"]["tools"].is_object();
-        server.watch_tools = result["capabilities"]["tools"]["listChanged"] == true;
+        server.prompts = prompts.is_some_and(|prompts| prompts.is_object());
+        server.resources = resources.is_some_and(|resources| resources.is_object());
+        if let Some(tools) = tools.filter(frame::json::Json::is_object) {
+            let [changes] = tools.fields(["listChanged"], watch).map_err(RpcError::into_string)?;
+            server.tools = true;
+            server.watch_tools = changes.and_then(|changes| changes.boolean()) == Some(true);
+        }
         server.send(
             &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
             until,
             cancel,
         )?;
         Ok(server)
+    }
+}
+
+/// Why a tool call or a prompt request has no reply.
+#[derive(Debug)]
+pub(crate) enum CallError {
+    /// The server was not asked.
+    NotSent(String),
+    /// The server may have acted on the request. `RpcError::needs_auth` tells a missing login apart.
+    Failed(RpcError),
+}
+
+impl CallError {
+    pub(crate) fn into_string(self) -> String {
+        match self {
+            Self::NotSent(message) => message,
+            Self::Failed(error) => error.into_string(),
+        }
+    }
+}
+
+impl From<String> for CallError {
+    fn from(message: String) -> Self {
+        Self::NotSent(message)
+    }
+}
+
+impl From<&str> for CallError {
+    fn from(message: &str) -> Self {
+        Self::NotSent(message.into())
     }
 }
 
@@ -581,8 +571,13 @@ pub struct Extensions {
     selected: std::collections::HashSet<String>,
     updated: bool,
     root: Workspace,
+    /// A startup failure `poll_resources` met and the next turn still has to report.
+    startup_error: Option<String>,
+    startup_failed: bool,
     servers: Vec<Option<Server>>,
-    resource_servers: std::collections::BTreeMap<String, usize>,
+    /// Same order and length as `servers`.
+    registry: Vec<resource_registry::Known>,
+    generation: u64,
     tools: Vec<Tool>,
     hooks: Vec<Hook>,
 }
@@ -814,25 +809,31 @@ impl Extensions {
             let mut server =
                 Server::open(&ext.root, name, config, until, cancel).map_err(|e| format!("MCP {name}: {e}"))?;
             let index = ext.servers.len();
-            if server.resources {
-                ext.resource_servers.insert(name.clone(), index);
-            }
             ext.tools
                 .extend(server.discover(index, MAX_TOOLS - ext.tools.len(), until, cancel)?);
+            ext.registry.push(resource_registry::Known::new(&server));
             ext.servers.push(Some(server));
         }
+        ext.generation = resource_registry::next_generation();
         Ok(ext)
     }
 
     pub fn schemas(&self) -> Vec<Value> {
         let mut schemas: Vec<_> = self.tools.iter().map(|tool| tool.schema.clone()).collect();
-        if !self.resource_servers.is_empty() {
+        if self.has_live_resource_server() {
             schemas.extend(resources::schemas());
         }
         schemas
     }
 
-    pub fn run(&mut self, name: &str, input: &Value, cancel: &AtomicBool) -> Result<String> {
+    /// Dispatches once and returns the validated reply. Its content stays on disk if it is large, and is read
+    /// through `ToolReply::blocks`.
+    pub(crate) fn call_tool(
+        &mut self,
+        name: &str,
+        input: &Value,
+        cancel: &AtomicBool,
+    ) -> std::result::Result<ToolReply, CallError> {
         if !input.is_object() {
             return Err("MCP tool arguments must be an object".into());
         }
@@ -846,33 +847,25 @@ impl Extensions {
         let live = server.as_mut().ok_or("MCP server is disconnected")?;
         if let Err(error) = live.drain(until, cancel) {
             *server = None;
-            return Err(error);
+            return Err(error.into());
         }
         if live.dirty {
             return Err("MCP tool list changed; call not dispatched, review the refreshed tools".into());
         }
         let params = json!({"name":tool.remote,"arguments":input});
-        let result = live.request("tools/call", params, until, cancel);
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                *server = None;
-                return Err(error);
-            }
+        let watch = Watch {
+            cancel,
+            until: Some(until),
         };
-        if !result.is_object() {
-            return Err("invalid MCP tool result".into());
-        }
-        if result["isError"] == true {
-            return Err(format!("MCP tool failed: {result}"));
-        }
-        // Preserve structured content and non-text content instead of pretending
-        // all MCP responses are a single text block.
-        let serialized = result.to_string();
-        if serialized.len() > OUTPUT {
-            return Err("MCP result exceeded output limit".into());
-        }
-        Ok(serialized)
+        let reply = live
+            .request_rpc("tools/call", params, until, cancel)
+            .and_then(|result| ToolReply::parse(&live.name, result, watch));
+        reply.map_err(|error| {
+            if !error.keeps_connection() {
+                *server = None;
+            }
+            CallError::Failed(error)
+        })
     }
 
     pub fn end_hooks(&self) -> Option<Self> {
@@ -949,5 +942,7 @@ impl Extensions {
     }
 }
 
+#[cfg(test)]
+mod resource_registry_tests;
 #[cfg(test)]
 mod tests;

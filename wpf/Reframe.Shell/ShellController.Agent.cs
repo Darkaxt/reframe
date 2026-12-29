@@ -64,6 +64,8 @@ sealed partial class ShellController
         if (searchProgress.TryGetValue(sessionId, out var progress)) preview += "\n" + progress;
         if (taskWaits.TryGetValue(sessionId, out var waiting)) preview += "\n" + waiting;
         if (jobResults.TryGetValue(sessionId, out var output)) preview += "\n" + output;
+        var resourcePreview = FormatAgentResourcePreview(sessionId);
+        if (resourcePreview.Length > 0) preview += "\n" + resourcePreview;
         jobNotices.TryGetValue(sessionId, out var jobNotice);
         return Notifications.AgentPreview(preview, planNotice, jobNotice);
     }
@@ -130,6 +132,7 @@ sealed partial class ShellController
         jobNotices.Remove(record.Id);
         taskWaits.Remove(record.Id);
         jobResults.Remove(record.Id);
+        ClearAgentResourceState(record.Id, instance);
         if (status is JsonObject metrics) AgentMetrics(record.Id, metrics);
         AgentStatus(record, instance, "idle");
     }
@@ -155,7 +158,7 @@ sealed partial class ShellController
         if (!await WaitForAgentOfferAsync(sessionId)) return false;
         if (IsLocalAgentCommand(text))
             return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
-                && await SubmitAgentAsync(agent, text, localCommand: true, submission: submission);
+                && await SubmitAgentAsync(agent, text, localCommand: true, interactive: true, submission: submission);
         if (images is not null || !IsJobCommand(text)) return await SendChatMessageAsync(sessionId, text, null, images, submission);
         if (!HostSessions.TryGetValue(sessionId, out var host))
         {
@@ -204,51 +207,92 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or HostServiceException) { return "not changed: " + e.Message; }
     }
 
-    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false, bool interactive = false, AgentSubmission? submission = null)
+    async Task<bool> SubmitAgentAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false, bool interactive = false, AgentSubmission? submission = null) =>
+        await SubmitAgentWithOutcomeAsync(record, text, images, localCommand, interactive, submission) == AgentSubmitOutcome.Accepted;
+
+    async Task<AgentSubmitOutcome> SubmitAgentWithOutcomeAsync(SessionRecord record, string text, byte[][]? images = null, bool localCommand = false, bool interactive = false, AgentSubmission? submission = null)
     {
-        if (!localCommand && IsLocalAgentCommand(text)) return false;
-        if (images is not null && text.TrimStart().StartsWith('/')) return false;
+        if (!localCommand && IsLocalAgentCommand(text)) return AgentSubmitOutcome.Failed;
+        if (images is not null && text.TrimStart().StartsWith('/')) return AgentSubmitOutcome.Failed;
         var id = record.Id;
-        if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return false;
+        if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return AgentSubmitOutcome.Failed;
         if (text.Trim().Split(' ', 2) is ["/model" or "/effort", var value] control)
         {
             var changeModel = control[0] == "/model";
             var result = await ChangeAgentModelAsync(record, changeModel ? value : null, changeModel ? null : value);
             if (HostSessions.GetValueOrDefault(id)?.Instance == host.Instance) agentPreviews[id] = result;
-            return true; // Consumed locally, including an explicit refusal. Never queue a retry.
+            return AgentSubmitOutcome.Accepted; // Consumed locally, including an explicit refusal. Never queue a retry.
         }
         var request = AgentRequest(record, host.Instance);
         request["text"] = text;
-        request["interactive"] = localCommand || interactive;
+        request["interactive"] = interactive;
         if (images is not null)
         {
             var encoded = new JsonArray();
             foreach (var image in images) encoded.Add(Convert.ToBase64String(image));
             request["images"] = encoded;
         }
-        agentPreviews.Remove(id);
-        planNotices.Remove(id);
-        searchProgress.Remove(id);
-        jobNotices.Remove(id);
-        jobResults.Remove(id);
+        var prevPreview = agentPreviews.GetValueOrDefault(id);
+        var prevPlan = planNotices.GetValueOrDefault(id);
+        var prevSearch = searchProgress.GetValueOrDefault(id);
+        var prevJobNotice = jobNotices.GetValueOrDefault(id);
+        var prevJobResult = jobResults.GetValueOrDefault(id);
+        if (interactive)
+        {
+            agentPreviews.Remove(id);
+            planNotices.Remove(id);
+            searchProgress.Remove(id);
+            jobNotices.Remove(id);
+            jobResults.Remove(id);
+            ClearAgentTurnResourceNotices(id);
+        }
+        // Reserve turn and busy status before await for both interactive and unattended submits so no second submission
+        // can race in and replace BeginAgentTurn, and a fast `done` event before the RPC reply is never overwritten.
         var turn = BeginAgentTurn(id, host.Instance, submission);
         AgentStatus(record, host.Instance, "busy");
         try
         {
-            await connection.CallAsync("agent", "submit", request);
+            var response = await connection.CallAsync("agent", "submit", request);
+            var stillActiveTurn = ReferenceEquals(connection, Connection)
+                && HostSessions.GetValueOrDefault(id)?.Instance == host.Instance
+                && ReferenceEquals(agentTurns.GetValueOrDefault((id, host.Instance)), turn);
+            if (response is JsonObject obj && (bool?)obj["preparedWaiting"] == true)
+            {
+                if (stillActiveTurn)
+                {
+                    FinishAgentTurn(id, host.Instance);
+                    MarkAgentPreparedWaiting(id, host.Instance);
+                    AgentStatus(record, host.Instance, "idle");
+                }
+                return AgentSubmitOutcome.PreparedWaiting;
+            }
+            if (!interactive && stillActiveTurn)
+            {
+                agentPreviews.Remove(id);
+                planNotices.Remove(id);
+                searchProgress.Remove(id);
+                jobNotices.Remove(id);
+                jobResults.Remove(id);
+                ClearAgentTurnResourceNotices(id);
+            }
             record.Used = true;
             record.LastActiveAt = Now();
             Save();
-            return true;
+            return AgentSubmitOutcome.Accepted;
         }
         catch (Exception e) when (e is IOException or HostServiceException)
         {
             if (!ReferenceEquals(connection, Connection) || HostSessions.GetValueOrDefault(id)?.Instance != host.Instance ||
-                !ReferenceEquals(agentTurns.GetValueOrDefault((id, host.Instance)), turn)) return false;
+                !ReferenceEquals(agentTurns.GetValueOrDefault((id, host.Instance)), turn)) return AgentSubmitOutcome.Failed;
             FinishAgentTurn(id, host.Instance);
+            if (prevPreview is not null) agentPreviews[id] = prevPreview;
+            if (prevPlan is not null) planNotices[id] = prevPlan;
+            if (prevSearch is not null) searchProgress[id] = prevSearch;
+            if (prevJobNotice is not null) jobNotices[id] = prevJobNotice;
+            if (prevJobResult is not null) jobResults[id] = prevJobResult;
             agentPreviews[id] = "Submission could not be confirmed. Check the transcript before retrying. " + e.Message;
             AgentStatus(record, host.Instance, "idle");
-            return false;
+            return AgentSubmitOutcome.Failed;
         }
     }
 
@@ -276,6 +320,7 @@ sealed partial class ShellController
             FinishAgentTurn(id, host.Instance);
             taskWaits.Remove(id);
             searchProgress.Remove(id);
+            ClearAgentResourceState(id, host.Instance);
             agentPreviews[id] = "Agent disconnected. Check the transcript before resuming.";
             if (languageOffers.Remove((id, host.Instance), out var offer)) { offer.Close(); offer.Done.TrySetResult(); }
             foreach (var window in windows.Values) window.HostStatusChanged(id);
@@ -451,6 +496,11 @@ sealed partial class ShellController
                 AgentStatus(record, instance, "busy");
                 _ = ControlAgentAsync(id, "answer", reply);
                 break;
+            case "mcp_prepared":
+            case "mcp_resource":
+            case "resource_result":
+                HandleAgentResourceEvent(id, instance, data);
+                break;
             case "done":
                 FinishAgentTurn(id, instance);
                 CloseInterview(id, instance);
@@ -458,6 +508,7 @@ sealed partial class ShellController
                 if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
                 else if ((string?)data["local"] is { } local) agentPreviews[id] = local;
                 else agentPreviews.Remove(id);
+                HandleAgentDonePrepared(id, instance, data);
                 AgentStatus(record, instance, "idle");
                 if (languageOffers.Remove((id, instance), out var finished)) { finished.Close(); finished.Done.TrySetResult(); }
                 Notify(id, "done");

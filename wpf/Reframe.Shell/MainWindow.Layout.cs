@@ -493,7 +493,9 @@ public partial class MainWindow
                 },
                 () => CurrentRecord()?.Name ?? "Thread", () => CurrentRecord()?.Launch.Provider,
                 () => shell.StatusOf(sessionId), null, transcriptPath: ShellController.AgentPath,
-                livePreview: () => shell.AgentPreview(sessionId), sendImages: (text, images) => shell.SendAgentAsync(sessionId, text, images)));
+                livePreview: () => shell.AgentPreview(sessionId), sendImages: (text, images) => shell.SendAgentAsync(sessionId, text, images),
+                suggestResources: (query, ct) => shell.AgentResourceSuggestionsAsync(sessionId, query, ct),
+                resourceSnapshot: () => shell.AgentResourceSnapshot(sessionId)));
         }
         else if (control is not null && terminalHost is not null && record?.ClaudeSessionId is { Length: > 0 } transcriptId)
         {

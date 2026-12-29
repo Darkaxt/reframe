@@ -2,6 +2,7 @@
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use globset::{GlobBuilder, GlobMatcher};
 mod grep;
+pub(crate) mod resource_image;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
@@ -661,6 +662,21 @@ impl Attachments {
     }
     pub fn validate(&self, provider: &str) -> Result<(), String> {
         validate_images(provider, &self.blocks)
+    }
+    /// What later results of the same batch may still attach.
+    pub(crate) fn remaining(&self) -> crate::resource_results::ImageBudget {
+        crate::resource_results::ImageBudget {
+            bytes: MAX_IMAGE.saturating_sub(self.size),
+            images: 20usize.saturating_sub(self.blocks.len()),
+        }
+    }
+    /// The state to return to if the next result is left out.
+    pub(crate) fn mark(&self) -> (usize, usize) {
+        (self.blocks.len(), self.size)
+    }
+    pub(crate) fn roll_back(&mut self, (count, size): (usize, usize)) {
+        self.blocks.truncate(count);
+        self.size = size;
     }
     pub(crate) fn collect_read(&mut self, provider: &str, content: &mut Value) -> Result<(), String> {
         let Some(blocks) = content.as_array_mut() else {

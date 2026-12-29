@@ -17,7 +17,9 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p never approves tools.";
+Interactive: /mcp [prepare [reconnect]|discard|status|list [SERVER]|templates [SERVER]|read SERVER URI|help], /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p and redirected input never approve tools or expand @ mentions.
+MCP resources: /mcp prepare then @ to complete listed resources for your next message; /mcp read SERVER URI for exact or binary reads; /mcp list SERVER or /mcp templates SERVER to retry a failed live server (/mcp prepare reconnect for a full reconnect); Read with the saved mcp-result:<id> token (also after --resume).";
+mod composer;
 mod interview;
 mod streamlined;
 struct Console {
@@ -266,6 +268,10 @@ impl Ui for Console {
         Ok(Value::String(value.into()))
     }
     fn status(&mut self, data: Value) -> Result<(), String> {
+        if let Some(line) = composer::format_status(&data) {
+            eprintln!("{line}");
+            return Ok(());
+        }
         if matches!(
             data["kind"].as_str(),
             Some("plan_notice" | "search" | "lsp_notice" | "lsp_diagnostics" | "lsp_result")
@@ -480,11 +486,13 @@ fn run() -> Result<(), String> {
     let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
     lifecycle.start(&mut session)?;
     eprintln!("Session: {}", path.display());
-    let result = run_console(session, ui, prompt, attachments);
+    let result = run_console(&mut lifecycle, config.as_deref(), session, ui, prompt, attachments);
     let end = lifecycle.finish(if interactive { "prompt_input_exit" } else { "other" });
     result.and(end)
 }
 fn run_console(
+    lifecycle: &mut reframe_agent::Lifecycle,
+    config: Option<&std::path::Path>,
     mut session: Session,
     mut ui: Console,
     prompt: Option<String>,
@@ -492,9 +500,14 @@ fn run_console(
 ) -> Result<(), String> {
     let interactive = ui.interactive;
     let stream = ui.stream;
-    let mut submit = |text: &str| -> Result<(), String> {
+    let submit = |lifecycle: &mut reframe_agent::Lifecycle,
+                  session: &mut Session,
+                  ui: &mut Console,
+                  images: &mut reframe_agent::Attachments,
+                  text: &str|
+     -> Result<(), String> {
         ui.outcome.clear();
-        let result = session.console_input(text, &mut images, &mut ui);
+        let result = lifecycle.console_input(session, config, text, images, ui);
         if stream {
             let output = result.as_ref().err().unwrap_or(&ui.outcome);
             writeln!(
@@ -507,24 +520,37 @@ fn run_console(
         result
     };
     if let Some(text) = prompt {
-        submit(&text)?;
+        submit(lifecycle, &mut session, &mut ui, &mut images, &text)?;
         if !stream {
             println!();
         }
         return Ok(());
     }
     loop {
-        if interactive {
-            eprint!("\n> ");
-        }
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 || line.trim() == "/exit" {
+        let line = if interactive {
+            eprintln!();
+            match composer::read_line(&mut session)? {
+                composer::ReadOutcome::Line(line) => line,
+                composer::ReadOutcome::Cancelled => {
+                    let _ = lifecycle.cancel_console(&mut session, &mut ui);
+                    continue;
+                }
+                composer::ReadOutcome::Eof => break,
+            }
+        } else {
+            let mut line = String::new();
+            if io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                break;
+            }
+            line
+        };
+        if line.trim() == "/exit" {
             break;
         }
         if line.trim().is_empty() {
             continue;
         }
-        if let Err(e) = submit(line.trim_end()) {
+        if let Err(e) = submit(lifecycle, &mut session, &mut ui, &mut images, line.trim_end()) {
             if !interactive {
                 return Err(e);
             }

@@ -128,15 +128,51 @@ fn matches<'a>(input: &Value, tools: &[&'a Value]) -> Result<Vec<&'a Value>> {
     Ok(ranked.into_iter().take(limit).map(|(_, t)| t).collect())
 }
 
+pub(crate) const RESOURCE_TOOLS: [&str; 3] = [
+    "ListMcpResourcesTool",
+    "ListMcpResourceTemplatesTool",
+    "ReadMcpResourceTool",
+];
+
+pub(crate) fn is_resource_tool(name: &str) -> bool {
+    RESOURCE_TOOLS.contains(&name)
+}
+
+fn resource_schemas() -> &'static [Value; 3] {
+    static SCHEMAS: std::sync::OnceLock<[Value; 3]> = std::sync::OnceLock::new();
+    SCHEMAS.get_or_init(resources::schemas)
+}
+
 impl Extensions {
     pub fn set_web_search(&mut self, schema: Option<Value>) {
         self.web_search = schema;
+    }
+    /// The helpers with at least one connected and permitted server. Each caller narrows them further.
+    pub(crate) fn resource_helpers(&self, policy: &Policy) -> Vec<&'static Value> {
+        let offered = |schema: &&Value| {
+            schema["name"]
+                .as_str()
+                .is_some_and(|name| self.has_live_resource_server_for(policy, name))
+        };
+        resource_schemas().iter().filter(offered).collect()
+    }
+    pub(super) fn clear_resource_selection(&mut self) -> bool {
+        let before = self.selected.len();
+        self.selected.retain(|name| !is_resource_tool(name));
+        self.selected.len() != before
+    }
+    pub(super) fn prune_stale_resource_selection(&mut self) -> bool {
+        if self.has_live_resource_server() {
+            return false;
+        }
+        self.clear_resource_selection()
     }
     fn searchable(&self, policy: &Policy) -> Vec<&Value> {
         self.tools
             .iter()
             .filter(|t| self.servers[t.server].as_ref().is_some_and(|s| !s.dirty))
             .map(|t| &t.schema)
+            .chain(self.resource_helpers(policy))
             .chain(self.web_search.iter())
             .chain(self.lsp.iter())
             .chain(self.interactions.iter())
@@ -144,12 +180,9 @@ impl Extensions {
             .collect()
     }
     pub fn available(&self, policy: &Policy) -> Vec<Value> {
+        let candidates = self.searchable(policy);
         if policy.decide("ToolSearch", &json!({})) == Decision::Deny {
-            let mut eager = self.schemas();
-            eager.extend(self.web_search.clone());
-            eager.extend(self.lsp.clone());
-            eager.extend(self.interactions.iter().cloned());
-            return eager;
+            return candidates.into_iter().cloned().collect();
         }
         let always: HashSet<_> = self
             .tools
@@ -157,7 +190,7 @@ impl Extensions {
             .filter(|t| t.always)
             .filter_map(|t| t.schema["name"].as_str())
             .collect();
-        let candidates = self.searchable(policy);
+        let has_candidates = !candidates.is_empty();
         let mut tools = Vec::new();
         let mut deferred = Vec::new();
         for tool in candidates {
@@ -174,19 +207,17 @@ impl Extensions {
                 deferred.push("LSP (code definitions, references, symbols and hover)");
             } else if name == "WebSearch" {
                 deferred.push("WebSearch (search the web for current information)");
+            } else if name == "ListMcpResourcesTool" {
+                deferred.push("ListMcpResourcesTool (list resources on connected MCP servers)");
+            } else if name == "ListMcpResourceTemplatesTool" {
+                deferred.push("ListMcpResourceTemplatesTool (list MCP resource URI templates)");
+            } else if name == "ReadMcpResourceTool" {
+                deferred.push("ReadMcpResourceTool (read an MCP resource by server and URI)");
             } else {
                 deferred.push(name);
             }
         }
-        if !self.resource_servers.is_empty() {
-            tools.extend(resources::schemas());
-        }
-        if self.pending.is_some()
-            || !self.tools.is_empty()
-            || self.web_search.is_some()
-            || self.lsp.is_some()
-            || !self.interactions.is_empty()
-        {
+        if self.pending.is_some() || has_candidates {
             if self.pending.is_some() {
                 deferred.push("Approved MCP servers are connecting. Search to await discovery.");
             }
@@ -271,7 +302,7 @@ mod tests {
         assert!(found.contains("mcp__fixture__before"));
         assert!(ext.refresh(&cancel).unwrap());
         assert_eq!(ext.available(&policy)[0]["name"], "mcp__fixture__before");
-        ext.run("mcp__fixture__before", &json!({}), &cancel).unwrap();
+        ext.call_tool("mcp__fixture__before", &json!({}), &cancel).unwrap();
         assert_eq!(
             ext.search(&policy, &json!({"query":"before"}), &cancel).unwrap(),
             "No matching deferred tools found"

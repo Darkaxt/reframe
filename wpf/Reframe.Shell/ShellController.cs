@@ -233,6 +233,7 @@ sealed partial class ShellController
                     (level, message) => Ui.InvokeAsync(() => SetStatus(Status + $" (state {level}: {message})")));
                 var loaded = await Store.LoadAsync();
                 State = loaded.State;
+                stateLoaded = true;
                 if (loaded.Rejected is not null) SetStatus(Status + $" (state.json set aside: {loaded.Rejected})");
             }
         }
@@ -351,6 +352,7 @@ sealed partial class ShellController
     public async Task StartAsync(bool hidden)
     {
         await AttachAsync();
+        await RecoverAgentHistoryAsync();
         if (State.Windows.Count == 0) State.Windows.Add(WindowState.Empty(Guid.NewGuid().ToString()));
         var restored = LayoutActions.WindowsToRestore(State.Windows);
         if (restored.Count != State.Windows.Count)

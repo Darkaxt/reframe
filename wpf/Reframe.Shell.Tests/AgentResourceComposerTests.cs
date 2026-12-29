@@ -1,0 +1,131 @@
+using System.Text.Json.Nodes;
+using Xunit;
+
+namespace Reframe.Shell.Tests;
+
+public class AgentResourceComposerTests
+{
+    [Fact]
+    public void ExtractAtToken_matches_start_after_whitespace_and_queries_to_caret()
+    {
+        Assert.True(AgentResourceCompletion.TryExtractAtToken("@", 1, out var s1, out var l1, out var q1, out var tooLong1));
+        Assert.Equal((0, 1, "", false), (s1, l1, q1, tooLong1));
+
+        // Query goes up to caret, while tokenLength covers the full @token for replacement.
+        Assert.True(AgentResourceCompletion.TryExtractAtToken("check @docs:readme now", 12, out var s2, out var l2, out var q2, out var tooLong2));
+        Assert.Equal((6, 12, "docs:", false), (s2, l2, q2, tooLong2));
+    }
+
+    [Fact]
+    public void ExtractAtToken_guards_caret_before_at_embedded_at_and_overlong_queries()
+    {
+        // Caret right before '@' is not inside the token.
+        Assert.False(AgentResourceCompletion.TryExtractAtToken("check @docs:readme", 6, out _, out _, out _, out var tooLongBefore));
+        Assert.False(tooLongBefore);
+
+        Assert.False(AgentResourceCompletion.TryExtractAtToken("user@example.com", 16, out _, out _, out _, out var tooLongEmail));
+        Assert.False(tooLongEmail);
+
+        var overlong = "@" + new string('a', AgentResourceCompletion.MaxQueryUtf8Bytes + 1);
+        Assert.False(AgentResourceCompletion.TryExtractAtToken(overlong, overlong.Length, out _, out _, out _, out var tooLong));
+        Assert.True(tooLong);
+    }
+
+    [Fact]
+    public void ApplyInsertion_replaces_exact_token_without_losing_surrounding_text()
+    {
+        var (text, caret) = AgentResourceCompletion.ApplyInsertion("read @doc:re and summarize", 5, 7, "@docs:file:///readme.md");
+        Assert.Equal("read @docs:file:///readme.md and summarize", text);
+        Assert.Equal(28, caret);
+    }
+
+    [Fact]
+    public void MatchesFreshSelection_requires_same_instance_and_exact_item()
+    {
+        var item = new AgentResourceSuggestion("resource", "docs", "file:///readme.md", "@docs:file:///readme.md", "docs:file:///readme.md", "Readme", 1.0);
+        var freshSame = new AgentResourceSuggestionsResult("ready", [item], null, 1, 1, 0, [], Instance: 7, ListGeneration: 2);
+        var freshOtherInstance = freshSame with { Instance = 8 };
+        var freshNone = freshSame with { State = "none" };
+        var freshRemoved = freshSame with { Items = [] };
+
+        Assert.True(AgentResourceCompletion.MatchesFreshSelection(freshSame, 7, item));
+        Assert.False(AgentResourceCompletion.MatchesFreshSelection(freshOtherInstance, 7, item));
+        Assert.False(AgentResourceCompletion.MatchesFreshSelection(freshNone, 7, item));
+        Assert.False(AgentResourceCompletion.MatchesFreshSelection(freshSame with { State = "changed" }, 7, item));
+        Assert.False(AgentResourceCompletion.MatchesFreshSelection(freshRemoved, 7, item));
+    }
+
+    [Fact]
+    public void ParseResourceSuggestions_reads_integer_notOffered_and_items()
+    {
+        var payload = new JsonObject
+        {
+            ["kind"] = "mcp_prepared",
+            ["state"] = "ready",
+            ["resources"] = 2,
+            ["servers"] = 1,
+            ["failedServers"] = new JsonArray("broken"),
+            ["notOffered"] = 3,
+            ["items"] = new JsonArray
+            {
+                new JsonObject
+                {
+                    ["kind"] = "resource",
+                    ["server"] = "docs",
+                    ["uri"] = "file:///readme.md",
+                    ["insert"] = "@docs:file:///readme.md",
+                    ["label"] = "docs:file:///readme.md",
+                    ["description"] = "Project readme",
+                    ["score"] = 1.0,
+                },
+            },
+        };
+
+        var parsed = ShellController.ParseResourceSuggestions(payload, instance: 4, listGeneration: 9);
+        Assert.Equal("ready", parsed.State);
+        Assert.Equal(2, parsed.Resources);
+        Assert.Equal(1, parsed.Servers);
+        Assert.Equal(3, parsed.NotOffered);
+        Assert.Equal(4, parsed.Instance);
+        Assert.Equal(9, parsed.ListGeneration);
+        Assert.Equal(["broken"], parsed.FailedServers);
+        var item = Assert.Single(parsed.Items);
+        Assert.Equal("@docs:file:///readme.md", item.Insert);
+        Assert.Equal("Project readme", item.Description);
+    }
+
+    [Fact]
+    public void FormatNotices_show_prepared_attachment_and_shortened_result_states()
+    {
+        var prepared = ShellController.FormatPreparedNotice(new JsonObject
+        {
+            ["state"] = "changed",
+            ["resources"] = 3,
+            ["servers"] = 2,
+            ["notOffered"] = 1,
+            ["failedServers"] = new JsonArray("broken"),
+        });
+        Assert.Contains("MCP resources updated", prepared);
+        Assert.Contains("3 resources across 2 servers", prepared);
+        Assert.Contains("1 not offered", prepared);
+        Assert.Contains("failed: broken", prepared);
+
+        var attached = ShellController.FormatResourceAttachmentNotice(new JsonObject
+        {
+            ["state"] = "failed",
+            ["server"] = "docs",
+            ["uri"] = "file:///a.txt",
+            ["text"] = "permission denied",
+        });
+        Assert.Equal("Resource failed docs:file:///a.txt — permission denied", attached);
+
+        var longText = new string('x', 5000);
+        var shortened = ShellController.FormatResourceResultNotice(new JsonObject
+        {
+            ["tool"] = "ReadMcpResourceTool",
+            ["is_error"] = false,
+            ["text"] = longText,
+        });
+        Assert.EndsWith("… [display shortened]", shortened);
+    }
+}

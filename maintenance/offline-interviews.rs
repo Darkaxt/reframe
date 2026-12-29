@@ -7,6 +7,12 @@ pub(super) fn answer(request: Value, ui: &mut dyn Ui) -> Result<Value, QueryErro
         .as_array()
         .and_then(|m| m.last())
         .ok_or_else(|| "No prompt".to_string())?;
+    if let Some(message) = crate::resource_fixture::reply(last) {
+        if let Some(text) = message["content"][0]["text"].as_str() {
+            ui.delta(text)?;
+        }
+        return Ok(message);
+    }
     let (name, input) = match last["content"].as_str() {
         Some("fixture skip") => (
             "AskUserQuestion",
@@ -22,9 +28,7 @@ pub(super) fn answer(request: Value, ui: &mut dyn Ui) -> Result<Value, QueryErro
                     {"label":"CLI","description":"Terminal"},{"label":"WPF","description":"Window"}]}
             ]}),
         ),
-        Some("fixture review" | "fixture dispute" | "fixture cancel") => {
-            ("ExitPlanMode", json!({}))
-        }
+        Some("fixture review" | "fixture dispute" | "fixture cancel") => ("ExitPlanMode", json!({})),
         _ => {
             ui.delta("Offline fixture ended")?;
             return Ok(
@@ -43,12 +47,8 @@ pub(super) fn allowance() -> Value {
 }
 
 pub(super) fn review(request: Value) -> Result<Value, String> {
-    let packet: Value = serde_json::from_str(
-        request["messages"][0]["content"]
-            .as_str()
-            .ok_or("Missing packet")?,
-    )
-    .map_err(|e| e.to_string())?;
+    let packet: Value = serde_json::from_str(request["messages"][0]["content"].as_str().ok_or("Missing packet")?)
+        .map_err(|e| e.to_string())?;
     if request.get("tools").is_some() || packet["binding"]["model"] != request["model"] {
         return Err("Wrong recipient or tool access".into());
     }

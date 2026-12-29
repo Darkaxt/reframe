@@ -1,0 +1,494 @@
+//! Synthetic replies, parsed by the real transport types. Results are read back through the real session Read.
+use super::*;
+use crate::{
+    permissions::Policy,
+    process::{
+        resources::{ResourceTemplateEntry, ServerFailureKind},
+        Extensions,
+    },
+    resource_store, Provider,
+};
+use std::{
+    fs,
+    io::Write,
+    path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+};
+
+const TOOL: &str = "mcp__docs__fetch";
+const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+static LIVE: AtomicBool = AtomicBool::new(false);
+
+fn live() -> Watch<'static> {
+    Watch {
+        cancel: &LIVE,
+        until: None,
+    }
+}
+
+fn session(base: &Path) -> Session {
+    let path = base.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let provider = Provider::new("chatgpt", "codexplan", None).unwrap();
+    Session::open(base, &path, false, provider, Arc::default()).unwrap()
+}
+
+fn budget() -> ImageBudget {
+    ImageBudget {
+        bytes: 2 << 20,
+        images: 20,
+    }
+}
+
+fn value(json: &str) -> Json {
+    let mut spool = SpoolWriter::new();
+    write!(spool, "{{\"v\":{json}}}").unwrap();
+    let [value] = Json::document(&spool.finish().unwrap(), ["v"], live()).unwrap();
+    value.unwrap()
+}
+
+fn reply(json: &str) -> ToolReply {
+    ToolReply::parse("docs", value(json), live()).unwrap()
+}
+
+fn run(s: &Session, json: &str) -> Converted {
+    tool(s, TOOL, &reply(json), &mut budget()).ok().unwrap()
+}
+
+fn texts(blocks: &[Value]) -> Vec<&str> {
+    blocks.iter().map(|b| b["text"].as_str().unwrap()).collect()
+}
+
+fn token(text: &str) -> &str {
+    let start = text.find("mcp-result:").unwrap();
+    let text = &text[start..];
+    let end = text.find(|c: char| !(c.is_ascii_alphanumeric() || "-:".contains(c)));
+    &text[..end.unwrap_or(text.len())]
+}
+
+fn open(s: &Session, token: &str) -> Result<Value, String> {
+    resource_store::read(s, &json!({"file_path":token})).unwrap()
+}
+
+/// Follows the continuation offsets, as the model would.
+fn pages(s: &Session, token: &str) -> String {
+    let (mut next, mut all) = (token.to_owned(), String::new());
+    loop {
+        let page = open(s, &next).unwrap();
+        let (status, text) = page.as_str().unwrap().split_once('\n').unwrap();
+        all.push_str(text);
+        match status.split_once("file_path=") {
+            Some((_, rest)) => next = rest.split_once(". ").unwrap().0.to_owned(),
+            None => return all,
+        }
+    }
+}
+
+fn mixed() -> String {
+    format!(
+        r#"[{{"type":"text","text":"\uff21\u200bB"}},
+        {{"type":"resource_link","name":"guide\n\u202ex","uri":"x:\u200ba","description":"why"}},
+        {{"type":"image","mimeType":"image/gif","data":"{GIF}"}},
+        {{"type":"resource","resource":{{"uri":"x:note","text":"last \ufeffwords"}}}},
+        {{"type":"audio","mimeType":"audio/wav","data":"AQID"}},
+        {{"type":"resource","resource":{{"uri":"x:pic","mimeType":"IMAGE/GIF; a=b","blob":"{GIF}"}}}},
+        {{"type":"resource","resource":{{"uri":"x:raw","mimeType":"application/x-odd","blob":"AAEC/w=="}}}}]"#
+    )
+}
+
+fn check_mixed(s: &Session, texts: &[&str], result: &Converted) {
+    assert_eq!(texts.len(), 7);
+    assert_eq!(texts[0], "AB");
+    assert_eq!(texts[1], "[Resource link from docs: guide x] x:\\u{200b}a (why)");
+    assert!(texts[2].starts_with("[Image from docs] Image 1 of this result"));
+    assert_eq!(texts[3], "[Resource from docs at x:note] last words");
+    assert!(texts[4].starts_with("[Audio from docs] Binary content (audio/wav, 3 bytes) saved to "));
+    assert!(texts[5].starts_with("[Resource from docs at x:pic] Image 2 of this result"));
+    assert!(texts[6].starts_with("[Resource from docs at x:raw] Binary content (application/x-odd, 4 bytes)"));
+    assert_eq!(result.images.len(), 2);
+    assert!(result.images.iter().all(|b| b["source"]["data"] == GIF));
+    assert_eq!(open(s, token(texts[5])).unwrap()[0]["source"]["data"], GIF);
+    let path = texts[6].split_once("saved to ").unwrap().1;
+    let path = PathBuf::from(path.split_once(". To view").unwrap().0);
+    assert_eq!(fs::read(path).unwrap(), [0, 1, 2, 255]);
+    let content = json!(result.content).to_string();
+    for shown in [&content, &result.hook.to_string(), &result.display] {
+        assert!(!shown.contains(GIF) && !shown.contains("AAEC"));
+        assert!(shown.contains("last words"));
+    }
+    assert_eq!(result.hook["images"], json!(["image/gif", "image/gif"]));
+}
+
+#[test]
+fn mixed_tool_blocks_stay_in_order_and_every_original_is_retrievable() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let mut left = budget();
+    let reply = reply(&format!(r#"{{"content":{},"isError":true}}"#, mixed()));
+    let result = tool(&s, TOOL, &reply, &mut left).ok().unwrap();
+    assert!(result.is_error && result.hook["isError"] == true);
+    check_mixed(&s, &texts(&result.content), &result);
+    assert_eq!((left.images, left.bytes), (18, (2 << 20) - 2 * 42));
+}
+
+#[test]
+fn prompt_messages_use_the_same_blocks_and_keep_their_roles() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let blocks: Vec<Value> = serde_json::from_str(&mixed()).unwrap();
+    let roles = ["user", "assistant", "user", "assistant", "user", "user", "assistant"];
+    let messages: Vec<_> = roles
+        .iter()
+        .zip(blocks)
+        .map(|(role, content)| json!({"role":role,"content":content}))
+        .collect();
+    let raw = value(&json!({"messages":messages}).to_string());
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    let kept: Vec<_> = result.content.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(kept, roles);
+    let texts: Vec<_> = result
+        .content
+        .iter()
+        .map(|m| m["content"][0]["text"].as_str().unwrap())
+        .collect();
+    check_mixed(&s, &texts, &result);
+}
+
+#[test]
+fn a_large_prompt_becomes_one_user_message_with_every_role_in_the_saved_file() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let long = "p".repeat(30_000);
+    let message = |role: &str| json!({"role":role,"content":{"type":"text","text":long}});
+    let raw = value(&json!({"messages":[message("user"), message("assistant")]}).to_string());
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    assert_eq!((result.content.len(), &result.content[0]["role"]), (1, &json!("user")));
+    let saved = pages(&s, token(result.content[0]["content"][0]["text"].as_str().unwrap()));
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert_eq!(saved[1]["role"], "assistant");
+    assert_eq!(saved[1]["content"][0]["text"], long);
+}
+
+#[test]
+fn legacy_result_wins_and_follows_javascript_string_without_leaking_objects() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    for (legacy, expected) in [
+        (r#""a\u200bb""#, "ab"),
+        ("null", "null"),
+        ("false", "false"),
+        ("1.50", "1.5"),
+        (r#"{"secret":"LEAK"}"#, "[object Object]"),
+        (
+            r#"[1,null,["x",[null,true]],{"secret":["LEAK"]},null]"#,
+            "1,,x,,true,[object Object],",
+        ),
+        ("[]", "(mcp__docs__fetch completed with no output)"),
+    ] {
+        let result = run(
+            &s,
+            &format!(r#"{{"content":[{{"type":"text","text":"no"}}],"structuredContent":{{}},"toolResult":{legacy}}}"#),
+        );
+        assert_eq!(texts(&result.content), [expected], "{legacy}");
+        assert!(!result.hook.to_string().contains("LEAK") && !result.display.contains("LEAK"));
+    }
+    let result = run(&s, r#"{"content":[], "structuredContent": {"b": 1, "a": [ "x y" ]}}"#);
+    assert_eq!(texts(&result.content), [r#"{"b":1,"a":["x y"]}"#]);
+    let blank = run(&s, r#"{"content":[{"type":"text","text":""}]}"#);
+    assert_eq!(texts(&blank.content), ["(mcp__docs__fetch completed with no output)"]);
+    assert!(tool(&s, TOOL, &reply("{}"), &mut budget()).is_err());
+}
+
+#[test]
+fn numbers_print_as_in_javascript() {
+    for (number, text) in [
+        (-0.0, "0"),
+        (100.0, "100"),
+        (-12.25, "-12.25"),
+        (1e20, "100000000000000000000"),
+        (1e21, "1e+21"),
+        (0.000001, "0.000001"),
+        (0.00000125, "0.00000125"),
+        (1.5e-7, "1.5e-7"),
+        (f64::INFINITY, "Infinity"),
+    ] {
+        assert_eq!(legacy::number(number), text);
+    }
+}
+
+#[test]
+fn only_text_above_the_threshold_is_saved_and_its_tail_can_be_read() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let convert = |text: &str| run(&s, &json!({"content":[{"type":"text","text":text}]}).to_string());
+    // An astral character counts as two units, as in JavaScript.
+    let exact = "\u{1f600}".repeat(25_000);
+    let result = convert(&exact);
+    assert_eq!(texts(&result.content), [exact.as_str()]);
+    assert!(result.hook.get("saved").is_none());
+    let escaped = "\"\\\u{1}".repeat(24_000) + "end";
+    for text in [exact + "x", escaped, "x".repeat(120_000) + "end"] {
+        let result = convert(&text);
+        let shown = texts(&result.content);
+        assert!(shown.len() == 1 && shown[0].len() < 4_000);
+        assert_eq!(pages(&s, token(shown[0])), text);
+        // The whole hook payload may have 64 KiB.
+        assert!(result.hook.to_string().len() < 40_000);
+        assert_eq!(result.hook["shortened"], true);
+        let path = result.hook["saved"]["path"].as_str().unwrap();
+        assert!(result.display.contains(path) && result.display.contains("Display shortened"));
+        assert!(!result.display.contains('\u{1}'));
+    }
+}
+
+#[test]
+fn a_failed_save_never_becomes_a_clipped_success() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    // The store refuses a tool of another server, which stands for any storage failure.
+    let convert = |content: Value| {
+        let reply = reply(&json!({"content":content}).to_string());
+        tool(&s, "mcp__other__fetch", &reply, &mut budget()).ok().unwrap()
+    };
+    let result = convert(json!([
+        {"type":"audio","mimeType":"audio/wav","data":"AQID"},
+        {"type":"image","mimeType":"image/gif","data":GIF},
+        {"type":"text","text":"after"}
+    ]));
+    let shown = texts(&result.content);
+    assert!(shown[0].contains("(audio/wav, 3 bytes) could not be saved to disk"));
+    assert!(shown[1].contains("Image 1 of this result") && shown[1].contains("could not be saved"));
+    assert_eq!((shown[2], result.images.len(), result.is_error), ("after", 1, false));
+    let text = "y".repeat(100_000);
+    let result = convert(json!([{"type":"text","text":text}]));
+    assert_eq!(texts(&result.content), [text.as_str()]);
+    let result = convert(json!([{"type":"text","text":text + "y"}]));
+    assert!(result.is_error && result.hook["isError"] == true && result.hook.get("saved").is_none());
+    assert!(texts(&result.content)[0].contains("could not be saved"));
+    assert!(result.display.contains("could not be saved"));
+    assert!(result.hook["error"].as_str().unwrap().contains("could not be saved"));
+    assert!(result.hook.to_string().len() <= 40_000);
+}
+
+#[test]
+fn an_image_without_budget_or_with_a_false_label_keeps_its_saved_original() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let content = format!(
+        r#"{{"content":[{{"type":"image","mimeType":"image/gif","data":"{GIF}"}},
+        {{"type":"image","mimeType":"image/png","data":"AQID"}},{{"type":"image","mimeType":"image/gif","data":"{GIF}"}}]}}"#
+    );
+    let mut one = ImageBudget {
+        bytes: 1 << 20,
+        images: 1,
+    };
+    let result = tool(&s, TOOL, &reply(&content), &mut one).ok().unwrap();
+    assert_eq!((result.images.len(), one.images), (1, 0));
+    let shown = texts(&result.content);
+    assert!(shown[1].contains("Image not attached") && shown[1].contains("saved to"));
+    assert!(shown[2].contains("No image budget remains"));
+    assert_eq!(open(&s, token(shown[2])).unwrap()[0]["source"]["data"], GIF);
+}
+
+#[test]
+fn cancellation_is_not_an_item_error() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let reply = reply(&format!(r#"{{"content":{}}}"#, mixed()));
+    s.cancel.store(true, Ordering::Release);
+    assert!(tool(&s, TOOL, &reply, &mut budget()).is_err());
+    assert!(!base.path().join("tool-results").exists());
+}
+
+#[test]
+fn text_is_sanitized_alike_however_it_is_split() {
+    struct Bytes<'a>(&'a [u8], usize);
+    impl Read for Bytes<'_> {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            let size = out.len().min(self.1);
+            self.0.read(&mut out[..size])
+        }
+    }
+    let part = "e\u{301} \u{ff21}\u{200b}か\u{3099}\u{202e}\u{e000}界\u{1f600}\r\n";
+    let text = part.repeat(2_000);
+    // Fullwidth A, composed letters, and no invisible, direction or private characters.
+    let expected = "\u{e9} Aが界\u{1f600}\r\n".repeat(2_000);
+    for size in [1, 7, 4096] {
+        let mut clean = String::new();
+        text::sanitize(Bytes(text.as_bytes(), size), &LIVE, |part| {
+            clean.push_str(part);
+            Ok(())
+        })
+        .unwrap();
+        assert!(clean == expected, "{size}");
+    }
+}
+
+fn servers(modes: &[(&str, &str)]) -> (tempfile::TempDir, Extensions) {
+    let script = include_str!("../../tests/resources.ps1");
+    let mut config = json!({"mcpServers":{}});
+    for (name, mode) in modes {
+        let command = format!("$env:MCP_RESOURCE_FIXTURE_MODE = '{mode}'; {script}");
+        config["mcpServers"][*name] =
+            json!({"command":"pwsh","args":["-NoProfile","-NonInteractive","-Command",command]});
+    }
+    let root = tempfile::tempdir().unwrap();
+    let ext = Extensions::open(root.path(), &config, &LIVE).unwrap();
+    (root, ext)
+}
+
+#[test]
+fn direct_read_names_saved_blobs_in_place_and_shows_no_contents_as_empty() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let (_root, mut ext) = servers(&[("docs", "mixed-read")]);
+    let mut get = |uri: &str| {
+        let output = ext.read_resource("docs", uri, &["docs".into()], &LIVE).unwrap();
+        read(&s, &output).ok().unwrap()
+    };
+    assert_eq!(texts(&get("fixture:empty").content), [r#"{"contents":[]}"#]);
+    let result = get("fixture:mixed");
+    let shown: Value = serde_json::from_str(texts(&result.content)[0]).unwrap();
+    assert_eq!(shown["contents"][0], json!({"uri":"fixture:mixed","text":"hello"}));
+    let blob = &shown["contents"][1];
+    assert_eq!(blob["uri"], "fixture:mixed");
+    assert_eq!(blob["mimeType"], "application/octet-stream");
+    assert_eq!(blob["size"], 3);
+    assert_eq!(fs::read(blob["blobSavedTo"].as_str().unwrap()).unwrap(), [1, 2, 3]);
+    let note = blob["text"].as_str().unwrap();
+    let start = "[Resource from docs at fixture:mixed] Binary content (application/octet-stream, 3 bytes)";
+    assert!(note.starts_with(start));
+    assert_eq!(token(note), blob["readFilePath"]);
+    assert!(open(&s, token(note)).is_ok());
+    assert!(!result.hook.to_string().contains("AQID"));
+}
+
+#[test]
+fn a_saved_incomplete_list_names_failed_servers_everywhere_and_obeys_a_later_denial() {
+    let base = tempfile::tempdir().unwrap();
+    let mut s = session(base.path());
+    let (_root, mut ext) = servers(&[("bad", "malformed-cursor"), ("good", "large-list")]);
+    let both = ["bad".to_owned(), "good".to_owned()];
+    let output = ext.list_resources(None, &both, &LIVE).unwrap();
+    let result = list(&s, &output).ok().unwrap();
+    let shown = texts(&result.content);
+    let coverage: Value = serde_json::from_str(shown[0]).unwrap();
+    assert!(coverage["incomplete"] == true && !result.is_error);
+    assert_eq!(coverage["failedServers"][0]["server"], "bad");
+    assert_eq!(output.answered, [count("good", 2)]);
+    assert_eq!(coverage["answeredServers"], json!([{"server":"good","count":2}]));
+    assert_eq!(result.hook["failedServers"], coverage["failedServers"]);
+    assert!(result.display.contains("Incomplete, failed servers: bad (protocol)"));
+    let saved: Value = serde_json::from_str(&pages(&s, token(shown[1]))).unwrap();
+    assert_eq!(saved["failedServers"], coverage["failedServers"]);
+    let rows = saved["resources"].as_array().unwrap();
+    assert!(rows.len() == 2 && rows[1]["description"].as_str().unwrap().ends_with("end2"));
+    for server in ["bad", "good"] {
+        s.policy = Policy::parse(&json!({"permissions":{"deny":[format!("mcp__{server}")]}})).unwrap();
+        assert!(open(&s, token(shown[1])).is_err(), "{server}");
+    }
+}
+
+fn count(server: &str, count: usize) -> ServerCount {
+    let server = server.to_owned();
+    ServerCount { server, count }
+}
+
+#[test]
+fn an_empty_answer_beside_a_failure_is_incomplete_but_no_answer_is_an_error() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let (_root, mut ext) = servers(&[("bad", "dies"), ("empty", "legacy-templates")]);
+    let both = ["bad".to_owned(), "empty".to_owned()];
+    let some = ext.list_resource_templates(None, &both, &LIVE).unwrap();
+    assert_eq!(some.answered, [count("empty", 0)]);
+    let result = templates(&s, &some).ok().unwrap();
+    assert!(!result.is_error && result.hook["incomplete"] == true);
+    assert!(result.display.contains("Answered, with number of entries: empty (0)"));
+
+    let (_root, mut ext) = servers(&[("bad", "malformed-cursor")]);
+    let mut none = ext.list_resources(None, &both, &LIVE).unwrap();
+    assert!(none.answered.is_empty() && none.resources.is_empty());
+    let result = list(&s, &none).ok().unwrap();
+    assert!(result.is_error && result.hook["isError"] == true);
+    assert_eq!(result.hook["failedServers"][0]["server"], "bad");
+    assert!(texts(&result.content)[0].contains(r#""server":"bad""#));
+    none.answered.push(count("empty", 0));
+    assert!(!list(&s, &none).ok().unwrap().is_error);
+    none.failures.clear();
+    assert_eq!(texts(&list(&s, &none).ok().unwrap().content), [NO_RESOURCES]);
+}
+
+#[test]
+fn hook_value_stays_bounded_when_every_server_fails_at_length() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let failures = (0..8).map(|n| ServerFailure {
+        server: format!("{n}").repeat(64),
+        kind: ServerFailureKind::Protocol,
+        message: "\u{1}\"".repeat(50_000),
+    });
+    let output = ListTemplatesOutput {
+        templates: Vec::new(),
+        answered: Vec::new(),
+        failures: failures.collect(),
+    };
+    let result = templates(&s, &output).ok().unwrap();
+    assert!(result.is_error && result.hook.to_string().len() <= 40_000);
+    assert_eq!(result.hook["failedServers"].as_array().unwrap().len(), 8);
+}
+
+#[test]
+fn many_short_blocks_stay_inline_in_order_with_their_roles() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let blocks: Vec<_> = (0..1_001)
+        .map(|n| json!({"type":"text","text":format!("t{n}")}))
+        .collect();
+    let expected: Vec<_> = (0..1_001).map(|n| format!("t{n}")).collect();
+    // The second tool cannot be saved to, so an unneeded save would show as an error.
+    for name in [TOOL, "mcp__other__fetch"] {
+        let reply = reply(&json!({"content":blocks}).to_string());
+        let result = tool(&s, name, &reply, &mut budget()).ok().unwrap();
+        assert!(!result.is_error && result.hook.get("saved").is_none());
+        assert_eq!(result.content.len(), 1_000);
+        assert_eq!(texts(&result.content).join("\n"), expected.join("\n"));
+    }
+    let mut messages: Vec<_> = blocks.iter().map(|b| json!({"role":"user","content":b})).collect();
+    messages.push(json!({"role":"assistant","content":{"type":"text","text":"reply"}}));
+    let raw = value(&json!({"messages":messages}).to_string());
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    assert_eq!(result.content.len(), 1_001);
+    assert_eq!(result.content[999]["content"][0]["text"], "t999\nt1000");
+    let last = json!({"role":"assistant","content":[{"type":"text","text":"reply"}]});
+    assert_eq!(result.content[1_000], last);
+}
+
+#[test]
+fn templates_are_complete_and_never_saved() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let entry = ResourceTemplateEntry {
+        server: "docs".into(),
+        uri_template: "x".repeat(90_000),
+        name: "n".into(),
+        title: None,
+        description: None,
+        mime_type: None,
+        annotations: None,
+    };
+    let output = ListTemplatesOutput {
+        templates: vec![entry],
+        answered: vec![count("docs", 1)],
+        failures: Vec::new(),
+    };
+    let result = templates(&s, &output).ok().unwrap();
+    let rows: Value = serde_json::from_str(texts(&result.content)[0]).unwrap();
+    assert_eq!(rows[0]["uriTemplate"].as_str().unwrap().len(), 90_000);
+    assert!(result.hook.get("saved").is_none() && !base.path().join("tool-results").exists());
+}

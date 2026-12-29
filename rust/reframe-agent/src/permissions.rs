@@ -44,6 +44,27 @@ impl Policy {
             .any(|rule| matches!(rule, Rule::McpServer(server) if server == name))
     }
 
+    /// Whether `helper` is permitted for MCP resource `server`: checks the normal
+    /// bare decision plus actual deny rules matching `mcp__<server>__<helper>`
+    /// (including server-wide `mcp__<server>` / `mcp__<server>__*`).
+    /// Rejects invalid names; never grants bare calls from a qualified allow.
+    pub(crate) fn resource_server_allowed(&self, server: &str, helper: &str) -> bool {
+        if server.is_empty()
+            || server.contains("__")
+            || !identifier(server)
+            || !identifier(helper)
+            || self.decide(helper, &serde_json::json!({})) == Decision::Deny
+        {
+            return false;
+        }
+        let qualified = format!("mcp__{server}__{helper}");
+        if qualified.len() > MAX_RULE_BYTES {
+            return false;
+        }
+        let empty = serde_json::json!({});
+        !self.deny.iter().any(|rule| rule.matches(&qualified, &empty))
+    }
+
     pub(crate) fn web_visible(&self) -> bool {
         !matches!(self.mode, Mode::Plan)
             && !self.deny.iter().any(|r| matches!(r,Rule::Tool(t) if t=="WebFetch"))
@@ -274,5 +295,50 @@ mod tests {
         assert_eq!(policy.decide("Glob", &input), Decision::Deny);
         assert_eq!(policy.decide("Agent", &input), Decision::Deny);
         assert_eq!(policy.decide("Read", &input), Decision::Allow);
+    }
+
+    #[test]
+    fn resource_server_policy_honors_dont_ask_bare_allow_and_qualified_denies() {
+        let dont_ask_bare = Policy::parse(&json!({"permissions": {
+            "defaultMode": "dontAsk",
+            "allow": ["Read", "ReadMcpResourceTool"]
+        }}))
+        .unwrap();
+        assert!(dont_ask_bare.resource_server_allowed("docs", "ReadMcpResourceTool"));
+        assert!(!dont_ask_bare.resource_server_allowed("docs", "ListMcpResourcesTool"));
+        assert!(!dont_ask_bare.resource_server_allowed("", "ReadMcpResourceTool"));
+        assert!(!dont_ask_bare.resource_server_allowed("bad__name", "ReadMcpResourceTool"));
+        assert!(!dont_ask_bare.resource_server_allowed("bad/name", "ReadMcpResourceTool"));
+
+        for deny in ["mcp__docs", "mcp__docs__*", "mcp__docs__ReadMcpResourceTool"] {
+            let denied = Policy::parse(&json!({"permissions": {
+                "defaultMode": "dontAsk",
+                "allow": ["Read", "ReadMcpResourceTool"],
+                "deny": [deny]
+            }}))
+            .unwrap();
+            assert!(!denied.resource_server_allowed("docs", "ReadMcpResourceTool"), "{deny}");
+            assert!(denied.resource_server_allowed("other", "ReadMcpResourceTool"), "{deny}");
+        }
+
+        let qualified_only_dont_ask = Policy::parse(&json!({"permissions": {
+            "defaultMode": "dontAsk",
+            "allow": ["mcp__docs__*", "mcp__docs__ReadMcpResourceTool"]
+        }}))
+        .unwrap();
+        assert_eq!(
+            qualified_only_dont_ask.decide("ReadMcpResourceTool", &json!({})),
+            Decision::Deny
+        );
+        assert!(!qualified_only_dont_ask.resource_server_allowed("docs", "ReadMcpResourceTool"));
+
+        let qualified_only_default = Policy::parse(&json!({"permissions": {
+            "allow": ["mcp__docs__*", "mcp__docs__ReadMcpResourceTool"]
+        }}))
+        .unwrap();
+        assert_eq!(
+            qualified_only_default.decide("ReadMcpResourceTool", &json!({})),
+            Decision::Ask
+        );
     }
 }

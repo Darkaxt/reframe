@@ -18,6 +18,18 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # One user and one job for the whole roundtrip: the receipts are sealed for the Windows user that saved them.
+      - run: dotnet build ../wpf/Reframe.Shell.Core/Reframe.Shell.Core.csproj -c Release
+      - name: MCP replies survive the app's archive and restore
+        shell: pwsh
+        env:
+          REFRAME_CORE_DLL: ${{ github.workspace }}/wpf/Reframe.Shell.Core/bin/Release/net8.0-windows/Reframe.Shell.Core.dll
+        run: |
+          $test = 'resource_store::tests::archive_test::mcp_replies_survive_archive_removal_and_restore'
+          cargo test --locked -p reframe-agent --lib -- --ignored --exact $test | Tee-Object -Variable log
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # Cargo also succeeds when no test has this name.
+          if (!($log -match '^test result: ok\. 1 passed')) { throw 'The archive roundtrip test did not run' }
       - run: cargo build --release --locked -p reframe-host -p reframe-agent
       - run: ./target/release/reframe-agent.exe --help
       - name: Pin native preview libraries for both portable entry points

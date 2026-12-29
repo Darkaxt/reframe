@@ -1,8 +1,104 @@
 //! Logical-session hooks, adapted from OpenClaude src/utils/hooks.ts @ 2fb88b8.
 //! Keep approved end hooks, startup status and bounded rendered maps between host turns.
 use super::*;
+use resource_prepare::{manual, Command, FOREGROUND_ONLY};
+
+/// Refusal of a message that is not the user's own while a preparation waits for one. Nothing was started or used:
+/// the client keeps the message queued.
+pub const PREPARED_WAITING: &str =
+    "MCP resources are prepared for the user's next message; this message was not started";
+
+/// One submitted input of an idle conversation. All of it comes from the client's own record of the conversation.
+pub struct TurnInput<'a> {
+    pub prompt: &'a str,
+    pub root: &'a Path,
+    pub path: &'a Path,
+    pub provider: Provider,
+    pub cancel: Arc<AtomicBool>,
+    pub config: Option<&'a Path>,
+}
+
+/// An approved session with its connections, held between `/mcp prepare` and the next message of the user. It is
+/// the only writer of the conversation meanwhile, and does not depend on the request that created it.
+struct Prepared {
+    session: Session,
+    config: Option<PathBuf>,
+    guidance: Guidance,
+}
+
+/// Instruction files as `Session::open` reads them.
+type Guidance = [Option<Vec<u8>>; 3];
+
+fn guidance(root: &Path) -> Guidance {
+    let user = home().ok().map(|dir| dir.join("CLAUDE.md"));
+    let files = [user, Some(root.join("CLAUDE.md")), Some(root.join("AGENTS.md"))];
+    files.map(|path| fs::read(path?).ok())
+}
+
+const OUTDATED: &str = "Settings, instructions or a server connection changed. The preparation was released.";
+const RELEASED: &str = "Released the prepared MCP resources.";
+const NOT_PREPARED: &str = "No MCP resources were prepared.";
+
+/// The new state for the composer. `text` only if the user should read it.
+fn report(ui: &mut dyn Ui, mut status: Value, text: Option<&str>) -> Result<(), String> {
+    if let Some(fields) = status.as_object_mut() {
+        fields.remove("items");
+        fields.remove("text");
+    }
+    if let Some(text) = text {
+        status["text"] = json!(text);
+    }
+    ui.status(status)
+}
+
+/// Checked before anything is asked or released.
+fn require_servers(root: &Path, config: Option<&Path>) -> Result<(), String> {
+    let settings = settings::Snapshot::load(root, &settings::home()?, config)?;
+    let servers = settings.config["mcpServers"].as_object();
+    if servers.is_none_or(|servers| servers.is_empty()) {
+        return Err("No MCP servers in the trusted agent configuration; nothing to prepare".into());
+    }
+    Ok(())
+}
+
+/// Built-in commands that use neither the model nor an MCP server. With other arguments most of these names are an
+/// ordinary message to the model.
+fn local(prompt: &str) -> bool {
+    let (name, args) = prompt
+        .trim()
+        .split_once(char::is_whitespace)
+        .unwrap_or((prompt.trim(), ""));
+    match name {
+        "/model" | "/effort" | "/export" | "/repomap" | "/search" | "/lsp" | "/diagnostics" | "/reload-plugins" => true,
+        "/status" | "/models" | "/context" | "/usage" | "/skills" | "/commands" | "/tasks" | "/todos" | "/clear" => {
+            args.is_empty()
+        }
+        _ => false,
+    }
+}
+
+impl Prepared {
+    /// Settings, policy and instructions are still the approved ones, and no server was lost. An outdated resource
+    /// list does not matter here: the message that uses it lists again, with a new approval.
+    fn current(&mut self) -> bool {
+        self.session.resources.is_prepared()
+            && self.session.settings_current()
+            && guidance(&self.session.root) == self.guidance
+            && !self.session.preparation_lost()
+    }
+
+    fn belongs_to(&self, input: &TurnInput) -> bool {
+        self.session.root == input.root
+            && std::path::absolute(input.path).is_ok_and(|path| path == self.session.transcript)
+            && self.session.provider.name == input.provider.name
+            && self.config.as_deref() == input.config
+    }
+}
 
 pub struct Lifecycle {
+    prepared: Option<Prepared>,
+    /// A preparation was released where no client could be told. The next input reports it.
+    outdated: bool,
     maps: repomap::Cache,
     language: lsp::Service,
     web: web::Cache,
@@ -18,6 +114,8 @@ pub struct Lifecycle {
 impl Lifecycle {
     pub fn new(resume: bool) -> Self {
         Self {
+            prepared: None,
+            outdated: false,
             maps: Default::default(),
             language: Default::default(),
             web: Default::default(),
@@ -80,6 +178,270 @@ impl Lifecycle {
         Ok(())
     }
 
+    /// Everything a client with one session per turn does before `turn_with_images`. `None`: an `/mcp` command that
+    /// is complete without a turn. Otherwise the caller owns the session for one turn, and dropping it afterwards
+    /// releases its connections.
+    ///
+    /// After `/mcp prepare` the client checks its cancellation once more, before it reports the end of the request
+    /// and while it still holds this `Lifecycle`, and calls `cancel_preparation` if it was cancelled. Later the
+    /// request and its cancellation flag have no effect on the preparation.
+    pub fn open_input(&mut self, input: TurnInput, ui: &mut dyn Ui) -> Result<Option<Session>, String> {
+        self.release_outdated();
+        if std::mem::take(&mut self.outdated) {
+            self.report(ui, Some(OUTDATED))?;
+        }
+        match Command::of(input.prompt) {
+            Some(Command::Prepare { .. } | Command::Discard) if !manual(ui) => return Err(FOREGROUND_ONLY.into()),
+            Some(Command::Prepare { .. }) => return self.prepare(input, ui).map(|()| None),
+            Some(Command::Discard) => {
+                let released = self.cancel_preparation(ui);
+                return ui.local(if released { RELEASED } else { NOT_PREPARED }).map(|()| None);
+            }
+            Some(command) if command.is_passive() && manual(ui) => {
+                if let Some(held) = &mut self.prepared {
+                    let shown = held.session.resource_control(input.prompt, ui);
+                    return shown.transpose().map(|_| None);
+                }
+            }
+            _ => {}
+        }
+        if self.prepared.is_some() && !manual(ui) {
+            return Err(PREPARED_WAITING.into());
+        }
+        if let Some(held) = self.prepared.take() {
+            if held.belongs_to(&input) {
+                let mut session = held.session;
+                session.provider = input.provider;
+                session.cancel = input.cancel;
+                self.report(ui, None)?;
+                session.active()?;
+                ui.status(session.status())?;
+                return Ok(Some(session));
+            }
+            drop(held);
+            let text = "The preparation did not belong to this conversation and was released.";
+            self.report(ui, Some(text))?;
+        }
+        self.open_session(input, ui).map(Some)
+    }
+
+    fn open_session(&mut self, input: TurnInput, ui: &mut dyn Ui) -> Result<Session, String> {
+        let opened = self
+            .resume_turn(input.root, input.path, input.provider, input.cancel)
+            .and_then(|mut session| {
+                ui.status(session.status())?;
+                session.configure(input.config, ui)?;
+                self.start(&mut session)?;
+                Ok(session)
+            });
+        opened.inspect_err(|_| self.retire_language())
+    }
+
+    /// Replaces an earlier preparation, whose servers stop first. Whatever fails, nothing is held afterwards and the
+    /// client is told so.
+    fn prepare(&mut self, input: TurnInput, ui: &mut dyn Ui) -> Result<(), String> {
+        require_servers(input.root, input.config)?;
+        if self.prepared.is_some() {
+            self.cancel_preparation(ui);
+        }
+        let cancel = input.cancel.clone();
+        let mut result = self.hold(input, ui);
+        if result.is_ok() && cancel.load(Ordering::Acquire) {
+            result = Err("Cancelled; nothing is prepared".into());
+        }
+        if result.is_err() {
+            self.cancel_preparation(ui);
+        }
+        result
+    }
+
+    fn hold(&mut self, input: TurnInput, ui: &mut dyn Ui) -> Result<(), String> {
+        let before = guidance(input.root);
+        let config = input.config.map(Path::to_owned);
+        let mut session = self.open_session(input, ui)?;
+        session.prepare_listing(ui)?;
+        // The request ends now. Its flag is also set when the client merely drops it.
+        session.cancel = Arc::default();
+        let mut held = Prepared {
+            session,
+            config,
+            guidance: before,
+        };
+        if !held.current() {
+            return Err("Settings, instructions or a server changed during preparation; nothing is prepared".into());
+        }
+        let status = held.session.preparation();
+        self.prepared = Some(held);
+        self.outdated = false;
+        let text = status["text"].as_str().unwrap_or_default().to_owned();
+        report(ui, status, None)?;
+        ui.local(&text)
+    }
+
+    fn report(&mut self, ui: &mut dyn Ui, text: Option<&str>) -> Result<(), String> {
+        report(ui, self.resource_suggestions(""), text)
+    }
+
+    /// Lets go of a preparation that could not serve a message any more. Reads settings, but starts nothing.
+    fn release_outdated(&mut self) {
+        if self.prepared.as_mut().is_some_and(|held| !held.current()) {
+            self.prepared = None;
+            self.outdated = true;
+        }
+    }
+
+    /// Whether a message that is not the user's own has to wait, see `PREPARED_WAITING`. First releases a preparation
+    /// that is outdated or lost a server, so that it cannot block the queue.
+    pub fn holds_resources(&mut self) -> bool {
+        self.release_outdated();
+        self.prepared.is_some()
+    }
+
+    /// Releases the prepared session, its connections and its hold on the transcript, for a client that is closing or
+    /// gone. True if there was one.
+    pub fn discard_resources(&mut self) -> bool {
+        self.prepared.take().is_some()
+    }
+
+    /// `discard_resources` for a client that is still there. Always reports that nothing is prepared.
+    pub fn cancel_preparation(&mut self, ui: &mut dyn Ui) -> bool {
+        let released = self.discard_resources();
+        self.outdated = false;
+        // It is released whether or not the client can still show it.
+        let _ = self.report(ui, None);
+        released
+    }
+
+    /// Completion for the text after `@`, from memory. `state` is `none`, `ready` or `changed`. Reads no files.
+    pub fn resource_suggestions(&mut self, query: &str) -> Value {
+        let Some(held) = &mut self.prepared else {
+            return json!({"kind":"mcp_prepared","state":"none","items":[]});
+        };
+        let found = held.session.resource_suggestions(query);
+        if !held.session.resources.is_prepared() {
+            // It lost a server.
+            self.prepared = None;
+            self.outdated = true;
+        }
+        found
+    }
+
+    /// `Session::console_input` for a client that keeps one session, with the same preparation. When a preparation
+    /// ends, the servers of the session stop, and the next message that could use one needs a new setup approval.
+    pub fn console_input(
+        &mut self,
+        session: &mut Session,
+        config: Option<&Path>,
+        prompt: &str,
+        images: &mut Attachments,
+        ui: &mut dyn Ui,
+    ) -> Result<(), String> {
+        if !self.writer.ptr_eq(&Arc::downgrade(&session.writer)) {
+            return Err("This session is not the writer of the conversation".into());
+        }
+        // A job can be stopped whatever state the settings are in.
+        if let Some(result) = self.job_control(prompt) {
+            return ui.local(&result?);
+        }
+        if session.resources.is_prepared() && (!session.settings_current() || session.preparation_lost()) {
+            session.release_prepared();
+            report(ui, session.resource_suggestions(""), Some(OUTDATED))?;
+        }
+        match Command::of(prompt) {
+            Some(Command::Prepare { .. } | Command::Discard) if !manual(ui) => return Err(FOREGROUND_ONLY.into()),
+            Some(Command::Prepare { reconnect }) => return self.prepare_console(session, config, reconnect, ui),
+            Some(Command::Discard) => {
+                let released = self.cancel_console(session, ui);
+                return ui.local(if released { RELEASED } else { NOT_PREPARED });
+            }
+            Some(command) if command.is_passive() => {
+                return session.resource_control(prompt, ui).unwrap_or(Ok(()));
+            }
+            _ => {}
+        }
+        if session.resources.setup_due && !(session.configured && local(prompt)) {
+            self.set_up_console(session, config, ui)?;
+        }
+        let prepared = session.resources.is_prepared();
+        let result = session.console_input(prompt, images, ui);
+        if prepared {
+            session.release_prepared();
+            let _ = report(ui, session.resource_suggestions(""), None);
+        } else {
+            // From a mention in this message. The connections are those of the ordinary setup.
+            session.resources.clear();
+        }
+        result
+    }
+
+    /// Ends a preparation of the console session and its connections, for `/mcp discard` and for the line editor.
+    /// Always reports that nothing is prepared. True if something was.
+    pub fn cancel_console(&mut self, session: &mut Session, ui: &mut dyn Ui) -> bool {
+        let released = session.resources.is_prepared();
+        if released {
+            session.release_prepared();
+        }
+        let _ = report(ui, session.resource_suggestions(""), None);
+        released
+    }
+
+    /// The first preparation may use the connections approved at the start. Any later one sets up anew. Whatever
+    /// fails, a refusal included, leaves the servers stopped.
+    fn prepare_console(
+        &mut self,
+        session: &mut Session,
+        config: Option<&Path>,
+        reconnect: bool,
+        ui: &mut dyn Ui,
+    ) -> Result<(), String> {
+        require_servers(&session.root, config)?;
+        let usable = !reconnect
+            && !session.resources.is_prepared()
+            && !session.resources.setup_due
+            && session.settings_current()
+            && !session.extensions.lost_connection(&session.cancel);
+        let result = if usable {
+            Ok(())
+        } else {
+            self.set_up_console(session, config, ui)
+        };
+        let result = result.and_then(|()| session.prepare_listing(ui)).and_then(|()| {
+            session.active()?;
+            if !session.settings_current() || session.preparation_lost() {
+                return Err("Settings or a server changed during preparation; nothing is prepared".into());
+            }
+            let status = session.preparation();
+            let text = status["text"].as_str().unwrap_or_default().to_owned();
+            report(ui, status, None)?;
+            ui.local(&text)
+        });
+        if result.is_err() {
+            session.release_prepared();
+            let _ = report(ui, session.resource_suggestions(""), None);
+        }
+        result
+    }
+
+    /// The setup of `Session::configure` once more, for the settings of now. The old servers stop before anything is
+    /// asked. The old hooks stay until the new ones are approved, but without that approval the session is not
+    /// configured and runs nothing. History, files, jobs and the model choice are untouched.
+    fn set_up_console(&mut self, session: &mut Session, config: Option<&Path>, ui: &mut dyn Ui) -> Result<(), String> {
+        session.release_prepared();
+        if session.needs_recovery {
+            return Err("Interrupted tool batch; inspect the session before starting its servers again".into());
+        }
+        // Taken out, so that hooks which are no longer configured do not outlive the approval.
+        let stopped = std::mem::take(&mut session.extensions);
+        session.configured = false;
+        if let Err(error) = session.configure(config, ui) {
+            session.extensions = stopped;
+            return Err(format!("{error}. MCP servers stay stopped and nothing was sent"));
+        }
+        session.resources.setup_due = false;
+        // Refreshes the end hooks. The start hooks of this conversation do not run again.
+        self.start(session)
+    }
+
     pub fn retire_language(&self) {
         self.language.close();
     }
@@ -93,10 +455,11 @@ impl Lifecycle {
     }
 
     pub fn needs_finish(&self) -> bool {
-        self.end.is_some() || self.jobs.occupied() || self.language.occupied()
+        self.prepared.is_some() || self.end.is_some() || self.jobs.occupied() || self.language.occupied()
     }
 
     pub fn finish(&mut self, reason: &str) -> Result<(), String> {
+        self.discard_resources();
         self.jobs.close();
         self.language.close();
         let Some((mut hooks, mut payload)) = self.end.take() else {

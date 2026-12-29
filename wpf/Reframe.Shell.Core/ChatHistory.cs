@@ -112,16 +112,47 @@ public static class ChatHistory
     }
 
     /// <summary>A retired chat's archive (retire's outcome with an archive and its sha256) added to state.archives.</summary>
-    public static void AddArchive(AppState state, SessionRecord record, string label, string archive, string sha256, string operation)
+    public static void AddArchive(AppState state, SessionRecord record, string label, string archive, string sha256, string operation) =>
+        state.Archives = [.. state.Archives ?? [], ArchiveOf(record, label, archive, sha256, operation)];
+
+    /// <summary>The entry that lists a chat's archive; an Agent chat's removal records it before its files are known.</summary>
+    public static ArchiveEntry ArchiveOf(SessionRecord record, string label, string archive, string sha256, string operation) => new()
     {
-        state.Archives = [.. state.Archives ?? [], new ArchiveEntry
+        Id = record.ClaudeSessionId, Label = label, Cwd = record.Cwd, Provider = record.Launch.Provider ?? "chatgpt",
+        AgentThreadId = record.Launch.UseRustAgent ? record.Id : null,
+        AgentModel = record.Launch.UseRustAgent ? record.Launch.Model : null,
+        AgentEffort = record.Launch.UseRustAgent ? record.Launch.Effort : null,
+        Archive = archive, Sha256 = sha256, Operation = operation,
+    };
+
+    /// <summary>Shows what an interrupted archive, deletion or restore of an Agent chat did (AgentArchive.Recover); true
+    /// when the state did not show it yet. Only that Agent thread and its own archive entry change.</summary>
+    public static bool Recovered(AppState state, AgentOutcome outcome, double now)
+    {
+        var chat = outcome.Chat;
+        if (chat.AgentThreadId is not { } thread) return false;
+        if (outcome.Kind == AgentOutcomeKind.Restored)
         {
-            Id = record.ClaudeSessionId, Label = label, Cwd = record.Cwd, Provider = record.Launch.Provider ?? "chatgpt",
-            AgentThreadId = record.Launch.UseRustAgent ? record.Id : null,
-            AgentModel = record.Launch.UseRustAgent ? record.Launch.Model : null,
-            AgentEffort = record.Launch.UseRustAgent ? record.Launch.Effort : null,
-            Archive = archive, Sha256 = sha256, Operation = operation,
-        }];
+            if (!state.Sessions.ContainsKey(thread) && state.Sessions.Values.All(r => r.ClaudeSessionId != chat.Id))
+            {
+                Restored(state, chat, thread, now);
+                return true;
+            }
+            return state.Archives?.RemoveAll(a => a.Id == chat.Id && a.Archive == chat.Archive) > 0;
+        }
+        var changed = false;
+        if (outcome.Kind != AgentOutcomeKind.ArchivedBesideNewHistory
+            && state.Sessions.GetValueOrDefault(thread) is { Launch.UseRustAgent: true } record && record.ClaudeSessionId == chat.Id)
+        {
+            WithoutHistory(state, chat.Id);
+            changed = true;
+        }
+        if (outcome.Kind != AgentOutcomeKind.Deleted && state.Archives?.Any(a => a.Archive == chat.Archive) != true)
+        {
+            state.Archives = [.. state.Archives ?? [], chat];
+            changed = true;
+        }
+        return changed;
     }
 
     /// <summary>retire's job for a prepared chat: <c>{ prepared, mode, metadata: { id, label, cwd, provider } }</c>.</summary>

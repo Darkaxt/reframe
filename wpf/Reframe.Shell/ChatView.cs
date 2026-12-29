@@ -88,7 +88,9 @@ sealed partial class ChatView : Border
         Func<IReadOnlyList<(string Name, string Detail)>> scheduled, Func<string> model, Action interrupt, Action<string, bool>? fork, Func<string> title, Func<string?> provider,
         Func<string> sessionStatus, Action? showTerminal, Func<string?>? effort = null,
         Func<string, string>? transcriptPath = null, Func<string>? livePreview = null,
-        Func<string, byte[][], Task<bool>>? sendImages = null)
+        Func<string, byte[][], Task<bool>>? sendImages = null,
+        Func<string, CancellationToken, Task<AgentResourceSuggestionsResult?>>? suggestResources = null,
+        Func<string>? resourceSnapshot = null)
     {
         conversation = claudeSessionId;
         providerOf = provider;
@@ -97,6 +99,8 @@ sealed partial class ChatView : Border
         this.transcriptPath = transcriptPath;
         this.livePreview = livePreview;
         this.scheduled = scheduled;
+        this.suggestResources = suggestResources;
+        this.resourceSnapshot = resourceSnapshot;
         Background = B("terminalBrush");
         var input = new TextBox
         {
@@ -106,6 +110,7 @@ sealed partial class ChatView : Border
         };
         var placeholder = new TextBlock { Text = "Message this session  ·  Enter sends, Shift+Enter adds a line", Foreground = B("mutedBrush"), FontSize = 14, IsHitTestVisible = false, Margin = new Thickness(8, 8, 0, 0) };
         input.TextChanged += (_, _) => placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        AttachResourceCompletion(input);
         var status = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis };
         var sendButton = Round("\uE74A", "Send (Enter)", true);
         var tray = new WrapPanel();
@@ -118,6 +123,7 @@ sealed partial class ChatView : Border
             if (pictures.Count > 0 && text.StartsWith('/')) { status.Text = "Send images with a message, not a command."; return; }
             if (pictures.Count > 0 && text.Length == 0) text = "[image]";
             if (text.Length == 0 || !input.IsEnabled || (transcriptPath is not null && sessionStatus() == "busy" && !ShellController.IsJobCommand(text))) return;
+            DismissResourceSuggestions();
             var baseline = this.model.Items.Count(i => i is UserMessageItem u && u.Text.Trim() == text);
             input.IsEnabled = false;
             bool sent;
@@ -149,6 +155,7 @@ sealed partial class ChatView : Border
         }
         input.PreviewKeyDown += (_, e) =>
         {
+            if (HandleResourceCompletionKey(input, e)) return;
             if (sendImages is null && transcriptPath is null && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && !Clipboard.ContainsText() && Clipboard.ContainsImage() && PasteImage() is { } pasted)
             {
                 e.Handled = true;
