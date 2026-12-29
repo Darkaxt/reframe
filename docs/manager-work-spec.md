@@ -23,23 +23,26 @@ by". The edit tools' hooks are no basis: in the day this was measured, the manag
   replaces, patch id, thread, its name, role, opener, provider and conversation, whether an inner agent ran the command,
   and added and deleted lines per class. Thread, role and opener are copied in at that moment, so the record outlives the thread.
 - **W2** A commit counts for a thread only when its command named the checkout, or ran in it, and was running at that time.
-  With two threads that fit, the one whose command names a git operation that commits (commit, merge, pull, cherry-pick, rebase, revert,
-  am) made it, when no other's does: a command that only waits or reads in the checkout must not hide who committed. Otherwise all are
+  With two threads that fit, the one whose command names a git operation that commits there (commit, merge, pull, cherry-pick,
+  rebase, revert, am; in the checkout it runs in, not in every one the command names) made it, when no other's does: a command that only waits or reads in the checkout must not hide who committed. Otherwise all are
   stored as candidates and the commit is "not known". It is also not known when made outside Reframe. Nothing is ever taken from commit names, authors or messages.
 - **W3** Own lines: for a commit its diff; for a merge only what differs from the automatic merge (`--remerge-diff`); for an
   amend the difference from the commit it replaces; none for a fast-forward. A cherry-pick or rebase is a copy and
-  keeps the thread of its source. A squash merge is marked as such and counts for nobody as own work.
+  keeps the thread of its source: a commit with the same change that this repository has. Several by different threads are not
+  known, unless git names the one (`cherry-pick -x`, the branch a rebase left). A squash merge is marked as such and counts for nobody as own work.
 - **W4** Classes, the first that fits: excluded as in the size report; tests as there; text (`.md`, `.txt`, `.rst`, `.adoc`,
   licence, notice, changelog); version (every changed line differs only in a version number); else product, scripts and build
   files included. A repository can say otherwise with the git attribute `reframe-class`.
 - **W5** Nothing waits for it: no hook is held for git, no new process or timer runs. Git is asked once per new commit in the
-  background. The record holds no message text, prompt or path of a changed file. Entries older than 180 days go. Two hosts
+  background. The record holds no message text, prompt or path of a changed file. Entries older than 180 days are not used, and
+  leave the file within a week of the next commit. Two hosts
   of one profile may append at the same time.
 
 **The note to a manager** (M1 to M4)
 
 - **W6** When a manager's own commit has own lines of class product or tests, it gets one short note at its next hook that can
-  carry one, at the latest when it stops: the commit, the files and lines, the rule in the words of the manager
+  carry one; ready only after it stopped, it is kept, also when the host ends, and comes with the thread's next prompt. No turn
+  is started for it. It tells the commit, the files and lines, the rule in the words of the manager
   skill's section "Check yourself", and what to do: hand the rest over, or give the owner the `Own work:` line if one of the
   two reasons holds. It says that nothing is to be done when that line was already given.
 - **W7** Once per piece of work: one note per manager, repository and branch until a day has passed without such a commit.
@@ -50,7 +53,7 @@ by". The edit tools' hooks are no basis: in the day this was measured, the manag
 **Who sees it** (M5, M6)
 
 - **W10** `request_audit` with a repository folder adds to the brief, after the size report: per commit of the range the thread and
-  role that committed it, its operation and own lines per class; totals per role; the number of commits not known. A copy names
+  role that committed it, every one by name, its operation and own lines per class; totals per role; the number of commits not known. A copy names
   its source. A deferred or pending audit gets it when it runs.
 - **W11** `thread_facts` gives a manager its own share: product and test lines it committed itself and those its workers and service
   threads committed, over the last 7 days.

@@ -1,8 +1,12 @@
 //! The git commands a shell command runs, as far as its text tells: only words where a command stands, never those of a
 //! message, a search or a heredoc for another program.
 
+use std::collections::HashMap;
 use std::iter::Peekable;
+use std::path::{Path, PathBuf};
 use std::str::Chars;
+
+use super::places::{absolute, tidy};
 
 /// Git's subcommands that make commits.
 const COMMITTING: [&str; 7] = ["commit", "merge", "pull", "cherry-pick", "rebase", "revert", "am"];
@@ -16,61 +20,190 @@ const SHELLS: [&str; 6] = ["bash", "sh", "zsh", "pwsh", "powershell", "cmd"];
 /// Shells started by shells are followed this far.
 const MAX_DEPTH: usize = 3;
 
-/// Whether the command names a git operation that makes commits.
-pub(super) fn commits(command: &str) -> bool {
-    any_git(command, &|words| COMMITTING.contains(&words[0].as_str()))
+/// A git operation of a command that makes commits, and the folder it runs in.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Operation {
+    /// None when the text does not tell: a variable from elsewhere, a loop.
+    pub folder: Option<PathBuf>,
+    /// A `git merge --squash`: git's log calls its commit an ordinary one.
+    pub squash: bool,
 }
 
-/// Whether the command has a `git merge --squash`: git's log calls its commit an ordinary one.
-pub(super) fn squashes(command: &str) -> bool {
-    any_git(command, &|words| {
-        words[0] == "merge" && words.iter().any(|word| word == "--squash")
-    })
+/// The git operations that make commits in a command started in `cwd`.
+pub(super) fn operations(command: &str, cwd: &str) -> Vec<Operation> {
+    let mut found = Vec::new();
+    if command.contains("git") {
+        let shell = Shell {
+            folder: absolute(cwd),
+            ..Shell::default()
+        };
+        in_text(command, shell, 0, &mut found);
+    }
+    found
 }
 
-/// Whether `is` holds for the subcommand and arguments of one of the command's git calls.
-fn any_git(command: &str, is: &dyn Fn(&[String]) -> bool) -> bool {
-    command.contains("git") && in_text(command, is, 0)
+/// What a shell knows where a command of its text stands.
+#[derive(Clone, Default)]
+struct Shell {
+    folder: Option<PathBuf>,
+    /// The folders of `pushd`.
+    left: Vec<Option<PathBuf>>,
+    values: HashMap<String, String>,
 }
 
-fn in_text(text: &str, is: &dyn Fn(&[String]) -> bool, depth: usize) -> bool {
-    parts(text).iter().any(|part| {
+impl Shell {
+    /// Keeps the values a command's words give: `NAME=value`, PowerShell's `$name = 'value'`. Of a loop's name none is known.
+    fn assign(&mut self, words: &[String]) {
+        let word = |at: usize| words.get(at).map(String::as_str);
+        let at = match word(0) {
+            Some("for") => return self.forget(&words[1..words.len().min(2)]),
+            Some("export" | "declare" | "local" | "readonly") => 1,
+            _ => 0,
+        };
+        if let (Some(name), Some("=")) = (word(at).and_then(|w| w.strip_prefix('$')), word(at + 1)) {
+            return self.keep(name, word(at + 2).unwrap_or_default());
+        }
+        for (name, value) in words[at.min(words.len())..].iter().map_while(|word| assignment(word)) {
+            self.keep(name, value);
+        }
+    }
+
+    fn keep(&mut self, name: &str, value: &str) {
+        match self.expand(value) {
+            Some(value) => self.values.insert(name.to_owned(), value),
+            None => self.values.remove(name),
+        };
+    }
+
+    fn forget(&mut self, names: &[String]) {
+        names.iter().for_each(|name| drop(self.values.remove(name)));
+    }
+
+    /// The word with its variables filled in; None when one is not known.
+    fn expand(&self, word: &str) -> Option<String> {
+        let mut out = String::new();
+        let mut rest = word;
+        while let Some((before, after)) = rest.split_once('$') {
+            out.push_str(before);
+            let (name, next) = match after.strip_prefix('{') {
+                Some(inner) => inner.split_once('}')?,
+                None => {
+                    let end = after.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                    after.split_at(end.unwrap_or(after.len()))
+                }
+            };
+            out.push_str(self.values.get(name)?);
+            rest = next;
+        }
+        out.push_str(rest);
+        Some(out)
+    }
+
+    /// The folder a path leads to from this one.
+    fn there(&self, folder: Option<&Path>, path: &str) -> Option<PathBuf> {
+        let path = self.expand(path).filter(|path| !path.contains(['%', '*', '?']))?;
+        absolute(&path).or_else(|| {
+            let relative = !path.starts_with(['/', '\\', '~']) && !path.contains(':');
+            Some(tidy(&folder.filter(|_| relative)?.join(&path)))
+        })
+    }
+
+    /// `cd` and its like: to the first word that is no option. Without one, or for `-`, it is not known where to.
+    fn go(&mut self, words: &[String]) {
+        let option = |word: &&String| word.len() > 1 && word.starts_with('-') || word.eq_ignore_ascii_case("/d");
+        let to = words.iter().find(|word| !option(word)).filter(|word| *word != "-");
+        self.folder = to.and_then(|to| self.there(self.folder.as_deref(), to));
+    }
+
+    fn git(&self, words: &[String]) -> Option<Operation> {
+        let mut folder = self.folder.clone();
+        let mut own = self.values.get("GIT_WORK_TREE").or(self.values.get("GIT_DIR")).cloned();
+        let mut at = 0;
+        while words.get(at)?.starts_with('-') {
+            let (name, value) = match words[at].split_once('=') {
+                Some((name, value)) => (name, Some(value)),
+                None if WITH_VALUE.contains(&words[at].as_str()) => {
+                    at += 1;
+                    (words[at - 1].as_str(), words.get(at).map(String::as_str))
+                }
+                None => (words[at].as_str(), None),
+            };
+            match (name, value) {
+                ("-C", Some(path)) => folder = self.there(folder.as_deref(), path),
+                ("--work-tree" | "--git-dir", Some(path)) => own = Some(path.to_owned()),
+                _ => {}
+            }
+            at += 1;
+        }
+        if let Some(own) = own {
+            folder = self.there(folder.as_deref(), &own);
+        }
+        let words = &words[at..];
+        COMMITTING.contains(&words[0].as_str()).then(|| Operation {
+            folder,
+            squash: words[0] == "merge" && words.iter().any(|word| word == "--squash"),
+        })
+    }
+}
+
+fn in_text(text: &str, mut shell: Shell, depth: usize, found: &mut Vec<Operation>) {
+    // What a command between round brackets changes ends with them.
+    let mut outer = Vec::new();
+    for part in parts(text) {
+        match part.after {
+            Some('(') => outer.push(shell.clone()),
+            Some(')') => shell = outer.pop().unwrap_or(shell),
+            _ => {}
+        }
+        shell.assign(&part.words);
         let words = command_of(&part.words);
         let Some(first) = words.first() else {
-            return false;
+            continue;
         };
         let name = first
             .rsplit(['/', '\\'])
             .next()
             .unwrap_or_default()
             .to_ascii_lowercase();
-        let name = name.strip_suffix(".exe").unwrap_or(&name);
-        if name == "git" {
-            return subcommand(&words[1..]).is_some_and(is);
+        match name.strip_suffix(".exe").unwrap_or(&name) {
+            "git" => found.extend(shell.git(&words[1..])),
+            "cd" | "chdir" | "sl" | "set-location" => shell.go(&words[1..]),
+            "pushd" | "push-location" => {
+                shell.left.push(shell.folder.clone());
+                shell.go(&words[1..]);
+            }
+            "popd" | "pop-location" => shell.folder = shell.left.pop().flatten(),
+            "read" => shell.forget(&words[1..]),
+            name if SHELLS.contains(&name) && depth < MAX_DEPTH => {
+                let given = words.iter().position(|word| {
+                    let word = word.to_ascii_lowercase();
+                    matches!(word.as_str(), "/c" | "-command")
+                        || word.starts_with('-') && !word.starts_with("--") && word.ends_with('c')
+                });
+                if let Some(at) = given {
+                    in_text(&words[at + 1..].join(" "), shell.clone(), depth + 1, found);
+                }
+                for input in &part.input {
+                    in_text(input, shell.clone(), depth + 1, found);
+                }
+            }
+            _ => {}
         }
-        if !SHELLS.contains(&name) || depth == MAX_DEPTH {
-            return false;
-        }
-        let given = words.iter().position(|word| {
-            let word = word.to_ascii_lowercase();
-            matches!(word.as_str(), "/c" | "-command")
-                || word.starts_with('-') && !word.starts_with("--") && word.ends_with('c')
-        });
-        given.is_some_and(|at| in_text(&words[at + 1..].join(" "), is, depth + 1))
-            || part.input.iter().any(|input| in_text(input, is, depth + 1))
-    })
+    }
+}
+
+/// `NAME=value`, also `$name=value`.
+fn assignment(word: &str) -> Option<(&str, &str)> {
+    let (name, value) = word.split_once('=')?;
+    let name = name.strip_prefix('$').unwrap_or(name);
+    let named = !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
+    named.then_some((name, value))
 }
 
 /// The words from the command on, without assignments and what may stand before it.
 fn command_of(words: &[String]) -> &[String] {
     let mut at = 0;
     while let Some(word) = words.get(at) {
-        let assigns = word.split_once('=').is_some_and(|(name, _)| {
-            !name.is_empty()
-                && name
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'$')
-        });
         if word == "timeout" {
             at += 1;
             while words
@@ -79,7 +212,7 @@ fn command_of(words: &[String]) -> &[String] {
             {
                 at += 1;
             }
-        } else if assigns || BEFORE.contains(&word.as_str()) {
+        } else if assignment(word).is_some() || BEFORE.contains(&word.as_str()) {
             at += 1;
         } else {
             break;
@@ -88,17 +221,11 @@ fn command_of(words: &[String]) -> &[String] {
     &words[at..]
 }
 
-fn subcommand(words: &[String]) -> Option<&[String]> {
-    let mut at = 0;
-    while words.get(at)?.starts_with('-') {
-        at += if WITH_VALUE.contains(&words[at].as_str()) { 2 } else { 1 };
-    }
-    Some(&words[at..])
-}
-
 /// One command of a text, between the separators.
 #[derive(Default)]
 struct Part {
+    /// The separator before it.
+    after: Option<char>,
     words: Vec<String>,
     /// The bodies of its heredocs.
     input: Vec<String>,
@@ -144,7 +271,10 @@ fn parts(text: &str) -> Vec<Part> {
             }
             '\n' | ';' | '&' | '|' | '(' | ')' | '`' => {
                 end_word(&mut parts, &mut word);
-                parts.push(Part::default());
+                parts.push(Part {
+                    after: Some(c),
+                    ..Part::default()
+                });
                 if c == '\n' {
                     for (part, end) in waiting.drain(..) {
                         let body = until_line(&mut chars, &end, true);
@@ -215,7 +345,7 @@ mod tests {
             "$m = @'\nit's done\n'@; git commit -m $m",
             "for i in 1 2; do git commit -m $i; done",
         ] {
-            assert!(commits(command), "{command}");
+            assert_eq!(operations(command, "C:/").len(), 1, "{command}");
         }
         for command in [
             "grep -rn \"git commit\" .",
@@ -230,7 +360,7 @@ mod tests {
             "$t = @'\ngit commit\n'@; echo $t",
             "cd a && ./all.sh",
         ] {
-            assert!(!commits(command), "{command}");
+            assert!(operations(command, "C:/").is_empty(), "{command}");
         }
     }
 
@@ -243,7 +373,43 @@ mod tests {
             ("git status; gh pr merge 5 --squash", false),
             ("git merge topic", false),
         ] {
-            assert_eq!(squashes(command), expected, "{command}");
+            let squashes = operations(command, "C:/").iter().any(|operation| operation.squash);
+            assert_eq!(squashes, expected, "{command}");
+        }
+    }
+
+    #[test]
+    fn an_operation_has_the_folder_it_runs_in() {
+        for (command, expected) in [
+            ("git commit", "D:/w"),
+            ("git -C /c/a commit; cat /c/b/x; git -C /c/b log", "c:/a"),
+            ("cd /c/a && git log; cd ../b && git commit", "c:/b"),
+            ("(cd C:/a && git status); git commit", "D:/w"),
+            ("pushd C:/a; git status; popd; git commit", "D:/w"),
+            ("git -C C:/a -C sub commit", "C:/a/sub"),
+            ("git --git-dir=C:/a/.git --work-tree C:/a commit", "C:/a"),
+            ("GIT_DIR=C:/a/.git git commit", "C:/a/.git"),
+            ("D=C:/a; cd \"$D/sub\" && git commit", "C:/a/sub"),
+            ("$d = 'C:\\a'; Set-Location -Path $d; git commit", "C:/a"),
+            ("cmd /c \"cd /d C:\\a && git commit\"", "C:/a"),
+            ("cd C:/a; bash -c 'cd b; git commit'", "C:/a/b"),
+            ("bash <<'EOF'\ncd C:/a\ngit commit\nEOF", "C:/a"),
+            ("for d in x y; do cd C:/$d; done; cd C:/a; git commit", "C:/a"),
+        ] {
+            let found = operations(command, "D:/w");
+            assert_eq!(found.len(), 1, "{command}");
+            assert_eq!(found[0].folder.as_deref(), Some(Path::new(expected)), "{command}");
+        }
+        for command in [
+            "cd $ELSEWHERE && git commit",
+            "for d in a b; do cd C:/$d && git commit; done",
+            "D=C:/a; for D in x y; do git -C $D commit; done",
+            "cd /tmp/x && git commit",
+            "cd - && git commit",
+            "cd $(cat where) && git commit",
+        ] {
+            let found = operations(command, "D:/w");
+            assert_eq!((found.len(), &found[0].folder), (1, &None), "{command}");
         }
     }
 }

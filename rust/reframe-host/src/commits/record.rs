@@ -11,7 +11,8 @@ use crate::thread_facts::{exclusive, replace};
 
 const FILE: &str = "commits.jsonl";
 const DAY: i64 = 86_400;
-const KEPT_DAYS: i64 = 180;
+/// Older entries are not read, and go when the file is rewritten.
+pub(super) const KEPT_DAYS: i64 = 180;
 /// The file is rewritten when its first line is this much too old: once a week, not at each commit.
 const SLACK_DAYS: i64 = 7;
 
@@ -141,8 +142,8 @@ fn file(profile: &Path) -> PathBuf {
 }
 
 /// The record, oldest first. A commit that two hosts wrote down for a thread of theirs each has both, unless only one of
-/// them named the operation.
-pub(crate) fn read(profile: &Path) -> io::Result<Vec<Entry>> {
+/// them named the operation. None older than its time, though the file may still have it.
+pub(crate) fn read(profile: &Path, now: i64) -> io::Result<Vec<Entry>> {
     let bytes = match std::fs::read(file(profile)) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -154,6 +155,9 @@ pub(crate) fn read(profile: &Path) -> io::Result<Vec<Entry>> {
         let Ok(entry) = serde_json::from_slice::<Entry>(line) else {
             continue;
         };
+        if entry.time < now - KEPT_DAYS * DAY {
+            continue;
+        }
         match at.get(&entry.commit) {
             Some(&first) => merge(&mut entries[first].threads, entry.threads),
             None => {
@@ -245,7 +249,7 @@ mod tests {
             }
         });
         append(&profile.0, &entry("a0", "b", 1_000), 1_000).unwrap();
-        let entries = read(&profile.0).unwrap();
+        let entries = read(&profile.0, 1_000).unwrap();
         assert_eq!(entries.len(), 80);
         let both = entries.iter().find(|e| e.commit == "a0").unwrap();
         assert_eq!((both.threads.len(), both.author()), (2, None));
@@ -253,7 +257,7 @@ mod tests {
         let mut made = entry("a1", "c", 1_000);
         made.threads[0].named = true;
         append(&profile.0, &made, 1_000).unwrap();
-        let decided = read(&profile.0).unwrap();
+        let decided = read(&profile.0, 1_000).unwrap();
         let decided = decided.iter().find(|e| e.commit == "a1").unwrap();
         assert_eq!(decided.threads, made.threads);
         assert!(entries
@@ -263,15 +267,23 @@ mod tests {
     }
 
     #[test]
-    fn old_entries_go_once_a_week() {
+    fn old_entries_are_not_read_and_leave_the_file_once_a_week() {
         let profile = super::super::tests::Folder::new();
         let commits = |now: i64| -> Vec<String> {
             append(&profile.0, &entry(&format!("at{}", now / DAY), "a", now), now).unwrap();
-            read(&profile.0).unwrap().into_iter().map(|e| e.commit).collect()
+            read(&profile.0, now).unwrap().into_iter().map(|e| e.commit).collect()
         };
+        let lines = || std::fs::read_to_string(file(&profile.0)).unwrap().lines().count();
         commits(DAY);
         commits(5 * DAY);
-        assert_eq!(commits(187 * DAY), ["at1", "at5", "at187"], "not yet a week over");
-        assert_eq!(commits(189 * DAY), ["at187", "at189"]);
+        assert_eq!(commits(181 * DAY), ["at1", "at5", "at181"], "to the day");
+        assert_eq!(commits(182 * DAY), ["at5", "at181", "at182"]);
+        // Also when nothing is added any more.
+        assert_eq!(read(&profile.0, 361 * DAY).unwrap().len(), 2);
+        assert!(read(&profile.0, 400 * DAY).unwrap().is_empty());
+        assert_eq!(commits(187 * DAY), ["at181", "at182", "at187"]);
+        assert_eq!(lines(), 5, "not yet a week over");
+        assert_eq!(commits(189 * DAY), ["at181", "at182", "at187", "at189"]);
+        assert_eq!(lines(), 4);
     }
 }

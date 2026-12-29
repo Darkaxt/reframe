@@ -160,7 +160,7 @@ fn split(text: &str, words: &mut Vec<String>, nested: bool) {
 }
 
 /// An absolute path of a local drive, as Windows or Git Bash writes it. No share: one that is gone would hold the reader up.
-fn absolute(word: &str) -> Option<PathBuf> {
+pub(super) fn absolute(word: &str) -> Option<PathBuf> {
     let text = word.replace('\\', "/");
     let mut chars = text.chars();
     let (first, second, third) = (chars.next()?, chars.next()?, chars.next());
@@ -184,7 +184,7 @@ fn absolute(word: &str) -> Option<PathBuf> {
 }
 
 /// Without `.` and `..`.
-fn tidy(path: &Path) -> PathBuf {
+pub(super) fn tidy(path: &Path) -> PathBuf {
     let mut out = PathBuf::new();
     for part in path.components() {
         match part {
