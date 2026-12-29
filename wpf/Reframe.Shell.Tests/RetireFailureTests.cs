@@ -11,106 +11,175 @@ public sealed class RetireFailureTests : IDisposable
 
     public void Dispose() => Directory.Delete(home, recursive: true);
 
-    RetireFailure Replay(string name, string action = "delete", string? running = null, string file = "4242.json")
+    const string Id = "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a";
+
+    static JsonObject Recorded => JsonNode.Parse(File.ReadAllText(Path.Combine(TokenTestsRoot.Root, "fixtures", "history-failures", "claude.json")))!.AsObject();
+
+    /// <param name="running">The processes that run, by their number.</param>
+    RetireFailure Replay(string name, string action = "delete", params (int Pid, string Name)[] running)
     {
-        var recorded = JsonNode.Parse(File.ReadAllText(Path.Combine(TokenTestsRoot.Root, "fixtures", "history-failures", "claude.json")))![name]!;
-        var sessions = Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName;
-        File.WriteAllText(Path.Combine(sessions, "77.json"), """{"pid":77,"sessionId":"x"}""");
-        if ((string?)recorded["sessionFile"] is { } text) File.WriteAllText(Path.Combine(sessions, file), text);
-        if (recorded["sessionFileBytes"] is JsonArray bytes) File.WriteAllBytes(Path.Combine(sessions, file), [.. bytes.Select(b => (byte)(int)b!)]);
-        var operation = Directory.CreateDirectory(Path.Combine(home, "operation")).FullName;
-        if (recorded["receipt"] is { } receipt) File.WriteAllText(Path.Combine(operation, "retirement.json"), receipt.ToJsonString());
+        var recorded = Recorded[name]!;
+        var folder = Path.Combine(home, "operation");
+        // As it stands in the text of a JSON answer, once read.
+        string Here(string text) => text.Replace("{home}", home).Replace("{operation}", folder);
         var answer = recorded["answer"]!;
         var outcome = answer["result"]?["results"]?[0] ?? answer;
-        return RetireFailure.Of(((string)outcome["error"]!).Replace("{home}", home).Replace("{operation}", operation), action, home,
-            (string?)outcome["code"], operation, _ => running);
+        var said = Here((string)outcome["error"]!);
+        Directory.CreateDirectory(Path.Combine(home, "sessions"));
+        // A file left behind by a process that is gone: it is never the reason any more.
+        File.WriteAllText(Path.Combine(home, "sessions", "77.json"), "");
+        if ((string?)recorded["sessionFile"] is { } text) File.WriteAllText(said[(said.IndexOf(": ", StringComparison.Ordinal) + 2)..], text);
+        Directory.CreateDirectory(folder);
+        File.Delete(Path.Combine(folder, "retirement.json"));
+        if (recorded["receipt"] is { } receipt)
+            File.WriteAllText(Path.Combine(folder, "retirement.json"),
+                receipt.ToJsonString().Replace("{home}", home.Replace(@"\", @"\\")).Replace("{operation}", folder.Replace(@"\", @"\\")));
+        var failure = RetireFailure.Of(said, action, (string?)outcome["code"], folder, pid => running.FirstOrDefault(p => p.Pid == pid).Name);
+        Plain(failure);
+        Assert.DoesNotContain("77.json", failure.Text);
+        return failure;
     }
 
     static void Plain(RetireFailure failure)
     {
-        foreach (var word in new[] { "Expecting", "codec", "attribute", "Errno", "WinError", "char 0", "receipt", "registration", "Traceback", "Error:", "a new plan", "\n" })
+        foreach (var word in new[] { "Expecting", "codec", "attribute", "Errno", "WinError", "char 0", "registration", "Traceback", "Error:", "a new plan", "partial", "Reparse", "prune_index", "Unsupported", "{", "\n", "  " })
             Assert.DoesNotContain(word, failure.Text);
     }
 
     [Theory]
     [InlineData("session-file-empty")]
-    [InlineData("session-file-cut-of-a-running-process")]
+    [InlineData("session-file-cut")]
     [InlineData("session-file-not-text")]
     [InlineData("session-file-no-entry")]
     public void A_session_file_that_cannot_be_read_is_named_with_its_process(string name)
     {
-        var failure = Replay(name);
-        Plain(failure);
-        Assert.Equal(RetireProblem.SessionFile, failure.Problem);
-        Assert.Contains(Path.Combine(home, "sessions", "4242.json"), failure.Text);
-        Assert.Contains("No process 4242 runs", failure.Text);
-        Assert.DoesNotContain("77.json", failure.Text);
-        Assert.Contains("Process 4242 (claude) still runs", Replay(name, "archive", running: "claude").Text);
+        foreach (var action in new[] { "delete", "archive", "restore" })
+        {
+            var failure = Replay(name, action, (4242, "claude"));
+            Assert.Equal(RetireProblem.SessionFile, failure.Problem);
+            Assert.Contains(Path.Combine(home, "sessions", "4242.json"), failure.Text);
+            Assert.Contains("nothing was changed", failure.Text);
+            Assert.Contains("Process 4242 (claude) still runs", failure.Text);
+        }
+        // It ended between the helper's look and ours: the next try passes the file over.
+        Assert.EndsWith("Its process has ended since: try again.", Replay(name).Text);
     }
 
     [Fact]
-    public void A_session_file_the_helper_names_itself_is_taken_from_its_words()
+    public void A_session_file_in_the_way_for_another_reason_says_which()
     {
-        var failure = Replay("session-file-held");
-        Plain(failure);
-        Assert.Equal(RetireProblem.SessionFile, failure.Problem);
-        Assert.Contains(Path.Combine(home, "sessions", "999999.json"), failure.Text);
+        var inside = Replay("session-file-of-a-dead-name-with-a-running-process-inside", "delete", (4242, "node"));
+        Assert.Contains("999999.json", inside.Text);
+        Assert.Contains("Process 4242 (node) still runs", inside.Text);
+        Assert.Contains("copy.json cannot be read", Replay("session-file-without-a-number").Text);
+        Assert.Contains("Its name says no process", Replay("session-file-without-a-number").Text);
+
+        var both = Replay("session-file-contradictory", "delete", (4242, "claude"));
+        Assert.Equal(RetireProblem.SessionFile, both.Problem);
+        Assert.Contains("4242.json is named after one process and names another one inside", both.Text);
+        Assert.Contains("nothing was changed. Process 4242 (claude) still runs", both.Text);
+        Assert.EndsWith("ended since: try again.", Replay("session-file-contradictory").Text);
+
+        var file = Path.Combine(Directory.CreateDirectory(Path.Combine(home, "sessions")).FullName, "999999.json");
+        File.WriteAllText(file, "");
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Contains(file + " cannot be read", Replay("session-file-held").Text);
+        using (File.Open(file, FileMode.Open, FileAccess.Read, FileShare.None))
+            Assert.Contains("Another program holds it open", Replay("session-file-held").Text);
     }
 
     [Fact]
-    public void A_conversation_in_use_a_held_file_and_a_helper_that_does_not_fit_are_said_by_name()
+    public void A_conversation_in_use_and_a_helper_that_does_not_fit_are_said_by_name()
     {
         Assert.Equal(RetireProblem.InUse, Replay("in-use").Problem);
         foreach (var name in new[] { "helper-hash", "helper-missing" }) Assert.Same(RetireFailure.NoHelper, Replay(name));
-        foreach (var (name, action, partial) in new[]
-                 { ("file-held-delete", "delete", true), ("file-held-archive", "archive", true), ("file-held-before-zip", "archive", false), ("shared-index-held", "delete", false) })
-        {
-            var failure = Replay(name, action);
-            Plain(failure);
-            Assert.Equal(RetireProblem.FileHeld, failure.Problem);
-            Assert.Equal(partial, failure.Text.Contains("stays deleted"));
-            Assert.Equal(name != "shared-index-held", failure.Text.Contains("6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl"));
-        }
+    }
+
+    const string Whole = "Nothing was deleted.", LinesOnly = "Its lines in Claude Code's shared history are gone already; its own files are all still there.",
+        StillThere = "The conversation itself is still there, but 3 of its 4 files and folders are deleted already.", Gone = "The conversation itself is deleted already; ";
+
+    [Theory]
+    [InlineData("file-held-delete", "delete", Id + ".jsonl", StillThere)]
+    [InlineData("file-held-archive", "archive", Id + ".jsonl", StillThere)]
+    [InlineData("file-held-before-zip", "archive", Id + ".jsonl", Whole)]
+    [InlineData("file-held-after-the-history", "delete", "agent-1.jsonl", Gone + "3 of its 4")]
+    [InlineData("shared-index-held", "delete", "or Claude Code's shared history,", Whole)]
+    [InlineData("second-index-held", "delete", "sessions-index.json", LinesOnly)]
+    [InlineData("second-index-held-archive", "archive", "sessions-index.json", LinesOnly)]
+    public void A_held_file_is_named_and_what_is_gone_already_is_said(string name, string action, string file, string gone)
+    {
+        var failure = Replay(name, action);
+        Assert.Equal(RetireProblem.FileHeld, failure.Problem);
+        Assert.Contains($"{file} is held open by another program", failure.Text);
+        Assert.Contains(gone, failure.Text);
+        Assert.Equal(action == "archive" && gone != Whole, failure.Text.Contains("Its complete ZIP was made and checked before that, and is kept."));
+    }
+
+    [Theory]
+    [InlineData("second-index-damaged", "sessions-index.json is damaged or has a form that is not known.", LinesOnly)]
+    [InlineData("second-index-other-format", "sessions-index.json is damaged or has a form that is not known.", LinesOnly)]
+    [InlineData("changed-in-between", "agent-1.jsonl changed while the conversation was being deleted", Gone + "3 of its 4")]
+    [InlineData("new-file-in-between", "Something new came into the folder ", Gone + "2 of its 4")]
+    [InlineData("member-error", "agent-1.jsonl could not be deleted", Gone + "3 of its 4")]
+    [InlineData("member-error-archive", "agent-1.jsonl could not be deleted", Gone + "3 of its 4")]
+    public void A_deletion_that_did_not_get_through_says_why_and_what_is_gone(string name, string why, string gone)
+    {
+        var failure = Replay(name, name.EndsWith("archive") ? "archive" : "delete");
+        Assert.Equal(RetireProblem.Other, failure.Problem);
+        Assert.Contains(why, failure.Text);
+        Assert.Contains(gone, failure.Text);
+        Assert.Equal(name.EndsWith("archive"), failure.Text.Contains("ZIP"));
+        // Without its receipt nothing is claimed.
+        Directory.Delete(Path.Combine(home, "operation"), recursive: true);
+        var bare = RetireFailure.Of("Deletion is partial; exact residual receipt retained at x", "delete", null, Path.Combine(home, "operation"));
+        Assert.Contains("only partly deleted, and it is not known what stopped it", bare.Text);
     }
 
     [Fact]
     public void Anything_else_is_said_in_plain_words_too()
     {
-        // #971. A parser's text with every session file in order: it is about another file.
+        // #971. The helper reads the shared history before it changes anything.
         var damaged = Replay("shared-index-damaged");
-        Plain(damaged);
         Assert.Equal(RetireProblem.Other, damaged.Problem);
-        Assert.StartsWith("A history or session file of Claude Code could not be read, and it is not known which.", damaged.Text);
-        Assert.Contains("may not be archived completely", Replay("shared-index-damaged", "archive").Text);
-        const string traceback = "Chat operation failed; originals/recovery receipts are kept. Traceback:\n  File \"x.py\", line 3\n";
-        Assert.Equal(damaged, RetireFailure.Of(traceback + "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n", "delete", home));
+        Assert.Contains("history.jsonl", damaged.Text);
+        Assert.Contains("The conversation is unchanged.", damaged.Text);
+        Assert.Contains("files may be back already", Replay("shared-index-damaged", "restore").Text);
         Assert.StartsWith("The conversation changed while it was being archived", Replay("changed-since", "archive").Text);
         Assert.Contains("no history file of this conversation", Replay("no-conversation").Text);
-        foreach (var said in new[] { traceback + "MemoryError: no room\n", "KeyError: 'sessionId'", "[Errno 28] No space left on device", "", null })
+        // The helper's other refusals, all from before it changes anything.
+        foreach (var (said, part) in new[]
+                 {
+                     ("A Claude/Node process cannot be inspected; preserve selected histories", "does not let Reframe look at, so"),
+                     (@"Cannot list directory: C:\h\sessions", @"look at C:\h\sessions, so nothing was changed"),
+                     (@"Cannot inspect path metadata: C:\h\projects\p", @"look at C:\h\projects\p, so nothing was changed"),
+                     ("Unexpected blank/shared history format; index preserved", "The conversation is unchanged."),
+                 })
         {
-            var unknown = RetireFailure.Of(said, "restore", home);
+            var failure = RetireFailure.Of(said, "delete");
+            Plain(failure);
+            Assert.Contains(part, failure.Text, StringComparison.OrdinalIgnoreCase);
+        }
+        const string traceback = "Chat operation failed; originals/recovery receipts are kept. Traceback:\n  File \"x.py\", line 3\n";
+        foreach (var said in new[] { traceback + "MemoryError: no room\n", traceback + "json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)\n", "KeyError: 'sessionId'", "[Errno 28] No space left on device", "", null })
+        {
+            var unknown = RetireFailure.Of(said, "restore");
             Plain(unknown);
             Assert.StartsWith("The conversation could not be restored: ", unknown.Text);
             Assert.EndsWith("in Reframe's log.", unknown.Text);
         }
-        Assert.Equal(RetireProblem.TimeLimit, RetireFailure.Of("Command 'x' timed out after 30 seconds", "delete", home).Problem);
-        Assert.DoesNotContain("helper", RetireFailure.Of("the pty host connection closed", "delete", home, "unavailable").Text);
+        Assert.Equal(RetireProblem.TimeLimit, RetireFailure.Of("Command 'x' timed out after 30 seconds", "delete").Problem);
+        Assert.DoesNotContain("helper", RetireFailure.Of("the pty host connection closed", "delete", "unavailable").Text);
         // The same again, in another folder and for another id, is the same reason.
-        Assert.Equal(RetireFailure.Of(@"No room at D:\ops\1a at 12", "delete", home).Key, RetireFailure.Of(@"No room at D:\ops\2b at 13", "delete", home).Key);
+        Assert.Equal(RetireFailure.Of(@"Cannot list directory: D:\ops\1a", "delete").Key, RetireFailure.Of(@"Cannot list directory: D:\ops\2b", "delete").Key);
     }
 
     [Fact]
     public void No_recorded_answer_is_shown_as_it_came()
     {
-        var all = JsonNode.Parse(File.ReadAllText(Path.Combine(TokenTestsRoot.Root, "fixtures", "history-failures", "claude.json")))!.AsObject();
-        foreach (var (_, recorded) in all)
+        foreach (var (name, recorded) in Recorded)
         {
             var answer = recorded!["answer"]!;
-            var said = (string)(answer["result"]?["results"]?[0] ?? answer)["error"]!;
-            // No session file is out of order: nothing can be named.
-            var failure = RetireFailure.Of(said, "delete", home);
-            Plain(failure);
-            Assert.DoesNotContain(said, failure.Text);
+            Assert.DoesNotContain((string)(answer["result"]?["results"]?[0] ?? answer)["error"]!, Replay(name).Text);
         }
     }
 
@@ -142,7 +211,7 @@ public sealed class RetireFailureTests : IDisposable
     public void The_user_is_told_once_after_the_third_failure_also_over_a_restart()
     {
         var file = Path.Combine(home, "undeleted-runs.json");
-        var session = Replay("session-file-empty");
+        var session = Replay("session-file-empty", "delete", (4242, "claude"));
         // Each line is Reframe started anew.
         UndeletedRuns Started() => new(file);
         Assert.False(Started().Failed("r1", "Nightly", session, 1).Tell);

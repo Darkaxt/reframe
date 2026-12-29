@@ -391,7 +391,8 @@ main conversation makes an `idle` session `busy`; `PostToolUse` and
 `SalesPage { url, page }` tells of a page that sells something (`rust/reframe-services/src/pages.rs` lists them), which a
 client of the thread wanted to open in the user's browser: the page gate, `page-gate\rundll32.exe` first in the PATH of a
 Windows thread, did not open it. The spawn plan names the gate's file (`<session id>-pages.txt`: the hook's address and
-the token) in `REFRAME_PAGES`. The shell shows each page of a thread once, with a click that opens it.
+the token) in `REFRAME_PAGES`, and says what the environment is `without` that file (null: not set): when the caller cannot
+write it, the thread starts with that and no gate. A sales page the gate cannot tell of opens, with the reason in `host.log`. The shell shows each page of a thread once while its process runs, with a click that opens it.
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's
 folder unless `folder` is given), places it in the window showing the opener and starts it with the prompt after a line

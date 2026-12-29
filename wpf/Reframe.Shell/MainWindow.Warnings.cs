@@ -134,7 +134,7 @@ public partial class MainWindow
     async Task CaptureUndeletedAsync(string dir)
     {
         var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-        var reason = RetireFailure.Of("sessions/4242.json", "delete", @"C:\Users\sam\.claude", process: _ => null);
+        var reason = RetireFailure.Of(@"Unreadable live Claude session registration: C:\Users\sam\.claude\sessions\4242.json", "delete", process: _ => "claude");
         var run = new UndeletedRun("vs-run", "Nightly dependency check 12-29 17:40", 3, reason.Text, [reason.Key], now - 25 * 60_000);
         await SaveWarningAsync(WarningRow(MonitorWarning.Of(run), now), dir, "warning-undeleted");
         var asked = new System.Text.Json.Nodes.JsonObject { ["url"] = "https://one.google.com/ai/credits?email=sam%40example.com", ["page"] = "one.google.com/ai/credits" };

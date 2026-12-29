@@ -21,11 +21,41 @@ public sealed class HostLauncher(string sourceDir, string version)
     public static readonly string[] Files = ["reframe-host.exe", "conpty.dll", "OpenConsole.exe"];
     public const string Exe = "reframe-host.exe";
 
-    /// <summary>What stands in for rundll32 in the PATH of threads, in a folder of its own. A host without it runs too: sales pages
-    /// then open as before, and the log says so at each thread's start.</summary>
+    /// <summary>What stands in for rundll32 in the PATH of threads, in a folder of its own. A host without it, or whose gate cannot
+    /// be read or copied, runs too: sales pages then open as before, and the log says so at each thread's start.</summary>
     public static readonly string PageGate = Path.Combine("page-gate", "rundll32.exe");
 
-    static IEnumerable<string> Shipped(string sourceDir) => File.Exists(Path.Combine(sourceDir, PageGate)) ? Files.Append(PageGate) : Files;
+    /// <summary>The page gate <paramref name="sourceDir"/> ships; null when there is none or it cannot be read.</summary>
+    static byte[]? GateOf(string sourceDir)
+    {
+        var gate = Path.Combine(sourceDir, PageGate);
+        try { return File.Exists(gate) ? File.ReadAllBytes(gate) : null; }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return WithoutGate(e); }
+    }
+
+    static byte[]? WithoutGate(Exception e)
+    {
+        System.Diagnostics.Trace.WriteLine($"pty host: runs without the page gate, sales pages open as before: {e.Message}");
+        return null;
+    }
+
+    /// <summary>Puts the page gate into a host's copy that has none.</summary>
+    static void PutGate(byte[]? gate, string copy)
+    {
+        var file = Path.Combine(copy, PageGate);
+        if (gate is null || File.Exists(file)) return;
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllBytes(file, gate);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            WithoutGate(e);
+            // Half of one would stand in for rundll32 and open nothing.
+            try { File.Delete(file); } catch (Exception left) when (left is IOException or UnauthorizedAccessException) { }
+        }
+    }
 
     static readonly TimeSpan LaunchTimeout = TimeSpan.FromSeconds(20);
 
@@ -77,20 +107,30 @@ public sealed class HostLauncher(string sourceDir, string version)
         {
             using var process = System.Diagnostics.Process.GetProcessById(pid);
             var folder = Path.GetFileName(Path.GetDirectoryName(process.MainModule?.FileName));
-            return folder is null || !folder.StartsWith("shell-rust-", StringComparison.Ordinal) || folder == $"shell-rust-{Hash(SourceDir)[..12]}";
+            if (folder is null || !folder.StartsWith("shell-rust-", StringComparison.Ordinal)) return true;
+            // A gate that cannot be read now leaves the hash of the files unknown.
+            var gate = GateOf(SourceDir);
+            return gate is null && File.Exists(Path.Combine(SourceDir, PageGate)) || folder == $"shell-rust-{Hash(SourceDir, gate)[..12]}";
         }
-        catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception or IOException) { return true; }
+        catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception or IOException or UnauthorizedAccessException) { return true; }
     }
 
     /// <summary>Hash of what the host runs (runtimeHash in ptyhost-files.ts: the kind, then each file's name and content).</summary>
-    public static string Hash(string sourceDir)
+    public static string Hash(string sourceDir) => Hash(sourceDir, GateOf(sourceDir));
+
+    static string Hash(string sourceDir, byte[]? gate)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes("rust"));
-        foreach (var file in Shipped(sourceDir))
+        foreach (var file in Files)
         {
             hash.AppendData(Encoding.UTF8.GetBytes(file));
             hash.AppendData(File.ReadAllBytes(Path.Combine(sourceDir, file)));
+        }
+        if (gate is not null)
+        {
+            hash.AppendData(Encoding.UTF8.GetBytes(PageGate));
+            hash.AppendData(gate);
         }
         return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
     }
@@ -104,9 +144,9 @@ public sealed class HostLauncher(string sourceDir, string version)
         var temp = Path.Combine(root, $"{name}.tmp-{Environment.ProcessId}");
         if (Directory.Exists(temp)) Directory.Delete(temp, true);
         Directory.CreateDirectory(temp);
-        var files = Shipped(sourceDir).ToList();
-        if (files.Contains(PageGate)) Directory.CreateDirectory(Path.Combine(temp, Path.GetDirectoryName(PageGate)!));
-        foreach (var file in files) File.Copy(Path.Combine(sourceDir, file), Path.Combine(temp, file));
+        var gate = GateOf(sourceDir);
+        PutGate(gate, temp);
+        foreach (var file in Files) File.Copy(Path.Combine(sourceDir, file), Path.Combine(temp, file));
         try
         {
             Directory.Move(temp, target);
@@ -115,11 +155,11 @@ public sealed class HostLauncher(string sourceDir, string version)
         {
             // Another client made it meanwhile, or it was pruned but for a file still in use then: the rest again, the host itself last.
             if (!File.Exists(Path.Combine(target, Exe)))
-                foreach (var file in files.OrderBy(f => f == Exe))
-                {
-                    Directory.CreateDirectory(Path.GetDirectoryName(Path.Combine(target, file))!);
+            {
+                PutGate(gate, target);
+                foreach (var file in Files.OrderBy(f => f == Exe))
                     if (!File.Exists(Path.Combine(target, file))) File.Copy(Path.Combine(temp, file), Path.Combine(target, file));
-                }
+            }
             Directory.Delete(temp, true);
         }
         return target;

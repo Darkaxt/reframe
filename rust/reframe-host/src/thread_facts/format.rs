@@ -373,6 +373,7 @@ fn build_warning(compactions: usize, hours: u64, start_pct: Option<u64>) -> Opti
 /// at the transcript finds that the thread has it (transcript.rs): nothing else may start the same way.
 fn management_skill_text(skill: &SkillDoc) -> String {
     let folder = skill.path.parent().unwrap_or(&skill.path);
+    // The client reads this line too, to leave out its own old copies of the skill: it depends on this exact form.
     format!(
         "[Reframe: management skill {} ({}) — folder: {}]\n{}",
         skill.name,
@@ -484,4 +485,31 @@ pub(crate) fn format_number(n: u64) -> String {
         out.push(b as char);
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::skills::SkillKind;
+    use super::*;
+
+    /// The client leaves out its own old copies of a skill by this line, so a change here needs one there.
+    #[test]
+    fn the_line_above_a_management_skill_keeps_its_form() {
+        let skill = SkillDoc {
+            name: "manager".into(),
+            kind: SkillKind::Management {
+                roles: vec!["manager".into()],
+            },
+            unlabelled_must_invoke: false,
+            projects: None,
+            path: "C:\\s\\manager\\SKILL.md".into(),
+            raw: "Rules.".into(),
+            body: "Rules.".into(),
+            hash8: "0a1b2c3d".into(),
+        };
+        assert_eq!(
+            render_claude_management_skill(&skill),
+            "[Reframe: management skill manager (0a1b2c3d) \u{2014} folder: C:/s/manager]\nRules."
+        );
+    }
 }

@@ -46,7 +46,7 @@ public partial class MainWindow
     {
         System.Diagnostics.Trace.WriteLine($"history: {operation} of {about} failed ({code ?? "no code"}): {(said ?? "").ReplaceLineEndings(" | ")}"
             + (folder is null ? "" : $" [{folder}]"));
-        return RetireFailure.Of(said, operation, home, code, folder);
+        return RetireFailure.Of(said, operation, code, folder);
     }
 
     // ---------- the chats a job is about ----------
@@ -541,7 +541,7 @@ public partial class MainWindow
         catch (Exception e) when (e is HistoryError or HostServiceException)
         {
             System.Diagnostics.Trace.WriteLine($"tasks: close {operation} of {items.Count} thread(s) failed: {e.Message}");
-            return NotDone(sessionIds, (e as HistoryError)?.Failure ?? RetireFailure.Of(e.Message, operation, home, (e as HostServiceException)?.Code));
+            return NotDone(sessionIds, (e as HistoryError)?.Failure ?? RetireFailure.Of(e.Message, operation, (e as HostServiceException)?.Code));
         }
     }
 

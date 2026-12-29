@@ -332,6 +332,16 @@ public class HostStartTests
         Assert.Equal(1, HostLauncher.PruneCopies(root, "shell-rust-bbbbbbbbbbbb"));
         Assert.False(Directory.Exists(copy));
 
+        // One that cannot be read (held by another program) is left out: the host starts without it.
+        using (new FileStream(Path.Combine(source, HostLauncher.PageGate), FileMode.Open, FileAccess.Read, FileShare.None))
+        {
+            Assert.Equal(without, HostLauncher.Hash(source));
+            var plain = HostLauncher.EnsureCopy(source, root, "shell-rust-dddddddddddd");
+            Assert.All(HostLauncher.Files, file => Assert.True(File.Exists(Path.Combine(plain, file))));
+            Assert.False(File.Exists(Path.Combine(plain, HostLauncher.PageGate)));
+        }
+        Assert.NotEqual(without, HostLauncher.Hash(source));
+
         // An older package without the gate still starts its host.
         File.Delete(Path.Combine(source, HostLauncher.PageGate));
         Assert.NotNull(HostLauncher.FindSource(source, root));
