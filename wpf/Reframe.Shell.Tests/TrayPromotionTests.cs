@@ -82,6 +82,34 @@ public class TrayPromotionTests
         Assert.DoesNotContain(settings.Items, e => e.Key == "gone");
         Assert.Equal(1, settings.Items.Single(e => e.Key == "own").IsPromoted);
     }
+
+    [Fact]
+    public void ComparesOldAndNewFormsNumericallyAcrossRollbacksThousandsAndUpstreamBumps()
+    {
+        // Old meets new: 0.11.0.265 takes the choice of 0.11.0-claudegpt.264.
+        var oldToNew = TrayPromotion.Decide(
+            [E("old", "0.11.0-claudegpt.264", 1), E("own", "0.11.0.265", null)],
+            Exe("0.11.0.265"), _ => true);
+        Assert.Equal("own", oldToNew.Promote);
+
+        // New meets old (going back): 0.11.0-claudegpt.264 takes the choice of 0.11.0.265.
+        var rollback = TrayPromotion.Decide(
+            [E("new", "0.11.0.265", 1), E("own", "0.11.0-claudegpt.264", null)],
+            Exe("0.11.0-claudegpt.264"), _ => true);
+        Assert.Equal("own", rollback.Promote);
+
+        // 1000 is newer than 999 (numeric, not lexical): 1000's hidden choice wins over 999's shown choice.
+        var thousand = TrayPromotion.Decide(
+            [E("a", "0.11.0.999", 1), E("b", "0.11.0.1000", 0), E("own", "0.11.0.1001", null)],
+            Exe("0.11.0.1001"), _ => true);
+        Assert.Null(thousand.Promote);
+
+        // New upstream version (0.12.0.1) is newer than 0.11.0.300: 0.12.0.1's hidden choice wins.
+        var upstream = TrayPromotion.Decide(
+            [E("a", "0.11.0.300", 1), E("b", "0.12.0.1", 0), E("own", "0.12.0.2", null)],
+            Exe("0.12.0.2"), _ => true);
+        Assert.Null(upstream.Promote);
+    }
 }
 
 /// <summary>The Claude quota from a session's status line input.</summary>
