@@ -85,6 +85,7 @@ impl Thread {
             event: event.into(),
             payload,
             heard,
+            at_ms: crate::tasks::now_ms(),
         }));
     }
 

@@ -35,6 +35,8 @@ sealed partial class ShellController
                 ["conversationId"] = string.IsNullOrEmpty(r.ClaudeSessionId) ? null : r.ClaudeSessionId,
                 ["pid"] = runs && r.Pid is { } pid ? JsonValue.Create((long)pid) : null,
                 ["status"] = runs ? StatusOf(r.Id) : "ended",
+                // The API error its last turn ended in, until its next turn.
+                ["turnError"] = TurnFailureOf(r.Id)?.ToJson(),
                 ["lifecycle"] = r.Lifecycle,
                 ["folder"] = r.Cwd,
                 ["hookFolder"] = Directory.Exists(agy) ? agy : null,
@@ -50,8 +52,11 @@ sealed partial class ShellController
                 ["runOf"] = r.RunOf,
             });
         }
-        var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["threads"] = list };
-        var body = list.ToJsonString();
+        // Providers whose sign-in is lost: request_worker and request_audit give them nothing.
+        var signedOut = new JsonArray();
+        if (signInHold.Holds(DateTimeOffset.Now)) signedOut.Add("openai");
+        var body = signedOut.ToJsonString() + list.ToJsonString();
+        var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["signedOut"] = signedOut, ["threads"] = list };
         if (body == writtenMap) return;
         try
         {

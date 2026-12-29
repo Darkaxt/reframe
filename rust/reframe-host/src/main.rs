@@ -34,6 +34,7 @@ mod quota_usage;
 mod refusal;
 mod running;
 mod services;
+mod sign_in;
 mod size_report;
 mod stage;
 mod statusline;

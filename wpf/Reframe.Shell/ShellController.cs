@@ -266,6 +266,7 @@ sealed partial class ShellController
         {
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
+            TurnFailureChanged(changed);
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
             // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
             // conversation, only one that is there and was not started by another conversation takes its place.
@@ -302,6 +303,7 @@ sealed partial class ShellController
             foreach (var listed in await services.ListSessionsAsync())
             {
                 HostStatus[listed.SessionId] = listed;
+                TurnFailureChanged(listed);
                 BackgroundStatusChanged(listed.SessionId);
                 WakeupStatusChanged(listed.SessionId);
             }
@@ -760,7 +762,7 @@ sealed partial class ShellController
             return;
         }
         var record = State.Sessions[sessionId];
-        var (title, body) = Notifications.ToastText(kind, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd));
+        var (title, body) = Notifications.ToastText(kind, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), TurnFailureOf(sessionId)?.Text);
         toasts?.Show(sessionId, title, body);
     }
 

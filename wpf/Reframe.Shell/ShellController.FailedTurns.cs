@@ -1,0 +1,57 @@
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+/// <summary>Threads whose last turn ended in an API error: shown in their row, told once to who waits for them
+/// (<see cref="PassLastTurnAsync"/>), and what is meant for ChatGPT threads waits while the sign-in is lost.</summary>
+sealed partial class ShellController
+{
+    /// <summary>Of a thread that ended since, too.</summary>
+    readonly Dictionary<string, TurnFailure> turnFailures = [];
+    /// <summary>Thread and who was told of its error → that error's time.</summary>
+    readonly Dictionary<(string Thread, string To), long> failuresTold = [];
+    readonly SignInHold signInHold = new();
+
+    public TurnFailure? TurnFailureOf(string sessionId) => (Fixture?.TurnFailures ?? turnFailures).GetValueOrDefault(sessionId);
+
+    /// <summary>Of a status the host told: an error, or that the thread went on since.</summary>
+    void TurnFailureChanged(SessionStatus status)
+    {
+        var id = status.SessionId;
+        var chatGpt = State.Sessions.TryGetValue(id, out var record) && (record.Launch.Provider ?? "chatgpt") == "chatgpt";
+        if (status.Error is { } error)
+        {
+            if (turnFailures.GetValueOrDefault(id) == error) return;
+            turnFailures[id] = error;
+            TaskLog($"{id}: its turn ended in an error: {error.Text}");
+            if (chatGpt && error.SignIn)
+            {
+                signInHold.Refused(DateTimeOffset.Now);
+                if (proxy.State == Core.ProxyState.Up) _ = CheckSignInAsync();
+            }
+        }
+        else
+        {
+            if (chatGpt && status.Notify == "done") signInHold.Over();
+            if (status.Status == "ended" || !turnFailures.Remove(id)) return;
+        }
+        // An auditor's error is read there by who waits for its verdict.
+        WriteThreadMap();
+        foreach (var window in windows.Values) window.BackgroundWorkChanged([id]);
+    }
+
+    /// <summary>Whether this thread was not told yet of the error the other stands at.</summary>
+    bool FirstTold(string sessionId, string to)
+    {
+        if (TurnFailureOf(sessionId) is not { } error) return true;
+        if (failuresTold.GetValueOrDefault((sessionId, to)) == error.At) return false;
+        failuresTold[(sessionId, to)] = error.At;
+        return true;
+    }
+
+    /// <summary>A text for a ChatGPT thread while the sign-in is lost: kept. Null when it can go in.</summary>
+    Typed? SignedOut(string sessionId, string text, bool requeue) =>
+        !text.StartsWith('/') && (State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider ?? "chatgpt") == "chatgpt" && Fixture is null
+            && proxyAt is not null && signInHold.Holds(DateTimeOffset.Now)
+            ? Kept(sessionId, text, requeue, "ChatGPT is not signed in") : null;
+}

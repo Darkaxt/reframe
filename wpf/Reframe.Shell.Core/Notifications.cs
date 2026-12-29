@@ -60,7 +60,10 @@ public static class Notifications
     }
 
     /// <summary>notify.done / notify.waiting and their bodies.</summary>
-    public static (string Title, string Body) ToastText(string kind, string label) => kind == "done"
+    /// <param name="error">The one its turn ended in, if it did.</param>
+    public static (string Title, string Body) ToastText(string kind, string label, string? error = null) => kind == "done" && error is not null
+        ? (Strings.T("notify.failed", ("label", label)), error.Length > 200 ? error[..200] + "…" : error)
+        : kind == "done"
         ? (Strings.T("notify.done", ("label", label)), Strings.T("notify.doneBody"))
         : (Strings.T("notify.waiting", ("label", label)), Strings.T("notify.waitingBody"));
 

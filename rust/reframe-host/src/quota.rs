@@ -3,7 +3,10 @@
 //! evaluates auditor seats (Astra first, then Fable; floors apply to the auditor only, and are lifted in the last 32
 //! hours before a weekly reset; a used-up window always blocks).
 
+use reframe_services::usage;
 use serde_json::Value;
+
+use crate::tasks::Tasks;
 
 /// Auditor floors: under 25% weekly or under 10% on a short window blocks an auditor seat, except within
 /// [`NO_FLOOR_HOURS`] of the weekly reset or when the seat holds reset credits.
@@ -31,6 +34,8 @@ pub struct Reading {
     pub used_up: bool,
     /// Whether the provider's own refusal says so.
     pub refused: bool,
+    /// Whether its sign-in is lost (sign_in.rs), which counts as used up without a reset.
+    pub signed_out: bool,
     /// When the used-up windows will all have reset (seconds since the epoch), when known.
     pub used_up_until: Option<f64>,
 }
@@ -72,6 +77,17 @@ pub fn providers(reading: &Value) -> &[Value] {
     root["providers"].as_array().map(Vec::as_slice).unwrap_or(&[])
 }
 
+/// The reading as it is now, from the profile's quota.json; a failed Codex read is an error, not low quota.
+pub fn live(tasks: &Tasks) -> Result<Value, String> {
+    let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
+    usage::require_codex(usage::quota(
+        &usage::file_in(profile),
+        Some(std::path::Path::new(usage::COORDINATOR_INBOX)),
+        &usage::now,
+        || usage::read_codex(usage::CODEX_TIMEOUT),
+    ))
+}
+
 /// Finds a provider object by its `id` in `providers`.
 pub fn find_provider<'a>(providers: &'a [Value], id: &str) -> Option<&'a Value> {
     providers.iter().find(|p| p["id"] == id)
@@ -87,6 +103,7 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
         credits: 0,
         used_up: false,
         refused: false,
+        signed_out: false,
         used_up_until: None,
     };
     let Some(provider) = provider else {
@@ -120,7 +137,8 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
         }
     }
     let credits = provider["resetCredits"].as_u64().unwrap_or(0);
-    let used_up = !used_up_resets.is_empty();
+    let signed_out = provider["signedOut"] == true;
+    let used_up = signed_out || !used_up_resets.is_empty();
     let used_up_until = used_up_resets.into_iter().flatten().reduce(f64::max);
     Reading {
         weekly,
@@ -128,7 +146,9 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
         credits,
         used_up,
         refused: refusal.is_some(),
-        used_up_until,
+        signed_out,
+        // Nothing ends that by itself.
+        used_up_until: used_up_until.filter(|_| !signed_out),
     }
 }
 
@@ -142,6 +162,9 @@ pub fn out(reading: &Reading, now: f64) -> Option<String> {
 
 /// Why a used-up provider is left out, and until when: "refused for its limit, resets in 35 m".
 pub fn spent(reading: &Reading, now: f64) -> String {
+    if reading.signed_out {
+        return "signed out: the owner has to sign in".into();
+    }
     let why = if reading.refused {
         "refused for its limit"
     } else {

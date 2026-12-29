@@ -1,0 +1,71 @@
+{
+  "queued": [
+    {"at": 1798538404101, "status": "idle", "statusUpdatedAt": 1798538404101},
+    {"at": 1798538405612, "status": "busy", "statusUpdatedAt": 1798538405612},
+    {"at": 1798538405617, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538408986, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "second"}},
+    {"at": 1798538411681, "hook": {"hook_event_name": "Stop", "session_id": "11111111-1111-4111-8111-111111111111", "last_assistant_message": "answer 1", "stop_hook_active": false, "background_tasks": []}},
+    {"at": 1798538411694, "status": "busy", "statusUpdatedAt": 1798538411694},
+    {"at": 1798538415726, "hook": {"hook_event_name": "Stop", "session_id": "11111111-1111-4111-8111-111111111111", "last_assistant_message": "answer 2", "stop_hook_active": false, "background_tasks": []}},
+    {"at": 1798538415731, "status": "idle", "statusUpdatedAt": 1798538415731}
+  ],
+  "signInLost": [
+    {"at": 1798538403986, "status": "idle", "statusUpdatedAt": 1798538403986},
+    {"at": 1798538405610, "status": "busy", "statusUpdatedAt": 1798538405610},
+    {"at": 1798538405618, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538405709, "status": "idle", "statusUpdatedAt": 1798538405709},
+    {"at": 1798538405715, "hook": {"hook_event_name": "StopFailure", "session_id": "11111111-1111-4111-8111-111111111111", "error": "authentication_failed", "last_assistant_message": "Please run /login · API Error: 401 Not authenticated"}}
+  ],
+  "serverError": [
+    {"at": 1798538404003, "status": "idle", "statusUpdatedAt": 1798538404003},
+    {"at": 1798538405605, "status": "busy", "statusUpdatedAt": 1798538405605},
+    {"at": 1798538405611, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538406300, "status": "idle", "statusUpdatedAt": 1798538406300},
+    {"at": 1798538406305, "hook": {"hook_event_name": "StopFailure", "session_id": "11111111-1111-4111-8111-111111111111", "error": "server_error", "last_assistant_message": "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080)."}}
+  ],
+  "limit": [
+    {"at": 1798538404092, "status": "idle", "statusUpdatedAt": 1798538404092},
+    {"at": 1798538405635, "status": "busy", "statusUpdatedAt": 1798538405635},
+    {"at": 1798538405659, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538405793, "status": "idle", "statusUpdatedAt": 1798538405793},
+    {"at": 1798538405800, "hook": {"hook_event_name": "StopFailure", "session_id": "11111111-1111-4111-8111-111111111111", "error": "rate_limit", "last_assistant_message": "API Error: Request rejected (429) · The usage limit has been reached"}}
+  ],
+  "retried": [
+    {"at": 1798538403936, "status": "idle", "statusUpdatedAt": 1798538403936},
+    {"at": 1798538405614, "status": "busy", "statusUpdatedAt": 1798538405614},
+    {"at": 1798538405620, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538407317, "hook": {"hook_event_name": "Stop", "session_id": "11111111-1111-4111-8111-111111111111", "last_assistant_message": "answer 3", "stop_hook_active": false, "background_tasks": []}},
+    {"at": 1798538407332, "status": "idle", "statusUpdatedAt": 1798538407332}
+  ],
+  "queuedBehindError": [
+    {"at": 1798538403899, "status": "idle", "statusUpdatedAt": 1798538403899},
+    {"at": 1798538405583, "status": "busy", "statusUpdatedAt": 1798538405583},
+    {"at": 1798538405587, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538407965, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "second"}},
+    {"at": 1798538409642, "status": "idle", "statusUpdatedAt": 1798538409642},
+    {"at": 1798538409652, "status": "busy", "statusUpdatedAt": 1798538409652},
+    {"at": 1798538409673, "hook": {"hook_event_name": "StopFailure", "session_id": "11111111-1111-4111-8111-111111111111", "error": "server_error", "last_assistant_message": "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080)."}},
+    {"at": 1798538412703, "hook": {"hook_event_name": "Stop", "session_id": "11111111-1111-4111-8111-111111111111", "last_assistant_message": "answer 2", "stop_hook_active": false, "background_tasks": []}},
+    {"at": 1798538412712, "status": "idle", "statusUpdatedAt": 1798538412712}
+  ],
+  "helperFails": [
+    {"at": 1798538404038, "status": "idle", "statusUpdatedAt": 1798538404038},
+    {"at": 1798538405612, "status": "busy", "statusUpdatedAt": 1798538405612},
+    {"at": 1798538405618, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538405715, "hook": {"hook_event_name": "PreToolUse", "session_id": "11111111-1111-4111-8111-111111111111", "tool_name": "Agent", "tool_use_id": "toolu_1"}},
+    {"at": 1798538405763, "hook": {"hook_event_name": "PostToolUse", "session_id": "11111111-1111-4111-8111-111111111111", "tool_name": "Agent", "tool_use_id": "toolu_1"}},
+    {"at": 1798538405839, "hook": {"hook_event_name": "StopFailure", "session_id": "11111111-1111-4111-8111-111111111111", "agent_id": "a1111111111111111", "agent_type": "general-purpose", "error": "server_error", "last_assistant_message": "API Error: 500 Internal server error. This is a server-side issue, usually temporary — try again in a moment. If it persists, check your inference gateway (127.0.0.1:8080)."}},
+    {"at": 1798538405863, "hook": {"hook_event_name": "Stop", "session_id": "11111111-1111-4111-8111-111111111111", "last_assistant_message": "answer 2", "stop_hook_active": false, "background_tasks": []}},
+    {"at": 1798538405879, "status": "idle", "statusUpdatedAt": 1798538405879},
+    {"at": 1798538405887, "status": "busy", "statusUpdatedAt": 1798538405887},
+    {"at": 1798538405897, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "<task-notification>\n"}},
+    {"at": 1798538405995, "hook": {"hook_event_name": "Stop", "session_id": "11111111-1111-4111-8111-111111111111", "last_assistant_message": "answer 3", "stop_hook_active": false, "background_tasks": []}},
+    {"at": 1798538406006, "status": "idle", "statusUpdatedAt": 1798538406006}
+  ],
+  "interrupted": [
+    {"at": 1798538404000, "status": "idle", "statusUpdatedAt": 1798538404000},
+    {"at": 1798538405602, "status": "busy", "statusUpdatedAt": 1798538405602},
+    {"at": 1798538405610, "hook": {"hook_event_name": "UserPromptSubmit", "session_id": "11111111-1111-4111-8111-111111111111", "prompt": "first"}},
+    {"at": 1798538407610, "status": "idle", "statusUpdatedAt": 1798538407610}
+  ]
+}

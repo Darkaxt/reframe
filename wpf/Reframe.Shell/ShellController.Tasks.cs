@@ -654,7 +654,7 @@ sealed partial class ShellController
             // It waits, without the busy thread's time limit, until a check sees the proxy answer.
             if ((record.Launch.Provider ?? "chatgpt") == "chatgpt" && ProxyHolds)
             {
-                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: the proxy does not answer");
+                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {(proxy.State == Core.ProxyState.Up ? "ChatGPT is not signed in" : "the proxy does not answer")}");
                 run.WaitedFor = "proxy";
                 run.WaitingSince = DateTimeOffset.Now;
                 if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
