@@ -16,6 +16,10 @@ fn git(dir: &Path, args: &[&str], timeout_ms: u64) -> Option<String> {
     (!result.is_empty()).then_some(result)
 }
 
+fn git_ok(dir: &Path, args: &[&str], timeout_ms: u64) -> bool {
+    cli_request::run("git", args, Some(dir), Duration::from_millis(timeout_ms), None).is_ok()
+}
+
 pub(super) fn origin(dir: &Path) -> Option<String> {
     if dir.as_os_str().is_empty() {
         return None;
@@ -208,14 +212,19 @@ pub(super) fn collect(
                     == Some(pending.commit.as_str())
             })
             .and_then(|_| crate::audit::stage_verdict(profile, &pending.checkout))
-            // The folder may have held another repository, or the verdict may be for another commit.
+            // The folder may have held another repository, or the verdict may be for another line of history or a newer commit.
             .filter(|verdict| {
                 let head = verdict.rsplit(' ').next().unwrap_or_default();
                 let commit = format!("{head}^{{commit}}");
                 !head.is_empty()
                     && head.bytes().all(|b| b.is_ascii_hexdigit())
-                    && git(&pending.checkout, &["rev-parse", "--verify", "-q", &commit], 500).as_deref()
-                        == Some(pending.commit.as_str())
+                    && git(&pending.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some_and(|audited| {
+                        git_ok(
+                            &pending.checkout,
+                            &["merge-base", "--is-ancestor", &audited, &pending.commit],
+                            500,
+                        )
+                    })
             })
             .unwrap_or_default()
     };

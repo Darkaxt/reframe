@@ -260,7 +260,51 @@ fn queued_update_uses_originating_checkout_audit_not_current_checkout() {
 }
 
 #[test]
-fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_for_other_commit() {
+fn queued_update_shows_audit_from_ancestor_commit_and_omits_later_commit() {
+    // 1. Verdict at an earlier commit on the same branch is shown with its own revision.
+    let profile = Profile::new();
+    let repo = profile.0.join("ancestor-repo");
+    let audited = init_git_repo(&repo, "https://github.com/example/roadmap.git");
+    let _later = commit_in(&repo, "notes.txt", "release notes\n", "release notes");
+    write_verdicts(&profile.0, &[(&repo, "r1", "AUTHORIZE", &audited, 100)]);
+    let gh = ScriptedGh::default();
+    handle(
+        &profile.0,
+        "first",
+        &json!({"issue": ISSUE, "repository": repo.to_string_lossy()}),
+        &gh,
+    )
+    .unwrap();
+    gh.offline.set(true);
+    handle(&profile.0, "first", &json!({"next": "After audit"}), &gh).unwrap();
+    gh.offline.set(false);
+    handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    let body = gh.edits.borrow().last().unwrap().clone();
+    assert!(body.contains(&format!("**Audit:** AUTHORIZE at {audited}")), "{body}");
+
+    // 2. Verdict at a later commit than the queued one is left out.
+    let profile2 = Profile::new();
+    let repo2 = profile2.0.join("later-repo");
+    let _base = init_git_repo(&repo2, "https://github.com/example/roadmap.git");
+    let gh2 = ScriptedGh::default();
+    handle(
+        &profile2.0,
+        "first",
+        &json!({"issue": ISSUE, "repository": repo2.to_string_lossy()}),
+        &gh2,
+    )
+    .unwrap();
+    gh2.offline.set(true);
+    handle(&profile2.0, "first", &json!({"next": "Before newer audit"}), &gh2).unwrap();
+    let newer = commit_in(&repo2, "b.txt", "second\n", "second");
+    write_verdicts(&profile2.0, &[(&repo2, "r2", "AUTHORIZE", &newer, 200)]);
+    gh2.offline.set(false);
+    handle(&profile2.0, "first", &json!({}), &gh2).unwrap();
+    assert!(!gh2.edits.borrow().last().unwrap().contains("**Audit:**"));
+}
+
+#[test]
+fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_on_sibling_branch() {
     // 1. Originating checkout deleted before replay.
     let profile = Profile::new();
     let repo = profile.0.join("gone-repo");
@@ -302,10 +346,23 @@ fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_for_other_co
     handle(&profile2.0, "first", &json!({}), &gh2).unwrap();
     assert!(!gh2.edits.borrow().last().unwrap().contains("**Audit:**"));
 
-    // 3. Verdict in the same checkout is for a different commit than the queued one.
+    // 3. Verdict in the same checkout is on a sibling branch (another line of history).
     let profile3 = Profile::new();
-    let repo3 = profile3.0.join("moved-repo");
-    let _head3 = init_git_repo(&repo3, "https://github.com/example/roadmap.git");
+    let repo3 = profile3.0.join("sibling-repo");
+    let _base = init_git_repo(&repo3, "https://github.com/example/roadmap.git");
+    let run = |args: &[&str]| {
+        let out = Command::new("git").args(args).current_dir(&repo3).output().unwrap();
+        assert!(
+            out.status.success(),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    run(&["checkout", "-b", "sibling"]);
+    let sibling_head = commit_in(&repo3, "s.txt", "sibling\n", "sibling commit");
+    run(&["checkout", "-"]);
+    let _main_head = commit_in(&repo3, "m.txt", "main\n", "main commit");
+    write_verdicts(&profile3.0, &[(&repo3, "r3", "AUTHORIZE", &sibling_head, 200)]);
     let gh3 = ScriptedGh::default();
     handle(
         &profile3.0,
@@ -315,9 +372,7 @@ fn queued_update_omits_audit_when_checkout_gone_replaced_or_verdict_for_other_co
     )
     .unwrap();
     gh3.offline.set(true);
-    handle(&profile3.0, "first", &json!({"next": "Queued"}), &gh3).unwrap();
-    let newer = commit_in(&repo3, "b.txt", "second\n", "second");
-    write_verdicts(&profile3.0, &[(&repo3, "r3", "AUTHORIZE", &newer, 200)]);
+    handle(&profile3.0, "first", &json!({"next": "Queued on main"}), &gh3).unwrap();
     gh3.offline.set(false);
     handle(&profile3.0, "first", &json!({}), &gh3).unwrap();
     assert!(!gh3.edits.borrow().last().unwrap().contains("**Audit:**"));

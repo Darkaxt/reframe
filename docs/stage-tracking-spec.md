@@ -36,10 +36,11 @@ project stands. Status and progress live in the milestone "Stage tracking", not 
 - R2.7 The answer says what was written, or why nothing was, in a form the thread can act on.
 
 **R3. Reframe adds the facts it has.** At each update: branch, short commit and the time; the CI result of that commit
-when GitHub has one; the last audit verdict for the originating checkout at that commit; the thread's scheduled task
-that names the issue. Branch and commit are observed together from the checkout when the update is made, and a queued
-update keeps its originating checkout locally so replay never substitutes another checkout's facts. A fact that cannot
-be read or tied to the queued commit is left out, never guessed. Reading them never fails the update.
+when GitHub has one; the last audit verdict of the originating checkout, with the commit it was given for, when that
+commit is the queued one or an ancestor of it; the thread's scheduled task that names the issue. Branch and commit are
+observed together from the checkout when the update is made, and a queued update keeps its originating checkout locally
+so replay never substitutes another checkout's facts. A fact that cannot be read or tied to the queued commit is left
+out, never guessed. Reading them never fails the update.
 
 **R4. A compaction gives the stage back.**
 - R4.1 Before its first model call after a compaction, a thread with an open stage gets a note with the issue's link and
