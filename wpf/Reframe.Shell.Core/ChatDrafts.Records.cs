@@ -120,5 +120,5 @@ public sealed partial class ChatDrafts
     }
 
     static string Plain(string text) =>
-        Command().Replace((ClientCommand.Parse(text)?.Text ?? text).Replace("\u001b", "").Replace("\r\n", "\n").Replace('\r', '\n').Replace("\t", "    ").Trim(), "$1$2 ");
+        Command().Replace((ClientCommand.Parse(text)?.Text ?? PastedText.Plain(text)).Replace("\u001b", "").Replace("\r\n", "\n").Replace('\r', '\n').Replace("\t", "    ").Trim(), "$1$2 ");
 }

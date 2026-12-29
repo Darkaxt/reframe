@@ -9,7 +9,7 @@ public sealed record InjectedMessage(string Title, string Body)
 
     public static InjectedMessage? Parse(string text)
     {
-        var trimmed = text.TrimStart();
+        var trimmed = PastedText.UnwrapSingle(text).TrimStart();
         if (trimmed.StartsWith("Another Claude session sent a message", StringComparison.Ordinal) && trimmed.IndexOf(CrossStart, StringComparison.Ordinal) is var open and >= 0)
         {
             var tagEnd = trimmed.IndexOf('>', open);
@@ -44,8 +44,8 @@ public sealed record InjectedMessage(string Title, string Body)
         var close = text.IndexOf("]\n", StringComparison.Ordinal);
         var (head, body) = close > 0 ? (text[1..close], text[(close + 2)..].Trim()) : (text.TrimEnd().TrimStart('[').TrimEnd(']'), "");
         const string Named = "Reframe thread \"";
-        if (head.IndexOf(Named, StringComparison.Ordinal) is >= 0 and var at && head.LastIndexOf('"') is var end && end > at + Named.Length && !head.StartsWith("Reframe", StringComparison.Ordinal))
-            return new InjectedMessage("Message from " + head[(at + Named.Length)..end], body.Length > 0 ? body : head);
+        if (SenderName(head, Named) is { Length: > 0 } sender)
+            return new InjectedMessage("Message from " + sender, body.Length > 0 ? body : head);
         if (head.StartsWith("Reframe watch ", StringComparison.Ordinal))
         {
             var name = head["Reframe watch ".Length..];
@@ -54,6 +54,22 @@ public sealed record InjectedMessage(string Title, string Body)
         var said = head.StartsWith("Reframe:", StringComparison.Ordinal) ? head[8..].Trim() : head;
         var line = said.Split('\n')[0];
         return new InjectedMessage("Reframe: " + (line.Length > 90 ? line[..89] + "…" : line), body.Length > 0 ? said + "\n\n" + body : said);
+    }
+
+    static string? SenderName(string head, string named)
+    {
+        if (head.StartsWith("Reframe", StringComparison.Ordinal)) return null;
+        var at = head.IndexOf(named, StringComparison.Ordinal);
+        if (at < 0) return null;
+        var rest = head[(at + named.Length)..];
+        var end = -1;
+        foreach (var marker in new[] { "\"; answer it with message_thread to \"", "\"; it needs no answer", "\" on ", "\"; " })
+        {
+            var idx = rest.IndexOf(marker, StringComparison.Ordinal);
+            if (idx > 0 && (end < 0 || idx < end)) end = idx;
+        }
+        if (end < 0) end = rest.LastIndexOf('"');
+        return end > 0 ? rest[..end] : null;
     }
 
     /// <summary>The text between &lt;name&gt; and &lt;/name&gt;, trimmed, or null.</summary>

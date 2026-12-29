@@ -86,7 +86,7 @@ public static partial class TranscriptFork
         var model = new TranscriptModel();
         model.Append([Encoding.UTF8.GetString(message)]);
         if (model.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } said) return ("", []);
-        var text = ClientCommand.Parse(said.Text)?.Text ?? said.Text;
+        var text = ClientCommand.Parse(said.Text)?.Text ?? PastedText.Plain(said.Text);
         List<string> files = [.. said.Images.Select(p => p.File ?? save(p)).OfType<string>()];
         if (said.Images.Count > 0) text = string.Join('\n', text.Split('\n').Where(l => l.Trim() != "[image]")).Trim();
         var left = new Queue<string>(files.Select(f => f.Contains(' ') ? $"\"{f}\"" : f));

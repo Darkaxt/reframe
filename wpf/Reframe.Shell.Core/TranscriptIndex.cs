@@ -113,6 +113,7 @@ public sealed class TranscriptIndex
     /// <summary>The start of a message on one line: a slash command by its name, images and blank lines left out.</summary>
     public static string Snippet(string text)
     {
+        text = PastedText.Plain(text);
         var command = text.IndexOf("<command-name>", StringComparison.Ordinal);
         var close = text.IndexOf("</command-name>", StringComparison.Ordinal);
         if (command >= 0 && close > command) text = text[(command + "<command-name>".Length)..close];

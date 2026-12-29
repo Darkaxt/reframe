@@ -24,8 +24,12 @@ public static class PromptHistory
     static readonly System.Text.RegularExpressions.Regex Pasted = new(@"^\[Pasted text #\d+( \+\d+ lines)?\]$");
 
     /// <summary>Whether a prompt is one of Reframe's own messages.</summary>
-    public static bool IsReframes(string? prompt) =>
-        prompt is not null && Headers.Any(h => prompt.StartsWith(h, StringComparison.Ordinal));
+    public static bool IsReframes(string? prompt)
+    {
+        if (prompt is null) return false;
+        var unwrapped = PastedText.UnwrapSingle(prompt).TrimStart();
+        return Headers.Any(h => unwrapped.StartsWith(h, StringComparison.Ordinal));
+    }
 
     /// <summary>Takes Reframe's messages out of <paramref name="file"/>; how many were taken out (0 when the file is missing,
     /// has none, is locked by Claude Code or changed meanwhile: the next prune tries again). Claude Code writes the file
@@ -77,7 +81,7 @@ public static class PromptHistory
     /// <summary>A line whose <c>display</c> (the prompt as typed) is one of Reframe's messages.</summary>
     static bool Reframes(byte[] line)
     {
-        if (line.AsSpan().IndexOf("\"display\":\"["u8) < 0) return false;
+        if (line.AsSpan().IndexOf("\"display\":\"["u8) < 0 && line.AsSpan().IndexOf("\"display\":\"<pasted_content"u8) < 0) return false;
         try
         {
             using var doc = JsonDocument.Parse(line.AsMemory(0, Trimmed(line)));

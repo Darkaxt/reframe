@@ -148,7 +148,7 @@ sealed partial class ChatView
     /// <param name="putAway">Its row, when its card was dismissed: the words bring it back.</param>
     FrameworkElement Waiting(string text, string state, string? putAway = null)
     {
-        var body = Hugging(text);
+        var body = Hugging(PastedText.Plain(text));
         body.MaxHeight = 96;
         AutomationProperties.SetName(body, "You: " + state);
         FrameworkElement word = putAway is null ? Text(state) : Word(state + " · what to do", () =>
