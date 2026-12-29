@@ -65,7 +65,7 @@ sealed partial class ShellController
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>
     bool WaitsForClient(PendingRun run, string sessionId)
     {
-        if (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is { } until)
+        if (LimitHolds(sessionId) is { } until)
         {
             if (run.WaitedFor != "limit") TaskLog($"{run.Task.Id}: waits: its thread's provider takes nothing before {until.LocalDateTime:ddd HH:mm}");
             run.WaitedFor = "limit";
@@ -95,20 +95,78 @@ sealed partial class ShellController
         if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId) > 0) SaveHeld();
     }
 
-    /// <summary>Refused for its provider's limit: it goes on after the reset, and the thread that opened it is told so once.</summary>
-    void GoOnAfterLimit(SessionRecord record)
+    /// <summary>When the host was last asked whether a thread's limit still holds.</summary>
+    readonly Dictionary<string, DateTimeOffset> limitLooked = [];
+    static readonly TimeSpan LimitLookEvery = TimeSpan.FromMinutes(5);
+
+    /// <summary>Until when a thread with something waiting is held by its limit; null when it goes on. The host is asked now and then,
+    /// as a reset credit can end it earlier, and once more when the time has come.</summary>
+    DateTimeOffset? LimitHolds(string sessionId)
     {
-        if (turnErrors.LimitedUntil(record.Id, DateTimeOffset.Now) is not { } until) return;
-        System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit; it goes on at {until.LocalDateTime:ddd HH:mm}");
-        // A first prompt that still waits is what it goes on with.
-        if (!firstPrompts.ContainsKey(record.Id) && !pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == record.Id))
+        if (turnErrors.LimitOf(sessionId) is not { } until) return null;
+        var now = DateTimeOffset.Now;
+        var looked = limitLooked.GetValueOrDefault(sessionId);
+        if (now >= until ? looked >= until : now - looked < LimitLookEvery) return until > now ? until : null;
+        limitLooked[sessionId] = now;
+        _ = AskHostForLimitAsync(sessionId);
+        return until;
+    }
+
+    async Task<bool> AskHostForLimitAsync(string sessionId)
+    {
+        if (Services is not { } services) return false;
+        try
         {
-            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-            WakeRun(new HeldMessage(record.Id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", GeminiTurnErrors.GoOn, now, KeptSince: now, NotBefore: until.ToUnixTimeMilliseconds(), GoesOn: true), resume: false);
+            var (usage, _) = await services.QuotaAsync(null);
+            if (Quota.RefusalOf(usage, "antigravity") is not { } refusal) return false;
+            var before = turnErrors.LimitOf(sessionId);
+            // Ended meanwhile (its user had it go on): not begun again.
+            if (before is null && !refusal.Holds) return false;
+            turnErrors.HostSays(sessionId, refusal);
+            if (before is not null && turnErrors.LimitOf(sessionId) is null) TaskLog($"{sessionId}: its provider's limit is over");
+            return refusal.Holds;
         }
-        _ = CloseLimitMenuAsync(record.Id);
-        toasts?.Show(record.Id, $"Usage limit reached: {record.Name}", $"It goes on by itself at {until.LocalDateTime:ddd HH:mm}.");
-        if (SidebarDrop.ShownParent(record, State.Sessions) is { } opener) _ = TypeIntoAsync(opener, GeminiTurnErrors.Waits(record.Name ?? record.Id, until));
+        catch (Exception e)
+        {
+            TaskLog($"{sessionId}: the host did not tell of its provider's limit: {e.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Refused for its provider's limit: it goes on after the reset, and the thread that opened it is told so once.</summary>
+    /// <param name="first">Its first prompt still waited: that is what it goes on with.</param>
+    async Task LimitReachedAsync(SessionRecord record, string error, bool first)
+    {
+        var id = record.Id;
+        // At once, so that a stop of Reframe keeps it; the time follows.
+        void GoesOnThen()
+        {
+            if (first || turnErrors.LimitOf(id) is not { } reset || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == id)) return;
+            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+            WakeRun(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", GeminiTurnErrors.GoOn, now, KeptSince: now, NotBefore: reset.ToUnixTimeMilliseconds(), GoesOn: true), resume: false);
+        }
+        limitLooked[id] = DateTimeOffset.Now;
+        GoesOnThen();
+        // The host writes the refusal down beside passing the Stop on.
+        for (var tries = 0; tries < 3; tries++)
+        {
+            await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(1));
+            // It works again, or is gone: nothing to tell.
+            if (Quitting || !Runs(id) || StatusOf(id) == "busy") return;
+            if (await AskHostForLimitAsync(id)) break;
+        }
+        var opener = SidebarDrop.ShownParent(record, State.Sessions);
+        if (turnErrors.LimitedUntil(id, DateTimeOffset.Now) is not { } until)
+        {
+            System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit, without a time ({error})");
+            toasts?.Show(id, $"Usage limit reached: {record.Name}", "When it resets was not told.");
+            if (opener is not null) _ = TypeIntoAsync(opener, GeminiTurnErrors.NoTime(record.Name ?? id, error));
+            return;
+        }
+        System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit; it goes on at {until.LocalDateTime:ddd HH:mm}");
+        GoesOnThen();
+        toasts?.Show(id, $"Usage limit reached: {record.Name}", $"It goes on by itself at {until.LocalDateTime:ddd HH:mm}.");
+        if (opener is not null) _ = TypeIntoAsync(opener, GeminiTurnErrors.Waits(record.Name ?? id, until));
     }
 
     /// <summary>Closes the menu that Gemini's client opens a moment after such a refusal: its first entry, which Enter chooses, opens the
