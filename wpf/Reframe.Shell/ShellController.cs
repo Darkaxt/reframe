@@ -43,9 +43,6 @@ sealed partial class ShellController
     /// <summary>What the session reported last; null before its first status line (or for agy).</summary>
     public ModelInUse? ModelInUseOf(string sessionId) => modelsInUse.GetValueOrDefault(sessionId);
 
-    /// <summary>Typed-in prompts waiting to be taken: completed when the session's status leaves idle.</summary>
-    readonly Dictionary<string, TaskCompletionSource> submitWaits = [];
-
     /// <summary>When each session's transcript tail was read last (the status line comes often: at most every 3 s).</summary>
     readonly Dictionary<string, long> modelReadAt = [];
 
@@ -270,8 +267,6 @@ sealed partial class ShellController
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
             TurnFailureChanged(changed);
-            // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
-            if (!AtPrompt(changed.Status) && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
             // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
             // conversation, only one that is there and was not started by another conversation takes its place.

@@ -238,6 +238,11 @@ fn done_collision_restores_outside_criterion_and_keeps_issue_open() {
     let pending = Pending {
         id: "op".into(),
         captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Already done".into(),
+            ticked: true,
+        }]),
         ..Default::default()
     };
     let err = update::apply(
@@ -317,6 +322,11 @@ fn untrusted_author_read_only_member_and_untrusted_receipt_are_rejected() {
     let pending = Pending {
         id: "op".into(),
         captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Already done".into(),
+            ticked: true,
+        }]),
         ..Default::default()
     };
     update::apply(
@@ -342,6 +352,11 @@ fn public_guard_rejects_new_credential_and_path_shapes_and_allows_safe_prose() {
     let pending = Pending {
         id: "op".into(),
         captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Already done".into(),
+            ticked: true,
+        }]),
         ..Default::default()
     };
     for bad in [

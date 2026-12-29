@@ -1,5 +1,7 @@
 # Who did the work
 
+What the owner asks of Reframe as a whole: [standing requests](standing-requests.md).
+
 The owner, 28 December 2026:
 
 > Not good enough, the manager thread still keeps taking on work without aparent justification. And it should only happen as a last fallback level

@@ -15,12 +15,16 @@ public sealed class ImagePasteTests : IDisposable
     {
         static readonly string Rule = new('─', 60);
         readonly Queue<string> coming = new();
-        int looks;
+        int looks, taken;
         public List<string> Rows = [""];
         public int Slow = 1;
         public string Refuses = "none";
         public string? Stopped, StopsAfter;
         public bool Asks, Stuck;
+        /// <summary>A menu below the prompt once so many images are in, while the prompt stays drawn (#928).</summary>
+        public int MenuAfter = 100;
+        /// <summary>Once so many are in, one goes again.</summary>
+        public int LosesAfter = 100;
         public readonly List<string> Written = [];
 
         public Task Write(string data)
@@ -46,8 +50,11 @@ public sealed class ImagePasteTests : IDisposable
             {
                 var path = coming.Dequeue();
                 Rows[^1] += path == Refuses ? path : $"[Image #{Written.Count + 6}]";
+                taken++;
             }
-            var prompt = Asks ? "Do you want to proceed?\r\n❯ 1. Yes" : $"{Rule}\r\n❯\u00a0{string.Join("\r\n  ", Rows)}\u001b[0;7m \u001b[0m\r\n{Rule}\r\n  hints";
+            else if (taken >= LosesAfter) Rows = [""];
+            var below = taken >= MenuAfter ? "\r\n  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel" : "";
+            var prompt = Asks ? "Do you want to proceed?\r\n❯ 1. Yes" : $"{Rule}\r\n❯\u00a0{string.Join("\r\n  ", Rows)}\u001b[0;7m \u001b[0m\r\n{Rule}\r\n  hints{below}";
             return Task.FromResult<(string, int)?>(("before\r\n" + prompt, 40));
         }
 
@@ -74,6 +81,33 @@ public sealed class ImagePasteTests : IDisposable
         Assert.False(outcome.Left);
         Assert.DoesNotContain(prompt.Written, w => w.Contains("c.png"));
         Assert.Equal([""], prompt.Rows);
+    }
+
+    [Fact]
+    public async Task A_menu_below_the_prompt_gets_neither_the_next_image_nor_a_key_to_clear()
+    {
+        var prompt = new Prompt { MenuAfter = 1 };
+        var outcome = await prompt.Put("a.png", "b.png");
+        Assert.NotNull(outcome.Error);
+        Assert.True(outcome.Left);
+        Assert.Equal(["\u001b[200~a.png\u001b[201~"], prompt.Written);
+    }
+
+    /// <summary>What goes before the Enter of a message with images: all of them, and nothing over the prompt.</summary>
+    [Theory]
+    [InlineData("", 100, 100, Delivery.Taken)]
+    [InlineData("Look.", 100, 100, Delivery.Taken)]
+    [InlineData("", 1, 100, Delivery.NotSeen)]
+    [InlineData("", 100, 1, Delivery.NotSeen)]
+    [InlineData("Look.", 100, 1, Delivery.NotSeen)]
+    public async Task Enter_goes_to_a_prompt_that_holds_every_image(string text, int menuAfter, int losesAfter, Delivery expected)
+    {
+        var prompt = new Prompt { MenuAfter = menuAfter, LosesAfter = losesAfter };
+        await prompt.Put("a.png");
+        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
+        if (text.Length > 0) prompt.Rows[^1] += text;
+        Assert.Equal(expected, await typer.EnterAsync(new SentText(text, 1), Task.CompletedTask));
+        Assert.Equal(expected == Delivery.Taken, prompt.Written.Contains("\r"));
     }
 
     [Fact]
@@ -168,12 +202,13 @@ public sealed class ImagePasteTests : IDisposable
     {
         var rule = new string('─', 30);
         string Screen(string prompt) => $"old\r\n{rule}\r\n{prompt}\r\n{rule}\r\n  hints";
-        Assert.Equal((1, false), ImageMarks.In(PromptScreen.TextOf(Screen("❯\u00a0[Image\u001b[1C#1]\u001b[0;7m \u001b[0m"), 40)!));
+        (int, bool) Marks(string prompt) => ImageMarks.In(ClientScreen.Of(Screen(prompt), 40).Text);
+        Assert.Equal((1, false), Marks("❯\u00a0[Image\u001b[1C#1]\u001b[0;7m \u001b[0m"));
         // A mark that the row's end cuts in two.
-        Assert.Equal((2, false), ImageMarks.In(PromptScreen.TextOf(Screen("❯\u00a0[Image #1][Image\r\n  #2]"), 40)!));
-        Assert.Equal((1, true), ImageMarks.In(PromptScreen.TextOf(Screen("❯\u00a0[Image #1]C:\\x\\text.png"), 40)!));
-        Assert.Null(PromptScreen.TextOf("Do you want to proceed?\r\n❯ 1. Yes", 40));
-        Assert.Null(PromptScreen.TextOf(Screen("Do you want to proceed?\r\n❯ 1. Yes"), 40));
+        Assert.Equal((2, false), Marks("❯\u00a0[Image #1][Image\r\n  #2]"));
+        Assert.Equal((1, true), Marks("❯\u00a0[Image #1]C:\\x\\text.png"));
+        Assert.Equal(Standing.Other, ClientScreen.Of("Do you want to proceed?\r\n❯ 1. Yes", 40).At);
+        Assert.Equal(Standing.Other, ClientScreen.Of(Screen("Do you want to proceed?\r\n❯ 1. Yes"), 40).At);
     }
 
     [Fact]

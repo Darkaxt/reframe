@@ -17,18 +17,8 @@ sealed partial class ShellController
 
     const string Starting = "[Reframe: this thread is starting. Reply with the single word ready and do nothing else; your task comes in the next message.]";
 
-    sealed class FirstPrompt(string? text)
-    {
-        /// <summary>Null for a thread opened without a prompt: only the starting message goes in.</summary>
-        public string? Text { get; } = text;
-        public bool Started;
-        public bool SeenBusy;
-        /// <summary>Being typed in: other messages still wait for it (<see cref="AwaitsFirstPrompt"/>).</summary>
-        public bool Giving;
-    }
-
     /// <summary>Session id → the first prompt it waits to be given.</summary>
-    readonly Dictionary<string, FirstPrompt> firstPrompts = [];
+    readonly Dictionary<string, FirstBrief> firstPrompts = [];
 
     /// <summary>Every fresh agy process (a new thread, a resume, a restart) brings Reframe's tools up only once a turn
     /// starts, so it gets the starting turn before Reframe's messages go in: a report asked for after a restart then
@@ -39,7 +29,7 @@ sealed partial class ShellController
         if (record.Launch.Provider != "gemini") return;
         // A brief kept as a held message or queued (KeepPendingMessages, a pause) is no longer its InitialPrompt.
         var fresh = requested == "new" && record.Used != true;
-        var waiting = firstPrompts[record.Id] = new FirstPrompt(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
+        var waiting = firstPrompts[record.Id] = new FirstBrief(fresh && record.Launch.InitialPrompt is { Length: > 0 } prompt ? prompt : null);
         _ = StartAsync(record.Id, waiting);
     }
 
@@ -47,7 +37,7 @@ sealed partial class ShellController
     /// whatever the Enters), so it is typed in again a little later.</summary>
     const int StartingTries = 3;
 
-    async Task StartAsync(string sessionId, FirstPrompt waiting)
+    async Task StartAsync(string sessionId, FirstBrief waiting)
     {
         await Task.Delay(StartingAfter);
         for (var attempt = 1; attempt <= StartingTries; attempt++)
@@ -99,7 +89,8 @@ sealed partial class ShellController
                 TaskLog($"first prompt: {sessionId} was given the starting message" + (attempt > 1 ? $" (try {attempt})" : ""));
                 return;
             }
-            // Taken after all (the thread turned busy late): the status change gives the prompt.
+            // Taken after all (the thread turned busy late), or not known: a turn gives the prompt. One that never came has it typed in
+            // again, only in an empty prompt; twice it does no harm.
             if (waiting.SeenBusy) return;
             if (attempt < StartingTries) await Task.Delay(StartingAfter);
             if (waiting.SeenBusy) return;
@@ -158,21 +149,24 @@ sealed partial class ShellController
         }
         // Still awaited until it is in: nothing else goes in with or before it.
         waiting.Giving = true;
-        Typed typed;
+        var typed = Typed.No;
         try
         {
             // A long one through a file, as a long message to a thread.
-            typed = await TypeInAsync(sessionId, ThroughFile(record, text, out var given));
-            if (typed == Typed.Yes) MessageFileDelivered(sessionId, given);
-            if (typed == Typed.Held) GaveFirstPrompt(record);
+            var prompt = ThroughFile(record, text, out var given);
+            typed = await TypeInAsync(sessionId, prompt, writing: () => waiting.Typed = new UnsureDelivery(new SentText(prompt), DateTimeOffset.Now, ProcessOf(sessionId), Entered: false));
+            if (typed is Typed.Yes or Typed.Unsure) MessageFileDelivered(sessionId, given);
+            if (typed is Typed.Held or Typed.Unsure) GaveFirstPrompt(record);
         }
         finally
         {
+            waiting.Ended(typed is Typed.Yes or Typed.Unsure);
             if (firstPrompts.TryGetValue(sessionId, out var still) && still == waiting) firstPrompts.Remove(sessionId);
         }
         TaskLog(typed switch
         {
             Typed.Yes => $"first prompt: {sessionId} was given its first prompt",
+            Typed.Unsure => $"first prompt: {sessionId} was given its first prompt; it is not known yet whether it arrived",
             Typed.Held => $"first prompt: {sessionId} could not take it yet; its first prompt waits in its queue",
             _ => $"first prompt: {sessionId} could not be given its first prompt",
         });

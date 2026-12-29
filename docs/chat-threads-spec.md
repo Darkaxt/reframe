@@ -1,5 +1,7 @@
 # Chat view: the threads at work, and pasted text
 
+What the owner asks of Reframe as a whole: [standing requests](standing-requests.md).
+
 The owner, 29 December 2026:
 
 > could we show in the chat window over the input field the threads running and and allow jumping towards them? maybe even

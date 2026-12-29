@@ -28,7 +28,7 @@ use serde_json::Value;
 
 use self::args::{Args, Status};
 use self::github::{Cli, Gh, Issue};
-use self::record::{Pending, Record, Writer};
+use self::record::{ObservedCriterion, Pending, Record, Writer};
 use crate::cli_request::Error;
 use crate::tasks::{now_ms, Tasks};
 
@@ -130,7 +130,7 @@ fn handle_locked(
         let status = if entry.open { "" } else { "Stage issue is closed.\n" };
         return Ok(format!("{status}{note}"));
     }
-    let id_of_update = validate_and_queue(&mut entry, &issue, args, &names)?;
+    let id_of_update = validate_and_queue(profile, &mut entry, &issue, args, &names)?;
     let branch_notice = entry
         .pending
         .last()
@@ -327,7 +327,13 @@ fn sync(entry: &mut Record, issue: &Issue<'_>, gh: &impl Gh) -> Result<(), Error
     Ok(())
 }
 
-fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: &[&str]) -> Result<String, Error> {
+fn validate_and_queue(
+    profile: &Path,
+    entry: &mut Record,
+    issue: &Issue<'_>,
+    args: Args,
+    names: &[&str],
+) -> Result<String, Error> {
     let mut queue = entry.pending.clone();
     coalesce(&mut queue, &args);
     let mut projected_body = entry.body.clone();
@@ -336,7 +342,13 @@ fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: 
     for old in &queue {
         if let Ok(old_args) = serde_json::from_value::<Args>(old.arguments.clone()) {
             // One that no longer applies is reported when it is sent; it does not hold up this one.
-            let Ok(body) = old_args.update_body(&projected_body, &empty_facts, projected_blocked, &old.captions) else {
+            let Ok(body) = old_args.update_body(
+                &projected_body,
+                &empty_facts,
+                projected_blocked,
+                &old.captions,
+                old.criteria.as_deref(),
+            ) else {
                 continue;
             };
             projected_body = body;
@@ -346,7 +358,15 @@ fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: 
         }
     }
     let captions = met_captions(&projected_body, &args);
-    let body = args.update_body(&projected_body, &empty_facts, projected_blocked, &captions)?;
+    let seen = !entry.url.is_empty() || !entry.body.is_empty();
+    let criteria = (args.status == Some(Status::Done) && seen).then(|| observed_criteria(&projected_body));
+    let body = args.update_body(
+        &projected_body,
+        &empty_facts,
+        projected_blocked,
+        &captions,
+        criteria.as_deref(),
+    )?;
     args::fits(&body, args::ADDED_WHEN_SENT)?;
     if entry.private != Some(true) {
         update::check_privacy(issue, entry, &args, names)?;
@@ -359,9 +379,10 @@ fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: 
         queued_ms: now_ms(),
         arguments: serde_json::to_value(&args).map_err(|_| Error::Refused("Cannot encode stage update.".into()))?,
         captions,
+        criteria,
         ..Default::default()
     };
-    facts::capture(entry, issue.repo, &mut pending);
+    facts::capture(entry, profile, issue.repo, &mut pending);
     pending.mentioned_threads = mentioned(&args, &pending.branch, names);
     queue.push(pending);
     entry.pending = queue;
@@ -402,6 +423,16 @@ fn met_captions(markdown: &str, args: &Args) -> BTreeMap<String, String> {
         }
     }
     captions
+}
+
+fn observed_criteria(markdown: &str) -> Vec<ObservedCriterion> {
+    body::criteria(markdown)
+        .map(|(id, text, open)| ObservedCriterion {
+            id,
+            text: text.to_owned(),
+            ticked: !open,
+        })
+        .collect()
 }
 
 fn mentioned(args: &Args, branch: &str, names: &[&str]) -> Vec<String> {
