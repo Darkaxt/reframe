@@ -53,14 +53,14 @@ sealed partial class ShellController
             }
         }
         if (typed != Typed.Yes) typedInto.Remove(record.Id);
-        if (typed == Typed.No) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
+        if (typed != Typed.Yes) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
         if (typed == Typed.Held)
         {
             // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue
             // is dropped).
             foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
             DiscardUnsent(files);
-            TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
+            if (!elsewhere.ContainsKey(record.Id)) TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
             return;
         }
         if (typed == Typed.Yes) foreach (var f in files) MessageFileDelivered(record.Id, f);

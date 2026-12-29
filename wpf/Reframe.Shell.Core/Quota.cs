@@ -48,6 +48,19 @@ public static class Quota
     /// <summary>How much older than its source's latest reading a window may be (ms).</summary>
     const double StaleAfterMs = 30 * 60_000;
 
+    /// <summary>Whether a provider refuses for its limit now, as the host keeps it, and until when (ms) if it said so.</summary>
+    public readonly record struct Refusal(bool Holds, double? Until);
+
+    /// <summary>The refusal of <paramref name="provider"/> in a <c>quota.codex</c> answer's usage; null when the answer does not name it.</summary>
+    public static Refusal? RefusalOf(JsonNode? raw, string provider)
+    {
+        if ((Usage(raw) as JsonObject)?["providers"] is not JsonArray providers) return null;
+        foreach (var item in providers.OfType<JsonObject>())
+            if (item["id"] is JsonValue id && id.GetValueKind() == JsonValueKind.String && id.GetValue<string>() == provider)
+                return item["refused"] is JsonObject refused ? new(true, Time(refused["until"])) : new(false, null);
+        return null;
+    }
+
     static readonly Dictionary<string, double> ClaudeMinutes = new() { ["five_hour"] = 300, ["seven_day"] = 10080 };
 
     static List<QuotaWindow> Shortest(IEnumerable<QuotaWindow> windows) =>

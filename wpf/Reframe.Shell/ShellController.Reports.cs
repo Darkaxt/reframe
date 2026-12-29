@@ -211,6 +211,8 @@ sealed partial class ShellController
             if (reportStops.GetValueOrDefault(childId) != stop || !Stopped(Runs(childId) ? StatusOf(childId) : "ended")) return;
         }
         if (!State.Sessions.TryGetValue(childId, out var child) || child.ReportWaits is not { } waits) return;
+        // Refused for its limit: not done. It goes on after the reset, and that work's stop decides.
+        if (GoesOnLater(childId)) return;
         var now = DateTimeOffset.Now;
         var due = waits.Where(w => w.Started == true).ToList();
         if (due.Count == 0) return;

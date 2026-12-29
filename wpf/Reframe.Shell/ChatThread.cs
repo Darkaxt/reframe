@@ -35,8 +35,8 @@ sealed class ChatThread
     public Func<(string? Model, string? Effort)> Launch { get; init; } = () => (null, null);
     /// <summary>Gives it another model or effort; why not, when it cannot.</summary>
     public Func<string?, string?, string?> ChooseModel { get; init; } = (_, _) => null;
-    /// <summary>Sends the text; what becomes of it is told by the drafts. False when it is not even tried.</summary>
-    public Func<string, bool> Send { get; init; } = _ => false;
+    /// <summary>Sends the text and its images; what becomes of it is told by the drafts. False when it is not even tried.</summary>
+    public Func<string, IReadOnlyList<string>, bool> Send { get; init; } = (_, _) => false;
     public Action Interrupt { get; init; } = () => { };
     public Action ShowTerminal { get; init; } = () => { };
     public Action<string, bool> Fork { get; init; } = (_, _) => { };

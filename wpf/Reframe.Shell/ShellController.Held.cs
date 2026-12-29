@@ -85,20 +85,25 @@ sealed partial class ShellController
     async Task<bool> PromptIsEmptyAsync(string sessionId)
     {
         if (Quitting || !PromptOnScreen(sessionId)) return false;
-        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return false;
+        return await ScreenOfAsync(sessionId) is var (data, rows) && !Quitting && PromptScreen.IsEmpty(data, rows);
+    }
+
+    /// <summary>The thread's screen as it is now; null when it cannot be read.</summary>
+    async Task<(string Data, int Rows)?> ScreenOfAsync(string sessionId)
+    {
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return null;
         var view = connection.CreateView(sessionId);
         var screen = new TaskCompletionSource<(string Data, int Rows)>(TaskCreationOptions.RunContinuationsAsynchronously);
         view.Snapshot += (data, _, rows) => screen.TrySetResult((data, rows));
         try
         {
             await view.OpenAsync();
-            var (data, rows) = await screen.Task.WaitAsync(TimeSpan.FromSeconds(5));
-            return !Quitting && PromptScreen.IsEmpty(data, rows);
+            return await screen.Task.WaitAsync(TimeSpan.FromSeconds(5));
         }
         catch (Exception e)
         {
             TaskLog($"{sessionId}: its prompt was not read: {e.Message}");
-            return false;
+            return null;
         }
         finally
         {

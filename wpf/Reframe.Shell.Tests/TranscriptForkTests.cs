@@ -97,8 +97,10 @@ public class TranscriptForkTests
         const string moved = """{"type":"text","text":"[image moved out of the transcript by Reframe: C:\\x\\1.png]"}""";
         static string Line(string content) => """{"type":"user","uuid":"u1","sessionId":"old","message":{"content":[""" + content + "]}}";
         var (text, files) = Again([Line(data)], "u1");
-        Assert.Equal(("\"C:\\my files\\saved.jpg\"", "C:\\my files\\saved.jpg"), (text, Assert.Single(files)));
-        Assert.Equal("look at C:\\x\\1.png and \"C:\\my files\\saved.jpg\"", Again([Line("""{"type":"text","text":"look at [Image #4] and [Image #5]"},""" + moved + "," + data)], "u1").Text);
-        Assert.Equal("look C:\\x\\1.png", Again([Line("""{"type":"text","text":"look"},""" + moved)], "u1").Text);
+        Assert.Equal(("", "C:\\my files\\saved.jpg"), (text, Assert.Single(files)));
+        (text, files) = Again([Line("""{"type":"text","text":"look at [Image #4] and [Image #5]"},""" + moved + "," + data)], "u1");
+        Assert.Equal("look at image 1 and image 2", text);
+        Assert.Equal(["C:\\x\\1.png", "C:\\my files\\saved.jpg"], files);
+        Assert.Equal("look", Again([Line("""{"type":"text","text":"look"},""" + moved)], "u1").Text);
     }
 }

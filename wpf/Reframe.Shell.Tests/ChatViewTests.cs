@@ -193,7 +193,7 @@ public class ChatViewTests
         using var file = new SyntheticTranscript().You("u", "Go.");
         WpfThread.Run(() =>
         {
-            var thread = new ChatThread { Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Status = () => "idle", Send = _ => false };
+            var thread = new ChatThread { Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Status = () => "idle", Send = (_, _) => false };
             var (view, window) = WpfThread.Chat(file.File, thread: thread);
             using (window)
             {

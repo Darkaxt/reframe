@@ -311,6 +311,12 @@ public sealed class HostServices
         return Outcomes(await connection.CallAsync("history", "retire", p));
     }
 
+    /// <summary><c>cleanup.files</c>: removes what lies in the drops folder unused for longer than <paramref name="keep"/>; how much. Null
+    /// from a host from before version 2, which knows only 7 days: it is not asked.</summary>
+    public async Task<int?> CleanDropsAsync(string drops, TimeSpan keep) =>
+        connection.Welcome.Services.GetValueOrDefault("cleanup") < 2 ? null
+            : (int?)(await connection.CallAsync("cleanup", "files", new JsonObject { ["drops"] = drops, ["keepMs"] = keep.TotalMilliseconds }))?["drops"] ?? 0;
+
     /// <summary><c>history.restore</c>: puts an archived chat's files back.</summary>
     public async Task HistoryRestoreAsync(HistoryHelper helper, string home, ArchiveEntry entry)
     {

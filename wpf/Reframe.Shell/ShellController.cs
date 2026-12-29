@@ -342,7 +342,11 @@ sealed partial class ShellController
         if (Fixture is not null || !Writable) return;
         bool HostRuns(string id) => HostSessions.TryGetValue(id, out var hosted) && hosted.ExitCode is null && RunStatus(id) != "ended";
         var (resume, ended) = NewSession.AtStart(State.Sessions.Values, id => State.Windows.Any(w => LayoutActions.WindowHasSession(w, id)), HostRuns, Synthetic);
-        foreach (var id in ended) State.Sessions[id].Lifecycle = "ended";
+        foreach (var id in ended)
+        {
+            State.Sessions[id].Lifecycle = "ended";
+            ClientGone(id);
+        }
         if (ended.Count > 0) Save();
         foreach (var id in resume)
         {
@@ -551,6 +555,7 @@ sealed partial class ShellController
         if (HostSessions.Remove(sessionId, out var hosted)) EndInHost(sessionId, hosted);
         HostStatus.Remove(sessionId);
         record.Lifecycle = "ended";
+        ClientGone(sessionId);
         startErrors.Remove(sessionId);
         var index = State.Windows.FindIndex(w => w.Id == windowId);
         if (index >= 0) State.Windows[index] = LayoutActions.DropSession(State.Windows[index], sessionId);

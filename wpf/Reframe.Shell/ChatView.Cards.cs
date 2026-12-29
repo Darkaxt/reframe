@@ -108,17 +108,17 @@ sealed partial class ChatView
             thread.Drafts.Settle(thread.Id, message.Id, back, Sent(), thread.Conversation());
             if (back) input.Focus();
         }
-        var text = Start(message.Text);
+        var text = Quoted(message);
         var dismiss = Dismiss(message.Id, "Dismiss: the message stays at the end of the conversation");
         (string, string)? raw = message.Error is { } error && error != Start(error) ? ("The whole error", error) : null;
         if (message.State == WaitingState.NotWritten)
-            return Card("\uE783", "dangerBrush", "Not sent", $"“{text}”" + (message.Error is { } why ? "\n\n" + Start(why) : ""), raw,
+            return Card("\uE783", "dangerBrush", "Not sent", text + (message.Error is { } why ? "\n\n" + Start(why) : ""), raw,
                 Word("Try again", () =>
                 {
-                    if (!thread.Send(message.Text)) Tell(NotNow);
+                    if (!thread.Send(message.Text, message.Images)) Tell(NotNow);
                 }, brush: "textBrush"),
                 Word("Put back in the box", () => Settle(true)), Word("Remove", () => Settle(false)), dismiss);
-        return Card("\uE7BA", "warnBrush", "This message may not have arrived", $"“{text}”\n\nThe session has not recorded it. Look in the terminal before you send it again." + (message.Error is { } broke ? "\n\n" + Start(broke) : ""), raw,
+        return Card("\uE7BA", "warnBrush", "This message may not have arrived", $"{text}\n\nThe session has not recorded it. Look in the terminal before you send it again." + (message.Error is { } broke ? "\n\n" + Start(broke) : ""), raw,
             Word("Open the terminal", thread.ShowTerminal, brush: "textBrush"), Word("Put back in the box", () => Settle(true)), Word("It arrived", () => Settle(false)), dismiss);
     }
 
@@ -131,11 +131,11 @@ sealed partial class ChatView
         {
             WaitingState.Writing => "Sending…", WaitingState.Queued => "The session takes it after its current step", WaitingState.Uncertain => "May not have arrived",
             WaitingState.NotWritten => "Not sent", _ => "Waiting for the session…",
-        }, dismissed.Contains(EventOf(w.Id)) ? w.Id : null))).ToList();
+        }, dismissed.Contains(EventOf(w.Id)) ? w.Id : null, w.Images))).ToList();
         if (attached)
         {
             // Typed in the terminal while it worked: only the client's queue has those.
-            List<string> known = [.. draft.Waiting.Select(w => w.Text)];
+            List<WaitingMessage> known = [.. draft.Waiting];
             foreach (var (queued, n) in model.Queued.Select((q, n) => (q, n)))
             {
                 if (known.FindIndex(k => ChatDrafts.Same(k, queued.Text)) is >= 0 and var at) known.RemoveAt(at);
@@ -146,9 +146,9 @@ sealed partial class ChatView
     }
 
     /// <param name="putAway">Its row, when its card was dismissed: the words bring it back.</param>
-    FrameworkElement Waiting(string text, string state, string? putAway = null)
+    FrameworkElement Waiting(string text, string state, string? putAway = null, IReadOnlyList<string>? images = null)
     {
-        var body = Hugging(PastedText.Plain(text));
+        FrameworkElement body = text.Length > 0 || images is not { Count: > 0 } ? Hugging(PastedText.Plain(text)) : new StackPanel();
         body.MaxHeight = 96;
         AutomationProperties.SetName(body, "You: " + state);
         FrameworkElement word = putAway is null ? Text(state) : Word(state + " · what to do", () =>
@@ -158,7 +158,7 @@ sealed partial class ChatView
         });
         word.HorizontalAlignment = HorizontalAlignment.Right;
         word.Margin = new Thickness(0, 4, 4, 0);
-        var bubble = Bubble(body);
+        var bubble = Bubble(images is { Count: > 0 } ? WithPictures(images, body) : body);
         bubble.Opacity = 0.6;
         return new StackPanel { Margin = new Thickness(60, 12, 0, 8), Children = { bubble, word } };
     }
@@ -174,7 +174,7 @@ sealed partial class ChatView
     /// <param name="again">Also when the message has the files it had at the last look.</param>
     async void FindMissingFiles(bool again)
     {
-        var files = thread.Drafts.Of(thread.Id).Files.ToList();
+        List<string> files = [.. thread.Drafts.Of(thread.Id).Files, .. thread.Drafts.Of(thread.Id).Images];
         if (!again && files.SequenceEqual(lookedFor)) return;
         lookedFor = files;
         var local = files.FindAll(f => FileOf(f).Kind == PathKind.Local);
@@ -182,6 +182,7 @@ sealed partial class ChatView
         // Files were added or taken out meanwhile: that look tells.
         if (!ReferenceEquals(lookedFor, files) || gone.SequenceEqual(missing)) return;
         missing = gone;
+        ShowPictures();
         DrawCards();
     }
 

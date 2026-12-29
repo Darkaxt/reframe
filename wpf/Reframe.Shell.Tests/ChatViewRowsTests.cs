@@ -574,7 +574,7 @@ public class ChatViewRowsTests
             var view = new ChatView(new ChatThread
             {
                 Id = "sends", Drafts = drafts, Conversation = () => now, Status = () => "idle",
-                Send = text =>
+                Send = (text, _) =>
                 {
                     sent.Add(text);
                     return true;

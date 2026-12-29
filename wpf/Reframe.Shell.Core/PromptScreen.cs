@@ -25,17 +25,37 @@ public static class PromptScreen
         return written.Count == 0 || written.Count > 1 && written[0] is { Inverse: true } or { Dim: true } && written.Skip(1).All(c => c.Dim);
     }
 
+    /// <summary>What stands in the prompt, its lines put together without the mark before it: a dim suggestion too. Null when the
+    /// screen shows no prompt.</summary>
+    public static string? TextOf(string snapshot, int rows)
+    {
+        var lines = snapshot.Split("\r\n");
+        var rule = lines.Length - 1;
+        while (rule >= 0 && !IsRule(lines[rule])) rule--;
+        var top = rule - 1;
+        while (top >= 0 && !IsRule(lines[top])) top--;
+        if (top < 0 || top < lines.Length - rows - 1 || top == rule - 1) return null;
+        var text = new System.Text.StringBuilder();
+        for (var n = top + 1; n < rule; n++)
+        {
+            var cells = Cells(lines[n]);
+            if (n == top + 1 && (cells.Count == 0 || cells[0].Char is not ('❯' or '>'))) return null;
+            text.Append(string.Concat(cells.Skip(2).Select(c => c.Char)).TrimEnd());
+        }
+        return text.ToString();
+    }
+
     /// <summary>A rule over or under the prompt; the thread's name or a note may stand in it.</summary>
-    static bool IsRule(string line)
+    internal static bool IsRule(string line)
     {
         var cells = Cells(line);
         return cells.Count > 0 && cells[0].Char == '─' && cells.Count(c => c.Char == '─') >= 10;
     }
 
-    readonly record struct Cell(char Char, bool Dim, bool Inverse);
+    internal readonly record struct Cell(char Char, bool Dim, bool Inverse);
 
     /// <summary>A snapshot line's characters with the attributes that matter here; cells skipped over count as blanks.</summary>
-    static List<Cell> Cells(string line)
+    internal static List<Cell> Cells(string line)
     {
         var cells = new List<Cell>();
         bool dim = false, inverse = false;
@@ -46,7 +66,13 @@ public static class PromptScreen
                 cells.Add(new Cell(line[i], dim, inverse));
                 continue;
             }
-            if (i + 1 >= line.Length || line[i + 1] != '[') continue;
+            if (i + 1 >= line.Length || line[i + 1] != '[')
+            {
+                // A code without parameters, such as ESC > (the keypad's mode, at each snapshot's end): its character is not text.
+                while (i + 1 < line.Length && line[i + 1] is >= ' ' and <= '/') i++;
+                if (i + 1 < line.Length && line[i + 1] != '\u001b') i++;
+                continue;
+            }
             var end = i + 2;
             while (end < line.Length && line[end] is < '@' or > '~') end++;
             if (end >= line.Length) break;

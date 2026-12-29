@@ -15,7 +15,9 @@ namespace Reframe.Shell.Core;
 /// parent (whichever it is then), "sender" for the sender; null for nobody.</param>
 /// <param name="ReportOf">A report passed on for this thread (its last turn): given only while the target is still its
 /// working parent.</param>
-public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null);
+/// <param name="NotBefore">When its thread's provider takes requests again (its limit was reached): not typed in before.</param>
+/// <param name="GoesOn">Reframe's word to go on after that limit: of no use once the thread went on, or ended.</param>
+public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

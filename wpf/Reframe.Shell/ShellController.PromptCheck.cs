@@ -1,0 +1,194 @@
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+/// <summary>Reframe's messages go in a thread's prompt and nowhere else (<see cref="PromptTyper"/>): what is not typed because the client
+/// stands at something else, or because its provider's limit is reached, waits in the thread's queue.</summary>
+sealed partial class ShellController
+{
+    /// <summary>The threads seen at something else than their prompt: when last.</summary>
+    readonly Dictionary<string, DateTimeOffset> elsewhere = [];
+    static readonly TimeSpan LookAgainAfter = TimeSpan.FromMinutes(1);
+
+    PromptTyper TyperOf(string sessionId, HostView view) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider == "gemini");
+
+    /// <summary>Whether a message may be typed into the thread now: null, or what becomes of it. The menu of a reached limit is closed first.</summary>
+    async Task<Typed?> NotNowAsync(string sessionId, string text, bool requeue, PromptTyper typer)
+    {
+        if (Limited(sessionId, text, requeue) is { } limited) return limited;
+        if (await typer.ReadyAsync() is { } why) return NotAtPrompt(sessionId, text, requeue, why);
+        elsewhere.Remove(sessionId);
+        // The refusal can have come meanwhile.
+        return Limited(sessionId, text, requeue);
+    }
+
+    /// <summary>Until the limit of its provider resets, a thread takes only commands.</summary>
+    Typed? Limited(string sessionId, string text, bool requeue)
+    {
+        if (text.StartsWith('/') || turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not { } until) return null;
+        return Kept(sessionId, text, requeue, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
+    }
+
+    Typed NotAtPrompt(string sessionId, string text, bool requeue, string why)
+    {
+        if (!Runs(sessionId)) return requeue ? Typed.No : Typed.Held;
+        if (!elsewhere.ContainsKey(sessionId))
+        {
+            TaskLog($"typing into {sessionId} waits: {why}");
+            if (text != Starting) toasts?.Show(sessionId, $"A message waits: {State.Sessions.GetValueOrDefault(sessionId)?.Name ?? "thread"}", $"It is not typed in, as {why}. Look in its terminal.");
+        }
+        elsewhere[sessionId] = DateTimeOffset.Now;
+        return Kept(sessionId, text, requeue, why);
+    }
+
+    Typed Kept(string sessionId, string text, bool requeue, string why)
+    {
+        if (!requeue) return Typed.Held;
+        if (text.StartsWith('/') || text == Starting || !State.Sessions.TryGetValue(sessionId, out var record)) return Typed.No;
+        QueueNotice(record, text, why);
+        return Typed.Held;
+    }
+
+    /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
+    /// counts as a text of the user's, so that nothing else is typed behind it.</summary>
+    async Task<Typed> NotSeenAsync(string sessionId, string text, bool requeue, PromptTyper typer, bool entered = false)
+    {
+        var clean = await typer.TakeOutAsync();
+        // Without its wait, the client took it after all.
+        if (entered && !submitWaits.ContainsKey(sessionId)) return Typed.Yes;
+        submitWaits.Remove(sessionId);
+        TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
+        if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
+        return Limited(sessionId, text, requeue) ?? NotAtPrompt(sessionId, text, requeue, entered ? "its client does not take what is sent" : "its prompt did not take the text");
+    }
+
+    /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>
+    bool WaitsForClient(PendingRun run, string sessionId)
+    {
+        if (LimitHolds(sessionId) is { } until)
+        {
+            if (run.WaitedFor != "limit") TaskLog($"{run.Task.Id}: waits: its thread's provider takes nothing before {until.LocalDateTime:ddd HH:mm}");
+            run.WaitedFor = "limit";
+            run.WaitingSince = DateTimeOffset.Now;
+            return true;
+        }
+        if (!elsewhere.TryGetValue(sessionId, out var seen) || !Runs(sessionId)) return false;
+        if (!run.Continues && DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit)
+        {
+            Finish(run, false, "its client did not stand at its prompt for 12 hours");
+            return true;
+        }
+        return DateTimeOffset.Now - seen < LookAgainAfter;
+    }
+
+    /// <summary>The thread's client ended, or the thread was closed (a client Reframe starts again is neither).</summary>
+    void ClientGone(string sessionId)
+    {
+        elsewhere.Remove(sessionId);
+        if (!Quitting) WentOn(sessionId);
+    }
+
+    /// <summary>The thread went on by itself or by its user, or has ended: it is not told to.</summary>
+    void WentOn(string sessionId)
+    {
+        foreach (var run in pendingRuns.Values.Where(r => r.GoesOn && !r.Busy && r.Task.TargetThreadId == sessionId).ToList()) pendingRuns.Remove(run.Task.Id);
+        if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId) > 0) SaveHeld();
+    }
+
+    /// <summary>A running thread that waits for its provider's limit to reset; also right after a start of Reframe.</summary>
+    bool GoesOnLater(string sessionId) => Runs(sessionId) && (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not null
+        || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId));
+
+    /// <summary>Until when a thread with something waiting is held by its limit; null when it goes on (<see cref="GeminiTurnErrors.Holds"/>).</summary>
+    DateTimeOffset? LimitHolds(string sessionId)
+    {
+        var (until, ask) = turnErrors.Holds(sessionId, DateTimeOffset.Now);
+        if (ask) _ = AskHostForLimitAsync(sessionId);
+        return until;
+    }
+
+    async Task<bool> AskHostForLimitAsync(string sessionId)
+    {
+        if (Services is not { } services) return false;
+        try
+        {
+            var (usage, _) = await services.QuotaAsync(null);
+            if (Quota.RefusalOf(usage, "antigravity") is not { } refusal) return false;
+            var before = turnErrors.LimitOf(sessionId);
+            // Ended meanwhile (its user had it go on): not begun again.
+            if (before is null && !refusal.Holds) return false;
+            turnErrors.HostSays(sessionId, refusal);
+            if (before is not null && turnErrors.LimitOf(sessionId) is null) TaskLog($"{sessionId}: its provider's limit is over");
+            return refusal.Holds;
+        }
+        catch (Exception e)
+        {
+            TaskLog($"{sessionId}: the host did not tell of its provider's limit: {e.Message}");
+            return false;
+        }
+    }
+
+    /// <summary>Refused for its provider's limit: it goes on after the reset, and the thread that opened it is told so once.</summary>
+    /// <param name="first">Its first prompt still waited: that is what it goes on with.</param>
+    async Task LimitReachedAsync(SessionRecord record, string error, bool first)
+    {
+        var id = record.Id;
+        // At once, so that a stop of Reframe keeps it; the time follows.
+        void GoesOnThen()
+        {
+            if (first || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == id)) return;
+            if (turnErrors.GoOnLater(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), DateTimeOffset.Now) is { } goOn) WakeRun(goOn, resume: false);
+        }
+        turnErrors.Looked(id, DateTimeOffset.Now);
+        GoesOnThen();
+        // The host writes the refusal down beside passing the Stop on.
+        for (var tries = 0; tries < 3; tries++)
+        {
+            await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(1));
+            // It works again, or is gone: nothing to tell.
+            if (Quitting || !Runs(id) || StatusOf(id) == "busy") return;
+            if (await AskHostForLimitAsync(id)) break;
+        }
+        var opener = SidebarDrop.ShownParent(record, State.Sessions);
+        if (turnErrors.LimitedUntil(id, DateTimeOffset.Now) is not { } until)
+        {
+            System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit, without a time ({error})");
+            toasts?.Show(id, $"Usage limit reached: {record.Name}", "When it resets was not told.");
+            if (opener is not null) _ = TypeIntoAsync(opener, GeminiTurnErrors.NoTime(record.Name ?? id, error));
+            return;
+        }
+        System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" was refused for its provider's limit; it goes on at {until.LocalDateTime:ddd HH:mm}");
+        GoesOnThen();
+        toasts?.Show(id, $"Usage limit reached: {record.Name}", $"It goes on by itself at {until.LocalDateTime:ddd HH:mm}.");
+        if (opener is not null) _ = TypeIntoAsync(opener, GeminiTurnErrors.Waits(record.Name ?? id, until));
+    }
+
+    /// <summary>Closes the menu that Gemini's client opens a moment after such a refusal: its first entry, which Enter chooses, opens the
+    /// upgrade page. Not while the user writes in the thread.</summary>
+    async Task CloseLimitMenuAsync(string sessionId)
+    {
+        for (var tries = 0; tries < 20 && !Quitting && Runs(sessionId); tries++)
+        {
+            await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(1));
+            if (await ScreenOfAsync(sessionId) is not var (data, rows) || ClientScreen.Of(data, rows, gemini: true).At != Standing.LimitMenu) continue;
+            using var hold = InputGuard.TakeNow(sessionId, out _);
+            if (hold is null) continue;
+            if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection || !Runs(sessionId)) return;
+            var view = connection.CreateView(sessionId);
+            try
+            {
+                await view.OpenAsync();
+                TaskLog($"{sessionId}: {await TyperOf(sessionId, view).ReadyAsync() ?? "the menu of its reached limit is closed"}");
+            }
+            catch (Exception e)
+            {
+                TaskLog($"{sessionId}: the menu of its reached limit was not closed: {e.Message}");
+            }
+            finally
+            {
+                view.Close();
+            }
+            return;
+        }
+    }
+}

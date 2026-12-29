@@ -181,6 +181,29 @@ public sealed partial class ChatDrafts
         Touch(id);
     }
 
+    /// <summary>Images for the message, after the ones it has. One it has already is not added again.</summary>
+    public void Attach(string id, IEnumerable<string> files)
+    {
+        var had = Of(id).Images;
+        Show(id, [.. had, .. files.Where(f => !had.Contains(f, StringComparer.OrdinalIgnoreCase)).Distinct(StringComparer.OrdinalIgnoreCase)]);
+    }
+
+    /// <summary>Takes an image out of the message.</summary>
+    public void Detach(string id, string file) => Show(id, [.. Of(id).Images.Where(f => f != file)]);
+
+    void Show(string id, List<string> images)
+    {
+        if (images.SequenceEqual(Of(id).Images)) return;
+        var mine = Mine(id);
+        var had = mine.Unsent;
+        mine.Show(images);
+        Told(id, null);
+        if (had || mine.Unsent) Wrote?.Invoke(id);
+    }
+
+    /// <summary>All drafts as text: which files they need can be read from it.</summary>
+    public string Everything() => JsonSerializer.Serialize(drafts.Values);
+
     /// <summary>The conversation the thread is in now: what was recalled from another one leaves the box
     /// (<see cref="ChatDraft.Rebase"/>). True when that changed the draft.</summary>
     public bool In(string id, string conversation)
@@ -209,11 +232,11 @@ public sealed partial class ChatDrafts
     public bool Down(string id, IReadOnlyList<SentMessage> sent, string conversation = "") => Step(id, conversation, d => d.Down(sent));
 
     /// <summary>Puts a text in the box (<see cref="ChatDraft.Put"/>).</summary>
-    public void Put(string id, string text, IReadOnlyList<SentMessage>? sent = null, bool mine = false, string conversation = "")
+    public void Put(string id, string text, IReadOnlyList<SentMessage>? sent = null, bool mine = false, string conversation = "", IReadOnlyList<string>? images = null)
     {
         Step(id, conversation, d =>
         {
-            d.Put(text, mine, sent ?? []);
+            d.Put(text, mine, sent ?? [], images);
             return true;
         });
         if (Of(id).Unsent) Wrote?.Invoke(id);
@@ -222,16 +245,18 @@ public sealed partial class ChatDrafts
     // ---------- sending ----------
 
     /// <summary>A send begins. Nothing may go to the session before <c>Kept</c> says that the message is on the disk.</summary>
-    public (string Id, Task<bool> Kept) Begin(string id, string conversation, string text)
+    /// <param name="typed">The text as it is typed in, when the images go as paths in it.</param>
+    public (string Id, Task<bool> Kept) Begin(string id, string conversation, string text, IReadOnlyList<string>? images = null, string? typed = null)
     {
         var draft = Mine(id);
-        var mine = Sendable(draft.Text) == text;
+        images ??= [];
+        var mine = Sendable(draft.Text) == text && draft.Images.SequenceEqual(images);
         var waiting = new WaitingMessage
         {
-            Id = Guid.NewGuid().ToString("N"), Text = text, Conversation = conversation, At = now(), State = WaitingState.Writing,
+            Id = Guid.NewGuid().ToString("N"), Text = text, Images = [.. images], Typed = typed, Conversation = conversation, At = now(), State = WaitingState.Writing,
             Revision = mine ? draft.Revision : -1, From = mine ? draft.Walk?.Key ?? "" : "",
         };
-        draft.Waiting.RemoveAll(w => w.State == WaitingState.NotWritten && w.Text == text);
+        draft.Waiting.RemoveAll(w => w.State == WaitingState.NotWritten && w.Text == text && w.Images.SequenceEqual(images));
         draft.Waiting.Add(waiting);
         Touch(id);
         var kept = Write(id);
@@ -286,7 +311,7 @@ public sealed partial class ChatDrafts
     {
         if (!drafts.TryGetValue(id, out var draft) || draft.Waiting.Find(w => w.Id == waitingId) is not { } waiting) return;
         draft.Waiting.Remove(waiting);
-        if (putBack && Sendable(draft.Text) != waiting.Text) Put(id, waiting.Text, sent, mine: true, conversation);
+        if (putBack && (Sendable(draft.Text) != waiting.Text || !draft.Images.SequenceEqual(waiting.Images))) Put(id, waiting.Text, sent, mine: true, conversation, waiting.Images);
         else Told(id, null);
     }
 

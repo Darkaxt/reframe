@@ -138,6 +138,8 @@ sealed partial class ShellController
             System.Diagnostics.Trace.WriteLine($"models: restarting {id} on {onto}");
             var started = await RestartAsync(id, "models", onto);
             if (started) change.Applied = change.Reached = true;
+            // Another model can have a limit of its own.
+            if (started) turnErrors.Forget(id);
             else (change.Failed, change.FailedPid) = ("its restart failed", HostSessions.GetValueOrDefault(id)?.Pid ?? 0);
             await ReportModelChangeAsync(change, started ? $"applied: it was restarted on {onto} and resumed its conversation"
                 : $"its client was ended but did not start again on {onto} ({startErrors.GetValueOrDefault(id) ?? "unknown"}); it takes the model when it next starts");

@@ -130,6 +130,7 @@ sealed partial class ShellController
     void Exited(string id)
     {
         endedAt[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        ClientGone(id);
         // A new process starts with an empty prompt, and with its launch model and effort until it reports.
         if (InputGuard.UserWrote(id)) TakenOver(id, "the user wrote in its terminal");
         InputGuard.Forget(id);

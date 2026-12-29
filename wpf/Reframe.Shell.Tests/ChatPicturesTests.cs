@@ -272,7 +272,7 @@ public class ChatPicturesTests
         Assert.Equal(width > 1000, ((FrameworkElement)meters.Element.Parent).ActualWidth > 0);
     });
 
-    static void Save(Visual what, string name, int width, int height)
+    internal static void Save(Visual what, string name, int width, int height)
     {
         if (Environment.GetEnvironmentVariable("REFRAME_PICTURES") is not { Length: > 0 } folder) return;
         Directory.CreateDirectory(folder);

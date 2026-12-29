@@ -38,7 +38,7 @@ sealed partial class ChatView
         void Changed()
         {
             placeholder.Visibility = input.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
-            sendButton.Opacity = input.Text.Trim().Length > 0 ? 1 : 0.35;
+            ShowSendable();
         }
         input.TextChanged += (_, _) =>
         {
@@ -48,7 +48,8 @@ sealed partial class ChatView
         input.SelectionChanged += (_, _) => Edited();
         Changed();
         input.PreviewKeyDown += Pressed;
-        var plus = IconChip("\uE710", "Add files: their paths are put in the message");
+        TakePastes();
+        var plus = IconChip("\uE710", "Add images and files: a file's path is put in the message");
         plus.Click += (_, _) =>
         {
             var dialog = new Microsoft.Win32.OpenFileDialog { Multiselect = true, Title = "Add files to the message" };
@@ -69,7 +70,7 @@ sealed partial class ChatView
         {
             Background = B("boxBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14, 8, 10, 8), Margin = new Thickness(16, 4, 31, 14),
-            Child = new StackPanel { Children = { new Grid { Children = { input, placeholder } }, bar } },
+            Child = new StackPanel { Children = { pictureScroll, new Grid { Children = { input, placeholder } }, bar } },
         };
         input.GotKeyboardFocus += (_, _) => box.BorderBrush = B("border-strongBrush");
         input.LostKeyboardFocus += (_, _) => box.BorderBrush = B("borderBrush");
@@ -112,13 +113,14 @@ sealed partial class ChatView
             input.CaretIndex = Math.Clamp(draft.Caret, 0, input.Text.Length);
         }
         filling = false;
+        ShowPictures();
         FindMissingFiles(false);
         DrawCards();
         if (following && attached) scroll.ScrollToEnd();
     }
 
     /// <summary>Your messages in the loaded part, the newest last (at the end of the conversation; else as they were there).</summary>
-    IReadOnlyList<SentMessage> Sent() => !attached ? sentBefore : [.. ChatDrafts.Yours(model.Items).Select(u => new SentMessage(u.Key, ClientCommand.Parse(u.Text)?.Text ?? PastedText.Plain(u.Text)))];
+    IReadOnlyList<SentMessage> Sent() => !attached ? sentBefore : [.. ChatDrafts.Yours(model.Items).Select(u => SentBefore(u))];
 
     void PutInBox(string text)
     {
@@ -136,13 +138,17 @@ sealed partial class ChatView
         input.CaretIndex = input.Text.Length;
     }
 
-    void AddFiles(IReadOnlyList<string> files)
+    /// <summary>Images go with the message as images, the paths of other files in its text.</summary>
+    internal void AddFiles(IReadOnlyList<string> added)
     {
+        thread.Drafts.Attach(thread.Id, added.Where(ImageFile.Is));
+        input.Focus();
+        List<string> files = [.. added.Where(f => !ImageFile.Is(f))];
+        if (files.Count == 0) return;
         input.SelectedText = string.Join(" ", files.Select(f => f.Contains(' ') ? "\"" + f + "\"" : f)) + " ";
         input.CaretIndex = input.SelectionStart + input.SelectionLength;
         thread.Drafts.Added(thread.Id, files);
         FindMissingFiles(false);
-        input.Focus();
     }
 
     /// <summary>Files, or a picture from a browser, dropped anywhere on the view go in the message.</summary>
@@ -173,16 +179,16 @@ sealed partial class ChatView
     void Send()
     {
         // The thread can have gone on in another conversation since the last look: what is sent is what you saw.
-        var seen = input.Text;
+        var (seen, images) = (input.Text, thread.Drafts.Of(thread.Id).Images.ToList());
         Here();
-        if (input.Text != seen)
+        if (input.Text != seen || !thread.Drafts.Of(thread.Id).Images.SequenceEqual(images))
         {
             Tell(OtherConversation);
             return;
         }
         var text = ChatDrafts.Sendable(input.Text);
-        if (text.Length == 0) return;
-        if (!thread.Send(text))
+        if (text.Length == 0 && images.Count == 0) return;
+        if (!thread.Send(text, images))
         {
             Tell(NotNow);
             return;
@@ -198,9 +204,6 @@ sealed partial class ChatView
         if (e.Key is Key.Up or Key.Down) Here();
         switch (e.Key)
         {
-            case Key.V when Keyboard.Modifiers == ModifierKeys.Control && Clipboard.ContainsImage() && PasteImage() is { } pasted:
-                AddFiles([pasted]);
-                break;
             // Up and Down walk the messages sent before, from the first line and the last line of the box.
             case Key.Up when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == 0 && thread.Drafts.Up(thread.Id, Sent(), thread.Conversation()):
             case Key.Down when plain && input.GetLineIndexFromCharacterIndex(input.CaretIndex) == input.LineCount - 1 && thread.Drafts.Down(thread.Id, Sent(), thread.Conversation()):

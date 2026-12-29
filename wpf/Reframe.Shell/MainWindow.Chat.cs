@@ -98,7 +98,7 @@ public partial class MainWindow
             Model = () => shell.ChatModelOf(sessionId),
             Launch = () => (Record()?.Launch.Model, Record()?.Launch.Effort),
             ChooseModel = (model, effort) => shell.ChooseModel(sessionId, model, effort),
-            Send = text => shell.SendChat(sessionId, text),
+            Send = (text, images) => shell.SendChat(sessionId, text, images),
             Interrupt = () => terminal.WriteInput("\u001b"),
             ShowTerminal = showTerminal,
             Fork = async (uuid, before) =>
