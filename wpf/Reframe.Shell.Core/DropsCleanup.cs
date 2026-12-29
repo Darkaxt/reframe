@@ -1,0 +1,41 @@
+using System.Text.RegularExpressions;
+
+namespace Reframe.Shell.Core;
+
+/// <summary>The clean-up of the files Reframe saved for sessions (<see cref="Drops"/>): each goes once it was not used for
+/// <see cref="KeepFor"/>. What a message of yours that is not sent still needs is marked as used first, and without that nothing goes.</summary>
+public static partial class DropsCleanup
+{
+    /// <summary>Long, as a thread can be sent back to a picture by its path.</summary>
+    public static readonly TimeSpan KeepFor = TimeSpan.FromDays(30);
+
+    // As a path has it on Windows or in WSL, and as JSON writes it.
+    [GeneratedRegex(@"\breframe-drops[\\/]+([A-Za-z0-9-]+)", RegexOptions.IgnoreCase)] private static partial Regex Drop();
+
+    /// <param name="unsent">The messages not sent yet, as texts that name their files.</param>
+    /// <param name="drafts">The folder of the kept drafts: one that could not be read into a box needs its files too.</param>
+    /// <param name="clean">Removes from the folder what is older; how much, or null when it cannot be asked.</param>
+    /// <returns>How much was removed; null when nothing was tried.</returns>
+    public static async Task<int?> RunAsync(IReadOnlyList<string> unsent, string drafts, Func<string, TimeSpan, Task<int?>> clean, string? root = null, DateTime? now = null)
+    {
+        var dir = root ?? Drops.Dir;
+        return await Task.Run(() => Mark(unsent.Concat(Kept(drafts)), dir, now ?? DateTime.UtcNow)) ? await clean(dir, KeepFor) : null;
+    }
+
+    static IEnumerable<string> Kept(string drafts) => Directory.Exists(drafts) ? Directory.EnumerateFiles(drafts).Select(File.ReadAllText) : [];
+
+    static bool Mark(IEnumerable<string> texts, string dir, DateTime now)
+    {
+        try
+        {
+            foreach (var name in texts.SelectMany(t => Drop().Matches(t)).Select(m => m.Groups[1].Value).ToHashSet(StringComparer.OrdinalIgnoreCase))
+                if (Directory.Exists(Path.Combine(dir, name))) Directory.SetLastWriteTimeUtc(Path.Combine(dir, name), now);
+            return true;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Not all of them are marked: another time.
+            return false;
+        }
+    }
+}

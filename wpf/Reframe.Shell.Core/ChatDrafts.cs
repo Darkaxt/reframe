@@ -201,9 +201,8 @@ public sealed partial class ChatDrafts
         if (had || mine.Unsent) Wrote?.Invoke(id);
     }
 
-    /// <summary>The files of all images that a message not sent, or not known to have arrived, needs.</summary>
-    public IReadOnlyList<string> Images => [.. drafts.Values.SelectMany(d => d.Images.Concat(d.Waiting.SelectMany(w => w.Images)).Concat(d.Walk is not { } walk ? []
-        : walk.Aside.Images.Concat(walk.Edits.Values.SelectMany(e => e.Images)).Concat(walk.Puts.Concat(walk.Over.Values).SelectMany(p => p.Images ?? [])))).Distinct(StringComparer.OrdinalIgnoreCase)];
+    /// <summary>All drafts as text: which files they need can be read from it.</summary>
+    public string Everything() => JsonSerializer.Serialize(drafts.Values);
 
     /// <summary>The conversation the thread is in now: what was recalled from another one leaves the box
     /// (<see cref="ChatDraft.Rebase"/>). True when that changed the draft.</summary>

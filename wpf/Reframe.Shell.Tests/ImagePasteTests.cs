@@ -174,21 +174,13 @@ public sealed class ImagePasteTests : IDisposable
     }
 
     [Fact]
-    public void The_same_picture_is_saved_once_and_kept_while_a_draft_needs_it()
+    public void The_same_picture_is_saved_once_and_counts_as_used_again()
     {
         var first = Drops.SaveOnce("picture.png", [1, 2, 3], folder)!;
+        var old = new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc);
+        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(first)!, old);
         Assert.Equal(first, Drops.SaveOnce("picture.png", [1, 2, 3], folder));
         Assert.NotEqual(first, Drops.SaveOnce("picture.png", [1, 2, 4], folder));
-        var (old, now) = (new DateTime(2026, 11, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc));
-        var elsewhere = Path.Combine(Directory.CreateDirectory(Path.Combine(folder, "mine")).FullName, "own.png");
-        File.WriteAllBytes(elsewhere, [1]);
-        File.SetLastWriteTimeUtc(elsewhere, old);
-        File.SetLastWriteTimeUtc(first, old);
-        Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(first)!, old);
-        // A clean-up goes by the folder's age. A file of yours is not touched, a missing one is no error.
-        Drops.Keep([first, Path.Combine(folder, "none", "x.png")], now, folder);
-        Drops.Keep([elsewhere], now, Path.Combine(folder, "drops"));
-        Assert.Equal(now, Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(first)!));
-        Assert.Equal(old, File.GetLastWriteTimeUtc(elsewhere));
+        Assert.True(Directory.GetLastWriteTimeUtc(Path.GetDirectoryName(first)!) > old);
     }
 }

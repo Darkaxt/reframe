@@ -41,14 +41,26 @@ sealed partial class ShellController
         }
     }
 
-    DateTime picturesKept;
+    DateTime nextDropsCleanup;
 
-    /// <summary>Once a day: the pictures that unsent messages need count as used, so that no clean-up by age takes them.</summary>
-    void KeepPictures()
+    /// <summary>After the start and once a day: the files Reframe saved for sessions go once they were not used for a while, but none that
+    /// an unsent message needs (<see cref="DropsCleanup"/>). When it could not be done, again in an hour.</summary>
+    async Task CleanDropsAsync()
     {
-        if (DateTime.UtcNow - picturesKept < TimeSpan.FromDays(1)) return;
-        picturesKept = DateTime.UtcNow;
-        var files = Drafts.Images;
-        if (files.Count > 0) _ = System.Threading.Tasks.Task.Run(() => Drops.Keep(files, DateTime.UtcNow));
+        if (DateTime.UtcNow < nextDropsCleanup || Fixture is not null || !Writable || Services is not { } services) return;
+        nextDropsCleanup = DateTime.UtcNow.AddHours(1);
+        try
+        {
+            string[] unsent = [Drafts.Everything(), .. Held.Select(m => m.Text), .. pendingRuns.Values.Select(RunTextOf), .. firstPrompts.Values.Select(p => p.Text ?? ""),
+                .. State.Sessions.Values.Select(s => s.Launch.InitialPrompt ?? "")];
+            if (await DropsCleanup.RunAsync(unsent, DraftsDir, services.CleanDropsAsync) is not { } removed) return;
+            nextDropsCleanup = DateTime.UtcNow.AddDays(1);
+            if (removed > 0) TaskLog($"dropped and pasted files: removed {removed} not used for {DropsCleanup.KeepFor.TotalDays:0} days");
+        }
+        catch (Exception e)
+        {
+            // A tick started it: nothing may escape into the dispatcher.
+            TaskLog($"dropped and pasted files not cleaned up: {e.Message}");
+        }
     }
 }

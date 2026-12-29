@@ -11,6 +11,7 @@ sealed partial class ShellController
     ChatDrafts? drafts;
     // The kept drafts were read, with the threads known: only then is any written or thrown away.
     bool draftsLoaded;
+    static string DraftsDir => Path.Combine(App.ProfileDir, "drafts");
     DispatcherTimer? draftTimer;
     readonly HashSet<string> marked = [];
     // How each thread's transcript was when it was last looked at for a sent message.
@@ -23,7 +24,7 @@ sealed partial class ShellController
         {
             if (drafts is not null) return drafts;
             // A capture, or a state that could not be read: the drafts live in memory alone.
-            drafts = new ChatDrafts(Path.Combine(App.ProfileDir, "drafts"), write: (file, text) =>
+            drafts = new ChatDrafts(DraftsDir, write: (file, text) =>
             {
                 if (draftsLoaded) ChatDrafts.WriteFile(file, text);
             }, log: TaskLog, post: tell => Ui.BeginInvoke(tell));
@@ -79,7 +80,7 @@ sealed partial class ShellController
         RetireDrafts();
         foreach (var id in Drafts.Ids.Where(Drafts.AnyWaiting).ToList()) _ = ConfirmChatAsync(id);
         Drafts.Expire();
-        KeepPictures();
+        _ = CleanDropsAsync();
     }
 
     // ---------- sending ----------

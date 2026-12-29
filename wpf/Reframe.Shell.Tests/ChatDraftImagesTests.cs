@@ -47,7 +47,7 @@ public sealed class ChatDraftImagesTests : IDisposable
         Assert.Equal(1, wrote);
         drafts = Restarted(drafts);
         Assert.Equal([Two, One], drafts.Of("a").Images);
-        Assert.Equal([Two, One], drafts.Images);
+        Assert.All([One, Two], f => Assert.Contains(Path.GetFileName(f), drafts.Everything()));
         drafts.Detach("a", Two);
         Assert.Equal([One], drafts.Of("a").Images);
         drafts.Detach("a", One);
@@ -118,7 +118,7 @@ public sealed class ChatDraftImagesTests : IDisposable
         var id = drafts.Begin("a", "c", "Look.", [One]).Id;
         drafts.End("a", id, SendOutcome.Uncertain, "broke");
         Assert.True(drafts.Of("a").Text == "" && drafts.Of("a").Images.Count == 0);
-        Assert.Equal([One], drafts.Images);
+        Assert.Contains(Path.GetFileName(One), drafts.Everything());
         drafts.Edit("a", "Something else", 0);
         drafts = Restarted(drafts);
         drafts.Settle("a", id, putBack: true);

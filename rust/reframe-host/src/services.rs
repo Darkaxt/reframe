@@ -29,7 +29,7 @@ pub const SERVICES: [(&str, u32); 10] = [
     ("launch", 5),
     ("state", 1),
     ("overview", 2),
-    ("cleanup", 1),
+    ("cleanup", 2),
     ("wsl", 2),
     ("history", 1),
     ("commits", 1),

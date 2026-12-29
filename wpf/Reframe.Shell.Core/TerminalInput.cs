@@ -163,7 +163,8 @@ public sealed class TerminalModes
 }
 
 /// <summary>A file for a session (a drop that exists only in memory, the clipboard's image), saved under reframe's drops
-/// folder (%TEMP%\reframe-drops\&lt;uuid&gt;\name, as src/main/app.ts saveDroppedFile; the host's cleanup removes old ones).</summary>
+/// folder (%TEMP%\reframe-drops\&lt;uuid&gt;\name, as src/main/app.ts saveDroppedFile). Removed
+/// once unused for 30 days (<see cref="DropsCleanup"/>).</summary>
 public static class Drops
 {
     public const long MaxBytes = 200L * 1024 * 1024;
@@ -194,24 +195,8 @@ public static class Drops
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, SafeName(name));
         if (!File.Exists(file) || new FileInfo(file).Length != data.LongLength) File.WriteAllBytes(file, data);
+        // Used again: its age starts anew.
+        else Directory.SetLastWriteTimeUtc(dir, DateTime.UtcNow);
         return file;
-    }
-
-    /// <summary>Marks the files among <paramref name="files"/> that were saved here as used now: a clean-up goes by age, and a
-    /// message not sent yet can wait longer than that.</summary>
-    public static void Keep(IEnumerable<string> files, DateTime now, string? root = null)
-    {
-        var dir = Path.GetFullPath(root ?? Dir) + Path.DirectorySeparatorChar;
-        foreach (var file in files)
-            try
-            {
-                if (!Path.GetFullPath(file).StartsWith(dir, StringComparison.OrdinalIgnoreCase) || !File.Exists(file)) continue;
-                File.SetLastWriteTimeUtc(file, now);
-                Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(file)!, now);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
-            {
-                // In use, or no path: the next time.
-            }
     }
 }
