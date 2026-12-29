@@ -23,8 +23,9 @@ by". The edit tools' hooks are no basis: in the day this was measured, the manag
   replaces, patch id, thread, its name, role, opener, provider and conversation, whether an inner agent ran the command,
   and added and deleted lines per class. Thread, role and opener are copied in at that moment, so the record outlives the thread.
 - **W2** A commit counts for a thread only when its command named the checkout, or ran in it, and was running at that time.
-  With two threads that fit, both are stored as candidates and the commit is "not known". It is also not known when made
-  outside Reframe. Nothing is ever taken from commit names, authors or messages.
+  With two threads that fit, the one whose command names a git operation that commits (commit, merge, pull, cherry-pick, rebase, revert,
+  am) made it, when no other's does: a command that only waits or reads in the checkout must not hide who committed. Otherwise all are
+  stored as candidates and the commit is "not known". It is also not known when made outside Reframe. Nothing is ever taken from commit names, authors or messages.
 - **W3** Own lines: for a commit its diff; for a merge only what differs from the automatic merge (`--remerge-diff`); for an
   amend the difference from the commit it replaces; none for a fast-forward. A cherry-pick or rebase is a copy and
   keeps the thread of its source. A squash merge is marked as such and counts for nobody as own work.
