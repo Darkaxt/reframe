@@ -113,7 +113,7 @@ public class ProviderSignInTests
         var hold = new SignInHold();
         hold.Refused(now, certain: true);
 
-        Assert.Null(hold.ExpiresAt);
+        Assert.Null(hold.ExpiresAt(now));
         var elevenMinutesLater = now + TimeSpan.FromMinutes(11);
         Assert.True(hold.Holds(elevenMinutesLater));
         Assert.True(ProviderSignIn.Simple("anthropic", hold.Holds(elevenMinutesLater) ? false : null, false, true).ShowsButton);
@@ -133,7 +133,7 @@ public class ProviderSignInTests
         var confirmedOut = new SignInHold();
         confirmedOut.Refused(now);
         confirmedOut.Checked(false, now);
-        Assert.Null(confirmedOut.ExpiresAt);
+        Assert.Null(confirmedOut.ExpiresAt(now));
         Assert.True(confirmedOut.Holds(elevenMinutesLater));
         confirmedOut.Over();
         Assert.False(confirmedOut.Holds(elevenMinutesLater));
@@ -141,7 +141,7 @@ public class ProviderSignInTests
         // 2. agy login --status gives no answer: holds for 10 minutes, then expires.
         var noAnswer = new SignInHold();
         noAnswer.Refused(now);
-        Assert.Equal(now + SignInHold.Doubt, noAnswer.ExpiresAt);
+        Assert.Equal(now + SignInHold.Doubt, noAnswer.ExpiresAt(now));
         Assert.True(noAnswer.Holds(now + TimeSpan.FromMinutes(9)));
         Assert.False(noAnswer.Holds(elevenMinutesLater));
 
@@ -149,9 +149,40 @@ public class ProviderSignInTests
         var saysIn = new SignInHold();
         saysIn.Refused(now);
         saysIn.Checked(true, now);
-        Assert.Equal(now + SignInHold.Doubt, saysIn.ExpiresAt);
+        Assert.Equal(now + SignInHold.Doubt, saysIn.ExpiresAt(now));
         Assert.True(saysIn.Holds(now + TimeSpan.FromMinutes(9)));
         Assert.False(saysIn.Holds(elevenMinutesLater));
+    }
+
+    [Fact]
+    public void Hold_expiry_fires_once_and_orders_multiple_holds()
+    {
+        var now = DateTimeOffset.UtcNow;
+        var first = new SignInHold();
+        var second = new SignInHold();
+        var certain = new SignInHold();
+
+        first.Refused(now);
+        second.Refused(now + TimeSpan.FromMinutes(2));
+        certain.Refused(now, certain: true);
+
+        // Certain hold gives no expiry; earliest among first and second is first's end.
+        Assert.Null(SignInHold.NextExpiry(now, certain));
+        var firstEnd = now + SignInHold.Doubt;
+        var secondEnd = now + TimeSpan.FromMinutes(2) + SignInHold.Doubt;
+        Assert.Equal(firstEnd, SignInHold.NextExpiry(now, first, second, certain));
+
+        // At firstEnd: first expires exactly once, then NextExpiry moves on to secondEnd.
+        Assert.True(first.Expire(firstEnd));
+        Assert.False(first.Expire(firstEnd));
+        Assert.False(second.Expire(firstEnd));
+        Assert.Equal(secondEnd, SignInHold.NextExpiry(firstEnd, first, second, certain));
+
+        // At secondEnd: second expires exactly once, then no further expiry is scheduled.
+        Assert.True(second.Expire(secondEnd));
+        Assert.False(second.Expire(secondEnd));
+        Assert.Null(SignInHold.NextExpiry(secondEnd, first, second, certain));
+        Assert.False(certain.Expire(secondEnd));
     }
 
     [Theory]

@@ -57,6 +57,7 @@ sealed partial class ShellController
         proxyTimer?.Stop();
         proxyTimer = null;
         StopLoginWatch();
+        StopSignInHoldExpiry();
     }
 
     static Uri? ProxyUrl() => ProxyUrl(out _);

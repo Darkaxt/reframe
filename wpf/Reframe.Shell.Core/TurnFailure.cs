@@ -55,9 +55,26 @@ public sealed class SignInHold
 
     public bool Holds(DateTimeOffset now) => lostAt is { } at && (seenOut || now - at < Doubt);
 
-    /// <summary>When a temporary hold (not yet confirmed signed out) expires on its own, or null when it holds until
-    /// cleared or is not held.</summary>
-    public DateTimeOffset? ExpiresAt => lostAt is { } at && !seenOut ? at + Doubt : null;
+    /// <summary>When a temporary hold (not yet confirmed signed out) expires on its own, or null when it is not held,
+    /// has already run out, or holds until cleared.</summary>
+    public DateTimeOffset? ExpiresAt(DateTimeOffset now) => lostAt is { } at && !seenOut && now - at < Doubt ? at + Doubt : null;
+
+    /// <summary>Ends a temporary hold whose <see cref="Doubt"/> has passed; returns true only when it actually ended.</summary>
+    public bool Expire(DateTimeOffset now)
+    {
+        if (lostAt is not { } at || seenOut || now - at < Doubt) return false;
+        Over();
+        return true;
+    }
+
+    /// <summary>The earliest upcoming temporary expiry among <paramref name="holds"/> at <paramref name="now"/>, or null.</summary>
+    public static DateTimeOffset? NextExpiry(DateTimeOffset now, params SignInHold[] holds)
+    {
+        DateTimeOffset? earliest = null;
+        foreach (var hold in holds)
+            if (hold.ExpiresAt(now) is { } at && (earliest is null || at < earliest)) earliest = at;
+        return earliest;
+    }
 
     /// <summary>A thread's turn was refused for it. When <paramref name="certain"/> is true (no separate status check
     /// follows), the hold stays until a turn ends well or sign-in succeeds.</summary>

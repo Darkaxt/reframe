@@ -180,6 +180,10 @@ sealed partial class ShellController
     {
         loginHistoryWatcher?.Dispose();
         loginHistoryWatcher = null;
+    }
+
+    void StopSignInHoldExpiry()
+    {
         signInHoldExpiryTimer?.Stop();
         signInHoldExpiryTimer = null;
     }
@@ -188,33 +192,29 @@ sealed partial class ShellController
     /// UI redraws and the /login watcher stops as soon as the hold runs out.</summary>
     void ScheduleSignInHoldExpiry()
     {
-        signInHoldExpiryTimer?.Stop();
-        signInHoldExpiryTimer = null;
+        StopSignInHoldExpiry();
         if (Fixture is not null) return;
-        var next = EarliestExpiry(signInHold.ExpiresAt, geminiSignInHold.ExpiresAt);
-        if (next is not { } at) return;
-        var delay = at - DateTimeOffset.Now;
+        var now = DateTimeOffset.Now;
+        if (SignInHold.NextExpiry(now, signInHold, geminiSignInHold) is not { } at) return;
+        var delay = at - now;
         if (delay < TimeSpan.FromMilliseconds(50)) delay = TimeSpan.FromMilliseconds(50);
         var timer = new DispatcherTimer { Interval = delay };
         timer.Tick += (_, _) =>
         {
             timer.Stop();
             if (ReferenceEquals(signInHoldExpiryTimer, timer)) signInHoldExpiryTimer = null;
-            SyncLoginWatch();
-            ProxyChanged?.Invoke();
+            var tickNow = DateTimeOffset.Now;
+            var changed = signInHold.Expire(tickNow) | geminiSignInHold.Expire(tickNow);
+            if (changed)
+            {
+                SyncLoginWatch();
+                ProxyChanged?.Invoke();
+            }
             ScheduleSignInHoldExpiry();
         };
         signInHoldExpiryTimer = timer;
         timer.Start();
     }
-
-    static DateTimeOffset? EarliestExpiry(DateTimeOffset? a, DateTimeOffset? b) => (a, b) switch
-    {
-        ({ } x, { } y) => x <= y ? x : y,
-        ({ } x, null) => x,
-        (null, { } y) => y,
-        _ => null,
-    };
 
     /// <summary>Runs on the UI thread (single owner of <see cref="loginHistoryOffset"/> and <see cref="State"/>),
     /// while the file read itself runs off the UI thread.</summary>
