@@ -4,7 +4,8 @@ using System.Text.Json.Nodes;
 namespace Reframe.Shell.Core;
 
 /// <summary>One chat's outcome in a selected-chats batch (ChatBatchResult's results).</summary>
-public sealed record ChatBatchEntry(string Id, string Label, string Status, string? Detail = null);
+/// <param name="Failure">Why it could not be done; null for one done, or left alone on purpose.</param>
+public sealed record ChatBatchEntry(string Id, string Label, string Status, string? Detail = null, RetireFailure? Failure = null);
 
 /// <summary>A chat a history job is about: its record (adopted for a found chat) and its chat key.</summary>
 public sealed record ChatTarget(SessionRecord Record, string Key);
@@ -28,6 +29,7 @@ public static class ChatHistory
 {
     public const string Busy = "A history operation is already running.";
     public const string EndFirst = "End this chat before changing its provider or history.";
+    public const string InWsl = "This chat belongs to Claude Code in a WSL distribution: Reframe cannot archive, delete or change it.";
     public const string EndNativeFirst = "End the native Windows chat before changing it.";
 
     /// <summary>modelForProviderChange (src/shared/providers.ts): the model is kept only on the same route.</summary>
@@ -157,6 +159,15 @@ public static class ChatHistory
 
     /// <summary>A result's line in the report: label: status — detail.</summary>
     public static string Line(ChatBatchEntry entry) => $"{entry.Label}: {entry.Status}{(string.IsNullOrEmpty(entry.Detail) ? "" : $" — {entry.Detail}")}";
+
+    /// <summary>What the thread that asked (close_thread) is told of an archive or delete: how many went, and why each other did not.</summary>
+    public static string CloseOutcome(string operation, IReadOnlyList<ChatBatchEntry> results)
+    {
+        var verb = operation == "archive" ? "archived" : "deleted";
+        var kept = results.Where(r => r.Status != "completed").ToList();
+        return $"{verb} {results.Count - kept.Count} thread(s)"
+            + (kept.Count == 0 ? "" : $"; not {verb}: " + string.Join("; ", kept.GroupBy(r => r.Detail).Select(g => string.Join(", ", g.Select(r => $"\"{r.Label}\"")) + $": {g.Key}")));
+    }
 
     /// <summary>Whether Claude wrote anything for the session that the history helper would plan (hasClaudeHistory).</summary>
     public static bool HasClaudeHistory(string home, string id)
