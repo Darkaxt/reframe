@@ -16,7 +16,7 @@ public sealed partial class ChatDrafts
         var records = new List<Record>();
         foreach (var said in Yours(items))
             if (said.Uuid is { } key && Time(said.Timestamp) is { } at)
-                records.Add(new Record(key, at, said.Images.Count == 0 ? said.Text : string.Join('\n', said.Text.Split('\n').Where(l => l != "[image]")), said.Images.Count));
+                records.Add(new Record(key, at, said.UserText, said.Images.Count));
         return records;
     }
 
@@ -25,7 +25,7 @@ public sealed partial class ChatDrafts
 
     /// <summary>The messages of a conversation that you wrote.</summary>
     public static IEnumerable<UserMessageItem> Yours(IEnumerable<ChatItem> items) =>
-        items.OfType<UserMessageItem>().Where(u => TranscriptIndex.IsMine(u.Text) && ClientCommand.Parse(u.Text) is null or { Kind: ClientCommand.What.Typed });
+        items.OfType<UserMessageItem>().Where(u => TranscriptIndex.IsMine(u) && ClientCommand.Parse(u.UserText) is null or { Kind: ClientCommand.What.Typed });
 
     /// <summary>Confirms the waiting messages the conversation's records show, each record at most one: the oldest record with the
     /// text and a time not before the send is the oldest waiting message's. What the client has in its queue since the send waits on.</summary>

@@ -204,8 +204,8 @@ sealed partial class ChatView
             if (injected.Body.Length == 0) return Line("↩ " + injected.Title);
             return Injected(column, user, injected);
         }
-        var command = ClientCommand.Parse(user.Text);
-        var text = command?.Text ?? ImageMarks.Words(user.Text, user.Images.Count);
+        var command = ClientCommand.Parse(user.UserText);
+        var text = command?.Text ?? ImageMarks.StripMarks(user.UserText, user.Images.Count);
         var inner = new StackPanel();
         foreach (var picture in user.Images) inner.Children.Add(PictureOf(picture, 260, "Picture in your message"));
         var plain = command is not null ? text : PastedText.Plain(text);
