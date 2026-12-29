@@ -59,14 +59,25 @@ public class CommitShareTests
     [Fact]
     public void SidebarView_adds_sentence_for_live_and_ended_managers_and_skips_missing()
     {
-        var live = new SidebarItem(ListItemKind.App, "s-live", "c-live", "Manager live", @"C:\work\proj", "idle",
-            "w1", 1, 1_700_000_000_000, 0, "claude", false, null, null, false, null, null, null);
-        var ended = new SidebarItem(ListItemKind.App, "s-ended", "c-ended", "Manager ended", @"C:\work\proj", "ended",
-            null, null, 1_700_000_000_000, 0, "claude", false, null, null, false, null, null, null);
-        var plain = new SidebarItem(ListItemKind.App, "s-plain", "c-plain", "Worker", @"C:\work\proj", "idle",
-            "w1", 1, 1_700_000_000_000, 0, "claude", false, null, null, false, null, null, null);
+        var live = new ListItem
+        {
+            Kind = ListItemKind.App, Id = "s-live", ClaudeSessionId = "c-live", Label = "Manager live",
+            Cwd = @"C:\work\proj", Status = "idle", WindowId = "w1", WindowNumber = 1,
+            LastActiveAt = 1_700_000_000_000, Provider = "claude",
+        };
+        var ended = new ListItem
+        {
+            Kind = ListItemKind.App, Id = "s-ended", ClaudeSessionId = "c-ended", Label = "Manager ended",
+            Cwd = @"C:\work\proj", Status = "ended", LastActiveAt = 1_700_000_000_000, Provider = "claude",
+        };
+        var plain = new ListItem
+        {
+            Kind = ListItemKind.App, Id = "s-plain", ClaudeSessionId = "c-plain", Label = "Worker",
+            Cwd = @"C:\work\proj", Status = "idle", WindowId = "w1", WindowNumber = 1,
+            LastActiveAt = 1_700_000_000_000, Provider = "claude",
+        };
 
-        var list = new SessionList([live, ended, plain], [], [], [], [], [], false, [], []);
+        var list = new SessionList { App = [live, ended, plain] };
         var shares = new Dictionary<string, ManagerCommitShare>
         {
             ["s-live"] = new("s-live", new(74, 32), new(8077, 3415)),
