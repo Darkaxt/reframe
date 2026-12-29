@@ -13,6 +13,7 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::hook_post::{decode_uri_component, post};
+use crate::host_log;
 
 /// The hook event that tells reframe of a page that was not opened: `{ url, page }`.
 pub const SALES_PAGE_EVENT: &str = "SalesPage";
@@ -74,17 +75,44 @@ pub fn asked_for(arguments: &str) -> Option<SalesPage> {
     Some(SalesPage { address, page })
 }
 
-/// Tells reframe of it, through the hook server that `file` names; whether it was taken.
-pub fn tell(file: &Path, asked: &SalesPage) -> bool {
-    let Ok(text) = fs::read_to_string(file) else {
+/// Whether a rundll32 with these arguments would open a sales page and reframe was told of it instead, through the hook
+/// server that `file` names. A sales page it could not be told of leaves a line in the host's log: the page opens.
+pub fn told(arguments: &str, file: &Path) -> bool {
+    let Some(asked) = asked_for(arguments) else {
         return false;
     };
+    let Err(why) = tell(file, &asked) else {
+        return true;
+    };
+    // The file is `<profile>\hooks\<session id>-pages.txt`, the log in `<profile>\ptyhost`. Never the page itself: its
+    // address can name the account.
+    if let Some(profile) = file.parent().and_then(Path::parent) {
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let thread = name.strip_suffix("-pages.txt").unwrap_or_default();
+        let details = json!({ "sessionId": thread, "reason": why });
+        host_log::append(
+            &profile.join("ptyhost"),
+            std::process::id(),
+            "sales page opened",
+            details,
+        );
+    }
+    false
+}
+
+/// Tells reframe of the page, or why it could not be told: in a few words, without the page or the file.
+fn tell(file: &Path, asked: &SalesPage) -> Result<(), String> {
+    let text = fs::read_to_string(file).map_err(|e| format!("the gate's file cannot be read: {}", e.kind()))?;
     let mut lines = text.lines();
     let (Some(url), Some(token)) = (lines.next(), lines.next()) else {
-        return false;
+        return Err("the gate's file is incomplete".into());
     };
     let body = json!({ "url": asked.address, "page": asked.page }).to_string();
-    post(url, token, body.as_bytes()).unwrap_or(false)
+    match post(url, token, body.as_bytes()) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("Reframe did not take it".into()),
+        Err(e) => Err(format!("Reframe cannot be reached: {}", e.kind())),
+    }
 }
 
 /// The address in `url.dll,FileProtocolHandler <address>` or `url,OpenURL <address>`, quoted or not.
@@ -148,6 +176,8 @@ fn without_account(path: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use std::io::{Read, Write};
+
     use super::*;
     use crate::testdir::TestDir;
 
@@ -230,20 +260,59 @@ mod tests {
         }
     }
 
-    /// Nobody to tell: the caller opens the page as before.
+    /// Nobody to tell: the caller opens the page as before, and the log says why, without the page.
     #[test]
     fn a_page_nobody_can_be_told_of_is_not_taken() {
         let dir = TestDir::new();
-        let asked = asked_for("url,OpenURL https://claude.ai/upgrade").unwrap();
-        assert!(!tell(&dir.path().join("none.txt"), &asked));
-        assert!(!tell(
-            &dir.write("half.txt", "http://127.0.0.1:1/hook/s/SalesPage"),
-            &asked
-        ));
+        let (hooks, logs) = (dir.path().join("hooks"), dir.path().join("ptyhost"));
+        fs::create_dir_all(&hooks).unwrap();
+        fs::create_dir_all(&logs).unwrap();
+        let file = hooks.join("s1-pages.txt");
+        let sold = "url,OpenURL https://claude.ai/upgrade?email=sam%40example.com";
+        let opened = |arguments: &str| {
+            assert!(!told(arguments, &file));
+            let log = fs::read_to_string(logs.join("host.log")).unwrap_or_default();
+            let _ = fs::remove_file(logs.join("host.log"));
+            assert!(
+                !log.contains("claude.ai") && !log.contains("sam") && !log.contains("tok"),
+                "{log}"
+            );
+            log
+        };
+        let reason = |log: String| {
+            assert_eq!(log.lines().count(), 1, "{log}");
+            let line: serde_json::Value = serde_json::from_str(&log).unwrap();
+            assert_eq!(line["message"], "sales page opened");
+            assert_eq!(line["sessionId"], "s1");
+            line["reason"].as_str().unwrap().to_owned()
+        };
+        assert!(reason(opened(sold)).starts_with("the gate's file cannot be read: "));
+        fs::write(&file, "http://127.0.0.1:1/hook/s/SalesPage").unwrap();
+        assert_eq!(reason(opened(sold)), "the gate's file is incomplete");
         let gone = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = gone.local_addr().unwrap().port();
         drop(gone);
-        let file = dir.write("gone.txt", format!("http://127.0.0.1:{port}/hook/s/SalesPage\ntok\n"));
-        assert!(!tell(&file, &asked));
+        fs::write(&file, format!("http://127.0.0.1:{port}/hook/s/SalesPage\ntok\n")).unwrap();
+        assert!(reason(opened(sold)).starts_with("Reframe cannot be reached: "));
+        // Another host's token: its hook server answers, but not with a 200.
+        let refusing = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = refusing.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = refusing.accept().unwrap();
+            let mut seen = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !seen.ends_with(b"}") {
+                let n = stream.read(&mut chunk).unwrap();
+                seen.extend_from_slice(&chunk[..n]);
+            }
+            stream
+                .write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 0\r\n\r\n")
+                .unwrap();
+        });
+        fs::write(&file, format!("http://127.0.0.1:{port}/hook/s/SalesPage\ntok\n")).unwrap();
+        assert_eq!(reason(opened(sold)), "Reframe did not take it");
+        server.join().unwrap();
+        // An ordinary link is not logged.
+        assert_eq!(opened("url,OpenURL https://claude.ai/settings/usage"), "");
     }
 }
