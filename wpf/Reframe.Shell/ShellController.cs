@@ -270,7 +270,7 @@ sealed partial class ShellController
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
             // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
-            if (changed.Status != "idle" && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
+            if (!AtPrompt(changed.Status) && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
             // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
             // conversation, only one that is there and was not started by another conversation takes its place.
