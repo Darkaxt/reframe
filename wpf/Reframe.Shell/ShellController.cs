@@ -293,8 +293,6 @@ sealed partial class ShellController
             MessageFilesStatusChanged(changed.SessionId);
             FirstPromptStatusChanged(changed.SessionId);
             BackgroundStatusChanged(changed.SessionId);
-            PromptStatusChanged(changed.SessionId, before?.Status, changed.Status);
-            PauseStatusChanged(changed.SessionId);
             WakeupStatusChanged(changed.SessionId);
             _ = ConfirmChatAsync(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);

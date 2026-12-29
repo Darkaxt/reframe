@@ -93,13 +93,16 @@ public class InputGuardTests
             Assert.DoesNotContain(id, InputGuard.SentSince(t + TimeSpan.FromSeconds(1)));
             // What these keys leave in the prompt is not known: the history (Up; Up and Down), a deletion of all, of nothing
             // or of what is before the cursor, an image, and a prompt from before the shell's restart.
-            string[] keys = ["\u001b[A", "\u001b[A\u001b[B", "x\u007f", "x\u001b[3~", "go\u001b[D\u0015", PasteText.ImagePasteKey(windows: true)];
+            string[] keys = ["\u001b[A", "\u001b[A\u001b[B", "x\u007f", "x\u007f\u001b[3~", "go\u001b[D\u0015", PasteText.ImagePasteKey(windows: true)];
             foreach (var key in keys) InputGuard.NoteUser(id, key + "\r", t);
             Assert.Equal((2, keys.Length), (sent, maybe));
             Assert.Contains(id, InputGuard.SentSince(t));
             InputGuard.Restore(id);
             InputGuard.NoteUser(id, "\r", t);
             Assert.Equal((2, keys.Length + 1), (sent, maybe));
+            // A typing error corrected at the end, with text left: sent for certain.
+            InputGuard.NoteUser(id, "go om\u007fn\r", t);
+            Assert.Equal((3, keys.Length + 1), (sent, maybe));
         }
         finally
         {
@@ -437,7 +440,7 @@ public class InputGuardTests
     [InlineData("\u001b[A\u007f\r", true)]                 // an old prompt: what it ends in is not known
     [InlineData("one\\\rtwo\r", true)]
     [InlineData("one\\x\u001b[D\u001b[3~\r", false)]     // Left, Delete: the backslash is before the cursor
-    [InlineData("C:\\x\\y\u001b[D\u001b[Dz\r", false)]     // a path edited in the middle: only the turn tells
+    [InlineData("C:\\x\\y\u001b[D\u001b[Dz\r", false)]     // a path edited in the middle
     [InlineData("one\\\u001b\u001b\r", false)]           // Esc twice may have cleared it
     [InlineData("one two\u001b[D\u001b[D\u001b[3~x\r", true)] // never a backslash
     [InlineData("one two\u0017\u001b[H\u007f\r", true)]
@@ -464,87 +467,64 @@ public class InputGuardTests
         InputGuard.ForgetSent("b2");
     }
 
+    /// <summary>Left, Delete: the backslash is at the end again, so Enter adds a line to the client's prompt.</summary>
+    const string Uncertain = "one\\x\u001b[D\u001b[3~\r";
+
     [Fact]
-    public void An_Enter_that_may_have_added_a_line_sent_the_prompt_when_the_turn_starts()
+    public async Task An_uncertain_Enter_leaves_the_prompt_the_users_until_it_is_seen_empty_for_that_key()
     {
-        const string edited = "C:\\x\\y\u001b[D\u001b[Dz\r";
-        var maybe = 0;
-        void Maybe(string id) { if (id == "o1") maybe++; }
-        InputGuard.MaybeSent += Maybe;
+        const string id = "o1";
         try
         {
             var at = DateTimeOffset.Now;
-            bool Freed(string keys, Action? between = null, double seconds = 1)
-            {
-                InputGuard.NoteUser("o1", keys, at);
-                between?.Invoke();
-                Assert.Contains("o1", InputGuard.Unsent());
-                var freed = InputGuard.TurnStarted("o1", at.AddSeconds(seconds));
-                Assert.Equal(!freed, InputGuard.Unsent().Contains("o1"));
-                InputGuard.Forget("o1");
-                return freed;
-            }
-            Assert.True(Freed(edited));
-            Assert.Equal(1, maybe);
-            // Enter coming up, in the console's own form, is no key after it; the terminal's report neither.
-            Assert.True(Freed(edited, () => InputGuard.NoteUser("o1", "\u001b[13;28;13;0;0;1_\u001b[I", at)));
-            Assert.False(Freed(edited, () => InputGuard.NoteUser("o1", "n", at)));
-            Assert.False(Freed(edited, () => InputGuard.NoTurnStarted("o1")));
-            Assert.False(Freed(edited, seconds: 60));
-            // A line added for certain, and a prompt being written.
-            Assert.False(Freed("one\\\r"));
-            Assert.False(Freed("one"));
+            InputGuard.NoteUser(id, Uncertain, at);
+            // Its thread goes from idle to busy by a job of its own or by Reframe's message: nothing here says that the prompt was sent.
+            using (InputGuard.Hold(id)) Assert.Contains(id, InputGuard.Unsent());
+            Assert.True(InputGuard.UserOwns(id, at + TimeSpan.FromHours(1)));
+            Assert.Null(InputGuard.TakeNow(id, out var why));
+            Assert.Equal(InputGuard.Blocked.Unsent, why);
+            Assert.DoesNotContain(id, InputGuard.Awaited());
+            var next = InputGuard.TakeAsync(id);
+            Assert.False(next.IsCompleted);
+            Assert.Contains(id, InputGuard.Awaited());
+            // Seen empty before a newer key: not this prompt.
+            InputGuard.NoteUser(id, "\u001b[C", at.AddSeconds(1));
+            Assert.False(InputGuard.ReleaseDraft(id, at));
+            Assert.False(next.IsCompleted);
+            Assert.True(InputGuard.ReleaseDraft(id, InputGuard.LastUserKey(id)));
+            using (await next.WaitAsync(TimeSpan.FromSeconds(10))) Assert.DoesNotContain(id, InputGuard.Awaited());
         }
         finally
         {
-            InputGuard.MaybeSent -= Maybe;
-            InputGuard.Forget("o1");
-            InputGuard.ForgetSent("o1");
+            InputGuard.Forget(id);
+            InputGuard.ForgetSent(id);
         }
     }
 
     [Fact]
-    public void A_turn_that_Reframes_own_message_starts_does_not_free_what_the_user_typed()
+    public void A_screen_seen_before_the_keys_that_waited_reached_it_frees_nothing()
     {
-        const string line = "one\\x\u001b[D\u001b[3~\r";
-        void Kept(string id)
-        {
-            Assert.False(InputGuard.TurnStarted(id));
-            Assert.Null(InputGuard.TakeNow(id, out var why));
-            Assert.Equal(InputGuard.Blocked.Unsent, why);
-        }
+        const string id = "o2";
         try
         {
-            // Typed while Reframe types: it waits behind that message.
-            using (InputGuard.TakeNow("h1", out _))
+            var at = DateTimeOffset.Now.AddMinutes(-1);
+            using (InputGuard.TakeNow(id, out _))
             {
-                InputGuard.NoteUser("h1", line);
-                Assert.False(InputGuard.TurnStarted("h1"));
+                InputGuard.NoteUser(id, Uncertain, at);
+                Assert.True(InputGuard.Defer(id, () => Task.CompletedTask));
+                // Empty on screen: Reframe's message was sent, and the user's keys are not in yet.
+                Assert.False(InputGuard.ReleaseDraft(id, at));
             }
-            Kept("h1");
-            // Typed just after it, before the message's turn started.
-            InputGuard.TakeNow("h2", out _)!.Dispose();
-            InputGuard.NoteUser("h2", line);
-            Kept("h2");
-            // Typed just before Reframe takes the session.
-            InputGuard.NoteUser("h3", line);
-            using (InputGuard.Hold("h3")) Assert.False(InputGuard.TurnStarted("h3"));
-            Kept("h3");
-            // Long after Reframe typed, and with a new process, the turn is the user's again.
-            InputGuard.NoteUser("h2", line, DateTimeOffset.Now + InputGuard.TurnStarts * 2);
-            Assert.True(InputGuard.TurnStarted("h2", DateTimeOffset.Now + InputGuard.TurnStarts * 2));
-            InputGuard.Forget("h1");
-            InputGuard.NoteUser("h1", line);
-            Assert.True(InputGuard.TurnStarted("h1"));
-            Assert.DoesNotContain("h1", InputGuard.Unsent());
+            Assert.False(InputGuard.ReleaseDraft(id, at));
+            Assert.Null(InputGuard.TakeNow(id, out var why));
+            Assert.Equal(InputGuard.Blocked.Unsent, why);
+            Assert.True(InputGuard.ReleaseDraft(id, InputGuard.LastUserKey(id)));
+            Assert.DoesNotContain(id, InputGuard.Unsent());
         }
         finally
         {
-            foreach (var id in new[] { "h1", "h2", "h3" })
-            {
-                InputGuard.Forget(id);
-                InputGuard.ForgetSent(id);
-            }
+            InputGuard.Forget(id);
+            InputGuard.ForgetSent(id);
         }
     }
 
