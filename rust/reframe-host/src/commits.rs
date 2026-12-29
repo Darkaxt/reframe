@@ -26,11 +26,10 @@ use serde_json::{json, Value};
 
 pub(crate) use self::share::{brief, line, share};
 use self::track::{Event, Started, Tracker, What};
+use crate::running::{self, Running};
 
 /// Claude Code's hooks for the end of a call of a shell tool (spawn_plan's SHELL_MATCHER).
 pub(crate) const POST_EVENTS: [&str; 2] = ["PostToolUse", "PostToolUseFailure"];
-/// The keys the client may name a background task by in a tool's answer.
-const TASK_KEYS: [&str; 3] = ["backgroundTaskId", "taskId", "task_id"];
 
 /// The notes that wait for their thread's next hook.
 #[derive(Default)]
@@ -57,28 +56,32 @@ impl Notes {
 pub(crate) struct Commits {
     events: Sender<Event>,
     notes: Arc<Notes>,
+    running: Running,
 }
 
 impl Commits {
-    pub(crate) fn new(profile: PathBuf) -> Self {
+    pub(crate) fn new(profile: PathBuf, running: Running) -> Self {
         let (events, received) = channel();
         let notes = Arc::new(Notes::default());
         let tracker = Tracker::new(profile, Arc::clone(&notes));
         // Ends when the hooks do.
         std::thread::spawn(move || tracker.follow(&received));
-        Self { events, notes }
+        Self { events, notes, running }
     }
 
-    /// Hands over what a hook tells of the thread's commands. A call that is refused never ran: not for it.
-    pub(crate) fn saw(&self, id: &str, event: &str, payload: &Value) {
+    /// Hands over what a hook tells of the thread's commands, also to what follows those that go on (running.rs), whose
+    /// number for it is given back. A call that is refused never ran: not for it.
+    pub(crate) fn saw(&self, id: &str, event: &str, payload: &Value) -> u64 {
+        let heard = self.running.saw(id, event, payload);
         let Some(what) = what(event, payload) else {
-            return;
+            return heard;
         };
         let _ = self.events.send(Event {
             thread: id.to_owned(),
             at_ms: crate::tasks::now_ms(),
             what,
         });
+        heard
     }
 
     pub(crate) fn has_note(&self, id: &str) -> bool {
@@ -172,13 +175,11 @@ fn what(event: &str, payload: &Value) -> Option<What> {
         }
         _ if POST_EVENTS.contains(&event) && shell => Some(What::Ended {
             call: text(&payload["tool_use_id"])?,
-            task: TASK_KEYS.iter().find_map(|key| text(&payload["tool_response"][key])),
+            task: running::task_of(&payload["tool_response"]).map(str::to_owned),
         }),
         "UserPromptSubmit" if agy => Some(What::ModelCall),
         "Stop" => Some(What::Stopped {
-            tasks: payload["background_tasks"]
-                .is_array()
-                .then(|| payload["background_tasks"].to_string()),
+            tasks: running::listed(payload).map(|tasks| tasks.iter().filter_map(|task| text(&task["id"])).collect()),
             idle: agy && payload["background"] != true,
         }),
         "SessionStart" if agy || matches!(payload["source"].as_str(), Some("startup" | "resume")) => Some(What::Began),

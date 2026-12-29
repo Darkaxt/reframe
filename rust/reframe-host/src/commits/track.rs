@@ -50,7 +50,7 @@ pub(super) enum What {
     ModelCall,
     /// The background tasks that go on, as the client tells them; agy's: whether there are none.
     Stopped {
-        tasks: Option<String>,
+        tasks: Option<Vec<String>>,
         idle: bool,
     },
     /// A new client process: nothing of the one before runs.
@@ -161,8 +161,8 @@ impl Tracker {
                 }
                 !run.started.background
                     || tasks.as_ref().is_some_and(|tasks| match &run.task {
-                        Some(id) => !tasks.contains(id.as_str()),
-                        None => tasks == "[]",
+                        Some(id) => !tasks.contains(id),
+                        None => tasks.is_empty(),
                     })
             }),
             What::Began => self.look(at_ms, mine, |_| true),

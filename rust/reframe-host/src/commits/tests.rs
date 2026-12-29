@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use super::record::{Author, Classes, Entry, Lines, Operation};
 use super::*;
+use crate::running::tests::nothing_told;
 
 /// A folder of a test's own, gone with it.
 pub(super) struct Folder(pub PathBuf);
@@ -83,7 +84,7 @@ impl Host {
             { "id": "s", "name": "Service", "parent": "m", "openedBy": "m", "role": "service", "provider": "claude" },
         ] });
         std::fs::write(profile.0.join("threads.json"), list.to_string()).unwrap();
-        let commits = Commits::new(profile.0.clone());
+        let commits = Commits::new(profile.0.clone(), nothing_told());
         Self { profile, commits }
     }
 
@@ -481,7 +482,7 @@ async fn the_hooks_carry_the_note_within_the_turn() {
     let (host, repo) = (Host::new(), Folder::repository());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let attached = Arc::new(std::sync::atomic::AtomicBool::new(true));
-    let port = crate::hooks::start("tok".into(), tx, attached, None, host.profile.0.clone())
+    let port = crate::hooks::start("tok".into(), tx, attached, None, host.profile.0.clone(), nothing_told())
         .await
         .unwrap();
     let post = |event: &'static str, body: Value| async move {

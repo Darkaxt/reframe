@@ -401,3 +401,38 @@ fn history_records_changes_detects_resets_and_prunes_after_35_days() {
     assert_eq!(pruned.len(), 1);
     assert_eq!(pruned[0].used, 5.0);
 }
+
+#[test]
+fn a_refusal_holds_until_its_time_against_readings_that_say_otherwise() {
+    let reading = |used: f64, reset: f64| json!({ "five_hour": { "used_percentage": used, "resets_at": reset } });
+    let refused = |store: &Value, now: f64| {
+        let answer = summary(store, now);
+        let claude = answer["providers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == "claude");
+        claude.unwrap().get("refused").cloned()
+    };
+    let mut store = json!({ "schema": 1, "providers": {} });
+    ingest_claude(&mut store, &reading(99.3, 10_000.0), 100.0);
+    assert_eq!(refused(&store, 150.0), None);
+    assert!(refuse(&mut store, "claude", 200.0, Some(9_990.0), None));
+    assert_eq!(refused(&store, 201.0), Some(json!({ "at": 200.0, "until": 9_990.0 })));
+    // The same line read again, and a later refusal that names no time, change nothing.
+    assert!(!refuse(&mut store, "claude", 200.0, Some(9_990.0), None));
+    assert!(!refuse(&mut store, "claude", 300.0, None, None));
+    ingest_claude(&mut store, &reading(50.0, 10_000.0), 400.0);
+    assert!(refused(&store, 401.0).is_some(), "a reading of the same window");
+    assert_eq!(refused(&store, 9_991.0), None, "its time has passed");
+    ingest_claude(&mut store, &reading(1.0, 18_500.0), 500.0);
+    assert_eq!(refused(&store, 501.0), None, "the window was renewed early");
+    // Without a time: until the next reading.
+    assert!(refuse(&mut store, "claude", 10_000.0, None, None));
+    assert_eq!(
+        refused(&store, 10_001.0),
+        Some(json!({ "at": 10_000.0, "until": null }))
+    );
+    ingest_claude(&mut store, &reading(2.0, 18_500.0), 10_002.0);
+    assert_eq!(refused(&store, 10_003.0), None);
+}

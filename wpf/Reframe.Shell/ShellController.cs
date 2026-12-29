@@ -315,6 +315,7 @@ sealed partial class ShellController
         {
             SetStatus(Status + $" (sessions: {e.Message})");
         }
+        await FollowRunningAsync(services);
     }
 
     /// <summary>overview.configure as the primary client (an observer only reads what the primary configured): the
