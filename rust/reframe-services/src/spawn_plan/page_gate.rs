@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 use super::{encode_uri_component, win32_join, Env, PlanFs};
 use crate::pages::{GATE_EXE, GATE_FOLDER, GATE_VARIABLE, SALES_PAGE_EVENT};
 
-/// Puts the gate beside `relay` (the host's executable) into `env`; the file to write for it. Without the gate the
-/// thread starts as before, with a warning for the log.
+/// Puts the gate beside `relay` (the host's executable) into `env`; the file to write for it, with what the environment
+/// is `without` it: the thread starts with that when the file cannot be written. Without the gate it starts as before,
+/// with a warning for the log.
 pub(super) fn add(
     env: &mut Env,
     relay: Option<&str>,
@@ -31,11 +32,20 @@ pub(super) fn add(
         .unwrap_or_else(|| "PATH".into());
     let mut path = folder;
     // Without that of a thread reframe itself was started from.
-    let inherited = env.get(&key).and_then(Value::as_str).unwrap_or("");
-    for dir in inherited.split(';').filter(|dir| !is_gate(dir, home)) {
+    let inherited = env.get(&key).cloned();
+    for dir in inherited
+        .as_ref()
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .split(';')
+        .filter(|dir| !is_gate(dir, home))
+    {
         path.push(';');
         path.push_str(dir);
     }
+    let mut without = Env::new();
+    without.insert(key.clone(), json!(inherited));
+    without.insert(GATE_VARIABLE.into(), json!(env.get(GATE_VARIABLE)));
     env.insert(key, json!(path));
     let file = win32_join(&[settings_dir, &format!("{id}-pages.txt")]);
     env.insert(GATE_VARIABLE.into(), json!(file));
@@ -43,7 +53,7 @@ pub(super) fn add(
         "http://127.0.0.1:{port}/hook/{}/{SALES_PAGE_EVENT}",
         encode_uri_component(id)
     );
-    Some(json!({ "file": file, "content": format!("{url}\n{token}\n") }))
+    Some(json!({ "file": file, "content": format!("{url}\n{token}\n"), "without": without }))
 }
 
 /// Whether `dir` of a PATH is the gate's folder of the host in `home`, or of an earlier release's host, whose copy lies
@@ -114,6 +124,17 @@ mod tests {
                     written(&plan).unwrap()["content"],
                     json!("http://127.0.0.1:4100/hook/s%201/SalesPage\ntok\n")
                 );
+                // What the shell goes back to when the file cannot be written; no other file can be left out.
+                assert_eq!(
+                    written(&plan).unwrap()["without"],
+                    json!({ "Path": path, GATE_VARIABLE: null })
+                );
+                for file in plan["files"].as_array().unwrap() {
+                    assert_eq!(
+                        file.get("without").is_some(),
+                        file["file"] == json!("D:\\r\\hooks\\s 1-pages.txt")
+                    );
+                }
                 assert_eq!(plan["warnings"], json!([]), "{provider} {mode}");
             }
         }

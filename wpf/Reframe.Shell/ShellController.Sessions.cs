@@ -697,22 +697,13 @@ sealed partial class ShellController
         return plan;
     }
 
-    /// <summary>Writes the plan's settings file and sends the spawn; the session runs (starting) from now on.</summary>
+    /// <summary>Writes the plan's files and sends the spawn; the session runs (starting) from now on.</summary>
     async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan, string requested)
     {
         if (Connection is not { IsOpen: true } connection) return;
         // A new thread's first hook reads its role from threads.json: it is listed there before it starts.
         WriteThreadMap();
-        if (plan.SettingsFile is { } file && plan.SettingsContent is { } content)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            await File.WriteAllTextAsync(file, content);
-        }
-        foreach (var (path, text) in plan.Files)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-            await File.WriteAllTextAsync(path, text);
-        }
+        foreach (var note in await SpawnFiles.WriteAsync(plan)) Log($"session start: {record.Id} {note}");
         var instance = ++instances;
         startErrors.Remove(record.Id);
         LeaveOlderHost(record.Id);
