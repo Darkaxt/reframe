@@ -89,7 +89,7 @@ public class ProviderSignInTests
             Assert.Equal(offset, afterFirst);
 
             // Finish the line with a newline: now it is detected and offset advances.
-            File.AppendAllText(file, """"sessionId":"s-half"}""" + "\n");
+            File.AppendAllText(file, "\"sessionId\":\"s-half\"}\n");
             var (second, afterSecond) = ProviderSignIn.ReadLoginHistory(file, afterFirst);
             Assert.Equal(["s-half"], second);
             Assert.Equal(new FileInfo(file).Length, afterSecond);
