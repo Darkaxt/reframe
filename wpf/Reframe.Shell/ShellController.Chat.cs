@@ -214,8 +214,15 @@ sealed partial class ShellController
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was sent.");
                 if (became == Delivery.Unsure) return (SendOutcome.Uncertain, "It was typed in, but the session's terminal did not show that it was sent. Look there before you send it again.");
                 // Taken out, images and all.
+                var clean = await typer.TakeOutAsync();
+                // Taken after all, late.
+                if (became == Delivery.Still && clean && !typer.TookOut)
+                {
+                    if (!text.StartsWith('/')) TheirsTaken(sessionId);
+                    return (SendOutcome.Written, "");
+                }
                 entered = false;
-                left = began = !await typer.TakeOutAsync();
+                left = began = !clean;
                 userTurns.NotTheirs(sessionId);
                 return (SendOutcome.NotWritten, (await LimitForChatAsync(sessionId, text) is { } reached ? reached : became == Delivery.Still ? "The session did not take the message." : "The session's prompt did not show the whole message, so it was not sent.") + (left ? Partly : ""));
             }

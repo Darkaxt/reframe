@@ -474,6 +474,21 @@ public class PromptTyperTests
         Assert.Equal("", client.Prompt);
     }
 
+    /// <summary>The text is taken late, between the last look and the clean-up: that it is gone does not say that it was not sent.</summary>
+    [Fact]
+    public async Task A_text_that_is_gone_already_was_not_taken_out()
+    {
+        var client = new Client(gemini: false) { OnEnter = _ => { } };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.Still, await client.Type(typer, "Go on."));
+        client.Take();
+        Assert.True(await typer.TakeOutAsync());
+        Assert.False(typer.TookOut);
+        client.Prompt = "Go on.";
+        Assert.True(await typer.TakeOutAsync());
+        Assert.True(typer.TookOut);
+    }
+
     /// <summary>A mention at the end opens a list of files, where Enter would choose one.</summary>
     [Fact]
     public async Task A_mention_at_the_end_is_closed_with_a_blank()

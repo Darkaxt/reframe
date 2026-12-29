@@ -115,6 +115,12 @@ sealed partial class ShellController
             await view.OpenAsync();
             var typer = TyperOf(sessionId, view);
             if (!await typer.TakeOutAsync(unsure.Text)) return;
+            if (!typer.TookOut)
+            {
+                // Gone since the look: taken late, or cleared.
+                SeenEmpty(sessionId);
+                return;
+            }
         }
         catch (Exception e)
         {

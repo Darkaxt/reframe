@@ -194,11 +194,16 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         }
     }
 
+    /// <summary>Whether <see cref="TakeOutAsync"/> found the text there and cleared it. A prompt that was empty already does not tell that it was not
+    /// sent.</summary>
+    public bool TookOut { get; private set; }
+
     /// <summary>Takes out what was typed here and not sent, and nothing that is not known to be it. True when the prompt is seen empty.</summary>
     /// <param name="left">What an earlier send left there, by its record.</param>
     public async Task<bool> TakeOutAsync(SentText? left = null)
     {
         own = left ?? own;
+        TookOut = false;
         if (LimitSeen && await AtPromptAsync() is null) return true;
         var (before, same, unknown) = (default(string), 0, (DateTime?)null);
         for (var tries = 0; tries < 400;)
@@ -218,6 +223,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
             if ((same = there.Text == before ? same + 1 : 0) == 4) return false;
             before = there.Text;
             tries++;
+            TookOut = true;
             // Claude Code's mark for a shell command goes with a backspace of its own.
             await write(there.Text == "!" ? Backspace : ClearLine);
             await next;

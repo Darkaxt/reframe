@@ -83,7 +83,11 @@ sealed partial class ShellController
         // While Reframe stops it was kept as it stands there: the next start takes it out.
         var clean = !Quitting && await typer.TakeOutAsync();
         // Without its wait, the client took it after all.
-        if (entered && !submitWaits.ContainsKey(sessionId)) return Typed.Yes;
+        if (entered && (!submitWaits.ContainsKey(sessionId) || clean && !typer.TookOut))
+        {
+            if (theirs) TheirsTaken(sessionId);
+            return Typed.Yes;
+        }
         submitWaits.Remove(sessionId);
         if (!clean && Quitting) return NotKnown(sessionId, sent, requeue, theirs);
         if (entered) userTurns.NotTheirs(sessionId);
