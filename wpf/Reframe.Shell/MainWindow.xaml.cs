@@ -131,7 +131,7 @@ public partial class MainWindow : Window
         exitFullscreenButton.Visibility = Visibility.Collapsed;
         right.Children.Add(exitFullscreenButton);
         right.Children.Add(BroadcastButtons());
-        signInButtons = ["chatgpt", "anthropic", "gemini"]
+        signInButtons = new[] { "chatgpt", "anthropic", "gemini" }
             .Select(p =>
             {
                 var button = new SignInButton(p, inTitleBar: true);
