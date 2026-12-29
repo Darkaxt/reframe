@@ -91,7 +91,7 @@ public sealed class PastedTextTests
         Assert.Equal("Fix this:\nline one\nline two", again);
         Assert.DoesNotContain("pasted_content", again);
 
-        var digest = ThreadDigest.Render([new UserMessageItem { Key = "k1", Text = raw }], 5);
+        var digest = ThreadDigest.Render([new UserMessageItem { Text = raw }], 5);
         Assert.Contains("Fix this:\nline one\nline two", digest);
         Assert.DoesNotContain("pasted_content", digest);
 
