@@ -520,8 +520,9 @@ sealed partial class ChatView
             {
                 var turn = turns[ti];
                 if (At(turn.Ask?.Timestamp) is { } asked && asked > item.Since) continue;
-                for (var ci = turn.Calls.Count - 1; ci >= 0; ci--)
-                    if (turn.Calls[ci].Input.Contains(item.Command, StringComparison.Ordinal)) return turn.Calls[ci];
+                var calls = turn.Calls.ToList();
+                for (var ci = calls.Count - 1; ci >= 0; ci--)
+                    if (calls[ci].Input.Contains(item.Command, StringComparison.Ordinal)) return calls[ci];
             }
         }
         return null;
