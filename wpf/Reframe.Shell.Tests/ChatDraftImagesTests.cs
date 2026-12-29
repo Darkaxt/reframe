@@ -176,7 +176,7 @@ public sealed class ChatDraftImagesTests : IDisposable
     {
         var ts = now.ToString("O");
         // 1. Single literal "[image]" without any picture.
-        var literalLine = $$"""{"type":"user","uuid":"u1","timestamp":"{{ts}}","message":{"role":"user","content":"[image]"}}""";
+        var literalLine = $$$"""{"type":"user","uuid":"u1","timestamp":"{{{ts}}}","message":{"role":"user","content":"[image]"}}""";
         var model = new TranscriptModel();
         model.Append([literalLine]);
         var u1 = Assert.IsType<UserMessageItem>(Assert.Single(model.Items));
@@ -197,7 +197,7 @@ public sealed class ChatDraftImagesTests : IDisposable
             TranscriptFork.Again(System.Text.Encoding.UTF8.GetBytes(literalLine), _ => null).Images.Count));
 
         // 2. One actual picture plus a literal "[image]" line.
-        var withPicLine = $$"""{"type":"user","uuid":"u2","timestamp":"{{ts}}","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}},{"type":"text","text":"[Image #1]\n[image]"}]}}""";
+        var withPicLine = $$$"""{"type":"user","uuid":"u2","timestamp":"{{{ts}}}","message":{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0K"}},{"type":"text","text":"[Image #1]\n[image]"}]}}""";
         var model2 = new TranscriptModel();
         model2.Append([withPicLine]);
         var u2 = Assert.IsType<UserMessageItem>(Assert.Single(model2.Items));
