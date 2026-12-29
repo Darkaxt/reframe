@@ -13,7 +13,7 @@ namespace Reframe.Shell.Core;
 /// What the user writes is followed from the keys only (the prompt is not read): a key whose effect is not known (the
 /// history's up and down arrows, Ctrl+W) keeps the prompt owned until it is sent or cleared.
 /// </summary>
-public static class InputGuard
+public static partial class InputGuard
 {
     /// <summary>How long after the user's last key the prompt stays theirs, even when what they wrote was deleted.</summary>
     public static readonly TimeSpan Quiet = TimeSpan.FromSeconds(3);
@@ -34,12 +34,18 @@ public static class InputGuard
         /// <summary>A key other than text since the last Enter (an arrow, a deletion, Ctrl or Alt with a key): what Enter
         /// then sends, if anything, is not known from the keys.</summary>
         public bool Edited;
-        /// <summary>The prompt's text may take more than one row, the cursor may not be at its end, and the last character
-        /// is a backslash: what Ctrl+U or Enter leaves is then not known. Void once the prompt is empty.</summary>
-        public bool Several, Moved, Backslash;
+        /// <summary>The prompt's text may take more than one row, and the cursor may not be at its end: what Ctrl+U leaves is
+        /// then not known. Void once the prompt is empty.</summary>
+        public bool Several, Moved;
+        /// <summary>The last characters the user typed or pasted, as far as the keys tell: after a backslash, also one that a
+        /// deletion brought to the end, Enter adds a line and sends nothing. Void once the prompt is empty.</summary>
+        public string Tail = "";
         /// <summary>The user typed or pasted text or sent something since the process started, also when it was deleted
         /// again (<see cref="UserWrote"/>).</summary>
         public bool Wrote;
+        /// <summary>The user wrote here since this shell follows the session (a restored prompt is not that), and that was told
+        /// (<see cref="InputGuard.Wrote"/>).</summary>
+        public bool Typed, Told;
         /// <summary>An escape sequence the last input ended in: a report that comes in two parts is read as one.</summary>
         public string Split = "";
         public DateTimeOffset LastKey;
@@ -65,10 +71,14 @@ public static class InputGuard
     /// only the thread's next turn tells. Raised as <see cref="Sent"/> is.</summary>
     public static event Action<string>? MaybeSent;
 
+    /// <summary>The user typed or pasted text in a session, for the first time since its process or this shell started. Raised
+    /// as <see cref="Sent"/> is, before it.</summary>
+    public static event Action<string>? Wrote;
+
     public static void NoteUser(string sessionId, string data, DateTimeOffset now, int columns = 80)
     {
         TaskCompletionSource? changed = null;
-        bool sent = false, maybe = false;
+        bool wrote = false, sent = false, maybe = false;
         lock (Gate)
         {
             if (!Drafts.TryGetValue(sessionId, out var draft)) Drafts[sessionId] = draft = new Draft();
@@ -77,167 +87,162 @@ public static class InputGuard
             var joined = draft.Split.Length > 2 || draft.Split.Length > 0 && data.Length > 1 && (draft.Split.Length == 2 || data[0] is '[' or ']' or 'P' or '_' or '^');
             if (joined) data = draft.Split + data;
             draft.Split = "";
-            for (var i = 0; i < data.Length; i++)
+            for (var at = 0; at < data.Length;)
             {
-                var c = data[i];
-                if (draft.Chars == 0 && !draft.Unknown) draft.Several = draft.Moved = draft.Backslash = false;
-                if (c == '\u001b' && i + 1 < data.Length)
-                {
-                    var next = data[i + 1];
-                    if (next == '[')
-                    {
-                        // CSI: parameters, then a final byte. A paste's text counts as written.
-                        var end = i + 2;
-                        while (end < data.Length && data[end] is < '@' or > '~') end++;
-                        var sequence = data[(i + 2)..Math.Min(end + 1, data.Length)];
-                        if (sequence == "200~")
-                        {
-                            var close = data.IndexOf("\u001b[201~", end + 1, StringComparison.Ordinal);
-                            var text = close < 0 ? data[(end + 1)..] : data[(end + 1)..close];
-                            draft.Chars += text.Length;
-                            draft.Wrote |= text.Length > 0;
-                            draft.Several |= text.Any(t => t is '\r' or '\n' or >= Wide);
-                            draft.Backslash = text.EndsWith('\\');
-                            keyed = true;
-                            i = close < 0 ? data.Length : close + 5;
-                            continue;
-                        }
-                        if (end >= data.Length && !joined)
-                        {
-                            draft.Split = data[i..];
-                            if (sequence.Length > 0) break;
-                        }
-                        // Mouse and focus reports are not the user writing, nor the terminal's answers to the program's
-                        // queries: device attributes and modes (?…c, >…c, ?…$y, ?…u), the cursor's position (…;…R),
-                        // status (…n), window reports (…t), attributes, modes and parameters without a mark (…c, …$y, …x).
-                        if (sequence.StartsWith('<') || sequence.StartsWith('M') || sequence is "I" or "O"
-                            || sequence.Length > 0 && sequence[0] is '?' or '>' or '='
-                            || sequence.EndsWith('R') && sequence.Contains(';') || sequence.EndsWith('n') || sequence.EndsWith('t')
-                            || sequence.EndsWith('c') || sequence.EndsWith('y') || sequence.EndsWith('x'))
-                        {
-                            i = end;
-                            continue;
-                        }
-                        if (PlainKey(sequence) is { } plain)
-                        {
-                            data = data[..i] + plain + data[(end + 1)..];
-                            i--;
-                            continue;
-                        }
-                        keyed = true;
-                        draft.Edited = true;
-                        draft.Wrote |= KeyEventWrites(sequence);
-                        // Delete, Shift+Tab (the client's mode) and Esc leave the cursor where it is.
-                        draft.Moved |= sequence is not ("3~" or "Z" or "9;2u" or "27u");
-                        if (sequence is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
-                        else if (sequence == "3~" && draft.Moved) Deleted(draft);     // at the end of the text it removes nothing
-                        i = end;
-                        continue;
-                    }
-                    // An OSC, DCS, APC or PM string up to its BEL or ST: the terminal's answer to a query (agy asks for
-                    // the background colour as it starts), not the user writing. Without its end it is Alt+key.
-                    if (next is ']' or 'P' or '_' or '^')
-                    {
-                        var bel = next == ']' ? data.IndexOf('\u0007', i + 2) : -1;
-                        var st = data.IndexOf("\u001b\\", i + 2, StringComparison.Ordinal);
-                        var stop = bel >= 0 && (st < 0 || bel < st) ? bel : st >= 0 ? st + 1 : -1;
-                        if (stop >= 0)
-                        {
-                            i = stop;
-                            continue;
-                        }
-                        if (!joined)
-                        {
-                            draft.Split = data[i..];
-                            if (draft.Split.Length > 2) break;
-                        }
-                    }
-                    keyed = true;
-                    draft.Edited |= next != '\r';
-                    draft.Moved |= next != '\r';
-                    draft.Backslash = false;
-                    if (next == 'O')
-                    {
-                        if (i + 2 < data.Length && data[i + 2] is 'A' or 'B') draft.Unknown = true;
-                        i += 2;
-                        continue;
-                    }
-                    // Alt+key; Alt+Enter is a new line in the prompt.
-                    if (next == '\r')
-                    {
-                        draft.Chars++;
-                        draft.Wrote = draft.Several = true;
-                    }
-                    // Alt+V pastes an image (PasteText.ImagePasteKey): a prompt of its own.
-                    else if (next is 'v' or 'V') draft.Unknown = draft.Wrote = true;
-                    i++;
-                    continue;
-                }
+                var piece = Read(data, at, joined);
+                at = piece.Next;
+                if (piece.Split.Length > 0) draft.Split = piece.Split;
+                if (piece.Kind == PieceKind.None) continue;
                 keyed = true;
-                if (c == '\u001b') draft.Split = "\u001b";
-                draft.Edited |= c < ' ' && c is not ('\r' or '\n') || c == '\u007f';
-                draft.Moved |= c < ' ' && c is not ('\r' or '\n' or '\b' or '\u001b' or '\u0015');
-                var backslash = draft.Backslash;
-                draft.Backslash = c == '\\';
-                switch (c)
-                {
-                    case '\r':
-                        // Sent: the prompt is empty again.
-                        var unsure = draft.Edited || draft.Unknown;
-                        if (unsure || draft.Chars > 0) SentAt[sessionId] = now;
-                        sent |= !unsure && draft.Chars > 0;
-                        maybe |= unsure;
-                        // After a backslash Claude Code adds a line instead: nothing is sent, and the prompt stays.
-                        if (backslash)
-                        {
-                            sent = false;
-                            maybe = draft.Unknown = draft.Several = true;
-                            break;
-                        }
-                        draft.Chars = 0;
-                        draft.Unknown = false;
-                        draft.Edited = false;
-                        break;
-                    case '\u0015' when draft.Unknown || draft.Several || draft.Moved || draft.Chars > columns - PromptMargin:
-                        // Ctrl+U clears the cursor's row up to the cursor, also of one long line that wraps: the other rows
-                        // and what is after the cursor stay.
-                        draft.Unknown |= draft.Chars > 0;
-                        break;
-                    case '\u0003' or '\u0015':
-                        // Ctrl+C clears Claude Code's whole prompt, Ctrl+U its only row.
-                        draft.Chars = 0;
-                        draft.Unknown = false;
-                        break;
-                    case '\u007f' or '\b':
-                        Deleted(draft);
-                        break;
-                    case '\u0017' or '\u0016' or '\u0019' or '\u001f' or '\u0010' or '\u000e' or '\u0012' or '\u0013' or '\u0007':
-                        draft.Unknown = true;
-                        // Ctrl+V pastes an image; Ctrl+W deletes a word; Ctrl+Y and Ctrl+_ bring back what was cleared, Ctrl+P
-                        // and Ctrl+N an old prompt, Ctrl+R a found one, Ctrl+S a stashed one, Ctrl+G the editor's text.
-                        draft.Wrote |= c == '\u0016';
-                        break;
-                    case '\n':
-                        draft.Chars++;
-                        draft.Wrote = draft.Several = true;
-                        break;
-                    default:
-                        if (c < ' ') break;
-                        draft.Chars++;
-                        draft.Wrote = true;
-                        draft.Several |= c >= Wide;
-                        break;
-                }
+                var enter = Apply(draft, piece, columns);
+                if (enter == Enter.Nothing) continue;
+                SentAt[sessionId] = now;
+                sent = enter == Enter.Sent || sent && enter != Enter.Line;
+                maybe |= enter != Enter.Sent;
             }
             if (!keyed) return;
+            wrote = draft.Typed && !draft.Told;
+            draft.Told |= wrote;
             draft.LastKey = now;
             draft.Released = false;
             changed = draft.Changed;
             draft.Changed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         }
         changed.TrySetResult();
+        if (wrote) Wrote?.Invoke(sessionId);
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
+    }
+
+    /// <summary>What an Enter did: sent the prompt, may have, or added a line to it.</summary>
+    enum Enter { Nothing, Sent, Maybe, Line }
+
+    /// <summary>What the piece does to the prompt.</summary>
+    static Enter Apply(Draft draft, Piece piece, int columns)
+    {
+        if (draft.Chars == 0 && !draft.Unknown)
+        {
+            draft.Several = draft.Moved = false;
+            draft.Tail = "";
+        }
+        switch (piece.Kind)
+        {
+            case PieceKind.Paste:
+                Write(draft, piece.Text);
+                draft.Several |= piece.Text.Any(t => t is '\r' or '\n' or >= Wide);
+                break;
+            case PieceKind.Sequence:
+                draft.Edited = true;
+                // Delete, Shift+Tab (the client's mode) and Esc leave the cursor where it is.
+                draft.Moved |= piece.Text is not ("3~" or "Z" or "9;2u" or "27u");
+                if (piece.Text is "A" or "B") draft.Unknown = true;       // the history: an old prompt in it
+                else if (piece.Text == "3~" && draft.Moved) Deleted(draft);     // at the end of the text it removes nothing
+                break;
+            case PieceKind.Idle:
+                break;
+            case PieceKind.Alt:
+                ApplyAlt(draft, piece.Text);
+                break;
+            default:
+                return ApplyCharacter(draft, piece.Text[0], columns);
+        }
+        return Enter.Nothing;
+    }
+
+    /// <summary>Alt with a key; Alt+Enter is a new line in the prompt.</summary>
+    static void ApplyAlt(Draft draft, string key)
+    {
+        if (key == "\r")
+        {
+            Write(draft, "\n");
+            draft.Several = true;
+            return;
+        }
+        draft.Edited = draft.Moved = true;
+        // Alt+Backspace deletes a word.
+        draft.Tail = key is "\u007f" or "\b" ? WithoutWord(draft.Tail) : "";
+        if (key is "OA" or "OB") draft.Unknown = true;
+        // Alt+V pastes an image (PasteText.ImagePasteKey): a prompt of its own.
+        else if (key is "v" or "V") draft.Unknown = draft.Wrote = draft.Typed = true;
+    }
+
+    static Enter ApplyCharacter(Draft draft, char c, int columns)
+    {
+        draft.Edited |= c < ' ' && c is not ('\r' or '\n') || c == '\u007f';
+        draft.Moved |= c < ' ' && c is not ('\r' or '\n' or '\b' or '\u001b' or '\u0015');
+        var tail = draft.Tail;
+        if (c < ' ') draft.Tail = "";
+        switch (c)
+        {
+            case '\r':
+                var unsure = draft.Edited || draft.Unknown;
+                // After a backslash Claude Code adds a line instead: nothing is sent, and the prompt stays.
+                if (tail.EndsWith('\\'))
+                {
+                    draft.Tail = tail[..^1] + "\n";
+                    draft.Unknown = draft.Several = true;
+                    return Enter.Line;
+                }
+                var some = draft.Chars > 0;
+                // Sent: the prompt is empty again.
+                draft.Chars = 0;
+                draft.Unknown = false;
+                draft.Edited = false;
+                return unsure ? Enter.Maybe : some ? Enter.Sent : Enter.Nothing;
+            case '\u0015' when draft.Unknown || draft.Several || draft.Moved || draft.Chars > columns - PromptMargin:
+                // Ctrl+U clears the cursor's row up to the cursor, also of one long line that wraps: the other rows
+                // and what is after the cursor stay.
+                draft.Unknown |= draft.Chars > 0;
+                break;
+            case '\u0003' or '\u0015':
+                // Ctrl+C clears Claude Code's whole prompt, Ctrl+U its only row.
+                draft.Chars = 0;
+                draft.Unknown = false;
+                break;
+            case '\u007f' or '\b':
+                // Ctrl+Backspace deletes a word; an emoji goes whole.
+                draft.Tail = c == '\b' ? WithoutWord(tail) : tail.Length == 0 ? "" : tail[..^(tail.Length > 1 && char.IsLowSurrogate(tail[^1]) ? 2 : 1)];
+                Deleted(draft);
+                break;
+            case '\u0017' or '\u0016' or '\u0019' or '\u001f' or '\u0010' or '\u000e' or '\u0012' or '\u0013' or '\u0007':
+                draft.Unknown = true;
+                // Ctrl+V pastes an image; Ctrl+W deletes a word; Ctrl+Y and Ctrl+_ bring back what was cleared, Ctrl+P
+                // and Ctrl+N an old prompt, Ctrl+R a found one, Ctrl+S a stashed one, Ctrl+G the editor's text.
+                if (c == '\u0016') draft.Wrote = draft.Typed = true;
+                if (c == '\u0017') draft.Tail = WithoutWord(tail);
+                break;
+            case '\n':
+                draft.Tail = tail;
+                Write(draft, "\n");
+                draft.Several = true;
+                break;
+            case >= ' ':
+                Write(draft, c.ToString());
+                draft.Several |= c >= Wide;
+                break;
+        }
+        return Enter.Nothing;
+    }
+
+    /// <summary>How much of the end of the text is kept to know what a deletion leaves there.</summary>
+    const int TailLength = 100;
+
+    static void Write(Draft draft, string text)
+    {
+        draft.Chars += text.Length;
+        draft.Wrote |= text.Length > 0;
+        draft.Typed |= text.Length > 0;
+        draft.Tail += text;
+        if (draft.Tail.Length > TailLength) draft.Tail = draft.Tail[^TailLength..];
+    }
+
+    /// <summary>The text without its last word, and what follows that word.</summary>
+    static string WithoutWord(string text)
+    {
+        var end = text.Length;
+        while (end > 0 && !char.IsLetterOrDigit(text[end - 1])) end--;
+        while (end > 0 && char.IsLetterOrDigit(text[end - 1])) end--;
+        return text[..end];
     }
 
     /// <summary>A character deleted. The last one leaves the prompt empty only when the cursor stayed at the end of the text:
@@ -251,37 +256,6 @@ public static class InputGuard
 
     /// <summary>From here on a character can take two columns: how many rows the prompt takes is not known from its count.</summary>
     const char Wide = '\u1100';
-
-    /// <summary>What a key of the client's keyboard mode (ESC[>5u: code:shifted:base;modifiers u) sends without that mode, so
-    /// that it means the same here; null for one that only moves or edits (Esc, Tab, Alt with a letter). Letters, Enter,
-    /// Backspace, Delete and the arrows come plain in both; the numpad's do not. Shift+Enter is the new line it makes.</summary>
-    static string? PlainKey(string sequence)
-    {
-        if (!sequence.EndsWith('u')) return null;
-        var fields = sequence[..^1].Split(';');
-        if (!int.TryParse(fields[0].Split(':')[0], out var code)) return null;
-        var modifiers = fields.Length > 1 && int.TryParse(fields[1].Split(':')[0], out var sum) ? sum - 1 & 7 : 0;
-        bool shift = (modifiers & 1) != 0, alt = (modifiers & 2) != 0, ctrl = (modifiers & 4) != 0;
-        return code switch
-        {
-            13 or 57414 => alt ? TerminalKeys.Newline : ctrl ? "\n" : shift ? TerminalKeys.Newline : "\r",
-            127 when !alt => ctrl ? "\b" : "\u007f",
-            'v' when alt && !ctrl => "\u001bv",
-            >= 'a' and <= 'z' when ctrl && !alt => ((char)(code & 0x1f)).ToString(),
-            // Ctrl with a sign may be the client's undo (Ctrl+_), whichever key the layout has it on.
-            > ' ' and < 127 when ctrl && !alt => "\u001f",
-            >= 57399 and <= 57413 when !alt && !ctrl => "0123456789./*-+"[code - 57399].ToString(),
-            57419 when modifiers == 0 => "\u001b[A",
-            57420 when modifiers == 0 => "\u001b[B",
-            57426 when modifiers == 0 => "\u001b[3~",
-            _ => null,
-        };
-    }
-
-    /// <summary>Whether a key event of the Windows console's own form (Vk;Sc;Uc;Kd;Cs;Rc_, which the ConPTY asks for until the
-    /// client sets its own keyboard mode) is a character going down: Shift alone and a key coming up write nothing.</summary>
-    static bool KeyEventWrites(string sequence) =>
-        sequence.EndsWith('_') && sequence[..^1].Split(';') is [_, _, var unicode, "1", ..] && int.TryParse(unicode, out var code) && code >= ' ' && code != 0x7f;
 
     /// <summary>The sessions the user sent something in since <paramref name="since"/> (e.g. a /rename typed in the CLI);
     /// older ones are forgotten. An Enter typed while Reframe holds the input, or a transcript written late, is still

@@ -2,6 +2,7 @@ using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
@@ -34,7 +35,7 @@ public sealed record ScheduledTask(
 /// <summary>What reframe did with a task: when it last took a run, how many runs, and how the last one went.</summary>
 public sealed record TaskRuns(long? LastRunAt, int Runs, string? LastResult, long? LastResultAt);
 
-public static class ScheduledTasks
+public static partial class ScheduledTasks
 {
     public const string FileName = "automation.toml";
     public const string RunsFile = "runs.json";
@@ -332,10 +333,16 @@ public static class ScheduledTasks
 
     /// <summary>Whether <paramref name="record"/> is a thread a new_chat task started for one run (<see cref="SessionRecord.RunOf"/>)
     /// and nobody made theirs (that clears RunOf): it is deleted after its run, also when the task was renamed, changed or
-    /// deleted meanwhile. One without a run's name was renamed before a rename cleared RunOf: it stays.</summary>
-    public static bool IsRunThread(SessionRecord record) =>
-        record.RunOf is not null && record.OpenedBy is not null && record.Name is { Length: > 12 } name && name[^12] == ' '
-            && DateTime.TryParseExact(name[^11..], "MM-dd HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
+    /// deleted meanwhile. One from before <see cref="SessionRecord.RunAt"/> was kept may have been renamed without clearing
+    /// RunOf: it is a run's only with exactly the name its task would give it now.</summary>
+    public static bool IsRunThread(SessionRecord record, IEnumerable<ScheduledTask> tasks) =>
+        record.RunOf is { } of && record.OpenedBy is not null
+            && (record.RunAt is not null || record.Name is { } name && tasks.FirstOrDefault(t => t.Id == of) is { } task
+                && name.StartsWith(task.Name, StringComparison.Ordinal) && RunSuffix().IsMatch(name[task.Name.Length..]));
+
+    /// <summary>When a run was taken, as <see cref="RunThreadName"/> writes it with any culture's time separator.</summary>
+    [GeneratedRegex(@"\A (0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01]) ([01][0-9]|2[0-3])[^0-9]{1,3}[0-5][0-9]\z")]
+    private static partial Regex RunSuffix();
 
     /// <summary>Why a run's thread that has ended is not deleted (now), or null when it is. Wrote: the user wrote in its
     /// terminal, which makes it theirs for good; the others hold only while they last.</summary>

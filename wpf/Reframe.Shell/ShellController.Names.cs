@@ -130,6 +130,7 @@ sealed partial class ShellController
     {
         SaveSoon();
         NameChanged(record.Id);
+        TakenOver(record.Id, $"it was renamed in {where}");
         Trace.WriteLine($"rename: {record.Id} renamed in {where}, from \"{label}\" to \"{record.Name}\"");
     }
 

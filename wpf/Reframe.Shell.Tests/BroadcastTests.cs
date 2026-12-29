@@ -102,6 +102,18 @@ public class BroadcastTests
     }
 
     [Fact]
+    public void TheResultTellsForHowManyThreadsItWaits()
+    {
+        Assert.Equal("custom sent to 3 of 3 threads", Broadcast.Result(Broadcast.Custom, 3, 3, 0));
+        Assert.Equal("cleanup sent to 1 of 2 threads; it waits for 1 thread until its prompt is free", Broadcast.Result(Broadcast.Cleanup, 1, 2, 1));
+        Assert.Equal("custom sent to 0 of 2 threads; it waits for 2 threads until their prompts are free", Broadcast.Result(Broadcast.Custom, 0, 2, 2));
+        Assert.Equal("pause sent to 0 of 1 thread; 1 paused without being asked to stop, as its prompt is not free", Broadcast.Result(Broadcast.Pause, 0, 1, 1));
+        // One that asks something would take it as the answer.
+        Assert.False(Broadcast.Takes("waiting"));
+        Assert.True(Broadcast.Takes("busy"));
+    }
+
+    [Fact]
     public void PresetsHaveTheirTextsAndQuestions()
     {
         Assert.Contains("safe pause point", Broadcast.TextOf(Broadcast.Pause));

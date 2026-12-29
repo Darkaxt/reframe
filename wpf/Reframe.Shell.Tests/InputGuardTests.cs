@@ -420,6 +420,100 @@ public class InputGuardTests
         }
     }
 
+    [Theory]
+    [InlineData("one\\x\u007f\r", false)]                  // deleted down to the backslash
+    [InlineData("one\\xyz\u007f\u007f\u007f\r", false)]
+    [InlineData("one\\\ud83d\ude00\u007f\r", false)]     // an emoji
+    [InlineData("one\\word\u0017\r", false)]                // Ctrl+W, Alt+Backspace, Ctrl+Backspace
+    [InlineData("one\\word\u001b\u007f\r", false)]
+    [InlineData("one\\word\u001b[127;3u\r", false)]
+    [InlineData("one\\word\u001b[127;5u\r", false)]
+    [InlineData("one\\\n\u007f\r", false)]                 // a new line, deleted
+    [InlineData("\u001b[200~C:\\x\u001b[201~\u007f\r", false)]
+    [InlineData("one\\\u007f\r", true)]                    // the backslash itself deleted
+    [InlineData("one\\x\r", true)]
+    [InlineData("onex\u007f\r", true)]
+    [InlineData("one\\\u0003two\u007f\r", true)]
+    [InlineData("\u001b[A\u007f\r", true)]                 // an old prompt: what it ends in is not known
+    [InlineData("one\\\rtwo\r", true)]
+    public void A_deletion_that_leaves_a_backslash_at_the_end_keeps_the_prompt_after_Enter(string keys, bool free)
+    {
+        InputGuard.NoteUser("b1", keys);
+        Assert.Equal(!free, InputGuard.Unsent().Contains("b1"));
+        InputGuard.Forget("b1");
+        InputGuard.ForgetSent("b1");
+    }
+
+    [Fact]
+    public void A_character_in_the_consoles_own_form_is_text_in_the_prompt()
+    {
+        const string a = "\u001b[65;30;97;1;0;1_\u001b[65;30;97;0;0;1_", at = "\u001b[81;16;64;1;9;1_";
+        var sent = 0;
+        void Sent(string id) { if (id == "c1") sent++; }
+        InputGuard.Sent += Sent;
+        try
+        {
+            // The letter down and up; a character with AltGr.
+            foreach (var text in new[] { a, at })
+            {
+                InputGuard.NoteUser("c1", text);
+                Assert.Contains("c1", InputGuard.Unsent());
+                Assert.Null(InputGuard.TakeNow("c1", out var why));
+                Assert.Equal(InputGuard.Blocked.Unsent, why);
+                InputGuard.Forget("c1");
+            }
+            // Shift alone, a key coming up, an arrow, Alt with a letter.
+            foreach (var none in new[] { "\u001b[16;42;0;1;16;1_", "\u001b[65;30;97;0;0;1_", "\u001b[37;75;0;1;256;1_", "\u001b[66;48;98;1;2;1_" })
+            {
+                InputGuard.NoteUser("c1", none);
+                Assert.DoesNotContain("c1", InputGuard.Unsent());
+                Assert.False(InputGuard.UserWrote("c1"));
+                InputGuard.Forget("c1");
+            }
+            // Deleted, and sent.
+            InputGuard.NoteUser("c1", "\u001b[16;42;0;1;16;1_" + a + "\u001b[8;14;8;1;0;1_\u001b[8;14;8;0;0;1_");
+            Assert.DoesNotContain("c1", InputGuard.Unsent());
+            InputGuard.Forget("c1");
+            InputGuard.NoteUser("c1", a + "\u001b[13;28;13;1;0;1_\u001b[13;28;13;0;0;1_");
+            Assert.DoesNotContain("c1", InputGuard.Unsent());
+            Assert.Equal(1, sent);
+        }
+        finally
+        {
+            InputGuard.Sent -= Sent;
+            InputGuard.Forget("c1");
+            InputGuard.ForgetSent("c1");
+        }
+    }
+
+    [Fact]
+    public void The_users_first_text_is_told_once_and_not_their_navigation_or_a_restored_prompt()
+    {
+        var wrote = 0;
+        void Wrote(string id) { if (id == "t1") wrote++; }
+        InputGuard.Wrote += Wrote;
+        try
+        {
+            foreach (var none in new[] { "\u001b[?0u", "\u001b[I", "\u001b[A", "\t", "\r", "\u0003" }) InputGuard.NoteUser("t1", none);
+            Assert.Equal(0, wrote);
+            InputGuard.NoteUser("t1", "x");
+            Assert.Equal(1, wrote);
+            InputGuard.NoteUser("t1", "y\u0003z");
+            Assert.Equal(1, wrote);
+            InputGuard.Restore("t1");
+            InputGuard.NoteUser("t1", "\u001b[C");
+            Assert.Equal(1, wrote);
+            InputGuard.NoteUser("t1", "\u001b[200~pasted\u001b[201~");
+            Assert.Equal(2, wrote);
+        }
+        finally
+        {
+            InputGuard.Wrote -= Wrote;
+            InputGuard.Forget("t1");
+            InputGuard.ForgetSent("t1");
+        }
+    }
+
     [Fact]
     public void Letting_messages_in_frees_the_prompt_and_keeps_when_the_user_last_typed()
     {

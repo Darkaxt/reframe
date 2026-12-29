@@ -33,6 +33,10 @@ sealed class FakeHost : IAsyncDisposable
     /// <summary>What <c>state.read</c> serves, by file name (the text, or none there).</summary>
     public ConcurrentDictionary<string, string> StateFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>The version of its <c>overview</c> service (0: none), and its answer to <c>overview.capture</c> (null: none comes).</summary>
+    public int Overview { get; set; }
+    public JsonObject? Captured { get; set; } = new() { ["saved"] = true };
+
     readonly string token;
 
     /// <param name="profileDir">A profile whose token is there already (a host the shell starts); by default a new
@@ -104,6 +108,7 @@ sealed class FakeHost : IAsyncDisposable
                     var services = new JsonObject { ["transcripts"] = 1, ["sessions"] = 1, ["state"] = 1 };
                     if (observers) services["observer"] = 1;
                     if (launch) services["launch"] = 2;
+                    if (Overview > 0) services["overview"] = Overview;
                     await SendAsync(pipe, new JsonObject
                     {
                         ["type"] = "welcome", ["protocol"] = 1, ["version"] = "test", ["pid"] = Environment.ProcessId,
@@ -145,6 +150,7 @@ sealed class FakeHost : IAsyncDisposable
             case "svc":
                 var id = (int)request["id"]!;
                 var key = $"{request["service"]}.{request["method"]}";
+                if (key == "overview.capture" && Captured is null) break;
                 JsonObject answer = key switch
                 {
                     "sessions.list" => Ok(id, new JsonObject
@@ -157,6 +163,7 @@ sealed class FakeHost : IAsyncDisposable
                         }),
                         ["revision"] = revisions ? 5 : null,
                     }),
+                    "overview.capture" when Overview >= 2 => Ok(id, Captured!.DeepClone()),
                     "transcripts.title" => Ok(id, JsonValue.Create("A title")),
                     "state.read" => Ok(id, new JsonObject
                     {

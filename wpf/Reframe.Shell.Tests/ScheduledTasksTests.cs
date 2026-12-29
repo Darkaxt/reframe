@@ -104,19 +104,44 @@ public class ScheduledTasksTests
         var task = new ScheduledTask("sync", "new_chat", "Upstream watch", "p", "ACTIVE", "FREQ=DAILY", "parent", "important", 0, 0, new Dictionary<string, object>());
         var name = ScheduledTasks.RunThreadName(task, new DateTimeOffset(2026, 12, 6, 10, 1, 0, TimeSpan.Zero));
         Assert.Equal("Upstream watch 12-06 10:01", name);
-        var run = new SessionRecord { Id = "r", Name = name, OpenedBy = "parent", RunOf = "sync" };
-        // Its task does not matter any more: renamed, changed or deleted during the run, the thread is still the run's.
-        Assert.True(ScheduledTasks.IsRunThread(run));
-        // Its name alone does not make it one (it would be deleted): another thread named alike, or one the user wrote in.
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }));
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, RunOf = "sync" }));
-        // Renamed before a rename cleared RunOf.
-        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = "Upstream watch keep", OpenedBy = "parent", RunOf = "sync" }));
-        // Renamed, even to a name like a run's: whoever named it keeps it.
+        var made = NewSession.CreateRecord(new NewSessionRequest("C:\\x", "chatgpt", name, OpenedBy: "parent", RunOf: "sync"), new Preferences(), "r", "c", 5);
         var state = new AppState();
+        state.Sessions["r"] = made;
+        // Kept over a restart.
+        var run = StateParser.Parse(StateJson.ToText(state)).State!.Sessions["r"];
+        Assert.Equal(("sync", 5d), (run.RunOf, run.RunAt));
+        // Its task does not matter any more (renamed, changed or deleted during the run, the thread is still the run's), nor its name.
+        Assert.True(ScheduledTasks.IsRunThread(run, []));
+        run.Name = "Upstream watch 12-06 10.01";
+        Assert.True(ScheduledTasks.IsRunThread(run, []));
+        // Its name alone does not make it one (it would be deleted): another thread named alike, or one the user wrote in.
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, OpenedBy = "parent" }, [task]));
+        Assert.False(ScheduledTasks.IsRunThread(new SessionRecord { Name = name, RunOf = "sync", RunAt = 5 }, [task]));
+        // Renamed, even to a name like a run's: whoever named it keeps it.
         state.Sessions["r"] = run;
         Assert.True(ShellActions.Rename(state, "r", "Mine 12-06 10:01"));
-        Assert.False(ScheduledTasks.IsRunThread(run));
+        Assert.False(ScheduledTasks.IsRunThread(run, [task]));
+    }
+
+    [Theory]
+    [InlineData("Upstream watch 12-06 10:01", true)]
+    [InlineData("Upstream watch 02-29 10.01", true)]     // another culture's separator, a leap day
+    [InlineData("Upstream watch keep", false)]           // renamed before a rename cleared RunOf
+    [InlineData("Keep 12-06 10:01", false)]              // also when the date was kept
+    [InlineData("Upstream watch 12-06 10:01 keep", false)]
+    [InlineData("Upstream watch 13-06 10:01", false)]
+    [InlineData("Upstream watch 12-06 1001", false)]
+    [InlineData("Upstream watch12-06 10:01", false)]
+    [InlineData("Upstream watch", false)]
+    [InlineData(null, false)]
+    public void ARunsThreadFromBeforeItsRunWasRecordedNeedsTheNameItsTaskGivesIt(string? name, bool isRuns)
+    {
+        var task = new ScheduledTask("sync", "new_chat", "Upstream watch", "p", "ACTIVE", "FREQ=DAILY", "parent", "important", 0, 0, new Dictionary<string, object>());
+        var run = new SessionRecord { Id = "r", Name = name, OpenedBy = "parent", RunOf = "sync" };
+        Assert.Equal(isRuns, ScheduledTasks.IsRunThread(run, [task]));
+        // Its task is gone or has another name now: in doubt it stays.
+        Assert.False(ScheduledTasks.IsRunThread(run, []));
+        Assert.False(ScheduledTasks.IsRunThread(run, [task with { Name = "Upstream" }]));
     }
 
     [Fact]
