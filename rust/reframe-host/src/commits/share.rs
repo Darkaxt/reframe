@@ -1,9 +1,12 @@
-//! What is told of the record: the audit brief's table and a manager's line in `thread_facts`.
+//! What is told of the record: the audit brief's table, a manager's line in `thread_facts` and the window's numbers.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
+
+use serde::Serialize;
+use serde_json::{json, Value};
 
 use super::record::{self, Author, Classes, Entry, Lines, Operation};
 use crate::size_report::git_with;
@@ -17,7 +20,7 @@ const NOT_KNOWN: &str = "not known";
 const GIT_TIME: Duration = Duration::from_secs(10);
 
 /// Changed lines, added plus deleted.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub(super) struct Code {
     pub product: u64,
     pub tests: u64,
@@ -39,7 +42,7 @@ impl Code {
 }
 
 /// What a manager committed itself, and what its workers and service threads did.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 pub(super) struct Share {
     pub id: String,
     pub own: Code,
@@ -76,6 +79,11 @@ pub(super) fn shares(entries: &[Entry], now: i64) -> Vec<Share> {
         }
     }
     shares
+}
+
+/// `commits.share { }` for the window.
+pub(crate) fn share(profile: &Path, now: i64) -> std::io::Result<Value> {
+    Ok(json!({ "managers": shares(&record::read(profile)?, now) }))
 }
 
 /// A manager's line in the answer of `thread_facts`.
@@ -313,6 +321,12 @@ mod tests {
         for entry in &entries {
             record::append(&profile.0, entry, now).unwrap();
         }
+        assert_eq!(
+            share(&profile.0, now).unwrap(),
+            json!({ "managers": [
+                { "id": "m", "own": { "product": 73, "tests": 4 }, "others": { "product": 1010, "tests": 4 } },
+            ] })
+        );
         let told = line(&profile.0, "m", now);
         assert!(told.contains("itself: 73 lines of code and 4 of tests."), "{told}");
         assert!(

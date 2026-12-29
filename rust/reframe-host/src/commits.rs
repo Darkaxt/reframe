@@ -1,5 +1,5 @@
 //! Who did the work (docs/manager-work-spec.md): a record of the commits threads make, a note to a manager that commits code
-//! itself, and what the audit brief, and `thread_facts` tell of it.
+//! itself, and what the audit brief, `thread_facts` and the window tell of it.
 //!
 //! A thread is known to have committed, not to have typed the lines. The hooks only hand over what they saw; one thread of
 //! the host reads the logs and asks git (track.rs).
@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Value};
 
-pub(crate) use self::share::{brief, line};
+pub(crate) use self::share::{brief, line, share};
 use self::track::{Event, Started, Tracker, What};
 
 /// Claude Code's hooks for the end of a call of a shell tool (spawn_plan's SHELL_MATCHER).

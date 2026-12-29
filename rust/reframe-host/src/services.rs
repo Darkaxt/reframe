@@ -22,7 +22,7 @@ use crate::quota_usage;
 use crate::transcripts::{SvcError, Work};
 
 /// The services and the version of each the welcome advertises.
-pub const SERVICES: [(&str, u32); 8] = [
+pub const SERVICES: [(&str, u32); 9] = [
     ("quota", 1),
     ("clients", 1),
     ("launch", 5),
@@ -31,6 +31,7 @@ pub const SERVICES: [(&str, u32); 8] = [
     ("cleanup", 1),
     ("wsl", 2),
     ("history", 1),
+    ("commits", 1),
 ];
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_WAITING: usize = 64;
@@ -190,6 +191,15 @@ impl Services {
                         .write(Path::new(&file), &content, revision, backup)
                         .map_err(state_error)?;
                     Ok(json!({ "revision": revision }))
+                })
+            }
+            ("commits", "share") => {
+                let profile = self.quota_file.parent().unwrap_or(Path::new(".")).to_path_buf();
+                Box::new(move || {
+                    crate::commits::share(&profile, now_unix_sec()).map_err(|e| SvcError {
+                        code: "io",
+                        message: e.to_string(),
+                    })
                 })
             }
             ("overview", method) => self.overview_work(method, params)?,

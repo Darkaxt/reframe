@@ -53,6 +53,7 @@ const OBSERVER_METHODS: &[&str] = &[
     "overview.timeline",
     "overview.status",
     "overview.usage",
+    "commits.share",
 ];
 
 fn now_ms() -> f64 {

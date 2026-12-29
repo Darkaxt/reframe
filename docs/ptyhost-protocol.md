@@ -357,14 +357,21 @@ and `scan`, and `processes` (how many) for `leftover`. It is told to the primary
 was killed) as `event: "cleared", data: { id }`. A reframe that attaches asks `monitor.warnings` for those raised
 before.
 
+**`commits` (version 1).** The commits threads made (docs/manager-work-spec.md), from `<profile>/commits.jsonl`. Observers may ask.
+
+| Method | Result |
+| --- | --- |
+| `commits.share {}` | `{ managers: [{ id, own: { product, tests }, others: { product, tests } }] }`: per manager (`id` is its thread) the changed lines, added plus deleted, of product code and of tests committed in the last 7 days by itself (`own`) and by its workers and service threads (`others`). Copies (cherry-pick, rebase), squash merges and commits that are not known count for nobody. A manager without any is left out. `io` when the record cannot be read. |
+
 ## Hooks
 
 `POST /hook/<encodeURIComponent(sessionId)>/<event>` with `X-Reframe-Token: <hooks.token>`, where `event` is
-`UserPromptSubmit`, `Stop`, `Notification`, `PreCompact`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
+`UserPromptSubmit`, `Stop`, `Notification`, `PreCompact`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
 answer is `{}` with 200, 404 (not POST or not that path, or another event), 403 (token) or 400 (an id that does not
 decode). The hook goes to the attached reframe; without one, up to 200 (status lines and `OpenThread` excepted) are held for the next.
 `PreCompact` stays in the host: its answer is 200 with an empty body, as Claude Code would take a text for instructions to
-the summary, and it is neither passed on nor held.
+the summary, and it is neither passed on nor held. The tool events stay in the host too: `PostToolUse` and
+`PostToolUseFailure` tell it when a shell command of a thread is over (the record of commits below).
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's
 folder unless `folder` is given), places it in the window showing the opener and starts it with the prompt after a line
