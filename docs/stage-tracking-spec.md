@@ -36,8 +36,10 @@ project stands. Status and progress live in the milestone "Stage tracking", not 
 - R2.7 The answer says what was written, or why nothing was, in a form the thread can act on.
 
 **R3. Reframe adds the facts it has.** At each update: branch, short commit and the time; the CI result of that commit
-when GitHub has one; the last audit verdict for the project; the thread's scheduled task that names the issue. A fact
-that cannot be read is left out, never guessed. Reading them never fails the update.
+when GitHub has one; the last audit verdict for the originating checkout at that commit; the thread's scheduled task
+that names the issue. Branch and commit are observed together from the checkout when the update is made, and a queued
+update keeps its originating checkout locally so replay never substitutes another checkout's facts. A fact that cannot
+be read or tied to the queued commit is left out, never guessed. Reading them never fails the update.
 
 **R4. A compaction gives the stage back.**
 - R4.1 Before its first model call after a compaction, a thread with an open stage gets a note with the issue's link and
@@ -61,6 +63,9 @@ none.
 
 **R7. Offline.** When GitHub cannot be reached the update is kept in the stage record and the tool says so. It is sent
 at the next chance, in order and once, without the thread. A later update of the same field replaces the waiting one.
+Every criterion an update ticks is recorded with its text when queued (named or positional); on replay, a criterion
+whose text changed or was not recorded is refused rather than ticked, and `done` is refused while any open criterion
+remains. Reordering, whitespace changes, and the tick itself are allowed.
 
 **R8. Public repositories.** Before writing to a public repository the text is checked for local paths, e-mail
 addresses, credentials and names of other threads. A name the issue or the repository already shows is not private. A

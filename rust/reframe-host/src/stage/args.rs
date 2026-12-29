@@ -151,12 +151,15 @@ impl Args {
                     "Ambiguous duplicate acceptance criterion: {tick}"
                 )));
             }
-            if let Some(expected) = captions.get(tick) {
-                if matches[0].1 != expected.as_str() {
-                    return Err(Error::Refused(format!(
-                        "Acceptance criterion {tick} changed since it was queued"
-                    )));
-                }
+            let Some(expected) = captions.get(tick) else {
+                return Err(Error::Refused(format!(
+                    "Acceptance criterion {tick} has no recorded text from when it was queued"
+                )));
+            };
+            if normalize_caption(matches[0].1) != normalize_caption(expected) {
+                return Err(Error::Refused(format!(
+                    "Acceptance criterion {tick} changed since it was queued"
+                )));
             }
         }
         if self.status == Some(Status::Done) {
@@ -176,6 +179,10 @@ impl Args {
         fits(&updated, 0)?;
         Ok(updated)
     }
+}
+
+fn normalize_caption(caption: &str) -> String {
+    caption.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn schema() -> Value {

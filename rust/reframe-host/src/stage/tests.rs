@@ -166,6 +166,7 @@ fn retry_does_not_duplicate_a_comment_whose_reply_was_lost() {
     let mut entry = Record::default();
     let pending = Pending {
         id: "op".into(),
+        captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
         ..Default::default()
     };
     assert!(matches!(
