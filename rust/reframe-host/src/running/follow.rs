@@ -1,0 +1,298 @@
+//! When a thread's transcript is looked at, and what of it is read.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use serde_json::Value;
+
+use super::claude::Calls;
+use super::tasks::Tasks;
+use super::{agy, claude, of, Lists};
+
+/// The client writes its lines a moment after its hooks: the transcript is looked at this often …
+const SOON: Duration = Duration::from_millis(500);
+/// … for this long after the last hook or status line.
+const SETTLES: Duration = Duration::from_secs(3);
+/// While something runs, its end can come without a hook: the transcript's length is asked for this often.
+const WHILE_RUNNING: Duration = Duration::from_secs(2);
+/// So many bytes before the place read to tell whether the transcript is still the same one.
+const MARK: usize = 64;
+
+pub(super) struct Saw {
+    pub thread: String,
+    pub at_ms: i64,
+    pub agy: bool,
+    /// A new client process.
+    pub began: bool,
+    pub file: Option<PathBuf>,
+    /// The client's list at the end of a turn.
+    pub listed: Option<Vec<Value>>,
+}
+
+pub(super) enum Tell {
+    Saw(Saw),
+    Gone(String, i64),
+}
+
+#[derive(Default)]
+struct Thread {
+    agy: bool,
+    file: Option<PathBuf>,
+    /// Read up to here, and the bytes before it.
+    offset: u64,
+    mark: Vec<u8>,
+    calls: Calls,
+    tasks: Tasks,
+    /// Its client told something: an empty list means that nothing runs.
+    told: bool,
+    next: Option<Instant>,
+    settles: Option<Instant>,
+}
+
+pub(super) struct Follower {
+    attached: Arc<AtomicBool>,
+    lists: Lists,
+    told: Box<dyn Fn(Value) + Send>,
+    started_ms: i64,
+    threads: HashMap<String, Thread>,
+}
+
+impl Follower {
+    pub fn new(attached: Arc<AtomicBool>, lists: Lists, told: Box<dyn Fn(Value) + Send>, started_ms: i64) -> Self {
+        Self {
+            attached,
+            lists,
+            told,
+            started_ms,
+            threads: HashMap::new(),
+        }
+    }
+
+    pub fn follow(mut self, tells: &Receiver<Tell>) {
+        loop {
+            let tell = match self.threads.values().filter_map(|thread| thread.next).min() {
+                None => match tells.recv() {
+                    Ok(tell) => Some(tell),
+                    Err(_) => return,
+                },
+                Some(next) => match tells.recv_timeout(next.saturating_duration_since(Instant::now())) {
+                    Ok(tell) => Some(tell),
+                    Err(RecvTimeoutError::Timeout) => None,
+                    Err(RecvTimeoutError::Disconnected) => return,
+                },
+            };
+            match tell {
+                Some(Tell::Saw(saw)) => self.saw(saw),
+                Some(Tell::Gone(id, at_ms)) => self.gone(&id, at_ms),
+                None => {}
+            }
+            self.look_at_due();
+        }
+    }
+
+    fn saw(&mut self, saw: Saw) {
+        let started_ms = self.started_ms;
+        let thread = self.threads.entry(saw.thread.clone()).or_insert_with(|| {
+            let mut thread = Thread::default();
+            // Sessions end with their host: what an older line tells of is gone.
+            thread.tasks.since_ms = started_ms;
+            thread
+        });
+        thread.agy = saw.agy;
+        if saw.file.is_some() && saw.file != thread.file {
+            thread.file = saw.file;
+            thread.tasks.forget_folder();
+            thread.restart();
+        }
+        if saw.began {
+            thread.tasks.clear(saw.at_ms);
+            thread.skip();
+            thread.told = true;
+        }
+        let now = Instant::now();
+        thread.settles = Some(now + SETTLES);
+        thread.next = Some(thread.next.map_or(now + SOON, |next| next.min(now + SOON)));
+        if let Some(list) = saw.listed {
+            // What was written before the turn ended comes before the list.
+            thread.look();
+            thread.tasks.listed(&list, saw.at_ms);
+            thread.told = true;
+        }
+        self.publish(&saw.thread);
+    }
+
+    fn gone(&mut self, id: &str, at_ms: i64) {
+        if let Some(thread) = self.threads.get_mut(id) {
+            thread.tasks.clear(at_ms);
+            thread.file = None;
+            thread.restart();
+            thread.next = None;
+            self.publish(id);
+        }
+        if let Some(thread) = self.threads.get_mut(id) {
+            thread.told = false;
+        }
+        if let Ok(mut lists) = self.lists.lock() {
+            lists.remove(id);
+        }
+    }
+
+    fn look_at_due(&mut self) {
+        let now = Instant::now();
+        let attached = self.attached.load(Ordering::SeqCst);
+        let due = |thread: &Thread| thread.next.is_some_and(|next| next <= now);
+        let ids: Vec<String> = self
+            .threads
+            .iter()
+            .filter(|(_, t)| due(t))
+            .map(|(id, _)| id.clone())
+            .collect();
+        for id in ids {
+            let Some(thread) = self.threads.get_mut(&id) else {
+                continue;
+            };
+            let settling = thread.settles.is_some_and(|until| now < until);
+            if attached || settling {
+                thread.look();
+                thread.tasks.expire(crate::tasks::now_ms());
+            }
+            thread.next = if settling {
+                Some(now + SOON)
+            } else {
+                thread.tasks.any().then_some(now + WHILE_RUNNING)
+            };
+            self.publish(&id);
+        }
+    }
+
+    fn publish(&mut self, id: &str) {
+        let Some(thread) = self.threads.get_mut(id).filter(|thread| thread.told) else {
+            return;
+        };
+        if let Some(file) = thread.file.as_deref().filter(|_| !thread.agy) {
+            thread.tasks.find_folder(file, &std::env::temp_dir());
+        }
+        let work = thread.tasks.to_json();
+        let mut lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
+        if lists.get(id) != Some(&work) {
+            lists.insert(id.to_owned(), work.clone());
+            drop(lists);
+            (self.told)(of(id, &work));
+        }
+    }
+}
+
+impl Thread {
+    fn restart(&mut self) {
+        self.offset = 0;
+        self.mark.clear();
+        self.calls = Calls::default();
+    }
+
+    /// Goes on from the transcript's end: what is there belongs to an earlier process.
+    fn skip(&mut self) {
+        self.restart();
+        let Some(mut file) = self.file.as_ref().and_then(|file| File::open(file).ok()) else {
+            return;
+        };
+        let length = file.metadata().map_or(0, |m| m.len());
+        let from = length.saturating_sub(MARK as u64);
+        if file.seek(SeekFrom::Start(from)).is_ok() && file.read_to_end(&mut self.mark).is_ok() {
+            self.offset = from + self.mark.len() as u64;
+        }
+    }
+
+    /// Reads what was added. A transcript that cannot be read now is read the next time.
+    fn look(&mut self) {
+        if self.read().is_ok() {
+            self.told = true;
+        }
+    }
+
+    fn read(&mut self) -> io::Result<()> {
+        let Some(path) = &self.file else {
+            return Err(io::ErrorKind::NotFound.into());
+        };
+        let mut file = File::open(path)?;
+        let length = file.metadata()?.len();
+        if length == self.offset {
+            return Ok(());
+        }
+        // Reframe moves the part before a compaction out of it: then it is read anew, and what ended stays ended.
+        if length < self.offset || !self.is_same(&mut file)? {
+            self.restart();
+        }
+        file.seek(SeekFrom::Start(self.offset))?;
+        let mut reader = BufReader::with_capacity(1 << 16, file);
+        let mut line = Vec::new();
+        loop {
+            line.clear();
+            let read = reader.read_until(b'\n', &mut line)?;
+            // The rest of a line comes with the next look.
+            if line.last() != Some(&b'\n') {
+                return Ok(());
+            }
+            self.offset += read as u64;
+            self.mark.clear();
+            self.mark.extend_from_slice(&line[line.len().saturating_sub(MARK)..]);
+            if self.agy {
+                agy::line(&mut self.tasks, &line);
+            } else {
+                claude::line(&mut self.tasks, &mut self.calls, &line);
+            }
+        }
+    }
+
+    fn is_same(&self, file: &mut File) -> io::Result<bool> {
+        let mut there = vec![0; self.mark.len()];
+        file.seek(SeekFrom::Start(self.offset - self.mark.len() as u64))?;
+        file.read_exact(&mut there)?;
+        Ok(there == self.mark)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn while_no_window_is_there_what_runs_is_not_looked_at() {
+        let folder = std::env::temp_dir().join(format!("reframe-follow-{}", crate::files::random_hex(8)));
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("s.jsonl");
+        std::fs::write(&file, "").unwrap();
+        let attached = Arc::new(AtomicBool::new(false));
+        let mut follower = Follower::new(Arc::clone(&attached), Lists::default(), Box::new(|_| {}), 0);
+        follower.saw(Saw {
+            thread: "t".into(),
+            at_ms: 1,
+            agy: false,
+            began: false,
+            file: Some(file.clone()),
+            listed: Some(vec![json!({ "id": "b1", "type": "shell" })]),
+        });
+        let notice = "<task-notification><task-id>b1</task-id><status>completed</status></task-notification>";
+        let row = json!({ "type": "queue-operation", "operation": "enqueue", "content": notice,
+            "timestamp": "2026-12-29T10:00:00Z" });
+        std::fs::write(&file, format!("{row}\n")).unwrap();
+        let mut look = || {
+            let thread = follower.threads.get_mut("t").unwrap();
+            (thread.settles, thread.next) = (None, Some(Instant::now()));
+            follower.look_at_due();
+            let thread = &follower.threads["t"];
+            (thread.tasks.any(), thread.next.is_some())
+        };
+        assert_eq!(look(), (true, true));
+        attached.store(true, Ordering::SeqCst);
+        // Its end was read, and with nothing left the looking ends.
+        assert_eq!(look(), (false, false));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+}

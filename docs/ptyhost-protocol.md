@@ -363,6 +363,14 @@ before.
 | --- | --- |
 | `commits.share {}` | `{ managers: [{ id, own: { product, tests }, others: { product, tests } }] }`: per manager (`id` is its thread) the changed lines, added plus deleted, of product code and of tests committed in the last 7 days by itself (`own`) and by its workers and service threads (`others`). Copies (cherry-pick, rebase), squash merges and commits that are not known count for nobody. A manager without any is left out. `io` when the record cannot be read. |
 
+**`running` (version 1).** What each thread keeps running beside its conversation, as its client tells it (docs/chat-threads-spec.md, part B). Observers may ask and are told.
+
+| Method | Result |
+| --- | --- |
+| `running.list {}` | `{ sessions: [{ sessionId, work: [{ id, kind, description, command, since, until, output }] }] }`, the oldest work first. `kind`: `shell`, `monitor`, `agent` or `other`; `since` and `until` (when a monitor or timer ends by itself) in ms since 1970; all but `id`, `kind` and `since` may be null. An empty `work` says that nothing runs; a session that is missing told nothing yet. |
+
+Event `running.changed { sessionId, work }`: that session's list is another one.
+
 ## Hooks
 
 `POST /hook/<encodeURIComponent(sessionId)>/<event>` with `X-Reframe-Token: <hooks.token>`, where `event` is

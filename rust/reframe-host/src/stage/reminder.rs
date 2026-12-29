@@ -438,9 +438,16 @@ mod tests {
         let (profile, repo, _) = updated(&gh);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let port = crate::hooks::start("tok".into(), tx, attached, None, profile.0.clone())
-            .await
-            .unwrap();
+        let port = crate::hooks::start(
+            "tok".into(),
+            tx,
+            attached,
+            None,
+            profile.0.clone(),
+            crate::running::tests::nothing_told(),
+        )
+        .await
+        .unwrap();
         let send = |event: &'static str, body: Value| async move {
             let body = body.to_string();
             let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();

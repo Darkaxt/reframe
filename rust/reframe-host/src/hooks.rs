@@ -18,6 +18,7 @@ use crate::commits::{Commits, POST_EVENTS};
 use crate::cron;
 use crate::deleteguard;
 use crate::protocol::same_token;
+use crate::running::Running;
 
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
 /// SessionStart: agy's (relayed by `reframe-host --agy-hook`, agyhook.rs), naming its conversation.
@@ -123,9 +124,10 @@ pub async fn start(
     attached: Arc<AtomicBool>,
     quota: Option<Arc<QuotaNotes>>,
     profile: PathBuf,
+    running: Running,
 ) -> std::io::Result<u16> {
     let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
-    let commits = Arc::new(Commits::new(profile.clone()));
+    let commits = Arc::new(Commits::new(profile.clone(), running));
     let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();

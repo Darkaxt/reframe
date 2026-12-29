@@ -19,6 +19,7 @@ use crate::process::{self, Process, ProcessEvent};
 use crate::protocol::{
     check_hello, encode, HelloCheck, Request, SpawnRequest, ViewMessage, HOST_KIND, PROTOCOL_VERSION,
 };
+use crate::running::{self, Running};
 use crate::services::{self, Services};
 use crate::transcripts::{self, SvcError, Transcripts, WatchEvent};
 use crate::warnings::{self, Found};
@@ -54,6 +55,7 @@ const OBSERVER_METHODS: &[&str] = &[
     "overview.status",
     "overview.usage",
     "commits.share",
+    "running.list",
 ];
 
 fn now_ms() -> f64 {
@@ -115,6 +117,8 @@ pub enum Input {
     },
     Process(ProcessEvent),
     Hook(HookMessage),
+    /// What a thread keeps running is something else now (running.rs).
+    Running(Value),
     Tick,
     /// A service request's work finished (see transcripts.rs).
     SvcDone {
@@ -337,6 +341,17 @@ impl Host {
         self
     }
 
+    pub fn with_running(mut self, running: Running) -> Self {
+        self.services.running = Some(running);
+        self
+    }
+
+    fn runs_nothing(&self, id: &str) {
+        if let Some(running) = &self.services.running {
+            running.gone(id);
+        }
+    }
+
     pub fn new(config: Config, files: Files, inputs: UnboundedSender<Input>) -> Self {
         let quota_file = files.quota_file();
         Self {
@@ -401,6 +416,9 @@ impl Host {
             Input::Process(ProcessEvent::Data { serial, data }) => self.output(serial, &data),
             Input::Process(ProcessEvent::Exited { serial, code }) => self.exited(serial, code),
             Input::Hook(message) => self.hook(message),
+            Input::Running(data) => self.broadcast(
+                json!({ "type": "svc-event", "service": running::SERVICE, "event": "changed", "data": data }),
+            ),
             Input::Tick => return self.tick(Instant::now()),
             Input::SvcDone { conn, id, outcome } => self.svc_answer(conn, id, outcome),
             Input::Watch(event) => self.watched(event),
@@ -934,6 +952,7 @@ impl Host {
             session.views.clone(),
             session.conversation_id(),
         );
+        self.runs_nothing(&id);
         for key in views {
             self.send_view(key, json!({ "type": "exit", "exitCode": code }));
         }
@@ -1045,6 +1064,7 @@ impl Host {
             return;
         };
         let session = self.sessions.remove(index);
+        self.runs_nothing(session_id);
         for &(conn, view_id) in &session.views {
             self.send_to(conn, &json!({ "type": "view-closed", "viewId": view_id }));
             self.views.remove(&(conn, view_id));
