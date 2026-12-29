@@ -72,6 +72,21 @@ public class DirectSendsTests
         Assert.False(Assert.Single(sends.Stop((_, record) => record?.After(null, 7, Now.AddMinutes(1)))).Unsure()!.Own);
     }
 
+    /// <summary>The connection is not open as it begins, or it closes while the prompt is waited for.</summary>
+    [Fact]
+    public void What_could_not_be_written_waits_only_for_a_thread_that_runs()
+    {
+        static bool Waits(string text, bool writable = true, bool inReframe = true, bool runs = true) => DirectSends.WaitsUnwritten(new SentText(text), writable, inReframe, runs);
+        var sends = new DirectSends();
+        Assert.Equal(Brief, sends.End(sends.Begin(Brief), Waits(Brief.Text), unsure: false));
+        // Its thread ended, was deleted, or this Reframe only looks on.
+        Assert.Null(sends.End(sends.Begin(Brief), Waits(Brief.Text, runs: false), unsure: false));
+        Assert.False(Waits(Brief.Text, inReframe: false));
+        Assert.False(Waits(Brief.Text, writable: false));
+        Assert.False(Waits("/model neon"));
+        Assert.False(Waits(SentText.Starting));
+    }
+
     [Theory]
     // A note, a broadcast, a message of the chat: every text.
     [InlineData("Go on.", false, false, true)]

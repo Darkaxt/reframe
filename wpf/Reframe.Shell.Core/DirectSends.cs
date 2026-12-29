@@ -18,6 +18,11 @@ public sealed class DirectSends
 {
     readonly List<DirectSend> sends = [];
 
+    /// <summary>Whether a text that got no Enter waits for its turn when the connection to its thread was not open, or broke: as long as the thread is
+    /// there and has not ended. Not a command or a starting message, which are no use later.</summary>
+    /// <param name="writable">This Reframe may write; one that only looks on has no queue.</param>
+    public static bool WaitsUnwritten(SentText text, bool writable, bool inReframe, bool runs) => text.NeedsProof && writable && inReframe && runs;
+
     public DirectSend Begin(HeldMessage message, Action? kept = null)
     {
         var send = new DirectSend(message, kept);

@@ -127,6 +127,27 @@ public class PendingRunTests
         Assert.Equal(PendingRun.Stop.Nothing, new PendingRun(Task(), Now) { Before = before, Superseded = true }.AtStop);
     }
 
+    /// <summary>The connection broke after the paste, and Reframe restarts: the next start takes the paste out, and the message waits again (#1018).</summary>
+    [Fact]
+    public void A_message_that_waits_takes_what_was_pasted_for_it_over_a_restart()
+    {
+        var left = new UnsureDelivery(new SentText("Hi"), Now, 7, Entered: false);
+        var run = Waiting(Message("Hi", 0));
+        // Another text's, one that is the user's by now, or one that got its Enter.
+        Assert.False(Waiting(Message("Hi there", 0)).TakesLeft(left));
+        Assert.False(run.TakesLeft(left with { Own = false }));
+        Assert.False(run.TakesLeft(left with { Entered = true }));
+        Assert.False(run.TakesLeft(null));
+        Assert.Equal(PendingRun.Stop.Message, run.AtStop);
+        Assert.True(run.TakesLeft(left));
+        Assert.Equal(PendingRun.Stop.LookedFor, run.AtStop);
+        var again = Waiting(Reload(run.Keep(Now)));
+        Assert.Equal(left, again.Unsure);
+        Assert.Equal(UnsureDelivery.Verdict.NotSent, again.Unsure!.On(new(Standing.Prompt, "Hi"), [], Now.AddMinutes(1)));
+        again.WaitsAgain();
+        Assert.Equal(("Hi", PendingRun.Stop.Message), (again.Text, again.AtStop));
+    }
+
     [Fact]
     public void What_a_watch_finds_while_its_wake_is_looked_for_is_not_lost_with_it()
     {

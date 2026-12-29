@@ -101,10 +101,10 @@ sealed partial class ShellController
     {
         var queued = taken is null;
         var sent = new SentText(text);
-        // Not written, for certain: a queued batch (requeue false) stays in the queue.
-        var notWritten = requeue ? Typed.No : Typed.Held;
+        // Not written, for certain: a queued batch (requeue false) stays in the queue, and what has only this send goes there.
+        Typed NotWritten() => !requeue || DirectSends.WaitsUnwritten(sent, Writable, State.Sessions.ContainsKey(sessionId), Runs(sessionId)) ? Typed.Held : Typed.No;
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
-        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return notWritten;
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return NotWritten();
         if (HeldBack(sessionId, text, exempt) is { } early) return early;
         // Reframe's own note when the prompt is not free (the user writes in the thread, or another message is being
         // typed in, or may still stand there): it waits in the thread's queue (kept over a restart) instead of in memory here.
@@ -117,7 +117,7 @@ sealed partial class ShellController
         if (queued && InputGuard.UserOwns(sessionId)) TaskLog($"typing into {sessionId} waits: the user is writing in it");
         // The user's own typing into this thread waits until the message is in.
         using var hold = queued ? await InputGuard.TakeAsync(sessionId) : null;
-        if (!connection.IsOpen || !Runs(sessionId)) return notWritten;
+        if (!connection.IsOpen || !Runs(sessionId)) return NotWritten();
         var view = connection.CreateView(sessionId);
         var (pasted, beforeEnter) = (false, false);
         var typer = TyperOf(sessionId, view, () => wanted?.Invoke() == false ? "it is not wanted any more" : PauseHolds(sessionId, text, exempt) ? "its thread is paused" : null);
@@ -143,7 +143,7 @@ sealed partial class ShellController
             });
             if (refused is not null) return NotTyped(sessionId, sent, requeue, theirs, refused);
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-            if (!await typer.SeenAsync(sent)) return await NotSeenAsync(sessionId, sent, requeue, theirs, typer);
+            if (!await typer.SeenAsync(sent)) return await NotSeenAsync(sessionId, sent, requeue, theirs, typer, broke: !view.Connected);
             return await EnterAsync(sessionId, sent, requeue, typer, theirs, () =>
             {
                 beforeEnter = false;
@@ -158,7 +158,7 @@ sealed partial class ShellController
             if (pasted && typer.Sent is { Entered: true } maybe) return NotKnown(sessionId, maybe, requeue);
             // Pasted, maybe: it goes before the next text.
             if (beforeEnter && typer.Sent is { } left) leftBehind[sessionId] = left;
-            return Typed.No;
+            return requeue ? NotWritten() : Typed.No;
         }
         finally
         {

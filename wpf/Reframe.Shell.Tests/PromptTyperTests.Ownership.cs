@@ -88,6 +88,30 @@ public partial class PromptTyperTests
         Assert.Equal(["Go on."], drawn.Sent);
     }
 
+    /// <summary>The connection breaks after the paste: nothing can be seen or written any more, and no error tells (#1018).</summary>
+    [Fact]
+    public async Task A_note_whose_connection_breaks_after_the_paste_waits_once_and_its_paste_goes_first()
+    {
+        var text = new SentText("Go on.");
+        var client = new Client(gemini: false) { OnPaste = c => c.Blind = true };
+        var typer = client.Typer;
+        var sends = new DirectSends();
+        var send = sends.Begin(new HeldMessage("a", "Worker", "", "Reframe", text.Text, 1));
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, text.Text));
+        Assert.False(await typer.TakeOutAsync());
+        Assert.Equal((true, false), (typer.Sent!.Own, typer.Sent.Entered));
+        var waits = sends.End(send, DirectSends.WaitsUnwritten(text, writable: true, inReframe: true, runs: true), unsure: false);
+        Assert.Equal(text.Text, waits!.Text);
+        Assert.Empty(sends.Stop((_, record) => record));
+        // Connected again: the paste stands there still, and the message goes in from the queue.
+        (client.Blind, client.OnPaste) = (false, null);
+        Assert.Equal("Go on.", client.Prompt);
+        Assert.Null(await client.Typer.ReadyAsync(text, left: typer.Sent));
+        Assert.Equal("", client.Prompt);
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, waits.Text));
+        Assert.Equal(["Go on."], client.Sent);
+    }
+
     /// <summary>A broadcast that is typed in directly: its thread is paused after the paste (#1015).</summary>
     [Fact]
     public async Task A_pause_after_the_paste_takes_a_direct_broadcast_out_and_it_waits_once()

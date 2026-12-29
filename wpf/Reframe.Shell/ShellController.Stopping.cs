@@ -42,6 +42,8 @@ sealed partial class ShellController
     /// again at the next start. One whose thread is on its way is given, and stays accounted (#1013). Whether something was kept.</summary>
     bool KeepForNextStart(PendingRun run)
     {
+        var target = run.Task.TargetThreadId;
+        if (run.TakesLeft(AsKept(target, leftBehind.GetValueOrDefault(target)))) leftBehind.Remove(target);
         var next = run.AtStop;
         if (next is PendingRun.Stop.Given or PendingRun.Stop.LookedFor && run.Later is { } later) KeepItems(run.Task, later);
         switch (next)
@@ -51,7 +53,7 @@ sealed partial class ShellController
                 return false;
             // Whatever it is, it was typed in: only looked for, as the run it is.
             case PendingRun.Stop.LookedFor:
-                run.Unsure = AsKept(run.Task.TargetThreadId, run.Unsure);
+                run.Unsure = AsKept(target, run.Unsure);
                 goto case PendingRun.Stop.Message;
             // A Continue stays one: its thread stays paused, and it goes in first at the next start.
             case PendingRun.Stop.Message:

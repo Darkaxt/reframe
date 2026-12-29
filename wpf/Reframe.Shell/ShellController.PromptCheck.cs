@@ -96,7 +96,8 @@ sealed partial class ShellController
     /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
     /// counts as a text of the user's, so that nothing else is typed behind it. After an Enter only what was seen there and cleared was not sent:
     /// gone before that, or not to be cleared, it is looked for (#929).</summary>
-    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool theirs, PromptTyper typer)
+    /// <param name="broke">The connection broke, which a write does not tell: what was pasted is known, and goes before the next text by its record.</param>
+    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool theirs, PromptTyper typer, bool broke = false)
     {
         var text = sent.Text;
         var entered = typer.Sent is { Entered: true };
@@ -113,7 +114,8 @@ sealed partial class ShellController
         if (!clean && Quitting || entered && sent.NeedsProof && !(clean && typer.TookOut)) return NotKnown(sessionId, typer.Sent!, requeue);
         if (entered) userTurns.NotTheirs(sessionId);
         TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(typer.Refused is { } why ? $"may not go now ({why.Why})" : entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
-        if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
+        if (!clean && broke && typer.Sent is { Own: true, Entered: false } left) leftBehind[sessionId] = left;
+        else if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
         return NotTyped(sessionId, sent, requeue, theirs, typer.Refused ?? new NotNow(entered ? "its client does not take what is sent" : "its prompt did not take the text"));
     }
 
