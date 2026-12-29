@@ -6,7 +6,7 @@ use serde_json::Value;
 use super::args::{Args, Status};
 use super::github::{is_gone, Gh, Issue};
 use super::guard;
-use super::record::{Pending, Record};
+use super::record::{ObservedCriterion, Pending, Record};
 use crate::cli_request::Error;
 
 pub(super) fn load_issue(
@@ -177,7 +177,13 @@ pub(super) fn apply(
     if entry.open {
         if refusal.is_none() {
             let mut checked = args
-                .update_body(&entry.body, &facts, entry.blocked, &pending.captions)
+                .update_body(
+                    &entry.body,
+                    &facts,
+                    entry.blocked,
+                    &pending.captions,
+                    pending.criteria.as_deref(),
+                )
                 .map(|_| ());
             if checked.is_ok() && args.status == Some(Status::Active) {
                 checked = verify_active(gh, issue, &metadata);
@@ -198,7 +204,7 @@ pub(super) fn apply(
             }
             let mut edits = facts.clone();
             edits.insert("Update receipt".into(), receipt.to_owned());
-            args.update_body(old, &edits, blocked, &pending.captions)
+            args.update_body(old, &edits, blocked, &pending.captions, pending.criteria.as_deref())
         });
         entry.body = match body {
             Ok(body) => body,
@@ -239,7 +245,7 @@ pub(super) fn apply(
             let Some(status) = args.status else {
                 return Ok(());
             };
-            set_status(gh, issue, entry, status, &mut perms)?;
+            set_status(gh, issue, entry, status, pending.criteria.as_deref(), &mut perms)?;
             entry.open = status != Status::Done;
             entry.closed = status == Status::Done;
             entry.blocked = status == Status::Blocked;
@@ -493,6 +499,7 @@ fn set_status(
     issue: &Issue<'_>,
     entry: &mut Record,
     status: Status,
+    expected_criteria: Option<&[ObservedCriterion]>,
     perms: &mut HashMap<String, bool>,
 ) -> Result<(), Error> {
     let label = match status {
@@ -534,15 +541,11 @@ fn set_status(
         command.extend(["-f".into(), format!("labels[]={label}")]);
     }
     if status == Status::Done {
-        let unchecked: Vec<_> = super::body::criteria(metadata["body"].as_str().unwrap_or_default())
-            .filter_map(|(id, _, open)| open.then_some(id))
-            .collect();
-        if !unchecked.is_empty() {
-            return Err(Error::Refused(format!(
-                "Stage still has unticked criteria: {}",
-                unchecked.join(", ")
-            )));
-        }
+        super::args::verify_done_criteria(
+            metadata["body"].as_str().unwrap_or_default(),
+            &BTreeSet::new(),
+            expected_criteria,
+        )?;
         command.extend(["-f".into(), "state=closed".into()]);
     }
     gh.json(&command.iter().map(String::as_str).collect::<Vec<_>>(), None)?;

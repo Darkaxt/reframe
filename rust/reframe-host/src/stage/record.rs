@@ -29,16 +29,24 @@ pub(super) struct Record {
     pub last_error: String,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+pub(super) struct ObservedCriterion {
+    pub id: String,
+    pub text: String,
+    pub ticked: bool,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
 pub(super) struct Pending {
     pub id: String,
     pub arguments: serde_json::Value,
     pub queued_ms: i64,
-    pub checkout: PathBuf,
     pub branch: String,
     pub commit: String,
+    pub audit: String,
     pub captions: BTreeMap<String, String>,
+    pub criteria: Option<Vec<ObservedCriterion>>,
     pub mentioned_threads: Vec<String>,
     /// Its body write was begun: it is sent as it is, never replaced by a later update.
     pub started: bool,

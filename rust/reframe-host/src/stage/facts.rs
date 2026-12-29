@@ -155,10 +155,26 @@ pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
     }
 }
 
-pub(super) fn capture(entry: &Record, repo: &str, pending: &mut Pending) {
+pub(super) fn capture(entry: &Record, profile: &Path, repo: &str, pending: &mut Pending) {
     if origin(&entry.checkout).is_some_and(|origin| origin.eq_ignore_ascii_case(repo)) {
-        pending.checkout = entry.checkout.clone();
         capture_with(pending, |args| git(&entry.checkout, args, 500));
+        if !pending.commit.is_empty() {
+            pending.audit = crate::audit::stage_verdict(profile, &entry.checkout)
+                .filter(|verdict| {
+                    let head = verdict.rsplit(' ').next().unwrap_or_default();
+                    let commit = format!("{head}^{{commit}}");
+                    !head.is_empty()
+                        && head.bytes().all(|b| b.is_ascii_hexdigit())
+                        && git(&entry.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some_and(|audited| {
+                            git_ok(
+                                &entry.checkout,
+                                &["merge-base", "--is-ancestor", &audited, &pending.commit],
+                                500,
+                            )
+                        })
+                })
+                .unwrap_or_default();
+        }
     }
 }
 
@@ -201,34 +217,7 @@ pub(super) fn collect(
     facts.insert("Branch".into(), branch);
     facts.insert("Commit".into(), commit);
     facts.insert("CI".into(), ci_value);
-    let audit = if pending.commit.is_empty() || pending.checkout.as_os_str().is_empty() {
-        String::new()
-    } else {
-        origin(&pending.checkout)
-            .filter(|o| o.eq_ignore_ascii_case(issue.repo))
-            .filter(|_| {
-                let commit = format!("{}^{{commit}}", pending.commit);
-                git(&pending.checkout, &["rev-parse", "--verify", "-q", &commit], 500).as_deref()
-                    == Some(pending.commit.as_str())
-            })
-            .and_then(|_| crate::audit::stage_verdict(profile, &pending.checkout))
-            // The folder may have held another repository, or the verdict may be for another line of history or a newer commit.
-            .filter(|verdict| {
-                let head = verdict.rsplit(' ').next().unwrap_or_default();
-                let commit = format!("{head}^{{commit}}");
-                !head.is_empty()
-                    && head.bytes().all(|b| b.is_ascii_hexdigit())
-                    && git(&pending.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some_and(|audited| {
-                        git_ok(
-                            &pending.checkout,
-                            &["merge-base", "--is-ancestor", &audited, &pending.commit],
-                            500,
-                        )
-                    })
-            })
-            .unwrap_or_default()
-    };
-    facts.insert("Audit".into(), audit);
+    facts.insert("Audit".into(), pending.audit.clone());
     let task = crate::tasks::stage_task(&profile.join("tasks"), thread, &entry.issue, &entry.url).unwrap_or_default();
     facts.insert("Scheduled task".into(), task);
     facts

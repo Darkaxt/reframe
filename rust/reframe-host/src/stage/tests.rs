@@ -145,6 +145,11 @@ fn refuses_leaks_active_conflicts_and_unmet_criteria_before_writing() {
             &serde_json::from_value(input).unwrap(),
             &Pending {
                 id: "op".into(),
+                criteria: Some(vec![ObservedCriterion {
+                    id: "R1".into(),
+                    text: "R1 Demonstrate the result".into(),
+                    ticked: false,
+                }]),
                 ..Default::default()
             },
             &Default::default(),
@@ -167,6 +172,11 @@ fn retry_does_not_duplicate_a_comment_whose_reply_was_lost() {
     let pending = Pending {
         id: "op".into(),
         captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Demonstrate the result".into(),
+            ticked: false,
+        }]),
         ..Default::default()
     };
     assert!(matches!(
