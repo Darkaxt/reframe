@@ -131,7 +131,7 @@ sealed partial class ChatView : Border
             var menu = ShellMenus.Build([new MenuSpec("normal", "Copy conversation", Action: "copy"), new MenuSpec("normal", "Copy session id", Action: "id")], _ => true, action =>
                 ToClipboard(action == "id" ? thread.Conversation() : string.Join("\n\n", model.Items.Select(i => i switch
                 {
-                    UserMessageItem u => "You: " + (ClientCommand.Parse(u.Text)?.Text ?? u.Text),
+                    UserMessageItem u => "You: " + (ClientCommand.Parse(u.Text)?.Text ?? PastedText.Plain(u.Text)),
                     AssistantTextItem a => a.Text,
                     _ => "",
                 }).Where(t => t.Length > 0))));

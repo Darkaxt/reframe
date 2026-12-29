@@ -70,10 +70,10 @@ public static class OpenedThreadCheck
                 var root = doc.RootElement;
                 if (root.ValueKind != JsonValueKind.Object || Str(root, "type") != "user") continue;
                 if (!root.TryGetProperty("message", out var message) || !message.TryGetProperty("content", out var content)) continue;
-                if (content.ValueKind == JsonValueKind.String) return content.GetString();
+                if (content.ValueKind == JsonValueKind.String) return content.GetString() is { } s ? PastedText.Plain(s) : null;
                 if (content.ValueKind == JsonValueKind.Array)
                     foreach (var block in content.EnumerateArray())
-                        if (Str(block, "type") == "text") return Str(block, "text");
+                        if (Str(block, "type") == "text") return Str(block, "text") is { } s ? PastedText.Plain(s) : null;
             }
             catch (JsonException)
             {

@@ -118,7 +118,7 @@ sealed partial class ChatView
     }
 
     /// <summary>Your messages in the loaded part, the newest last (at the end of the conversation; else as they were there).</summary>
-    IReadOnlyList<SentMessage> Sent() => !attached ? sentBefore : [.. ChatDrafts.Yours(model.Items).Select(u => new SentMessage(u.Key, ClientCommand.Parse(u.Text)?.Text ?? u.Text))];
+    IReadOnlyList<SentMessage> Sent() => !attached ? sentBefore : [.. ChatDrafts.Yours(model.Items).Select(u => new SentMessage(u.Key, ClientCommand.Parse(u.Text)?.Text ?? PastedText.Plain(u.Text)))];
 
     void PutInBox(string text)
     {

@@ -44,7 +44,7 @@ public static class ThreadDigest
         switch (item)
         {
             case UserMessageItem u:
-                to.Append("### User").Append(At(u)).Append('\n').Append(Cut(u.Text, TextLimit)).Append("\n\n");
+                to.Append("### User").Append(At(u)).Append('\n').Append(Cut(PastedText.Plain(u.Text), TextLimit)).Append("\n\n");
                 break;
             case AssistantTextItem a:
                 to.Append("### Assistant").Append(At(a)).Append('\n').Append(Cut(a.Text, TextLimit)).Append("\n\n");

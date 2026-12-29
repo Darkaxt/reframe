@@ -10,6 +10,7 @@ mod index;
 mod info;
 mod js;
 pub mod overview;
+pub mod pasted;
 mod titles;
 pub mod usage_ledger;
 
