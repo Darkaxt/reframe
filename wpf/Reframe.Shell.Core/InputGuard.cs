@@ -62,7 +62,8 @@ public static partial class InputGuard
 
     /// <summary>The user's input to a session, as their terminal sends it: what it does to their prompt is noted.
     /// <paramref name="columns"/>: how wide the session's terminal is; 0 when that is not known.</summary>
-    public static void NoteUser(string sessionId, string data, int columns = 80) => NoteUser(sessionId, data, DateTimeOffset.Now, columns);
+    /// <returns>False when it was only what the terminal reports by itself.</returns>
+    public static bool NoteUser(string sessionId, string data, int columns = 80) => NoteUser(sessionId, data, DateTimeOffset.Now, columns);
 
     /// <summary>The columns of a row the prompt's text does not get: its mark, the cursor and a margin.</summary>
     const int PromptMargin = 8;
@@ -79,7 +80,7 @@ public static partial class InputGuard
     /// as <see cref="Sent"/> is, before it.</summary>
     public static event Action<string>? Wrote;
 
-    public static void NoteUser(string sessionId, string data, DateTimeOffset now, int columns = 80)
+    public static bool NoteUser(string sessionId, string data, DateTimeOffset now, int columns = 80)
     {
         TaskCompletionSource? changed = null;
         bool wrote = false, sent = false, maybe = false;
@@ -104,7 +105,7 @@ public static partial class InputGuard
                 sent = enter == Enter.Sent || sent && enter == Enter.Maybe;
                 maybe |= enter != Enter.Sent;
             }
-            if (!keyed) return;
+            if (!keyed) return false;
             wrote = draft.Typed && !draft.Told;
             draft.Told |= wrote;
             draft.LastKey = now;
@@ -116,6 +117,7 @@ public static partial class InputGuard
         if (wrote) Wrote?.Invoke(sessionId);
         if (sent) Sent?.Invoke(sessionId);
         else if (maybe) MaybeSent?.Invoke(sessionId);
+        return true;
     }
 
     /// <summary>What an Enter did: sent the prompt, may have (it is empty either way), or added a line to it, for certain or perhaps:
@@ -491,6 +493,13 @@ public static partial class InputGuard
         if (!Sessions.TryGetValue(sessionId, out var held)) Sessions[sessionId] = held = new HeldInput();
         held.Holds++;
         return new Release(sessionId, held);
+    }
+
+    /// <summary>Writes what the user's terminal sends: at once, or behind Reframe's message (<see cref="Defer"/>).
+    /// <paramref name="keys"/>: what <see cref="NoteUser(string, string, int)"/> said of it.</summary>
+    public static void Write(string sessionId, Func<Task> send, bool keys = true)
+    {
+        if (!Defer(sessionId, send)) _ = send();
     }
 
     /// <summary>True when the input was kept back (it is sent once the hold ends); false when the caller sends it now.</summary>
