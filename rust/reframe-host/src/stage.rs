@@ -12,6 +12,8 @@ mod recall;
 mod record;
 mod reminder;
 #[cfg(test)]
+mod replay_tests;
+#[cfg(test)]
 mod tests;
 mod update;
 
@@ -343,7 +345,7 @@ fn validate_and_queue(entry: &mut Record, issue: &Issue<'_>, args: Args, names: 
             }
         }
     }
-    let captions = positional_captions(&projected_body, &args);
+    let captions = met_captions(&projected_body, &args);
     let body = args.update_body(&projected_body, &empty_facts, projected_blocked, &captions)?;
     args::fits(&body, args::ADDED_WHEN_SENT)?;
     if entry.private != Some(true) {
@@ -392,9 +394,9 @@ fn coalesce(queue: &mut Vec<Pending>, args: &Args) {
     });
 }
 
-fn positional_captions(markdown: &str, args: &Args) -> BTreeMap<String, String> {
+fn met_captions(markdown: &str, args: &Args) -> BTreeMap<String, String> {
     let mut captions = BTreeMap::new();
-    for key in args.met.keys().filter(|k| k.starts_with('#')) {
+    for key in args.met.keys() {
         if let Some((_, caption, _)) = body::criteria(markdown).find(|(id, _, _)| id == key) {
             captions.insert(key.clone(), caption.to_owned());
         }

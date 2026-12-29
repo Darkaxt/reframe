@@ -35,6 +35,7 @@ pub(super) struct Pending {
     pub id: String,
     pub arguments: serde_json::Value,
     pub queued_ms: i64,
+    pub checkout: PathBuf,
     pub branch: String,
     pub commit: String,
     pub captions: BTreeMap<String, String>,
