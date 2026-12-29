@@ -152,6 +152,26 @@ public class ProviderSignInTests
         Assert.Equal(now + SignInHold.Doubt, saysIn.ExpiresAt(now));
         Assert.True(saysIn.Holds(now + TimeSpan.FromMinutes(9)));
         Assert.False(saysIn.Holds(elevenMinutesLater));
+        Assert.False(saysIn.Confirmed);
+
+        // 4. Confirmed Gemini sign-out clears when an external sign-in check made after refusal says true (#975).
+        var recovered = new SignInHold();
+        recovered.Refused(now);
+        recovered.Checked(false, now.AddSeconds(1), now);
+        Assert.True(recovered.Confirmed);
+        recovered.Checked(true, now.AddMinutes(1), now.AddMinutes(1));
+        Assert.False(recovered.Confirmed);
+        Assert.False(recovered.Holds(now.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void ProviderOf_defaults_existing_null_provider_to_chatgpt_and_missing_record_to_null()
+    {
+        Assert.Null(ProviderSignIn.ProviderOf(null));
+        Assert.Equal("chatgpt", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = null } }));
+        Assert.Equal("chatgpt", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = "chatgpt" } }));
+        Assert.Equal("anthropic", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = "anthropic" } }));
+        Assert.Equal("gemini", ProviderSignIn.ProviderOf(new SessionRecord { Launch = new SessionLaunch { Provider = "gemini" } }));
     }
 
     [Fact]
