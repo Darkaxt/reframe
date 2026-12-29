@@ -270,7 +270,7 @@ sealed partial class ShellController
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
             // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
-            if (changed.Status != "idle" && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
+            if (!AtPrompt(changed.Status) && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
             // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
             // conversation, only one that is there and was not started by another conversation takes its place.
@@ -315,6 +315,7 @@ sealed partial class ShellController
         {
             SetStatus(Status + $" (sessions: {e.Message})");
         }
+        await FollowRunningAsync(services);
     }
 
     /// <summary>overview.configure as the primary client (an observer only reads what the primary configured): the
@@ -665,6 +666,24 @@ sealed partial class ShellController
         State.Preferences.ChatView = show;
         SaveSoon();
         foreach (var window in windows.Values) window.ShowChatViews(show);
+    }
+
+    /// <summary>Whether the threads-at-work strip in the chat view is folded: holds for every thread and is kept.</summary>
+    public void SetChatThreadsFolded(bool folded)
+    {
+        State.Preferences.ChatThreadsFolded = folded;
+        SaveSoon();
+        foreach (var window in windows.Values) window.ShowChatThreadsFolded();
+    }
+
+    /// <summary>If another window already holds this session, brings that window forward and focuses its tile.</summary>
+    public bool FocusExistingWindow(string currentWindowId, string sessionId)
+    {
+        var owner = State.Windows.FirstOrDefault(w => w.Id != currentWindowId && LayoutActions.WindowHasSession(w, sessionId));
+        if (owner is null || !windows.TryGetValue(owner.Id, out var window)) return false;
+        window.BringForward();
+        window.FocusTile(sessionId);
+        return true;
     }
 
     public void Saved()

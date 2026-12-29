@@ -151,11 +151,28 @@ fn quota_ranking_and_fallbacks() {
         "{why}"
     );
 
-    // A fraction of a percent is still something, and a window without a figure says nothing: neither spends OpenAI.
+    // One percent is still something, less is used up, and a window without a figure says nothing.
     let mut q_fraction = q_both_used.clone();
-    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 0.1, now + 2.0 * h)]);
+    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 1.0, now + 2.0 * h)]);
     let (p, why) = choose_provider(&q_fraction, &none_working, now).unwrap();
-    assert_eq!((p, why.as_str()), ("claude", "Claude: under 1% left, resets in 2 h"));
+    assert_eq!((p, why.as_str()), ("claude", "Claude: 1% left, resets in 2 h"));
+    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 0.7, now + 2.0 * h)]);
+    assert_eq!(choose_provider(&q_fraction, &none_working, now).unwrap().0, "openai");
+    let left_out_now = |q: &Value| left_out(q, now).unwrap_or_default();
+    let both = "Left out: Gemini (used up, resets in 5 h), Claude (used up, resets in 2 h).";
+    assert_eq!(left_out_now(&q_fraction), both);
+
+    // A provider's own refusal counts against a reading that says otherwise.
+    let mut q_refused = q_few.clone();
+    q_refused["providers"][0]["refused"] = json!({ "at": now, "until": now + 2_100.0 });
+    assert_eq!(choose_provider(&q_refused, &none_working, now).unwrap().0, "claude");
+    assert_eq!(
+        left_out_now(&q_refused),
+        "Left out: Gemini (refused for its limit, resets in 35 m)."
+    );
+    q_refused["providers"][1]["refused"] = json!({ "at": now, "until": null });
+    let err = choose_provider(&q_refused, &none_working, now).unwrap_err();
+    assert!(err.contains("Gemini and Claude are used up"), "{err}");
     let mut q_no_figure = q_both_used.clone();
     q_no_figure["providers"][1]["windows"][0]
         .as_object_mut()
