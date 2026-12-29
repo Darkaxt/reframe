@@ -58,6 +58,7 @@ public sealed class ChatDraftImagesTests : IDisposable
     public void Duplicate_image_paths_are_kept_and_removed_by_occurrence()
     {
         var drafts = New();
+        drafts.Edit("a", "hi", 2);
         drafts.Of("a").Show([One, One]);
         Assert.Equal([One, One], drafts.Of("a").Images);
         drafts.DetachAt("a", 0);

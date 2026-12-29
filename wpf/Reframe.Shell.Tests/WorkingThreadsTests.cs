@@ -229,11 +229,12 @@ public class WorkingThreadsTests
 
         // With 1 question, 4 busy threads and 2 running items: question (1), running (2), other thread (1).
         var fiveThreads = Enumerable.Range(1, 5).Select(i => new WorkingThread($"t{i}", $"T{i}", null, i == 1 ? "waiting" : "busy", "anthropic", 500 - i, $"c{i}")).ToList();
-        var (st, sr, h) = WorkingThreads.VisibleCombined(fiveThreads, running.Take(2).ToList(), showAll: false);
+        var twoRunning = running.Take(2).ToList();
+        var (st, sr, h) = WorkingThreads.VisibleCombined(fiveThreads, twoRunning, showAll: false);
         Assert.Equal(2, st.Count);
         Assert.Equal(2, sr.Count);
         Assert.Equal(3, h);
-        Assert.Equal("3 threads more", WorkingThreads.HiddenSummary(fiveThreads.Skip(2).ToList(), running.Skip(2).ToList()));
+        Assert.Equal("3 threads more", WorkingThreads.HiddenSummary(fiveThreads.Skip(2).ToList(), twoRunning.Skip(2).ToList()));
     }
 
     [Fact]
