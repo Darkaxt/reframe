@@ -78,6 +78,7 @@ fn audit_1_preserved_old_line_across_two_compactions_does_not_hide_moved_history
     // Step 1: A (11:55) and B (12:10) in transcript.
     dir.write("projects/p1/s1.jsonl", format!("{msg_a}\n{msg_b}\n"));
     let ul = UsageLedger::new(
+        dir.path().join("profile").join(LEDGER_FILE),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -85,7 +86,6 @@ fn audit_1_preserved_old_line_across_two_compactions_does_not_hide_moved_history
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: dir.path().join("profile").join(LEDGER_FILE),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -149,6 +149,7 @@ fn audit_1_rewritten_transcript_rebuilds_and_moves_last_hour_back() {
 
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -156,7 +157,6 @@ fn audit_1_rewritten_transcript_rebuilds_and_moves_last_hour_back() {
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -234,6 +234,7 @@ fn audit_4_move_does_not_double_count_and_no_paths_or_account_markers_persisted(
 
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -241,7 +242,6 @@ fn audit_4_move_does_not_double_count_and_no_paths_or_account_markers_persisted(
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: home_root,
@@ -290,62 +290,6 @@ fn audit_4_move_does_not_double_count_and_no_paths_or_account_markers_persisted(
 }
 
 #[test]
-fn audit_5_same_second_ms_tie_keeps_disk_and_later_start_wins_for_files_and_names() {
-    let t_ms = HOUR_13 * 1000;
-    let make_ledger = |ms: i64, req: u64, name: &str| {
-        let mut l = Ledger::default();
-        let mut fl = FileLedger {
-            provider_hint: "claude".into(),
-            session_id: "s1".into(),
-            updated_at_ms: ms,
-            scanned_from: Some(HOUR_12),
-            ..FileLedger::default()
-        };
-        fl.buckets.insert(
-            HOUR_12.to_string(),
-            BTreeMap::from([(
-                "claude-opus-5-6".into(),
-                Bucket {
-                    requests: req,
-                    input: req * 100,
-                    ..Bucket::default()
-                },
-            )]),
-        );
-        l.files.insert("s1".into(), fl);
-        l.threads.insert(
-            "s1".into(),
-            ThreadRecord {
-                name: Some(name.into()),
-                provider: Some("claude".into()),
-                updated_at_ms: ms,
-            },
-        );
-        l
-    };
-
-    // B started at t+50ms (2 requests, "New") and saved first.
-    let mut disk = make_ledger(t_ms + 50, 2, "New");
-    // A started earlier in the same second at t+10ms (1 request, "Old") and commits later: must NOT overwrite B.
-    let older = make_ledger(t_ms + 10, 1, "Old");
-    disk.merge_from(&older);
-    assert_eq!(
-        disk.files["s1"].buckets[&HOUR_12.to_string()]["claude-opus-5-6"].requests,
-        2
-    );
-    assert_eq!(disk.threads["s1"].name.as_deref(), Some("New"));
-
-    // C tied at exact same millisecond t+50ms: disk wins on tie (#880).
-    let tied = make_ledger(t_ms + 50, 99, "Tied");
-    disk.merge_from(&tied);
-    assert_eq!(
-        disk.files["s1"].buckets[&HOUR_12.to_string()]["claude-opus-5-6"].requests,
-        2
-    );
-    assert_eq!(disk.threads["s1"].name.as_deref(), Some("New"));
-}
-
-#[test]
 fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_retry() {
     let dir = TestDir::new();
     // Directory at ledger path simulates a non-NotFound read error: must return Err, not empty (#899).
@@ -360,6 +304,7 @@ fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_ret
     );
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -367,7 +312,6 @@ fn audit_6_transient_read_error_fails_load_and_failed_save_stays_dirty_until_ret
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -447,6 +391,7 @@ fn audit_7_capture_session_writes_durably_before_deletion() {
         },
     );
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -454,7 +399,6 @@ fn audit_7_capture_session_writes_durably_before_deletion() {
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -643,6 +587,7 @@ fn failure_1_worker_backs_off_on_repeated_save_failure_and_stops_immediately() {
     std::fs::create_dir_all(&bad_ledger).unwrap();
 
     let ul = UsageLedger::new(
+        bad_ledger,
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -651,7 +596,6 @@ fn failure_1_worker_backs_off_on_repeated_save_failure_and_stops_immediately() {
     .with_clock(test_clock(HOUR_13))
     .with_retry_backoff(std::time::Duration::from_millis(80));
     ul.configure(LedgerConfig {
-        ledger_file: bad_ledger,
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -675,6 +619,7 @@ fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_file
     );
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -682,7 +627,6 @@ fn failure_2_capture_errors_when_transcript_unreadable_but_succeeds_without_file
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -744,6 +688,7 @@ fn failure_3_failed_save_followed_by_later_scan_preserves_earlier_unsaved_hours(
     dir.write("projects/p1/s1.jsonl", format!("{m10a}\n"));
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -751,7 +696,6 @@ fn failure_3_failed_save_followed_by_later_scan_preserves_earlier_unsaved_hours(
     )
     .with_clock(test_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),

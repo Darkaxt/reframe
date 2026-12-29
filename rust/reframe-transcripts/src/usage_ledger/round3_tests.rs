@@ -1,14 +1,16 @@
-//! Round-3 audit regression tests (#880, #899).
+//! Round-5 audit regression tests: CAS per-file revision (#880), list-stamped thread names (#880),
+//! and profile-bound ledger across configure (#899).
 
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::gemini::{GeminiDbError, GeminiDbReader};
-use super::store::{Bucket, FileLedger, Ledger, PendingDelta};
-use super::{LedgerConfig, ProviderQuotaReadings, ThreadsSnapshot, UsageLedger};
+use super::store::{update_ledger_delta, Ledger, PendingDelta};
+use super::{LedgerConfig, ProviderQuotaReadings, ThreadMetaInput, ThreadsSnapshot, UsageLedger, LEDGER_FILE};
 use crate::overview::Home;
 
 const HOUR_12: i64 = 1_798_459_200; // 2026-12-28T12:00:00Z
@@ -19,7 +21,7 @@ impl TempDir {
     fn new(tag: &str) -> Self {
         static N: AtomicUsize = AtomicUsize::new(0);
         let dir = std::env::temp_dir().join(format!(
-            "reframe-r3-{tag}-{}-{}",
+            "reframe-r5-{tag}-{}-{}",
             std::process::id(),
             N.fetch_add(1, Ordering::Relaxed)
         ));
@@ -78,7 +80,7 @@ fn lock_exclusive(path: &std::path::Path) -> File {
 }
 
 fn wait_ready(ul: &UsageLedger, now_sec: i64) {
-    for _ in 0..80 {
+    for _ in 0..120 {
         let v = ul.query_usage(
             24,
             &ProviderQuotaReadings::default(),
@@ -104,251 +106,373 @@ fn session_reqs_and_input(ledger_path: &std::path::Path, key: &str, hour: i64) -
 }
 
 #[test]
-fn round3_880_late_file_read_keeps_both_requests() {
-    let dir = TempDir::new("880-late-read");
-    let ledger_path = dir.0.join("quota-usage.json");
-    let tx = dir.write(
-        "projects/p1/race-1.jsonl",
-        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
-    );
-    let cfg = LedgerConfig {
-        ledger_file: ledger_path.clone(),
-        homes: vec![Home {
-            provider: "claude".into(),
-            home: dir.0.clone(),
-        }],
-        agy_home: None,
-    };
+fn round5_880_200_files_advancing_clock_vs_earlier_clock_capture_both_orders() {
+    for b_commits_first in [true, false] {
+        let dir = TempDir::new(if b_commits_first {
+            "880-200-b-first"
+        } else {
+            "880-200-a-first"
+        });
+        let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+        for i in 0..200 {
+            dir.write(
+                &format!("projects/p1/s-{i:03}.jsonl"),
+                format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
+            );
+        }
 
-    // Host A starts with a clock that will pause on its capture read once armed.
-    let a_time = Arc::new(AtomicI64::new(HOUR_13 * 1000));
-    let arm_pause = Arc::new(AtomicBool::new(false));
-    let at_barrier = Arc::new(Barrier::new(2));
-    let resume_barrier = Arc::new(Barrier::new(2));
+        let cfg = LedgerConfig {
+            homes: vec![Home {
+                provider: "claude".into(),
+                home: dir.0.clone(),
+            }],
+            agy_home: None,
+        };
 
-    let clock_a = {
-        let a_time = Arc::clone(&a_time);
-        let arm_pause = Arc::clone(&arm_pause);
-        let at_barrier = Arc::clone(&at_barrier);
-        let resume_barrier = Arc::clone(&resume_barrier);
-        Arc::new(move || {
-            if arm_pause.swap(false, Ordering::SeqCst) {
-                at_barrier.wait();
-                resume_barrier.wait();
-            }
-            a_time.load(Ordering::SeqCst)
-        })
-    };
-
-    let ul_a = UsageLedger::new(
-        Arc::new(NoopGemini),
-        Arc::new(ThreadsSnapshot::default),
-        Arc::new(ProviderQuotaReadings::default),
-        || {},
-    )
-    .with_clock(clock_a);
-    ul_a.configure(cfg.clone());
-    wait_ready(&ul_a, HOUR_13);
-
-    let ul_b = UsageLedger::new(
-        Arc::new(NoopGemini),
-        Arc::new(ThreadsSnapshot::default),
-        Arc::new(ProviderQuotaReadings::default),
-        || {},
-    )
-    .with_clock(fixed_clock(HOUR_13 * 1000 + 5_000));
-    ul_b.configure(cfg);
-    wait_ready(&ul_b, HOUR_13);
-
-    // Arm A's pause right before its file read, then start A's capture.
-    arm_pause.store(true, Ordering::SeqCst);
-    let ul_a_bg = ul_a.clone();
-    let ta = std::thread::spawn(move || {
-        ul_a_bg.capture_session(
-            "race-1",
-            &ProviderQuotaReadings::default(),
-            &ThreadsSnapshot::default(),
-            HOUR_13 * 1000,
+        // Host A has an advancing clock ahead of Host B's clock.
+        let tick_a = Arc::new(AtomicI64::new((HOUR_13 + 100) * 1000));
+        let clock_a = {
+            let t = Arc::clone(&tick_a);
+            Arc::new(move || t.fetch_add(500, Ordering::Relaxed))
+        };
+        let ul_a = UsageLedger::new(
+            ledger_path.clone(),
+            Arc::new(NoopGemini),
+            Arc::new(ThreadsSnapshot::default),
+            Arc::new(ProviderQuotaReadings::default),
+            || {},
         )
-    });
-    // Wait until A is parked immediately before its file read.
-    at_barrier.wait();
+        .with_clock(clock_a);
+        ul_a.configure(cfg.clone());
+        wait_ready(&ul_a, HOUR_13 + 100);
 
-    // B captures the 1-request transcript and commits at T + 5000.
-    assert!(ul_b
-        .capture_session(
-            "race-1",
-            &ProviderQuotaReadings::default(),
-            &ThreadsSnapshot::default(),
-            HOUR_13 * 1000 + 5_000,
+        let ul_b = UsageLedger::new(
+            ledger_path.clone(),
+            Arc::new(NoopGemini),
+            Arc::new(ThreadsSnapshot::default),
+            Arc::new(ProviderQuotaReadings::default),
+            || {},
         )
-        .unwrap());
+        .with_clock(fixed_clock((HOUR_13 + 10) * 1000));
+        ul_b.configure(cfg.clone());
+        wait_ready(&ul_b, HOUR_13 + 10);
 
-    // A second request is appended, clock advances to T + 10000, and A resumes its file read.
-    std::thread::sleep(Duration::from_millis(2));
-    dir.write(
-        "projects/p1/race-1.jsonl",
-        format!(
-            "{}\n{}\n",
-            asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10),
-            asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20),
-        ),
-    );
-    a_time.store(HOUR_13 * 1000 + 10_000, Ordering::SeqCst);
-    resume_barrier.wait();
-    assert!(ta.join().unwrap().unwrap());
+        // Append a 2nd request to the 200th file (s-199).
+        std::thread::sleep(Duration::from_millis(2));
+        let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+        let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+        if b_commits_first {
+            // Host A scans 200 files while s-199 has 1 request, then B appends + captures s-199 at an EARLIER clock
+            // and commits first; A's commit sees CAS conflict, re-scans s-199 against B's disk entry -> 2 requests.
+            let base_a = Ledger::load(&ledger_path).unwrap();
+            let a_delta = ul_a.scan_all(
+                &cfg,
+                &base_a,
+                &[],
+                &ThreadsSnapshot::default(),
+                (HOUR_13 + 500) * 1000,
+                HOUR_13 + 500,
+                false,
+            );
 
-    // Delete the transcript; both requests must be present on disk.
-    fs::remove_file(&tx).unwrap();
-    assert_eq!(session_reqs_and_input(&ledger_path, "race-1", HOUR_12), (2, 300));
+            dir.write("projects/p1/s-199.jsonl", format!("{line1}\n{line2}\n"));
+            assert!(ul_b
+                .capture_session(
+                    "s-199",
+                    &ProviderQuotaReadings::default(),
+                    &ThreadsSnapshot::default(),
+                    (HOUR_13 + 10) * 1000,
+                )
+                .unwrap());
+            assert_eq!(session_reqs_and_input(&ledger_path, "s-199", HOUR_12), (2, 300));
 
-    ul_a.stop();
-    ul_b.stop();
+            ul_a.commit_delta(&cfg, a_delta, &[], &ThreadsSnapshot::default(), HOUR_13 + 500)
+                .unwrap();
+        } else {
+            // Reverse commit order: A modifies/commits s-199 with 1 request (after touching mtime) at a LATER clock,
+            // while B started from the earlier revision before A committed, then B captures s-199 with 2 requests at
+            // an EARLIER clock -> B hits CAS conflict, re-scans from A's disk entry, writes 2 requests, only then
+            // returns saved: true.
+            let base_b = Ledger::load(&ledger_path).unwrap();
+            dir.write("projects/p1/s-199.jsonl", format!("{line1}\n"));
+            let _ = ul_a.query_usage(
+                24,
+                &ProviderQuotaReadings::default(),
+                &ThreadsSnapshot::default(),
+                HOUR_13 + 500,
+            );
+            assert_eq!(session_reqs_and_input(&ledger_path, "s-199", HOUR_12), (1, 100));
+
+            std::thread::sleep(Duration::from_millis(2));
+            dir.write("projects/p1/s-199.jsonl", format!("{line1}\n{line2}\n"));
+            let (b_delta, read_err, _) = ul_b.scan_sessions(
+                &cfg,
+                &base_b,
+                &["s-199".to_owned()],
+                &[],
+                &ThreadsSnapshot::default(),
+                (HOUR_13 + 10) * 1000,
+            );
+            assert!(read_err.is_none());
+            // B's delta carries base_revision from before A's commit, so first CAS attempt conflicts and re-scans.
+            ul_b.commit_delta(&cfg, b_delta, &[], &ThreadsSnapshot::default(), HOUR_13 + 10)
+                .unwrap();
+        }
+
+        assert_eq!(session_reqs_and_input(&ledger_path, "s-199", HOUR_12), (2, 300));
+        ul_a.stop();
+        ul_b.stop();
+    }
 }
 
 #[test]
-fn round3_880_reverse_completion_order_keeps_both_requests() {
-    let dir = TempDir::new("880-reverse");
-    let ledger_path = dir.0.join("quota-usage.json");
-    let tx = dir.write(
-        "projects/p1/race-2.jsonl",
-        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
-    );
-    let cfg = LedgerConfig {
-        ledger_file: ledger_path.clone(),
-        homes: vec![Home {
-            provider: "claude".into(),
-            home: dir.0.clone(),
-        }],
-        agy_home: None,
-    };
+fn round5_880_earlier_scan_commits_after_capture_file_present_and_deleted() {
+    for delete_file in [false, true] {
+        let dir = TempDir::new(if delete_file { "880-gone" } else { "880-present" });
+        let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+        let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+        let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+        let tx = dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
 
-    let ul_b = UsageLedger::new(
+        let cfg = LedgerConfig {
+            homes: vec![Home {
+                provider: "claude".into(),
+                home: dir.0.clone(),
+            }],
+            agy_home: None,
+        };
+        let ul_a = UsageLedger::new(
+            ledger_path.clone(),
+            Arc::new(NoopGemini),
+            Arc::new(ThreadsSnapshot::default),
+            Arc::new(ProviderQuotaReadings::default),
+            || {},
+        )
+        .with_clock(fixed_clock((HOUR_13 + 900) * 1000));
+        ul_a.configure(cfg.clone());
+        wait_ready(&ul_a, HOUR_13 + 900);
+
+        let ul_b = UsageLedger::new(
+            ledger_path.clone(),
+            Arc::new(NoopGemini),
+            Arc::new(ThreadsSnapshot::default),
+            Arc::new(ProviderQuotaReadings::default),
+            || {},
+        )
+        .with_clock(fixed_clock((HOUR_13 + 5) * 1000));
+        ul_b.configure(cfg.clone());
+        wait_ready(&ul_b, HOUR_13 + 5);
+
+        // A scans s1 with 1 request (touch mtime so A produces a delta).
+        std::thread::sleep(Duration::from_millis(2));
+        dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+        let base_a = Ledger::load(&ledger_path).unwrap();
+        let a_delta = ul_a.scan_all(
+            &cfg,
+            &base_a,
+            &[],
+            &ThreadsSnapshot::default(),
+            (HOUR_13 + 900) * 1000,
+            HOUR_13 + 900,
+            false,
+        );
+        assert!(a_delta.files.contains_key("s1"));
+
+        // B appends 2nd request and captures s1, committing BEFORE A.
+        std::thread::sleep(Duration::from_millis(2));
+        dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n"));
+        assert!(ul_b
+            .capture_session(
+                "s1",
+                &ProviderQuotaReadings::default(),
+                &ThreadsSnapshot::default(),
+                (HOUR_13 + 5) * 1000,
+            )
+            .unwrap());
+        if delete_file {
+            fs::remove_file(&tx).unwrap();
+        }
+
+        // Now A commits its earlier 1-request scan (with a much later clock): B's 2 requests must stay.
+        ul_a.commit_delta(&cfg, a_delta, &[], &ThreadsSnapshot::default(), HOUR_13 + 900)
+            .unwrap();
+        assert_eq!(session_reqs_and_input(&ledger_path, "s1", HOUR_12), (2, 300));
+
+        ul_a.stop();
+        ul_b.stop();
+    }
+}
+
+#[test]
+fn round5_880_pending_after_failed_write_file_deleted_no_other_writer() {
+    let dir = TempDir::new("880-pending-deleted");
+    let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+    let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+    let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+    let line3 = asst("2026-12-28T12:30:00Z", "m3", "claude-opus-5-6", 300, 30);
+    let tx = dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+
+    let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NoopGemini),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
     )
     .with_retry_backoff(Duration::from_millis(30))
-    .with_clock(fixed_clock(HOUR_13 * 1000 + 5_000));
-    ul_b.configure(cfg.clone());
-    wait_ready(&ul_b, HOUR_13);
+    .with_clock(fixed_clock(HOUR_13 * 1000));
+    ul.configure(LedgerConfig {
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.0.clone(),
+        }],
+        agy_home: None,
+    });
+    wait_ready(&ul, HOUR_13);
+
+    // Two failed writes in a row while locked (merging pending keeps the FIRST base_revision), then delete file.
+    let held = lock_exclusive(&ledger_path.with_extension("json.lock"));
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n"));
+    assert!(ul
+        .capture_session(
+            "s1",
+            &ProviderQuotaReadings::default(),
+            &ThreadsSnapshot::default(),
+            HOUR_13 * 1000 + 1000,
+        )
+        .is_err());
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n{line3}\n"));
+    assert!(ul
+        .capture_session(
+            "s1",
+            &ProviderQuotaReadings::default(),
+            &ThreadsSnapshot::default(),
+            HOUR_13 * 1000 + 2000,
+        )
+        .is_err());
+
+    fs::remove_file(&tx).unwrap();
+    drop(held);
+
+    let mut persisted = false;
+    for _ in 0..40 {
+        if session_reqs_and_input(&ledger_path, "s1", HOUR_12) == (3, 600) {
+            persisted = true;
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    ul.stop();
+    assert!(persisted, "merged pending delta for deleted file must persist on retry");
+}
+
+#[test]
+fn round5_880_older_thread_list_does_not_overwrite_newer_name_even_after_deletion() {
+    let dir = TempDir::new("880-names");
+    let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+    let tx = dir.write(
+        "projects/p1/s1.jsonl",
+        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
+    );
+    let cfg = LedgerConfig {
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.0.clone(),
+        }],
+        agy_home: None,
+    };
 
     let ul_a = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NoopGemini),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
     )
-    .with_clock(fixed_clock(HOUR_13 * 1000 + 10_000));
-    ul_a.configure(cfg);
-    wait_ready(&ul_a, HOUR_13);
+    .with_clock(fixed_clock((HOUR_13 + 500) * 1000));
+    ul_a.configure(cfg.clone());
+    wait_ready(&ul_a, HOUR_13 + 500);
 
-    // Update transcript to 1 request (fresh mtime) and hold disk lock so B reads at T + 5000 but cannot commit yet.
-    std::thread::sleep(Duration::from_millis(2));
-    dir.write(
-        "projects/p1/race-2.jsonl",
-        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
+    let ul_b = UsageLedger::new(
+        ledger_path.clone(),
+        Arc::new(NoopGemini),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    )
+    .with_clock(fixed_clock((HOUR_13 + 10) * 1000));
+    ul_b.configure(cfg.clone());
+    wait_ready(&ul_b, HOUR_13 + 10);
+
+    let snap_with = |name: &str, updated_ms: Option<i64>| ThreadsSnapshot {
+        threads: BTreeMap::from([(
+            "s1".into(),
+            ThreadMetaInput {
+                name: Some(name.into()),
+                provider: Some("claude".into()),
+                is_wsl: false,
+            },
+        )]),
+        has_wsl: false,
+        updated_ms,
+    };
+
+    // Pass A reads threads.json with "Name A" (list updated at T1), even though A's scan clock is much later.
+    let list_a = snap_with("Name A", Some((HOUR_13 + 10) * 1000));
+    let base_a = Ledger::load(&ledger_path).unwrap();
+    let a_delta = ul_a.scan_all(
+        &cfg,
+        &base_a,
+        &[],
+        &list_a,
+        (HOUR_13 + 500) * 1000,
+        HOUR_13 + 500,
+        false,
     );
-    let held = lock_exclusive(&ledger_path.with_extension("json.lock"));
+
+    // Capture B reads newer threads.json with "Name B" (list updated at T2 > T1) and commits FIRST.
+    let list_b = snap_with("Name B", Some((HOUR_13 + 20) * 1000));
     assert!(ul_b
-        .capture_session(
-            "race-2",
-            &ProviderQuotaReadings::default(),
-            &ThreadsSnapshot::default(),
-            HOUR_13 * 1000 + 5_000,
-        )
-        .is_err());
-
-    // Append second request, release lock, and let A read at T + 10000 and commit FIRST.
-    std::thread::sleep(Duration::from_millis(2));
-    dir.write(
-        "projects/p1/race-2.jsonl",
-        format!(
-            "{}\n{}\n",
-            asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10),
-            asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20),
-        ),
-    );
-    drop(held);
-    assert!(ul_a
-        .capture_session(
-            "race-2",
-            &ProviderQuotaReadings::default(),
-            &ThreadsSnapshot::default(),
-            HOUR_13 * 1000 + 10_000,
-        )
+        .capture_session("s1", &ProviderQuotaReadings::default(), &list_b, (HOUR_13 + 10) * 1000)
         .unwrap());
-
-    // Delete the transcript, then let B's worker retry flushing its earlier T + 5000 reading AFTER A committed.
     fs::remove_file(&tx).unwrap();
-    let before = ul_b.worker_passes();
-    for _ in 0..40 {
-        if ul_b.worker_passes() > before {
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(session_reqs_and_input(&ledger_path, "race-2", HOUR_12), (2, 300));
+
+    // Pass A commits AFTER B: "Name B" must stay!
+    ul_a.commit_delta(&cfg, a_delta, &[], &list_a, HOUR_13 + 500).unwrap();
+    let disk = Ledger::load(&ledger_path).unwrap();
+    assert_eq!(disk.threads["s1"].name.as_deref(), Some("Name B"));
+
+    // A snapshot with no readable `updated` timestamp (`None`) must NOT overwrite "Name B".
+    let list_no_ts = snap_with("Unstamped", None);
+    let _ = ul_a.query_usage(24, &ProviderQuotaReadings::default(), &list_no_ts, HOUR_13 + 600);
+    let disk2 = Ledger::load(&ledger_path).unwrap();
+    assert_eq!(disk2.threads["s1"].name.as_deref(), Some("Name B"));
+
+    // Verify `updated_ms = None` still fills a missing name.
+    let mut empty_delta = PendingDelta::default();
+    empty_delta.record_thread(
+        "s2".into(),
+        super::store::ThreadRecord {
+            name: Some("Filled".into()),
+            provider: Some("claude".into()),
+            updated_at_ms: 0,
+        },
+    );
+    let out = update_ledger_delta(&ledger_path, HOUR_13 + 600, &empty_delta, &disk2).unwrap();
+    assert_eq!(out.disk.threads["s2"].name.as_deref(), Some("Filled"));
 
     ul_a.stop();
     ul_b.stop();
 }
 
 #[test]
-fn round3_880_equal_timestamp_larger_size_wins() {
-    let make = |ts: i64, size: u64, reqs: u64| {
-        let mut f = FileLedger {
-            session_id: "s1".into(),
-            size,
-            updated_at_ms: ts,
-            scanned_from: Some(HOUR_12),
-            ..FileLedger::default()
-        };
-        let mut models = std::collections::BTreeMap::new();
-        models.insert(
-            "m".into(),
-            Bucket {
-                requests: reqs,
-                ..Bucket::default()
-            },
-        );
-        f.buckets.insert(HOUR_12.to_string(), models);
-        f
-    };
-
-    // apply_delta: larger size wins on exact timestamp tie; smaller or equal keeps existing.
-    let mut disk = make(1000, 100, 1);
-    disk.apply_delta(&make(1000, 200, 2));
-    assert_eq!(disk.size, 200);
-    assert_eq!(disk.buckets[&HOUR_12.to_string()]["m"].requests, 2);
-
-    disk.apply_delta(&make(1000, 150, 1));
-    assert_eq!(disk.size, 200);
-    assert_eq!(disk.buckets[&HOUR_12.to_string()]["m"].requests, 2);
-
-    disk.apply_delta(&make(1000, 200, 9));
-    assert_eq!(disk.buckets[&HOUR_12.to_string()]["m"].requests, 2);
-
-    // merge_pending & remove_flushed follow the same tie rule.
-    let mut pending = PendingDelta::default();
-    pending.record_file("s1".into(), make(1000, 100, 1));
-    let flushed = pending.clone();
-    pending.record_file("s1".into(), make(1000, 200, 2));
-    pending.remove_flushed(&flushed);
-    assert!(
-        pending.files.contains_key("s1"),
-        "larger same-ts entry must stay pending"
-    );
-    assert_eq!(pending.files["s1"].size, 200);
-}
-
-#[test]
-fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() {
-    let dir = TempDir::new("899-same-file");
+fn round5_899_reconfigure_preserves_pending_when_locked_and_file_gone() {
+    let dir = TempDir::new("899-reconfigure");
     let home1 = dir.0.join("home1");
     let home2 = dir.0.join("home2");
-    let ledger_path = dir.0.join("quota-usage.json");
+    let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
     fs::create_dir_all(&home1).unwrap();
     fs::create_dir_all(&home2).unwrap();
 
@@ -356,13 +480,13 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
         "home1/projects/p1/s1.jsonl",
         format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
     );
-    let tx2 = dir.write(
+    dir.write(
         "home2/projects/p2/s2.jsonl",
         format!("{}\n", asst("2026-12-28T12:15:00Z", "m2", "claude-opus-5-6", 250, 25)),
     );
-    assert!(tx2.is_file());
 
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NoopGemini),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -372,7 +496,6 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
     .with_clock(fixed_clock(HOUR_13 * 1000));
 
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: home1.clone(),
@@ -381,7 +504,7 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
     });
     wait_ready(&ul, HOUR_13);
 
-    // Append to s1, hold disk lock so capture fails, delete s1, then reconfigure with an added home.
+    // Append to s1, lock record, capture fails, delete s1, reconfigure with another home, release lock.
     std::thread::sleep(Duration::from_millis(2));
     dir.write(
         "home1/projects/p1/s1.jsonl",
@@ -402,9 +525,7 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
         .is_err());
     fs::remove_file(&tx1).unwrap();
 
-    // Reconfigure with the SAME ledger_file and one additional home.
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![
             Home {
                 provider: "claude".into(),
@@ -419,7 +540,6 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
     });
     drop(held);
 
-    // Pending usage for deleted s1 must arrive on disk.
     let mut arrived = false;
     for _ in 0..40 {
         if session_reqs_and_input(&ledger_path, "s1", HOUR_12) == (2, 250) {
@@ -428,9 +548,8 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
         }
         std::thread::sleep(Duration::from_millis(25));
     }
-    assert!(arrived, "pending usage for deleted s1 was lost across configure");
+    assert!(arrived, "pending usage for deleted s1 must survive configure");
 
-    // And the newly added home's transcript is scanned on query.
     let _ = ul.query_usage(
         24,
         &ProviderQuotaReadings::default(),
@@ -438,149 +557,5 @@ fn round3_899_configure_same_ledger_file_preserves_pending_across_home_change() 
         HOUR_13,
     );
     assert_eq!(session_reqs_and_input(&ledger_path, "s2", HOUR_12), (1, 250));
-    ul.stop();
-}
-
-#[test]
-fn round3_899_capture_spanning_ledger_file_change_returns_err() {
-    let dir = TempDir::new("899-diff-file");
-    let ledger_a = dir.0.join("ledger-a.json");
-    let ledger_b = dir.0.join("ledger-b.json");
-    dir.write(
-        "projects/p1/s1.jsonl",
-        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
-    );
-
-    let arm_pause = Arc::new(AtomicBool::new(false));
-    let at_barrier = Arc::new(Barrier::new(2));
-    let resume_barrier = Arc::new(Barrier::new(2));
-    let clock = {
-        let arm_pause = Arc::clone(&arm_pause);
-        let at_barrier = Arc::clone(&at_barrier);
-        let resume_barrier = Arc::clone(&resume_barrier);
-        Arc::new(move || {
-            if arm_pause.swap(false, Ordering::SeqCst) {
-                at_barrier.wait();
-                resume_barrier.wait();
-            }
-            HOUR_13 * 1000
-        })
-    };
-
-    let ul = UsageLedger::new(
-        Arc::new(NoopGemini),
-        Arc::new(ThreadsSnapshot::default),
-        Arc::new(ProviderQuotaReadings::default),
-        || {},
-    )
-    .with_clock(clock);
-
-    let homes = vec![Home {
-        provider: "claude".into(),
-        home: dir.0.clone(),
-    }];
-    ul.configure(LedgerConfig {
-        ledger_file: ledger_a.clone(),
-        homes: homes.clone(),
-        agy_home: None,
-    });
-    wait_ready(&ul, HOUR_13);
-
-    // Append to s1, pause capture mid-flight, switch ledger_file to ledger_b, then resume capture.
-    std::thread::sleep(Duration::from_millis(2));
-    dir.write(
-        "projects/p1/s1.jsonl",
-        format!(
-            "{}\n{}\n",
-            asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10),
-            asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20),
-        ),
-    );
-    arm_pause.store(true, Ordering::SeqCst);
-    let ul_bg = ul.clone();
-    let cap = std::thread::spawn(move || {
-        ul_bg.capture_session(
-            "s1",
-            &ProviderQuotaReadings::default(),
-            &ThreadsSnapshot::default(),
-            HOUR_13 * 1000,
-        )
-    });
-    at_barrier.wait();
-
-    ul.configure(LedgerConfig {
-        ledger_file: ledger_b,
-        homes,
-        agy_home: None,
-    });
-    resume_barrier.wait();
-
-    let res = cap.join().unwrap();
-    assert!(
-        res.is_err(),
-        "capture spanning a ledger_file change must return Err, got {res:?}"
-    );
-    ul.stop();
-}
-
-#[test]
-fn round3_899_configure_different_ledger_file_flushes_old_pending() {
-    let dir = TempDir::new("899-flush-old");
-    let ledger_a = dir.0.join("ledger-a.json");
-    let ledger_b = dir.0.join("ledger-b.json");
-    let tx = dir.write(
-        "projects/p1/s1.jsonl",
-        format!("{}\n", asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10)),
-    );
-
-    let ul = UsageLedger::new(
-        Arc::new(NoopGemini),
-        Arc::new(ThreadsSnapshot::default),
-        Arc::new(ProviderQuotaReadings::default),
-        || {},
-    )
-    .with_retry_backoff(Duration::from_secs(60))
-    .with_clock(fixed_clock(HOUR_13 * 1000));
-
-    let homes = vec![Home {
-        provider: "claude".into(),
-        home: dir.0.clone(),
-    }];
-    ul.configure(LedgerConfig {
-        ledger_file: ledger_a.clone(),
-        homes: homes.clone(),
-        agy_home: None,
-    });
-    wait_ready(&ul, HOUR_13);
-
-    // Append to s1, hold lock so capture fails (leaves reading in pending), delete s1, release lock.
-    std::thread::sleep(Duration::from_millis(2));
-    dir.write(
-        "projects/p1/s1.jsonl",
-        format!(
-            "{}\n{}\n",
-            asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10),
-            asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20),
-        ),
-    );
-    let held = lock_exclusive(&ledger_a.with_extension("json.lock"));
-    assert!(ul
-        .capture_session(
-            "s1",
-            &ProviderQuotaReadings::default(),
-            &ThreadsSnapshot::default(),
-            HOUR_13 * 1000 + 1000,
-        )
-        .is_err());
-    fs::remove_file(&tx).unwrap();
-    drop(held);
-
-    // Switching to ledger_b must flush ledger_a's pending work first.
-    ul.configure(LedgerConfig {
-        ledger_file: ledger_b,
-        homes,
-        agy_home: None,
-    });
-    assert_eq!(session_reqs_and_input(&ledger_a, "s1", HOUR_12), (2, 300));
     ul.stop();
 }

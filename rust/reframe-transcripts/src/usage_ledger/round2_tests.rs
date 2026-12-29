@@ -82,6 +82,7 @@ fn round2_1_concurrent_captures_fail_then_deleted_then_retry_saves_both() {
     );
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -90,7 +91,6 @@ fn round2_1_concurrent_captures_fail_then_deleted_then_retry_saves_both() {
     .with_clock(controlled_clock(HOUR_13))
     .with_retry_backoff(Duration::from_millis(40));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -179,6 +179,7 @@ fn round2_1_query_save_failure_wakes_worker_for_automatic_retry() {
     );
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let ul = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -187,7 +188,6 @@ fn round2_1_query_save_failure_wakes_worker_for_automatic_retry() {
     .with_clock(controlled_clock(HOUR_13))
     .with_retry_backoff(Duration::from_millis(40));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -248,7 +248,6 @@ fn round2_1_two_host_stale_cache_does_not_resurrect_removed_hour() {
 
     let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
     let cfg = LedgerConfig {
-        ledger_file: ledger_path.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -258,6 +257,7 @@ fn round2_1_two_host_stale_cache_does_not_resurrect_removed_hour() {
 
     // Host A caches s1 with both 10:00 and 11:00.
     let host_a = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -269,6 +269,7 @@ fn round2_1_two_host_stale_cache_does_not_resurrect_removed_hour() {
 
     // Host B starts on the same ledger.
     let host_b = UsageLedger::new(
+        ledger_path.clone(),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -343,6 +344,7 @@ fn round2_2_equal_size_and_replaced_end_plus_growth_detected_as_rewrites() {
 
     dir.write("projects/p1/rw.jsonl", format!("{pad}\n{h10_100}\n{h11_200}\n"));
     let ul = UsageLedger::new(
+        dir.path().join("profile").join(LEDGER_FILE),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
@@ -350,7 +352,6 @@ fn round2_2_equal_size_and_replaced_end_plus_growth_detected_as_rewrites() {
     )
     .with_clock(controlled_clock(HOUR_12));
     ul.configure(LedgerConfig {
-        ledger_file: dir.path().join("profile").join(LEDGER_FILE),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -414,6 +415,7 @@ fn round2_3_rescan_without_boundaries_clears_marks_so_resplit_runs_when_readings
         ..ProviderQuotaReadings::default()
     };
     let ul = UsageLedger::new(
+        dir.path().join("profile").join(LEDGER_FILE),
         Arc::new(NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(move || with_quota.clone()),
@@ -421,7 +423,6 @@ fn round2_3_rescan_without_boundaries_clears_marks_so_resplit_runs_when_readings
     )
     .with_clock(controlled_clock(HOUR_13));
     ul.configure(LedgerConfig {
-        ledger_file: dir.path().join("profile").join(LEDGER_FILE),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.path().to_path_buf(),
@@ -465,6 +466,7 @@ fn round2_flush_serialization_keeps_all_concurrent_captures_visible() {
         let dir = TestDir::new();
         let ledger_path = dir.path().join("profile").join(LEDGER_FILE);
         let ul = UsageLedger::new(
+            ledger_path,
             Arc::new(NullGeminiDbReader),
             Arc::new(ThreadsSnapshot::default),
             Arc::new(ProviderQuotaReadings::default),
@@ -472,7 +474,6 @@ fn round2_flush_serialization_keeps_all_concurrent_captures_visible() {
         )
         .with_clock(controlled_clock(HOUR_13));
         ul.configure(LedgerConfig {
-            ledger_file: ledger_path,
             homes: vec![Home {
                 provider: "claude".into(),
                 home: dir.path().to_path_buf(),
