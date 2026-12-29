@@ -54,6 +54,14 @@ Approved stdio MCP servers start alongside inference when `ToolSearch` is permit
 
 **Acceptance target:** OpenClaude + tweakcc-fixed + lobotomized-claude-code − claude-code-proxy. Deliver one shared Windows Rust engine, linked into `reframe-host` for native WPF threads and into a portable `reframe-agent.exe` for recovery. The artifact and the embedded engine must work without the GUI, proxy, Codex helper, Node or Bun for inference. Tools and extensions may have their own runtimes. Native CLI stays selectable per thread and is the default, including agy for Gemini. No silent provider changes, generated client identities, or reinterpretation of a failed request as consent to retry.
 
+### Implementation progress and acceptance
+
+> Check how reframe tracks the progress on the implementations and see if it makes sense to extend the scope
+>
+> ok, lets do that.
+
+[Progress contract and stage checks](agent-progress.md): show implementation tasks separately from accepted criteria. Apply the corresponding checks in each daily feature from worktrees onward. GitHub remains the record; a completed task, a clean advisory plan review and a passing build are not acceptance.
+
 ### Baseline and change control
 
 - Compare against [OpenClaude 0.39.0, 2fb88b8](https://github.com/Twigpine/openclaude/tree/2fb88b8f9820f2cb2a3fc3389091feb118ca4e78), not an inferred clone of an official binary. Use its registries, build flags, source and tests together: `src/tools`, `src/commands` and `src/services/api` include helpers, tests and conditional features, not just public entry points. Track every reachable feature or explicit platform difference; a directory count is not a parity score. Review changes reported by the two-hour upstream watch before moving the pin.
