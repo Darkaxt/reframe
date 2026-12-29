@@ -6,15 +6,32 @@ namespace Reframe.Shell;
 sealed partial class ShellController
 {
     DoneNotices? doneNotices;
+    DoneNotices DoneNotices => doneNotices ??= new(() => Task.Delay(ReportGrace), id => Notify(id, "done"));
 
     /// <summary>A question is shown at once; that a thread is done when it has not gone on after <see cref="ReportGrace"/>, as with
     /// its report.</summary>
     void NoticeStatusChanged(SessionStatus changed)
     {
-        doneNotices ??= new(() => Task.Delay(ReportGrace), id => Notify(id, "done"));
-        _ = doneNotices.ToldAsync(changed, () => NoticeOf(changed.SessionId, "done").Decision.Toast);
+        _ = DoneNotices.ToldAsync(changed, () => NoticeOf(changed.SessionId, "done").Decision.Toast);
         if (changed.Notify == "waiting") Notify(changed.SessionId, "waiting");
     }
+
+    /// <summary>Shows a single immediate failure toast for a stopped thread using the same notification decision and
+    /// deduplication state as <see cref="DoneNotices"/> (#998).</summary>
+    void NotifyStoppedNow(string sessionId, string title, string body)
+    {
+        if (Fixture is not null) return;
+        DoneNotices.ShowNow(sessionId, TurnFailureOf(sessionId)?.At, () => NoticeOf(sessionId, "done").Decision.Toast, () =>
+        {
+            var (owner, decision) = NoticeOf(sessionId, "done");
+            if (decision.Flash && owner is not null) windows.GetValueOrDefault(owner.Id)?.Flash();
+            if (decision.Toast) toasts?.Show(sessionId, title, body);
+        });
+    }
+
+    /// <summary>Marks <paramref name="sessionId"/>'s current stop as already notified (e.g. a usage limit toast) so
+    /// <see cref="DoneNotices"/> does not show a second toast after <see cref="ReportGrace"/>.</summary>
+    void SuppressDoneNotice(string sessionId) => DoneNotices.Suppress(sessionId, TurnFailureOf(sessionId)?.At);
 
     (Core.WindowState? Owner, Notifications.Decision Decision) NoticeOf(string sessionId, string kind)
     {

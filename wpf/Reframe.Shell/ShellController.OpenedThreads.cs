@@ -42,7 +42,7 @@ sealed partial class ShellController
                 return;
             }
             System.Diagnostics.Trace.WriteLine($"threads: \"{name}\" failed at its first request; telling {openerId}");
-            toasts?.Show(record.Id, $"Thread failed: {name}", error.Length > 200 ? error[..200] + "…" : error);
+            NotifyStoppedNow(record.Id, $"Thread failed: {name}", error.Length > 200 ? error[..200] + "…" : error);
             if (State.Sessions.ContainsKey(openerId)
                 && ClaimFailureNotice(record, openerId, error, isParent: true, lastTurn: null, () => OpenedThreadCheck.Report(name, record.Launch.Model, error)) is { } notice)
                 await TypeIntoAsync(openerId, notice);
