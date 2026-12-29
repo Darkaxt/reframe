@@ -128,8 +128,19 @@ pub async fn start(
     profile: PathBuf,
     running: Running,
 ) -> std::io::Result<u16> {
-    let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
     let commits = Arc::new(Commits::new(profile.clone(), running));
+    start_with(token, sink, attached, quota, profile, commits).await
+}
+
+pub(crate) async fn start_with(
+    token: String,
+    sink: UnboundedSender<HookMessage>,
+    attached: Arc<AtomicBool>,
+    quota: Option<Arc<QuotaNotes>>,
+    profile: PathBuf,
+    commits: Arc<Commits>,
+) -> std::io::Result<u16> {
+    let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
     let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
     let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
     let port = listener.local_addr()?.port();

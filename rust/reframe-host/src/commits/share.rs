@@ -14,8 +14,6 @@ use crate::thread_facts::format_number;
 
 const DAYS: i64 = 7;
 const DAY: i64 = 86_400;
-const MAX_ROWS: usize = 60;
-const MAX_NAMES: usize = 20;
 const NOT_KNOWN: &str = "not known";
 const GIT_TIME: Duration = Duration::from_secs(10);
 
@@ -83,12 +81,12 @@ pub(super) fn shares(entries: &[Entry], now: i64) -> Vec<Share> {
 
 /// `commits.share { }` for the window.
 pub(crate) fn share(profile: &Path, now: i64) -> std::io::Result<Value> {
-    Ok(json!({ "managers": shares(&record::read(profile)?, now) }))
+    Ok(json!({ "managers": shares(&record::read(profile, now)?, now) }))
 }
 
 /// A manager's line in the answer of `thread_facts`.
 pub(crate) fn line(profile: &Path, manager: &str, now: i64) -> String {
-    let entries = match record::read(profile) {
+    let entries = match record::read(profile, now) {
         Ok(entries) => entries,
         Err(error) => return format!("[Reframe: the record of commits could not be read ({error}).]"),
     };
@@ -112,7 +110,7 @@ pub(crate) fn brief(profile: &Path, repo: &Path, base: &str, head: &str) -> Resu
     })?
     .map_err(|e| e.to_string())?;
     let range: Vec<&str> = out.lines().collect();
-    let entries = record::read(profile).map_err(|e| e.to_string())?;
+    let entries = record::read(profile, crate::tasks::now_ms() / 1_000).map_err(|e| e.to_string())?;
     Ok(table(&range, &entries, &format!("{}..{}", short(base), short(head))))
 }
 
@@ -153,11 +151,8 @@ fn table(range: &[&str], entries: &[Entry], name: &str) -> String {
         out.push_str(
             "\n| Commit | Committed by | Operation | Code | Tests | Text | Version | Excluded |\n|---|---|---|---|---|---|---|---|\n",
         );
-        for row in rows.iter().take(MAX_ROWS) {
+        for row in &rows {
             out.push_str(row);
-        }
-        if rows.len() > MAX_ROWS {
-            out.push_str(&format!("\n{} more, counted below.\n", rows.len() - MAX_ROWS));
         }
         out.push('\n');
     }
@@ -173,13 +168,10 @@ fn table(range: &[&str], entries: &[Entry], name: &str) -> String {
     }
     out.push_str(&format!("- Not known: {} of {} commits", unknown.len(), range.len()));
     if !unknown.is_empty() {
-        let more = unknown.len().saturating_sub(MAX_NAMES);
-        unknown.truncate(MAX_NAMES);
-        out.push_str(&format!(" ({}", unknown.join(", ")));
-        if more > 0 {
-            out.push_str(&format!(" and {more} more"));
-        }
-        out.push_str("): made outside Reframe's threads or before the record, or by one of several threads");
+        out.push_str(&format!(
+            " ({}): made outside Reframe's threads or before the record, or by one of several threads",
+            unknown.join(", ")
+        ));
     }
     out.push('.');
     out
@@ -292,6 +284,27 @@ mod tests {
             assert!(text.contains(part), "{part}\n{text}");
         }
         assert!(!text.contains("20 lines"));
+    }
+
+    #[test]
+    fn every_commit_of_a_long_range_is_named() {
+        let range: Vec<String> = (0..130).map(|n| format!("{n:010}{}", "0".repeat(30))).collect();
+        let made = |n: usize| Entry {
+            commit: range[n].clone(),
+            ..entry('0', if n == 99 { "manager" } else { "worker" }, Operation::Commit, 1)
+        };
+        let entries: Vec<Entry> = (0..100).map(made).collect();
+        let range: Vec<&str> = range.iter().map(String::as_str).collect();
+        let text = table(&range, &entries, "x..y");
+        assert_eq!(text.matches("The   worker (worker) | commit |").count(), 99);
+        assert!(
+            text.contains("| 0000000099 | The   manager (manager) | commit | +1 -1 |"),
+            "{text}"
+        );
+        let unknown = text.split("- Not known: 30 of 130 commits (").nth(1).unwrap();
+        for commit in &range[100..] {
+            assert!(unknown.contains(short(commit)), "{commit}");
+        }
     }
 
     #[test]

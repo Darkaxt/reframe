@@ -39,6 +39,16 @@ struct Told {
 /// Of each thread its client told anything of.
 type Lists = Arc<Mutex<BTreeMap<String, Told>>>;
 
+/// What the client's list says of a thread whose turn is over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Listed {
+    Nothing,
+    /// Only shells and monitors, long enough that their processes tell whether they go on.
+    Shells,
+    /// Something that goes on.
+    Work,
+}
+
 #[derive(Clone)]
 pub(crate) struct Running {
     tells: Sender<Tell>,
@@ -111,18 +121,22 @@ impl Running {
         let _ = self.tells.send(tell);
     }
 
-    /// Whether what the thread's client lists keeps the thread waiting; None while the hook `heard` is not worked in yet.
-    /// A shell or monitor does by its process (host/background.rs), which its missed end cannot leave behind.
-    pub(crate) fn keeps_waiting(&self, thread: &str, heard: u64, now_ms: i64) -> Option<bool> {
+    /// What the thread's client lists; None while the hook `heard` is not worked in yet. A shell or monitor goes on by its
+    /// process (host/background.rs), which its missed end cannot leave behind.
+    pub(crate) fn listed(&self, thread: &str, heard: u64, now_ms: i64) -> Option<Listed> {
         let lists = self.lists.lock().unwrap_or_else(|e| e.into_inner());
         let Some(told) = lists.get(thread) else {
-            return (heard == 0).then_some(false);
+            return (heard == 0).then_some(Listed::Nothing);
         };
         let lasts = |work: &Value| {
             !matches!(work["kind"].as_str(), Some("shell" | "monitor"))
                 || work["since"].as_i64().is_some_and(|since| since + YOUNG_MS > now_ms)
         };
-        (told.heard >= heard).then(|| told.work.as_array().is_some_and(|work| work.iter().any(lasts)))
+        (told.heard >= heard).then(|| match told.work.as_array().map(Vec::as_slice) {
+            None | Some([]) => Listed::Nothing,
+            Some(work) if work.iter().any(lasts) => Listed::Work,
+            Some(_) => Listed::Shells,
+        })
     }
 
     /// `running.list`: a thread that is missing told nothing yet.

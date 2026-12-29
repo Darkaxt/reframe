@@ -2,9 +2,9 @@
 //!
 //! One thread of the host does it all, in the order the hooks came, so no hook waits for a file or for git. A checkout's log
 //! is read when a command ends and when its thread is heard of while it goes on. A commit is a command's when the command
-//! ran in its second and has the checkout in its folder or text. Of several, the one that names a git
-//! operation that commits made it: the others may only wait or look there. An ended command has seen its checkouts' logs, so a later
-//! line there is not its own.
+//! ran in its second and has the checkout in its folder or text. Of several, the one that names a git operation that
+//! commits in this checkout made it: the others may only wait or look there. An ended command has seen its checkouts'
+//! logs, so a later line there is not its own.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -13,9 +13,11 @@ use std::sync::Arc;
 
 use super::log::{self, Made};
 use super::measure::{measure, Measured};
+use super::notes::Notes;
 use super::places::{checkouts, plain, Checkout};
 use super::record::{self, Author, Entry, Operation};
-use super::{note, shell, Notes};
+use super::shell::{self, Operation as Named};
+use super::{note, source};
 use crate::audit::{self, field};
 use crate::thread_facts::resolve_role;
 
@@ -55,6 +57,11 @@ pub(super) enum What {
     },
     /// A new client process: nothing of the one before runs.
     Began,
+    /// The thread was given these notes.
+    Given(Vec<String>),
+    /// Nothing more is worked in until the other side is gone.
+    #[cfg(test)]
+    Hold(Receiver<()>),
     #[cfg(test)]
     Sync(std::sync::mpsc::Sender<()>),
 }
@@ -73,10 +80,9 @@ struct Run {
     started: Started,
     /// Its background task's id.
     task: Option<String>,
-    /// Its text names a git operation that makes commits.
-    commits: bool,
-    /// Its text has a squash merge whose commit was not seen yet.
-    squash: bool,
+    /// The git operations its text names that make commits, each with its checkout once that is there. A squash merge is
+    /// one until its commit was seen.
+    operations: Vec<(Named, Option<String>)>,
     checkouts: Vec<String>,
 }
 
@@ -85,6 +91,20 @@ impl Run {
     fn covers(&self, second: i64) -> bool {
         self.start_ms / 1_000 <= second && self.end_ms.is_none_or(|end| second <= end / 1_000)
     }
+
+    /// Whether its text names an operation that commits in this checkout, or one it does not tell the place of.
+    fn commits_in(&self, key: &str) -> bool {
+        self.operations.iter().any(|operation| is_in(operation, key))
+    }
+
+    fn take_squash(&mut self, key: &str) -> bool {
+        let squash = self.operations.iter_mut().find(|o| o.0.squash && is_in(o, key));
+        squash.map(|(operation, _)| operation.squash = false).is_some()
+    }
+}
+
+fn is_in((operation, checkout): &(Named, Option<String>), key: &str) -> bool {
+    operation.folder.is_none() || checkout.as_deref() == Some(key)
 }
 
 pub(super) struct Tracker {
@@ -123,8 +143,10 @@ impl Tracker {
             What::Started(started) => {
                 self.runs.retain(|run| run.start_ms > at_ms - LONGEST_MS);
                 let mut run = Run {
-                    commits: shell::commits(&started.command),
-                    squash: shell::squashes(&started.command),
+                    operations: shell::operations(&started.command, &started.cwd)
+                        .into_iter()
+                        .map(|operation| (operation, None))
+                        .collect(),
                     thread,
                     start_ms: at_ms,
                     end_ms: None,
@@ -166,6 +188,11 @@ impl Tracker {
                     })
             }),
             What::Began => self.look(at_ms, mine, |_| true),
+            What::Given(notes) => self.notes.given(&thread, &notes),
+            #[cfg(test)]
+            What::Hold(until) => {
+                let _ = until.recv();
+            }
             #[cfg(test)]
             What::Sync(done) => {
                 let _ = done.send(());
@@ -175,7 +202,18 @@ impl Tracker {
 
     /// Finds the checkouts of a run, also those made since it started.
     fn locate(places: &mut HashMap<String, (Checkout, Option<String>)>, run: &mut Run) {
-        for checkout in checkouts(&run.started.command, &run.started.cwd) {
+        let mut found = checkouts(&run.started.command, &run.started.cwd);
+        for (operation, key) in &mut run.operations {
+            let Some(checkout) = operation.folder.as_deref().and_then(Checkout::of) else {
+                continue;
+            };
+            // A worktree within another checkout: it is there only once it was made, and not after it was removed.
+            if key.as_ref().is_none_or(|key| key.len() < checkout.key().len()) {
+                *key = Some(checkout.key());
+            }
+            found.push(checkout);
+        }
+        for checkout in found {
             let key = checkout.key();
             let branch = checkout.branch();
             places.insert(key.clone(), (checkout, branch));
@@ -227,13 +265,17 @@ impl Tracker {
             if runs.is_empty() {
                 continue;
             }
-            let named: HashSet<&str> = runs.iter().filter(|r| r.commits).map(|r| r.thread.as_str()).collect();
+            let named: HashSet<&str> = runs
+                .iter()
+                .filter(|r| r.commits_in(key))
+                .map(|r| r.thread.as_str())
+                .collect();
             if named.len() == 1 {
-                runs.retain(|run| run.commits);
+                runs.retain(|run| run.commits_in(key));
             }
             if made.operation == Operation::Commit {
-                let said = runs.iter_mut().find(|run| run.squash).map(|run| run.squash = false);
-                if self.squashed.remove(key) || said.is_some() {
+                let said = runs.iter_mut().any(|run| run.take_squash(key));
+                if self.squashed.remove(key) || said {
                     made.operation = Operation::Squash;
                 }
             }
@@ -242,18 +284,18 @@ impl Tracker {
                 match by.iter_mut().find(|author| author.thread == run.thread) {
                     Some(author) => {
                         author.inner &= run.started.inner;
-                        author.named |= run.commits;
+                        author.named |= run.commits_in(key);
                     }
                     None => by.push(Author {
                         thread: run.thread.clone(),
                         inner: run.started.inner,
-                        named: run.commits,
+                        named: run.commits_in(key),
                         ..Author::default()
                     }),
                 }
             }
             self.seen.insert(made.commit.clone());
-            let known = known.get_or_insert_with(|| record::read(&self.profile).unwrap_or_default());
+            let known = known.get_or_insert_with(|| record::read(&self.profile, now_ms / 1_000).unwrap_or_default());
             self.write(&checkout, made, by, known, now_ms, gone);
         }
         if checkout.git.join("SQUASH_MSG").exists() {
@@ -298,10 +340,7 @@ impl Tracker {
         };
         if entry.operation.is_copy() {
             // Whoever ran the command copied it: the work stays its source's.
-            let source = entry.patch.as_ref().and_then(|patch| {
-                let same = |e: &&Entry| e.patch.as_ref() == Some(patch) && e.commit != entry.commit;
-                known.iter().rev().find(same)
-            });
+            let source = source::of(checkout, &entry, made.left.as_deref(), known);
             entry.threads = source.map(|e| e.threads.clone()).unwrap_or_default();
             entry.source = source.map(|e| e.commit.clone());
         }
@@ -314,7 +353,7 @@ impl Tracker {
             return;
         }
         if let Some((thread, text)) = note::due(known, &entry, &code) {
-            self.notes.add(thread, text);
+            self.notes.add(thread, text, now_ms / 1_000);
         }
         known.push(entry);
     }

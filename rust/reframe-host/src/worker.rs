@@ -134,21 +134,26 @@ fn format_why(label: &str, reading: &Reading, now: f64, suffix: Option<&str>) ->
     }
 }
 
+/// Those of the providers that can take nothing now, each with why and until when: "Gemini (used up, resets in 2 h)".
+fn states(of: &[(&str, &Reading)], now: f64) -> String {
+    let why = of
+        .iter()
+        .filter_map(|(label, reading)| Some(format!("{label} ({})", quota::out(reading, now)?)));
+    why.collect::<Vec<_>>().join(", ")
+}
+
 /// Why Gemini or Claude is not among those to choose from, and until when; None when both are.
 fn left_out(reading: &Value, now: f64) -> Option<String> {
+    let [gemini, claude, _] = readings(reading);
+    let why = states(&[("Gemini", &gemini), ("Claude", &claude)], now);
+    (!why.is_empty()).then(|| format!("Left out: {why}."))
+}
+
+/// Gemini's, Claude's and OpenAI's.
+fn readings(reading: &Value) -> [Reading; 3] {
     let providers = quota::providers(reading);
-    let why: Vec<String> = [("Gemini", "antigravity", "gemini"), ("Claude", "claude", "claude")]
-        .into_iter()
-        .filter_map(|(label, id, bucket)| {
-            let reading = quota::read(quota::find_provider(providers, id), bucket);
-            if reading.used_up {
-                Some(format!("{label} ({})", quota::spent(&reading, now)))
-            } else {
-                (!reading.has_reading()).then(|| format!("{label} (no current quota reading)"))
-            }
-        })
-        .collect();
-    (!why.is_empty()).then(|| format!("Left out: {}.", why.join(", ")))
+    [("antigravity", "gemini"), ("claude", "claude"), ("codex", "codex")]
+        .map(|(id, bucket)| quota::read(quota::find_provider(providers, id), bucket))
 }
 
 /// Picks `(provider, why)` from a `usage quota` reading and the manager's working workers by provider.
@@ -157,17 +162,15 @@ fn choose_provider(
     working_by_provider: &dyn Fn(&str) -> usize,
     now: f64,
 ) -> Result<(&'static str, String), String> {
-    let providers = quota::providers(reading);
-    let gemini = quota::read(quota::find_provider(providers, "antigravity"), "gemini");
-    let claude = quota::read(quota::find_provider(providers, "claude"), "claude");
-    let openai = quota::read(quota::find_provider(providers, "codex"), "codex");
+    let [gemini, claude, openai] = readings(reading);
+    let all = [("Gemini", &gemini), ("Claude", &claude), ("OpenAI", &openai)];
+    let anyway = "Pass provider (openai, claude or gemini) with reason (owner, image, browser or refusal) to open the \
+                  worker anyway.";
 
-    if !gemini.has_reading() && !claude.has_reading() {
-        return Err(
-            "No current quota reading for Gemini or Claude; nothing was guessed. Pass provider (openai, claude or \
-             gemini) with reason (owner, image, browser or refusal) to open the worker anyway."
-                .into(),
-        );
+    if !gemini.is_known() && !claude.is_known() {
+        return Err(format!(
+            "No current quota reading for Gemini or Claude; nothing was guessed. {anyway}"
+        ));
     }
 
     let primaries: [(&'static str, &'static str, &Reading); 2] =
@@ -197,36 +200,29 @@ fn choose_provider(
             ));
         }
         if openai.used_up {
-            let first = [("Gemini", &gemini), ("Claude", &claude), ("OpenAI", &openai)]
-                .into_iter()
+            let first = all
+                .iter()
                 .filter_map(|(label, r)| r.used_up_until.map(|t| (label, t)))
                 .min_by(|a, b| a.1.total_cmp(&b.1));
-            return Err(match first {
-                Some((label, at)) => format!(
-                    "All three providers (Gemini, Claude and OpenAI) are used up; first reset: {label} in {}.",
-                    quota::format_duration(at - now)
-                ),
-                None => {
-                    "All three providers (Gemini, Claude and OpenAI) are used up; no reset time is reported.".into()
-                }
-            });
+            let first = match first {
+                Some((label, at)) => format!("first reset: {label} in {}", quota::format_duration(at - now)),
+                None => "no reset time is reported".into(),
+            };
+            return Err(format!(
+                "All three providers (Gemini, Claude and OpenAI) are used up; {first}. {}.",
+                states(&all, now)
+            ));
         }
-        return Err(
-            "Gemini and Claude are used up and OpenAI has no current quota reading; nothing was guessed. Pass provider \
-             (openai, claude or gemini) with reason (owner, image, browser or refusal) to open the worker anyway."
-                .into(),
-        );
+        return Err(format!(
+            "Gemini and Claude are used up and OpenAI has no current quota reading; nothing was guessed. {}. {anyway}",
+            states(&all, now)
+        ));
     }
 
-    let (used_label, used, missing_label) = if gemini.used_up {
-        ("Gemini", &gemini, "Claude")
-    } else {
-        ("Claude", &claude, "Gemini")
-    };
-    let spent = quota::spent(used, now);
+    // One is out, of the other nothing is known. OpenAI is kept for when both are out.
     Err(format!(
-        "{used_label} is out ({spent}) and {missing_label} has no current quota reading; nothing was guessed. Pass provider \
-         (openai, claude or gemini) with reason (owner, image, browser or refusal) to open the worker anyway."
+        "Neither Gemini nor Claude can be chosen: {}; nothing was guessed. {anyway}",
+        states(&all[..2], now)
     ))
 }
 

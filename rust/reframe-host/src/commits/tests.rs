@@ -71,7 +71,7 @@ pub(super) fn try_git(folder: &Path, args: &[&str]) -> bool {
 /// A host's record with the threads of a list: manager `m`, its worker `w` and its service thread `s`.
 struct Host {
     profile: Folder,
-    commits: Commits,
+    commits: Arc<Commits>,
 }
 
 impl Host {
@@ -84,19 +84,19 @@ impl Host {
             { "id": "s", "name": "Service", "parent": "m", "openedBy": "m", "role": "service", "provider": "claude" },
         ] });
         std::fs::write(profile.0.join("threads.json"), list.to_string()).unwrap();
-        let commits = Commits::new(profile.0.clone(), nothing_told());
+        let commits = Arc::new(Commits::new(profile.0.clone(), nothing_told()));
         Self { profile, commits }
     }
 
     fn saw(&self, thread: &str, event: &str, payload: Value) {
         self.commits.saw(thread, event, &payload);
+        self.worked_in();
+    }
+
+    /// Waits until all that was seen is worked in.
+    fn worked_in(&self) {
         let (done, wait) = channel();
-        let sync = Event {
-            thread: String::new(),
-            at_ms: 0,
-            what: What::Sync(done),
-        };
-        self.commits.events.send(sync).unwrap();
+        self.commits.tell("", What::Sync(done));
         wait.recv_timeout(Duration::from_secs(60)).unwrap();
     }
 
@@ -116,7 +116,7 @@ impl Host {
     }
 
     fn entries(&self) -> Vec<Entry> {
-        record::read(&self.profile.0).unwrap()
+        record::read(&self.profile.0, crate::tasks::now_ms() / 1_000).unwrap()
     }
 
     fn last(&self) -> Entry {
@@ -242,6 +242,116 @@ fn a_command_that_names_the_operation_counts_before_one_that_waits_there() {
     assert_eq!(made_by("./wait.sh", "./all.sh"), ["m", "w"]);
     assert_eq!(made_by("git status", "git log"), ["m", "w"]);
     assert!(!host.commits.has_note("m"), "none is known to be the manager's");
+}
+
+#[test]
+fn an_operation_counts_only_in_the_checkout_it_runs_in() {
+    let (host, one, two) = (Host::new(), Folder::repository(), Folder::repository());
+    let both = format!(
+        "git -C {} commit -m x; cd {} && git log && sleep 9",
+        one.text(),
+        two.text()
+    );
+    let made_in = |repo: &Folder| {
+        repo.write("a.rs", &crate::files::random_hex(4));
+        repo.commit("x");
+    };
+    host.starts("m", "1", &both);
+    host.starts("w", "1", &format!("git -C {} commit -m x", two.text()));
+    made_in(&two);
+    host.ends("w", "1");
+    assert_eq!(thread_of(&host.last()), Some("w"), "the manager only reads there");
+    made_in(&one);
+    host.ends("m", "1");
+    assert_eq!(thread_of(&host.last()), Some("m"));
+    // What its text does not tell the place of may be there.
+    host.starts(
+        "m",
+        "2",
+        &format!("cat {}/a.rs; cd $ELSEWHERE && git commit -m x", two.text()),
+    );
+    host.starts("w", "2", &format!("git -C {} commit -m x", two.text()));
+    made_in(&two);
+    host.ends("w", "2");
+    assert_eq!(thread_of(&host.last()), None);
+    host.ends("m", "2");
+    // A squash in one checkout makes no squash of a commit in the other.
+    let squash = format!(
+        "git -C {} merge --squash topic; git -C {} commit -m x",
+        one.text(),
+        two.text()
+    );
+    host.runs("w", &squash, || made_in(&two));
+    assert_eq!(host.last().operation, Operation::Commit);
+}
+
+#[test]
+fn a_copy_is_of_a_commit_of_its_repository_and_of_nobody_when_two_fit() {
+    let host = Host::new();
+    let here = |repo: &Folder| format!("cd {} && git x", repo.text());
+    let new = || {
+        let repo = Folder::repository();
+        repo.write("a.rs", "1\n");
+        repo.commit("base");
+        git(&repo.0, &["branch", "topic"]);
+        git(&repo.0, &["tag", "base"]);
+        repo.write("d.rs", "1\n");
+        repo.commit("main goes on");
+        git(&repo.0, &["switch", "-q", "topic"]);
+        repo
+    };
+    let (one, two) = (new(), new());
+    std::thread::sleep(Duration::from_millis(1_100));
+    let bump = |thread: &str, repo: &Folder| {
+        host.runs(thread, &here(repo), || {
+            repo.write("b.rs", "2\n");
+            repo.commit(&format!("the same change by {thread}"));
+        });
+        host.last().commit
+    };
+    let copy = |repo: &Folder, args: &[&str]| {
+        host.runs("m", &here(repo), || drop(git(&repo.0, args)));
+        host.last()
+    };
+    let work = bump("w", &one);
+    bump("s", &two);
+    git(&one.0, &["switch", "-q", "main"]);
+    let picked = copy(&one, &["cherry-pick", "topic"]);
+    assert_eq!(
+        (picked.source.as_deref(), thread_of(&picked)),
+        (Some(&*work), Some("w"))
+    );
+
+    // Another thread made the same change on another branch: only what git names tells which one it is.
+    git(&one.0, &["switch", "-qc", "second", "base"]);
+    let second = bump("s", &one);
+    git(&one.0, &["switch", "-qc", "third", "base"]);
+    one.write("c.rs", "1\n");
+    one.commit("another base");
+    let either = copy(&one, &["cherry-pick", "topic"]);
+    assert_eq!((either.source, either.threads), (None, Vec::new()));
+    git(&one.0, &["reset", "-q", "--hard", "HEAD~1"]);
+    let named = copy(&one, &["cherry-pick", "-x", "second"]);
+    assert_eq!(
+        (named.source.as_deref(), thread_of(&named)),
+        (Some(&*second), Some("s"))
+    );
+    git(&one.0, &["reset", "-q", "--hard", "HEAD~1"]);
+    git(&one.0, &["switch", "-q", "topic"]);
+    let rebased = copy(&one, &["rebase", "-q", "third"]);
+    assert_eq!(
+        (rebased.source.as_deref(), thread_of(&rebased)),
+        (Some(&*work), Some("w"))
+    );
+
+    // Another clone that fetched it has it too.
+    let other = Folder::new();
+    git(&other.0, &["clone", "-q", &two.text(), "."]);
+    git(&other.0, &["switch", "-qc", "fourth", "origin/main"]);
+    other.write("c.rs", "1\n");
+    other.commit("another base");
+    let fetched = copy(&other, &["cherry-pick", "origin/topic"]);
+    assert_eq!(thread_of(&fetched), Some("s"));
 }
 
 #[test]
@@ -454,7 +564,7 @@ fn a_piece_of_work_ends_after_a_quiet_day() {
 #[test]
 fn a_note_joins_what_the_hook_says_already() {
     let host = Host::new();
-    let add = || host.commits.notes.add("m".into(), "note".into());
+    let add = || host.commits.notes.add("m".into(), "note".into(), 0);
     let give =
         |event: &str, payload: Value, answer: Value| host.commits.give("m", event, &payload, Some(answer)).unwrap();
     add();
@@ -476,27 +586,72 @@ fn a_note_joins_what_the_hook_says_already() {
     assert!(!host.commits.has_note("m"));
 }
 
+/// A hook of the manager's client, and its answer.
+async fn post(port: u16, event: &str, body: Value) -> String {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let body = body.to_string();
+    let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+    let request = format!(
+        "POST /hook/m/{event} HTTP/1.1\r\nX-Reframe-Token: tok\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await.unwrap();
+    answer
+}
+
+#[tokio::test]
+async fn a_note_ready_after_the_last_stop_comes_with_the_next_prompt_also_of_another_host() {
+    for other_host in [false, true] {
+        let (host, repo) = (Host::new(), Folder::repository());
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let attached = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let hooks = |commits: Arc<Commits>| {
+            let (tx, attached, profile) = (tx.clone(), Arc::clone(&attached), host.profile.0.clone());
+            crate::hooks::start_with("tok".into(), tx, attached, None, profile, commits)
+        };
+        let mut port = hooks(Arc::clone(&host.commits)).await.unwrap();
+        let call = call_of("1", &format!("cd {} && git commit -m x", repo.text()));
+        post(port, "PreToolUse", call.clone()).await;
+        repo.write("a.rs", "1\n");
+        repo.commit("x");
+        // Its measurement goes on until after the turn's only Stop.
+        let (go_on, held) = channel();
+        host.commits.tell("", What::Hold(held));
+        assert!(post(port, "PostToolUse", call).await.ends_with("{}"));
+        assert!(post(port, "Stop", json!({})).await.ends_with("{}"));
+        assert_eq!(rx.recv().await.unwrap().event, "Stop", "an ordinary stop");
+        drop(go_on);
+        host.worked_in();
+        if other_host {
+            port = hooks(Arc::new(Commits::new(host.profile.0.clone(), nothing_told())))
+                .await
+                .unwrap();
+            post(port, "SessionStart", json!({ "source": "resume" })).await;
+        }
+        let answer = post(port, "UserPromptSubmit", json!({ "prompt": "x" })).await;
+        assert!(answer.contains("Own work"), "{answer}");
+        let again = post(port, "UserPromptSubmit", json!({ "prompt": "x" })).await;
+        assert!(!again.contains("Own work"), "{again}");
+        if !other_host {
+            // Nor from the file.
+            host.worked_in();
+            host.saw("m", "SessionStart", json!({ "source": "resume" }));
+            assert!(!host.commits.has_note("m"));
+        }
+    }
+}
+
 #[tokio::test]
 async fn the_hooks_carry_the_note_within_the_turn() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (host, repo) = (Host::new(), Folder::repository());
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let attached = Arc::new(std::sync::atomic::AtomicBool::new(true));
     let port = crate::hooks::start("tok".into(), tx, attached, None, host.profile.0.clone(), nothing_told())
         .await
         .unwrap();
-    let post = |event: &'static str, body: Value| async move {
-        let body = body.to_string();
-        let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
-        let request = format!(
-            "POST /hook/m/{event} HTTP/1.1\r\nX-Reframe-Token: tok\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
-        stream.write_all(request.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).await.unwrap();
-        answer
-    };
+    let post = |event: &'static str, body: Value| post(port, event, body);
     let call = call_of("1", &format!("cd {} && git commit -m x", repo.text()));
     let commit = || {
         repo.write("a.rs", &crate::files::random_hex(4));

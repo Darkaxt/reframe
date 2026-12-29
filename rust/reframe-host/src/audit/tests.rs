@@ -122,6 +122,11 @@ fn seats_follow_the_floors() {
     assert_eq!(quota::choose_seat(&[short_spent, low.clone()]), Some(0));
     assert!(!quota::seat_status(Some(&json!({ "state": "stale", "windows": [] })), "codex", 100.0).eligible);
     assert!(!quota::seat_status(None, "codex", 100.0).eligible);
+    // A refusal is known without the weekly window, with its reset.
+    let refused = json!({ "state": "unavailable", "windows": [], "refused": { "at": 90.0, "until": 7_300.0 } });
+    let refused = quota::seat_status(Some(&refused), "codex", 100.0);
+    assert_eq!((refused.eligible, refused.eligible_at), (false, Some(7_300.0)));
+    assert_eq!(refused.note, "refused for its limit, resets in 2 h");
     assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
     assert_eq!(
         parse_verdict("VERDICT: AUTHORIZE at 183d359889923630976c3198aa5e4d9704ac1911 for reframe-1."),
@@ -539,7 +544,8 @@ fn the_brief_of_every_audit_tells_who_committed_what() {
     git(&["commit", "-q", "--allow-empty", "-m", "work"]);
     let head = git(&["rev-parse", "HEAD"]);
     // The thread that made it is gone from the list since.
-    let entry = json!({ "time": 1, "commit": head, "operation": "commit", "lines": { "product": [12, 3] },
+    let now = crate::tasks::now_ms() / 1_000;
+    let entry = json!({ "time": now, "commit": head, "operation": "commit", "lines": { "product": [12, 3] },
         "threads": [{ "thread": "w9", "name": "Gone", "role": "worker", "manager": "m1" }] });
     std::fs::write(dir.join("commits.jsonl"), format!("{entry}\n")).unwrap();
     let list = |more: Value| {

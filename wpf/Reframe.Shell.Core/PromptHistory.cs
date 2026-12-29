@@ -23,12 +23,16 @@ public static class PromptHistory
     /// <summary>A prompt that is nothing but Claude Code's placeholder for one long paste.</summary>
     static readonly System.Text.RegularExpressions.Regex Pasted = new(@"^\[Pasted text #\d+( \+\d+ lines)?\]$");
 
-    /// <summary>Whether a prompt is one of Reframe's own messages.</summary>
-    public static bool IsReframes(string? prompt)
+    /// <summary>Whether a prompt is one of Reframe's own messages (unwraps a single outer pasted block once).</summary>
+    public static bool IsReframes(string? prompt) =>
+        prompt is not null && IsReframesUnwrapped(PastedText.UnwrapSingle(prompt));
+
+    /// <summary>Whether already-unwrapped text begins with one of Reframe's own headers.</summary>
+    public static bool IsReframesUnwrapped(string? prompt)
     {
         if (prompt is null) return false;
-        var unwrapped = PastedText.UnwrapSingle(prompt).TrimStart();
-        return Headers.Any(h => unwrapped.StartsWith(h, StringComparison.Ordinal));
+        var trimmed = prompt.TrimStart();
+        return Headers.Any(h => trimmed.StartsWith(h, StringComparison.Ordinal));
     }
 
     /// <summary>Takes Reframe's messages out of <paramref name="file"/>; how many were taken out (0 when the file is missing,
@@ -95,7 +99,7 @@ public static class PromptHistory
                 && pasted.ValueKind == JsonValueKind.Object && pasted.EnumerateObject().Count() == 1
                 && pasted.EnumerateObject().First().Value is { ValueKind: JsonValueKind.Object } paste
                 && paste.TryGetProperty("content", out var content) && content.ValueKind == JsonValueKind.String
-                && IsReframes(content.GetString());
+                && IsReframesUnwrapped(content.GetString());
         }
         catch (JsonException)
         {

@@ -8,8 +8,12 @@ namespace Reframe.Shell;
 sealed partial class ShellController
 {
     /// <summary>The message as it is typed in when its images go as paths, before the text: Gemini's client takes no pasted image.</summary>
-    static string? TypedWithPaths(SessionRecord record, string text, IReadOnlyList<string> images) =>
-        images.Count > 0 && record.Launch.Provider == "gemini" ? (PasteText.FormatPaths(images, true) + text).Trim() : null;
+    static string? TypedWithPaths(SessionRecord record, string text, IReadOnlyList<string> images)
+    {
+        if (images.Count == 0 || record.Launch.Provider != "gemini") return null;
+        foreach (var file in images) Drops.Touch(file);
+        return (PasteText.FormatPaths(images, true) + text).Trim();
+    }
 
     /// <summary>Puts the images in the session's empty prompt, or tells why not. They are looked at first: when one is no image,
     /// nothing is written at all.</summary>
@@ -51,8 +55,24 @@ sealed partial class ShellController
         nextDropsCleanup = DateTime.UtcNow.AddHours(1);
         try
         {
-            string[] unsent = [Drafts.Everything(), .. Held.Select(m => m.Text), .. pendingRuns.Values.Select(RunTextOf), .. firstPrompts.Values.Select(p => p.Text ?? ""),
-                .. State.Sessions.Values.Select(s => s.Launch.InitialPrompt ?? "")];
+            var unsent = new List<string>
+            {
+                Drafts.Everything(),
+            };
+            unsent.AddRange(Held.Select(m => m.Text));
+            unsent.AddRange(pendingRuns.Values.Select(RunTextOf));
+            unsent.AddRange(firstPrompts.Values.Select(p => p.Text ?? ""));
+            unsent.AddRange(State.Sessions.Values.Where(s => s.Used != true).Select(s => s.Launch.InitialPrompt ?? ""));
+            foreach (var id in State.Sessions.Keys.Where(Runs).ToList())
+            {
+                if (await ScreenOfAsync(id) is not var (data, rows))
+                {
+                    if (Runs(id)) return;
+                    continue;
+                }
+                unsent.Add(data);
+                if (PromptScreen.TextOf(data, rows) is { Length: > 0 } prompt) unsent.Add(prompt);
+            }
             if (await DropsCleanup.RunAsync(unsent, DraftsDir, services.CleanDropsAsync) is not { } removed) return;
             nextDropsCleanup = DateTime.UtcNow.AddDays(1);
             if (removed > 0) TaskLog($"dropped and pasted files: removed {removed} not used for {DropsCleanup.KeepFor.TotalDays:0} days");

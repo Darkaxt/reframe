@@ -191,6 +191,14 @@ public sealed partial class ChatDrafts
     /// <summary>Takes an image out of the message.</summary>
     public void Detach(string id, string file) => Show(id, [.. Of(id).Images.Where(f => f != file)]);
 
+    /// <summary>Removes one attachment by its position, keeping any other occurrence of the same path.</summary>
+    public void DetachAt(string id, int index)
+    {
+        var list = Of(id).Images;
+        if ((uint)index >= (uint)list.Count) return;
+        Show(id, [.. list.Where((_, i) => i != index)]);
+    }
+
     void Show(string id, List<string> images)
     {
         if (images.SequenceEqual(Of(id).Images)) return;

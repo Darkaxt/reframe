@@ -106,6 +106,20 @@ impl Thread {
         tracker.waits()
     }
 
+    /// What the window is told of the wait.
+    fn background(&self) -> bool {
+        // Not `waits`: that is true for one a question interrupted, too.
+        self.host.sessions[0].tracker.as_ref().unwrap().in_background()
+    }
+
+    /// The client's own registry entry tells this status.
+    fn registry(&mut self, status: &str) {
+        let entry = json!({ "pid": u32::MAX, "sessionId": "c", "status": status });
+        let entry = reframe_sessions::registry::parse_entry(&entry);
+        let tracker = self.host.sessions[0].tracker.as_mut().unwrap();
+        assert!(tracker.registry(entry, None).is_some());
+    }
+
     fn announced(&mut self) -> Option<Notify> {
         self.host.sessions[0].tracker.as_mut().unwrap().held.take()
     }
@@ -113,7 +127,7 @@ impl Thread {
     /// Whether the client's list alone keeps it waiting, once the last hook is worked in.
     fn listed(&self) -> bool {
         let heard = self.host.sessions[0].heard;
-        until(|| self.running.keeps_waiting("t", heard, crate::tasks::now_ms()))
+        until(|| self.running.listed("t", heard, crate::tasks::now_ms())) == Listed::Work
     }
 
     /// Handles what the follower tells until the wait is over.
@@ -143,14 +157,14 @@ fn an_agent_or_a_tool_call_alone_keeps_the_thread_waiting_until_its_list_empties
         thread.ends_turn_with("a1", kind);
         assert!(thread.waits(), "{kind}");
         assert!(thread.listed(), "{kind}");
-        thread.host.look_at_background(0, |_| false);
+        thread.host.look_at_background(0, crate::tasks::now_ms(), |_| false);
         assert!(thread.waits(), "{kind}");
         assert_eq!(thread.announced(), None, "{kind}");
         // The user stops it in the client's own interface: no hook tells of that.
         thread.task_ends("a1");
         thread.is_over();
         assert_eq!(thread.announced(), Some(Notify::Done), "{kind}");
-        thread.host.look_at_background(0, |_| false);
+        thread.host.look_at_background(0, crate::tasks::now_ms(), |_| false);
         assert_eq!(thread.announced(), None, "announced once");
     }
 }
@@ -162,10 +176,10 @@ fn a_shell_still_running_keeps_it_waiting_when_the_list_is_empty() {
     thread.task_ends("a1");
     until(|| (!thread.listed()).then_some(()));
     // A server that a command left behind with "&".
-    thread.host.look_at_background(0, |_| true);
+    thread.host.look_at_background(0, crate::tasks::now_ms(), |_| true);
     assert!(thread.waits());
     assert_eq!(thread.announced(), None);
-    thread.host.look_at_background(0, |_| false);
+    thread.host.look_at_background(0, crate::tasks::now_ms(), |_| false);
     assert!(!thread.waits());
     assert_eq!(thread.announced(), Some(Notify::Done));
 }
@@ -177,9 +191,44 @@ fn a_listed_shell_without_its_process_does_not_keep_the_thread_waiting_for_ever(
     // Too young to be found among the processes: its listing counts.
     assert!(thread.waits() && thread.listed());
     let (heard, later) = (thread.host.sessions[0].heard, crate::tasks::now_ms() + 60_000);
-    assert_eq!(thread.running.keeps_waiting("t", heard, later), Some(false));
+    assert_eq!(thread.running.listed("t", heard, later), Some(Listed::Shells));
     // A hook that is not worked in yet decides nothing.
-    assert_eq!(thread.running.keeps_waiting("t", heard + 1, later), None);
+    assert_eq!(thread.running.listed("t", heard + 1, later), None);
+    thread.host.look_at_background(0, later, |_| false);
+    assert!(!thread.waits());
+}
+
+#[test]
+fn a_shell_or_monitor_keeps_it_waiting_after_a_question_too() {
+    for kind in ["shell", "monitor"] {
+        let mut thread = Thread::at_work();
+        thread.ends_turn_with("b1", kind);
+        assert!(thread.listed(), "{kind}");
+        let later = crate::tasks::now_ms() + 60_000;
+        // The client asks something and the user answers, or opens its list and closes it.
+        thread.registry("waiting");
+        thread.registry("idle");
+        thread.host.look_at_background(0, later, |_| true);
+        assert!(thread.background(), "{kind}");
+        assert_eq!(thread.announced(), None, "{kind}");
+        thread.host.look_at_background(0, later, |_| false);
+        assert!(!thread.background(), "{kind}");
+        assert_eq!(thread.announced(), Some(Notify::Done), "{kind}");
+        thread.host.look_at_background(0, later, |_| false);
+        assert_eq!(thread.announced(), None, "announced once");
+    }
+}
+
+#[test]
+fn a_listed_shell_starts_the_wait_of_a_thread_that_did_not_wait() {
+    let mut thread = Thread::at_work();
+    thread.ends_turn_with("b1", "shell");
+    assert!(thread.listed());
+    let later = crate::tasks::now_ms() + 60_000;
+    thread.host.look_at_background(0, later, |_| false);
+    assert!(!thread.background());
+    thread.host.look_at_background(0, later, |_| true);
+    assert!(thread.background());
 }
 
 #[test]

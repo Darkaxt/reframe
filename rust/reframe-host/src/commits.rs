@@ -7,51 +7,31 @@
 mod log;
 mod measure;
 mod note;
+mod notes;
 mod patch;
 mod places;
 mod record;
 mod share;
 mod shell;
+mod source;
 mod track;
 
 #[cfg(test)]
 mod tests;
 
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 
+use self::notes::Notes;
 pub(crate) use self::share::{brief, line, share};
 use self::track::{Event, Started, Tracker, What};
 use crate::running::{self, Running};
 
 /// Claude Code's hooks for the end of a call of a shell tool (spawn_plan's SHELL_MATCHER).
 pub(crate) const POST_EVENTS: [&str; 2] = ["PostToolUse", "PostToolUseFailure"];
-
-/// The notes that wait for their thread's next hook.
-#[derive(Default)]
-struct Notes(Mutex<HashMap<String, Vec<String>>>);
-
-impl Notes {
-    fn add(&self, thread: String, text: String) {
-        if let Ok(mut notes) = self.0.lock() {
-            notes.entry(thread).or_default().push(text);
-        }
-    }
-
-    fn take(&self, thread: &str) -> Option<String> {
-        Some(self.0.lock().ok()?.remove(thread)?.join("\n"))
-    }
-
-    fn put_back(&self, thread: &str, text: String) {
-        if let Ok(mut notes) = self.0.lock() {
-            notes.entry(thread.to_owned()).or_default().insert(0, text);
-        }
-    }
-}
 
 pub(crate) struct Commits {
     events: Sender<Event>,
@@ -62,7 +42,7 @@ pub(crate) struct Commits {
 impl Commits {
     pub(crate) fn new(profile: PathBuf, running: Running) -> Self {
         let (events, received) = channel();
-        let notes = Arc::new(Notes::default());
+        let notes = Arc::new(Notes::new(profile.clone()));
         let tracker = Tracker::new(profile, Arc::clone(&notes));
         // Ends when the hooks do.
         std::thread::spawn(move || tracker.follow(&received));
@@ -76,16 +56,24 @@ impl Commits {
         let Some(what) = what(event, payload) else {
             return heard;
         };
+        if matches!(what, What::Began) {
+            // Before its first prompt, which can carry them.
+            self.notes.starts(id);
+        }
+        self.tell(id, what);
+        heard
+    }
+
+    fn tell(&self, id: &str, what: What) {
         let _ = self.events.send(Event {
             thread: id.to_owned(),
             at_ms: crate::tasks::now_ms(),
             what,
         });
-        heard
     }
 
     pub(crate) fn has_note(&self, id: &str) -> bool {
-        self.notes.0.lock().is_ok_and(|notes| notes.contains_key(id))
+        self.notes.wait(id)
     }
 
     /// The hook's answer with the thread's note, if one waits and this hook can carry it.
@@ -93,34 +81,37 @@ impl Commits {
         if !carries(event, payload, answer.as_ref()) {
             return answer;
         }
-        let Some(note) = self.notes.take(id) else {
+        let Some(notes) = self.notes.take(id) else {
             return answer;
         };
+        let note = notes.join("\n");
         let mut given = answer.clone().unwrap_or_else(|| json!({}));
         let output = &mut given["hookSpecificOutput"];
         output["hookEventName"] = json!(event);
         let before = output["additionalContext"].as_str().unwrap_or_default().to_owned();
         if payload["reframe_agy"] == true && event != "Stop" {
-            let mut notes = match output["additionalContexts"].take() {
+            let mut contexts = match output["additionalContexts"].take() {
                 Value::Array(notes) => notes,
                 _ if before.is_empty() => Vec::new(),
                 _ => vec![json!(before)],
             };
-            notes.push(json!(note));
-            output["additionalContexts"] = Value::Array(notes);
+            contexts.push(json!(note));
+            output["additionalContexts"] = Value::Array(contexts);
+            self.tell(id, What::Given(notes));
             return Some(given);
         }
         let text = if before.is_empty() {
-            note.clone()
+            note
         } else {
             format!("{before}\n{note}")
         };
         // The next hook has room.
         if text.chars().count() > crate::thread_facts::HOOK_TEXT_LIMIT && !before.is_empty() {
-            self.notes.put_back(id, note);
+            self.notes.put_back(id, notes);
             return answer;
         }
         output["additionalContext"] = json!(text);
+        self.tell(id, What::Given(notes));
         Some(given)
     }
 }

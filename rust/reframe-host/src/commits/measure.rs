@@ -126,7 +126,7 @@ fn classes(git: &Path, commit: &str, files: &[Changed], deadline: Instant) -> Re
         .collect())
 }
 
-fn ask(git: &Path, args: &[&str], input: Option<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, String> {
+pub(super) fn ask(git: &Path, args: &[&str], input: Option<Vec<u8>>, deadline: Instant) -> Result<Vec<u8>, String> {
     git_with(git, args, input, deadline, |mut out| {
         let mut bytes = Vec::new();
         out.read_to_end(&mut bytes).map(|_| bytes)

@@ -17,6 +17,8 @@ pub(super) struct Made {
     pub time: i64,
     pub operation: Operation,
     pub branch: Option<String>,
+    /// Of a rebase: the commit HEAD left for it, whose line has the commits it copied.
+    pub left: Option<String>,
 }
 
 /// The commits made in the checkout since `since`, oldest first. A checkout that is gone took its log with it: then the log
@@ -69,7 +71,9 @@ fn line(text: &str) -> Option<(&str, &str, i64, &str)> {
 }
 
 fn parse(text: &str, mut branch: Option<String>, since: i64) -> Vec<Made> {
-    let mut made = Vec::new();
+    let mut made: Vec<Made> = Vec::new();
+    // The copies of a rebase whose start was not come to yet.
+    let mut copies = 0;
     for (old, new, time, message) in text.lines().rev().filter_map(line) {
         // Read backwards from the branch the checkout is on now.
         if let Some(moved) = message.strip_prefix("checkout: moving from ") {
@@ -77,16 +81,24 @@ fn parse(text: &str, mut branch: Option<String>, since: i64) -> Vec<Made> {
             let detached = from.len() >= 40 && from.bytes().all(|b| b.is_ascii_hexdigit());
             branch = (!detached).then(|| from.to_owned());
         }
+        if action(message).is_some_and(|(_, step, _)| step == Some("start")) {
+            let from = made.len() - std::mem::take(&mut copies);
+            for copy in &mut made[from..] {
+                copy.left = Some(old.to_owned());
+            }
+        }
         if time < since || old == new {
             continue;
         }
         if let Some(operation) = operation(message) {
+            copies = if operation == Operation::Rebase { copies + 1 } else { 0 };
             made.push(Made {
                 commit: new.to_owned(),
                 before: old.to_owned(),
                 time,
                 operation,
                 branch: branch.clone(),
+                left: None,
             });
         }
     }
@@ -94,8 +106,8 @@ fn parse(text: &str, mut branch: Option<String>, since: i64) -> Vec<Made> {
     made
 }
 
-/// What made the commit; None for a move to one that was there. Only git's own words count, never the commit's message.
-fn operation(message: &str) -> Option<Operation> {
+/// Git's own words of a line: the command, its step and what follows.
+fn action(message: &str) -> Option<(&str, Option<&str>, &str)> {
     // The address a pull names has a colon too.
     let (action, rest) = message
         .split_once(": ")
@@ -104,7 +116,13 @@ fn operation(message: &str) -> Option<Operation> {
         .strip_suffix(')')
         .and_then(|action| action.rsplit_once('('))
         .map(|(_, step)| step);
-    match (action.split(' ').next()?, step) {
+    Some((action.split(' ').next()?, step, rest))
+}
+
+/// What made the commit; None for a move to one that was there. Only git's own words count, never the commit's message.
+fn operation(message: &str) -> Option<Operation> {
+    let (action, step, rest) = action(message)?;
+    match (action, step) {
         ("commit", Some("merge")) => Some(Operation::Merge),
         ("commit", Some("amend")) => Some(Operation::Amend),
         ("commit", Some("cherry-pick")) => Some(Operation::CherryPick),
@@ -174,5 +192,19 @@ mod tests {
         let short: Vec<_> = found.iter().map(|m| (m.time, m.branch.as_deref())).collect();
         assert_eq!(short, [(200, Some("main")), (202, Some("topic")), (204, None)]);
         assert_eq!((found[1].before.as_str(), found[1].commit.as_str()), (&*c, &*d));
+    }
+
+    #[test]
+    fn a_rebase_tells_which_commit_it_left() {
+        let (a, b, c, d) = ("a".repeat(40), "b".repeat(40), "c".repeat(40), "d".repeat(40));
+        let who = "A B <a@example.invalid>";
+        // It started before the time asked for: a conflict was resolved since.
+        let text = format!(
+            "{a} {b} {who} 100 +0100\trebase (start): checkout main\n{b} {c} {who} 200 +0100\trebase (pick): one\n\
+             {c} {d} {who} 201 +0100\trebase (continue): two\n{d} {d} {who} 202 +0100\trebase (finish): returning to x\n\
+             {d} {a} {who} 203 +0100\tcommit: three\n"
+        );
+        let left: Vec<_> = parse(&text, None, 200).into_iter().map(|m| m.left).collect();
+        assert_eq!(left, [Some(a.clone()), Some(a), None]);
     }
 }
