@@ -18,9 +18,6 @@ namespace Reframe.Shell;
 /// </summary>
 public partial class MainWindow
 {
-    const string HelperMissing =
-        "Archive/delete need the configured Python and verified thread-cleanup helper. See the ClaudeGPT installation guide.";
-
     Border? batchReport;
     bool batchOpen;
 
@@ -36,7 +33,21 @@ public partial class MainWindow
     }
     ChatModelDialog? modelDialog;
 
-    sealed class HistoryError(string message) : Exception(message);
+    sealed class HistoryError(string message, RetireFailure? failure = null) : Exception(message)
+    {
+        public HistoryError(RetireFailure failure) : this(failure.Text, failure) { }
+
+        /// <summary>What went wrong; null when the chat is left alone on purpose.</summary>
+        public RetireFailure? Failure { get; } = failure;
+    }
+
+    /// <summary>The reason in plain words of what the helper or the host said, which goes in the log whole.</summary>
+    RetireFailure FailureOf(string about, string? said, string operation, string? code = null, string? folder = null)
+    {
+        System.Diagnostics.Trace.WriteLine($"history: {operation} of {about} failed ({code ?? "no code"}): {(said ?? "").ReplaceLineEndings(" | ")}"
+            + (folder is null ? "" : $" [{folder}]"));
+        return RetireFailure.Of(said, operation, home, code, folder);
+    }
 
     // ---------- the chats a job is about ----------
 
@@ -56,6 +67,7 @@ public partial class MainWindow
             throw new HistoryError(ChatHistory.EndNativeFirst);
         if (RecordOf(item) is { } existing)
         {
+            if (!Runs(existing.Id) && InWsl(existing.Cwd)) throw new HistoryError(new RetireFailure(RetireProblem.Other, ChatHistory.InWsl));
             if (Active(existing)) throw new HistoryError(ChatHistory.EndFirst);
             return existing;
         }
@@ -143,8 +155,8 @@ public partial class MainWindow
 
     (HostServices Services, HistoryHelper Helper, string Root) HistoryRun()
     {
-        if (services is not { } s || !s.Offers("history")) throw new HistoryError("The pty host does not offer chat history jobs.");
-        var backend = HistoryBackend() ?? throw new HistoryError(HelperMissing);
+        if (services is not { } s || !s.Offers("history")) throw Broken("The pty host does not offer chat history jobs.");
+        var backend = HistoryBackend() ?? throw new HistoryError(RetireFailure.NoHelper);
         string root;
         try
         {
@@ -152,8 +164,9 @@ public partial class MainWindow
         }
         catch (InvalidOperationException e)
         {
-            throw new HistoryError(e.Message);
+            throw Broken(e.Message);
         }
+        static HistoryError Broken(string why) => new(new RetireFailure(RetireProblem.Other, why));
         return (s, new HistoryHelper(backend, App.ProfileDir), root);
     }
 
@@ -195,6 +208,7 @@ public partial class MainWindow
         }
         var results = new List<ChatBatchEntry>();
         void Skip(ChatTarget t, string detail, string status = "skipped") => results.Add(new(t.Key, LabelOfRecord(t.Record), status, detail));
+        void Fail(ChatTarget t, RetireFailure failure, string status = "failed") => results.Add(new(t.Key, LabelOfRecord(t.Record), status, failure.Text, failure));
         var locked = new List<ChatTarget>();
         foreach (var target in targets)
         {
@@ -224,12 +238,17 @@ public partial class MainWindow
                     {
                         if (PreparedHistory.From(outcome) is { } plan) prepared[plan.Id] = plan;
                         else if (withHistory.FirstOrDefault(t => t.Record.ClaudeSessionId == (string?)outcome["id"]) is { } target)
-                            Skip(target, (string?)outcome["error"] ?? "Chat operation failed.", "failed");
+                            Fail(target, FailureOf(target.Record.ClaudeSessionId, (string?)outcome["error"], operation, (string?)outcome["code"]));
                     }
                 }
-                catch (Exception e) when (e is HistoryError or HostServiceException)
+                catch (HistoryError e)
                 {
-                    foreach (var target in withHistory) Skip(target, e.Message, "failed");
+                    foreach (var target in withHistory) Fail(target, e.Failure ?? new(RetireProblem.Other, e.Message));
+                }
+                catch (HostServiceException e)
+                {
+                    var failure = FailureOf($"{withHistory.Count} chat(s)", e.Message, operation, e.Code);
+                    foreach (var target in withHistory) Fail(target, failure);
                 }
             }
             var ready = withHistory.Where(t => prepared.ContainsKey(t.Record.ClaudeSessionId)).ToList();
@@ -264,14 +283,15 @@ public partial class MainWindow
                         && !state.Sessions.Values.Any(r => r.Id != target.Record.Id && r.ClaudeSessionId == target.Record.ClaudeSessionId)
                         && Antigravity.DeleteConversation(target.Record.ClaudeSessionId,
                             keep: state.Sessions.Values.Where(r => r.Id != target.Record.Id).Select(r => r.ClaudeSessionId).ToHashSet(StringComparer.OrdinalIgnoreCase)) is { } failure)
-                        throw new HistoryError(failure + "; its entry stays.");
+                        throw new HistoryError(failure with { Text = failure.Text + " Its entry stays." });
                     ChatHistory.WithoutHistory(state, target.Record.ClaudeSessionId);
                     changed = true;
                     results.Add(new(target.Key, LabelOfRecord(target.Record), "completed"));
                 }
                 catch (HistoryError e)
                 {
-                    Skip(target, e.Message);
+                    if (e.Failure is { } failure) Fail(target, failure);
+                    else Skip(target, e.Message);
                 }
             }
             var jobs = new System.Text.Json.Nodes.JsonArray();
@@ -299,7 +319,9 @@ public partial class MainWindow
                         if (jobTargets.FirstOrDefault(t => t.Record.ClaudeSessionId == id) is not { } target) continue;
                         if ((bool?)outcome["ok"] != true)
                         {
-                            Skip(target, (string?)outcome["error"] ?? "Chat operation failed.", (string?)outcome["code"] == "chat_active" ? "skipped" : "failed");
+                            var code = (string?)outcome["code"];
+                            Fail(target, FailureOf(target.Record.ClaudeSessionId, (string?)outcome["error"], operation, code, prepared[target.Record.ClaudeSessionId].Operation),
+                                code == "chat_active" ? "skipped" : "failed");
                             continue;
                         }
                         var label = LabelOfRecord(target.Record);
@@ -312,7 +334,8 @@ public partial class MainWindow
                 }
                 catch (HostServiceException e)
                 {
-                    foreach (var target in jobTargets.Where(t => results.All(x => x.Id != t.Key))) Skip(target, e.Message, "failed");
+                    var failure = FailureOf($"{jobTargets.Count} chat(s)", e.Message, operation, e.Code);
+                    foreach (var target in jobTargets.Where(t => results.All(x => x.Id != t.Key))) Fail(target, failure);
                 }
             }
             if (changed) Saved();
@@ -328,7 +351,7 @@ public partial class MainWindow
 
     /// <summary>runChatBatch: each distinct chat checked, then archived/deleted together or its route changed; the
     /// report shows progress and the outcome of each.</summary>
-    async Task RunChatBatchAsync(IReadOnlyList<ListItemRef> items, string operation, string? provider = null, string? model = null, bool preConfirmed = false, bool quiet = false, string? effort = null, Func<SessionRecord, string?>? stays = null)
+    async Task<List<ChatBatchEntry>> RunChatBatchAsync(IReadOnlyList<ListItemRef> items, string operation, string? provider = null, string? model = null, bool preConfirmed = false, bool quiet = false, string? effort = null, Func<SessionRecord, string?>? stays = null)
     {
         if (shell.ChatBatchRunning || shell.Quitting) throw new HistoryError("Another batch or shutdown is already running.");
         shell.ChatBatchRunning = true;
@@ -355,13 +378,13 @@ public partial class MainWindow
                 }
                 catch (HistoryError e)
                 {
-                    results.Add(new(key, existing?.Name is { Length: > 0 } name ? name : id, "skipped", e.Message));
+                    results.Add(new(key, existing?.Name is { Length: > 0 } name ? name : id, "skipped", e.Message, e.Failure));
                 }
             }
             if (operation is "archive" or "delete")
             {
                 if (targets.Count > 0) results.AddRange(await RetireChatsAsync([.. targets.Select(t => t.Target)], operation, dialog, preConfirmed, stays));
-                return;
+                return results;
             }
             foreach (var (item, target) in targets)
             {
@@ -379,6 +402,7 @@ public partial class MainWindow
                 }
                 ShowBatch(results, running: true);
             }
+            return results;
         }
         finally
         {
@@ -483,28 +507,41 @@ public partial class MainWindow
     }
 
     /// <summary>Another thread asked for this one to be archived or deleted (its close_thread tool): as the list does it. The
-    /// user confirms first unless the asker opened this thread (it owns it).</summary>
-    public void RetireThreads(IReadOnlyList<string> sessionIds, string operation, bool confirmed)
+    /// user confirms first unless the asker opened this thread (it owns it). The outcome of each, for the asker.</summary>
+    public async Task<IReadOnlyList<ChatBatchEntry>> RetireThreadsAsync(IReadOnlyList<string> sessionIds, string operation, bool confirmed)
     {
-        IReadOnlyList<ListItemRef> items = AppItems(sessionIds);
-        _ = confirmed ? RetireQuietlyAsync(sessionIds, operation) : Report(RunChatBatchAsync(items, operation));
+        if (confirmed) return await RetireQuietlyAsync(sessionIds, operation);
+        try
+        {
+            return await RunChatBatchAsync(AppItems(sessionIds), operation);
+        }
+        catch (HistoryError e)
+        {
+            ShowError(e.Message);
+            return NotDone(sessionIds, e.Failure ?? new(RetireProblem.Other, e.Message));
+        }
     }
+
+    List<ChatBatchEntry> NotDone(IReadOnlyList<string> sessionIds, RetireFailure failure) =>
+        [.. sessionIds.Select(id => new ChatBatchEntry(id, LabelOf(id), "failed", failure.Text, failure))];
 
     /// <summary>A thread retires a thread it opened itself: no popup, whatever the outcome (the user did not ask for it, and
     /// a thread that closes many at once must not stack dialogs). It waits its turn behind a running batch and logs a
     /// failure instead. <paramref name="stays"/> (Reframe's own clean-up): why a thread is kept after all, asked just before
     /// the change.</summary>
-    public async Task RetireQuietlyAsync(IReadOnlyList<string> sessionIds, string operation, Func<SessionRecord, string?>? stays = null)
+    public async Task<IReadOnlyList<ChatBatchEntry>> RetireQuietlyAsync(IReadOnlyList<string> sessionIds, string operation, Func<SessionRecord, string?>? stays = null)
     {
         var items = AppItems(sessionIds);
         try
         {
             for (var waited = 0; shell.ChatBatchRunning && waited < 600; waited++) await Task.Delay(500);
-            await RunChatBatchAsync(items, operation, preConfirmed: true, quiet: true, stays: stays);
+            if (shell.ChatBatchRunning) throw new HistoryError(RetireFailure.Waited);
+            return await RunChatBatchAsync(items, operation, preConfirmed: true, quiet: true, stays: stays);
         }
         catch (Exception e) when (e is HistoryError or HostServiceException)
         {
             System.Diagnostics.Trace.WriteLine($"tasks: close {operation} of {items.Count} thread(s) failed: {e.Message}");
+            return NotDone(sessionIds, (e as HistoryError)?.Failure ?? RetireFailure.Of(e.Message, operation, home, (e as HostServiceException)?.Code));
         }
     }
 
@@ -589,9 +626,13 @@ public partial class MainWindow
             Saved();
             return null;
         }
-        catch (Exception e) when (e is HistoryError or HostServiceException)
+        catch (HistoryError e)
         {
             return e.Message;
+        }
+        catch (HostServiceException e)
+        {
+            return FailureOf(entry.Id, e.Message, "restore", e.Code).Text;
         }
         finally
         {
@@ -621,6 +662,7 @@ public partial class MainWindow
         await DiagCapture.SettleAsync(Dispatcher, 300);
         DiagCapture.Save(popup, root, dir, "history-results");
         batchReport!.Visibility = Visibility.Collapsed;
+        await CaptureUndeletedAsync(dir);
     }
 
     /// <summary>The "wsl" fixture: a chat of a running distribution, a stopped distribution's note and the archived

@@ -41,6 +41,7 @@ sealed partial class ShellController
         // Behind another batch it would wait on this look at them: a later sweep looks anew.
         if (Quitting || Fixture is not null || !Writable || ChatBatchRunning) return;
         if (State.Windows.FirstOrDefault() is not { } home || windows.GetValueOrDefault(home.Id) is not { } shown) return;
+        ShowUndeleted();
         var now = DateTimeOffset.Now;
         var done = new List<string>();
         foreach (var record in State.Sessions.Values.Where(r => ScheduledTasks.IsRunThread(r, tasks)).ToList())
@@ -71,7 +72,8 @@ sealed partial class ShellController
             TaskLog($"deleting {id}: its scheduled run is over");
             if (State.Sessions.TryGetValue(id, out var run) && run.Launch.Provider != "gemini" && WslPaths.Parse(run.Cwd, WslShare) is null) folders[id] = run.Cwd;
         }
-        await shown.RetireQuietlyAsync(done, "delete", stays: record => RunThreadStays(record.Id));
+        var results = await shown.RetireQuietlyAsync(done, "delete", stays: record => RunThreadStays(record.Id));
+        TellUndeleted(done, results);
         foreach (var id in done.Where(id => !State.Sessions.ContainsKey(id)))
         {
             if (HeldMessages.TakeFor(Held, id).Count is > 0 and var dropped)

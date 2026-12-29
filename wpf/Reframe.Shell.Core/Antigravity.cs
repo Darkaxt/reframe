@@ -132,7 +132,7 @@ public static class Antigravity
     /// <summary>Deletes a conversation's files (<see cref="ConversationFiles"/>) and those of its sub-conversations
     /// (<see cref="SubConversations"/>), except any in <paramref name="keep"/> (another thread's own): null when they are
     /// gone, else why not (a file agy still holds open, for one); what was deleted before that stays deleted.</summary>
-    public static string? DeleteConversation(string conversationId, string? home = null, IReadOnlySet<string>? keep = null)
+    public static RetireFailure? DeleteConversation(string conversationId, string? home = null, IReadOnlySet<string>? keep = null)
     {
         foreach (var sub in SubConversations(conversationId, home))
         {
@@ -142,7 +142,7 @@ public static class Antigravity
         return DeleteFiles(conversationId, home);
     }
 
-    static string? DeleteFiles(string conversationId, string? home)
+    static RetireFailure? DeleteFiles(string conversationId, string? home)
     {
         foreach (var path in ConversationFiles(conversationId, home))
         {
@@ -153,7 +153,7 @@ public static class Antigravity
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                return $"agy's file {path} could not be deleted: {e.Message}";
+                return RetireFailure.OfFile(path, e);
             }
         }
         return null;
