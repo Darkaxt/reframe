@@ -104,6 +104,19 @@ public sealed class PastedTextTests
         Assert.DoesNotContain("pasted_content", digest);
 
         Assert.Equal("Fix this:\nline one\nline two", OpenedThreadCheck.FirstPrompt([line]));
+
+        // A pasted block containing a <command-name> tag is not a ClientCommand; it stays a pasted card and stays in full.
+        var pastedWithCommandTag = "<pasted_content id=\"ab12\">\nlog:\n<command-name>/compact</command-name>\ndone\n</pasted_content id=\"ab12\">";
+        Assert.Null(ClientCommand.Parse(pastedWithCommandTag));
+        Assert.Single(PastedText.Split(pastedWithCommandTag), p => p.IsPasted);
+        Assert.Equal("log:\n<command-name>/compact</command-name>\ndone", PastedText.Plain(pastedWithCommandTag));
+
+        // A typed command whose arguments hold a pasted block strips the tags.
+        var typedWithPaste = "<command-name>/review</command-name><command-args>check <pasted_content id=\"cd34\">\nfoo\nbar\n</pasted_content id=\"cd34\"></command-args>";
+        var parsedCmd = ClientCommand.Parse(typedWithPaste);
+        Assert.NotNull(parsedCmd);
+        Assert.Equal(ClientCommand.What.Typed, parsedCmd!.Kind);
+        Assert.Equal("/review check foo\nbar", parsedCmd.Text);
     }
 
     [Fact]
