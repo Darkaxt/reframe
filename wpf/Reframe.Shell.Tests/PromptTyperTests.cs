@@ -184,6 +184,16 @@ public class PromptTyperTests
         public DateTimeOffset? Limit;
         public DateTimeOffset MenuLimits = DateTimeOffset.Now.AddHours(1);
         public int Noted;
+        /// <summary>That the sign-in is lost, and that the text is not to be sent any more (<see cref="SendCheck"/>).</summary>
+        public string? SignedOut;
+        public Func<bool> Wanted = () => true;
+        public int Process = 7;
+        /// <summary>The client tells nothing when it takes a prompt.</summary>
+        public bool Silent;
+        TaskCompletionSource told = new();
+        /// <summary>What Ctrl+U leaves.</summary>
+        public Func<string, string> Clears = _ => "";
+        public readonly List<UnsureDelivery> Records = [];
         string? coming;
 
         public Task Write(string data)
@@ -199,7 +209,7 @@ public class PromptTyperTests
                 if (OnEnter is not null) OnEnter(this);
                 else Take();
             }
-            else if (data == "\u0015") Prompt = "";
+            else if (data == "\u0015") Prompt = Clears(Prompt);
             else if (data != "\u001b" && !Deaf)
             {
                 coming = Draws(data.Replace("\u001b[200~", "").Replace("\u001b[201~", "").Replace("\r", "\r\n  "));
@@ -213,6 +223,7 @@ public class PromptTyperTests
         {
             if (Prompt.Length > 0) Sent.Add(Prompt);
             Prompt = "";
+            if (!Silent) told.TrySetResult();
         }
 
         public Task<(string, int)?> Look()
@@ -226,7 +237,8 @@ public class PromptTyperTests
         }
 
         public PromptTyper Typer => new(Write, Look, async () => await Task.Yield(), gemini,
-            _ => (Limit, Noted) = (MenuLimits, Noted + 1), () => Limit > DateTimeOffset.Now ? Limit : null)
+            _ => (Limit, Noted) = (MenuLimits, Noted + 1),
+            new SendCheck(() => Limit > DateTimeOffset.Now ? Limit : null, () => SignedOut, () => Wanted() ? null : "it is not wanted any more"), () => Process, (_, now) => Records.Add(now))
         {
             Patience = TimeSpan.FromSeconds(Late > 0 ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = TimeSpan.FromSeconds(0.05),
         };
@@ -236,8 +248,9 @@ public class PromptTyperTests
         {
             var sent = new SentText(text);
             if (await typer.ReadyAsync(sent) is not null) return null;
-            await typer.PasteAsync(sent);
-            return await typer.SeenAsync(sent) ? await typer.EnterAsync(sent, taken ?? new TaskCompletionSource().Task) : Delivery.NotSeen;
+            if (await typer.PasteAsync(sent) is not null) return null;
+            told = new();
+            return await typer.SeenAsync(sent) ? await typer.EnterAsync(sent, taken ?? told.Task) : Delivery.NotSeen;
         }
 
         public int Enters => Keys.Count(k => k == "\r");
@@ -358,7 +371,7 @@ public class PromptTyperTests
         Assert.False(await typer.TakeOutAsync());
         // Added to all the same: only the client's whole row could be cleared, so nothing is.
         client.Prompt = "What I write Go on.";
-        Assert.False(await typer.TakeOutAsync(new SentText("Go on.")));
+        Assert.False(await typer.TakeOutAsync(Left("Go on.")));
         Assert.Empty(client.Keys);
     }
 
@@ -380,10 +393,12 @@ public class PromptTyperTests
         }
     }
 
+    static UnsureDelivery Left(string text) => new(new SentText(text), DateTimeOffset.Now, 7);
+
     [Fact]
     public async Task What_an_earlier_send_left_goes_first_by_its_record_and_nothing_else_does()
     {
-        var left = new SentText("/model neon");
+        var left = Left("/model neon");
         var client = new Client(gemini: false) { Prompt = "/model neon" };
         Assert.Null(await client.Typer.ReadyAsync(new SentText("Go on."), left: left));
         Assert.Equal("", client.Prompt);
@@ -484,9 +499,167 @@ public class PromptTyperTests
         client.Take();
         Assert.True(await typer.TakeOutAsync());
         Assert.False(typer.TookOut);
+        // The prompt was seen without it: what comes to stand there now is not known to be it.
         client.Prompt = "Go on.";
+        Assert.False(await typer.TakeOutAsync());
+        Assert.Equal(("Go on.", false), (client.Prompt, typer.TookOut));
+    }
+
+    /// <summary>The Enter is lost, or goes to something else, and the client draws an empty prompt (#929).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task An_empty_prompt_after_the_Enter_is_no_proof(bool gemini)
+    {
+        var client = new Client(gemini) { OnEnter = c => c.Prompt = "" };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.Unsure, await client.Type(typer, "Go on."));
+        Assert.Equal((1, true, false), (client.Enters, typer.Sent!.Entered, typer.Sent.Own));
+        // Its turn in the conversation is one, found while it is waited for.
+        var found = new TaskCompletionSource();
+        client = new Client(gemini) { OnEnter = c =>
+        {
+            c.Prompt = "";
+            _ = Task.Delay(60).ContinueWith(_ => found.TrySetResult());
+        } };
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on.", found.Task));
+        // No event comes for these two: as before, the empty prompt is enough.
+        foreach (var other in new[] { "/compact", SentText.Starting })
+        {
+            client = new Client(gemini) { Silent = true };
+            Assert.Equal(Delivery.Taken, await client.Type(client.Typer, other));
+        }
+    }
+
+    /// <summary>After the Enter the client puts a beginning of the text back: it can be anyone's, and gets no key (#927).</summary>
+    [Fact]
+    public async Task A_beginning_of_the_text_is_not_taken_out_for_it()
+    {
+        var client = new Client(gemini: false) { OnEnter = c => c.Prompt = "Go" };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.Unsure, await client.Type(typer, "Go on."));
+        // As the shell looks for it later.
+        var (data, rows) = (await client.Look()).GetValueOrDefault();
+        var look = ClientScreen.Of(data, rows);
+        var record = typer.Sent!.After(look, 7, null);
+        Assert.Equal(UnsureDelivery.Verdict.Wait, record.On(look, [], DateTimeOffset.Now));
+        Assert.False(await client.Typer.TakeOutAsync(record));
+        Assert.False(await client.Typer.TakeOutAsync(Left("Go on.")));
+        Assert.Equal(("Go", 0), (client.Prompt, client.Keys.Count(k => k == "\u0015")));
+        // Nor one that the paste itself left.
+        client = new Client(gemini: false) { Draws = _ => "Go" };
+        typer = client.Typer;
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Go on."));
+        Assert.False(await typer.TakeOutAsync());
+        Assert.Equal("Go", client.Prompt);
+    }
+
+    /// <summary>A menu comes up in the middle of clearing it row by row.</summary>
+    [Fact]
+    public async Task A_removal_that_was_begun_goes_on_later_by_its_record()
+    {
+        string Cut(string prompt) => prompt.LastIndexOf("\r\n", StringComparison.Ordinal) is > 0 and var at ? prompt[..at] : "";
+        var client = new Client(gemini: false) { OnEnter = _ => { } };
+        client.Clears = prompt =>
+        {
+            client.Update = true;
+            return Cut(prompt);
+        };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.Still, await client.Type(typer, "One.\nTwo.\nThree."));
+        Assert.False(await typer.TakeOutAsync());
+        Assert.True(typer.Sent!.Begun);
+        Assert.Contains(client.Records, r => r is { Begun: true, Own: true });
+        var left = client.Prompt;
+        (client.Update, client.Clears) = (false, Cut);
+        // The same rest without that record.
+        Assert.False(await client.Typer.TakeOutAsync(typer.Sent with { Begun = false }));
+        Assert.Equal(left, client.Prompt);
+        Assert.True(await client.Typer.TakeOutAsync(typer.Sent));
+        Assert.Equal("", client.Prompt);
+    }
+
+    /// <summary>Another thread finds out that the provider is signed out while this text is read in, or while its Enter is waited for (#996).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_sign_in_lost_after_the_paste_gets_no_Enter(bool gemini)
+    {
+        var client = new Client(gemini) { OnPaste = c => c.SignedOut = "Gemini is not signed in" };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Go on."));
+        Assert.Equal("Gemini is not signed in", typer.Refused?.Why);
         Assert.True(await typer.TakeOutAsync());
-        Assert.True(typer.TookOut);
+        Assert.Equal((0, ""), (client.Enters, client.Prompt));
+        Assert.Null(await client.Type(client.Typer, "Go on."));
+        // After an Enter that was lost: no second one, and it is known to stand there.
+        client = new Client(gemini) { OnEnter = c => c.SignedOut = "Gemini is not signed in" };
+        Assert.Equal(Delivery.Still, await client.Type(client.Typer, "Go on."));
+        Assert.Equal(1, client.Enters);
+        // The command that signs in again.
+        client = new Client(gemini) { SignedOut = "Gemini is not signed in" };
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "/login"));
+    }
+
+    /// <summary>A task is deleted, or moved, while the text of its run waits for its paste or its Enter (#972).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task The_run_of_a_task_that_is_gone_gets_no_key(bool moved)
+    {
+        ScheduledTask Task(string target) => new("nightly", "heartbeat", "Nightly", "Look.", "ACTIVE", "", target, "important", 0, 0, new Dictionary<string, object>());
+        ScheduledTask? disk = null;
+        PendingRun Run(Client client)
+        {
+            var run = new PendingRun(Task("a"), DateTimeOffset.Now);
+            var waiting = new Dictionary<string, PendingRun> { [run.Task.Id] = run };
+            disk = run.Task;
+            client.Wanted = () => run.IsLive(waiting, _ => disk, _ => disk is not null);
+            return run;
+        }
+        void Gone() => disk = moved ? Task("b") : null;
+        var client = new Client();
+        var sent = new SentText(Run(client).Text);
+        var typer = client.Typer;
+        Assert.Null(await typer.ReadyAsync(sent));
+        Gone();
+        Assert.True((await typer.PasteAsync(sent))?.Unwanted);
+        Assert.Empty(client.Keys);
+        client = new Client { OnPaste = _ => Gone() };
+        typer = client.Typer;
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, Run(client).Text));
+        Assert.True(await typer.TakeOutAsync());
+        Assert.Equal((0, ""), (client.Enters, client.Prompt));
+        client = new Client { OnEnter = _ => Gone() };
+        Assert.Equal(Delivery.Still, await client.Type(client.Typer, Run(client).Text));
+        Assert.Equal(1, client.Enters);
+    }
+
+    /// <summary>The screen is lost after the Enter, and the client restarts before the wait ends: the turn that it recorded right after the Enter
+    /// is this text's (#997).</summary>
+    [Fact]
+    public async Task What_is_not_known_has_the_time_and_the_process_of_its_first_Enter()
+    {
+        var at = DateTimeOffset.MinValue;
+        var client = new Client(gemini: false) { OnEnter = c => (at, c.Blind, c.Process) = (DateTimeOffset.Now, true, 8) };
+        var typer = client.Typer;
+        Assert.Equal(Delivery.Unsure, await client.Type(typer, "Go on."));
+        Assert.True(DateTimeOffset.Now - at >= TimeSpan.FromSeconds(0.1));
+        Assert.InRange(typer.Sent!.Since, at.AddSeconds(-0.1), at);
+        Assert.Equal((7, true), (typer.Sent.Client, typer.Sent.Entered));
+        Assert.Equal(typer.Sent, client.Records[0]);
+        // As long as the real wait is.
+        Assert.Equal(UnsureDelivery.Verdict.Arrived, typer.Sent.On(null, [("Go on.", at.AddSeconds(1))], at.AddSeconds(15)));
+        // A second Enter does not move it.
+        client = new Client(gemini: false) { OnEnter = c =>
+        {
+            if (c.Enters == 1) at = DateTimeOffset.Now;
+            else c.Blind = true;
+        } };
+        typer = client.Typer;
+        Assert.Equal(Delivery.Unsure, await client.Type(typer, "Go on."));
+        Assert.Equal(2, client.Enters);
+        Assert.True(typer.Sent!.Since <= at);
     }
 
     /// <summary>A mention at the end opens a list of files, where Enter would choose one.</summary>

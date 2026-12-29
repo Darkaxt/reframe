@@ -80,6 +80,29 @@ public class PendingRunTests
         Assert.False(Waiting(Message("Hi", 0)).Orphaned([], _ => false));
     }
 
+    /// <summary>Asked before each key: the run that waits now, and its task as it is on the disk (#972).</summary>
+    [Fact]
+    public void Only_the_run_that_waits_for_a_task_that_is_there_is_live()
+    {
+        var run = new PendingRun(Task(), Now);
+        var waiting = new Dictionary<string, PendingRun> { ["nightly"] = run };
+        bool Live(ScheduledTask? disk, bool there = true) => run.IsLive(waiting, _ => disk, _ => there);
+        Assert.True(Live(Task(prompt: "Something new.")));
+        // It cannot be read just now.
+        Assert.True(Live(null));
+        Assert.False(Live(null, there: false));
+        Assert.False(Live(Task(target: "b")));
+        run.Superseded = true;
+        Assert.False(Live(Task()));
+        run.Superseded = false;
+        // Another run of the same task took its place.
+        waiting["nightly"] = new PendingRun(Task(), Now);
+        Assert.False(Live(Task()));
+        var message = Waiting(Message("Hi", 0));
+        waiting[message.Task.Id] = message;
+        Assert.True(message.IsLive(waiting, _ => null, _ => false));
+    }
+
     [Fact]
     public void What_a_watch_finds_while_its_wake_is_looked_for_is_not_lost_with_it()
     {

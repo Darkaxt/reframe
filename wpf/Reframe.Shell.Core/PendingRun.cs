@@ -41,8 +41,8 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     public bool WaitedForUser { get; set; }
     /// <summary>The top bar's Continue: its thread stays paused until it is typed in (the rest of the queue follows it).</summary>
     public bool Continues { get; set; }
-    /// <summary>A Continue dropped (a new Pause, the user's prompt) while it was being given: not written, and if
-    /// written already, it does not unmark the thread.</summary>
+    /// <summary>Dropped while it was being given: a Continue (a new Pause, the user's prompt), a word to go on, or the run of a task that was
+    /// deleted or moved. Not written any more (<see cref="IsLive"/>); a Continue written already does not unmark the thread.</summary>
     public bool Superseded { get; set; }
     /// <summary>In a batch waiting for its turn to type (not written yet: kept if the shell stops meanwhile).</summary>
     public bool Typing { get; set; }
@@ -89,6 +89,13 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>Whether its task was deleted or handed to another thread since. A task that cannot be read now is not deleted.</summary>
     public bool Orphaned(IEnumerable<ScheduledTask> tasks, Func<string, bool> exists) =>
         Wake is null && (tasks.FirstOrDefault(t => t.Id == Task.Id) is { } its ? its.TargetThreadId != Task.TargetThreadId : !exists(Task.Id));
+
+    /// <summary>Whether it is still to be given: the run that waits under its id, not dropped, and of a task that is there for its thread. Whoever
+    /// types it in asks this and not the run as it was when it began (#972).</summary>
+    /// <param name="its">Its task as it is on the disk now; null when it cannot be read or is no more.</param>
+    /// <param name="exists">Whether a task of that id is there.</param>
+    public bool IsLive(IReadOnlyDictionary<string, PendingRun> waiting, Func<string, ScheduledTask?> its, Func<string, bool> exists) =>
+        !Superseded && waiting.GetValueOrDefault(Task.Id) == this && (Wake is not null || !Orphaned(its(Task.Id) is { } now ? [now] : [], exists));
 
     /// <summary>The watch found more. What is being typed in, or was, does not hold it.</summary>
     public void Found(IReadOnlyList<string> items)

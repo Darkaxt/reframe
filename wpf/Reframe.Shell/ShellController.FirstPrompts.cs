@@ -15,7 +15,7 @@ sealed partial class ShellController
     /// Enter until the prompt is taken).</summary>
     static readonly TimeSpan StartingAfter = TimeSpan.FromSeconds(8);
 
-    const string Starting = "[Reframe: this thread is starting. Reply with the single word ready and do nothing else; your task comes in the next message.]";
+    const string Starting = SentText.Starting;
 
     /// <summary>Session id → the first prompt it waits to be given.</summary>
     readonly Dictionary<string, FirstBrief> firstPrompts = [];
@@ -84,7 +84,7 @@ sealed partial class ShellController
             // Written only while this is still the thread's attempt and it is idle (the user may have sent a draft
             // meanwhile: that turn then brings the tools up, and the prompt follows it).
             if (await TypeInAsync(sessionId, Starting, ready: () => firstPrompts.GetValueOrDefault(sessionId) == waiting
-                && StatusOf(sessionId) == "idle") == Typed.Yes)
+                && StatusOf(sessionId) == "idle", wanted: () => firstPrompts.GetValueOrDefault(sessionId) == waiting) == Typed.Yes)
             {
                 TaskLog($"first prompt: {sessionId} was given the starting message" + (attempt > 1 ? $" (try {attempt})" : ""));
                 return;
@@ -154,7 +154,7 @@ sealed partial class ShellController
         {
             // A long one through a file, as a long message to a thread.
             var prompt = ThroughFile(record, text, out var given);
-            typed = await TypeInAsync(sessionId, prompt, writing: () => waiting.Typed = new UnsureDelivery(new SentText(prompt), DateTimeOffset.Now, ProcessOf(sessionId), Entered: false));
+            typed = await TypeInAsync(sessionId, prompt, writing: record => waiting.Typed = record);
             if (typed is Typed.Yes or Typed.Unsure) MessageFileDelivered(sessionId, given);
             if (typed is Typed.Held or Typed.Unsure) GaveFirstPrompt(record);
         }

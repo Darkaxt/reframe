@@ -61,6 +61,13 @@ public class UnsureDeliveryTests
         Assert.True(Report.Text.IsIn("[Reframe: go on.]\r\n\r\nAnd report."));
         Assert.False(Report.Text.IsIn("[Reframe: go on.]"));
         Assert.False(Report.Text.IsIn(null));
+        // Images without words: just so many.
+        var images = new SentText("", 2);
+        Assert.True(images.IsIn("[Image #3] [Image #4]"));
+        Assert.True(images.IsIn("[Image #3]\n[Image #4]\n[image]\n[image]"));
+        Assert.False(images.IsIn("[Image #3]"));
+        Assert.False(images.IsIn("[Image #3] [Image #4] What is this?"));
+        Assert.False(images.IsIn("Go on."));
     }
 
     /// <summary>Reframe stops between the paste and its Enter: nothing is typed again only because it starts.</summary>
@@ -71,7 +78,7 @@ public class UnsureDeliveryTests
         try
         {
             var message = new HeldMessage("a", "Worker", "b", "Opener", "Go on.", Now.ToUnixTimeMilliseconds());
-            HeldMessages.Save(file, [message.With(Report), message.With(Report with { Entered = false }), message.With(Report).With(null), message.With(Report with { Own = false })]);
+            HeldMessages.Save(file, [message.With(Report), message.With(Report with { Entered = false }), message.With(Report).With(null), message.With(Report with { Own = false }), message.With(Report with { Begun = true })]);
             var held = HeldMessages.Load(file);
             Assert.Equal(Report, held[0].Unsure());
             Assert.Equal(UnsureDelivery.Verdict.Wait, held[1].Unsure()!.On(Prompt(""), [], Now.AddMinutes(1)));
@@ -79,6 +86,9 @@ public class UnsureDeliveryTests
             Assert.Null(held[2].Unsure());
             Assert.Equal(message, held[2]);
             Assert.False(held[3].Unsure()!.Own);
+            // A removal that was begun goes on after the restart; without that a beginning is nobody's.
+            Assert.Equal(UnsureDelivery.Verdict.NotSent, held[4].Unsure()!.On(Prompt("[Reframe: go on.]"), [], Now.AddMinutes(1)));
+            Assert.Equal(UnsureDelivery.Verdict.Wait, held[0].Unsure()!.On(Prompt("[Reframe: go on.]"), [], Now.AddMinutes(1)));
             // A file from before the record: it is looked for, and nothing is taken out for it.
             File.WriteAllText(file, """[{"TargetId":"a","TargetName":"Worker","AskerId":"","AskerName":"","Text":"Go on.","HeldAt":3,"UnsureSince":3,"UnsureClient":7}]""");
             var old = Assert.Single(HeldMessages.Load(file));

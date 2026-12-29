@@ -13,6 +13,16 @@ public sealed partial record SentText(string Text, int Images = 0)
 {
     const char Picture = '\uFFFC';
 
+    /// <summary>The first message of a new Gemini thread, which only brings its tools up.</summary>
+    public const string Starting = "[Reframe: this thread is starting. Reply with the single word ready and do nothing else; your task comes in the next message.]";
+
+    public bool IsCommand => Text.StartsWith('/');
+
+    /// <summary>Whether only the client's submit event or a turn in the conversation tells that it arrived (<see cref="UnsureDelivery"/>). The two
+    /// exceptions are here and nowhere else: a command, for which no event comes, and the starting message, which does no harm when it is given
+    /// twice. For them a prompt that is empty after the Enter is enough.</summary>
+    public bool NeedsProof => !IsCommand && Text != Starting;
+
     [GeneratedRegex(@"\[Image\s*#\d+\]")] private static partial Regex ImageMark();
     // Claude Code: "[Pasted text #1 +3 lines]", without a count for one line. Gemini's client: "+4 lines" for the same text.
     [GeneratedRegex(@"^\[Pastedtext#\d+(?:\+(\d+)lines?)?\]$")] private static partial Regex PasteMark();
@@ -52,17 +62,25 @@ public sealed partial record SentText(string Text, int Images = 0)
         return look.At == Standing.Prompt && whole.Length > 0 && (shown == whole || Collapsed(shown, look.Text));
     }
 
-    /// <summary>Whether what stands in the prompt can only come from it: all of it, or its beginning, as clearing takes the end first.</summary>
-    public bool Owns(ClientScreen.Look look)
+    /// <summary>Whether what stands in the prompt can be the rest of it while it is cleared, which takes the end first. That says nothing before
+    /// Reframe has begun to clear it: a shorter text can be anyone's (<see cref="UnsureDelivery.Holds"/>).</summary>
+    public bool RestIn(ClientScreen.Look look)
     {
-        if (look.At == Standing.Cropped) return StandsIn(look);
         var shown = Key(look.Text);
-        return look.At == Standing.Prompt && shown.Length > 0 && (whole.StartsWith(shown, StringComparison.Ordinal) || Collapsed(shown, look.Text));
+        if (shown.Length == 0) return false;
+        if (look.At == Standing.Cropped) return Images == 0 && whole.Length > 0 && whole.IndexOf(shown, 1, StringComparison.Ordinal) is > 0 and var hidden && hidden <= look.HiddenCells;
+        return look.At == Standing.Prompt && whole.StartsWith(shown, StringComparison.Ordinal);
     }
 
     /// <summary>Whether a prompt that a client says it took is this one: pastes can be wrapped in tags of its own, and more can stand
-    /// with it.</summary>
-    public bool IsIn(string? submitted) => submitted is not null && whole.Length > Images && Key(PastedText.Plain(submitted)).Contains(Key(Text), StringComparison.Ordinal);
+    /// with it. Images alone: just so many, and no words.</summary>
+    public bool IsIn(string? submitted)
+    {
+        if (submitted is null || whole.Length == 0) return false;
+        var plain = PastedText.Plain(submitted);
+        return whole.Length > Images ? Key(plain).Contains(Key(Text), StringComparison.Ordinal)
+            : ImageMark().Count(plain) == Images && string.IsNullOrWhiteSpace(ImageMarks.Words(plain, Images));
+    }
 
     bool Collapsed(string shown, string text)
     {

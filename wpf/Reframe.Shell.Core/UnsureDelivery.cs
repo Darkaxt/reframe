@@ -1,15 +1,20 @@
 namespace Reframe.Shell.Core;
 
-/// <summary>A message that got its Enter, after which its thread's screen did not tell what became of it (<see cref="Delivery.Unsure"/>). It is neither
-/// delivered nor typed again until one of these tells: the client says it took it, the conversation holds it, or it is seen standing in the prompt
-/// still (#929). An empty prompt tells nothing: the user can have cleared it.</summary>
+/// <summary>The record of a text that Reframe typed in, from its paste on (<see cref="PromptTyper.Sent"/>), and the rules that go by it.
+/// <para>It arrived when the client's submit event tells this text (<see cref="SentText.IsIn"/>), or when the conversation holds it from its first Enter
+/// on (<see cref="ArrivedIn"/>), and by nothing else (#929): an empty prompt, a redraw or a text that is gone tells nothing. Until then it is neither
+/// delivered nor typed again, unless it is seen standing in the prompt still; after ten minutes whoever sent it is told that it is not known.</para>
+/// <para>It is taken out of the prompt only by this record and when all of it stands there; a shorter beginning is only the rest of a removal
+/// that Reframe has begun (<see cref="Holds"/>, #927).</para>
+/// <para>Its time and its process are those of its first Enter, however long the wait after it (#997).</para></summary>
 /// <param name="Text">All that was typed in: one or more messages together.</param>
-/// <param name="Since">When it got its Enter.</param>
+/// <param name="Since">When it got its first Enter; before that, when it was pasted.</param>
 /// <param name="Client">The process that got it: the screen of a later one says nothing about it.</param>
-/// <param name="Entered">False when Reframe stopped with the text pasted and maybe without its Enter.</param>
-/// <param name="Own">The record that Reframe wrote it, into a prompt seen empty: only with it, it may be taken out again. A text that looks like
-/// it can be the user's (#927).</param>
-public sealed record UnsureDelivery(SentText Text, DateTimeOffset Since, int Client = 0, bool Entered = true, bool Own = true)
+/// <param name="Entered">False when it was pasted and got no Enter yet.</param>
+/// <param name="Own">That what stands there is what Reframe wrote, into a prompt seen empty: only then it may be taken out again. A text that looks
+/// like it can be the user's (#927).</param>
+/// <param name="Begun">Reframe has begun to take it out: it can be interrupted, and goes on later.</param>
+public sealed record UnsureDelivery(SentText Text, DateTimeOffset Since, int Client = 0, bool Entered = true, bool Own = true, bool Begun = false)
 {
     /// <summary>NotSent: it stands in the prompt still.</summary>
     public enum Verdict { Wait, Arrived, NotSent, Unknown }
@@ -26,15 +31,24 @@ public sealed record UnsureDelivery(SentText Text, DateTimeOffset Since, int Cli
 
     /// <summary>It after a look: the record ends for good with a key of the user's, with another process, and with a prompt seen without it.</summary>
     public UnsureDelivery After(ClientScreen.Look? look, int client, DateTimeOffset? lastUserKey) =>
-        StillOwn(client, lastUserKey) && !(look is { At: Standing.Prompt } prompt && !Text.Owns(prompt)) ? this : this with { Own = false };
+        StillOwn(client, lastUserKey) && !(look is { At: Standing.Prompt } prompt && !Holds(prompt)) ? this : this with { Own = false };
+
+    /// <summary>Whether the prompt holds it: all of it, or what a removal that was begun has left.</summary>
+    public bool Holds(ClientScreen.Look look) => Text.StandsIn(look) || Begun && Text.RestIn(look);
+
+    /// <summary>Whether what stands in the prompt now may be taken out for it.</summary>
+    public bool MayTakeOut(ClientScreen.Look look) => Own && Holds(look);
+
+    /// <summary>Whether the conversation, or its client's queue, holds it from its first Enter on.</summary>
+    public bool ArrivedIn(IEnumerable<(string Text, DateTimeOffset At)> said) => said.Any(s => s.At >= Since - Clocks && Text.IsIn(s.Text));
 
     /// <param name="look">Its thread's screen now; null when it cannot be read or that client does not run any more.</param>
     /// <param name="said">What the conversation holds of its user's messages, and what its client has in its queue.</param>
     public Verdict On(ClientScreen.Look? look, IEnumerable<(string Text, DateTimeOffset At)> said, DateTimeOffset now)
     {
-        if (said.Any(s => s.At >= Since - Clocks && Text.IsIn(s.Text))) return Verdict.Arrived;
+        if (ArrivedIn(said)) return Verdict.Arrived;
         if (now - Since >= GivesUp) return Verdict.Unknown;
-        return Own && look is { } there && Text.Owns(there) ? Verdict.NotSent : Verdict.Wait;
+        return look is { } there && MayTakeOut(there) ? Verdict.NotSent : Verdict.Wait;
     }
 
     /// <summary>The user's messages of a conversation and its client's queue, with their times, also those Reframe typed in.</summary>
