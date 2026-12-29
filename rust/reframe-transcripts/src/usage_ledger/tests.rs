@@ -211,17 +211,14 @@ fn u2_subagents_counted_for_parent_thread_and_synthetic_model_excluded() {
         Arc::new(move || t.fetch_add(10, std::sync::atomic::Ordering::Relaxed))
     };
     let ul = UsageLedger::new(
+        ledger_path,
         Arc::new(super::gemini::NullGeminiDbReader),
         Arc::new(ThreadsSnapshot::default),
         Arc::new(ProviderQuotaReadings::default),
         || {},
     )
     .with_clock(clock);
-    ul.configure(LedgerConfig {
-        ledger_file: ledger_path,
-        homes,
-        agy_home: None,
-    });
+    ul.configure(LedgerConfig { homes, agy_home: None });
     // Wait for initial fill to finish.
     let mut resp = Value::Null;
     for _ in 0..100 {
@@ -419,11 +416,8 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
     })
     .unwrap();
 
-    // Writer B writes file B concurrently (via merge_from): file A survives, old_hour was pruned.
-    let mut b_ledger = Ledger {
-        updated_at: HOUR_13 + 10,
-        ..Ledger::default()
-    };
+    // Writer B writes file B concurrently via CAS delta: file A survives, old_hour was pruned.
+    let mut b_delta = super::store::PendingDelta::default();
     let mut b = FileLedger {
         provider_hint: "openai".into(),
         session_id: "sb".into(),
@@ -441,9 +435,21 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
             },
         )]),
     );
-    b_ledger.files.insert("sb".into(), b);
+    b_delta.record_file(
+        "sb".into(),
+        super::store::PendingFile {
+            base_revision: None,
+            base_pending_seq: 0,
+            seq: 0,
+            needs_rescan: false,
+            force_if_later_state: false,
+            entry: b,
+        },
+    );
 
-    let merged = update_ledger(&file, HOUR_13 + 10, |disk| disk.merge_from(&b_ledger)).unwrap();
+    let outcome = super::store::update_ledger_delta(&file, HOUR_13 + 10, &b_delta, &Ledger::default()).unwrap();
+    assert!(outcome.conflicts.is_empty());
+    let merged = outcome.disk;
     assert!(merged.files.contains_key("sa"));
     assert!(merged.files.contains_key("sb"));
     assert!(!merged.files["sa"].buckets.contains_key(&old_hour.to_string()));
@@ -686,6 +692,7 @@ fn u10_without_quota_reading_window_and_percent_are_null_and_wsl_missing_reporte
     let mut threads = ThreadsSnapshot {
         threads: BTreeMap::new(),
         has_wsl: true,
+        updated_ms: None,
     };
     threads.threads.insert(
         "s1".into(),
@@ -749,42 +756,14 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
     };
     newer.buckets.insert(HOUR_13.to_string(), bucket(5));
 
-    disk.merge_from(&newer);
+    disk.apply_delta(&newer);
     assert_eq!(disk.buckets.len(), 2); // HOUR_12 preserved, HOUR_13 replaced, stale "HOUR_13:reset_at" removed
     assert_eq!(disk.buckets[&HOUR_12.to_string()]["gpt-6.2-sol"].requests, 1);
     assert_eq!(disk.buckets[&HOUR_13.to_string()]["gpt-6.2-sol"].requests, 5);
     assert!(!disk.buckets.contains_key(&format!("{HOUR_13}:{reset_at}")));
 
-    // Reverse direction: disk is newer with split ("h" and "h:r"), older incoming has unsplit "h" and older HOUR_12.
-    let mut newer_split = FileLedger {
-        provider_hint: "openai".into(),
-        session_id: "s1".into(),
-        updated_at_ms: (HOUR_13 + 300) * 1000,
-        scanned_from: Some(HOUR_13),
-        ..FileLedger::default()
-    };
-    newer_split.buckets.insert(HOUR_13.to_string(), bucket(2));
-    newer_split.buckets.insert(format!("{HOUR_13}:{reset_at}"), bucket(3));
-
-    let mut older_unsplit = FileLedger {
-        provider_hint: "openai".into(),
-        session_id: "s1".into(),
-        updated_at_ms: (HOUR_13 + 200) * 1000,
-        scanned_from: Some(HOUR_12),
-        ..FileLedger::default()
-    };
-    older_unsplit.buckets.insert(HOUR_12.to_string(), bucket(4));
-    older_unsplit.buckets.insert(HOUR_13.to_string(), bucket(99));
-
-    newer_split.merge_from(&older_unsplit);
-    assert_eq!(newer_split.buckets[&HOUR_12.to_string()]["gpt-6.2-sol"].requests, 4);
-    assert_eq!(newer_split.buckets[&HOUR_13.to_string()]["gpt-6.2-sol"].requests, 2);
-    assert_eq!(
-        newer_split.buckets[&format!("{HOUR_13}:{reset_at}")]["gpt-6.2-sol"].requests,
-        3
-    );
-
-    // Incoming newer with scanned_from = HOUR_13 must not mix a split slice "h12:r" into disk's existing "h12".
+    // Pending merge: earlier unsaved HOUR_12 is preserved when a later scan on the same host starts at HOUR_13,
+    // without mixing a split slice "h12:r" into existing "h12".
     let reset_12 = HOUR_12 + 1800;
     let mut disk_old = FileLedger {
         provider_hint: "openai".into(),
@@ -808,10 +787,11 @@ fn merge_from_replaces_whole_hours_without_doubling_split_reset_slices() {
         .insert(format!("{HOUR_12}:{reset_12}"), bucket(4));
     incoming_newer.buckets.insert(HOUR_13.to_string(), bucket(1));
 
-    disk_old.merge_from(&incoming_newer);
+    disk_old.merge_pending(&incoming_newer);
     assert_eq!(disk_old.buckets[&HOUR_12.to_string()]["gpt-6.2-sol"].requests, 7);
     assert!(!disk_old.buckets.contains_key(&format!("{HOUR_12}:{reset_12}")));
     assert_eq!(disk_old.buckets[&HOUR_13.to_string()]["gpt-6.2-sol"].requests, 1);
+    assert_eq!(disk_old.scanned_from, Some(HOUR_12));
 }
 
 #[test]

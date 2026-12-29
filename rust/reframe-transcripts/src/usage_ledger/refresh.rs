@@ -14,7 +14,7 @@ use super::claude::{
     ScanMode, FINGERPRINT_BYTES,
 };
 use super::gemini::{scan_gemini_db, GeminiDbError, GeminiDbReader};
-use super::store::{decode_slice_key, FileLedger, Ledger, PendingDelta, ThreadRecord};
+use super::store::{decode_slice_key, FileLedger, Ledger, PendingDelta, PendingFile, ThreadRecord};
 use super::{FileRefresh, LedgerConfig, ThreadsSnapshot};
 
 /// Deduplicates live Claude/ChatGPT files that share the same opaque key (e.g. two homes or a move in progress),
@@ -187,13 +187,11 @@ pub(super) fn refresh_claude_file(
     boundaries: &[i64],
     threads: &ThreadsSnapshot,
     file_identity: fn(&File) -> (u32, u64),
-    next_ts: &dyn Fn() -> i64,
+    now_ms: i64,
 ) -> FileRefresh {
-    // Take this file's reading timestamp immediately before statting/opening it (#880).
-    let read_at_ms = next_ts();
     let mut fh = match File::open(&file.path) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Unchanged,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Gone,
         Err(e) => return FileRefresh::Failed(e),
     };
     let (mtime_ms, size) = match fh.metadata() {
@@ -285,22 +283,34 @@ pub(super) fn refresh_claude_file(
     entry.tail_fingerprint_len = tail_fp_len;
     entry.history_mtime_ms = h_mtime;
     entry.history_size = h_size;
-    entry.updated_at_ms = read_at_ms;
+    entry.updated_at_ms = now_ms;
     replace_applied_boundaries(&mut entry, cutoff, boundaries);
-    delta.record_file(file.key.clone(), entry);
+    let base_revision = existing.and_then(|e| (e.revision > 0).then_some(e.revision));
+    let base_pending_seq = existing.map_or(0, |e| e.pending_seq);
+    delta.record_file(
+        file.key.clone(),
+        PendingFile {
+            base_revision,
+            base_pending_seq,
+            seq: 0,
+            needs_rescan: false,
+            force_if_later_state: false,
+            entry,
+        },
+    );
 
     if !file.is_subagent {
         let prev_rec = base.threads.get(&file.session_id);
+        let list_ms = threads.updated_ms.unwrap_or(0);
         if let Some(tm) = threads.threads.get(&file.session_id) {
-            if prev_rec.is_none_or(|r| read_at_ms > r.updated_at_ms) {
-                delta.record_thread(
-                    file.session_id.clone(),
-                    ThreadRecord {
-                        name: tm.name.clone(),
-                        provider: tm.provider.clone(),
-                        updated_at_ms: read_at_ms,
-                    },
-                );
+            let record = ThreadRecord {
+                name: tm.name.clone(),
+                provider: tm.provider.clone(),
+                updated_at_ms: list_ms,
+            };
+            let mut merged = prev_rec.cloned().unwrap_or_default();
+            if merged.merge_from(&record) || prev_rec.is_none() {
+                delta.record_thread(file.session_id.clone(), record);
             }
         } else if prev_rec.is_none_or(|r| r.name.is_none()) {
             if let Some(title) = read_transcript_title(&file.path) {
@@ -309,7 +319,7 @@ pub(super) fn refresh_claude_file(
                     ThreadRecord {
                         name: Some(title),
                         provider: prev_rec.and_then(|r| r.provider.clone()),
-                        updated_at_ms: read_at_ms,
+                        updated_at_ms: 0,
                     },
                 );
             }
@@ -340,13 +350,11 @@ pub(super) fn refresh_gemini_file(
     default_cutoff: i64,
     boundaries: &[i64],
     threads: &ThreadsSnapshot,
-    next_ts: &dyn Fn() -> i64,
+    now_ms: i64,
 ) -> FileRefresh {
-    // Take this file's reading timestamp immediately before statting and reading it (#880).
-    let read_at_ms = next_ts();
     let (mtime_ms, size) = match file_stamp_io(db_path) {
         Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Unchanged,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Gone,
         Err(e) => return FileRefresh::Failed(e),
     };
     let wal_path = {
@@ -397,50 +405,48 @@ pub(super) fn refresh_gemini_file(
     entry.size = size;
     entry.history_mtime_ms = w_mtime;
     entry.history_size = w_size;
-    entry.updated_at_ms = read_at_ms;
+    entry.updated_at_ms = now_ms;
     replace_applied_boundaries(&mut entry, cutoff, boundaries);
-    delta.record_file(session_id.to_owned(), entry);
+    let base_revision = existing.and_then(|e| (e.revision > 0).then_some(e.revision));
+    let base_pending_seq = existing.map_or(0, |e| e.pending_seq);
+    delta.record_file(
+        session_id.to_owned(),
+        PendingFile {
+            base_revision,
+            base_pending_seq,
+            seq: 0,
+            needs_rescan: false,
+            force_if_later_state: false,
+            entry,
+        },
+    );
 
     let prev_rec = base.threads.get(session_id);
-    if prev_rec.is_none_or(|r| read_at_ms > r.updated_at_ms) {
-        delta.record_thread(
-            session_id.to_owned(),
-            ThreadRecord {
-                name: threads
-                    .threads
-                    .get(session_id)
-                    .and_then(|t| t.name.clone())
-                    .or_else(|| prev_rec.and_then(|r| r.name.clone())),
-                provider: Some("gemini".into()),
-                updated_at_ms: read_at_ms,
-            },
-        );
+    let list_ms = threads.updated_ms.unwrap_or(0);
+    let record = ThreadRecord {
+        name: threads.threads.get(session_id).and_then(|t| t.name.clone()),
+        provider: Some("gemini".into()),
+        updated_at_ms: list_ms,
+    };
+    let mut merged = prev_rec.cloned().unwrap_or_default();
+    if merged.merge_from(&record) || prev_rec.is_none() {
+        delta.record_thread(session_id.to_owned(), record);
     }
     FileRefresh::Changed
 }
 
-pub(super) fn collect_thread_name_updates(
-    base: &Ledger,
-    delta: &mut PendingDelta,
-    threads: &ThreadsSnapshot,
-    next_ts: &dyn Fn() -> i64,
-) {
+pub(super) fn collect_thread_name_updates(base: &Ledger, delta: &mut PendingDelta, threads: &ThreadsSnapshot) {
+    let list_ms = threads.updated_ms.unwrap_or(0);
     for (sid, tm) in &threads.threads {
         if let Some(rec) = base.threads.get(sid) {
-            let name_changed = tm.name.is_some() && rec.name != tm.name;
-            let prov_changed = tm.provider.is_some() && rec.provider != tm.provider;
-            if name_changed || prov_changed {
-                let read_at_ms = next_ts();
-                if read_at_ms > rec.updated_at_ms {
-                    delta.record_thread(
-                        sid.clone(),
-                        ThreadRecord {
-                            name: tm.name.clone().or_else(|| rec.name.clone()),
-                            provider: tm.provider.clone().or_else(|| rec.provider.clone()),
-                            updated_at_ms: read_at_ms,
-                        },
-                    );
-                }
+            let incoming = ThreadRecord {
+                name: tm.name.clone(),
+                provider: tm.provider.clone(),
+                updated_at_ms: list_ms,
+            };
+            let mut merged = rec.clone();
+            if merged.merge_from(&incoming) {
+                delta.record_thread(sid.clone(), incoming);
             }
         }
     }

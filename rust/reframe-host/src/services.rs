@@ -13,7 +13,7 @@ use reframe_services::adoption::{adopted_client, Hashes};
 use reframe_services::state::{StateError, StateFiles};
 use reframe_services::{launch, quota, spawn_plan, usage, usage_feed};
 use reframe_transcripts::overview::{self, Config as OverviewConfig, Home, OffsetFn, Overview};
-use reframe_transcripts::usage_ledger::{now_unix_ms, now_unix_sec, LedgerConfig, UsageLedger, LEDGER_FILE};
+use reframe_transcripts::usage_ledger::{now_unix_ms, now_unix_sec, LedgerConfig, UsageLedger};
 use serde_json::{json, Value};
 
 use crate::jobs::Jobs;
@@ -232,7 +232,6 @@ impl Services {
                 let index = self.overview.clone();
                 let ledger = self.usage_ledger.clone();
                 let ledger_cfg = LedgerConfig {
-                    ledger_file: config.cache_file.with_file_name(LEDGER_FILE),
                     agy_home: quota_usage::resolve_agy_home(&config.homes),
                     homes: config.homes.clone(),
                 };

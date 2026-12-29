@@ -182,11 +182,12 @@ public sealed class HostConnection : IAsyncDisposable
     void Close(bool replaced)
     {
         if (Interlocked.Exchange(ref closed, 1) == 1) return;
+        // First, whatever a handler below does: it ends the writes the host did not take (InputGuard waits for the user's).
+        stream.Dispose();
         foreach (var call in calls.Values) call.TrySetException(new HostServiceException("unavailable", "the pty host connection closed"));
         calls.Clear();
         foreach (var view in views.Values) view.Ended();
         views.Clear();
-        stream.Dispose();
         Closed?.Invoke(replaced);
     }
 

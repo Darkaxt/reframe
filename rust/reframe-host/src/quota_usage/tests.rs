@@ -18,6 +18,7 @@ fn load_threads_maps_conversation_ids_and_detects_wsl() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let threads = json!({
+        "updated": "2026-12-28T13:05:10.250Z",
         "threads": [
             { "id": "t1", "name": "Alpha", "provider": "openai", "conversationId": "c-1", "folder": "D:/work/app" },
             { "id": "t2", "name": "Linux", "provider": "claude", "conversationId": "c-2", "folder": r"\\wsl.localhost\Ubuntu\home\dev" }
@@ -27,6 +28,7 @@ fn load_threads_maps_conversation_ids_and_detects_wsl() {
 
     let snap = load_threads(&dir);
     assert!(snap.has_wsl);
+    assert_eq!(snap.updated_ms, Some(1_798_463_110_250));
     assert_eq!(snap.threads["c-1"].name.as_deref(), Some("Alpha"));
     assert_eq!(snap.threads["c-1"].provider.as_deref(), Some("openai"));
     assert!(!snap.threads["c-1"].is_wsl);
@@ -117,7 +119,6 @@ fn round3_879_rename_replaced_file_detected_by_windows_file_identity() {
     let ledger_file = dir.join("quota-usage.json");
     let ul = new_ledger(dir.clone(), dir.join("quota.json"));
     ul.configure(LedgerConfig {
-        ledger_file: ledger_file.clone(),
         homes: vec![Home {
             provider: "claude".into(),
             home: dir.clone(),
@@ -176,5 +177,104 @@ fn round3_879_rename_replaced_file_detected_by_windows_file_identity() {
     assert_eq!(entry2.buckets[&hour_11.to_string()]["claude-opus-5-6"].input, 75);
 
     ul.stop();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn round5_899_overview_configure_other_cache_path_and_letter_case_keep_profile_record() {
+    use crate::services::Services;
+    use reframe_transcripts::usage_ledger::now_unix_sec;
+    use reframe_transcripts::usage_ledger::store::Ledger;
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let dir = std::env::temp_dir().join(format!("reframe-host-r5-899-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let profile_dir = dir.join("profile");
+    let home_dir = dir.join("claude-home");
+    let other_cache_dir = dir.join("other-cache");
+    std::fs::create_dir_all(&profile_dir).unwrap();
+    std::fs::create_dir_all(home_dir.join("projects").join("p1")).unwrap();
+    std::fs::create_dir_all(&other_cache_dir).unwrap();
+
+    let now_sec = now_unix_sec();
+    let hour_now = now_sec.div_euclid(3600) * 3600;
+    let tx = home_dir.join("projects").join("p1").join("s1.jsonl");
+    let line1 = format!(
+        r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"m1","model":"claude-opus-5-6","usage":{{"input_tokens":100,"output_tokens":10}}}}}}"#,
+        rfc3339_utc(hour_now - 1800)
+    );
+    let line2 = format!(
+        r#"{{"type":"assistant","timestamp":"{}","message":{{"id":"m2","model":"claude-opus-5-6","usage":{{"input_tokens":250,"output_tokens":25}}}}}}"#,
+        rfc3339_utc(hour_now - 1200)
+    );
+    std::fs::write(&tx, format!("{line1}\n")).unwrap();
+
+    let svc = Services::new(profile_dir.join("quota.json"));
+    let call = |method: &str, params: Value| {
+        let (tx_ch, rx) = mpsc::channel();
+        svc.request("overview", method, &params, move |res| {
+            let _ = tx_ch.send(res);
+        })
+        .unwrap();
+        rx.recv_timeout(Duration::from_secs(10)).unwrap()
+    };
+
+    let cache1 = profile_dir.join("overview-cache.json");
+    let home_str = home_dir.to_string_lossy().to_string();
+    call(
+        "configure",
+        json!({ "cache": cache1.to_string_lossy(), "homes": [{ "provider": "claude", "home": home_str }] }),
+    )
+    .unwrap();
+    for _ in 0..80 {
+        let resp = call("usage", json!({ "hours": 24 })).unwrap();
+        if !resp["filling"].as_bool().unwrap_or(true) {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+
+    // Append second request, hold the profile record's lock, capture fails, delete transcript.
+    std::thread::sleep(Duration::from_millis(2));
+    std::fs::write(&tx, format!("{line1}\n{line2}\n")).unwrap();
+    let ledger_file = profile_dir.join(LEDGER_FILE);
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true).write(true).create(true).truncate(false);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        opts.share_mode(0);
+    }
+    let held = opts.open(ledger_file.with_extension("json.lock")).unwrap();
+    assert!(call("capture", json!({ "sessionId": "s1" })).is_err());
+    std::fs::remove_file(&tx).unwrap();
+
+    // Call overview.configure with another cache path, and then with the same path in different letter case.
+    let cache2 = other_cache_dir.join("alt-cache.json");
+    call(
+        "configure",
+        json!({ "cache": cache2.to_string_lossy(), "homes": [{ "provider": "claude", "home": home_str }] }),
+    )
+    .unwrap();
+    let cache1_upper = cache1.to_string_lossy().to_uppercase();
+    call(
+        "configure",
+        json!({ "cache": cache1_upper, "homes": [{ "provider": "claude", "home": home_str }] }),
+    )
+    .unwrap();
+
+    // Release lock and flush via overview.usage: pending deleted request lands in profile's record, never other_cache.
+    drop(held);
+    let _ = call("usage", json!({ "hours": 24 })).unwrap();
+    let disk = Ledger::load(&ledger_file).unwrap();
+    let b = &disk.files["s1"].buckets[&((hour_now - 1800).div_euclid(3600) * 3600).to_string()]["claude-opus-5-6"];
+    assert_eq!(b.requests, 2);
+    assert_eq!(b.input, 350);
+    assert!(
+        !other_cache_dir.join(LEDGER_FILE).exists(),
+        "quota-usage.json must stay in the profile folder, never move to another cache path"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -6,10 +6,12 @@ use std::sync::Arc;
 
 use reframe_conpty::sqlite::{read_agy_db, SqliteError};
 use reframe_services::usage;
-use reframe_transcripts::overview::Home;
+use reframe_transcripts::overview::{parse_timestamp, Home};
 use reframe_transcripts::usage_ledger::gemini::{GeminiDbError, GeminiDbReader};
 use reframe_transcripts::usage_ledger::windows::QuotaReading;
-use reframe_transcripts::usage_ledger::{ProviderQuotaReadings, ThreadMetaInput, ThreadsSnapshot, UsageLedger};
+use reframe_transcripts::usage_ledger::{
+    ProviderQuotaReadings, ThreadMetaInput, ThreadsSnapshot, UsageLedger, LEDGER_FILE,
+};
 use serde_json::Value;
 
 #[cfg(test)]
@@ -33,10 +35,12 @@ impl GeminiDbReader for ConptyGeminiReader {
     }
 }
 
-/// Builds a `UsageLedger` backed by `winsqlite3.dll`, `<profile>/threads.json`, `<profile>/quota.json`
-/// and background thread priority.
+/// Builds a `UsageLedger` bound to `<profile>/quota-usage.json`, backed by `winsqlite3.dll`,
+/// `<profile>/threads.json`, `<profile>/quota.json` and background thread priority (#899).
 pub fn new_ledger(profile_dir: PathBuf, quota_file: PathBuf) -> UsageLedger {
+    let ledger_file = profile_dir.join(LEDGER_FILE);
     UsageLedger::new(
+        ledger_file,
         Arc::new(ConptyGeminiReader),
         Arc::new(move || load_threads(&profile_dir)),
         Arc::new(move || load_quota_readings(&quota_file)),
@@ -82,6 +86,7 @@ pub fn load_threads(profile_dir: &Path) -> ThreadsSnapshot {
     let Ok(root) = serde_json::from_slice::<Value>(&bytes) else {
         return snapshot;
     };
+    snapshot.updated_ms = root["updated"].as_str().and_then(parse_timestamp);
     for row in root["threads"].as_array().into_iter().flatten() {
         let folder = row["folder"].as_str().unwrap_or("");
         let is_wsl = is_wsl_folder(folder);

@@ -293,7 +293,6 @@ sealed partial class ShellController
             MessageFilesStatusChanged(changed.SessionId);
             FirstPromptStatusChanged(changed.SessionId);
             BackgroundStatusChanged(changed.SessionId);
-            PromptStatusChanged(changed.SessionId, before?.Status, changed.Status);
             PauseStatusChanged(changed.SessionId);
             WakeupStatusChanged(changed.SessionId);
             _ = ConfirmChatAsync(changed.SessionId);
@@ -585,6 +584,8 @@ sealed partial class ShellController
         // A message already being written goes in up to its Enter first: a paste left without it would sit unsent in the
         // prompt, the run counted as given (Quitting stops any new one from starting).
         await DrainWritesAsync(TimeSpan.FromSeconds(3));
+        // And what the user typed behind it.
+        await InputGuard.WrittenAsync(TimeSpan.FromSeconds(3));
         StopTasks();
         StopRegistry();
         RetireDrafts();
