@@ -7,6 +7,30 @@ use serde_json::{json, Value};
 use super::{encode_uri_component, win32_join, Env, PlanFs};
 use crate::pages::{GATE_EXE, GATE_FOLDER, GATE_VARIABLE, SALES_PAGE_EVENT};
 
+/// Takes the gate of the thread reframe itself was started from out of what a new thread inherits, before anything else
+/// is decided: with or without a gate of its own, a thread never tells of its pages as that one. `relay` as for [`add`];
+/// without it only the variable goes, and a gate without the variable opens every page.
+pub(super) fn leave_parents(env: &mut Env, relay: Option<&str>) {
+    let routes: Vec<String> = env
+        .keys()
+        .filter(|k| k.eq_ignore_ascii_case(GATE_VARIABLE))
+        .cloned()
+        .collect();
+    for key in routes {
+        env.shift_remove(&key);
+    }
+    let Some((home, _)) = relay.and_then(|r| r.rsplit_once(['\\', '/'])) else {
+        return;
+    };
+    for (_, value) in env.iter_mut().filter(|(k, _)| k.eq_ignore_ascii_case("PATH")) {
+        let Some(path) = value.as_str() else {
+            continue;
+        };
+        let kept: Vec<&str> = path.split(';').filter(|dir| !is_gate(dir, home)).collect();
+        *value = json!(kept.join(";"));
+    }
+}
+
 /// Puts the gate beside `relay` (the host's executable) into `env`; the file to write for it, with what the environment
 /// is `without` it: the thread starts with that when the file cannot be written. Without the gate it starts as before,
 /// with a warning for the log.
@@ -30,22 +54,14 @@ pub(super) fn add(
         .find(|k| k.eq_ignore_ascii_case("PATH"))
         .cloned()
         .unwrap_or_else(|| "PATH".into());
-    let mut path = folder;
-    // Without that of a thread reframe itself was started from.
     let inherited = env.get(&key).cloned();
-    for dir in inherited
-        .as_ref()
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .split(';')
-        .filter(|dir| !is_gate(dir, home))
-    {
-        path.push(';');
-        path.push_str(dir);
-    }
+    let path = match inherited.as_ref().and_then(Value::as_str) {
+        Some(inherited) => format!("{folder};{inherited}"),
+        None => folder,
+    };
     let mut without = Env::new();
     without.insert(key.clone(), json!(inherited));
-    without.insert(GATE_VARIABLE.into(), json!(env.get(GATE_VARIABLE)));
+    without.insert(GATE_VARIABLE.into(), Value::Null);
     env.insert(key, json!(path));
     let file = win32_join(&[settings_dir, &format!("{id}-pages.txt")]);
     env.insert(GATE_VARIABLE.into(), json!(file));
@@ -80,13 +96,16 @@ mod tests {
     use super::*;
 
     const GATE: &str = "C:\\h\\page-gate\\rundll32.exe";
+    const PARENTS: &str = "D:\\r\\hooks\\parent-pages.txt";
     const AGY: &str = "C:\\w\\agy.exe";
     const CLAUDE: &str = "C:\\w\\claude.exe";
 
     fn plan(provider: &str, mode: &str, path: (&str, &str), gate: bool) -> Value {
         let input = json!({
             "session": { "id": "s 1", "claudeSessionId": "c1", "cwd": "D:\\p", "launch": { "provider": provider }, "used": mode == "resume" },
-            "mode": mode, "env": { "USERPROFILE": "C:\\u", path.0: path.1 },
+            "mode": mode,
+            // Reframe was started from another thread, whose route works.
+            "env": { "USERPROFILE": "C:\\u", path.0: path.1, "Reframe_Pages": PARENTS, GATE_VARIABLE: PARENTS },
             "claudeHome": "C:\\u\\.claude", "settingsDir": "D:\\r\\hooks", "hooks": { "port": 4100, "token": "tok" },
             "statusLineRelay": "C:\\h\\reframe-host.exe",
         });
@@ -127,8 +146,9 @@ mod tests {
                 // What the shell goes back to when the file cannot be written; no other file can be left out.
                 assert_eq!(
                     written(&plan).unwrap()["without"],
-                    json!({ "Path": path, GATE_VARIABLE: null })
+                    json!({ "Path": "C:\\w;\"C:\\a b\";;D:\\tools\\page-gate;C:\\Windows\\System32", GATE_VARIABLE: null })
                 );
+                assert!(!plan.to_string().contains("parent-pages"), "{provider} {mode}: {plan}");
                 for file in plan["files"].as_array().unwrap() {
                     assert_eq!(
                         file.get("without").is_some(),
@@ -138,6 +158,19 @@ mod tests {
                 assert_eq!(plan["warnings"], json!([]), "{provider} {mode}");
             }
         }
+    }
+
+    #[test]
+    fn without_a_relay_the_parents_route_goes_too() {
+        let mut env = Env::new();
+        env.insert("Path".into(), json!("C:\\h\\page-gate;C:\\w"));
+        env.insert("reframe_pages".into(), json!(PARENTS));
+        env.insert("REFRAME_PAGES_2".into(), json!("x"));
+        leave_parents(&mut env, None);
+        assert_eq!(
+            Value::Object(env),
+            json!({ "Path": "C:\\h\\page-gate;C:\\w", "REFRAME_PAGES_2": "x" })
+        );
     }
 
     #[test]
@@ -170,9 +203,10 @@ mod tests {
     #[test]
     fn without_the_gate_a_thread_starts_as_before_and_the_log_says_so() {
         for provider in ["gemini", "anthropic", "chatgpt"] {
-            let plan = plan(provider, "new", ("PATH", "C:\\w"), false);
+            let plan = plan(provider, "new", ("PATH", "C:\\h\\page-gate;C:\\w;"), false);
             assert_eq!(plan["ok"], json!(true), "{provider}");
-            assert_eq!(plan["env"]["PATH"], json!("C:\\w"));
+            assert_eq!(plan["env"]["PATH"], json!("C:\\w;"));
+            assert!(!plan.to_string().contains("parent-pages"), "{provider}: {plan}");
             assert!(plan["env"].get(GATE_VARIABLE).is_none() && written(&plan).is_none());
             let warning = plan["warnings"][0].as_str().unwrap();
             assert!(warning.contains(GATE) && warning.contains("missing"), "{warning}");

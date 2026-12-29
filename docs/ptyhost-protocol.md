@@ -37,7 +37,9 @@ it copies the host first to a versioned folder, `REFRAME_PTYHOST_ROOT` (the mana
 `D:\Tools\Reframe\ptyhost`) or `<userData>/ptyhost/runtimes`:
 
 - Node: `<version>-<hash12>` with reframe's executable as `reframe-ptyhost.exe`, its libraries and `app.asar`.
-- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` and `page-gate\rundll32.exe`.
+- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` and `page-gate\rundll32.exe`. The WPF
+  shell names it `shell-rust-<hash12>`, the hash of the first three: the page gate is optional, and a copy gets the one
+  shipped now whenever it is used, also while its host runs.
 
 Copies whose host executable can be deleted (no host runs from them) are removed when a host is started.
 
@@ -392,7 +394,7 @@ main conversation makes an `idle` session `busy`; `PostToolUse` and
 client of the thread wanted to open in the user's browser: the page gate, `page-gate\rundll32.exe` first in the PATH of a
 Windows thread, did not open it. The spawn plan names the gate's file (`<session id>-pages.txt`: the hook's address and
 the token) in `REFRAME_PAGES`, and says what the environment is `without` that file (null: not set): when the caller cannot
-write it, the thread starts with that and no gate. A sales page the gate cannot tell of opens, with the reason in `host.log`. The shell shows each page of a thread once while its process runs, with a click that opens it.
+write it, the thread starts with that and no gate. The route of a thread reframe itself was started from is never passed on. A sales page the gate cannot tell of opens, with the reason in `host.log`. The shell shows each page of a thread once while its process runs, with a click that opens it.
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's
 folder unless `folder` is given), places it in the window showing the opener and starts it with the prompt after a line

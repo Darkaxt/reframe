@@ -21,39 +21,32 @@ public sealed class HostLauncher(string sourceDir, string version)
     public static readonly string[] Files = ["reframe-host.exe", "conpty.dll", "OpenConsole.exe"];
     public const string Exe = "reframe-host.exe";
 
-    /// <summary>What stands in for rundll32 in the PATH of threads, in a folder of its own. A host without it, or whose gate cannot
-    /// be read or copied, runs too: sales pages then open as before, and the log says so at each thread's start.</summary>
+    /// <summary>What stands in for rundll32 in the PATH of threads, in a folder of its own. Not one of the files a host needs:
+    /// one without it, or whose gate cannot be read or copied, runs too. Sales pages then open as before, and the log says so at each
+    /// thread's start, until the copy is used again (<see cref="RefreshGate"/>).</summary>
     public static readonly string PageGate = Path.Combine("page-gate", "rundll32.exe");
 
-    /// <summary>The page gate <paramref name="sourceDir"/> ships; null when there is none or it cannot be read.</summary>
-    static byte[]? GateOf(string sourceDir)
+    /// <summary>Gives a host's copy the page gate <paramref name="sourceDir"/> ships, when it has none or another one: whole or not
+    /// at all, and beside a host that runs from the copy, whose threads have it from their next start. What goes wrong is left
+    /// to the next use of the copy.</summary>
+    static void RefreshGate(string sourceDir, string copy)
     {
-        var gate = Path.Combine(sourceDir, PageGate);
-        try { return File.Exists(gate) ? File.ReadAllBytes(gate) : null; }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { return WithoutGate(e); }
-    }
-
-    static byte[]? WithoutGate(Exception e)
-    {
-        System.Diagnostics.Trace.WriteLine($"pty host: runs without the page gate, sales pages open as before: {e.Message}");
-        return null;
-    }
-
-    /// <summary>Puts the page gate into a host's copy that has none.</summary>
-    static void PutGate(byte[]? gate, string copy)
-    {
-        var file = Path.Combine(copy, PageGate);
-        if (gate is null || File.Exists(file)) return;
+        var (shipped, gate) = (Path.Combine(sourceDir, PageGate), Path.Combine(copy, PageGate));
+        // Not beside the gate: its folder goes into the PATH of threads.
+        var part = Path.Combine(copy, "page-gate.tmp");
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
-            File.WriteAllBytes(file, gate);
+            if (!File.Exists(shipped)) return;
+            var bytes = File.ReadAllBytes(shipped);
+            if (File.Exists(gate) && File.ReadAllBytes(gate).AsSpan().SequenceEqual(bytes)) return;
+            Directory.CreateDirectory(Path.GetDirectoryName(gate)!);
+            File.WriteAllBytes(part, bytes);
+            File.Move(part, gate, overwrite: true);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            WithoutGate(e);
-            // Half of one would stand in for rundll32 and open nothing.
-            try { File.Delete(file); } catch (Exception left) when (left is IOException or UnauthorizedAccessException) { }
+            System.Diagnostics.Trace.WriteLine($"pty host: page gate not brought up to date{(File.Exists(gate) ? "" : ", sales pages open as before")}: {e.Message}");
+            try { File.Delete(part); } catch (Exception left) when (left is IOException or UnauthorizedAccessException) { }
         }
     }
 
@@ -73,9 +66,8 @@ public sealed class HostLauncher(string sourceDir, string version)
     public async Task<HostDescriptor> StartAsync(string hostDir, string token, CancellationToken cancel = default)
     {
         var root = Environment.GetEnvironmentVariable("REFRAME_PTYHOST_ROOT") is { Length: > 0 } r ? r : Path.Combine(hostDir, "runtimes");
-        var name = $"shell-rust-{Hash(SourceDir)[..12]}";
-        var copy = EnsureCopy(SourceDir, root, name);
-        _ = Task.Run(() => PruneCopies(root, name));
+        var copy = EnsureCopy(SourceDir, root);
+        _ = Task.Run(() => PruneCopies(root, Path.GetFileName(copy)));
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (System.Collections.DictionaryEntry e in Environment.GetEnvironmentVariables()) env[(string)e.Key] = (string?)e.Value ?? "";
         env["REFRAME_PTYHOST_DIR"] = hostDir;
@@ -100,53 +92,56 @@ public sealed class HostLauncher(string sourceDir, string version)
 
     /// <summary>Whether the host process <paramref name="pid"/> runs the files this launcher would start (its folder under
     /// the host root is named for their hash). Unknown (the process path is unreadable) counts as current, so nothing is
-    /// started on a guess.</summary>
+    /// started on a guess. The page gate does not count; that of a host that goes on is brought up to date.</summary>
     public bool RunsCurrentBuild(int pid)
     {
         try
         {
             using var process = System.Diagnostics.Process.GetProcessById(pid);
-            var folder = Path.GetFileName(Path.GetDirectoryName(process.MainModule?.FileName));
-            if (folder is null || !folder.StartsWith("shell-rust-", StringComparison.Ordinal)) return true;
-            // A gate that cannot be read now leaves the hash of the files unknown.
-            var gate = GateOf(SourceDir);
-            return gate is null && File.Exists(Path.Combine(SourceDir, PageGate)) || folder == $"shell-rust-{Hash(SourceDir, gate)[..12]}";
+            var copy = Path.GetDirectoryName(process.MainModule?.FileName);
+            if (copy is null || !Path.GetFileName(copy).StartsWith("shell-rust-", StringComparison.Ordinal)) return true;
+            if (Path.GetFileName(copy) != CopyName(Read(SourceDir))) return false;
+            RefreshGate(SourceDir, copy);
+            return true;
         }
         catch (Exception e) when (e is ArgumentException or InvalidOperationException or Win32Exception or IOException or UnauthorizedAccessException) { return true; }
     }
 
-    /// <summary>Hash of what the host runs (runtimeHash in ptyhost-files.ts: the kind, then each file's name and content).</summary>
-    public static string Hash(string sourceDir) => Hash(sourceDir, GateOf(sourceDir));
+    /// <summary>The files a host needs, each read once: its copy has what its name says.</summary>
+    static List<(string File, byte[] Content)> Read(string sourceDir) =>
+        [.. Files.Select(file => (file, File.ReadAllBytes(Path.Combine(sourceDir, file))))];
 
-    static string Hash(string sourceDir, byte[]? gate)
+    /// <summary>The name of the folder a host with these files runs from: their hash (runtimeHash in ptyhost-files.ts: the kind,
+    /// then each file's name and content). The page gate is not in it, as a copy can get another one while its host runs.</summary>
+    static string CopyName(List<(string File, byte[] Content)> files)
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         hash.AppendData(Encoding.UTF8.GetBytes("rust"));
-        foreach (var file in Files)
+        foreach (var (file, content) in files)
         {
             hash.AppendData(Encoding.UTF8.GetBytes(file));
-            hash.AppendData(File.ReadAllBytes(Path.Combine(sourceDir, file)));
+            hash.AppendData(content);
         }
-        if (gate is not null)
-        {
-            hash.AppendData(Encoding.UTF8.GetBytes(PageGate));
-            hash.AppendData(gate);
-        }
-        return Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant();
+        return $"shell-rust-{Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant()[..12]}";
     }
 
-    /// <summary>Copies the host's files to <c>&lt;root&gt;/&lt;name&gt;</c> unless there (ensureRustHostCopy: made under a
-    /// temporary name first, so a copy is whole or absent).</summary>
-    public static string EnsureCopy(string sourceDir, string root, string name)
+    /// <summary>The folder under <paramref name="root"/> with the host's files, copied there unless they are (ensureRustHostCopy:
+    /// made under a temporary name first, so a copy is whole or absent), and the page gate shipped now.</summary>
+    public static string EnsureCopy(string sourceDir, string root)
     {
-        var target = Path.Combine(root, name);
-        if (File.Exists(Path.Combine(target, Exe))) return target;
-        var temp = Path.Combine(root, $"{name}.tmp-{Environment.ProcessId}");
+        var files = Read(sourceDir);
+        var target = Path.Combine(root, CopyName(files));
+        if (!File.Exists(Path.Combine(target, Exe))) Copy(files, target);
+        RefreshGate(sourceDir, target);
+        return target;
+    }
+
+    static void Copy(List<(string File, byte[] Content)> files, string target)
+    {
+        var temp = $"{target}.tmp-{Environment.ProcessId}";
         if (Directory.Exists(temp)) Directory.Delete(temp, true);
         Directory.CreateDirectory(temp);
-        var gate = GateOf(sourceDir);
-        PutGate(gate, temp);
-        foreach (var file in Files) File.Copy(Path.Combine(sourceDir, file), Path.Combine(temp, file));
+        foreach (var (file, content) in files) File.WriteAllBytes(Path.Combine(temp, file), content);
         try
         {
             Directory.Move(temp, target);
@@ -155,14 +150,10 @@ public sealed class HostLauncher(string sourceDir, string version)
         {
             // Another client made it meanwhile, or it was pruned but for a file still in use then: the rest again, the host itself last.
             if (!File.Exists(Path.Combine(target, Exe)))
-            {
-                PutGate(gate, target);
-                foreach (var file in Files.OrderBy(f => f == Exe))
+                foreach (var (file, _) in files.OrderBy(f => f.File == Exe))
                     if (!File.Exists(Path.Combine(target, file))) File.Copy(Path.Combine(temp, file), Path.Combine(target, file));
-            }
             Directory.Delete(temp, true);
         }
-        return target;
     }
 
     /// <summary>Removes the other host copies under <paramref name="root"/> (<c>shell-rust-*</c>, from earlier releases or

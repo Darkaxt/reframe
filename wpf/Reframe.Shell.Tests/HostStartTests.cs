@@ -254,12 +254,14 @@ public class HostStartTests
             Assert.False(result.Connection.IsObserver);
             var descriptor = Assert.Single(HostFiles.ReadDescriptors(Path.Combine(profile, "ptyhost")));
             Assert.Equal(pid, descriptor.Pid);
-            Assert.True(File.Exists(Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}", HostLauncher.Exe)));
+            var runtime = Assert.Single(Directory.GetDirectories(Path.Combine(profile, "ptyhost", "runtimes"), "shell-rust-*"));
+            Assert.True(File.Exists(Path.Combine(runtime, HostLauncher.Exe)));
 
             // The page gate comes with it, in a folder of its own.
-            Assert.True(File.Exists(Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}", "page-gate", "rundll32.exe")));
+            Assert.True(File.Exists(Path.Combine(runtime, "page-gate", "rundll32.exe")));
 
             await RunningWorkTests.FollowsAThreadAsync(result.Connection, profile);
+            await GatedParentTests.IsNotSpokenForByItsParentAsync(result.Connection, profile, runtime);
 
             // A later client (here a take-over) finds the running host: no second host is started.
             var again = await ShellAttach.AttachAsync(profile, takeOver: true,
@@ -303,50 +305,6 @@ public class HostStartTests
         Assert.True(File.Exists(Path.Combine(busy, HostLauncher.Exe)) && File.Exists(Path.Combine(busy, "conpty.dll")));
         Assert.True(Directory.Exists(making) && Directory.Exists(other));
         Assert.True(File.Exists(Path.Combine(root, "shell-rust-aaaaaaaaaaaa", HostLauncher.Exe)));
-        Directory.Delete(root, true);
-    }
-
-    /// <summary>An update while a client still has the page gate open, then back to that build.</summary>
-    [Fact]
-    public void The_page_gate_is_copied_held_open_and_made_whole_again()
-    {
-        var (source, root) = (NewProfile(), NewProfile());
-        Directory.CreateDirectory(Path.Combine(source, "page-gate"));
-        foreach (var file in HostLauncher.Files) File.WriteAllText(Path.Combine(source, file), "1");
-        var without = HostLauncher.Hash(source);
-        File.WriteAllText(Path.Combine(source, HostLauncher.PageGate), "gate");
-        Assert.NotEqual(without, HostLauncher.Hash(source));
-
-        var copy = HostLauncher.EnsureCopy(source, root, "shell-rust-aaaaaaaaaaaa");
-        var gate = Path.Combine(copy, HostLauncher.PageGate);
-        Assert.Equal("gate", File.ReadAllText(gate));
-        using (new FileStream(gate, FileMode.Open, FileAccess.Read, FileShare.Read))
-        {
-            Assert.Equal(0, HostLauncher.PruneCopies(root, "shell-rust-bbbbbbbbbbbb"));
-            Assert.True(File.Exists(gate));
-            Assert.False(File.Exists(Path.Combine(copy, HostLauncher.Exe)));
-            Assert.Equal(copy, HostLauncher.EnsureCopy(source, root, "shell-rust-aaaaaaaaaaaa"));
-            Assert.All(HostLauncher.Files, file => Assert.True(File.Exists(Path.Combine(copy, file))));
-        }
-        Assert.Single(Directory.GetDirectories(root));
-        Assert.Equal(1, HostLauncher.PruneCopies(root, "shell-rust-bbbbbbbbbbbb"));
-        Assert.False(Directory.Exists(copy));
-
-        // One that cannot be read (held by another program) is left out: the host starts without it.
-        using (new FileStream(Path.Combine(source, HostLauncher.PageGate), FileMode.Open, FileAccess.Read, FileShare.None))
-        {
-            Assert.Equal(without, HostLauncher.Hash(source));
-            var plain = HostLauncher.EnsureCopy(source, root, "shell-rust-dddddddddddd");
-            Assert.All(HostLauncher.Files, file => Assert.True(File.Exists(Path.Combine(plain, file))));
-            Assert.False(File.Exists(Path.Combine(plain, HostLauncher.PageGate)));
-        }
-        Assert.NotEqual(without, HostLauncher.Hash(source));
-
-        // An older package without the gate still starts its host.
-        File.Delete(Path.Combine(source, HostLauncher.PageGate));
-        Assert.NotNull(HostLauncher.FindSource(source, root));
-        Assert.False(Directory.Exists(Path.Combine(HostLauncher.EnsureCopy(source, root, "shell-rust-cccccccccccc"), "page-gate")));
-        Directory.Delete(source, true);
         Directory.Delete(root, true);
     }
 }
