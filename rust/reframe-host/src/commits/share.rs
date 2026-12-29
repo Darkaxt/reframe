@@ -1,4 +1,4 @@
-//! What is told of the record: the audit brief's table.
+//! What is told of the record: the audit brief's table and a manager's line in `thread_facts`.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
@@ -7,11 +7,92 @@ use std::time::{Duration, Instant};
 
 use super::record::{self, Author, Classes, Entry, Lines, Operation};
 use crate::size_report::git_with;
+use crate::thread_facts::format_number;
 
+const DAYS: i64 = 7;
+const DAY: i64 = 86_400;
 const MAX_ROWS: usize = 60;
 const MAX_NAMES: usize = 20;
 const NOT_KNOWN: &str = "not known";
 const GIT_TIME: Duration = Duration::from_secs(10);
+
+/// Changed lines, added plus deleted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Code {
+    pub product: u64,
+    pub tests: u64,
+}
+
+impl Code {
+    fn add(&mut self, lines: &Classes) {
+        self.product += lines.product.total();
+        self.tests += lines.tests.total();
+    }
+
+    fn told(self) -> String {
+        format!(
+            "{} lines of code and {} of tests",
+            format_number(self.product),
+            format_number(self.tests)
+        )
+    }
+}
+
+/// What a manager committed itself, and what its workers and service threads did.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Share {
+    pub id: String,
+    pub own: Code,
+    pub others: Code,
+}
+
+/// The managers with code of the last 7 days, their own or their threads'.
+pub(super) fn shares(entries: &[Entry], now: i64) -> Vec<Share> {
+    let mut shares: Vec<Share> = Vec::new();
+    for entry in entries {
+        let (Some(author), Some(lines)) = (entry.author(), entry.lines) else {
+            continue;
+        };
+        let own = author.role == "manager";
+        let counts = entry.time > now - DAYS * DAY
+            && entry.operation.is_own_work()
+            && lines.product.total() + lines.tests.total() > 0
+            && (own || matches!(author.role.as_str(), "worker" | "service thread"));
+        if !counts || author.manager.is_empty() {
+            continue;
+        }
+        let at = shares.iter().position(|s| s.id == author.manager).unwrap_or_else(|| {
+            shares.push(Share {
+                id: author.manager.clone(),
+                ..Share::default()
+            });
+            shares.len() - 1
+        });
+        let share = &mut shares[at];
+        if own {
+            share.own.add(&lines);
+        } else {
+            share.others.add(&lines);
+        }
+    }
+    shares
+}
+
+/// A manager's line in the answer of `thread_facts`.
+pub(crate) fn line(profile: &Path, manager: &str, now: i64) -> String {
+    let entries = match record::read(profile) {
+        Ok(entries) => entries,
+        Err(error) => return format!("[Reframe: the record of commits could not be read ({error}).]"),
+    };
+    let share = shares(&entries, now).into_iter().find(|s| s.id == manager);
+    let share = share.unwrap_or_default();
+    format!(
+        "[Reframe: committed in the last {DAYS} days, lines added and deleted. By this manager itself: {}. By its workers and \
+         service threads: {}.]",
+        share.own.told(),
+        share.others.told()
+    )
+}
 
 /// The audit brief's part on who committed what in `base..head`.
 pub(crate) fn brief(profile: &Path, repo: &Path, base: &str, head: &str) -> Result<String, String> {
@@ -147,6 +228,7 @@ mod tests {
 
     fn entry(commit: char, role: &str, operation: Operation, code: u64) -> Entry {
         Entry {
+            time: 100 * DAY,
             commit: commit.to_string().repeat(40),
             operation,
             threads: vec![Author {
@@ -202,5 +284,41 @@ mod tests {
             assert!(text.contains(part), "{part}\n{text}");
         }
         assert!(!text.contains("20 lines"));
+    }
+
+    #[test]
+    fn a_share_is_of_the_last_days_and_of_own_work() {
+        let now = 100 * DAY + 5;
+        let mut old = entry('1', "manager", Operation::Commit, 50);
+        old.time = now - DAYS * DAY;
+        let entries = [
+            old,
+            entry('2', "manager", Operation::Commit, 70),
+            entry('3', "manager", Operation::Merge, 1),
+            entry('4', "worker", Operation::Commit, 1_000),
+            entry('5', "service thread", Operation::Amend, 8),
+            entry('6', "worker", Operation::Rebase, 500),
+            entry('7', "reviewer", Operation::Commit, 500),
+            entry('8', "manager", Operation::Squash, 500),
+        ];
+        let code = |product, tests| Code { product, tests };
+        let expected = Share {
+            id: "m".into(),
+            own: code(73, 4),
+            others: code(1_010, 4),
+        };
+        assert_eq!(shares(&entries, now), [expected]);
+
+        let profile = super::super::tests::Folder::new();
+        for entry in &entries {
+            record::append(&profile.0, entry, now).unwrap();
+        }
+        let told = line(&profile.0, "m", now);
+        assert!(told.contains("itself: 73 lines of code and 4 of tests."), "{told}");
+        assert!(
+            told.contains("service threads: 1,010 lines of code and 4 of tests."),
+            "{told}"
+        );
+        assert!(line(&profile.0, "x", now).contains("itself: 0 lines"));
     }
 }

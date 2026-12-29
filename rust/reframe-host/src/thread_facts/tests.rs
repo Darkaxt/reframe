@@ -829,6 +829,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
     assert!(text.contains("Compacted 0 times in the last 24 hours"));
     assert!(text.contains("counted only since this minute"), "{text}");
     assert!(text.chars().count() <= FACTS_NOTE_LIMIT);
+    assert!(text.contains("By this manager itself: 0 lines of code"), "{text}");
 
     // Manager can inspect child; sibling manager is refused.
     let child = call_at(
@@ -841,6 +842,7 @@ fn renders_facts_note_warning_and_handles_thread_without_transcript() {
     .unwrap();
     assert!(child.contains("Role: worker, listed under \"Top\"."));
     assert!(child.contains("last 12 hours"));
+    assert!(!child.contains("committed in"), "{child}");
     assert!(call_at(&dir.0, "m1", &json!({ "name": "Other" }), 1_798_425_600_000, &utc_zero).is_err());
 
     // Warning triggers on >= 10 compactions or >= 40% start.
