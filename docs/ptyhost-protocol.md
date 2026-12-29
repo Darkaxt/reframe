@@ -37,7 +37,9 @@ it copies the host first to a versioned folder, `REFRAME_PTYHOST_ROOT` (the mana
 `D:\Tools\Reframe\ptyhost`) or `<userData>/ptyhost/runtimes`:
 
 - Node: `<version>-<hash12>` with reframe's executable as `reframe-ptyhost.exe`, its libraries and `app.asar`.
-- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` and `page-gate\rundll32.exe`.
+- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` and `page-gate\rundll32.exe`. The WPF
+  shell names it `shell-rust-<hash12>`, the hash of the first three: the page gate is optional, and a copy gets the one
+  shipped now whenever it is used, also while its host runs.
 
 Copies whose host executable can be deleted (no host runs from them) are removed when a host is started.
 
