@@ -205,8 +205,7 @@ sealed partial class ChatView
             return Injected(column, user, injected);
         }
         var command = ClientCommand.Parse(user.Text);
-        // A picture's mark stands for the picture shown with it.
-        var text = command?.Text ?? string.Join("\n", user.Text.Split('\n').Where(l => l != "[image]" && !(user.Images.Count > 0 && l.Trim() is var mark && mark.StartsWith("[Image #", StringComparison.Ordinal) && mark.IndexOf(']') == mark.Length - 1))).Trim();
+        var text = command?.Text ?? ImageMarks.Words(user.Text, user.Images.Count);
         var inner = new StackPanel();
         foreach (var picture in user.Images) inner.Children.Add(PictureOf(picture, 260, "Picture in your message"));
         if (text.Length > 0)

@@ -181,13 +181,37 @@ public static class Drops
         return safe.Length > 0 ? safe : "dropped";
     }
 
-    public static string? Save(string name, byte[] data, string? root = null)
+    public static string? Save(string name, byte[] data, string? root = null) => Write(name, data, Guid.NewGuid().ToString(), root);
+
+    /// <summary><see cref="Save"/>, but the same data is one file however often it is asked for (a message recalled again).</summary>
+    public static string? SaveOnce(string name, byte[] data, string? root = null) =>
+        Write(name, data, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..32], root);
+
+    static string? Write(string name, byte[] data, string folder, string? root)
     {
         if (data.LongLength > MaxBytes) return null;
-        var dir = Path.Combine(root ?? Dir, Guid.NewGuid().ToString());
+        var dir = Path.Combine(root ?? Dir, folder);
         Directory.CreateDirectory(dir);
         var file = Path.Combine(dir, SafeName(name));
-        File.WriteAllBytes(file, data);
+        if (!File.Exists(file) || new FileInfo(file).Length != data.LongLength) File.WriteAllBytes(file, data);
         return file;
+    }
+
+    /// <summary>Marks the files among <paramref name="files"/> that were saved here as used now: a clean-up goes by age, and a
+    /// message not sent yet can wait longer than that.</summary>
+    public static void Keep(IEnumerable<string> files, DateTime now, string? root = null)
+    {
+        var dir = Path.GetFullPath(root ?? Dir) + Path.DirectorySeparatorChar;
+        foreach (var file in files)
+            try
+            {
+                if (!Path.GetFullPath(file).StartsWith(dir, StringComparison.OrdinalIgnoreCase) || !File.Exists(file)) continue;
+                File.SetLastWriteTimeUtc(file, now);
+                Directory.SetLastWriteTimeUtc(Path.GetDirectoryName(file)!, now);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+            {
+                // In use, or no path: the next time.
+            }
     }
 }

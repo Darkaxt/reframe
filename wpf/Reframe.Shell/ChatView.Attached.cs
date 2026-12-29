@@ -1,0 +1,117 @@
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using Reframe.Shell.Core;
+
+namespace Reframe.Shell;
+
+/// <summary>The images of the message in the box: a small picture of each above the text, in the order they are sent.</summary>
+sealed partial class ChatView
+{
+    readonly WrapPanel pictures = new();
+    ScrollViewer? pictureStrip;
+    ScrollViewer pictureScroll => pictureStrip ??= new ScrollViewer
+    {
+        Content = pictures, MaxHeight = 236, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Visibility = Visibility.Collapsed, Focusable = false, Margin = new Thickness(0, 0, 0, 4),
+    };
+
+    /// <summary>One image in the strip. The picture is decoded once, however often the strip is drawn.</summary>
+    sealed record Attachment(Border Tile, FrameworkElement Picture, Button Remove, TextBlock Note);
+
+    readonly Dictionary<string, Attachment> attachments = [];
+
+    void ShowPictures()
+    {
+        var images = thread.Drafts.Of(thread.Id).Images;
+        foreach (var gone in attachments.Keys.Except(images).ToList()) attachments.Remove(gone);
+        List<UIElement> tiles = [];
+        foreach (var (file, n) in images.Select((f, n) => (f, n)))
+        {
+            if (!attachments.TryGetValue(file, out var one)) attachments[file] = one = Attached(file);
+            var (name, away) = (System.IO.Path.GetFileName(file), missing.Contains(file));
+            var note = away ? "Not there any more" : thread.Gemini ? "Sent as a path" : "";
+            SetText(one.Note, note);
+            one.Note.Visibility = note.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            AutomationProperties.SetName(one.Picture, $"Image {n + 1}: {name}" + (note.Length > 0 ? ", " + note : ""));
+            AutomationProperties.SetName(one.Remove, $"Remove image {n + 1}: {name}");
+            tiles.Add(one.Tile);
+        }
+        if (!tiles.SequenceEqual(pictures.Children.Cast<UIElement>()))
+        {
+            pictures.Children.Clear();
+            foreach (var tile in tiles) pictures.Children.Add(tile);
+        }
+        pictureScroll.Visibility = tiles.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        ShowSendable();
+    }
+
+    Attachment Attached(string file)
+    {
+        var name = System.IO.Path.GetFileName(file);
+        var picture = Picture(FromFile(file), 64, name);
+        picture.Margin = new Thickness(0, 0, 0, 4);
+        var remove = Bare(Glyph("\uE711", size: 10), "Remove " + name, () => Remove(file), "Remove this image");
+        remove.Padding = new Thickness(6);
+        remove.VerticalAlignment = VerticalAlignment.Top;
+        var words = Text(name, "textBrush");
+        words.ToolTip = file;
+        var note = Text("", wrap: true);
+        DockPanel.SetDock(remove, Dock.Right);
+        var tile = new Border
+        {
+            Width = 156, BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 6, 2, 6), Margin = new Thickness(0, 0, 8, 6),
+            Child = new DockPanel { Children = { remove, new StackPanel { Children = { picture, words, note } } } },
+        };
+        return new(tile, picture, remove, note);
+    }
+
+    /// <summary>Takes an image out; the keyboard goes on at the next one, or in the text.</summary>
+    void Remove(string file)
+    {
+        var at = thread.Drafts.Of(thread.Id).Images.IndexOf(file);
+        thread.Drafts.Detach(thread.Id, file);
+        var left = thread.Drafts.Of(thread.Id).Images;
+        if (left.Count > 0 && attachments.TryGetValue(left[Math.Clamp(at, 0, left.Count - 1)], out var next)) next.Remove.Focus();
+        else input.Focus();
+    }
+
+    void ShowSendable() => sendButton.Opacity = input.Text.Trim().Length > 0 || thread.Drafts.Of(thread.Id).Images.Count > 0 ? 1 : 0.35;
+
+    /// <summary>A message of the conversation, to recall: without its images' marks. The files of its images are made when it is.</summary>
+    static SentMessage SentBefore(UserMessageItem user) => new(user.Key, ImageMarks.Words(ClientCommand.Parse(user.Text)?.Text ?? user.Text, user.Images.Count))
+    {
+        Load = user.Images.Count == 0 ? null : () => [.. user.Images.Select(PictureFile).OfType<string>()],
+    };
+
+    static string? PictureFile(ChatPicture picture)
+    {
+        try
+        {
+            return picture.File ?? Drops.SaveOnce("picture" + picture.Ending, Convert.FromBase64String(picture.Data ?? ""));
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or FormatException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>A message in the words of a card: how it begins, and how many images it has.</summary>
+    static string Quoted(WaitingMessage message)
+    {
+        var images = message.Images.Count switch { 0 => "", 1 => "1 image", var n => $"{n} images" };
+        return message.Text.Length == 0 ? images : $"“{Start(message.Text)}”" + (images.Length > 0 ? " with " + images : "");
+    }
+
+    /// <summary>A message on its way, with small pictures of its images above the words.</summary>
+    StackPanel WithPictures(IReadOnlyList<string> images, FrameworkElement words)
+    {
+        var row = new WrapPanel();
+        foreach (var file in images)
+        {
+            var picture = Picture(FromFile(file), 64, System.IO.Path.GetFileName(file));
+            picture.Margin = new Thickness(0, 2, 8, 6);
+            row.Children.Add(picture);
+        }
+        return new StackPanel { Children = { row, words } };
+    }
+}

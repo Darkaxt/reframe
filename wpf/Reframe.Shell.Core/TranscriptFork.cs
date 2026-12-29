@@ -1,13 +1,12 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
 /// <summary>Forking a thread at a point of the conversation: a new session whose history is the old transcript up to that point.
 /// The old transcript is only read, line by line; its start is written as the new session's own transcript, each message with
 /// where it was copied from, as Claude Code's own /branch writes it: its use is the old session's.</summary>
-public static partial class TranscriptFork
+public static class TranscriptFork
 {
     /// <param name="Message">The message's line, as the conversation shows it: the last one written under its id.</param>
     /// <param name="Speaks">Whether anything was said up to there: without it there is nothing to resume.</param>
@@ -79,22 +78,15 @@ public static partial class TranscriptFork
         output.WriteByte((byte)'\n');
     }
 
-    /// <summary>What you wrote in the message, to edit and send again: its text, with each picture's file in the place of its mark,
-    /// and those files. <paramref name="save"/> makes a file of a picture the transcript holds itself.</summary>
-    public static (string Text, IReadOnlyList<string> Files) Again(byte[] message, Func<ChatPicture, string?> save)
+    /// <summary>What you wrote in the message, to edit and send again: its text without the pictures' marks, and
+    /// the pictures' files. <paramref name="save"/> makes a file of a picture the transcript holds itself.</summary>
+    public static (string Text, IReadOnlyList<string> Images) Again(byte[] message, Func<ChatPicture, string?> save)
     {
         var model = new TranscriptModel();
         model.Append([Encoding.UTF8.GetString(message)]);
         if (model.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } said) return ("", []);
-        var text = ClientCommand.Parse(said.Text)?.Text ?? said.Text;
-        List<string> files = [.. said.Images.Select(p => p.File ?? save(p)).OfType<string>()];
-        if (said.Images.Count > 0) text = string.Join('\n', text.Split('\n').Where(l => l.Trim() != "[image]")).Trim();
-        var left = new Queue<string>(files.Select(f => f.Contains(' ') ? $"\"{f}\"" : f));
-        if (left.Count > 0) text = Mark().Replace(text, mark => left.Count > 0 ? left.Dequeue() : mark.Value);
-        return (string.Join(' ', new[] { text }.Concat(left).Where(t => t.Length > 0)), files);
+        return (ImageMarks.Words(ClientCommand.Parse(said.Text)?.Text ?? said.Text, said.Images.Count), [.. said.Images.Select(p => p.File ?? save(p)).OfType<string>()]);
     }
-
-    [GeneratedRegex(@"\[Image #\d+\]")] private static partial Regex Mark();
 
     /// <summary>One of the line's own values: its kind, where it is, and whether it is a text written with escapes. Null when it has
     /// none.</summary>

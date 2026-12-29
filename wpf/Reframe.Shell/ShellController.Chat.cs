@@ -79,26 +79,29 @@ sealed partial class ShellController
         RetireDrafts();
         foreach (var id in Drafts.Ids.Where(Drafts.AnyWaiting).ToList()) _ = ConfirmChatAsync(id);
         Drafts.Expire();
+        KeepPictures();
     }
 
     // ---------- sending ----------
 
     /// <summary>Sends a message you wrote in the chat view. False when it is not even tried; else the drafts tell what becomes of
     /// it, also that nothing was written and why.</summary>
-    public bool SendChat(string sessionId, string text)
+    /// <param name="images">The files of its images, which go before the text.</param>
+    public bool SendChat(string sessionId, string text, IReadOnlyList<string> images)
     {
         if (Quitting || !State.Sessions.TryGetValue(sessionId, out var record) || Drafts.Of(sessionId).Waiting.Any(w => w.State == WaitingState.Writing)) return false;
-        var (waiting, kept) = Drafts.Begin(sessionId, record.ClaudeSessionId, text);
-        _ = SendChatAsync(sessionId, waiting, kept, text);
+        var typed = TypedWithPaths(record, text, images);
+        var (waiting, kept) = Drafts.Begin(sessionId, record.ClaudeSessionId, text, images, typed);
+        _ = SendChatAsync(sessionId, waiting, kept, typed ?? text, typed is null ? images : []);
         return true;
     }
 
-    async Task SendChatAsync(string sessionId, string waiting, Task<bool> kept, string text)
+    async Task SendChatAsync(string sessionId, string waiting, Task<bool> kept, string text, IReadOnlyList<string> images)
     {
         // Nothing goes to the session before the message is on the disk: a crash on the way must not lose it.
-        var (outcome, error) = await kept ? await TypeOnceAsync(sessionId, waiting, text)
+        var (outcome, error) = await kept ? await TypeOnceAsync(sessionId, waiting, text, images)
             : (SendOutcome.NotWritten, "Reframe could not save it on this computer first, so it did not send it.");
-        TaskLog($"chat: {text.Length} characters to {sessionId}: {outcome}{(outcome == SendOutcome.Written ? "" : ": " + error)}");
+        TaskLog($"chat: {text.Length} characters{(images.Count > 0 ? $" and {images.Count} image(s)" : "")} to {sessionId}: {outcome}{(outcome == SendOutcome.Written ? "" : ": " + error)}");
         Drafts.End(sessionId, waiting, outcome, outcome == SendOutcome.Written ? null : error);
         // What was seen while it was written is looked at again.
         confirmedAt.Remove(sessionId);
@@ -131,10 +134,11 @@ sealed partial class ShellController
         return (hold, why);
     }
 
-    /// <summary>Types your message into the session through a view of its own: one paste, then Enter exactly once. Nothing is written
+    /// <summary>Types your message into the session through a view of its own: its images, each seen taken as one, then the text as one
+    /// paste, then Enter exactly once. Nothing is written
     /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.
     /// A message whose Enter may be missing can be in the prompt: nothing else is written there until it is sent, cleared or seen gone.</summary>
-    async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string waiting, string text)
+    async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string waiting, string text, IReadOnlyList<string> images)
     {
         if (TakesNoMessage(sessionId) is { } early) return (SendOutcome.NotWritten, early);
         var (hold, why) = await TakePromptAsync(sessionId);
@@ -145,19 +149,27 @@ sealed partial class ShellController
         {
             if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
             var view = connection.CreateView(sessionId);
-            var (began, entered) = (false, false);
+            var (began, entered, writing, left) = (false, false, false, false);
             try
             {
                 await view.OpenAsync();
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
+                writesBeforeEnter++;
+                writing = true;
+                if (images.Count > 0)
+                {
+                    left = true;
+                    (var refused, left) = await PutImagesAsync(sessionId, view, images);
+                    if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? " Part of it may still stand in the session's terminal: clear it there (Ctrl+U) before you send again." : ""));
+                    left = true;
+                }
                 chatSentAt[sessionId] = DateTimeOffset.Now;
                 TakenOver(sessionId, "the user wrote to it in the chat view");
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
-                writesBeforeEnter++;
                 began = true;
                 Drafts.Dispatch(sessionId, waiting, State.Sessions[sessionId].ClaudeSessionId);
-                await view.InputAsync(PasteText.Prepare(text, true));
+                if (text.Length > 0) await view.InputAsync(PasteText.Prepare(text, true));
                 // A write that failed closes the connection and says nothing.
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
                 await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
@@ -174,8 +186,8 @@ sealed partial class ShellController
             }
             finally
             {
-                if (began && !entered && Runs(sessionId)) InputGuard.Restore(sessionId);
-                if (began) WriteEntered();
+                if ((began || left) && !entered && Runs(sessionId)) InputGuard.Restore(sessionId);
+                if (writing) WriteEntered();
                 view.Close();
             }
         }
