@@ -47,6 +47,7 @@ sealed partial class ChatView
         if (!sideOpen) return;
         var calls = CallsOf(model.Items).ToList();
         var stage = thread.Stage();
+        var running = thread.RunningWork();
         var tasks = thread.Scheduled();
         var changed = calls.Where(c => c.Succeeded && EditTools.Contains(c.Name)).Select(c => c.Target).Where(s => s.Length > 0).Distinct().ToList();
         var written = calls.Where(c => c.Succeeded && c.Name == "Write").Select(c => c.Target).Where(s => s.Length > 0).Distinct().ToList();
@@ -54,12 +55,15 @@ sealed partial class ChatView
         var sources = calls.Where(c => c.Name is "WebFetch" or "WebSearch" or "Read").Select(c => (c.Name == "WebSearch" ? "search: " : "") + c.Target)
             .Where(s => s.Length > 0).Distinct().ToList();
         var signature = string.Join('\u0001', stage?.Title, stage?.Word, stage?.Count, stage?.Next, stage?.WaitingFor) + '\u0002' + string.Join('\u0001', steps) + '\u0002'
+            + string.Join('\u0001', running.Select(r => $"{r.Id}:{r.Kind}:{r.Name}:{r.Since.ToUnixTimeSeconds() / 10}:{r.Until?.ToUnixTimeSeconds() / 10}")) + '\u0002'
             + string.Join('\u0001', tasks) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
             + '\u0002' + string.Join('\u0001', agents.Select(a => a.Id + a.Summary + (a.IsPending ? "…" : a.IsError ? "!" : "✓"))) + '\u0002' + string.Join('\u0001', sources) + '\u0002' + string.Join(',', sideAll);
         if (signature == sideSignature) return;
         sideSignature = signature;
         sideRows.Children.Clear();
         SideProgress(stage);
+        if (running.Count > 0)
+            SideSection("running", "Running", running.Select(RunningSideRow).ToList(), $"{running.Count}");
         SideSection("scheduled", "Scheduled", tasks.Select(TaskRow).ToList(), "");
         SideSection("changes", "Changes", changed.Select(FileRow).ToList(), "");
         if (written.Count == 0)
@@ -76,6 +80,7 @@ sealed partial class ChatView
 
     static string GlyphOf(string key) => key switch
     {
+        "running" => "\uE756",
         "scheduled" => "\uE121",
         "changes" => "\uE70F",
         "outputs" => "\uE8A5",
@@ -85,6 +90,15 @@ sealed partial class ChatView
 
     /// <summary>A row: its name, a second line, the tooltip, what a click does (none: it is only told) and its menu.</summary>
     sealed record SideRow(string Name, string? Below, string Tip, Action<FrameworkElement>? Do = null, IReadOnlyList<(string, Action)>? Menu = null);
+
+    SideRow RunningSideRow(RunningWork work)
+    {
+        var now = DateTimeOffset.Now;
+        var parts = new List<string> { WorkingThreads.KindWord(work.Kind) };
+        if (now - work.Since is { Ticks: > 0 } took) parts.Add(Span(took));
+        if (work.Until is { } until && until - now is { Ticks: > 0 } left) parts.Add("ends in " + Span(left));
+        return new(work.Name, string.Join(" · ", parts), work.Command ?? work.Name, _ => OpenRunningItem(work.Id));
+    }
 
     SideRow TaskRow(ChatTask task) => new(task.Name, $"{(task.Watch ? "Watch · " : "")}{task.Schedule} · {task.Next}", "Click to see, change or delete it", at => thread.OpenTask(task.Id, at),
         // A run that waits is not asked for again; a watch may look at any time.

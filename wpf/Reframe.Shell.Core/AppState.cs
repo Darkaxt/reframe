@@ -325,6 +325,8 @@ public sealed class Preferences : StateObject
     public List<string>? LedgerFolders { get; set; }
     /// <summary>Threads show the Chat view instead of the terminal (the Chat / Terminal button sets it for all of them).</summary>
     public bool ChatView { get; set; }
+    /// <summary>Whether the threads-at-work strip above the chat view's message box is folded to one line.</summary>
+    public bool ChatThreadsFolded { get; set; }
     /// <summary>The chat view: long code lines wrap; how wide its column may get ("comfortable", "wide", "full").</summary>
     public bool WrapCode { get; set; } = true;
     public string ChatWidth { get; set; } = "comfortable";
