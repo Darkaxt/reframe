@@ -166,8 +166,54 @@ public sealed class HostServices
     public async Task<OverviewStatus> ConfigureOverviewAsync(JsonObject parameters) =>
         OverviewStatus.Parse(await connection.CallAsync("overview", "configure", parameters));
 
+    /// <summary><c>overview.capture { sessionId }</c> (<c>overview</c> version 2) for the conversations of a batch: the host reads their
+    /// use now, before their files go. <see cref="CapturesAtOnce"/> at a time, as the host reads for others too, and all at most
+    /// <paramref name="all"/>. A host that leaves one unanswered for <paramref name="each"/> is not asked again and the others are not
+    /// waited for. Never an exception: what was not read is told to <paramref name="log"/>.</summary>
+    public async Task CaptureUseAsync(IEnumerable<string> sessionIds, TimeSpan each, TimeSpan all, Action<string> log)
+    {
+        var left = new System.Collections.Concurrent.ConcurrentQueue<string>(sessionIds.Where(id => id.Length > 0).Distinct());
+        if (left.IsEmpty) return;
+        if (connection.Welcome.Services.GetValueOrDefault("overview") < 2)
+        {
+            log($"the last use of {left.Count} chat(s) was not read before they go: the host does not offer it");
+            return;
+        }
+        var clock = System.Diagnostics.Stopwatch.StartNew();
+        using var stop = new CancellationTokenSource();
+        var unanswered = 0;
+        var silent = false;
+        async Task ReadAsync()
+        {
+            while (!stop.IsCancellationRequested && all - clock.Elapsed is var time && time > TimeSpan.Zero && left.TryDequeue(out var id))
+                try
+                {
+                    var answer = await connection.CallAsync("overview", "capture", new JsonObject { ["sessionId"] = id }).WaitAsync(time < each ? time : each, stop.Token);
+                    if (!(answer is JsonObject o && o["saved"] is JsonValue saved && saved.TryGetValue<bool>(out var done) && done))
+                        log($"the last use of {id} was not read before it goes: the host did not save it");
+                }
+                catch (HostServiceException e)
+                {
+                    log($"the last use of {id} was not read before it goes: {e.Message}");
+                }
+                catch (Exception e) when (e is TimeoutException or OperationCanceledException)
+                {
+                    Interlocked.Increment(ref unanswered);
+                    silent |= e is TimeoutException && time >= each;
+                    stop.Cancel();
+                }
+        }
+        await Task.WhenAll(Enumerable.Range(0, CapturesAtOnce).Select(_ => ReadAsync()));
+        if (unanswered + left.Count is > 0 and var unread)
+            log($"the last use of {unread} chat(s) was not read before they go: {(silent ? "the host did not answer" : "the time was up")}");
+    }
+
+    public const int CapturesAtOnce = 4;
+
     sealed class HostOverviewSource(HostConnection connection) : IOverviewSource
     {
+        public int Version => connection.Welcome.Services.GetValueOrDefault("overview");
+
         public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null) =>
             connection.CallAsync("overview", method, parameters ?? new JsonObject());
     }

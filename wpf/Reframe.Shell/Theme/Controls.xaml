@@ -321,6 +321,51 @@
         </ControlTemplate>
       </Setter.Value>
     </Setter>
+    <Style.Triggers>
+      <Trigger Property="Orientation" Value="Horizontal">
+        <Setter Property="Width" Value="Auto" />
+        <Setter Property="MinWidth" Value="0" />
+        <Setter Property="Height" Value="15" />
+        <Setter Property="MinHeight" Value="15" />
+        <Setter Property="Template">
+          <Setter.Value>
+            <ControlTemplate TargetType="ScrollBar">
+              <Grid Background="{TemplateBinding Background}">
+                <Grid.ColumnDefinitions>
+                  <ColumnDefinition Width="15" />
+                  <ColumnDefinition Width="*" />
+                  <ColumnDefinition Width="15" />
+                </Grid.ColumnDefinitions>
+                <RepeatButton Style="{StaticResource ScrollArrow}" Command="ScrollBar.LineLeftCommand" Content="M4,0 L0,3.5 L4,7 Z" />
+                <Track x:Name="PART_Track" Grid.Column="1" IsDirectionReversed="False">
+                  <Track.DecreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageLeftCommand" />
+                  </Track.DecreaseRepeatButton>
+                  <Track.Thumb>
+                    <Thumb>
+                      <Thumb.Template>
+                        <ControlTemplate TargetType="Thumb">
+                          <Border x:Name="Bar" Height="9" CornerRadius="4.5" Background="{StaticResource scrollThumbBrush}" Margin="1,0" />
+                          <ControlTemplate.Triggers>
+                            <Trigger Property="IsMouseOver" Value="True">
+                              <Setter TargetName="Bar" Property="Background" Value="{StaticResource scrollThumbHoverBrush}" />
+                            </Trigger>
+                          </ControlTemplate.Triggers>
+                        </ControlTemplate>
+                      </Thumb.Template>
+                    </Thumb>
+                  </Track.Thumb>
+                  <Track.IncreaseRepeatButton>
+                    <RepeatButton Style="{StaticResource ScrollPage}" Command="ScrollBar.PageRightCommand" />
+                  </Track.IncreaseRepeatButton>
+                </Track>
+                <RepeatButton Grid.Column="2" Style="{StaticResource ScrollArrow}" Command="ScrollBar.LineRightCommand" Content="M0,0 L4,3.5 L0,7 Z" />
+              </Grid>
+            </ControlTemplate>
+          </Setter.Value>
+        </Setter>
+      </Trigger>
+    </Style.Triggers>
   </Style>
 
   <!-- Rows: a ListBox per section for keyboard and UI automation (ListItem), without WPF's selection chrome. -->

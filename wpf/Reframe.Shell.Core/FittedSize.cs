@@ -10,6 +10,9 @@ public sealed class FittedSize
     (uint Rows, uint Columns)? sent, step;
     bool held, known;
 
+    /// <summary>How wide the session's terminal is, or 0 before its snapshot.</summary>
+    public int Columns => known && sent is { } size ? (int)size.Columns : 0;
+
     /// <summary>The size to send now, or null: it is the one sent last, it is a step (<see cref="Hold"/>), or the session's
     /// own size is not known yet: a size sent before its snapshot is shown would be undone in the terminal by the snapshot,
     /// and not in the session. The terminal is fitted once the snapshot is in.</summary>

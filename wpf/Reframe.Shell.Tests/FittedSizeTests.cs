@@ -23,7 +23,9 @@ public class FittedSizeTests
         size.Hold();
         size.Offer(71, 205);
         Assert.Null(size.Release(true));
+        Assert.Equal(0, size.Columns);
         size.Known(32, 120);
+        Assert.Equal(120, size.Columns);
         size.Ignore(() => Assert.Null(size.Offer(32, 120)));
         Assert.Equal((71u, 205u), size.Offer(71, 205));
         Assert.Null(size.Offer(71, 205));
@@ -36,6 +38,7 @@ public class FittedSizeTests
         Assert.Equal((71u, 207u), size.Offer(71, 207));
         Assert.Null(size.Offer(71, 207));
         Assert.Equal((71u, 100u), size.Offer(71, 100));
+        Assert.Equal(100, size.Columns);
     }
 
     /// <summary>A thread shown again whose font was set anew: 205 columns (without the scrollbar's), then 207 again.</summary>

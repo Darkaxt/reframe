@@ -71,16 +71,17 @@ sealed partial class ShellController
     {
         if (releasingOnSend) return;
         releasingOnSend = true;
+        InputGuard.Wrote += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() => TakenOver(id, "the user wrote in its terminal"));
         InputGuard.Sent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            TakenOver(id);
+            TakenOver(id, "the user sent a prompt in it");
             // One that asks something was answered, not prompted.
             if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
         // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
         InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
-            TakenOver(id);
+            TakenOver(id, "the user pressed Enter in it after other keys");
             if (!Writable || !Paused(id)) return;
             var status = StatusOf(id);
             if (status == "busy") SetPaused(id, false, "the user sent a prompt in it");
@@ -89,17 +90,17 @@ sealed partial class ShellController
     }
 
     /// <summary>When the user pressed Enter in each paused thread that was not at work, after keys that do not tell whether
-    /// something was sent: a turn that starts within <see cref="TurnStarts"/> does.</summary>
+    /// something was sent: a turn that starts within <see cref="MaybeSentTurn"/> is taken for theirs. Unlike for the text of a
+    /// prompt (<see cref="InputGuard"/>, where a wrong guess sends what the user did not) this only ends the pause.</summary>
     readonly Dictionary<string, DateTimeOffset> maybeSentAt = [];
-
-    static readonly TimeSpan TurnStarts = TimeSpan.FromSeconds(10);
+    static readonly TimeSpan MaybeSentTurn = TimeSpan.FromSeconds(10);
 
     void PauseStatusChanged(string sessionId)
     {
         var status = StatusOf(sessionId);
         if (status == "waiting") maybeSentAt.Remove(sessionId);
         if (status != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
-        if (DateTimeOffset.Now - at < TurnStarts) SetPaused(sessionId, false, "the user sent a prompt in it");
+        if (DateTimeOffset.Now - at < MaybeSentTurn) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 
     /// <summary>The threads the message would go to: those of <paramref name="scope"/> (null: every session).</summary>
@@ -112,11 +113,12 @@ sealed partial class ShellController
         return Broadcast.Targets(kind, sessions, id => Runs(id) ? StatusOf(id) : "ended", paused);
     }
 
-    /// <summary>Types <paramref name="text"/> into each target (Continue: queued first for each); the number of
-    /// threads it reached.</summary>
-    public async Task<int> BroadcastAsync(string kind, string text, IReadOnlyList<Broadcast.Target> targets)
+    /// <summary>Types <paramref name="text"/> into each target whose prompt is free (Continue: queued first for each). One
+    /// whose prompt holds the user's text gets it as any other message, once that is sent or cleared; Pause only
+    /// marks and interrupts it.</summary>
+    public async Task BroadcastAsync(string kind, string text, IReadOnlyList<Broadcast.Target> targets)
     {
-        if (Connection is not { IsOpen: true, IsObserver: false }) return 0;
+        if (Connection is not { IsOpen: true, IsObserver: false }) return;
         if (kind == Broadcast.Continue)
         {
             foreach (var target in targets)
@@ -124,19 +126,72 @@ sealed partial class ShellController
                 if (target.Quiet) SetPaused(target.SessionId, false, "Continue");
                 else Continue(target.SessionId, text);
             System.Diagnostics.Trace.WriteLine($"broadcast: continue for {targets.Count} threads");
-            return targets.Count;
+            return;
         }
         // Every target is paused before anything is typed: the pause holds whether or not its request goes in.
         if (kind == Broadcast.Pause)
             foreach (var target in targets) SetPaused(target.SessionId, true, "Pause");
         var typed = targets.Where(t => !t.Quiet).ToList();
+        var given = await Task.WhenAll(typed.Select(target => BroadcastToAsync(kind, text, target)));
+        var waits = given.Count(g => g == Typed.Held);
+        var result = Broadcast.Result(kind, given.Count(g => g == Typed.Yes), typed.Count, waits);
+        System.Diagnostics.Trace.WriteLine($"broadcast: {result}{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");
+        if (waits > 0) SetStatus($"{Status} ({result})");
+    }
+
+    async Task<Typed> BroadcastToAsync(string kind, string text, Broadcast.Target target)
+    {
+        var id = target.SessionId;
         // The user's own words: a scheduled run's thread is theirs from now on.
-        if (kind == Broadcast.Custom)
-            foreach (var target in typed) TakenOver(target.SessionId);
-        var sent = await Task.WhenAll(typed.Select(target => TypeIntoAsync(target.SessionId, text, target.Interrupt, queued: false)));
-        var reached = sent.Count(s => s);
-        System.Diagnostics.Trace.WriteLine($"broadcast: {kind} sent to {reached} of {typed.Count} threads{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");
-        return reached + (kind == Broadcast.Pause ? targets.Count - typed.Count : 0);
+        void Mine()
+        {
+            if (kind == Broadcast.Custom) TakenOver(id, "the user sent it a message of their own");
+        }
+        var (hold, why) = await TakePromptAsync(id);
+        // A pause request is no use later: it waits a little for the message being typed in.
+        for (var tries = 0; kind == Broadcast.Pause && why == InputGuard.Blocked.Busy && tries < 120; tries++)
+        {
+            await Task.Delay(250);
+            (hold, why) = await TakePromptAsync(id);
+        }
+        using (hold)
+        {
+            if (hold is not null)
+            {
+                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, writing: Mine,
+                    ready: () => !Quitting && Broadcast.Takes(StatusOf(id)) && (kind != Broadcast.Pause || Paused(id)));
+                if (typed != Typed.Held) return typed;
+            }
+        }
+        if (kind == Broadcast.Pause)
+        {
+            if (hold is null && target.Interrupt && Paused(id) && StatusOf(id) == "busy") await InterruptAsync(id);
+            return Typed.Held;
+        }
+        if (!Runs(id) || !State.Sessions.TryGetValue(id, out var record)) return Typed.No;
+        Mine();
+        QueueNotice(record, text, why == InputGuard.Blocked.Unsent ? "a broadcast; the user is writing in its thread" : "a broadcast; its thread takes nothing now");
+        return Typed.Held;
+    }
+
+    /// <summary>Ctrl+B alone: the command the thread runs goes to the background, and its prompt keeps the user's text.</summary>
+    async Task InterruptAsync(string sessionId)
+    {
+        if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return;
+        var view = connection.CreateView(sessionId);
+        try
+        {
+            await view.OpenAsync();
+            await view.InputAsync(Broadcast.Background);
+        }
+        catch (Exception e)
+        {
+            TaskLog($"broadcast: {sessionId} was not interrupted: {e.Message}");
+        }
+        finally
+        {
+            view.Close();
+        }
     }
 
     /// <summary>Continue for one running paused thread: first in its queue, ahead of what waited for it (its held messages

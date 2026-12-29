@@ -14,7 +14,8 @@ namespace Reframe.Shell;
 /// one row per window: the window's length, a 6 px bar (green, orange from 70 %, red from 90 %), the percentage and
 /// when it resets. Hidden while there is no quota. The rows' tooltips say how much is used, when it resets and as of when.
 /// Under each source, LLM Coordinator's reset and news feed for it (resets.pro): usage items in the accent colour, news
-/// in the warning colour (as its taskbar widget shows them), each opening its page when clicked.
+/// in the warning colour (as its taskbar widget shows them), each opening its page when clicked. One without effect any
+/// more (Quota.Spent) is struck through and muted.
 /// </summary>
 sealed class QuotaPanel : Border
 {
@@ -41,6 +42,7 @@ sealed class QuotaPanel : Border
         var signature = string.Join(";", shown.Select(q => $"{q.Source}@{RelativeTime.Exact(q.At)}:" + string.Join(",", q.Windows.Select(w =>
             $"{w.Id}/{w.Minutes}/{Quota.Percent(w.UsedPercent)}/{(w.ResetsAt is { } at ? Quota.UntilLabel(at, now) + "/" + RelativeTime.Exact(at) : "")}"))))
             + "|" + string.Join(";", feed.Select(f => $"{f.Provider}/{f.News}/{f.Kind}/{f.Title}/{f.Link}/{f.Description}/{RelativeTime.Short(f.PublishedAt, now)}"))
+            + "|" + string.Join(";", shown.SelectMany(q => Items(q).Select(f => Spent(f, q))))
             + "|" + string.Join(";", shown.Select(q => Pending(q) is { } at ? Quota.UntilLabel(at, now) : ""))
             + "|" + string.Join(";", shown.Select(q => Quota.ActiveBoost(Items(q), now) is { } b ? $"{b.Title}/{b.Multiplier}/{Quota.UntilLabel(b.BoostUntil!.Value, now)}" : ""));
         if (signature == shownSignature) return;
@@ -58,11 +60,12 @@ sealed class QuotaPanel : Border
             foreach (var window in quota.Windows) content.Children.Add(Row(quota, window, now));
             if (Quota.ActiveBoost(Items(quota), now) is { } boost) content.Children.Add(BoostRow(boost, now));
             if (Pending(quota) is { } expected) content.Children.Add(PendingRow(expected, now));
-            foreach (var item in Items(quota)) content.Children.Add(FeedRow(item, now));
+            foreach (var item in Items(quota)) content.Children.Add(FeedRow(item, Spent(item, quota), now));
         }
 
         IEnumerable<FeedItem> Items(ProviderQuota quota) => feed.Where(f => Quota.FeedSource(f, shown.Select(q => q.Source)) == quota.Source);
-        double? Pending(ProviderQuota quota) => Quota.PendingReset(Items(quota), now);
+        bool Spent(FeedItem item, ProviderQuota quota) => Quota.Spent(item, Items(quota), quota.Windows, now);
+        double? Pending(ProviderQuota quota) => Quota.PendingReset(Items(quota), quota.Windows, now);
     }
 
     /// <summary>A feed line's mark: a Segoe Fluent glyph a little smaller than the text, then a space.</summary>
@@ -104,18 +107,18 @@ sealed class QuotaPanel : Border
     }
 
     /// <summary>A feed item: its kind's mark (Quota.FeedGlyph), age and title on one line (cut with an ellipsis), the
-    /// whole text in its tooltip.</summary>
-    static TextBlock FeedRow(FeedItem item, double now)
+    /// whole text in its tooltip; struck through and muted once <paramref name="spent"/>.</summary>
+    static TextBlock FeedRow(FeedItem item, bool spent, double now)
     {
         var row = new TextBlock
         {
             Style = (Style)Application.Current.FindResource("Text11"),
-            Foreground = B(item.News ? "warnBrush" : "accentBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 1, 6, 1),
-            ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, RelativeTime.Exact(item.PublishedAt), item.Description ?? "" }.Where(s => s.Length > 0))),
+            Foreground = B(spent ? "mutedBrush" : item.News ? "warnBrush" : "accentBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(6, 1, 6, 1),
+            ToolTip = TasksDialog.Tip(string.Join("\n", new[] { item.Title, spent ? T("quota.spent") : "", RelativeTime.Exact(item.PublishedAt), item.Description ?? "" }.Where(s => s.Length > 0))),
         };
         row.Inlines.Add(Mark(Quota.FeedGlyph(item.Kind)));
-        row.Inlines.Add(new Run($"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}"));
-        AutomationProperties.SetName(row, item.Title);
+        row.Inlines.Add(new Run($"{RelativeTime.Short(item.PublishedAt, now)} · {item.Title}") { TextDecorations = spent ? TextDecorations.Strikethrough : null });
+        AutomationProperties.SetName(row, spent ? $"{item.Title} ({T("quota.spent")})" : item.Title);
         if (item.Link is { } link)
         {
             row.Cursor = System.Windows.Input.Cursors.Hand;
@@ -132,6 +135,33 @@ sealed class QuotaPanel : Border
             };
         }
         return row;
+    }
+
+    /// <summary>--diag-capture: the panel with announcements that still hold and ones that don't (quota.png).</summary>
+    internal static async Task CaptureAsync(string dir)
+    {
+        const double hour = 3_600_000, day = 24 * hour;
+        double now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        static FeedItem Item(string provider, string kind, string title, double at) => new(provider, kind is "changed" or "other", title, null, at, null, kind);
+        var panel = new QuotaPanel { Width = 355, HorizontalAlignment = HorizontalAlignment.Left, VerticalAlignment = VerticalAlignment.Top };
+        var root = new Grid();
+        root.Children.Add(panel);
+        using var popup = DiagCapture.Host(root);
+        panel.Show(
+            [
+                new("claude", [new("seven_day", 10080, 33, now + 5.5 * day)], now),
+                new("codex", [new("codex:10080", 10080, 44, now + 6.3 * day)], now),
+                new("gemini", [new("gemini:300", 300, 23, now + hour), new("gemini:10080", 10080, 14, now + 5.1 * day)], now),
+            ],
+            [
+                Item("claude", "changed", "Claude limits changed", now - 6 * day) with { Multiplier = 2, BoostUntil = now + 6 * day },
+                Item("codex", "reset", "Codex limits reset: today", now - 17 * hour),
+                Item("codex", "announced", "Codex reset announced", now - 40 * hour) with { ExpectedAt = now - 17 * hour },
+                Item("codex", "reset", "Codex limits reset: earlier", now - 2 * day),
+                Item("antigravity", "other", "Holiday Gemini quota reset in Antigravity", now - 4 * day),
+            ], now);
+        await DiagCapture.SettleAsync(panel.Dispatcher, 300);
+        DiagCapture.Save(popup, panel, dir, "quota");
     }
 
     /// <summary>.quota-row: columns 2.2em, 1fr, 3em and auto, 6 apart; padding 2px 6px; 11 px.</summary>

@@ -139,8 +139,8 @@ sealed class HostTerminalConnection : ITerminalConnection
     /// messages wait while the user writes (<see cref="InputGuard"/>).</summary>
     void Send(string data)
     {
-        InputGuard.NoteUser(view.SessionId, data);
-        if (!InputGuard.Defer(view.SessionId, () => view.InputAsync(data))) _ = view.InputAsync(data);
+        var keys = InputGuard.NoteUser(view.SessionId, data, size.Columns);
+        InputGuard.Write(view.SessionId, () => view.InputAsync(data), keys);
     }
 
     /// <summary><see cref="Paste"/>, done once the host has the text (after Reframe's own message, when it waited for it).</summary>
@@ -151,7 +151,7 @@ sealed class HostTerminalConnection : ITerminalConnection
 
     Task SendAsync(string data)
     {
-        InputGuard.NoteUser(view.SessionId, data);
+        var keys = InputGuard.NoteUser(view.SessionId, data, size.Columns);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Write()
         {
@@ -167,7 +167,7 @@ sealed class HostTerminalConnection : ITerminalConnection
                 done.TrySetException(e);
             }
         }
-        if (!InputGuard.Defer(view.SessionId, Write)) _ = Write();
+        InputGuard.Write(view.SessionId, Write, keys);
         return done.Task;
     }
 

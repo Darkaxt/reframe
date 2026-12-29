@@ -136,6 +136,7 @@ public static partial class NewSession
             Name = string.IsNullOrWhiteSpace(request.Name) ? null : request.Name.Trim(),
             OpenedBy = request.OpenedBy,
             RunOf = request.RunOf,
+            RunAt = request.RunOf is null ? null : now,
             Role = request.Role is { } role && StateValues.ThreadRoles.Contains(role) ? role : null,
             Why = string.IsNullOrWhiteSpace(request.Why) ? null : request.Why.Trim(),
             Launch = new LaunchOptions

@@ -76,6 +76,82 @@ public class ShellCoreTests
     }
 
     [Fact]
+    public async Task A_conversations_last_use_is_read_before_it_goes_and_a_failure_is_only_told()
+    {
+        foreach (var (version, answer, most, saved) in new (int, System.Text.Json.Nodes.JsonObject?, TimeSpan, bool)[]
+        {
+            (2, new System.Text.Json.Nodes.JsonObject { ["saved"] = true }, Wait, true),
+            (2, new System.Text.Json.Nodes.JsonObject { ["saved"] = false }, Wait, false),
+            (2, null, TimeSpan.FromMilliseconds(200), false),
+            (1, null, Wait, false),
+            (0, null, Wait, false),
+        })
+        {
+            await using var host = new FakeHost { Overview = version, Captured = answer };
+            await using var connection = await AttachAsync(host);
+            var log = new List<string>();
+            await new HostServices(connection).CaptureUseAsync(["c1"], most, Wait * 6, log.Add);
+            Assert.Equal(saved ? 0 : 1, log.Count);
+            // An older host is not asked.
+            if (version < 2) Assert.Empty(host.Requests);
+            else Assert.Equal("c1", (string?)Assert.Single(host.Requests)["params"]!["sessionId"]);
+        }
+    }
+
+    /// <summary>What a batch told, and how many captures the host was asked for.</summary>
+    static async Task<(List<string> Log, int Asked)> CaptureAsync(FakeHost host, IReadOnlyList<string> ids, TimeSpan each, TimeSpan all)
+    {
+        await using var connection = await AttachAsync(host);
+        var log = new System.Collections.Concurrent.ConcurrentQueue<string>();
+        await new HostServices(connection).CaptureUseAsync(ids, each, all, log.Enqueue);
+        return ([.. log], host.Requests.Count);
+    }
+
+    static List<string> Conversations(int count) => [.. Enumerable.Range(0, count).Select(n => $"c{n}")];
+
+    [Fact]
+    public async Task Many_conversations_are_read_four_at_a_time()
+    {
+        await using var host = new FakeHost { Overview = 2, CaptureTime = TimeSpan.FromMilliseconds(20) };
+        var ids = Conversations(80);
+        Assert.Empty((await CaptureAsync(host, ids, Wait, Wait * 6)).Log);
+        Assert.Equal(4, host.MostCaptures);
+        Assert.Equal(ids.Order(), host.Requests.Select(r => (string)r["params"]!["sessionId"]!).Order());
+        // A host that is slow but answers: until the time for all is up.
+        await using var slow = new FakeHost { Overview = 2, CaptureTime = TimeSpan.FromMilliseconds(100) };
+        var (log, asked) = await CaptureAsync(slow, ids, Wait, TimeSpan.FromMilliseconds(350));
+        Assert.InRange(asked, 4, 40);
+        Assert.EndsWith("the time was up", Assert.Single(log));
+        await using var older = new FakeHost { Overview = 1 };
+        (log, asked) = await CaptureAsync(older, ids, Wait, Wait);
+        Assert.Contains("80 chat(s)", Assert.Single(log));
+        Assert.Equal(0, asked);
+    }
+
+    [Fact]
+    public async Task After_one_capture_without_an_answer_none_is_asked_for_any_more()
+    {
+        var ids = Conversations(24);
+        var each = TimeSpan.FromMilliseconds(400);
+        // It answers nothing: the first four, then the deletion goes on.
+        await using var silent = new FakeHost { Overview = 2, Captured = null };
+        var (log, asked) = await CaptureAsync(silent, ids, each, Wait * 6);
+        Assert.Equal(4, asked);
+        Assert.Equal("the last use of 24 chat(s) was not read before they go: the host did not answer", Assert.Single(log));
+        // One is never answered, the others take a while: what was not begun by then is left.
+        await using var one = new FakeHost { Overview = 2, CaptureTime = TimeSpan.FromMilliseconds(150), Unanswered = "c0" };
+        (log, asked) = await CaptureAsync(one, ids, each, Wait * 6);
+        Assert.InRange(asked, 4, 23);
+        var unread = int.Parse(Assert.Single(log).Split(' ')[4]);
+        Assert.InRange(unread, 24 - asked + 1, 24);
+        // The last one: the others are read.
+        await using var last = new FakeHost { Overview = 2, Unanswered = "c23" };
+        (log, asked) = await CaptureAsync(last, ids, each, Wait * 6);
+        Assert.Equal(24, asked);
+        Assert.StartsWith("the last use of 1 chat(s)", Assert.Single(log));
+    }
+
+    [Fact]
     public async Task Refuses_to_attach_while_reframe_is_attached_unless_taking_over()
     {
         await using var host = new FakeHost();

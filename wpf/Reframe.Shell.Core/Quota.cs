@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Reframe.Shell.Core;
 
@@ -128,13 +129,14 @@ public static class Quota
     }
 
     /// <summary>When the newest announced reset among <paramref name="items"/> (one source's) is expected (ms): while it is
-    /// still ahead and no reset was reported after it was announced; else null.</summary>
-    public static double? PendingReset(IEnumerable<FeedItem> items, double now)
+    /// still ahead and no reset was reported or weekly window started for it after it was announced; else null.</summary>
+    public static double? PendingReset(IEnumerable<FeedItem> items, IEnumerable<QuotaWindow> windows, double now)
     {
         var list = items as IReadOnlyCollection<FeedItem> ?? items.ToList();
         var announced = list.Where(i => i.Kind == "announced").MaxBy(i => i.PublishedAt);
         if (announced?.ExpectedAt is not { } at || at <= now) return null;
-        return list.Any(i => i.Kind == "reset" && i.PublishedAt > announced.PublishedAt) ? null : at;
+        if (AnnouncementArrived(announced, windows, now)) return null;
+        return list.Any(i => IsPublishedReset(i, now) && i.PublishedAt > announced.PublishedAt) ? null : at;
     }
 
     /// <summary>A feed item's mark in Segoe Fluent Icons by its kind: Megaphone for an announced reset, Refresh for a reset,
@@ -151,6 +153,46 @@ public static class Quota
     /// (ms): its item; one without an end is not shown as running.</summary>
     public static FeedItem? ActiveBoost(IEnumerable<FeedItem> items, double now) =>
         items.Where(i => i.Multiplier is > 1 && i.BoostUntil > now && i.PublishedAt <= now).MaxBy(i => i.PublishedAt);
+
+    /// <summary>The length of the weekly window (minutes): the one resets renew.</summary>
+    const double WeekMinutes = 10080;
+    const double DayMs = 24 * 60 * 60_000d;
+    const double EarlyResetMarginMs = 2 * 60 * 60_000d;
+
+    /// <summary>Whether an announced reset already arrived: the provider's weekly window started after the announcement
+    /// was published, at or before <paramref name="now"/>, and no earlier than 2 hours before its expected time.</summary>
+    static bool AnnouncementArrived(FeedItem announced, IEnumerable<QuotaWindow> windows, double now)
+    {
+        if (announced.ExpectedAt is not { } expected) return false;
+        var earliest = expected - EarlyResetMarginMs;
+        return windows.Any(w => w.Minutes == WeekMinutes
+            && StartedAt(w, now) is { } start && start > announced.PublishedAt && start >= earliest);
+    }
+
+    /// <summary>When the weekly window started, from its reset; null when that is still to come (the reset is more than a week
+    /// away, as after a clock change): nothing began yet.</summary>
+    static double? StartedAt(QuotaWindow window, double now) =>
+        window.ResetsAt - WeekMinutes * 60_000 is { } start && start <= now ? start : null;
+
+    /// <summary>Whether <paramref name="item"/>, one of <paramref name="items"/> (its source's), has no effect any more at
+    /// <paramref name="now"/> (ms): a boost that ended; an announced reset whose time passed or that was followed by a
+    /// reset; a reset followed by another, or whose weekly quota has been renewed since. A weekly window opens at the
+    /// first use after a reset, so only one opened more than a day later counts as the next one. Any other news stays.</summary>
+    public static bool Spent(FeedItem item, IEnumerable<FeedItem> items, IEnumerable<QuotaWindow> windows, double now)
+    {
+        if (item.BoostUntil is { } until) return until <= now;
+        var replaced = items.Any(i => IsPublishedReset(i, now) && i.PublishedAt > item.PublishedAt);
+        if (item.Kind == "announced") return replaced || item.ExpectedAt <= now || AnnouncementArrived(item, windows, now);
+        if (!IsPublishedReset(item, now)) return false;
+        return replaced || now - item.PublishedAt >= WeekMinutes * 60_000
+            || windows.Any(w => w.Minutes == WeekMinutes && StartedAt(w, now) > item.PublishedAt + DayMs);
+    }
+
+    // A provider's own reset may be classed as other news ("Holiday Gemini quota reset in Antigravity").
+    static bool IsPublishedReset(FeedItem item, double now) =>
+        item.PublishedAt <= now && (item.Kind == "reset" || (item.Kind == "other" && ResetWord.IsMatch(item.Title)));
+
+    static readonly Regex ResetWord = new(@"\breset\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     /// <summary>"2", "1.5": a multiplier as the boost line shows it.</summary>
     public static string Factor(double multiplier) => multiplier.ToString("0.##", CultureInfo.InvariantCulture);

@@ -126,7 +126,7 @@ sealed partial class ShellController
     {
         endedAt[id] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         // A new process starts with an empty prompt, and with its launch model and effort until it reports.
-        if (InputGuard.LastUserKey(id) is not null) TakenOver(id);
+        if (InputGuard.UserWrote(id)) TakenOver(id, "the user wrote in its terminal");
         InputGuard.Forget(id);
         modelsInUse.Remove(id);
         HostSessions.Remove(id);

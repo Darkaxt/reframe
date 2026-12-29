@@ -182,9 +182,17 @@ public partial class MainWindow
     }
 
     /// <summary>retireChats: one confirmation for the chats; one prepare and one retire job; a chat that started
-    /// meanwhile is skipped. A chat without Claude history only loses Reframe's entry (delete).</summary>
-    async Task<List<ChatBatchEntry>> RetireChatsAsync(IReadOnlyList<ChatTarget> targets, string operation, RetireDialog? ui = null, bool preConfirmed = false)
+    /// meanwhile is skipped, and one that <paramref name="stays"/> gives a reason for. A chat without Claude history only
+    /// loses Reframe's entry (delete).</summary>
+    async Task<List<ChatBatchEntry>> RetireChatsAsync(IReadOnlyList<ChatTarget> targets, string operation, RetireDialog? ui = null, bool preConfirmed = false,
+        Func<SessionRecord, string?>? stays = null)
     {
+        // Right before each change, with nothing awaited between.
+        void AssertGoes(SessionRecord record)
+        {
+            AssertStillInactive(record);
+            if (stays?.Invoke(record) is { } why) throw new HistoryError($"Kept: {why}.");
+        }
         var results = new List<ChatBatchEntry>();
         void Skip(ChatTarget t, string detail, string status = "skipped") => results.Add(new(t.Key, LabelOfRecord(t.Record), status, detail));
         var locked = new List<ChatTarget>();
@@ -239,12 +247,16 @@ public partial class MainWindow
             }
             ui?.Phase($"{(operation == "archive" ? "Archiving" : "Deleting")} {(confirmed.Count == 1 ? $"“{LabelOfRecord(confirmed[0].Record)}”" : $"{confirmed.Count} chats")}…"
                 + (operation == "archive" ? " Each chat gets a verified ZIP first." : ""));
+            // The chats' last use goes into the quota's record before their files are gone.
+            if (services is { } host)
+                await host.CaptureUseAsync(confirmed.Select(t => t.Record.ClaudeSessionId), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(60),
+                    line => System.Diagnostics.Trace.WriteLine($"history: {line}"));
             var changed = false;
             foreach (var target in recordOnly)
             {
                 try
                 {
-                    AssertStillInactive(target.Record);
+                    AssertGoes(target.Record);
                     if (ChatHistory.HasClaudeHistory(home, target.Record.ClaudeSessionId))
                         throw new HistoryError("Claude history appeared since the confirmation; nothing was deleted.");
                     // A Gemini thread's conversation is agy's: its files go with it, unless another entry still uses it.
@@ -268,7 +280,7 @@ public partial class MainWindow
             {
                 try
                 {
-                    AssertStillInactive(target.Record);
+                    AssertGoes(target.Record);
                     jobs.Add(ChatHistory.RetireJob(prepared[target.Record.ClaudeSessionId], operation, target.Record, LabelOfRecord(target.Record)));
                     jobTargets.Add(target);
                 }
@@ -316,7 +328,7 @@ public partial class MainWindow
 
     /// <summary>runChatBatch: each distinct chat checked, then archived/deleted together or its route changed; the
     /// report shows progress and the outcome of each.</summary>
-    async Task RunChatBatchAsync(IReadOnlyList<ListItemRef> items, string operation, string? provider = null, string? model = null, bool preConfirmed = false, bool quiet = false, string? effort = null)
+    async Task RunChatBatchAsync(IReadOnlyList<ListItemRef> items, string operation, string? provider = null, string? model = null, bool preConfirmed = false, bool quiet = false, string? effort = null, Func<SessionRecord, string?>? stays = null)
     {
         if (shell.ChatBatchRunning || shell.Quitting) throw new HistoryError("Another batch or shutdown is already running.");
         shell.ChatBatchRunning = true;
@@ -348,7 +360,7 @@ public partial class MainWindow
             }
             if (operation is "archive" or "delete")
             {
-                if (targets.Count > 0) results.AddRange(await RetireChatsAsync([.. targets.Select(t => t.Target)], operation, dialog, preConfirmed));
+                if (targets.Count > 0) results.AddRange(await RetireChatsAsync([.. targets.Select(t => t.Target)], operation, dialog, preConfirmed, stays));
                 return;
             }
             foreach (var (item, target) in targets)
@@ -474,25 +486,29 @@ public partial class MainWindow
     /// user confirms first unless the asker opened this thread (it owns it).</summary>
     public void RetireThreads(IReadOnlyList<string> sessionIds, string operation, bool confirmed)
     {
-        var items = sessionIds.Select(id => new ListItemRef(ListItemKind.App, id)).ToList();
-        _ = confirmed ? RetireQuietlyAsync(items, operation) : Report(RunChatBatchAsync(items, operation));
+        IReadOnlyList<ListItemRef> items = AppItems(sessionIds);
+        _ = confirmed ? RetireQuietlyAsync(sessionIds, operation) : Report(RunChatBatchAsync(items, operation));
     }
 
     /// <summary>A thread retires a thread it opened itself: no popup, whatever the outcome (the user did not ask for it, and
     /// a thread that closes many at once must not stack dialogs). It waits its turn behind a running batch and logs a
-    /// failure instead.</summary>
-    async Task RetireQuietlyAsync(IReadOnlyList<ListItemRef> items, string operation)
+    /// failure instead. <paramref name="stays"/> (Reframe's own clean-up): why a thread is kept after all, asked just before
+    /// the change.</summary>
+    public async Task RetireQuietlyAsync(IReadOnlyList<string> sessionIds, string operation, Func<SessionRecord, string?>? stays = null)
     {
+        var items = AppItems(sessionIds);
         try
         {
             for (var waited = 0; shell.ChatBatchRunning && waited < 600; waited++) await Task.Delay(500);
-            await RunChatBatchAsync(items, operation, preConfirmed: true, quiet: true);
+            await RunChatBatchAsync(items, operation, preConfirmed: true, quiet: true, stays: stays);
         }
         catch (Exception e) when (e is HistoryError or HostServiceException)
         {
             System.Diagnostics.Trace.WriteLine($"tasks: close {operation} of {items.Count} thread(s) failed: {e.Message}");
         }
     }
+
+    static List<ListItemRef> AppItems(IReadOnlyList<string> sessionIds) => [.. sessionIds.Select(id => new ListItemRef(ListItemKind.App, id))];
 
     async Task Report(Task work)
     {

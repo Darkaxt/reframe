@@ -277,49 +277,6 @@ sealed partial class ShellController
         }
     }
 
-    readonly HashSet<string> runThreadsDeleted = [];
-
-    /// <summary>The user wrote in the thread: one a scheduled run started is theirs from now on, across restarts too.</summary>
-    void TakenOver(string sessionId)
-    {
-        if (!Writable || !State.Sessions.TryGetValue(sessionId, out var record) || record.RunOf is null) return;
-        TaskLog($"{sessionId}: the user wrote in the thread of a scheduled run: it stays");
-        record.RunOf = null;
-        Save();
-    }
-
-    /// <summary>A new_chat run's thread is deleted once it has ended (after its run, or by itself): its report went to the
-    /// task's thread with message_thread, so nothing is left in it. Not one the user wrote in, renamed or is looking at,
-    /// one starting, failed to start (its tile says why) or about to be resumed; messages held for it are dropped.</summary>
-    void DeleteFinishedRuns()
-    {
-        // Behind another batch it would wait on this look at them: a later sweep looks anew.
-        if (Quitting || Fixture is not null || !Writable || ChatBatchRunning) return;
-        if (State.Windows.FirstOrDefault() is not { } home || windows.GetValueOrDefault(home.Id) is not { } shown) return;
-        var waiting = pendingRuns.Values.Select(r => r.Task.TargetThreadId).ToHashSet();
-        var done = State.Sessions.Values.Where(r => !runThreadsDeleted.Contains(r.Id) && ScheduledTasks.IsRunThread(r, tasks)
-            && !Runs(r.Id) && !startsPending.Contains(r.Id) && !startErrors.ContainsKey(r.Id) && !waiting.Contains(r.Id)
-            && !taskActive.ContainsKey(r.Id) && InputGuard.LastUserKey(r.Id) is null && !chatSentAt.ContainsKey(r.Id) && !Drafts.Holds(r.Id)
-            && !windows.Values.Any(w => w.IsIn(r.Id))).Select(r => r.Id).ToList();
-        if (done.Count == 0) return;
-        foreach (var id in done)
-        {
-            runThreadsDeleted.Add(id);
-            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id);
-            if (HeldMessages.TakeFor(Held, id).Count is > 0 and var dropped)
-            {
-                SaveHeld();
-                TaskLog($"wake: {dropped} held message(s) for the finished run thread {id} dropped");
-            }
-            TaskLog($"deleting {id}: its scheduled run is over");
-            // A durable cron job it made (a watchdog) would outlive it and fire in the folder's other threads.
-            if (State.Sessions.TryGetValue(id, out var run) && run.Launch.Provider != "gemini" && WslPaths.Parse(run.Cwd, WslShare) is null
-                && File.Exists(Path.Combine(run.Cwd, ".claude", "scheduled_tasks.json")))
-                RemoveOrphanCronJobs(run.Cwd, id);
-        }
-        shown.RetireThreads(done, "delete", confirmed: true);
-    }
-
     /// <summary>When each session's Claude exited while the shell ran (ms since the epoch); a session found ended
     /// counts from its last use.</summary>
     readonly Dictionary<string, long> endedAt = [];
@@ -846,22 +803,21 @@ sealed partial class ShellController
     }
 
     /// <summary>Types the text into the thread (a bracketed paste, then Enter a moment later), through a view of its own.
-    /// Reframe's own messages (queued) wait in the thread's queue while the user writes in it; the user's own (a
-    /// broadcast, the chat view's) do not.</summary>
-    async Task<bool> TypeIntoAsync(string sessionId, string text, bool interrupt = false, bool queued = true) =>
-        await TypeInAsync(sessionId, text, interrupt, queued) != Typed.No;
+    /// It waits in the thread's queue while the user writes in it.</summary>
+    async Task<bool> TypeIntoAsync(string sessionId, string text) => await TypeInAsync(sessionId, text) != Typed.No;
 
     /// <summary>What became of a message for a thread: typed in, not typed, or not written and waiting (in the thread's
     /// queue as a notice; with <c>requeue</c> false, the caller keeps it).</summary>
     enum Typed { No, Yes, Held }
 
     /// <summary><see cref="TypeIntoAsync"/>, telling a message held back by a pause from one typed in. Reframe's own
-    /// (queued) messages for a paused thread wait in its queue, checked again once it is their turn to type (the
+    /// messages for a paused thread wait in its queue, checked again once it is their turn to type (the
     /// thread may have been paused while they waited); /goal waits for Continue (not given), other slash commands such as
-    /// /model or /rename go in (they start no turn); a Gemini thread's starting message too.</summary>
-    async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, bool queued = true, bool requeue = true,
+    /// /model or /rename go in; a Gemini thread's starting message too. A broadcast has <paramref name="taken"/> the prompt.</summary>
+    async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, IDisposable? taken = null, bool requeue = true,
         bool continues = false, Func<bool>? ready = null, Action? writing = null)
     {
+        var queued = taken is null;
         // Not written, for certain: a queued batch (requeue false) stays in the queue.
         var notWritten = requeue ? Typed.No : Typed.Held;
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
@@ -877,7 +833,7 @@ sealed partial class ShellController
         }
         if (queued && InputGuard.UserOwns(sessionId)) TaskLog($"typing into {sessionId} waits: the user is writing in it");
         // The user's own typing into this thread waits until the message is in.
-        using var hold = queued ? await InputGuard.TakeAsync(sessionId) : InputGuard.Hold(sessionId);
+        using var hold = queued ? await InputGuard.TakeAsync(sessionId) : null;
         if (!connection.IsOpen || !Runs(sessionId)) return notWritten;
         var view = connection.CreateView(sessionId);
         var beforeEnter = false;
@@ -886,6 +842,7 @@ sealed partial class ShellController
             await view.OpenAsync();
             // The last check, with nothing awaited between it and the writing.
             if (queued && LastCheck(sessionId, text, requeue, continues, ready) is { } late) return late;
+            if (!queued && ready?.Invoke() == false) return Typed.Held;
             writing?.Invoke();
             writesBeforeEnter++;
             beforeEnter = true;
@@ -899,8 +856,8 @@ sealed partial class ShellController
             // prompt waits (an Enter on an empty prompt does nothing). A slash command (/rename, /model) runs in Claude
             // Code itself and never turns the thread busy: it is not waited for.
             var idle = StatusOf(sessionId) == "idle" && !text.StartsWith('/');
-            var taken = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            if (idle) submitWaits[sessionId] = taken;
+            var turned = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            if (idle) submitWaits[sessionId] = turned;
             await view.InputAsync("\u001b[200~" + text + "\u001b[201~");
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
             await view.InputAsync("\r");
@@ -911,7 +868,7 @@ sealed partial class ShellController
             if (!idle) return Typed.Yes;
             for (var attempt = 1; ; attempt++)
             {
-                if (await System.Threading.Tasks.Task.WhenAny(taken.Task, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(5))) == taken.Task)
+                if (await System.Threading.Tasks.Task.WhenAny(turned.Task, System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(5))) == turned.Task)
                 {
                     if (attempt > 1) TaskLog($"typing into {sessionId}: taken after Enter number {attempt} ({text.Length} characters)");
                     return Typed.Yes;
@@ -919,7 +876,7 @@ sealed partial class ShellController
                 if (attempt == 4 || !Runs(sessionId)) break;
                 await view.InputAsync("\r");
             }
-            if (submitWaits.GetValueOrDefault(sessionId) == taken) submitWaits.Remove(sessionId);
+            if (submitWaits.GetValueOrDefault(sessionId) == turned) submitWaits.Remove(sessionId);
             TaskLog($"typing into {sessionId}: the prompt was not taken ({text.Length} characters; still {StatusOf(sessionId)} after 4 Enters)");
             return Typed.No;
         }
@@ -963,7 +920,7 @@ sealed partial class ShellController
     void KeepUnsentDrafts()
     {
         if (Fixture is not null || !Writable) return;
-        var kept = InputGuard.Unsent().Where(HostSessions.ContainsKey).Select(id => new UnsentDrafts.Entry(id, HostSessions[id].Pid))
+        var kept = InputGuard.Unsent().Where(HostSessions.ContainsKey).Select(id => new UnsentDrafts.Entry(id, HostSessions[id].Pid, InputGuard.UserWrote(id)))
             .Where(e => e.Pid > 0).ToList();
         try
         {
@@ -984,7 +941,7 @@ sealed partial class ShellController
         foreach (var entry in UnsentDrafts.Read(UnsentDraftsFile))
             if (HostSessions.TryGetValue(entry.SessionId, out var hosted) && hosted.Pid == entry.Pid && hosted.ExitCode is null)
             {
-                InputGuard.Restore(entry.SessionId);
+                InputGuard.Restore(entry.SessionId, entry.Wrote);
                 TaskLog($"start: {entry.SessionId} still holds the user's unsent prompt; messages for it wait until it is sent or cleared");
             }
     }

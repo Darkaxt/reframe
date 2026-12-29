@@ -38,6 +38,9 @@ public sealed partial class ChatDrafts
     /// <summary>A thread's draft changed; the source is what changed it (a box does not need its own edits back).</summary>
     public event Action<string, object?>? Changed;
 
+    /// <summary>You wrote or put a text of yours in a thread's box, or took one out: at every edit. Not a message only recalled.</summary>
+    public event Action<string>? Wrote;
+
     /// <summary>Something waits to be written (<see cref="NextWrite"/>).</summary>
     public event Action? Touched;
 
@@ -164,8 +167,10 @@ public sealed partial class ChatDrafts
             }
             return;
         }
-        Mine(id).Write(text, caret);
+        var (mine, had) = (Mine(id), draft.Unsent);
+        mine.Write(text, caret);
         Told(id, source);
+        if (had || mine.Unsent) Wrote?.Invoke(id);
     }
 
     /// <summary>Files whose paths were just put in the text by a button, a paste or a drop.</summary>
@@ -204,11 +209,15 @@ public sealed partial class ChatDrafts
     public bool Down(string id, IReadOnlyList<SentMessage> sent, string conversation = "") => Step(id, conversation, d => d.Down(sent));
 
     /// <summary>Puts a text in the box (<see cref="ChatDraft.Put"/>).</summary>
-    public void Put(string id, string text, IReadOnlyList<SentMessage>? sent = null, bool mine = false, string conversation = "") => Step(id, conversation, d =>
+    public void Put(string id, string text, IReadOnlyList<SentMessage>? sent = null, bool mine = false, string conversation = "")
     {
-        d.Put(text, mine, sent ?? []);
-        return true;
-    });
+        Step(id, conversation, d =>
+        {
+            d.Put(text, mine, sent ?? []);
+            return true;
+        });
+        if (Of(id).Unsent) Wrote?.Invoke(id);
+    }
 
     // ---------- sending ----------
 

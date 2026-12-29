@@ -11,6 +11,9 @@ namespace Reframe.Shell.Core;
 /// for <c>--diag-capture</c>, a fixture holding answers of the same shape.</summary>
 public interface IOverviewSource
 {
+    /// <summary>The advertised <c>overview</c> service version (2+ supports <c>usage</c>).</summary>
+    int Version => 2;
+
     Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null);
 }
 
@@ -277,18 +280,21 @@ public sealed class FixtureOverviewSource(JsonObject fixture, DateOnly today) : 
 {
     /// <summary>Which status the source answers: "indexing" (fixture.statusIndexing) or the complete one.</summary>
     public bool Indexing { get; set; }
+    /// <summary>When true, <c>usage</c> omits the weekly window and cell percentages (U10/U16 capture).</summary>
+    public bool UsageNoReading { get; set; }
 
     /// <summary>The answer as the connection would give it: parsed from its JSON text (numbers read as on the wire).</summary>
     public Task<JsonNode?> CallAsync(string method, JsonObject? parameters = null) =>
-        Task.FromResult(Answer(method) is { } answer ? JsonNode.Parse(answer.ToJsonString()) : null);
+        Task.FromResult(Answer(method, parameters) is { } answer ? JsonNode.Parse(answer.ToJsonString()) : null);
 
-    JsonNode? Answer(string method) => method switch
+    JsonNode? Answer(string method, JsonObject? parameters) => method switch
     {
         "status" => Indexing ? fixture["statusIndexing"] : fixture["status"],
         "summary" => Summary(),
         "threads" => Threads(),
         "breakdown" => fixture["breakdown"],
         "timeline" => Timeline(),
+        "usage" => Usage((int?)parameters?["hours"] ?? 24),
         _ => null,
     };
 
@@ -353,5 +359,90 @@ public sealed class FixtureOverviewSource(JsonObject fixture, DateOnly today) : 
             months.Add(item);
         }
         return new JsonObject { ["months"] = months };
+    }
+
+    JsonObject Usage(int hours)
+    {
+        hours = Math.Clamp(hours, 1, 840);
+        var to = new DateTimeOffset(today.ToDateTime(new TimeOnly(18, 0)), TimeSpan.Zero).ToUnixTimeSeconds();
+        var from = to - hours * 3600L;
+        var seed = (int?)fixture["seed"] ?? 7;
+        var random = new Random(seed + 99);
+        var providers = new JsonArray();
+        foreach (var p in fixture["usage"]?["providers"]?.AsArray() ?? [])
+        {
+            if (p is null) continue;
+            var id = (string?)p["id"] ?? "claude";
+            var threads = new JsonObject();
+            var threadKeys = new List<(string Key, string[] Models)>();
+            foreach (var t in p["threads"]?.AsArray() ?? [])
+            {
+                if (t is null) continue;
+                var key = (string?)t["key"] ?? "";
+                threads[key] = new JsonObject
+                {
+                    ["name"] = t["name"]?.DeepClone(),
+                    ["sessionId"] = t["sessionId"]?.DeepClone(),
+                    ["gone"] = (bool?)t["gone"] ?? false,
+                };
+                var models = (t["models"]?.AsArray() ?? []).Select(m => (string?)m ?? "unknown").ToArray();
+                threadKeys.Add((key, models.Length > 0 ? models : ["unknown"]));
+            }
+            var resetOffset = (int?)p["resetHoursAgo"];
+            var resets = new JsonArray();
+            if (resetOffset is { } r && r > 0 && r < hours)
+                resets.Add(to - r * 3600L + 1200);
+            var cells = new JsonArray();
+            double totalUnits = 0;
+            var rawCells = new List<(long Hour, string Thread, string Model, long Req, long Inp, long Cac, long Wri, long Out, double Units)>();
+            for (var h = from; h < to; h += 3600)
+            {
+                for (var ti = 0; ti < threadKeys.Count; ti++)
+                {
+                    var weight = 1.0 / (ti + 1);
+                    if (random.NextDouble() > 0.35 * weight + 0.08) continue;
+                    var (key, models) = threadKeys[ti];
+                    var model = models[random.Next(models.Length)];
+                    var req = 1 + random.Next((int)(18 * weight) + 2);
+                    var inp = req * (400 + random.Next(900));
+                    var cac = req * (4000 + random.Next(12000));
+                    var wri = req * (300 + random.Next(1000));
+                    var outp = req * (200 + random.Next(600));
+                    var units = req * (0.6 + random.NextDouble() * 1.4) * (1.2 - 0.05 * ti);
+                    totalUnits += units;
+                    rawCells.Add((h, key, model, req, inp, cac, wri, outp, units));
+                }
+            }
+            var used = (double?)p["windowUsed"] ?? 42.0;
+            foreach (var c in rawCells)
+            {
+                // Leave the oldest 12 hours of a 7-day capture without a reading so partial totals ("≥31%") are exercised.
+                var missingEarly = hours > 24 && c.Hour < from + 12 * 3600L;
+                var pct = !UsageNoReading && !missingEarly && totalUnits > 0 ? Math.Round(used * c.Units / totalUnits, 3) : (double?)null;
+                cells.Add(new JsonObject
+                {
+                    ["hour"] = c.Hour, ["thread"] = c.Thread, ["model"] = c.Model,
+                    ["requests"] = c.Req, ["input"] = c.Inp, ["cached"] = c.Cac,
+                    ["written"] = c.Wri, ["output"] = c.Out, ["units"] = Math.Round(c.Units, 3),
+                    ["percent"] = pct,
+                });
+            }
+            var win = UsageNoReading ? null : new JsonObject
+            {
+                ["start"] = to - 110 * 3600L, ["reset"] = to + 58 * 3600L, ["used"] = used, ["at"] = to - 600,
+            };
+            providers.Add(new JsonObject
+            {
+                ["id"] = id, ["window"] = win, ["resets"] = resets,
+                ["unknownModels"] = p["unknownModels"]?.DeepClone() ?? new JsonArray(),
+                ["threads"] = threads, ["cells"] = cells,
+            });
+        }
+        return new JsonObject
+        {
+            ["from"] = from, ["to"] = to, ["filling"] = Indexing, ["updatedAt"] = to - 600,
+            ["missing"] = fixture["usage"]?["missing"]?.DeepClone() ?? new JsonArray(),
+            ["providers"] = providers,
+        };
     }
 }

@@ -16,6 +16,7 @@ use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::ptr;
 use std::sync::{Mutex, OnceLock};
 
+pub mod sqlite;
 mod usage;
 pub use usage::{GpuCounters, JobUsage, ProcessUsage};
 
@@ -25,6 +26,7 @@ use windows_sys::Win32::Foundation::{
     CloseHandle, GetLastError, ERROR_ACCESS_DENIED, FILETIME, HANDLE, HMODULE, INVALID_HANDLE_VALUE, SYSTEMTIME,
     UNICODE_STRING, WAIT_OBJECT_0,
 };
+use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
 use windows_sys::Win32::System::Console::{ClosePseudoConsole, CreatePseudoConsole, ResizePseudoConsole, COORD, HPCON};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W, TH32CS_SNAPPROCESS,
@@ -571,5 +573,48 @@ pub fn local_offset_minutes(utc_ms: i64) -> Option<i32> {
         }
         let local_ticks = (u64::from(local_file.dwHighDateTime) << 32) | u64::from(local_file.dwLowDateTime);
         Some(((local_ticks as i64 - ticks as i64) / 600_000_000) as i32)
+    }
+}
+
+/// Windows file identity `(volume_serial, file_index)` for an already-open file handle, or `(0, 0)` if unavailable.
+/// Distinguishes a file replaced by rename or recreate at the same path from an in-place append (#879).
+pub fn file_identity(file: &File) -> (u32, u64) {
+    // SAFETY: BY_HANDLE_FILE_INFORMATION is plain data; all zeroes is a valid value.
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    // SAFETY: `file` stays open for the duration of this call; `info` is a valid out pointer.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) } == 0 {
+        return (0, 0);
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    (info.dwVolumeSerialNumber, index)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_identity_stable_for_same_file_and_changes_on_rename_replace() {
+        let dir = std::env::temp_dir().join(format!("reframe-conpty-fid-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("target.jsonl");
+        let tmp = dir.join("replacement.jsonl");
+        std::fs::write(&path, "first\n").unwrap();
+
+        let id1 = file_identity(&File::open(&path).unwrap());
+        let id2 = file_identity(&File::open(&path).unwrap());
+        assert_ne!(id1.0, 0);
+        assert_ne!(id1.1, 0);
+        assert_eq!(id1, id2);
+
+        std::fs::write(&tmp, "second\n").unwrap();
+        std::fs::rename(&tmp, &path).unwrap();
+        let id3 = file_identity(&File::open(&path).unwrap());
+        assert_ne!(id3.0, 0);
+        assert_ne!(id3.1, 0);
+        assert_ne!(id1, id3);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

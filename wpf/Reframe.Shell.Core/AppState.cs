@@ -121,8 +121,11 @@ public sealed class SessionRecord : StateObject
     /// <summary>The id of the thread that opened this one (its open_thread tool), or null; that thread owns it (it may delete it).</summary>
     public string? OpenedBy { get; set; }
     /// <summary>The new_chat task that started it for one run: it is deleted after that run (<see cref="ScheduledTasks.IsRunThread"/>).
-    /// Null for any other thread, and from when the user writes in it: it is theirs then, and stays.</summary>
+    /// Null for any other thread, and from when the user writes in it or it is renamed: it is theirs then, and stays.</summary>
     public string? RunOf { get; set; }
+    /// <summary>When it was made for that run (ms since the epoch): its name does not tell then whether it is a run's. Null in a
+    /// record from before this was kept.</summary>
+    public double? RunAt { get; set; }
     /// <summary>When "End idle threads after" ended it (ms since the epoch), until it starts again: a start of Reframe
     /// does not resume it.</summary>
     public double? IdleEndedAt { get; set; }

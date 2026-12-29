@@ -36,6 +36,7 @@ sealed partial class ShellController
                 }, Ui);
                 draftTimer.Start();
             };
+            drafts.Wrote += id => TakenOver(id, "the user wrote in its chat view");
             drafts.Changed += (id, _) =>
             {
                 if (Drafts.Marked(id) ? marked.Add(id) : marked.Remove(id)) ListChanged();
@@ -119,16 +120,25 @@ sealed partial class ShellController
         };
     }
 
+    /// <summary>Takes the session's prompt for a message of yours, or tells why not: it holds a text you have not sent, or another
+    /// message is being typed in. At once, but for a prompt the keys say holds something and its screen shows empty: that is
+    /// looked at again <see cref="InputGuard.LookAgain"/> later, and not before your last key is drawn (<see cref="PromptSettled"/>).</summary>
+    async Task<(IDisposable? Hold, InputGuard.Blocked Why)> TakePromptAsync(string sessionId)
+    {
+        var hold = InputGuard.TakeNow(sessionId, out var why);
+        // The keys can say so of an empty prompt: its screen decides.
+        if (why == InputGuard.Blocked.Unsent && State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider != "gemini"
+            && await InputGuard.FreeIfEmptyAsync(sessionId, PromptIsEmptyAsync, PromptSettled)) hold = InputGuard.TakeNow(sessionId, out why);
+        return (hold, why);
+    }
+
     /// <summary>Types your message into the session through a view of its own: one paste, then Enter exactly once. Nothing is written
     /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.
     /// A message whose Enter may be missing can be in the prompt: nothing else is written there until it is sent, cleared or seen gone.</summary>
     async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string waiting, string text)
     {
         if (TakesNoMessage(sessionId) is { } early) return (SendOutcome.NotWritten, early);
-        var hold = InputGuard.TakeNow(sessionId, out var why);
-        // The keys can say so of an empty prompt: its screen decides.
-        if (why == InputGuard.Blocked.Unsent && State.Sessions[sessionId].Launch.Provider != "gemini" && InputGuard.LastUserKey(sessionId) is { } key
-            && await PromptIsEmptyAsync(sessionId) && InputGuard.ReleaseDraft(sessionId, key)) hold = InputGuard.TakeNow(sessionId, out why);
+        var (hold, why) = await TakePromptAsync(sessionId);
         if (hold is null)
             return (SendOutcome.NotWritten, why == InputGuard.Blocked.Busy ? "Reframe is typing another message into the session. Try again in a moment."
                 : "The session's terminal holds a text that you have not sent. Send it there or clear it (Ctrl+U), then try again.");
@@ -143,7 +153,7 @@ sealed partial class ShellController
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
                 chatSentAt[sessionId] = DateTimeOffset.Now;
-                TakenOver(sessionId);
+                TakenOver(sessionId, "the user wrote to it in the chat view");
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
                 writesBeforeEnter++;
                 began = true;

@@ -41,6 +41,12 @@ const CLAUDE_INBOX: &str = "claude-statusline.json";
 const ANTIGRAVITY_INBOX: &str = "antigravity-statusline.json";
 /// Larger inbox files or answer lines are refused.
 const MAX_INPUT: u64 = 4 * 1024 * 1024;
+/// How long quota change readings are kept (U7: 35 days).
+const HISTORY_SECONDS: f64 = 35.0 * 86_400.0;
+/// A reset time moving forward (or backward) by more than this counts as a different window (U7).
+const RESET_JUMP_SECONDS: f64 = 3600.0;
+/// Minimum drop (in percentage points) required alongside falling below half to count as a reset (U7).
+const RESET_MIN_DROP: f64 = 2.0;
 /// How long a writer waits for the store's lock.
 const LOCK_WAIT: Duration = Duration::from_secs(2);
 /// How long a caller waits for another's Codex read: its whole deadline and more.
@@ -167,20 +173,116 @@ fn provider<'a>(store: &'a mut Value, id: &str) -> &'a mut Map<String, Value> {
     providers[id].as_object_mut().expect("an object")
 }
 
+/// One recorded reading of a quota window (U7).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct QuotaSample {
+    pub at: f64,
+    pub used: f64,
+    pub reset: f64,
+}
+
+/// Whether `candidate_reset` belongs to an earlier window than `known_reset` (more than an hour before it, U7).
+pub fn is_earlier_window(known_reset: f64, candidate_reset: f64) -> bool {
+    candidate_reset < known_reset - RESET_JUMP_SECONDS
+}
+
+/// Whether `next` starts a new window after `prev` (U7): a reset time more than an hour later (only when the use
+/// before it was above 0, so a rolling reset on an unused window is no reset), or a use that fell by 2 points or
+/// more to less than half (idle threads repeat old readings, so a small fall is no reset).
+pub fn is_reset(prev: &QuotaSample, next: &QuotaSample) -> bool {
+    (prev.used > 0.0 && next.reset - prev.reset > RESET_JUMP_SECONDS)
+        || (prev.used - next.used >= RESET_MIN_DROP && next.used < prev.used * 0.5)
+}
+
+/// The recorded readings of `window_key` (e.g. `codex:10080`) for `provider_id`, oldest first.
+/// Appends the current window reading when it is newer than the last recorded history entry (and not an earlier
+/// window), so `used` and `at` stay up to date even for sub-0.5% increments.
+pub fn window_history(store: &Value, provider_id: &str, window_key: &str) -> Vec<QuotaSample> {
+    let data = &store["providers"][provider_id];
+    let mut samples: Vec<QuotaSample> = data["history"][window_key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some(QuotaSample {
+                at: number(&row["at"])?,
+                used: number(&row["used"])?,
+                reset: number(&row["reset"])?,
+            })
+        })
+        .collect();
+    samples.sort_by(|a, b| a.at.total_cmp(&b.at));
+    let current = &data["windows"][window_key];
+    if let (Some(at), Some(used), Some(reset)) = (
+        number(&current["at"]),
+        number(&current["used"]),
+        number(&current["reset"]),
+    ) {
+        let cur = QuotaSample { at, used, reset };
+        let append = match samples.last() {
+            None => true,
+            Some(last) => cur.at > last.at && !is_earlier_window(last.reset, cur.reset),
+        };
+        if append {
+            samples.push(cur);
+        }
+    }
+    samples
+}
+
 /// One window's observation; an older one than what is kept changes nothing. Whether it changed the store.
 fn observe(store: &mut Value, id: &str, bucket: &str, window: i64, reset: f64, used: f64, at: f64) -> bool {
-    let windows = provider(store, id)
-        .get_mut("windows")
-        .and_then(Value::as_object_mut)
-        .expect("windows");
+    let clamped = used.clamp(0.0, 100.0);
     let key = format!("{bucket}:{window}");
-    let next = json!({ "bucket": bucket, "window": window, "reset": reset, "at": at, "used": used.clamp(0.0, 100.0) });
-    match windows.get(&key) {
-        Some(kept) if number(&kept["at"]).is_some_and(|kept| kept >= at) => false,
-        _ => {
-            windows.insert(key, next);
-            true
+    let prov = provider(store, id);
+    let windows = prov.get_mut("windows").and_then(Value::as_object_mut).expect("windows");
+    if windows
+        .get(&key)
+        .and_then(|kept| number(&kept["at"]))
+        .is_some_and(|kept| kept >= at)
+    {
+        return false;
+    }
+    let next = json!({ "bucket": bucket, "window": window, "reset": reset, "at": at, "used": clamped });
+    windows.insert(key.clone(), next);
+    if window == 10080 {
+        record_history(prov, &key, at, clamped, reset);
+    }
+    true
+}
+
+/// Appends to `history[key]` on every upward change of the used share or on a reset (keeping the window peak so the
+/// reset rule sees it, #882), ignoring readings from an earlier window (reset >1 h before the last known one) and
+/// pruning entries older than 35 days.
+fn record_history(prov: &mut Map<String, Value>, key: &str, at: f64, used: f64, reset: f64) {
+    if !prov.get("history").is_some_and(Value::is_object) {
+        prov.insert("history".into(), json!({}));
+    }
+    let history = prov.get_mut("history").and_then(Value::as_object_mut).expect("history");
+    if !history.get(key).is_some_and(Value::is_array) {
+        history.insert(key.to_owned(), json!([]));
+    }
+    let list = history.get_mut(key).and_then(Value::as_array_mut).expect("list");
+    let cutoff = at - HISTORY_SECONDS;
+    list.retain(|row| number(&row["at"]).is_some_and(|t| t >= cutoff));
+    let next = QuotaSample { at, used, reset };
+    let record = match list.last() {
+        None => true,
+        Some(last) => {
+            let prev = QuotaSample {
+                at: number(&last["at"]).unwrap_or(0.0),
+                used: number(&last["used"]).unwrap_or(0.0),
+                reset: number(&last["reset"]).unwrap_or(0.0),
+            };
+            if is_earlier_window(prev.reset, next.reset) {
+                false
+            } else {
+                is_reset(&prev, &next) || next.used > prev.used + 1e-6
+            }
         }
+    };
+    if record {
+        list.push(json!({ "at": at, "used": used, "reset": reset }));
     }
 }
 

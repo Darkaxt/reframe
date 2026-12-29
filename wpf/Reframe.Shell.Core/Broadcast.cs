@@ -58,13 +58,23 @@ public static class Broadcast
                 Pause when running && !paused.Contains(id) => new Target(id, false, Quiet: true),
                 Continue when paused.Contains(id) => new Target(id, false, Quiet: !running),
                 Pause or Continue => null,
-                _ when status is "idle" or "scheduled" or "busy" or "background" => new Target(id, status == "busy"),
+                _ when Takes(status) => new Target(id, status == "busy"),
                 _ => null,
             };
             if (target is { } t) targets.Add(t);
         }
         return targets;
     }
+
+    /// <summary>Whether a thread with this status can be typed into: not one that asks something or starts.</summary>
+    public static bool Takes(string status) => status is "idle" or "scheduled" or "busy" or "background";
+
+    /// <summary>What became of it: to how many threads it went, and for how many it waits (Pause: how many were only paused,
+    /// as nothing is typed into a text of the user's).</summary>
+    public static string Result(string kind, int sent, int of, int waits) =>
+        $"{kind} sent to {sent} of {of} {(of == 1 ? "thread" : "threads")}" + (waits == 0 ? ""
+            : kind == Pause ? $"; {waits} paused without being asked to stop, as {(waits == 1 ? "its prompt is" : "their prompts are")} not free"
+            : $"; it waits for {waits} {(waits == 1 ? "thread" : "threads")} until {(waits == 1 ? "its prompt is" : "their prompts are")} free");
 
     /// <summary>What the confirmation asks, by message and number of threads.</summary>
     public static string Question(string kind, int count)

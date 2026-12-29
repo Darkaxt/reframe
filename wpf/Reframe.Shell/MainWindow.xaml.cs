@@ -820,6 +820,7 @@ public partial class MainWindow : Window
                     await SaveMenusAsync(dir);
                     await CaptureStageMarksAsync(popup, dir);
                     await CaptureDiskAsync(popup, dir);
+                    await QuotaPanel.CaptureAsync(dir);
                     await CaptureFullscreenAsync(popup, dir);
                     sidebar.Scroll.ScrollToTop();
                     Diag.SetFocused(sidebar.Search, true);
