@@ -269,6 +269,7 @@ sealed partial class ShellController
         {
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
+            TurnFailureChanged(changed);
             // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
             if (!AtPrompt(changed.Status) && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
@@ -307,6 +308,7 @@ sealed partial class ShellController
             foreach (var listed in await services.ListSessionsAsync())
             {
                 HostStatus[listed.SessionId] = listed;
+                TurnFailureChanged(listed);
                 BackgroundStatusChanged(listed.SessionId);
                 WakeupStatusChanged(listed.SessionId);
             }
@@ -765,7 +767,7 @@ sealed partial class ShellController
             return;
         }
         var record = State.Sessions[sessionId];
-        var (title, body) = Notifications.ToastText(kind, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd));
+        var (title, body) = Notifications.ToastText(kind, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), TurnFailureOf(sessionId)?.Text);
         toasts?.Show(sessionId, title, body);
     }
 

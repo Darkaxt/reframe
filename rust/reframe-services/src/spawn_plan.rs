@@ -48,7 +48,7 @@ impl PlanFs for RealFs {
     }
 }
 
-const HOOK_EVENTS: [&str; 4] = ["UserPromptSubmit", "Stop", "Notification", "PreCompact"];
+const HOOK_EVENTS: [&str; 5] = ["UserPromptSubmit", "Stop", "StopFailure", "Notification", "PreCompact"];
 const STATUS_LINE_EVENT: &str = "StatusLine";
 const HOOK_TOKEN_HEADER: &str = "X-Reframe-Token";
 const FRESH_NOTE: &str = "no transcript yet, starting fresh under the same id";

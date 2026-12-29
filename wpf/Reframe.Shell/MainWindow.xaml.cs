@@ -188,7 +188,7 @@ public partial class MainWindow : Window
         sidebar.RowMenu += (chat, target) => ShowMenu(ListMenuOf(chat), target, chat);
         sidebar.TaskCount = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? TaskCountOf(id) : 0;
         sidebar.TaskRunning = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.TaskRunningOn(id);
-        sidebar.BackgroundText = chat => chat.Status is "background" or "scheduled" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
+        sidebar.BackgroundText = chat => chat.Status is "background" or "scheduled" or "idle" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
         sidebar.Bell = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BellOf(id) : null;
         sidebar.Unsent = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.Drafts.Marked(id);
         sidebar.BellClicked += chat =>

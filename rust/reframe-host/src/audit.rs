@@ -3,7 +3,8 @@
 //! Reframe's threads.json and the model catalog, then opens or messages the manager's persistent auditor thread, or
 //! schedules the audit once at the quota's reset. Requests and verdicts (an auditor's message_thread starting with
 //! `VERDICT:`) are kept in `audits.jsonl` in the profile. Each request has an id the auditor names in its verdict line (`VERDICT: AUTHORIZE at
-//! <commit> for <id>`), and a verdict counts only from the auditor thread the request went to; the last authorized
+//! <commit> for <id>`), and a verdict counts only from the auditor thread the request went to or the same manager's
+//! auditor on the other seat (audit/seats.rs); the last authorized
 //! commit is the next audit's base, and `status` reports them.
 
 use std::io::Write;
@@ -12,7 +13,11 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use crate::quota::{self, SeatStatus};
+use crate::sign_in;
 use crate::tasks::Tasks;
+
+mod failed;
+mod seats;
 
 const EFFORT: &str = "high";
 pub const LEDGER: &str = "audits.jsonl";
@@ -65,7 +70,7 @@ pub fn tool() -> Value {
             for <id>`, and Reframe records it with the whole report. Follow-up rounds go to the same thread with message_thread. \
             With status: true, nothing is started: the project's last request, its latest verdict with the whole report and \
             the last authorized commit are returned; add wait: true and the call waits (up to 25 minutes, then call again) \
-            until a verdict you were not given yet is there. Get each round's verdict that way rather than waiting for the \
+            until a verdict you were not given yet is there, or the auditor stopped on an error. Get each round's verdict that way rather than waiting for the \
             message.",
         "inputSchema": {
             "type": "object",
@@ -220,18 +225,22 @@ pub(crate) fn find_auditor<'a>(
     names: &[&str],
     manager_id: &str,
 ) -> Option<&'a Value> {
-    let key = |text: &str| -> String { text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect() };
     names.iter().find_map(|name| {
-        let wanted = key(name) + "auditor";
+        let wanted = name_key(name) + "auditor";
         threads.iter().find(|t| {
             field(t, "provider") == provider
                 && t["named"].as_bool() != Some(false)
-                && key(field(t, "name")) == wanted
+                && name_key(field(t, "name")) == wanted
                 && field(t, "id") != manager_id
                 && (field(t, "openedBy").is_empty()
                     || t.get("parent").unwrap_or(&t["openedBy"]).as_str() == Some(manager_id))
         })
     })
+}
+
+/// A name as auditors are compared by: without case and spaces.
+fn name_key(text: &str) -> String {
+    text.to_lowercase().chars().filter(|c| !c.is_whitespace()).collect()
 }
 
 fn ledger_entries(dir: &Path) -> Vec<Value> {
@@ -301,10 +310,8 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
         }
     };
     let dir = profile(tasks);
-    let Some(me) = read_threads(&dir)
-        .ok()
-        .and_then(|threads| threads.into_iter().find(|t| field(t, "id") == tasks.session_id))
-    else {
+    let threads = read_threads(&dir).unwrap_or_default();
+    let Some(me) = threads.iter().find(|t| field(t, "id") == tasks.session_id) else {
         return Some(
             " Your verdict was not recorded: Reframe's thread list does not show this thread yet. Send it again in a \
              minute."
@@ -320,8 +327,9 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
         .map(|()| report.display().to_string());
     let entry = json!({
         "kind": "verdict", "at": now_ms, "request": request, "verdict": verdict, "head": head,
-        "auditor": tasks.session_id, "auditorName": field(&me, "name"), "auditorProvider": field(&me, "provider"),
-        "auditorOpenedBy": field(&me, "openedBy"), "report": report,
+        "auditor": tasks.session_id, "auditorName": field(me, "name"), "auditorProvider": field(me, "provider"),
+        "auditorOpenedBy": field(me, "openedBy"), "report": report,
+        "seat": seats::of(&threads, &ledger_entries(&dir), &request, me),
     });
     Some(match append(&dir, &entry) {
         Ok(()) => format!(" Reframe recorded your {verdict} at {head} for {request}."),
@@ -332,7 +340,8 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
 /// The latest verdict from the auditor a request was given to. A wake names that thread's id. A launch's thread had
 /// no id yet: the first verdict naming the request from a thread the manager opened on that provider (only the
 /// launched auditor was given the request id) binds its id, whatever it is called by then, and only that thread's
-/// later verdicts count. Deferred and pending requests went to no auditor.
+/// later verdicts count. Those of the manager's auditor on the other seat count too (seats.rs), the latest of all being
+/// the answer. Deferred and pending requests went to no auditor.
 fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
     let mut verdicts = entries
         .iter()
@@ -345,13 +354,10 @@ fn answer<'a>(entries: &'a [Value], request: &Value) -> Option<&'a Value> {
                 field(v, "auditorOpenedBy") == field(request, "manager")
                     && field(v, "auditorProvider") == field(request, "provider")
             })
-            .map(|v| field(v, "auditor"))?,
+            .map_or("", |v| field(v, "auditor")),
         _ => return None,
     };
-    if auditor.is_empty() {
-        return None;
-    }
-    verdicts.rfind(|v| field(v, "auditor") == auditor)
+    verdicts.rfind(|v| (!auditor.is_empty() && field(v, "auditor") == auditor) || seats::is_other(request, v))
 }
 
 /// How long a `status` with `wait` watches for the verdict before it answers that the audit still runs.
@@ -395,7 +401,7 @@ pub fn mark_read(tasks: &Tasks, receipt: &Value) -> std::io::Result<()> {
 }
 
 /// `request_audit` with status: the project's last request, its latest verdict with the whole report, and the last
-/// authorized commit. With `wait`, it watches the ledger (where a verdict names its report file) until a verdict this
+/// authorized commit. With `wait` (how long at most), it watches the ledger (where a verdict names its report file) until a verdict this
 /// manager was not given yet comes, or `limit` passes; a request that went to no auditor is not waited for. A verdict
 /// given here comes with its read receipt, written once the answer is out (`mark_read`), so the next wait is for the
 /// next round's.
@@ -403,12 +409,13 @@ fn status(
     dir: &Path,
     project: &str,
     manager: &str,
-    wait: bool,
-    limit: std::time::Duration,
+    wait: Option<std::time::Duration>,
     cancelled: &dyn Fn() -> bool,
+    quota: &mut dyn FnMut() -> Result<Value, String>,
     now_ms: i64,
 ) -> (String, Option<Value>) {
     let start = std::time::Instant::now();
+    let (wait, limit) = (wait.is_some(), wait.unwrap_or_default());
     loop {
         let entries = match read_ledger(dir) {
             Ok(entries) => entries,
@@ -423,7 +430,18 @@ fn status(
         let waits_for_auditor = last.is_some_and(|(r, _)| matches!(field(r, "decision"), "launch" | "wake"));
         let verdict = last.and_then(|(_, v)| v.as_ref());
         let unread = verdict.filter(|v| !was_read(&entries, v, manager));
-        if !wait || unread.is_some() || !waits_for_auditor || start.elapsed() >= limit || cancelled() {
+        // Its auditor stands at an error: nothing comes by waiting.
+        let threads = read_threads(dir).unwrap_or_default();
+        let failed = last
+            .filter(|_| waits_for_auditor && unread.is_none())
+            .and_then(|(request, verdict)| failed::auditor(&threads, request, verdict.as_ref()));
+        if !wait
+            || unread.is_some()
+            || failed.is_some()
+            || !waits_for_auditor
+            || start.elapsed() >= limit
+            || cancelled()
+        {
             let (report, report_error) = match verdict.and_then(|v| v["report"].as_str()) {
                 Some(file) => match std::fs::read_to_string(file) {
                     Ok(text) => (Some(text), None),
@@ -439,10 +457,14 @@ fn status(
                 None => (None, None),
             };
             let note = match (unread, verdict) {
-                (Some(_), _) => {
-                    "A new verdict. The same report may also come to you as a message: it is not another verdict."
-                        .to_owned()
-                }
+                (Some(v), _) => format!(
+                    "A new verdict. The same report may also come to you as a message: it is not another verdict.{}",
+                    last.map_or_else(String::new, |(request, _)| seats::note(request, v))
+                ),
+                (None, _) if failed.is_some() => failed.map_or_else(String::new, |auditor| {
+                    let reading = quota().map(|reading| sign_in::marked(dir, reading));
+                    failed::note(auditor, reading, now_ms as f64 / 1_000.0)
+                }),
                 (None, _) if wait && waits_for_auditor => format!(
                     "No new verdict in {} minutes: the audit still runs. Call request_audit with status and wait again.",
                     limit.as_secs() / 60
@@ -464,6 +486,7 @@ fn status(
                 "report": report,
                 "reportError": report_error,
                 "new": unread.is_some(),
+                "auditorError": failed.map(failed::told),
                 "note": note,
                 "lastAuthorized": last_authorized(&past),
             })
@@ -489,6 +512,7 @@ pub fn wait_status(
     tasks: &Tasks,
     arguments: &Value,
     cancelled: &dyn Fn() -> bool,
+    quota: &mut dyn FnMut() -> Result<Value, String>,
     now_ms: i64,
 ) -> Result<(String, Option<Value>), String> {
     let project = arguments
@@ -513,9 +537,9 @@ pub fn wait_status(
         &dir,
         project,
         &tasks.session_id,
-        true,
-        WAIT_LIMIT,
+        Some(WAIT_LIMIT),
         cancelled,
+        quota,
         now_ms,
     ))
 }
@@ -683,7 +707,15 @@ pub fn request(
     let past = history(&entries, project, &tasks.session_id);
     if arguments.get("status").and_then(Value::as_bool) == Some(true) {
         let wait = arguments.get("wait").and_then(Value::as_bool) == Some(true);
-        let (answer, receipt) = status(&dir, project, &tasks.session_id, wait, WAIT_LIMIT, &|| false, now_ms);
+        let (answer, receipt) = status(
+            &dir,
+            project,
+            &tasks.session_id,
+            wait.then_some(WAIT_LIMIT),
+            &|| false,
+            quota,
+            now_ms,
+        );
         if let Some(receipt) = receipt {
             append(&dir, &receipt).map_err(|e| format!("The audit ledger could not be written ({e}): call again."))?;
         }
@@ -716,6 +748,7 @@ pub fn request(
             "The subscription quota could not be read ({why}): no audit was sent or scheduled. Call request_audit again; if it keeps failing, check that the Codex CLI is installed and signed in."
         )
     })?;
+    let reading = sign_in::marked(&dir, reading);
     let providers = quota::providers(&reading);
     let statuses: Vec<SeatStatus> = SEATS
         .iter()
@@ -758,7 +791,8 @@ pub fn request(
         })
     };
     let task_name = format!("Audit {project}");
-    let Some(choice) = quota::choose_seat(&statuses) else {
+    let other = failed::other_seat(&threads, past.last(), &statuses);
+    let Some(choice) = other.or_else(|| quota::choose_seat(&statuses)) else {
         if tasks.has_pending(&task_name) {
             record("pending", None, None)?;
             return Ok(format!(
@@ -795,6 +829,9 @@ pub fn request(
         seat.label,
         quota::format_left(statuses[choice].weekly.unwrap_or(0.0))
     );
+    if other.is_some() {
+        reason.push_str(", and the auditor on the other seat stopped on an error");
+    }
     if statuses[choice].credited {
         reason.push_str(
             ", below its quota floor: it runs on the reset credit, so tell the owner this audit may need a reset if the \

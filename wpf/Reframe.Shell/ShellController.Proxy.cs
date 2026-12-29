@@ -36,8 +36,9 @@ sealed partial class ShellController
     Uri? proxyHealth;
 
     /// <summary>Whether what goes into ChatGPT threads waits: the checks watch a proxy (the settings named one at the last
-    /// check that could read them) and none has seen it answer since it last failed (from Reframe's start too).</summary>
-    bool ProxyHolds => Fixture is null && proxy.State != Core.ProxyState.Up && proxyAt is not null;
+    /// check that could read them) and none has seen it answer since it last failed (from Reframe's start too), or its sign-in
+    /// is lost.</summary>
+    bool ProxyHolds => Fixture is null && proxyAt is not null && (proxy.State != Core.ProxyState.Up || signInHold.Holds(DateTimeOffset.Now));
     public string? ProxyAddress => proxyAt;
     public DateTimeOffset? ProxyCheckedAt => proxyCheckedAt;
 
@@ -184,7 +185,7 @@ sealed partial class ShellController
         if (proxyBusy is not null) return;
         proxyCheckedAt = DateTimeOffset.Now;
         var change = proxy.Observe(answered);
-        if (proxy.State == Core.ProxyState.Up && (change != ProxyChange.None || DateTimeOffset.Now - signInCheckedAt > SignInEvery)) await CheckSignInAsync();
+        if (proxy.State == Core.ProxyState.Up && (change != ProxyChange.None || DateTimeOffset.Now - signInCheckedAt > (signInHold.Holds(DateTimeOffset.Now) ? ProxyEvery / 2 : SignInEvery))) await CheckSignInAsync();
         if (change == ProxyChange.None) return;
         Trace.WriteLine($"proxy: {proxyAt} {(change == ProxyChange.Down ? "is not answering" : change == ProxyChange.Recovered ? "answers again" : "answers")}");
         ProxyChanged?.Invoke();
@@ -212,6 +213,7 @@ sealed partial class ShellController
         signInCheckedAt = DateTimeOffset.Now;
         if (ProxyExe is not { } exe) return;
         var now = await Task.Run(() => ProxySignIn.Status(exe, TimeSpan.FromSeconds(20)));
+        if (now is { } told) signInHold.Checked(told, DateTimeOffset.Now);
         if (now is null || now == signedIn) return;
         var was = signedIn;
         signedIn = now;
@@ -274,6 +276,7 @@ sealed partial class ShellController
             proxyBusy = null;
         }
         await CheckSignInAsync();
+        if (signedIn == true) signInHold.Over();
         ProxyChanged?.Invoke();
         if (signedIn != true) toasts?.Show("", "ChatGPT not signed in", "The proxy still says it is not signed in. Try Sign in again.");
     }

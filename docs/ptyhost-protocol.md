@@ -186,11 +186,17 @@ own entry found by its session id once and then by its process id, while that pr
   claude's children: a few milliseconds. The registry is read once a second (one
   read per session at a time, off the host's task): an entry under the process id older than the process (its
   `procStart` differs, or without one, its `startedAt` is more than 2 s before the spawn) is ignored; a registry
-  `status` that changed is taken (in WSL, which has no hooks, `waiting` announces `waiting`, and `idle` after
+  `status` whose `statusUpdatedAt` is later than the last hook that told the status is taken, also when it reads the same
+  as before (an older client gives no time: there only a change is taken): it alone tells that the client went on with a
+  message queued during the turn, or stopped without a hook (in WSL, which has no hooks, `waiting` announces `waiting`, and `idle` after
   `busy` announces `done`); otherwise a `starting` session becomes the entry's status or `idle`. The exit makes it
   `ended`, and nothing changes it after that. How an exit counts (ended, or failed to start), who ended a session,
   and whether an announcement is shown are reframe's.
-- Event `sessions.status { sessionId, instance, status, registry?, notify?, claudeSessionId?, revision }`, told when
+- **A turn that ends in an API error**: `StopFailure` (Claude Code) and agy's `Stop` with an `error` make the session `idle`
+  with `turnError { text, signIn, at }` until its next turn; `signIn` when the provider's sign-in is lost. While the
+  client tries again by itself no hook comes. A `StopFailure` with an `agent_id` is an inner agent's and changes nothing.
+  Claude Code does not wait for this hook: a registry `busy` up to a second before it is a queued message's turn.
+- Event `sessions.status { sessionId, instance, status, registry?, notify?, claudeSessionId?, background?, turnError?, revision }`, told when
   the status, the entry, Claude Code's session id, `background` or an announcement changed: `status` is `starting`, `idle`, `busy`, `waiting` or `ended` (never a new value: a reframe before .28 shows a session with background work as plain `idle`, without the `done`, which it gets when the work ends);
   `background: true` (version 2) only while idle with background work; `registry` the entry as
   last read, as `parseRegistryEntry` gives it (`{ pid, sessionId, cwd?, name?, nameSource?, status?, startedAt?,
@@ -375,11 +381,12 @@ Event `running.changed { sessionId, work }`: that session's list is another one.
 ## Hooks
 
 `POST /hook/<encodeURIComponent(sessionId)>/<event>` with `X-Reframe-Token: <hooks.token>`, where `event` is
-`UserPromptSubmit`, `Stop`, `Notification`, `PreCompact`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
+`UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
 answer is `{}` with 200, 404 (not POST or not that path, or another event), 403 (token) or 400 (an id that does not
 decode). The hook goes to the attached reframe; without one, up to 200 (status lines and `OpenThread` excepted) are held for the next.
 `PreCompact` stays in the host: its answer is 200 with an empty body, as Claude Code would take a text for instructions to
-the summary, and it is neither passed on nor held. The tool events stay in the host too: `PostToolUse` and
+the summary, and it is neither passed on nor held. The tool events stay in the host too: a `PreToolUse` of the
+main conversation makes an `idle` session `busy`; `PostToolUse` and
 `PostToolUseFailure` tell it when a shell command of a thread is over (the record of commits below).
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's

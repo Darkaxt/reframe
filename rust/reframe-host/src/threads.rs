@@ -11,7 +11,7 @@ use std::io::{BufRead, Write};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use reframe_services::{spawn_plan::proxy_runs, usage};
+use reframe_services::spawn_plan::proxy_runs;
 use serde_json::{json, Value};
 
 use crate::statusline;
@@ -83,8 +83,13 @@ pub fn run(args: &[String]) -> i32 {
             let (stdout, waiting) = (stdout.clone(), waiting.clone());
             let arguments = message["params"]["arguments"].clone();
             std::thread::spawn(move || {
-                let result =
-                    crate::audit::wait_status(&tasks, &arguments, &|| flag.load(Ordering::Relaxed), tasks::now_ms());
+                let result = crate::audit::wait_status(
+                    &tasks,
+                    &arguments,
+                    &|| flag.load(Ordering::Relaxed),
+                    &mut || crate::quota::live(&tasks),
+                    tasks::now_ms(),
+                );
                 // A cancelled request is not answered (MCP) and its verdict stays new. The cancel is checked under the
                 // output's lock, and the receipt is written only once the answer is out, still under the lock (a next
                 // call waits for it): an answer that did not go out leaves the verdict new (given again, not lost).
@@ -229,15 +234,7 @@ fn answer_with_pending(
                 let models = catalog(Some(tasks)).map(|c| c.openai);
                 // Reframe's own quota monitor (the profile's quota.json, shared with the host), read again when due; a
                 // failed Codex read is an error, not low quota (see audit::request).
-                let mut quota = || {
-                    let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
-                    usage::require_codex(usage::quota(
-                        &usage::file_in(profile),
-                        Some(std::path::Path::new(usage::COORDINATOR_INBOX)),
-                        &usage::now,
-                        || usage::read_codex(usage::CODEX_TIMEOUT),
-                    ))
-                };
+                let mut quota = || crate::quota::live(tasks);
                 match crate::audit::request(
                     tasks,
                     &message["params"]["arguments"],
@@ -959,7 +956,7 @@ fn list_tool() -> Value {
         "name": "list_threads",
         "description": "The threads Reframe has, as JSON: for each its name (as Reframe shows it), id (also its client's \
             REFRAME_SESSION environment variable), provider and model, conversationId (the Claude session or agy \
-            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), folder, and for a Gemini \
+            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), turnError (the error its last turn ended in), folder, and for a Gemini \
             thread its hookFolder (where its agy runs). Read from the file Reframe keeps, threads.json in its profile, \
             which tools outside Reframe can read too. message_thread, read_thread and close_thread also take an id or \
             conversationId as the name.",

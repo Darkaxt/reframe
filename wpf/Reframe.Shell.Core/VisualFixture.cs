@@ -15,6 +15,8 @@ public sealed class VisualFixture
     public required Dictionary<string, string> Statuses { get; init; }
     /// <summary>What the sessions keep running of their own, by session id.</summary>
     public Dictionary<string, IReadOnlyList<RunningWork>> Work { get; init; } = [];
+    /// <summary>The error each session's last turn ended in, by session id.</summary>
+    public Dictionary<string, TurnFailure> TurnFailures { get; init; } = [];
     public required List<RunningClaude> Running { get; init; }
     public required MemoryTranscriptSource Transcripts { get; init; }
     /// <summary>The sessions the capture host runs (their tiles show terminals; the others the ended card), and the
@@ -53,6 +55,7 @@ public sealed class VisualFixture
         var state = new AppState { Preferences = new Preferences { Language = "en" } };
         var statuses = new Dictionary<string, string>();
         var work = new Dictionary<string, IReadOnlyList<RunningWork>>();
+        var failures = new Dictionary<string, TurnFailure>();
         var tiles = new List<LayoutNode>();
         var dock = new List<DockEntry>();
         foreach (var s in root["sessions"]?.AsArray() ?? [])
@@ -81,6 +84,7 @@ public sealed class VisualFixture
                         ["until"] = w["minutesLeft"] is null ? null : (long)(now + (double)w["minutesLeft"]! * 60 * Second),
                     })]),
                 })!.Value.Work;
+            if (TurnFailure.From(s["turnError"]) is { } failure) failures[id] = failure;
             statuses[id] = (string?)s["status"] ?? (ended ? "ended" : "idle");
             if ((bool?)s["docked"] == true) dock.Add(new DockTile { SessionId = id });
             else if ((bool?)s["inWindow"] ?? true) tiles.Add(new TileNode { SessionId = id });
@@ -149,6 +153,7 @@ public sealed class VisualFixture
             State = state,
             Statuses = statuses,
             Work = work,
+            TurnFailures = failures,
             Running = running,
             Transcripts = new MemoryTranscriptSource(transcripts),
             Hosted = (root["hosted"]?.AsArray() ?? []).Select(t => (string)t!).ToList(),

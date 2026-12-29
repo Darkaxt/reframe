@@ -29,7 +29,7 @@ sealed partial class ShellController
             case GeminiTurnErrors.Action.Report:
                 System.Diagnostics.Trace.WriteLine($"threads: \"{record.Name}\" stopped on an error again ({error}); telling {SidebarDrop.ShownParent(record, State.Sessions) ?? "the user"}");
                 toasts?.Show(id, $"Thread stopped on an error: {record.Name}", error!.Length > 200 ? error[..200] + "…" : error);
-                if (SidebarDrop.ShownParent(record, State.Sessions) is { } opener)
+                if (SidebarDrop.ShownParent(record, State.Sessions) is { } opener && FirstTold(id, opener))
                     _ = TypeIntoAsync(opener, GeminiTurnErrors.Report(record.Name ?? id, error));
                 break;
         }

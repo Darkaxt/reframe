@@ -12,7 +12,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::claude_quota::ClaudeQuota;
 use crate::files::Files;
-use crate::hooks::{HookMessage, OPEN_THREAD_EVENT, STATUS_LINE_EVENT};
+use crate::hooks::{HookMessage, OPEN_THREAD_EVENT, PRE_TOOL_USE_EVENT, STATUS_LINE_EVENT};
 use crate::mirror::Mirror;
 use crate::monitor::{self, Monitor};
 use crate::process::{self, Process, ProcessEvent};
@@ -1066,6 +1066,10 @@ impl Host {
             });
         if let Some((serial, update)) = tracked {
             self.status_changed(serial, update);
+        }
+        // Of a tool call only the status is told: one a call, it would push the others out of what is held.
+        if message.event == PRE_TOOL_USE_EVENT {
+            return;
         }
         if self.client.is_some() {
             self.send(json!({ "type": "hook", "message": message.to_json() }));
