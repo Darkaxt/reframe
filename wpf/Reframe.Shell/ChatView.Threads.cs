@@ -498,8 +498,8 @@ sealed partial class ChatView
         return (border, outputBlock);
     }
 
-    /// <summary>Finds the tool call that started <paramref name="item"/>: exact id first, then output path,
-    /// then the newest call matching its command at or before <see cref="RunningWork.Since"/>.</summary>
+    /// <summary>Finds the tool call that started <paramref name="item"/>: task id in call id or result (first match, whole word),
+    /// then output path in result, then the newest call matching its command at or before <see cref="RunningWork.Since"/>.</summary>
     internal ToolCallItem? FindStartingCall(RunningWork item) => FindStartingCall(turns, item);
 
     internal static ToolCallItem? FindStartingCall(IReadOnlyList<ChatTurn> turns, RunningWork item)
@@ -507,7 +507,7 @@ sealed partial class ChatView
         if (!string.IsNullOrEmpty(item.Id))
             foreach (var turn in turns)
                 foreach (var call in turn.Calls)
-                    if (call.Id == item.Id) return call;
+                    if (call.Id == item.Id || (call.Result is { } res && ContainsWord(res, item.Id))) return call;
 
         if (!string.IsNullOrEmpty(item.OutputPath))
             foreach (var turn in turns)
@@ -526,6 +526,21 @@ sealed partial class ChatView
             }
         }
         return null;
+    }
+
+    static bool ContainsWord(string text, string word)
+    {
+        static bool WordChar(char c) => char.IsLetterOrDigit(c) || c is '_' or '-';
+        var i = 0;
+        while ((i = text.IndexOf(word, i, StringComparison.Ordinal)) >= 0)
+        {
+            var beforeOk = i == 0 || !WordChar(text[i - 1]);
+            var after = i + word.Length;
+            var afterOk = after == text.Length || !WordChar(text[after]);
+            if (beforeOk && afterOk) return true;
+            i = after;
+        }
+        return false;
     }
 
     static FrameworkElement ProviderMark(string? provider)
@@ -600,19 +615,36 @@ sealed partial class ChatView
         finally { readingOutputs = false; }
     }
 
+    const int OutputMaxLineChars = 2000;
+
     internal static string DecodeTailBytes(byte[] buf, int length, bool startedInsideFile)
     {
         var offset = 0;
         if (startedInsideFile)
         {
             var nl = Array.IndexOf(buf, (byte)'\n', 0, length);
-            if (nl < 0) return "";
-            offset = nl + 1;
+            if (nl >= 0) offset = nl + 1;
+            else while (offset < length && (buf[offset] & 0xC0) == 0x80) offset++;
         }
         if (offset >= length) return "";
         var text = Encoding.UTF8.GetString(buf, offset, length - offset).Replace("\r\n", "\n").TrimEnd('\n');
-        var lines = text.Split('\n');
-        return lines.Length > OutputMaxLines ? string.Join("\n", lines[^OutputMaxLines..]) : text;
+        var rawLines = text.Split('\n');
+        var startLine = Math.Max(0, rawLines.Length - OutputMaxLines);
+        var kept = new List<string>(rawLines.Length - startLine);
+        for (var i = startLine; i < rawLines.Length; i++)
+        {
+            var line = rawLines[i];
+            if (line.Contains('\r'))
+            {
+                var segs = line.Split('\r');
+                line = "";
+                for (var s = segs.Length - 1; s >= 0; s--)
+                    if (segs[s].Length > 0) { line = segs[s]; break; }
+            }
+            if (line.Length > OutputMaxLineChars) line = "\u2026" + line[^OutputMaxLineChars..];
+            kept.Add(line);
+        }
+        return string.Join("\n", kept);
     }
 
     static List<(string Id, OutputTailCache Cache)> ReadOutputTails(List<RunningWork> targets, Dictionary<string, OutputTailCache> snapshot)

@@ -249,16 +249,38 @@ public class WorkingThreadsTests
         // Same command twice: picks newest at or before Since.
         var byCmd = ChatView.FindStartingCall(turns, new RunningWork("other", RunningKind.Shell, "x", "npm test", DateTimeOffset.UtcNow.AddDays(1), null, null));
         Assert.Equal("c2", byCmd?.Id);
+
+        // Monitor (no output path) and quoted command: task id found as whole word in first matching result.
+        using var bgFile = new SyntheticTranscript()
+            .You("u1", "Watch").Runs("m1", "gh run watch", "Monitor").Ends("m1", "Monitor started (task mon-42)")
+            .Runs("m2", "echo check", "Check").Ends("m2", "Checking mon-42 status")
+            .Runs("q1", "echo \"hello world\"", "Quoted").Ends("q1", "Command running in background with ID: bg-99");
+        var bgModel = new TranscriptModel();
+        bgModel.Append(new TranscriptTail().Read(bgFile.File).Lines);
+        var bgTurns = ChatTurns.Build(bgModel.Items);
+        Assert.Equal("m1", ChatView.FindStartingCall(bgTurns, new RunningWork("mon-42", RunningKind.Monitor, "Watch", null, DateTimeOffset.UtcNow, null, null))?.Id);
+        Assert.Equal("q1", ChatView.FindStartingCall(bgTurns, new RunningWork("bg-99", RunningKind.Shell, "Quoted", "echo \"hello world\"", DateTimeOffset.UtcNow, null, null))?.Id);
     }
 
     [Fact]
-    public void DecodeTailBytes_drops_partial_first_line_and_split_utf8()
+    public void DecodeTailBytes_drops_partial_first_line_and_handles_long_lines_progress_bars_and_split_utf8()
     {
         var bytes = System.Text.Encoding.UTF8.GetBytes("héllo\nsecond line\nthird line\n");
-        // Slice starting in the middle of 'é' (second byte of 2-byte UTF-8 sequence).
+        // Slice starting in the middle of 'é' (second byte of 2-byte UTF-8 sequence) with newlines.
         var slice = bytes[2..];
-        var decoded = ChatView.DecodeTailBytes(slice, slice.Length, startedInsideFile: true);
-        Assert.Equal("second line\nthird line", decoded);
+        Assert.Equal("second line\nthird line", ChatView.DecodeTailBytes(slice, slice.Length, startedInsideFile: true));
+
+        // Without any newline, starting inside a UTF-8 character: skips continuation bytes and shows end of text.
+        var noNl = System.Text.Encoding.UTF8.GetBytes("é" + new string('a', 3000) + "END");
+        var splitNoNl = noNl[1..];
+        var longDecoded = ChatView.DecodeTailBytes(splitNoNl, splitNoNl.Length, startedInsideFile: true);
+        Assert.StartsWith("\u2026", longDecoded);
+        Assert.EndsWith("END", longDecoded);
+        Assert.DoesNotContain('\uFFFD', longDecoded);
+
+        // Progress bar with \r (and trailing \r) keeps the last non-empty segment; \r\n stays a line end.
+        var bar = System.Text.Encoding.UTF8.GetBytes("start\r\n10%\r50%\r100%\r");
+        Assert.Equal("start\n100%", ChatView.DecodeTailBytes(bar, bar.Length, startedInsideFile: false));
     }
 
     [Fact]
