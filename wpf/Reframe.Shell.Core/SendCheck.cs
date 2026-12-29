@@ -13,6 +13,12 @@ public sealed record NotNow(string Why, DateTimeOffset? Until = null, bool Unwan
 /// <param name="unwanted">Why it is not to be sent any more; null when it is.</param>
 public sealed class SendCheck(Func<DateTimeOffset?> limited, Func<string?> signedOut, Func<string?> unwanted)
 {
+    /// <summary>Whether its thread's pause holds a text: every one, however it is sent (#1015). Not the pause request itself nor Continue
+    /// (<paramref name="exempt"/>); not a command, but for a goal, which would send the thread back to work; nor a new Gemini thread's starting message
+    /// (<paramref name="starts"/>): its handshake finishes, and its first prompt then waits in its queue.</summary>
+    public static bool HeldByPause(SentText text, bool paused, bool exempt, bool starts) =>
+        paused && !exempt && !(starts && text.Text == SentText.Starting) && (!text.IsCommand || text.Text.StartsWith("/goal", StringComparison.Ordinal));
+
     /// <summary>Null when the text may go in. A command goes in also without a sign-in and behind a limit: it is how they end.</summary>
     public NotNow? Ask(SentText text) =>
         unwanted() is { } why ? new(why, Unwanted: true)

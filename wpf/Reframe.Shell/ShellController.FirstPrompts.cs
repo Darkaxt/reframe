@@ -154,9 +154,8 @@ sealed partial class ShellController
         {
             // A long one through a file, as a long message to a thread.
             var prompt = ThroughFile(record, text, out var given);
-            typed = await TypeInAsync(sessionId, prompt, writing: record => waiting.Typed = record);
+            typed = await TypeInAsync(sessionId, prompt, kept: () => GaveFirstPrompt(record));
             if (typed is Typed.Yes or Typed.Unsure) MessageFileDelivered(sessionId, given);
-            if (typed is Typed.Held or Typed.Unsure) GaveFirstPrompt(record);
         }
         finally
         {

@@ -45,7 +45,6 @@ sealed partial class ShellController
                     // Until it is known: what a stop of Reframe keeps, and the record that Reframe wrote it.
                     foreach (var b in batch)
                     {
-                        b.Writing = true;
                         b.Unsure = unsure;
                         ArmReport(b);
                     }
@@ -56,7 +55,6 @@ sealed partial class ShellController
             foreach (var other in batch)
             {
                 other.Typing = false;
-                other.Writing = false;
                 if (typed != Typed.Unsure) other.Unsure = null;
                 if (typed == Typed.Held) other.WaitsAgain();
                 if (other != run) other.Busy = false;

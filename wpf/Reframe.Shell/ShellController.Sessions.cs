@@ -221,7 +221,8 @@ sealed partial class ShellController
     /// <summary>createSession: checks the folder (offering to create it) and claude, then the session is added to
     /// the window and started. The error the dialog shows (and the WSL distribution without claude), or null.</summary>
     /// <param name="sessionId">The new thread's id, when the caller has to know it beforehand.</param>
-    /// <param name="commit">Asked once the plan is there, before the thread is made: false makes nothing ("quitting").</param>
+    /// <param name="commit">Asked once its plan and its files are there, with no wait between its answer and the start of the thread: false makes
+    /// nothing, and nothing of it stays ("notWanted").</param>
     public async Task<(string? Error, string? Distro)> CreateSessionAsync(string windowId, NewSessionRequest request, Func<string, bool> offerToCreate, bool quiet = false,
         Func<bool>? commit = null, string? sessionId = null)
     {
@@ -232,18 +233,35 @@ sealed partial class ShellController
         if (Fixture is not null || !Writable) return (null, null);
         var record = NewSession.CreateRecord(request, State.Preferences, sessionId ?? Guid.NewGuid().ToString(), Guid.NewGuid().ToString(), Now());
         FirstPromptThroughFile(record);
+        // What was written for it so far goes again when it is not made after all.
+        List<string?> own = [Path.Combine(MessagesDir, record.Id)];
         SpawnPlans.Plan plan;
+        IReadOnlyList<string>? written = null;
+        var made = false;
         try
         {
-            plan = await PlanAsync(record, "new", null);
+            try
+            {
+                plan = await PlanAsync(record, "new", null);
+            }
+            catch (Exception e) when (e is HostServiceException or FormatException or IOException)
+            {
+                SetStatus(Status + $" (new session: {e.Message})");
+                return ("claudeNotFound", wsl?.Distro);
+            }
+            if (!plan.Ok) return (plan.Error is "folderMissing" or "agyNotFound" ? plan.Error : "claudeNotFound", plan.Error == "claudeNotFound" ? wsl?.Distro : null);
+            if (commit is not null)
+            {
+                own.AddRange([plan.SettingsFile, .. plan.Files.Select(f => f.File)]);
+                written = await SpawnFiles.WriteAsync(plan);
+                if (!commit()) return ("notWanted", null);
+            }
+            made = true;
         }
-        catch (Exception e) when (e is HostServiceException or FormatException or IOException)
+        finally
         {
-            SetStatus(Status + $" (new session: {e.Message})");
-            return ("claudeNotFound", wsl?.Distro);
+            if (!made) ChildHandoff.Discard(record.Id, own);
         }
-        if (!plan.Ok) return (plan.Error is "folderMissing" or "agyNotFound" ? plan.Error : "claudeNotFound", plan.Error == "claudeNotFound" ? wsl?.Distro : null);
-        if (commit?.Invoke() == false) return ("quitting", null);
         NewSession.Remember(State, record);
         // A thread another thread or a task opens is placed without taking the selection or the focus from the user.
         if (windows.TryGetValue(windowId, out var window))
@@ -252,7 +270,7 @@ sealed partial class ShellController
             else window.PlaceSession(record.Id, null);
         }
         else Save();
-        await SpawnAsync(record, plan, "new");
+        await SpawnAsync(record, plan, "new", written);
         return (null, null);
     }
 
@@ -699,12 +717,13 @@ sealed partial class ShellController
     }
 
     /// <summary>Writes the plan's files and sends the spawn; the session runs (starting) from now on.</summary>
-    async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan, string requested)
+    /// <param name="written">What the log should say of its files, when they were written already: then nothing waits before the spawn.</param>
+    async Task SpawnAsync(SessionRecord record, SpawnPlans.Plan plan, string requested, IReadOnlyList<string>? written = null)
     {
         if (Connection is not { IsOpen: true } connection) return;
         // A new thread's first hook reads its role from threads.json: it is listed there before it starts.
         WriteThreadMap();
-        foreach (var note in await SpawnFiles.WriteAsync(plan)) Log($"session start: {record.Id} {note}");
+        foreach (var note in written ?? await SpawnFiles.WriteAsync(plan)) Log($"session start: {record.Id} {note}");
         var instance = ++instances;
         toldPages.Forget(record.Id);
         startErrors.Remove(record.Id);

@@ -176,15 +176,16 @@ sealed partial class ShellController
         {
             if (hold is not null)
             {
-                // A pause request that may not have arrived is no use later either.
-                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, theirs: kind == Broadcast.Custom, writing: _ => Mine(),
-                    ready: () => !Quitting && Broadcast.Takes(StatusOf(id)), wanted: () => kind != Broadcast.Pause || Paused(id));
-                if (typed != Typed.Held) return typed;
+                // A pause request that may not have arrived is no use later either. Anything else that has to wait is in the thread's queue by now.
+                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, pauses: kind == Broadcast.Pause, theirs: kind == Broadcast.Custom,
+                    writing: _ => Mine(), ready: () => Broadcast.Takes(StatusOf(id)), wanted: () => kind != Broadcast.Pause || Paused(id));
+                if (typed == Typed.Held) Mine();
+                return typed;
             }
         }
         if (kind == Broadcast.Pause)
         {
-            if (hold is null && target.Interrupt && Paused(id) && StatusOf(id) == "busy") await InterruptAsync(id);
+            if (target.Interrupt && Paused(id) && StatusOf(id) == "busy") await InterruptAsync(id);
             return Typed.Held;
         }
         if (!Runs(id) || !State.Sessions.TryGetValue(id, out var record)) return Typed.No;
@@ -243,18 +244,12 @@ sealed partial class ShellController
         return run;
     }
 
-    /// <summary>Whether a queued message for a paused thread is held back (<see cref="TypeInAsync"/>): null to type it.</summary>
-    Typed? HeldBack(string sessionId, string text, bool requeue, bool theirs)
-    {
-        if (!PauseHolds(sessionId, text) || !State.Sessions.TryGetValue(sessionId, out var record)) return null;
-        // A goal would send it back to work: not given now (SyncGoals gives it once the thread continues).
-        if (text.StartsWith("/goal", StringComparison.Ordinal)) return Typed.No;
-        if (requeue) QueueNotice(record, text, "paused", theirs: theirs);
-        return Typed.Held;
-    }
+    /// <summary>What becomes of a text that its thread's pause holds back (<see cref="TypeInAsync"/>): null to type it. A goal is not given now (SyncGoals
+    /// gives it once the thread continues), anything else waits.</summary>
+    Typed? HeldBack(string sessionId, string text, bool exempt) =>
+        !PauseHolds(sessionId, text, exempt) ? null : new SentText(text).IsCommand ? Typed.No : Typed.Held;
 
-    /// <summary>Whether the thread's pause holds this text. Not a command, but for a goal; nor a new Gemini thread's starting message: its handshake
-    /// finishes, and its first prompt then waits in its queue.</summary>
-    bool PauseHolds(string sessionId, string text) =>
-        Paused(sessionId) && !(text == Starting && firstPrompts.ContainsKey(sessionId)) && (!text.StartsWith('/') || text.StartsWith("/goal", StringComparison.Ordinal));
+    /// <summary><see cref="SendCheck.HeldByPause"/>, as the thread is now.</summary>
+    bool PauseHolds(string sessionId, string text, bool exempt = false) =>
+        SendCheck.HeldByPause(new SentText(text), Paused(sessionId), exempt, starts: firstPrompts.ContainsKey(sessionId));
 }

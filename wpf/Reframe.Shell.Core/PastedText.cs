@@ -45,6 +45,9 @@ public static class PastedText
         return string.Concat(pieces.Select(p => p.Text));
     }
 
+    /// <summary>The text without the wrappers, each pasted block on lines of its own, as the client sets it apart from what stands beside it.</summary>
+    public static string Apart(string text) => string.Join('\n', Split(text).Select(p => p.Text));
+
     /// <summary>If <paramref name="text"/> (ignoring outer whitespace) is a single pasted block, returns its inner text;
     /// otherwise returns <paramref name="text"/> unchanged.</summary>
     public static string UnwrapSingle(string text)

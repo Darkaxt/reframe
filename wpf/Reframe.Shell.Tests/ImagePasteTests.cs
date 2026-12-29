@@ -129,13 +129,16 @@ public sealed class ImagePasteTests : IDisposable
     [InlineData("", 1, 100, Delivery.NotSeen)]
     [InlineData("", 100, 1, Delivery.NotSeen)]
     [InlineData("Look.", 100, 1, Delivery.NotSeen)]
+    [InlineData("Look.", 100, 2, Delivery.NotSeen)]
     public async Task Enter_goes_to_a_prompt_that_holds_every_image(string text, int menuAfter, int losesAfter, Delivery expected)
     {
-        var prompt = new Prompt { MenuAfter = menuAfter, LosesAfter = losesAfter };
+        // It takes the text as it is.
+        var prompt = new Prompt { MenuAfter = menuAfter, LosesAfter = losesAfter, Refuses = text };
         await prompt.Put("a.png");
         var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => { }, new SendCheck(() => null, () => null, () => null), () => 7) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
-        if (text.Length > 0) prompt.Rows[^1] += text;
-        Assert.Equal(expected, await typer.EnterAsync(new SentText(text, 1), Task.CompletedTask));
+        var sent = new SentText(text, 1);
+        var goes = await typer.ReadyAsync(sent, 1) is null && await typer.PasteAsync(sent) is null && await typer.SeenAsync(sent);
+        Assert.Equal(expected, goes ? await typer.EnterAsync(sent, Task.CompletedTask) : Delivery.NotSeen);
         Assert.Equal(expected == Delivery.Taken, prompt.Written.Contains("\r"));
     }
 

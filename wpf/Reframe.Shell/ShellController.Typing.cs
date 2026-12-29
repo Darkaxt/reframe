@@ -58,17 +58,46 @@ sealed partial class ShellController
     /// arrived; it is looked for (<see cref="SettleAsync"/>; with <c>requeue</c> false, by the caller).</summary>
     enum Typed { No, Yes, Held, Unsure }
 
-    /// <summary><see cref="TypeIntoAsync"/>, telling a message held back by a pause from one typed in. Reframe's own
-    /// messages for a paused thread wait in its queue, checked again once it is their turn to type (the
-    /// thread may have been paused while they waited); /goal waits for Continue (not given), other slash commands such as
-    /// /model or /rename go in; a Gemini thread's starting message too. A broadcast has <paramref name="taken"/> the prompt; <paramref name="theirs"/>: it is the user's
-    /// own text, also where it waits then.</summary>
+    readonly DirectSends directSends = new();
+
+    /// <summary><see cref="TypeIntoAsync"/>, telling a message held back by a pause from one typed in. A text that needs a proof and that the caller does
+    /// not keep has a record of its own from here on (<see cref="DirectSends"/>): when it has to wait or to be looked for it goes in the thread's queue,
+    /// once and only here, and a stop of Reframe keeps it (#1018). Every text for a paused thread waits (<see cref="SendCheck.HeldByPause"/>), also one
+    /// whose broadcast has <paramref name="taken"/> the prompt; <paramref name="theirs"/>: it is the user's own text, also where it waits then.</summary>
+    /// <param name="continues">It is Continue, which ends the pause.</param>
+    /// <param name="pauses">It is the pause request itself.</param>
+    /// <param name="kept">Told when the text becomes a message of the thread's queue, or of the next start.</param>
     /// <param name="ready">Whether it may be written now, asked right before the paste.</param>
     /// <param name="wanted">Whether it is still to be sent, asked right before the paste and each Enter (<see cref="SendCheck"/>): the run, its task or
     /// whatever it is for can be gone by then.</param>
     /// <param name="writing">Told right before it is written, with its record.</param>
     async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, IDisposable? taken = null, bool requeue = true,
-        bool continues = false, Func<bool>? ready = null, Action<UnsureDelivery>? writing = null, bool theirs = false, Func<bool>? wanted = null)
+        bool continues = false, bool pauses = false, Func<bool>? ready = null, Action<UnsureDelivery>? writing = null, bool theirs = false, Func<bool>? wanted = null, Action? kept = null)
+    {
+        if (!requeue || !new SentText(text).NeedsProof || !State.Sessions.TryGetValue(sessionId, out var record))
+            return await WriteInAsync(sessionId, text, interrupt, taken, requeue, continues || pauses, ready, writing, theirs, wanted);
+        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        var send = directSends.Begin(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", text, now, KeptSince: now, Theirs: theirs), kept);
+        var typed = Typed.No;
+        try
+        {
+            typed = await WriteInAsync(sessionId, text, interrupt, taken, requeue, continues || pauses, ready, sent =>
+            {
+                send.Record = sent;
+                writing?.Invoke(sent);
+            }, theirs, wanted);
+        }
+        finally
+        {
+            if (directSends.End(send, typed == Typed.Held, typed == Typed.Unsure) is { } waits)
+                TaskLog($"{WakeRun(waits, resume: false).Task.Id}: a notice of {text.Length} characters for {sessionId} waits in its queue");
+        }
+        return typed;
+    }
+
+    /// <summary>The writing itself, for <see cref="TypeInAsync"/>, which queues what waits.</summary>
+    /// <param name="exempt">A pause does not hold it.</param>
+    async Task<Typed> WriteInAsync(string sessionId, string text, bool interrupt, IDisposable? taken, bool requeue, bool exempt, Func<bool>? ready, Action<UnsureDelivery>? writing, bool theirs, Func<bool>? wanted)
     {
         var queued = taken is null;
         var sent = new SentText(text);
@@ -76,13 +105,13 @@ sealed partial class ShellController
         var notWritten = requeue ? Typed.No : Typed.Held;
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
         if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return notWritten;
-        if (queued && !continues && HeldBack(sessionId, text, requeue, theirs) is { } early) return early;
+        if (HeldBack(sessionId, text, exempt) is { } early) return early;
         // Reframe's own note when the prompt is not free (the user writes in the thread, or another message is being
         // typed in, or may still stand there): it waits in the thread's queue (kept over a restart) instead of in memory here.
         if (queued && requeue && sent.NeedsProof && (!InputGuard.Free(sessionId) || UnsureIn(sessionId) is not null)
-            && State.Sessions.TryGetValue(sessionId, out var busyTarget))
+            && State.Sessions.ContainsKey(sessionId))
         {
-            QueueNotice(busyTarget, text, InputGuard.UserOwns(sessionId) ? "the user is writing in its thread" : "another message is being typed in", theirs: theirs);
+            TaskLog($"typing into {sessionId} waits: {(InputGuard.UserOwns(sessionId) ? "the user is writing in it" : "another message is being typed in")}");
             return Typed.Held;
         }
         if (queued && InputGuard.UserOwns(sessionId)) TaskLog($"typing into {sessionId} waits: the user is writing in it");
@@ -90,33 +119,32 @@ sealed partial class ShellController
         using var hold = queued ? await InputGuard.TakeAsync(sessionId) : null;
         if (!connection.IsOpen || !Runs(sessionId)) return notWritten;
         var view = connection.CreateView(sessionId);
-        var beforeEnter = false;
-        var typer = TyperOf(sessionId, view, () => wanted?.Invoke() == false ? "it is not wanted any more" : queued && !continues && PauseHolds(sessionId, text) ? "its thread is paused" : null);
+        var (pasted, beforeEnter) = (false, false);
+        var typer = TyperOf(sessionId, view, () => wanted?.Invoke() == false ? "it is not wanted any more" : PauseHolds(sessionId, text, exempt) ? "its thread is paused" : null);
         try
         {
             await view.OpenAsync();
-            if (await NotNowAsync(sessionId, sent, requeue && queued, theirs, typer) is { } later) return later;
+            if (await NotNowAsync(sessionId, sent, requeue, theirs, typer) is { } later) return later;
             // The last check, with nothing awaited between it and the writing.
-            if (queued && LastCheck(sessionId, text, requeue, theirs, continues, ready) is { } late) return late;
-            if (!queued && ready?.Invoke() == false) return Typed.Held;
+            if (LastCheck(sessionId, text, requeue, theirs, exempt, ready) is { } late) return late;
             if (interrupt)
             {
                 await view.InputAsync(Broadcast.Background);
                 await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
                 // It can have brought something else up.
-                if (await NotNowAsync(sessionId, sent, requeue && queued, theirs, typer) is { } changed) return changed;
-                if (ready?.Invoke() == false) return Typed.Held;
+                if (await NotNowAsync(sessionId, sent, requeue, theirs, typer) is { } changed) return changed;
+                if (LastCheck(sessionId, text, requeue, theirs, exempt, ready) is { } since) return since;
             }
             var refused = await typer.PasteAsync(sent, record =>
             {
                 writing?.Invoke(record);
                 writesBeforeEnter++;
-                beforeEnter = true;
+                (pasted, beforeEnter) = (true, true);
             });
-            if (refused is not null) return NotTyped(sessionId, sent, requeue && queued, theirs, refused);
+            if (refused is not null) return NotTyped(sessionId, sent, requeue, theirs, refused);
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromMilliseconds(300));
-            if (!await typer.SeenAsync(sent)) return await NotSeenAsync(sessionId, sent, requeue, queued, theirs, typer);
-            return await EnterAsync(sessionId, sent, requeue, queued, typer, theirs, () =>
+            if (!await typer.SeenAsync(sent)) return await NotSeenAsync(sessionId, sent, requeue, theirs, typer);
+            return await EnterAsync(sessionId, sent, requeue, typer, theirs, () =>
             {
                 beforeEnter = false;
                 WriteEntered();
@@ -126,9 +154,10 @@ sealed partial class ShellController
         {
             Trace.WriteLine($"typing into {sessionId} failed: {e.Message}");
             TaskLog($"typing into {sessionId} failed: {e.Message}");
-            if (typer.Sent is { Entered: true } maybe) return NotKnown(sessionId, maybe, requeue, theirs);
+            // Not what an earlier send left there.
+            if (pasted && typer.Sent is { Entered: true } maybe) return NotKnown(sessionId, maybe, requeue);
             // Pasted, maybe: it goes before the next text.
-            if (beforeEnter && typer.Sent is { } pasted) leftBehind[sessionId] = pasted;
+            if (beforeEnter && typer.Sent is { } left) leftBehind[sessionId] = left;
             return Typed.No;
         }
         finally
@@ -147,7 +176,7 @@ sealed partial class ShellController
 
     /// <summary>Enter for the text that stands in the prompt, and what became of it. A long paste into a big session can still be read in when Enter
     /// comes, and that Enter is lost: it is pressed again while the text is seen there.</summary>
-    async Task<Typed> EnterAsync(string sessionId, SentText sent, bool requeue, bool queued, PromptTyper typer, bool theirs, Action entered)
+    async Task<Typed> EnterAsync(string sessionId, SentText sent, bool requeue, PromptTyper typer, bool theirs, Action entered)
     {
         // A thread at its prompt turns busy with it (UserPromptSubmit). A slash command (/rename, /model) runs in Claude Code itself and
         // never turns the thread busy.
@@ -177,9 +206,9 @@ sealed partial class ShellController
                         TaskLog($"typing into {sessionId}: sent, but it was not seen working ({sent.Text.Length} characters; still {StatusOf(sessionId)})");
                     return Typed.Yes;
                 case Delivery.Unsure:
-                    return NotKnown(sessionId, typer.Sent!, requeue, theirs);
+                    return NotKnown(sessionId, typer.Sent!, requeue);
                 default:
-                    return await NotSeenAsync(sessionId, sent, requeue, queued, theirs, typer);
+                    return await NotSeenAsync(sessionId, sent, requeue, theirs, typer);
             }
         }
         finally

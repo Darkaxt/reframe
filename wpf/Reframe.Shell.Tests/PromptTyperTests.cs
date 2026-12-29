@@ -5,7 +5,7 @@ namespace Reframe.Shell.Tests;
 
 /// <summary>What Reframe types goes in a prompt or nowhere (#924). The menu is Gemini's client's own after a refusal, as recorded: it
 /// stands below a prompt that stays drawn and empty, and Enter opens the upgrade page.</summary>
-public class PromptTyperTests
+public partial class PromptTyperTests
 {
     static readonly string Wide = new('─', 120), Old = new('─', 60);
 
@@ -175,7 +175,9 @@ public class PromptTyperTests
         /// <summary>Looks until a paste is drawn.</summary>
         public int Late;
         /// <summary>What happens with the paste, and with each Enter instead of its being taken.</summary>
-        public Action<Client>? OnPaste, OnEnter;
+        public Action<Client>? OnPaste, OnEnter, OnLook;
+        /// <summary>How long a text stands there before its Enter is repeated.</summary>
+        public TimeSpan Again = TimeSpan.FromSeconds(0.05);
         /// <summary>What the paste becomes.</summary>
         public Func<string, string> Draws = text => text;
         public int Elsewhere;
@@ -229,6 +231,7 @@ public class PromptTyperTests
         public Task<(string, int)?> Look()
         {
             if (coming is not null && Late-- <= 0) (Prompt, coming) = (coming, null);
+            OnLook?.Invoke(this);
             if (Blind) return Task.FromResult<(string, int)?>(null);
             var other = "  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel\r\n";
             var screen = Dialog ? "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No" : gemini ? Gemini(Prompt, Menu ? LimitMenu : Update ? other : "")
@@ -240,7 +243,7 @@ public class PromptTyperTests
             _ => (Limit, Noted) = (MenuLimits, Noted + 1),
             new SendCheck(() => Limit > DateTimeOffset.Now ? Limit : null, () => SignedOut, () => Wanted() ? null : "it is not wanted any more"), () => Process, (_, now) => Records.Add(now))
         {
-            Patience = TimeSpan.FromSeconds(Late > 0 ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = TimeSpan.FromSeconds(0.05),
+            Patience = TimeSpan.FromSeconds(Late > 0 ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = Again,
         };
 
         /// <summary>As the shell types; null: not even pasted.</summary>

@@ -46,9 +46,8 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     public bool Superseded { get; set; }
     /// <summary>In a batch waiting for its turn to type (not written yet: kept if the shell stops meanwhile).</summary>
     public bool Typing { get; set; }
-    /// <summary>Its batch is being written into the thread: if the shell stops now, whether it went in is unknown and it
-    /// is not given again.</summary>
-    public bool Writing { get; set; }
+    /// <summary>The start of the thread that it opens is on its way to the host: it was given, whatever the shell still learns of it (#1013).</summary>
+    public bool Committed { get; set; }
     /// <summary>The thread status the log last said it waits for (told once per status).</summary>
     public string? WaitedFor { get; set; }
     /// <summary><see cref="HeldMessage.GoesOn"/>.</summary>
@@ -80,6 +79,14 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
             Order = order, Continues = message.Continues, GoesOn = message.GoesOn, Theirs = message.Theirs, Unsure = message.Unsure(), Gone = message.Run is not null,
         };
     }
+
+    /// <summary>What a stop of Reframe does with it. Nothing: it was dropped. Given: it counts as run, and only what its watch found since is kept.
+    /// LookedFor: it was typed in and is not known to have arrived. Message: it is held. Items: they stay with their watch. DueAgain: the task's
+    /// runs are written back.</summary>
+    public enum Stop { Nothing, Given, LookedFor, Message, Items, DueAgain }
+
+    public Stop AtStop => Superseded ? Stop.Nothing : Committed ? Stop.Given : Unsure is not null ? Stop.LookedFor : Wake is not null ? Stop.Message
+        : WatchItems is not null ? Stop.Items : Before is not null ? Stop.DueAgain : Stop.Given;
 
     /// <summary>As it is kept for the next start.</summary>
     public HeldMessage Keep(DateTimeOffset now) =>

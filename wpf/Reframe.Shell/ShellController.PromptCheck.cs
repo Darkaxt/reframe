@@ -84,18 +84,19 @@ sealed partial class ShellController
         return Kept(sessionId, text, requeue, theirs, why);
     }
 
+    /// <summary>Not typed in now: it waits (<see cref="TypeInAsync"/> queues it, or the caller has it), but for what is no use later.</summary>
     Typed Kept(string sessionId, string text, bool requeue, bool theirs, string why)
     {
         if (!requeue) return Typed.Held;
-        if (text.StartsWith('/') || text == Starting || !State.Sessions.TryGetValue(sessionId, out var record)) return Typed.No;
-        QueueNotice(record, text, why, theirs: theirs);
+        if (!new SentText(text).NeedsProof || !State.Sessions.ContainsKey(sessionId)) return Typed.No;
+        TaskLog($"typing into {sessionId} waits: {why}");
         return Typed.Held;
     }
 
     /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
     /// counts as a text of the user's, so that nothing else is typed behind it. After an Enter only what was seen there and cleared was not sent:
     /// gone before that, or not to be cleared, it is looked for (#929).</summary>
-    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool queued, bool theirs, PromptTyper typer)
+    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, bool theirs, PromptTyper typer)
     {
         var text = sent.Text;
         var entered = typer.Sent is { Entered: true };
@@ -109,11 +110,11 @@ sealed partial class ShellController
             return Typed.Yes;
         }
         submitWaits.Remove(sessionId);
-        if (!clean && Quitting || entered && sent.NeedsProof && !(clean && typer.TookOut)) return NotKnown(sessionId, typer.Sent!, requeue, theirs);
+        if (!clean && Quitting || entered && sent.NeedsProof && !(clean && typer.TookOut)) return NotKnown(sessionId, typer.Sent!, requeue);
         if (entered) userTurns.NotTheirs(sessionId);
         TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(typer.Refused is { } why ? $"may not go now ({why.Why})" : entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
         if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
-        return NotTyped(sessionId, sent, requeue && queued, theirs, typer.Refused ?? new NotNow(entered ? "its client does not take what is sent" : "its prompt did not take the text"));
+        return NotTyped(sessionId, sent, requeue, theirs, typer.Refused ?? new NotNow(entered ? "its client does not take what is sent" : "its prompt did not take the text"));
     }
 
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>

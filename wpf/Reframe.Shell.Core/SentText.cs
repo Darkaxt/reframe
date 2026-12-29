@@ -72,14 +72,29 @@ public sealed partial record SentText(string Text, int Images = 0)
         return look.At == Standing.Prompt && whole.StartsWith(shown, StringComparison.Ordinal);
     }
 
-    /// <summary>Whether a prompt that a client says it took is this one: pastes can be wrapped in tags of its own, and more can stand
-    /// with it. Images alone: just so many, and no words.</summary>
+    /// <summary>Its lines as they are compared: blanks do not count, nor lines without anything else.</summary>
+    static List<string> Lines(string text, bool pictures) =>
+        [.. text.Split('\n', '\r').Select(l => pictures ? Key(l).TrimStart(Picture) : Key(l)).Where(l => l.Length > 0)];
+
+    /// <summary>Whether a prompt that a client says it took is this one: all its lines, whole and one after the other (#929). Beside them other lines
+    /// can stand, as a client joins what waits in its queue line by line, and sets a paste apart with tags on lines of their own. A line that only
+    /// contains it is another message. Images are marks before the text; images alone: just so many, and no words.</summary>
     public bool IsIn(string? submitted)
     {
         if (submitted is null || whole.Length == 0) return false;
-        var plain = PastedText.Plain(submitted);
-        return whole.Length > Images ? Key(plain).Contains(Key(Text), StringComparison.Ordinal)
-            : ImageMark().Count(plain) == Images && string.IsNullOrWhiteSpace(ImageMarks.Words(plain, Images));
+        var plain = PastedText.Apart(submitted);
+        if (whole.Length == Images) return ImageMark().Count(plain) == Images && string.IsNullOrWhiteSpace(ImageMarks.Words(plain, Images));
+        if (Images > ImageMark().Count(plain)) return false;
+        // As it was written too: the text can have such tags of its own.
+        return Among(Lines(plain, Images > 0)) || Among(Lines(submitted, Images > 0));
+    }
+
+    bool Among(List<string> said)
+    {
+        var mine = Lines(Text, Images > 0);
+        for (var at = 0; at + mine.Count <= said.Count; at++)
+            if (mine.SequenceEqual(said.Skip(at).Take(mine.Count))) return mine.Count > 0;
+        return false;
     }
 
     bool Collapsed(string shown, string text)

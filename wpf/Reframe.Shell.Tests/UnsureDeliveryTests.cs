@@ -70,6 +70,45 @@ public class UnsureDeliveryTests
         Assert.False(images.IsIn("Go on."));
     }
 
+    /// <summary>What a client tells is this text only by whole lines (#929). The forms are Claude Code's own: a paste in tags, and queued messages joined.</summary>
+    [Theory]
+    [InlineData("Go", 0, "Go", true)]
+    [InlineData("Go", 0, "Do not Go yet", false)]
+    [InlineData("Go", 0, "Go yet", false)]
+    [InlineData("Go", 0, "\n\n<pasted_content id=\"a1\">\nGo\n</pasted_content id=\"a1\">\n", true)]
+    [InlineData("Go", 0, "\n\n<pasted_content id=\"a1\">\nDo not Go yet\n</pasted_content id=\"a1\">\n", false)]
+    [InlineData("Go", 0, "Not <pasted_content id=\"a1\">\nyet\n</pasted_content id=\"a1\">Go", true)]
+    [InlineData("Go", 0, "First.\n\nGo\n\nLast.", true)]
+    [InlineData("One.\n\n  Two.", 0, "Before.\r\nOne.\r\n Two. \r\nAfter.", true)]
+    [InlineData("One.\nTwo.", 0, "One.\nBetween.\nTwo.", false)]
+    [InlineData("One.\nTwo.", 0, "One.\nTwo. And more.", false)]
+    [InlineData("See:\n<pasted_content id=\"b\">\nx\n</pasted_content id=\"b\">", 0, "See:\n<pasted_content id=\"b\">\nx\n</pasted_content id=\"b\">", true)]
+    [InlineData("What is this?", 1, "[Image #3] What is this?\n[image]", true)]
+    [InlineData("What is this?", 1, "What is this?", false)]
+    [InlineData("What is this?", 1, "[Image #3] Not that. What is this?\n[image]", false)]
+    [InlineData("Both.", 2, "[Image #3][Image #4] Both.\n[image]\n[image]", true)]
+    [InlineData("Both.", 2, "[Image #3] Both.\n[image]", false)]
+    [InlineData("Go", 0, "[Image #3] Go\n[image]", false)]
+    public void Only_whole_lines_tell_that_a_text_arrived(string text, int images, string told, bool arrived)
+    {
+        var sent = new UnsureDelivery(new SentText(text, images), Now, 7);
+        // By the submit event, and by the conversation.
+        Assert.Equal(arrived, sent.Text.IsIn(told));
+        Assert.Equal(arrived, sent.ArrivedIn([(told, Now.AddSeconds(1))]));
+        Assert.False(sent.ArrivedIn([(told, Now.AddMinutes(-1))]));
+    }
+
+    /// <summary>A prompt taller than the screen: its shown rows can be another text's; without any, or with images, they tell nothing.</summary>
+    [Fact]
+    public void A_cropped_prompt_ends_the_record_only_with_the_rows_of_another_text()
+    {
+        Assert.Equal(Report, Report.Seen(new(Standing.Cropped, "")));
+        Assert.Equal(Report, Report.Seen(new(Standing.Cropped, "And report.", 100)));
+        Assert.False(Report.Seen(new(Standing.Cropped, "And something else.", 100)).Own);
+        var images = Report with { Text = new SentText("And report.", 1) };
+        Assert.Equal(images, images.Seen(new(Standing.Cropped, "report.", 100)));
+    }
+
     /// <summary>Reframe stops between the paste and its Enter: nothing is typed again only because it starts.</summary>
     [Fact]
     public void It_is_kept_over_a_restart_as_what_it_was()

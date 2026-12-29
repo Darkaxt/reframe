@@ -176,7 +176,7 @@ sealed partial class ShellController
         {
             if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
             var view = connection.CreateView(sessionId);
-            var (began, entered, writing, left) = (false, false, false, false);
+            var (began, entered, writing, left, released) = (false, false, false, false, false);
             const string Partly = " Part of it may still stand in the session's terminal: clear it there (Ctrl+U) before you send again.";
             try
             {
@@ -184,7 +184,9 @@ sealed partial class ShellController
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
                 // Found in the conversation already, or settled by you: no more keys for it.
-                var typer = TyperOf(sessionId, view, () => Drafts.Of(sessionId).Waiting.Exists(w => w.Id == waiting) ? null : "it does not wait any more");
+                // A pause ends with your message; one that comes after that holds it, as it does every other (#1015).
+                var typer = TyperOf(sessionId, view, () => !Drafts.Of(sessionId).Waiting.Exists(w => w.Id == waiting) ? "it does not wait any more"
+                    : released && PauseHolds(sessionId, text) ? "its thread is paused" : null);
                 if (await NotNowForChatAsync(sessionId, text, typer, 0) is { } no) return (SendOutcome.NotWritten, no);
                 SeenEmpty(sessionId);
                 if (TakesNoMessage(sessionId) is { } changed) return (SendOutcome.NotWritten, changed);
@@ -202,7 +204,7 @@ sealed partial class ShellController
                 chatSentAt[sessionId] = DateTimeOffset.Now;
                 TakenOver(sessionId, "the user wrote to it in the chat view");
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
-                began = true;
+                released = began = true;
                 Drafts.Dispatch(sessionId, waiting, State.Sessions[sessionId].ClaudeSessionId);
                 var sent = new SentText(text, images.Count);
                 var went = await typer.PasteAsync(sent) is null;

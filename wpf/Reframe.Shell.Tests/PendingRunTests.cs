@@ -103,6 +103,30 @@ public class PendingRunTests
         Assert.True(message.IsLive(waiting, _ => null, _ => false));
     }
 
+    /// <summary>Reframe stops while a run's thread is prepared, and right after its start was sent (#1013).</summary>
+    [Fact]
+    public void A_stop_gives_a_run_back_only_before_its_thread_is_on_its_way()
+    {
+        var before = new TaskRuns(Now.AddDays(-1).ToUnixTimeMilliseconds(), 4, "delivered", 5);
+        PendingRun Child(List<string>? items = null) => new(Task(kind: "new_chat"), Now) { Before = before, WatchItems = items, Typing = true };
+        Assert.Equal(PendingRun.Stop.DueAgain, Child().AtStop);
+        Assert.Equal(PendingRun.Stop.Items, Child(["1 one"]).AtStop);
+        foreach (var run in new[] { Child(), Child(["1 one"]) })
+        {
+            run.Committed = true;
+            // What the watch finds from then on is not in its prompt.
+            run.Found(["2 two"]);
+            Assert.Equal(PendingRun.Stop.Given, run.AtStop);
+            Assert.Equal(["2 two"], run.Later!);
+            run.Typing = false;
+            Assert.Equal(PendingRun.Stop.Given, run.AtStop);
+        }
+        // The others, as they were.
+        Assert.Equal(PendingRun.Stop.Message, Waiting(Message("Hi", 0)).AtStop);
+        Assert.Equal(PendingRun.Stop.LookedFor, new PendingRun(Task(), Now) { Before = before, Unsure = new UnsureDelivery(new SentText("Look."), Now, 7) }.AtStop);
+        Assert.Equal(PendingRun.Stop.Nothing, new PendingRun(Task(), Now) { Before = before, Superseded = true }.AtStop);
+    }
+
     [Fact]
     public void What_a_watch_finds_while_its_wake_is_looked_for_is_not_lost_with_it()
     {

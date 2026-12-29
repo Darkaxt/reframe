@@ -29,9 +29,14 @@ public sealed record UnsureDelivery(SentText Text, DateTimeOffset Since, int Cli
     /// <summary>Whether the record still holds: the same process, and no key of the user's in it since.</summary>
     public bool StillOwn(int client, DateTimeOffset? lastUserKey) => Own && Client != 0 && client == Client && !(lastUserKey > Since);
 
-    /// <summary>It after a look: the record ends for good with a key of the user's, with another process, and with a prompt seen without it.</summary>
+    /// <summary>It after a look at a client that showed all of it before: a prompt without it ends the ownership for good, whatever stands there later
+    /// (#927). A menu, a screen that cannot be read, and a cropped prompt that shows no text or hides the images, tell nothing.</summary>
+    public UnsureDelivery Seen(ClientScreen.Look look) =>
+        Own && (look.At == Standing.Prompt || look.At == Standing.Cropped && look.Text.Length > 0 && Text.Images == 0) && !Holds(look) ? this with { Own = false } : this;
+
+    /// <summary>It after a later look: the record ends also with a key of the user's, and with another process.</summary>
     public UnsureDelivery After(ClientScreen.Look? look, int client, DateTimeOffset? lastUserKey) =>
-        StillOwn(client, lastUserKey) && !(look is { At: Standing.Prompt } prompt && !Holds(prompt)) ? this : this with { Own = false };
+        !StillOwn(client, lastUserKey) ? this with { Own = false } : look is { } there ? Seen(there) : this;
 
     /// <summary>Whether the prompt holds it: all of it, or what a removal that was begun has left.</summary>
     public bool Holds(ClientScreen.Look look) => Text.StandsIn(look) || Begun && Text.RestIn(look);

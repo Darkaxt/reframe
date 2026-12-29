@@ -50,7 +50,7 @@ sealed partial class ShellController
     void Noted(string sessionId, UnsureDelivery was, UnsureDelivery now)
     {
         foreach (var run in pendingRuns.Values.Where(r => r.Unsure == was && r.Task.TargetThreadId == sessionId)) run.Unsure = now;
-        if (firstPrompts.GetValueOrDefault(sessionId) is { } brief && brief.Typed == was) brief.Typed = now;
+        directSends.Noted(sessionId, was, now);
         if (leftBehind.GetValueOrDefault(sessionId) == was) leftBehind[sessionId] = now;
     }
 
@@ -67,20 +67,15 @@ sealed partial class ShellController
     /// <summary>The runs that were typed in together.</summary>
     List<PendingRun> RunsOf(string sessionId, UnsureDelivery unsure) => [.. pendingRuns.Values.Where(r => !r.Typing && r.Unsure == unsure && r.Task.TargetThreadId == sessionId)];
 
-    /// <summary>It got its Enter, and nothing told what became of it. A note of Reframe's own (<paramref name="requeue"/>) is looked for in the
-    /// thread's queue; a command, or a new thread's starting message, is not: it does no harm when it is given again.</summary>
+    /// <summary>It got its Enter, and nothing told what became of it. Whoever has its record looks for it: the queue, or for a note of Reframe's own
+    /// (<paramref name="requeue"/>) <see cref="TypeInAsync"/>. A command, or a new thread's starting message, is not looked for: it does no harm when it
+    /// is given again.</summary>
     /// <param name="unsure">Its record, with the time and the process of its first Enter (#997).</param>
-    Typed NotKnown(string sessionId, UnsureDelivery unsure, bool requeue, bool theirs)
+    Typed NotKnown(string sessionId, UnsureDelivery unsure, bool requeue)
     {
         var sent = unsure.Text;
         TaskLog($"typing into {sessionId}: it is not known whether the text ({sent.Text.Length} characters) arrived");
-        if (requeue && sent.NeedsProof && State.Sessions.TryGetValue(sessionId, out var record))
-        {
-            var now = unsure.Since.ToUnixTimeMilliseconds();
-            WakeRun(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", sent.Text, now, KeptSince: now, Theirs: theirs).With(unsure), resume: false);
-        }
-        // One that waits in the queue keeps it itself.
-        else if (UnsureIn(sessionId) is null) leftBehind[sessionId] = unsure;
+        if (!(requeue && sent.NeedsProof) && UnsureIn(sessionId) is null) leftBehind[sessionId] = unsure;
         return Typed.Unsure;
     }
 

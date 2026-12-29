@@ -1,0 +1,72 @@
+using Reframe.Shell.Core;
+using Xunit;
+
+namespace Reframe.Shell.Tests;
+
+/// <summary>A task's run that opens a thread of its own: what can change while that thread is prepared (#1014).</summary>
+public class ChildHandoffTests
+{
+    static ChildHandoff.Step Ask(bool live = true, bool parent = true, bool stops = false, bool paused = false, string? signedOut = null, DateTimeOffset? limited = null) =>
+        ChildHandoff.Ask(live, parent, stops, paused, signedOut, limited).Next;
+
+    [Fact]
+    public void It_starts_only_as_everything_is_at_that_moment()
+    {
+        Assert.Equal(ChildHandoff.Step.Go, Ask());
+        Assert.Equal(ChildHandoff.Step.Wait, Ask(stops: true));
+        Assert.Equal(ChildHandoff.Step.Wait, Ask(paused: true));
+        Assert.Equal(ChildHandoff.Step.Wait, Ask(signedOut: "ChatGPT is not signed in"));
+        Assert.Equal(ChildHandoff.Step.Wait, Ask(limited: DateTimeOffset.Now.AddHours(1)));
+        Assert.Equal(ChildHandoff.Step.Fail, Ask(parent: false, paused: true));
+        // A deleted task is not told of anything, and does not wait for anything.
+        Assert.Equal(ChildHandoff.Step.Drop, Ask(live: false, parent: false, stops: true, paused: true));
+    }
+
+    /// <summary>A tool deletes the task while the thread is planned, and the shell has not read the tasks again.</summary>
+    [Fact]
+    public void A_task_deleted_during_the_planning_starts_nothing()
+    {
+        var task = new ScheduledTask("nightly", "new_chat", "Nightly", "Look.", "ACTIVE", "FREQ=DAILY", "a", "important", 0, 0, new Dictionary<string, object>());
+        var run = new PendingRun(task, DateTimeOffset.Now);
+        var waiting = new Dictionary<string, PendingRun> { ["nightly"] = run };
+        var disk = task;
+        ChildHandoff.Step Next() => Ask(live: run.IsLive(waiting, _ => disk, _ => disk is not null));
+        Assert.Equal(ChildHandoff.Step.Go, Next());
+        disk = null;
+        Assert.False(run.Superseded);
+        Assert.Equal(ChildHandoff.Step.Drop, Next());
+    }
+
+    [Fact]
+    public void What_was_written_for_a_thread_that_does_not_start_goes_and_nothing_else()
+    {
+        var root = Directory.CreateTempSubdirectory("reframe-child-").FullName;
+        try
+        {
+            var (id, other) = (Guid.NewGuid().ToString(), Guid.NewGuid().ToString());
+            string Write(params string[] path)
+            {
+                var file = Path.Combine([root, .. path]);
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                File.WriteAllText(file, "x");
+                return file;
+            }
+            var settings = Write("hooks", $"{id}.json");
+            string?[] files = [Path.Combine(root, "messages", id), settings, Write("hooks", $"{id}-pages.txt"), Write("hooks", $"{id}-agy", ".agents", "hooks.json"), Write("hooks", "shared.json"),
+                Write("hooks", $"{other}.json"), null];
+            Write("messages", id, "brief.md");
+            Write("messages", other, "brief.md");
+            Write("hooks", $"{id}-agy", ".agents", "mcp_config.json");
+            ChildHandoff.Discard(id, files);
+            // Once more: what is gone is no error.
+            ChildHandoff.Discard(id, files);
+            Assert.Equal(new[] { $"{other}.json", "brief.md", "shared.json" }.Order(), Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories).Select(f => Path.GetFileName(f)!).Order());
+            Assert.False(Directory.Exists(Path.Combine(root, "messages", id)));
+            Assert.False(Directory.Exists(Path.Combine(root, "hooks", $"{id}-agy")));
+        }
+        finally
+        {
+            Directory.Delete(root, true);
+        }
+    }
+}

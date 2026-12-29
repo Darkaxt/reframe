@@ -9,11 +9,8 @@ public sealed class FirstBrief(string? text)
     public string? Text { get; } = text;
     public bool Started, SeenBusy;
 
-    /// <summary>Being typed in: other messages still wait for it.</summary>
+    /// <summary>Being typed in: other messages still wait for it. That send owns it then (<see cref="DirectSends"/>).</summary>
     public bool Giving;
-
-    /// <summary>What is being typed in, once it is written: kept as unsure if Reframe stops now.</summary>
-    public UnsureDelivery? Typed;
 
     /// <summary>The prompt's typing ended. <paramref name="sent"/>: it got its Enter; else it waits in the thread's queue.</summary>
     public void Ended(bool sent) => given.TrySetResult(sent);

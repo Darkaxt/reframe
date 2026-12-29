@@ -65,7 +65,13 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         for (var n = 0; n < images.Count; n++)
         {
             // The one before was seen: something can have come up since (#928).
-            if (n > 0 && !(await LookAsync() is { } now && new SentText("", n).StandsIn(now))) return await UndoAsync("The session's prompt changed while the images were added.", images, n);
+            var before = n > 0 ? await LookAsync() : null;
+            if (n > 0 && (before is not { } now || !new SentText("", n).StandsIn(now)))
+            {
+                const string Changed = "The session's prompt changed while the images were added.";
+                // Seen without them, what stands there later is not known to be Reframe's (#927).
+                return before is { At: Standing.Prompt or Standing.Cropped } ? new Outcome(Changed, Left: before is not { At: Standing.Prompt, Text.Length: 0 }) : await UndoAsync(Changed, images, n);
+            }
             if (stop() is { } why) return await UndoAsync(why, images, n);
             open = true;
             await write(PasteText.Prepare(images[n].Typed, true));

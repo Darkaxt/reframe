@@ -58,11 +58,19 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         noted?.Invoke(was, now);
     }
 
-    /// <summary>The prompt was seen without the text: what stands there later is not known to be Reframe's.</summary>
-    void NotOurs()
+    /// <summary>All of <see cref="Sent"/> was seen in the prompt: until then a part of it can be what the client has drawn so far.</summary>
+    bool whole;
+
+    /// <summary>Each look goes through here, whatever it is for, and only here the ownership ends (<see cref="UnsureDelivery.Seen"/>, #927).</summary>
+    void Observe(ClientScreen.Look now)
     {
-        if (Sent is { Own: true } sent) Note(sent with { Own = false });
+        if (Sent is not { Own: true } sent) return;
+        if (sent.Text.StandsIn(now)) whole = true;
+        else if (whole) Note(sent.Seen(now));
     }
+
+    /// <summary>What an earlier send left, by its record. One that got its Enter was seen there whole.</summary>
+    void Adopt(UnsureDelivery left) => (Sent, whole) = (left, left.Entered || left.Begun);
 
     /// <summary>The menu stands there.</summary>
     bool menu;
@@ -82,6 +90,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
             if (news) limitSeen(resets);
         }
         else if (now.At == Standing.Prompt) menu = false;
+        Observe(now);
         return now;
     }
 
@@ -96,7 +105,8 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     public async Task<NotNow?> ReadyAsync(SentText next, int images = 0, UnsureDelivery? left = null)
     {
         ready = null;
-        var why = await AtPromptAsync(images, left);
+        if (left is not null) Adopt(left);
+        var why = await AtPromptAsync(images, left is not null);
         if (check.Ask(next) is { } no) return no;
         if (why is not null) return new(why);
         ready = images;
@@ -111,8 +121,8 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
 
     /// <summary>Null when the client stands at its prompt and that is empty, or holds the images put there and nothing else; else what is there
     /// instead. The menu after a limit is closed with Esc, which chooses nothing; every other one is left to the user.</summary>
-    /// <param name="left">What an earlier send left there, by its record: that is taken out first.</param>
-    async Task<string?> AtPromptAsync(int images = 0, UnsureDelivery? left = null)
+    /// <param name="left">Whether <see cref="Sent"/> is what an earlier send left there: that is taken out first.</param>
+    async Task<string?> AtPromptAsync(int images = 0, bool left = false)
     {
         DateTime? other = null, pressed = null;
         for (var presses = 0; ;)
@@ -130,10 +140,10 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
                     await write(Escape);
                 }
             }
-            else if (left is not null && now is { Stashed: false } there && left.MayTakeOut(there))
+            else if (left && now is { Stashed: false } there && Sent?.MayTakeOut(there) == true)
             {
-                if (!await TakeOutAsync(left)) return "its prompt holds a text that was not sent";
-                left = null;
+                if (!await TakeOutAsync()) return "its prompt holds a text that was not sent";
+                left = false;
                 continue;
             }
             else if (DateTime.UtcNow - (other ??= DateTime.UtcNow) >= Settles)
@@ -160,14 +170,17 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         Refused = check.Ask(text);
         // The images that were seen there are Reframe's all the same.
         Sent = new(Refused is null ? text : new SentText("", text.Images), DateTimeOffset.Now, process(), Entered: false, Own: Refused is null || text.Images > 0);
+        whole = Refused is not null;
         if (Refused is not null) return Refused;
         writing?.Invoke(Sent);
         if (text.Text.Length > 0) await write(PasteText.Prepare(text.Text.Replace(Escape, "") + (Mentions().IsMatch(text.Text) ? " " : ""), true));
         return null;
     }
 
-    /// <summary>Whether the whole text stands in the prompt now, and nothing else.</summary>
-    public async Task<bool> HoldsAsync(SentText text) => await LookAsync(text) is { } now && text.StandsIn(now);
+    /// <summary>Whether the whole text that was pasted here stands in the prompt now, and nothing else: without the ownership of it no key follows.</summary>
+    public async Task<bool> HoldsAsync(SentText text) => await LookAsync(text) is { } now && Stands(text, now);
+
+    bool Stands(SentText text, ClientScreen.Look now) => text.StandsIn(now) && Sent is { Own: true } sent && sent.Text == text;
 
     /// <summary>Waits until the text stands in the prompt; false when it does not, or the menu of a limit came up instead.</summary>
     public async Task<bool> SeenAsync(SentText text)
@@ -176,7 +189,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         {
             var next = output();
             var now = await LookAsync(text);
-            if (now is { } prompt && text.StandsIn(prompt)) return true;
+            if (now is { } prompt && Stands(text, prompt)) return true;
             if (now is { At: Standing.LimitMenu } || DateTime.UtcNow > last) return false;
             await next;
         }
@@ -188,7 +201,6 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <param name="entered">Told after the first Enter.</param>
     public async Task<Delivery> EnterAsync(SentText text, Task taken, Action? entered = null)
     {
-        if (Sent?.Text != text) Sent = new(text, DateTimeOffset.Now, process(), Entered: false, Own: false);
         Refused = null;
         for (var presses = 0; ;)
         {
@@ -216,15 +228,10 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
             if (taken.IsCompleted) return Delivery.Taken;
             var now = await LookAsync(text);
             if (taken.IsCompleted) return Delivery.Taken;
-            var there = now is { } prompt && text.StandsIn(prompt);
-            if (now is { At: Standing.Prompt } && !there)
-            {
-                // Empty is what follows an Enter that was taken, but also one that was lost: the proof comes right after, or it stays not known.
-                if (now is { Text.Length: 0 } && !text.NeedsProof) return Delivery.Taken;
-                NotOurs();
-            }
-            // The same text that stands there again after that is not known to be this one.
-            there &= Sent is { Own: true };
+            // Empty is what follows an Enter that was taken, but also one that was lost: the proof comes right after, or it stays not known. The same
+            // text that stands there again after that is not known to be this one.
+            if (now is { At: Standing.Prompt, Text.Length: 0 } && !text.NeedsProof) return Delivery.Taken;
+            var there = now is { } prompt && Stands(text, prompt);
             if (DateTime.UtcNow - pressed >= (there ? Again : Patience)) return there ? Delivery.Still : Delivery.Unsure;
             await Task.WhenAny(next, taken);
         }
@@ -242,7 +249,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <param name="left">What an earlier send left there, by its record.</param>
     public async Task<bool> TakeOutAsync(UnsureDelivery? left = null)
     {
-        Sent = left ?? Sent;
+        if (left is not null) Adopt(left);
         TookOut = false;
         if (LimitSeen && await AtPromptAsync() is null) return true;
         var (before, same, unknown) = (default(string), 0, (DateTime?)null);
@@ -250,19 +257,11 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         {
             var next = output();
             var now = Sent is { } sent ? await LookAsync(sent.Text) : await LookAsync();
-            if (now is { } prompt && Holds(prompt, 0))
-            {
-                NotOurs();
-                return true;
-            }
+            if (now is { } prompt && Holds(prompt, 0)) return true;
             if (now is not { } there || !Ours(there))
             {
                 // In the middle of being drawn, or something came up over the prompt: no more keys.
-                if (DateTime.UtcNow - (unknown ??= DateTime.UtcNow) >= Settles)
-                {
-                    if (now is { At: Standing.Prompt }) NotOurs();
-                    return false;
-                }
+                if (DateTime.UtcNow - (unknown ??= DateTime.UtcNow) >= Settles) return false;
                 await next;
                 continue;
             }

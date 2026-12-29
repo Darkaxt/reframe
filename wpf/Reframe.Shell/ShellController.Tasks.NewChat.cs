@@ -4,8 +4,36 @@ namespace Reframe.Shell;
 
 sealed partial class ShellController
 {
+    /// <summary>Whether a run that opens a thread of its own may start it now, as everything is at this moment.</summary>
+    ChildHandoff HandoffOf(PendingRun run)
+    {
+        var id = run.Task.TargetThreadId;
+        var parent = State.Sessions.GetValueOrDefault(id);
+        return ChildHandoff.Ask(StillWanted(run), parent is not null, Quitting || Connection is not { IsOpen: true, IsObserver: false }, Paused(id),
+            parent is not null && SignInBlocks(parent) ? "its provider is not signed in, or does not answer" : null, parent is null ? null : LimitHolds(id));
+    }
+
+    /// <summary>No thread is started for the run now: it waits, is dropped, or its task is told.</summary>
+    void NotStarted(PendingRun run, ChildHandoff no)
+    {
+        if (no.Next == ChildHandoff.Step.Fail)
+        {
+            Finish(run, false, no.Why);
+            return;
+        }
+        if (no.Next == ChildHandoff.Step.Drop) Forget(run);
+        if (run.WaitedFor != no.Why) TaskLog($"{run.Task.Id}: no new thread now: {no.Why}");
+        run.WaitedFor = no.Why;
+        run.WaitingSince = DateTimeOffset.Now;
+    }
+
     async Task AdvanceNewChatAsync(PendingRun run, ScheduledTask task, SessionRecord record)
     {
+        if (HandoffOf(run) is { Next: not ChildHandoff.Step.Go } early)
+        {
+            NotStarted(run, early);
+            return;
+        }
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, record.Id)) ?? State.Windows.FirstOrDefault();
         if (window is null)
         {
@@ -27,28 +55,48 @@ sealed partial class ShellController
         var text = ScheduledTasks.ChildRunHeader(task.Name, parent) + "\n" + run.Text;
         // A prompt longer than a new thread takes goes through a file, as a long message typed in does.
         var newName = ScheduledTasks.RunThreadName(task, run.Since);
-        if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text, out _, newName);
+        string? file = null;
+        if (text.Length > NewSession.MaxPrompt) text = ThroughFile(record, text, out file, newName);
         var request = new NewSessionRequest(record.Cwd, record.Launch.Provider ?? "chatgpt", newName,
             Model: task.Model ?? (follows.Contains("model") ? defaults.Model : record.Launch.Model),
             Effort: task.Effort ?? (follows.Contains("effort") ? defaults.Effort : record.Launch.Effort),
             PermissionMode: follows.Contains("permissionMode") ? defaults.PermissionMode : record.Launch.PermissionMode,
             InitialPrompt: text, Follows: follows, OpenedBy: record.Id, RunOf: task.Id);
         var made = Guid.NewGuid().ToString();
-        // Until the new thread is made (its spawn plan comes first), a quit keeps the run for the next start; once
-        // it is, the run is given.
+        // Until its start is sent (its spawn plan and its files come first) a stop keeps the run for the next start; from then on it is given
+        // (PendingRun.AtStop, #1013).
         run.Typing = true;
-        var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, commit: () =>
+        var asked = default(ChildHandoff);
+        string? error;
+        try
         {
-            // Its task can be deleted or moved while the thread is prepared.
-            if (Quitting || run.Superseded) return false;
-            run.Writing = true;
-            return true;
-        }, sessionId: made);
-        // The shell stops and the thread was not made: the run stays as it is (Typing) for KeepPendingMessages,
-        // or was kept already; it is not accounted here.
-        if (Quitting && !run.Writing) return;
-        run.Typing = false;
-        if (error == "quitting") return;
+            (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, commit: () =>
+            {
+                asked = HandoffOf(run);
+                if (asked.Next != ChildHandoff.Step.Go) return false;
+                run.Committed = true;
+                // A quit waits a little for it.
+                writesBeforeEnter++;
+                return true;
+            }, sessionId: made);
+        }
+        finally
+        {
+            run.Typing = false;
+            if (run.Committed) WriteEntered();
+            else
+            {
+                run.WaitsAgain();
+                DiscardUnsent([file]);
+            }
+        }
+        if (asked.Next != ChildHandoff.Step.Go)
+        {
+            NotStarted(run, asked);
+            return;
+        }
+        // Not made, and kept for the next start.
+        if (Quitting && !run.Committed) return;
         Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
         // The new thread's run (its clock pulses until it is done).
         if (error is null && State.Sessions.ContainsKey(made)) taskActive[made] = new TaskActivity(DateTimeOffset.Now);
