@@ -191,7 +191,7 @@ pub(super) fn refresh_claude_file(
 ) -> FileRefresh {
     let mut fh = match File::open(&file.path) {
         Ok(f) => f,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Unchanged,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Gone,
         Err(e) => return FileRefresh::Failed(e),
     };
     let (mtime_ms, size) = match fh.metadata() {
@@ -286,10 +286,14 @@ pub(super) fn refresh_claude_file(
     entry.updated_at_ms = now_ms;
     replace_applied_boundaries(&mut entry, cutoff, boundaries);
     let base_revision = existing.and_then(|e| (e.revision > 0).then_some(e.revision));
+    let base_pending_seq = existing.map_or(0, |e| e.pending_seq);
     delta.record_file(
         file.key.clone(),
         PendingFile {
             base_revision,
+            base_pending_seq,
+            seq: 0,
+            needs_rescan: false,
             force_if_later_state: false,
             entry,
         },
@@ -350,7 +354,7 @@ pub(super) fn refresh_gemini_file(
 ) -> FileRefresh {
     let (mtime_ms, size) = match file_stamp_io(db_path) {
         Ok(s) => s,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Unchanged,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return FileRefresh::Gone,
         Err(e) => return FileRefresh::Failed(e),
     };
     let wal_path = {
@@ -404,10 +408,14 @@ pub(super) fn refresh_gemini_file(
     entry.updated_at_ms = now_ms;
     replace_applied_boundaries(&mut entry, cutoff, boundaries);
     let base_revision = existing.and_then(|e| (e.revision > 0).then_some(e.revision));
+    let base_pending_seq = existing.map_or(0, |e| e.pending_seq);
     delta.record_file(
         session_id.to_owned(),
         PendingFile {
             base_revision,
+            base_pending_seq,
+            seq: 0,
+            needs_rescan: false,
             force_if_later_state: false,
             entry,
         },

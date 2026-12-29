@@ -439,6 +439,9 @@ fn u6_damaged_file_recovers_retention_prunes_35_days_and_two_writers_merge() {
         "sb".into(),
         super::store::PendingFile {
             base_revision: None,
+            base_pending_seq: 0,
+            seq: 0,
+            needs_rescan: false,
             force_if_later_state: false,
             entry: b,
         },

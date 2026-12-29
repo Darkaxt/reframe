@@ -573,3 +573,340 @@ fn round5_899_reconfigure_preserves_pending_when_locked_and_file_gone() {
     assert_eq!(session_reqs_and_input(&ledger_path, "s2", HOUR_12), (1, 250));
     ul.stop();
 }
+
+#[test]
+fn round5_point1_in_host_older_pass_does_not_overwrite_newer_capture_in_pending() {
+    for capture_merges_first in [true, false] {
+        let dir = TempDir::new(if capture_merges_first {
+            "p1-c-first"
+        } else {
+            "p1-y-first"
+        });
+        let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+        let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+        let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+        let tx = dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+
+        let cfg = LedgerConfig {
+            homes: vec![Home {
+                provider: "claude".into(),
+                home: dir.0.clone(),
+            }],
+            agy_home: None,
+        };
+        let ul = UsageLedger::new(
+            ledger_path.clone(),
+            Arc::new(NoopGemini),
+            Arc::new(ThreadsSnapshot::default),
+            Arc::new(ProviderQuotaReadings::default),
+            || {},
+        )
+        .with_clock(fixed_clock(HOUR_13 * 1000));
+        ul.configure(cfg.clone());
+        wait_ready(&ul, HOUR_13);
+
+        // Pass Y scans s1 with 1 request (fresh mtime) from saved base (base_pending_seq = 0).
+        std::thread::sleep(Duration::from_millis(2));
+        dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+        let base_y = ul.lock().effective_ledger();
+        let delta_y = ul.scan_all(
+            &cfg,
+            &base_y,
+            &[],
+            &ThreadsSnapshot::default(),
+            HOUR_13 * 1000,
+            HOUR_13,
+            false,
+        );
+        assert!(delta_y.files.contains_key("s1"));
+
+        // Second request appended; Capture C scans s1 with 2 requests from the same saved base (base_pending_seq = 0).
+        std::thread::sleep(Duration::from_millis(2));
+        dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n"));
+        let base_c = ul.lock().effective_ledger();
+        let (delta_c, read_err, _) = ul.scan_sessions(
+            &cfg,
+            &base_c,
+            &["s1".to_owned()],
+            &[],
+            &ThreadsSnapshot::default(),
+            HOUR_13 * 1000,
+        );
+        assert!(read_err.is_none());
+
+        // Merge both into pending before commit in either order, then delete the transcript before commit.
+        {
+            let mut state = ul.lock();
+            if capture_merges_first {
+                state.pending.merge_from(delta_c);
+                state.pending.merge_from(delta_y);
+            } else {
+                state.pending.merge_from(delta_y);
+                state.pending.merge_from(delta_c);
+            }
+            assert!(
+                state.pending.files["s1"].needs_rescan,
+                "unrelated in-host merge must flag needs_rescan"
+            );
+        }
+        fs::remove_file(&tx).unwrap();
+
+        ul.commit_delta(&cfg, PendingDelta::default(), &[], &ThreadsSnapshot::default(), HOUR_13)
+            .unwrap();
+        assert_eq!(session_reqs_and_input(&ledger_path, "s1", HOUR_12), (2, 300));
+        ul.stop();
+    }
+}
+
+#[test]
+fn round5_point2_resolver_does_not_drop_newer_capture_merged_during_rescan() {
+    let dir = TempDir::new("p2-resolver-race");
+    let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+    let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+    let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+    let tx = dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+
+    let cfg = LedgerConfig {
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.0.clone(),
+        }],
+        agy_home: None,
+    };
+    let ul = UsageLedger::new(
+        ledger_path.clone(),
+        Arc::new(NoopGemini),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    )
+    .with_clock(fixed_clock(HOUR_13 * 1000));
+    ul.configure(cfg.clone());
+    wait_ready(&ul, HOUR_13);
+
+    // Put a stale 1-request reading in pending and snapshot `flushed` (representing a conflicted flush attempt).
+    let disk_before = Ledger::load(&ledger_path).unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+    let base1 = ul.lock().effective_ledger();
+    let delta1 = ul.scan_all(
+        &cfg,
+        &base1,
+        &[],
+        &ThreadsSnapshot::default(),
+        HOUR_13 * 1000,
+        HOUR_13,
+        false,
+    );
+    let flushed = {
+        let mut state = ul.lock();
+        state.pending.merge_from(delta1);
+        state.pending.clone()
+    };
+
+    // Meanwhile Capture C reads 2 requests and merges into pending (bumping `seq`), then the transcript is deleted.
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n"));
+    let (delta_c, read_err, _) = ul.scan_sessions(
+        &cfg,
+        &base1,
+        &["s1".to_owned()],
+        &[],
+        &ThreadsSnapshot::default(),
+        HOUR_13 * 1000,
+    );
+    assert!(read_err.is_none());
+    {
+        let mut state = ul.lock();
+        state.pending.merge_from(delta_c);
+    }
+
+    // Resolver finishes for the older `flushed` seq: because `cur.seq != flushed.seq`, it MUST NOT drop or overwrite C.
+    ul.resolve_conflicts(
+        &cfg,
+        &disk_before,
+        &["s1".to_owned()],
+        &flushed,
+        &[],
+        &ThreadsSnapshot::default(),
+        HOUR_13,
+    )
+    .unwrap();
+    assert!(
+        ul.lock().pending.files.contains_key("s1"),
+        "resolver must not drop newer pending entry merged during rescan"
+    );
+
+    fs::remove_file(&tx).unwrap();
+    ul.commit_delta(&cfg, PendingDelta::default(), &[], &ThreadsSnapshot::default(), HOUR_13)
+        .unwrap();
+    assert_eq!(session_reqs_and_input(&ledger_path, "s1", HOUR_12), (2, 300));
+    ul.stop();
+}
+
+#[test]
+fn round5_point3_file_vanished_after_listing_is_gone_not_unchanged() {
+    use super::claude::ClaudeFile;
+    use super::refresh::refresh_claude_file;
+    use super::FileRefresh;
+
+    let dir = TempDir::new("p3-vanished");
+    let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+    let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+    let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+    let tx = dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+
+    // Simulate a file listed before deletion, then deleted before File::open inside refresh_claude_file.
+    let listed = ClaudeFile {
+        key: "s1".into(),
+        provider_hint: "claude".into(),
+        session_id: "s1".into(),
+        path: tx.clone(),
+        is_subagent: false,
+    };
+    fs::remove_file(&tx).unwrap();
+    let mut delta = PendingDelta::default();
+    let res = refresh_claude_file(
+        &Ledger::default(),
+        &mut delta,
+        &listed,
+        HOUR_12,
+        &[],
+        &ThreadsSnapshot::default(),
+        |_| (0, 0),
+        HOUR_13 * 1000,
+    );
+    assert!(
+        matches!(res, FileRefresh::Gone),
+        "NotFound on open must return FileRefresh::Gone, not Unchanged"
+    );
+
+    // End-to-end: pending 2-request reading whose file is gone when resolve_conflicts runs settles by file state.
+    let tx2 = dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+    let cfg = LedgerConfig {
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.0.clone(),
+        }],
+        agy_home: None,
+    };
+    let ul = UsageLedger::new(
+        ledger_path.clone(),
+        Arc::new(NoopGemini),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    )
+    .with_clock(fixed_clock(HOUR_13 * 1000));
+    ul.configure(cfg.clone());
+    wait_ready(&ul, HOUR_13);
+
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n"));
+    let base = ul.lock().effective_ledger();
+    let (delta2, err, _) = ul.scan_sessions(
+        &cfg,
+        &base,
+        &["s1".to_owned()],
+        &[],
+        &ThreadsSnapshot::default(),
+        HOUR_13 * 1000,
+    );
+    assert!(err.is_none());
+    let flushed = {
+        let mut state = ul.lock();
+        state.pending.merge_from(delta2);
+        state.pending.clone()
+    };
+    fs::remove_file(&tx2).unwrap();
+
+    let disk = Ledger::load(&ledger_path).unwrap();
+    ul.resolve_conflicts(
+        &cfg,
+        &disk,
+        &["s1".to_owned()],
+        &flushed,
+        &[],
+        &ThreadsSnapshot::default(),
+        HOUR_13,
+    )
+    .unwrap();
+    assert!(ul.lock().pending.files["s1"].force_if_later_state);
+    ul.commit_delta(&cfg, PendingDelta::default(), &[], &ThreadsSnapshot::default(), HOUR_13)
+        .unwrap();
+    assert_eq!(session_reqs_and_input(&ledger_path, "s1", HOUR_12), (2, 300));
+    ul.stop();
+}
+
+#[test]
+fn round5_point4_rebuilt_ledger_gets_distinct_non_repeating_revision() {
+    let dir = TempDir::new("p4-rebuilt-rev");
+    let ledger_path = dir.0.join("profile").join(LEDGER_FILE);
+    let line1 = asst("2026-12-28T12:10:00Z", "m1", "claude-opus-5-6", 100, 10);
+    let line2 = asst("2026-12-28T12:20:00Z", "m2", "claude-opus-5-6", 200, 20);
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+
+    let cfg = LedgerConfig {
+        homes: vec![Home {
+            provider: "claude".into(),
+            home: dir.0.clone(),
+        }],
+        agy_home: None,
+    };
+    let ul_a = UsageLedger::new(
+        ledger_path.clone(),
+        Arc::new(NoopGemini),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    )
+    .with_clock(fixed_clock(HOUR_13 * 1000));
+    ul_a.configure(cfg.clone());
+    wait_ready(&ul_a, HOUR_13);
+
+    let rev1 = Ledger::load(&ledger_path).unwrap().files["s1"].revision;
+    assert_ne!(rev1, 0);
+
+    // Host A scans s1 (1 request, fresh mtime) with base_revision = Some(rev1).
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n"));
+    let base_a = Ledger::load(&ledger_path).unwrap();
+    let delta_a = ul_a.scan_all(
+        &cfg,
+        &base_a,
+        &[],
+        &ThreadsSnapshot::default(),
+        HOUR_13 * 1000,
+        HOUR_13,
+        false,
+    );
+    assert_eq!(delta_a.files["s1"].base_revision, Some(rev1));
+
+    // Ledger is damaged and begun again by Host B after a 2nd request is appended.
+    fs::write(&ledger_path, b"{corrupt").unwrap();
+    std::thread::sleep(Duration::from_millis(2));
+    dir.write("projects/p1/s1.jsonl", format!("{line1}\n{line2}\n"));
+
+    let ul_b = UsageLedger::new(
+        ledger_path.clone(),
+        Arc::new(NoopGemini),
+        Arc::new(ThreadsSnapshot::default),
+        Arc::new(ProviderQuotaReadings::default),
+        || {},
+    )
+    .with_clock(fixed_clock(HOUR_13 * 1000));
+    ul_b.configure(cfg.clone());
+    wait_ready(&ul_b, HOUR_13);
+
+    let rev2 = Ledger::load(&ledger_path).unwrap().files["s1"].revision;
+    assert_ne!(rev2, 0);
+    assert_ne!(rev1, rev2, "rebuilt ledger must not reuse the previous revision");
+
+    // Host A commits its older 1-request delta with base_revision = Some(rev1): CAS must conflict and keep 2 requests.
+    ul_a.commit_delta(&cfg, delta_a, &[], &ThreadsSnapshot::default(), HOUR_13)
+        .unwrap();
+    assert_eq!(session_reqs_and_input(&ledger_path, "s1", HOUR_12), (2, 300));
+
+    ul_a.stop();
+    ul_b.stop();
+}

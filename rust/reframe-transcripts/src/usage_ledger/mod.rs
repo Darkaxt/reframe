@@ -35,7 +35,7 @@ use crate::overview::Home;
 use claude::list_claude_files;
 use gemini::GeminiDbReader;
 use refresh::{collect_thread_name_updates, refresh_claude_file, refresh_gemini_file};
-use store::{update_ledger_delta, Ledger, PendingDelta, ThreadRecord, INITIAL_FILL_SECS};
+use store::{next_pending_seq, update_ledger_delta, Ledger, PendingDelta, ThreadRecord, INITIAL_FILL_SECS};
 use windows::{build_windows, QuotaReading, WEEKLY_WINDOW_SECS};
 
 /// File name of the usage ledger in the profile folder.
@@ -150,6 +150,7 @@ struct Inner {
 enum FileRefresh {
     Unchanged,
     Changed,
+    Gone,
     Failed(io::Error),
 }
 
@@ -400,6 +401,7 @@ impl UsageLedger {
                 &cur_cfg,
                 &outcome.disk,
                 &outcome.conflicts,
+                &to_flush,
                 boundaries,
                 threads,
                 now_sec,
@@ -409,13 +411,16 @@ impl UsageLedger {
     }
 
     /// Re-scans only conflicted file keys against `disk` outside both `state` and disk locks (#880).
-    /// Unchanged files are dropped from `pending`, changed files replace their pending entry with `disk`'s revision,
-    /// and deleted files are marked `force_if_later_state` so the next commit settles them by file state order.
+    /// Acts on `state.pending` only when the entry's host-local `seq` still matches `flushed`; if another in-host
+    /// pass updated `key` meanwhile, leaves that newer entry for the next attempt. Vanished files (`None` or
+    /// `FileRefresh::Gone`) are marked `force_if_later_state` so the next commit settles them by file state order.
+    #[allow(clippy::too_many_arguments)]
     fn resolve_conflicts(
         &self,
         cfg: &LedgerConfig,
         disk: &Ledger,
         conflicts: &[String],
+        flushed: &PendingDelta,
         boundaries: &[i64],
         threads: &ThreadsSnapshot,
         now_sec: i64,
@@ -430,6 +435,9 @@ impl UsageLedger {
             .collect();
 
         for key in conflicts {
+            let Some(flushed_seq) = flushed.files.get(key).map(|f| f.seq) else {
+                continue;
+            };
             let mut rescanned = PendingDelta::default();
             let outcome = if let Some(file) = claude_by_key.get(key) {
                 Some(refresh_claude_file(
@@ -463,6 +471,9 @@ impl UsageLedger {
             };
 
             let mut state = self.lock();
+            if state.pending.files.get(key).is_none_or(|cur| cur.seq != flushed_seq) {
+                continue;
+            }
             match outcome {
                 Some(FileRefresh::Unchanged) => {
                     state.pending.files.remove(key);
@@ -480,9 +491,11 @@ impl UsageLedger {
                     self.inner.wake.notify_all();
                     return Err(err);
                 }
-                None => {
+                Some(FileRefresh::Gone) | None => {
                     if let Some(cur) = state.pending.files.get_mut(key) {
                         cur.force_if_later_state = true;
+                        cur.needs_rescan = false;
+                        cur.seq = next_pending_seq();
                     }
                 }
             }

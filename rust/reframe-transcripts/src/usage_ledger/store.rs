@@ -92,8 +92,11 @@ pub struct FileLedger {
     pub provider_hint: String,
     pub session_id: String,
     pub is_subagent: bool,
-    /// Monotonic revision bumped under the lock file on every write of this entry; used for CAS (#880).
+    /// Monotonic non-repeating revision set under the lock file on every write of this entry; used for CAS (#880).
     pub revision: u64,
+    /// Host-local generation of the pending entry that produced this in-memory view (`0` = came from `saved`).
+    #[serde(skip)]
+    pub(crate) pending_seq: u64,
     pub mtime_ms: u64,
     pub size: u64,
     /// Windows file identity from `GetFileInformationByHandle` (`0` when unavailable or from an older ledger, #879).
@@ -277,11 +280,43 @@ impl ThreadRecord {
     }
 }
 
-/// One unsaved file reading together with the on-disk revision it started from (#880).
+/// Generates a non-zero revision that does not repeat across process restarts, pruned entries, or rebuilt ledgers
+/// by mixing process id, nanosecond timestamp and an atomic counter (SplitMix64 finalizer, #880).
+pub(crate) fn next_revision(prev: u64) -> u64 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let pid = u64::from(std::process::id());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = nanos ^ pid.rotate_left(32) ^ seq.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    if x == 0 || x == prev {
+        x = prev.wrapping_add(1).max(1);
+    }
+    x
+}
+
+/// Host-local monotonic generation for `PendingFile` entries (never 0, #880).
+pub(crate) fn next_pending_seq() -> u64 {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    SEQ.fetch_add(1, Ordering::Relaxed)
+}
+
+/// One unsaved file reading together with the on-disk revision and host-local pending generation it started from (#880).
 #[derive(Debug, Clone)]
 pub struct PendingFile {
     /// Revision of the on-disk `FileLedger` that this scan started from (`None` = no entry existed).
     pub base_revision: Option<u64>,
+    /// Host-local `pending_seq` of the pending entry this scan started from (`0` = started from `saved`).
+    pub base_pending_seq: u64,
+    /// Unique host-local generation assigned on every change to this pending entry.
+    pub seq: u64,
+    /// Set when two in-host passes raced on the same key without one being built from the other; forces a conflict
+    /// re-scan on commit before settling (#880).
+    pub needs_rescan: bool,
     /// Set only when a conflict occurred and the source file was already deleted; settled under the lock by
     /// `file_progress_key` instead of CAS (#880).
     pub force_if_later_state: bool,
@@ -301,21 +336,39 @@ impl PendingDelta {
         !self.initial_fill_complete && self.files.is_empty() && self.threads.is_empty()
     }
 
-    /// Records a file scan from this host. Merging over earlier unsaved scans keeps the FIRST `base_revision` (#880).
-    pub fn record_file(&mut self, key: String, pf: PendingFile) {
+    /// Records a file scan from this host. Merging a scan built from `existing` (`base_pending_seq == existing.seq`)
+    /// keeps the FIRST `base_revision`; an unrelated in-host pass (`base_pending_seq != existing.seq`) never blindly
+    /// overwrites `existing`—it keeps the later `file_progress_key` (for the gone-file case) and flags `needs_rescan`
+    /// so commit re-scans before settling (#880).
+    pub fn record_file(&mut self, key: String, mut pf: PendingFile) {
         match self.files.get_mut(&key) {
             Some(existing) => {
-                existing.force_if_later_state = pf.force_if_later_state;
-                existing.entry.merge_pending(&pf.entry);
+                if pf.base_pending_seq == existing.seq {
+                    existing.force_if_later_state = pf.force_if_later_state;
+                    existing.entry.merge_pending(&pf.entry);
+                    existing.seq = next_pending_seq();
+                } else if !existing.entry.same_file_state(&pf.entry) {
+                    if pf.entry.file_progress_key() > existing.entry.file_progress_key() {
+                        existing.entry.merge_pending(&pf.entry);
+                    }
+                    existing.needs_rescan = true;
+                    existing.force_if_later_state = false;
+                    existing.seq = next_pending_seq();
+                }
             }
             None => {
+                if pf.seq == 0 {
+                    pf.seq = next_pending_seq();
+                }
                 self.files.insert(key, pf);
             }
         }
     }
 
     /// Replaces a conflicted file entry after re-scanning from the current on-disk record (#880).
-    pub fn replace_file(&mut self, key: String, pf: PendingFile) {
+    pub fn replace_file(&mut self, key: String, mut pf: PendingFile) {
+        pf.seq = next_pending_seq();
+        pf.needs_rescan = false;
         self.files.insert(key, pf);
     }
 
@@ -340,23 +393,17 @@ impl PendingDelta {
         }
     }
 
-    /// Removes only entries that `flushed` actually settled; conflicts and newer readings that arrived during the
-    /// flush stay pending (#880, #899).
+    /// Removes only entries whose host-local `seq` still matches what `flushed` settled; conflicts and newer readings
+    /// that arrived during the flush stay pending (#880, #899).
     pub fn remove_settled(&mut self, flushed: &PendingDelta, settled_files: &BTreeSet<String>) {
         if flushed.initial_fill_complete {
             self.initial_fill_complete = false;
         }
         for k in settled_files {
-            let remove = flushed.files.get(k).is_some_and(|f| {
-                self.files.get(k).is_some_and(|cur| {
-                    cur.entry.same_file_state(&f.entry)
-                        && match (cur.entry.scanned_from, f.entry.scanned_from) {
-                            (Some(c), Some(fl)) => c >= fl,
-                            (None, None) => true,
-                            _ => false,
-                        }
-                })
-            });
+            let remove = flushed
+                .files
+                .get(k)
+                .is_some_and(|f| self.files.get(k).is_some_and(|cur| cur.seq == f.seq));
             if remove {
                 self.files.remove(k);
             }
@@ -438,14 +485,20 @@ impl Ledger {
         self.threads.retain(|sid, _| active_sessions.contains(sid.as_str()));
     }
 
-    /// Applies this host's unsaved `delta` onto an in-memory `saved` clone for queries and incremental scans.
+    /// Applies this host's unsaved `delta` onto an in-memory `saved` clone for queries and incremental scans,
+    /// tagging overlaid entries with their host-local `pending_seq` (#880).
     pub fn apply_pending_in_memory(&mut self, delta: &PendingDelta) {
         self.initial_fill_complete |= delta.initial_fill_complete;
         for (key, pf) in &delta.files {
             match self.files.get_mut(key) {
-                Some(existing) => existing.apply_delta(&pf.entry),
+                Some(existing) => {
+                    existing.apply_delta(&pf.entry);
+                    existing.pending_seq = pf.seq;
+                }
                 None => {
-                    self.files.insert(key.clone(), pf.entry.clone());
+                    let mut inserted = pf.entry.clone();
+                    inserted.pending_seq = pf.seq;
+                    self.files.insert(key.clone(), inserted);
                 }
             }
         }
@@ -539,6 +592,10 @@ pub fn update_ledger_delta(
     let mut settled_files = BTreeSet::new();
     let mut conflicts = Vec::new();
     for (key, pf) in &delta.files {
+        if pf.needs_rescan && !pf.force_if_later_state {
+            conflicts.push(key.clone());
+            continue;
+        }
         match disk.files.get_mut(key) {
             Some(existing) => {
                 if existing.same_file_state(&pf.entry) {
@@ -546,13 +603,13 @@ pub fn update_ledger_delta(
                 } else if pf.force_if_later_state {
                     if pf.entry.file_progress_key() > existing.file_progress_key() {
                         existing.apply_delta(&pf.entry);
-                        existing.revision = existing.revision.saturating_add(1).max(1);
+                        existing.revision = next_revision(existing.revision);
                         dirty = true;
                     }
                     settled_files.insert(key.clone());
                 } else if pf.base_revision == Some(existing.revision) {
                     existing.apply_delta(&pf.entry);
-                    existing.revision = existing.revision.saturating_add(1).max(1);
+                    existing.revision = next_revision(existing.revision);
                     dirty = true;
                     settled_files.insert(key.clone());
                 } else {
@@ -570,7 +627,7 @@ pub fn update_ledger_delta(
                             }
                         }
                     }
-                    inserted.revision = 1;
+                    inserted.revision = next_revision(0);
                     disk.files.insert(key.clone(), inserted);
                     dirty = true;
                     settled_files.insert(key.clone());
