@@ -63,15 +63,19 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         if (!await EmptyAsync()) return new("The session's prompt could not be seen empty, and images are only put in an empty one. Look in its terminal, then try again.");
         for (var n = 0; n < images.Count; n++)
         {
-            if (stop() is { } why) return await UndoAsync(why, n);
+            if (stop() is { } why) return await UndoAsync(why, images, n);
+            // The one before was seen: something can have come up since (#928).
+            if (n > 0 && !(await LookAsync() is { } now && new SentText("", n).StandsIn(now))) return await UndoAsync("The session's prompt changed while the images were added.", images, n);
             open = true;
             await write(PasteText.Prepare(images[n].Typed, true));
-            if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", n + 1);
+            if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", images, n + 1);
         }
         return default;
     }
 
-    async Task<bool> EmptyAsync() => await look() is var (data, rows) && PromptScreen.IsEmpty(data, rows);
+    async Task<ClientScreen.Look?> LookAsync() => await look() is var (data, rows) ? ClientScreen.Of(data, rows) : null;
+
+    async Task<bool> EmptyAsync() => await LookAsync() is { At: Standing.Prompt, Text.Length: 0, Stashed: false };
 
     /// <summary>Null once the prompt holds so many images and nothing else; "" when this one did not become one; else what stopped it.</summary>
     async Task<string?> TakenAsync(int count)
@@ -82,7 +86,7 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         {
             if (stop() is { } why) return why;
             var next = output();
-            if (await look() is var (data, rows) && PromptScreen.TextOf(data, rows) is { } text)
+            if (await LookAsync() is { At: Standing.Prompt, Text: var text })
             {
                 var (marks, more) = ImageMarks.In(text);
                 if (marks == count && !more)
@@ -103,16 +107,17 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         return "";
     }
 
-    /// <summary>Takes out what was written: Ctrl+U empties the cursor's row, and once more joins it to the one before. What was not
-    /// answered may still come.</summary>
-    async Task<Outcome> UndoAsync(string error, int written)
+    /// <summary>Takes out what was written, and nothing else: Ctrl+U empties the cursor's row, and once more joins it to the one before. What was
+    /// not answered may still come.</summary>
+    async Task<Outcome> UndoAsync(string error, IReadOnlyList<(string Name, string Typed)> images, int written)
     {
         if (written == 0) return new(error);
         for (var tries = 0; tries < 8 + 2 * written; tries++)
         {
-            // A question on the screen would get the key.
-            if (await look() is not var (data, rows) || PromptScreen.TextOf(data, rows) is null) break;
-            if (PromptScreen.IsEmpty(data, rows)) return new(error, open);
+            // A question on the screen would get the key; a text that is not ours stays.
+            if (await LookAsync() is not { At: Standing.Prompt } now) break;
+            if (now.Text.Length == 0) return new(error, open);
+            if (!Enumerable.Range(0, written).Any(n => new SentText(images[n].Typed, n).Owns(now)) && !new SentText("", written).Owns(now)) break;
             var next = output();
             await write(ClearLine);
             await next;

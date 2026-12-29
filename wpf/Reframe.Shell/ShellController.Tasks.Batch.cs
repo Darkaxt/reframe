@@ -13,7 +13,7 @@ sealed partial class ShellController
         // The other messages waiting for this thread go in with this one, oldest first (one sent just now
         // does not pass those that waited, e.g. while the thread was paused). One a minute, a busy thread
         // with many reporting children got its reports an hour late.
-        var waiting = run.Wake is null ? new List<PendingRun> { run } : pendingRuns.Values.Where(r => r == run || !r.Busy && r.Wake is not null
+        var waiting = run.Wake is null ? new List<PendingRun> { run } : pendingRuns.Values.Where(r => r == run || !r.Busy && r.Wake is not null && r.Unsure is null
             && r.Task.TargetThreadId == record.Id).OrderBy(r => r.Order).ToList();
         var batch = new List<PendingRun>();
         var parts = new List<string>();
@@ -24,6 +24,7 @@ sealed partial class ShellController
             if (batch.Count > 0 && parts.Sum(p => p.Length) > BatchedMessagesLimit - LongMessages.InlineLimit) break;
             parts.Add(ThroughFile(record, RunTextOf(next), out var file));
             files.Add(file);
+            next.File = file;
             batch.Add(next);
             next.Busy = true;
             next.Typing = true;
@@ -31,15 +32,19 @@ sealed partial class ShellController
         }
         if (batch.Count > 1) TaskLog($"{task.Id}: {batch.Count} waiting messages for {record.Id} go in together");
         var continues = batch.Any(b => b.Continues);
-        Typed typed;
+        var text = string.Join("\n\n", parts);
+        var unsure = new UnsureDelivery(new SentText(text), DateTimeOffset.Now, ClientOf(record.Id), Entered: false);
+        var typed = Typed.No;
         try
         {
             // Checked again just before it is written (the thread may have turned busy, been paused or the
             // shell begun to stop while it waited for its turn).
-            typed = await TypeInAsync(record.Id, string.Join("\n\n", parts), requeue: false, continues: continues,
+            typed = await TypeInAsync(record.Id, text, requeue: false, continues: continues,
                 ready: () => CanTypeInNow(record) && !batch.Any(b => b.Superseded || StaleReport(b)), writing: () => batch.ForEach(b =>
                 {
                     b.Writing = true;
+                    // Until it is known: what a stop of Reframe keeps.
+                    b.Unsure = unsure;
                     ArmReport(b);
                 }));
         }
@@ -49,10 +54,16 @@ sealed partial class ShellController
             {
                 other.Typing = false;
                 other.Writing = false;
+                if (typed != Typed.Unsure) other.Unsure = null;
                 if (other != run) other.Busy = false;
             }
         }
         if (typed != Typed.Yes) typedInto.Remove(record.Id);
+        if (typed == Typed.Unsure)
+        {
+            foreach (var dropped in batch.Where(b => b.Superseded)) pendingRuns.Remove(dropped.Task.Id);
+            return;
+        }
         if (typed != Typed.Yes) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
         if (typed == Typed.Held)
         {
@@ -63,9 +74,18 @@ sealed partial class ShellController
             if (!elsewhere.ContainsKey(record.Id)) TaskLog($"{task.Id}: not typed yet: its thread could not take it when its turn came");
             return;
         }
-        if (typed == Typed.Yes) foreach (var f in files) MessageFileDelivered(record.Id, f);
-        foreach (var done in batch) Finish(done, typed == Typed.Yes, typed == Typed.Yes ? "delivered" : "could not type into its thread");
-        if (continues && typed == Typed.Yes && !batch.Any(b => b.Continues && b.Superseded))
-            SetPaused(record.Id, false, "its Continue was typed in", continued: true);
+        if (typed == Typed.Yes) Delivered(record.Id, batch, "delivered");
+        else foreach (var failed in batch) Finish(failed, false, "could not type into its thread");
+    }
+
+    /// <summary>The messages are in their thread.</summary>
+    void Delivered(string sessionId, List<PendingRun> batch, string how)
+    {
+        foreach (var done in batch)
+        {
+            MessageFileDelivered(sessionId, done.File);
+            Finish(done, true, how);
+        }
+        if (batch.Any(b => b.Continues) && !batch.Any(b => b.Continues && b.Superseded)) SetPaused(sessionId, false, "its Continue was typed in", continued: true);
     }
 }

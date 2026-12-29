@@ -77,12 +77,14 @@ sealed partial class ShellController
         {
             TakenOver(id, "the user sent a prompt in it");
             // One that asks something was answered, not prompted.
+            if (StatusOf(id) != "waiting") userTurns.Entered(id, DateTimeOffset.Now);
             if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
         // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
         InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
             TakenOver(id, "the user pressed Enter in it after other keys");
+            if (StatusOf(id) != "waiting") userTurns.Entered(id, DateTimeOffset.Now);
             if (!Writable || !Paused(id)) return;
             var status = StatusOf(id);
             if (status == "busy") SetPaused(id, false, "the user sent a prompt in it");
@@ -102,6 +104,7 @@ sealed partial class ShellController
     void PauseStatusChanged(string sessionId)
     {
         var status = StatusOf(sessionId);
+        if (status == "busy" && IsGemini(sessionId) && userTurns.Worked(sessionId, DateTimeOffset.Now)) UserSent(sessionId);
         if (status == "waiting") maybeSentAt.Remove(sessionId);
         if (status != "busy") maybeSentTurns.Remove(sessionId);
         else if (maybeSentAt.Remove(sessionId, out var at) && DateTimeOffset.Now - at < MaybeSentTurn) maybeSentTurns[sessionId] = wakeups.GetValueOrDefault(sessionId);
@@ -111,7 +114,10 @@ sealed partial class ShellController
     /// thread's, its wake-up or a message of Reframe's does not.</summary>
     void PromptSubmitted(string? sessionId, string? prompt)
     {
-        if (sessionId is null || !Writable || !maybeSentTurns.TryGetValue(sessionId, out var wake)) return;
+        if (sessionId is null) return;
+        ClientTook(sessionId, prompt);
+        if (userTurns.Submitted(sessionId, prompt, wakeups.GetValueOrDefault(sessionId), DateTimeOffset.Now)) UserSent(sessionId);
+        if ( !Writable || !maybeSentTurns.TryGetValue(sessionId, out var wake)) return;
         if (SubmittedPrompt.IsUsers(prompt, wake, DateTimeOffset.Now)) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 
@@ -145,7 +151,7 @@ sealed partial class ShellController
             foreach (var target in targets) SetPaused(target.SessionId, true, "Pause");
         var typed = targets.Where(t => !t.Quiet).ToList();
         var given = await Task.WhenAll(typed.Select(target => BroadcastToAsync(kind, text, target)));
-        var waits = given.Count(g => g == Typed.Held);
+        var waits = given.Count(g => g is Typed.Held or Typed.Unsure);
         var result = Broadcast.Result(kind, given.Count(g => g == Typed.Yes), typed.Count, waits);
         System.Diagnostics.Trace.WriteLine($"broadcast: {result}{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");
         if (waits > 0) SetStatus($"{Status} ({result})");
@@ -170,7 +176,8 @@ sealed partial class ShellController
         {
             if (hold is not null)
             {
-                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, writing: Mine,
+                // A pause request that may not have arrived is no use later either.
+                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, theirs: kind == Broadcast.Custom, writing: Mine,
                     ready: () => !Quitting && Broadcast.Takes(StatusOf(id)) && (kind != Broadcast.Pause || Paused(id)));
                 if (typed != Typed.Held) return typed;
             }

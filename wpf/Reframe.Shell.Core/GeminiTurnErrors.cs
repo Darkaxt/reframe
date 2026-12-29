@@ -14,8 +14,12 @@ public sealed partial class GeminiTurnErrors
     /// <summary>The provider's clock and ours differ.</summary>
     static readonly TimeSpan Margin = TimeSpan.FromMinutes(1);
 
-    /// <summary>Wait: refused for the provider's limit, which resets at <see cref="LimitedUntil"/>. NoTime: refused so, without a time.</summary>
-    public enum Action { None, Retry, Report, Wait, NoTime }
+    /// <summary>The threads whose refusal was answered: it is told once for each reset.</summary>
+    readonly HashSet<string> told = new(StringComparer.Ordinal);
+
+    /// <summary>Wait: refused for the provider's limit, which resets at <see cref="LimitedUntil"/>. Again: refused for one that was told; it
+    /// still has to go on once. NoTime: refused so, without a time.</summary>
+    public enum Action { None, Retry, Report, Wait, Again, NoTime }
 
     [GeneratedRegex(@"\bquota reached\b|\bquota limit\b|\bupgrade your subscription\b", RegexOptions.IgnoreCase)] private static partial Regex Limit();
     [GeneratedRegex(@"\bresets? in (?=\d)(?:(\d+)d)?\s*(?:(\d+)h)?\s*(?:(\d+)m(?!s))?\s*(?:(\d+)(?:\.\d+)?s)?", RegexOptions.IgnoreCase)] private static partial Regex ResetsIn();
@@ -42,17 +46,22 @@ public sealed partial class GeminiTurnErrors
             limits[sessionId] = until;
             // The host may not have written this one down yet.
             kept.Remove(sessionId);
-            return known ? Action.None : Action.Wait;
+            seen.Remove(sessionId);
+            return !told.Add(sessionId) && known ? Action.Again : Action.Wait;
         }
         var count = streak[sessionId] = streak.GetValueOrDefault(sessionId) + 1;
         return count switch { 1 => Action.Retry, 2 => Action.Report, _ => Action.None };
     }
 
     /// <summary>When the thread's provider takes requests again; null when it does now, as far as is known.</summary>
-    public DateTimeOffset? LimitedUntil(string sessionId, DateTimeOffset now) => limits.TryGetValue(sessionId, out var until) && until > now ? until : null;
+    public DateTimeOffset? LimitedUntil(string sessionId, DateTimeOffset now) => LimitOf(sessionId) is { } until && until > now ? until : null;
 
     /// <summary>When the thread's limit resets or did, until it goes on; null without one.</summary>
-    public DateTimeOffset? LimitOf(string sessionId) => limits.TryGetValue(sessionId, out var until) ? until : null;
+    public DateTimeOffset? LimitOf(string sessionId)
+    {
+        var onScreen = seen.TryGetValue(sessionId, out var menu) ? menu.Until : (DateTimeOffset?)null;
+        return limits.TryGetValue(sessionId, out var until) && !(onScreen > until) ? until : onScreen;
+    }
 
     /// <summary>What the host keeps of the provider's refusal (<see cref="Quota.RefusalOf"/>): its time counts, and once it no longer
     /// holds (a reset credit can end it early) the thread goes on. One it never kept is left as it is.</summary>
@@ -62,6 +71,7 @@ public sealed partial class GeminiTurnErrors
         {
             limits[sessionId] = DateTimeOffset.FromUnixTimeMilliseconds((long)until) + Margin;
             kept.Add(sessionId);
+            seen.Remove(sessionId);
         }
         else if (!refusal.Holds && kept.Contains(sessionId)) Forget(sessionId);
     }
@@ -70,6 +80,8 @@ public sealed partial class GeminiTurnErrors
     {
         limits.Remove(sessionId);
         kept.Remove(sessionId);
+        seen.Remove(sessionId);
+        told.Remove(sessionId);
     }
 
     /// <summary>A limit known from before a restart.</summary>

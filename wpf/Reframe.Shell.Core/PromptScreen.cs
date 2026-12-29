@@ -25,26 +25,6 @@ public static class PromptScreen
         return written.Count == 0 || written.Count > 1 && written[0] is { Inverse: true } or { Dim: true } && written.Skip(1).All(c => c.Dim);
     }
 
-    /// <summary>What stands in the prompt, its lines put together without the mark before it: a dim suggestion too. Null when the
-    /// screen shows no prompt.</summary>
-    public static string? TextOf(string snapshot, int rows)
-    {
-        var lines = snapshot.Split("\r\n");
-        var rule = lines.Length - 1;
-        while (rule >= 0 && !IsRule(lines[rule])) rule--;
-        var top = rule - 1;
-        while (top >= 0 && !IsRule(lines[top])) top--;
-        if (top < 0 || top < lines.Length - rows - 1 || top == rule - 1) return null;
-        var text = new System.Text.StringBuilder();
-        for (var n = top + 1; n < rule; n++)
-        {
-            var cells = Cells(lines[n]);
-            if (n == top + 1 && (cells.Count == 0 || cells[0].Char is not ('❯' or '>'))) return null;
-            text.Append(string.Concat(cells.Skip(2).Select(c => c.Char)).TrimEnd());
-        }
-        return text.ToString();
-    }
-
     /// <summary>A rule over or under the prompt; the thread's name or a note may stand in it.</summary>
     internal static bool IsRule(string line)
     {
@@ -52,18 +32,19 @@ public static class PromptScreen
         return cells.Count > 0 && cells[0].Char == '─' && cells.Count(c => c.Char == '─') >= 10;
     }
 
-    internal readonly record struct Cell(char Char, bool Dim, bool Inverse);
+    /// <param name="Grey">In the terminal's bright black, as Gemini's client writes a hint in its empty prompt.</param>
+    internal readonly record struct Cell(char Char, bool Dim, bool Inverse, bool Grey = false);
 
     /// <summary>A snapshot line's characters with the attributes that matter here; cells skipped over count as blanks.</summary>
     internal static List<Cell> Cells(string line)
     {
         var cells = new List<Cell>();
-        bool dim = false, inverse = false;
+        bool dim = false, inverse = false, grey = false;
         for (var i = 0; i < line.Length; i++)
         {
             if (line[i] != '\u001b')
             {
-                cells.Add(new Cell(line[i], dim, inverse));
+                cells.Add(new Cell(line[i], dim, inverse, grey));
                 continue;
             }
             if (i + 1 >= line.Length || line[i + 1] != '[')
@@ -77,18 +58,22 @@ public static class PromptScreen
             while (end < line.Length && line[end] is < '@' or > '~') end++;
             if (end >= line.Length) break;
             var codes = line[(i + 2)..end].Split(';');
-            if (line[end] == 'C') cells.Add(new Cell(' ', false, false));
+            if (line[end] == 'C') cells.AddRange(Enumerable.Repeat(new Cell(' ', false, false), Math.Clamp(int.TryParse(codes[0], out var skipped) ? skipped : 1, 1, 1000)));
             else if (line[end] == 'm')
                 for (var c = 0; c < codes.Length; c++)
                     switch (codes[c])
                     {
-                        case "" or "0": dim = inverse = false; break;
+                        case "" or "0": dim = inverse = grey = false; break;
                         case "2": dim = true; break;
                         case "22": dim = false; break;
                         case "7": inverse = true; break;
                         case "27": inverse = false; break;
                         // A colour: 38;5;n or 38;2;r;g;b.
-                        case "38" or "48": c += codes.ElementAtOrDefault(c + 1) == "5" ? 2 : 4; break;
+                        case "38" or "48":
+                            grey &= codes[c] == "48";
+                            c += codes.ElementAtOrDefault(c + 1) == "5" ? 2 : 4;
+                            break;
+                        case ['3', >= '0' and <= '9'] or ['9', >= '0' and <= '7']: grey = codes[c] == "90"; break;
                     }
             i = end;
         }

@@ -26,7 +26,7 @@ public class PromptTyperTests
 
     static string Claude(string prompt, string below = "") => $"⏺ Done.\r\n\r\n{Wide}\r\n❯\u00a0{prompt}\r\n{Wide}\r\n\u001b[2C\u001b[0;38;2;168;168;168mOpus\u001b[1C5.6 · ctx 12%\u001b[0m\r\n\u001b[2C⏵⏵ bypass\u001b[1Cpermissions on (shift+tab to cycle) · esc to interrupt\r\n{below}{End}";
 
-    static (Standing, string) At(string screen, bool gemini = false, bool command = false)
+    static (Standing, string) At(string screen, bool gemini = false, string? command = null)
     {
         var look = ClientScreen.Of(screen, 50, gemini, command);
         return (look.At, look.Text);
@@ -70,104 +70,235 @@ public class PromptTyperTests
         Assert.Equal(Standing.Other, At("Antigravity CLI  sign in\r\n> Sign in with Google\r\n", gemini: true).Item1);
         // An earlier message between its rules is not the prompt that a dialog took the place of.
         Assert.Equal(Standing.Other, At($"{Old}\r\n> earlier\r\nanswer\r\n{Old}\r\n{new string('x', 90)}\r\nAllow this command?\r\n", gemini: true).Item1);
-        Assert.Equal(Standing.Other, At("").Item1);
-        // The commands that match what is typed are listed below the prompt.
-        var listed = Claude("/model opus", "  ❯ /model   Choose the model\r\n");
-        Assert.Equal(Standing.Other, At(listed).Item1);
-        Assert.Equal((Standing.Prompt, "/model opus"), At(listed, command: true));
+        Assert.Equal(Standing.Unknown, At("").Item1);
     }
 
-    /// <summary>A client with a prompt, and over it the menu until Esc: a paste is lost in the menu, and Enter opens the page.</summary>
+    const string Listed = "  Navigate · enter Select · tab Complete\r\n";
+
+    /// <summary>The list that completes a command stands below the prompt: Enter takes what is chosen there, so only just that command may be.</summary>
+    [Fact]
+    public void Below_a_command_only_the_list_with_that_command_chosen_is_let_pass()
+    {
+        var listed = Gemini("/compact", "> /compact  Make the context smaller\r\n  /config  Settings\r\n↑/↓" + Listed);
+        Assert.Equal(Standing.Other, At(listed, gemini: true).Item1);
+        Assert.Equal((Standing.Prompt, "/compact"), At(listed, gemini: true, command: "/compact"));
+        Assert.Equal(Standing.Other, At(listed, gemini: true, command: "/con").Item1);
+        // Another model is chosen than the one written.
+        var models = Gemini("/model neon", "> Gemini Hydrogen\r\n  neon\r\n↑/↓" + Listed);
+        Assert.Equal(Standing.Other, At(models, gemini: true, command: "/model neon").Item1);
+        // Another menu, with a command in the prompt.
+        Assert.Equal(Standing.LimitMenu, At(Gemini("/compact", LimitMenu), gemini: true, command: "/compact").Item1);
+        Assert.Equal(Standing.Other, At(Claude("/compact", "  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel\r\n"), command: "/compact").Item1);
+    }
+
+    [Fact]
+    public void What_the_clients_write_in_an_empty_prompt_is_no_text()
+    {
+        // A new Gemini thread's hint; in another colour it is text.
+        Assert.Equal((Standing.Prompt, ""), At(Gemini("\u001b[0;90mAuto mode: edits & safe commands auto-approved (shift+tab to cycle)\u001b[0m"), gemini: true));
+        Assert.Equal((Standing.Prompt, "Auto"), At(Gemini("\u001b[0;94mAuto\u001b[0m"), gemini: true));
+        // Claude Code's mark for a shell command belongs to what was typed.
+        Assert.Equal((Standing.Prompt, "!ls"), At($"{Wide}\r\n!\u00a0ls\r\n{Wide}\r\n  ! for shell mode\r\n{End}"));
+    }
+
+    static ClientScreen.Look Prompt(string text) => new(Standing.Prompt, text);
+
+    [Fact]
+    public void The_whole_text_or_the_clients_own_mark_for_it_stands_for_a_text()
+    {
+        var text = new SentText("One.\nTwo\tthree.\nFour.");
+        Assert.True(text.StandsIn(Prompt("One.  Two    three.  Four.")));
+        // Its first word, another draft, more than it (#927).
+        Assert.False(text.StandsIn(Prompt("One.")));
+        Assert.False(text.StandsIn(Prompt("Another draft")));
+        Assert.False(text.StandsIn(Prompt("mine One. Two three. Four.")));
+        Assert.False(text.StandsIn(Prompt("")));
+        // Claude Code counts the line breaks, Gemini's client the lines or the characters.
+        Assert.True(text.StandsIn(Prompt("[Pasted text #3 +2 lines]")));
+        Assert.True(text.StandsIn(Prompt("[Pasted text #3 +3 lines]")));
+        Assert.False(text.StandsIn(Prompt("[Pasted text #3 +9 lines]")));
+        Assert.False(text.StandsIn(Prompt("[Pasted text #3]")));
+        Assert.False(text.StandsIn(Prompt("mine [Pasted text #3 +2 lines]")));
+        var line = new SentText(new string('x', 3000));
+        Assert.True(line.StandsIn(Prompt("[Pasted text #1]")));
+        Assert.True(line.StandsIn(Prompt("[Pasted text #1 3000 chars]")));
+        Assert.False(line.StandsIn(Prompt("[Pasted text #1 1200 chars]")));
+        // Images before it: all of them.
+        var two = new SentText("Both.", 2);
+        Assert.True(two.StandsIn(Prompt("[Image #4] [Image #5] Both.")));
+        Assert.False(two.StandsIn(Prompt("[Image #4] Both.")));
+        Assert.False(two.StandsIn(Prompt("Both.")));
+    }
+
+    [Fact]
+    public void Of_a_prompt_taller_than_the_screen_its_client_says_so_and_the_end_is_compared()
+    {
+        var rows = Enumerable.Range(0, 60).Select(n => $"row {n} of a long message").ToList();
+        var text = new SentText(string.Join("\n", rows));
+        var claude = $"⏺ Done.\r\n{new string('─', 100)} ↑ 20 more ───\r\n  {string.Join("\r\n  ", rows.Skip(20))}\r\n{Wide}\r\n  Opus 5.6\r\n";
+        var gemini = $"{Wide}\r\n\u001b[0;94m>\u001b[0m ↑ 20 more lines\r\n  {string.Join("\r\n  ", rows.Skip(20))}\r\n{Wide}\r\n{GeminiStatus}";
+        Assert.True(text.StandsIn(ClientScreen.Of(claude, 50)));
+        Assert.True(text.StandsIn(ClientScreen.Of(gemini, 60, gemini: true)));
+        Assert.False(new SentText("Another\n" + rows[^1] + " that ends otherwise").StandsIn(ClientScreen.Of(claude, 50)));
+        // The rows that are not shown cannot hold so much more.
+        Assert.False(new SentText(new string('x', 5000) + text.Text).StandsIn(ClientScreen.Of(claude, 50)));
+        // The same rows without the client's word, or with a menu below, are no prompt.
+        Assert.Equal(Standing.Unknown, ClientScreen.Of(string.Join("\r\n", rows) + $"\r\n{Wide}\r\n  Opus 5.6\r\n", 50).At);
+        Assert.Equal(Standing.Other, ClientScreen.Of(claude + "  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel", 50).At);
+    }
+
+    [Theory]
+    [InlineData("Wait until quota resets 5:49 AM", "2026-12-29T04:14:00Z", "2026-12-29T05:49:00Z")]
+    [InlineData("Wait until quota resets 5:49 AM", "2026-12-29T18:14:00Z", "2026-12-30T05:49:00Z")]
+    [InlineData("You've hit your limit · resets 3pm (UTC)", "2026-12-29T14:14:00Z", "2026-12-29T15:00:00Z")]
+    [InlineData("You've hit your limit · resets 3pm (UTC)", "2026-12-29T15:20:00Z", "2026-12-29T15:00:00Z")]
+    [InlineData("You've hit your weekly limit · resets Jan 2, 3pm (UTC)", "2026-12-29T14:14:00Z", "2027-01-02T15:00:00Z")]
+    [InlineData("Nothing about a time", "2026-12-29T14:14:00Z", null)]
+    public void The_menu_of_a_limit_tells_when_it_resets(string line, string now, string? reset)
+    {
+        DateTimeOffset Here(string at)
+        {
+            var utc = DateTimeOffset.Parse(at, System.Globalization.CultureInfo.InvariantCulture);
+            // Without a zone it is this computer's.
+            return line.Contains("(UTC)") ? utc : new DateTimeOffset(utc.DateTime, TimeZoneInfo.Local.GetUtcOffset(utc.DateTime));
+        }
+        Assert.Equal(reset is null ? (DateTimeOffset?)null : Here(reset), ClientScreen.ResetOn($"  {line}\r\n  other\r\n", 40, Here(now)));
+    }
+
+    /// <summary>A client with a prompt, and over it or below it what comes up at a set moment.</summary>
     sealed class Client(bool gemini = true)
     {
         public string Prompt = "";
-        public bool Menu, Dialog, Deaf, Stuck;
-        /// <summary>Looks until a paste is drawn; a paste that opens the menu instead.</summary>
+        /// <summary>The menu of a reached limit, another menu below the prompt, a dialog in its place, a screen that cannot be read.</summary>
+        public bool Menu, Update, Dialog, Blind;
+        public bool Deaf, Stuck;
+        /// <summary>Looks until a paste is drawn.</summary>
         public int Late;
-        public bool MenuOnPaste;
-        public int PagesOpened;
+        /// <summary>What happens with the paste, and with each Enter instead of its being taken.</summary>
+        public Action<Client>? OnPaste, OnEnter;
+        /// <summary>What the paste becomes.</summary>
+        public Func<string, string> Draws = text => text;
+        public int Elsewhere;
         public readonly List<string> Sent = [], Keys = [];
         string? coming;
 
         public Task Write(string data)
         {
             Keys.Add(data);
-            if (Dialog) return Task.CompletedTask;
-            if (Menu)
+            if (Menu || Update || Dialog)
             {
-                if (data == "\r") PagesOpened++;
-                if (data == "\u001b" && !Stuck) Menu = false;
+                if (data != "\u001b") Elsewhere++;
+                else if (Menu && !Stuck) Menu = false;
             }
             else if (data == "\r")
             {
-                if (Prompt.Length > 0) Sent.Add(Prompt);
-                Prompt = "";
+                if (OnEnter is not null) OnEnter(this);
+                else Take();
             }
             else if (data == "\u0015") Prompt = "";
-            else if (MenuOnPaste) Menu = true;
-            else if (data != "\u001b" && !Deaf) coming = data.Replace("\u001b[200~", "").Replace("\u001b[201~", "");
+            else if (data != "\u001b" && !Deaf)
+            {
+                coming = Draws(data.Replace("\u001b[200~", "").Replace("\u001b[201~", "").Replace("\r", "\r\n  "));
+                if (OnPaste is not null) (Prompt, coming) = (coming, null);
+                OnPaste?.Invoke(this);
+            }
             return Task.CompletedTask;
+        }
+
+        public void Take()
+        {
+            if (Prompt.Length > 0) Sent.Add(Prompt);
+            Prompt = "";
         }
 
         public Task<(string, int)?> Look()
         {
             if (coming is not null && Late-- <= 0) (Prompt, coming) = (coming, null);
-            var screen = Dialog ? "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No" : gemini ? Gemini(Prompt, Menu ? LimitMenu : "") : Claude(Prompt);
+            if (Blind) return Task.FromResult<(string, int)?>(null);
+            var other = "  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel\r\n";
+            var screen = Dialog ? "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No" : gemini ? Gemini(Prompt, Menu ? LimitMenu : Update ? other : "")
+                : Menu ? ClaudeLimit : Claude(Prompt, Update ? other : "");
             return Task.FromResult<(string, int)?>((screen, 50));
         }
 
         public PromptTyper Typer => new(Write, Look, async () => await Task.Yield(), gemini)
         {
-            Patience = TimeSpan.FromSeconds(Deaf ? 0.1 : 20), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05),
+            Patience = TimeSpan.FromSeconds(Late > 0 ? 20 : 0.15), Settles = TimeSpan.FromSeconds(0.05), Closing = TimeSpan.FromSeconds(0.05), Again = TimeSpan.FromSeconds(0.05),
         };
 
-        /// <summary>As the shell types: Enter only after the text is seen.</summary>
-        public async Task<bool> Type(PromptTyper typer, string text)
+        /// <summary>As the shell types; null: not even pasted.</summary>
+        public async Task<Delivery?> Type(PromptTyper typer, string text, Task? taken = null)
         {
-            if (await typer.ReadyAsync() is not null) return false;
-            await Write("\u001b[200~" + text + "\u001b[201~");
-            if (!await typer.SeenAsync(text)) return false;
-            await Write("\r");
-            return true;
+            var sent = new SentText(text);
+            if (await typer.ReadyAsync(again: sent) is not null) return null;
+            await typer.PasteAsync(sent);
+            return await typer.SeenAsync(sent) ? await typer.EnterAsync(sent, taken ?? new TaskCompletionSource().Task) : Delivery.NotSeen;
         }
+
+        public int Enters => Keys.Count(k => k == "\r");
     }
 
-    [Fact]
-    public async Task The_menu_of_a_reached_limit_is_closed_with_Esc_and_never_gets_Enter()
+    const string ClaudeLimit = "What do you want to do?\r\n\r\n  ❯ 1. Stop and wait for limit to reset\r\n    2. Upgrade your plan\r\n\r\n  Enter to confirm · Esc to cancel\r\n";
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task The_menu_of_a_reached_limit_is_closed_with_Esc_and_the_limit_is_told(bool gemini)
     {
-        var client = new Client { Menu = true };
-        Assert.True(await client.Type(client.Typer, "Go on."));
-        Assert.Equal("\u001b", client.Keys[0]);
-        Assert.Single(client.Keys, k => k == "\u001b");
-        Assert.Equal(["Go on."], client.Sent);
-        Assert.Equal(0, client.PagesOpened);
+        var client = new Client(gemini) { Menu = true };
+        var typer = client.Typer;
+        Assert.Null(await typer.ReadyAsync());
+        Assert.Equal(["\u001b"], client.Keys);
+        // That the prompt is back does not end the limit (#941).
+        Assert.True(typer.LimitSeen);
+        Assert.Equal(gemini, typer.LimitResets is not null);
+        var none = new Client(gemini).Typer;
+        Assert.Null(await none.ReadyAsync());
+        Assert.False(none.LimitSeen);
     }
 
     [Fact]
     public async Task A_menu_that_stays_gets_Esc_twice_and_nothing_else()
     {
         var client = new Client { Menu = true, Stuck = true };
-        Assert.False(await client.Type(client.Typer, "Go on."));
+        Assert.Null(await client.Type(client.Typer, "Go on."));
         Assert.Equal(["\u001b", "\u001b"], client.Keys);
     }
 
     [Fact]
     public async Task A_question_or_dialog_gets_no_key_at_all()
     {
-        var client = new Client(gemini: false) { Dialog = true };
-        Assert.False(await client.Type(client.Typer, "Go on."));
-        Assert.Empty(client.Keys);
+        foreach (var client in new[] { new Client(gemini: false) { Dialog = true }, new Client { Update = true }, new Client(gemini: false) { Update = true }, new Client { Blind = true } })
+        {
+            Assert.Null(await client.Type(client.Typer, "Go on."));
+            Assert.Empty(client.Keys);
+        }
     }
 
-    [Fact]
-    public async Task A_menu_that_comes_up_with_the_paste_gets_no_Enter()
+    /// <summary>The prompt above the menu still shows the outgoing text (#926).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_menu_that_comes_up_after_the_paste_gets_no_Enter_and_nothing_to_clear(bool gemini)
     {
-        var client = new Client { MenuOnPaste = true };
+        var client = new Client(gemini) { OnPaste = c => c.Update = true };
         var typer = client.Typer;
-        Assert.False(await client.Type(typer, "Go on."));
-        Assert.True(await typer.TakeOutAsync());
-        Assert.DoesNotContain("\r", client.Keys);
-        Assert.Equal(0, client.PagesOpened);
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Please review the changes"));
+        Assert.False(await typer.TakeOutAsync(new SentText("Please review the changes")));
+        Assert.Single(client.Keys);
+        Assert.Equal(0, client.Elsewhere);
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task A_menu_that_comes_up_before_the_Enter_is_repeated_gets_none(bool gemini)
+    {
+        // The first Enter is lost, and the text still stands above the menu.
+        var client = new Client(gemini) { OnEnter = c => c.Update = true };
+        Assert.Equal(Delivery.Unsure, await client.Type(client.Typer, "Please review the changes"));
+        Assert.Equal(1, client.Enters);
+        Assert.Equal(0, client.Elsewhere);
     }
 
     [Theory]
@@ -177,9 +308,80 @@ public class PromptTyperTests
     {
         var client = new Client(gemini) { Late = 40 };
         var typer = client.Typer;
-        Assert.True(await client.Type(typer, "A long text."));
+        Assert.Equal(Delivery.Taken, await client.Type(typer, "A long text."));
         Assert.Equal(["A long text."], client.Sent);
-        Assert.False(await typer.HoldsAsync("A long text."));
+        Assert.Equal(1, client.Enters);
+        Assert.False(await typer.HoldsAsync(new SentText("A long text.")));
+    }
+
+    [Fact]
+    public async Task An_Enter_that_is_lost_is_pressed_again_while_the_text_stands_there()
+    {
+        var client = new Client { OnEnter = c => c.OnEnter = null };
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on."));
+        Assert.Equal((2, 1), (client.Enters, client.Sent.Count));
+        client = new Client { OnEnter = _ => { } };
+        Assert.Equal(Delivery.Still, await client.Type(client.Typer, "Go on."));
+        Assert.Equal(4, client.Enters);
+    }
+
+    /// <summary>What stands there after the Enter is somebody else's: no Enter, and nothing of it is cleared (#927).</summary>
+    [Theory]
+    [InlineData("Go")]
+    [InlineData("A draft that the client put back")]
+    [InlineData("Go on. and more")]
+    public async Task Another_text_in_the_prompt_gets_no_Enter(string other)
+    {
+        var client = new Client(gemini: false) { Draws = _ => other };
+        Assert.Equal(Delivery.NotSeen, await client.Type(client.Typer, "Go on."));
+        Assert.Equal(0, client.Enters);
+        client = new Client(gemini: false) { OnEnter = c => c.Prompt = other };
+        Assert.Equal(Delivery.Unsure, await client.Type(client.Typer, "Go on."));
+        Assert.Equal((1, other), (client.Enters, client.Prompt));
+    }
+
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task Nothing_is_added_to_a_text_that_stands_in_the_prompt_and_it_is_not_cleared(bool gemini)
+    {
+        var client = new Client(gemini) { Prompt = "What I write" };
+        var typer = client.Typer;
+        Assert.Null(await client.Type(typer, "Go on."));
+        Assert.Empty(client.Keys);
+        Assert.False(await typer.TakeOutAsync(new SentText("Go on.")));
+        // Added to all the same: only the client's whole row could be cleared, so nothing is.
+        client.Prompt = "What I write Go on.";
+        Assert.False(await typer.TakeOutAsync(new SentText("Go on.")));
+        Assert.Empty(client.Keys);
+    }
+
+    [Fact]
+    public async Task What_an_earlier_try_left_in_the_prompt_is_taken_out_before_the_next()
+    {
+        var client = new Client(gemini: false) { Prompt = "Go on." };
+        Assert.Equal(Delivery.Taken, await client.Type(client.Typer, "Go on."));
+        Assert.Equal(["Go on."], client.Sent);
+    }
+
+    /// <summary>The first Enter is lost and then nothing can be seen (#929).</summary>
+    [Fact]
+    public async Task Without_a_sign_after_the_Enter_it_is_not_taken_for_delivered()
+    {
+        foreach (var hides in new Action<Client>[] { c => c.Blind = true, c => c.Menu = true, c => c.Dialog = true })
+        {
+            var client = new Client(gemini: false) { OnEnter = hides };
+            Assert.Equal(Delivery.Unsure, await client.Type(client.Typer, "Go on."));
+            Assert.Equal(1, client.Enters);
+        }
+        // What the client itself tells counts, whatever the screen shows.
+        var told = new TaskCompletionSource();
+        var quick = new Client(gemini: false) { OnEnter = c =>
+        {
+            c.Blind = true;
+            told.SetResult();
+        } };
+        Assert.Equal(Delivery.Taken, await quick.Type(quick.Typer, "Go on.", told.Task));
     }
 
     [Fact]
@@ -187,28 +389,28 @@ public class PromptTyperTests
     {
         var client = new Client { Deaf = true };
         var typer = client.Typer;
-        Assert.False(await client.Type(typer, "Go on."));
-        Assert.True(await typer.TakeOutAsync());
-        Assert.DoesNotContain("\r", client.Keys);
+        Assert.Equal(Delivery.NotSeen, await client.Type(typer, "Go on."));
+        Assert.True(await typer.TakeOutAsync(new SentText("Go on.")));
+        Assert.Equal(0, client.Enters);
     }
 
     [Fact]
     public async Task What_was_typed_and_not_sent_is_taken_out_again()
     {
-        var client = new Client(gemini: false);
+        var client = new Client(gemini: false) { OnEnter = _ => { } };
         var typer = client.Typer;
-        Assert.Null(await typer.ReadyAsync());
-        await client.Write("Go on.");
-        Assert.True(await typer.SeenAsync("Go on."));
-        Assert.True(await typer.TakeOutAsync());
+        Assert.Equal(Delivery.Still, await client.Type(typer, "Go on.\nThen report."));
+        Assert.True(await typer.TakeOutAsync(new SentText("Go on.\nThen report.")));
         Assert.Equal("", client.Prompt);
     }
 
+    /// <summary>A mention at the end opens a list of files, where Enter would choose one.</summary>
     [Fact]
-    public void A_text_taller_than_the_screen_is_known_by_its_end()
+    public async Task A_mention_at_the_end_is_closed_with_a_blank()
     {
-        var screen = string.Join("\r\n", Enumerable.Range(0, 60).Select(n => $"  row {n} of a long message")) + $"\r\n{Wide}\r\n  Opus 5.6\r\n";
-        Assert.True(ClientScreen.EndsWith(screen, 50, "It starts here.\nrow 58 of a long message\nrow 59 of a long message"));
-        Assert.False(ClientScreen.EndsWith(screen, 50, "Another message that ends otherwise"));
+        var client = new Client();
+        await client.Typer.PasteAsync(new SentText("Look at @src"));
+        await client.Typer.PasteAsync(new SentText("Mail a@b.c"));
+        Assert.Equal(["\u001b[200~Look at @src \u001b[201~", "\u001b[200~Mail a@b.c\u001b[201~"], client.Keys);
     }
 }

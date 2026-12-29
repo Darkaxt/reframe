@@ -10,22 +10,47 @@ sealed partial class ShellController
     readonly Dictionary<string, DateTimeOffset> elsewhere = [];
     static readonly TimeSpan LookAgainAfter = TimeSpan.FromMinutes(1);
 
-    PromptTyper TyperOf(string sessionId, HostView view) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider == "gemini");
+    PromptTyper TyperOf(string sessionId, HostView view) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), IsGemini(sessionId));
 
-    /// <summary>Whether a message may be typed into the thread now: null, or what becomes of it. The menu of a reached limit is closed first.</summary>
-    async Task<Typed?> NotNowAsync(string sessionId, string text, bool requeue, PromptTyper typer)
+    /// <summary>Whether a message may be typed into the thread now: null, or what becomes of it. The menu of a reached limit is closed first;
+    /// that its prompt is back does not end the limit (#941).</summary>
+    async Task<Typed?> NotNowAsync(string sessionId, SentText sent, bool requeue, PromptTyper typer)
     {
-        if (Limited(sessionId, text, requeue) is { } limited) return limited;
-        if (await typer.ReadyAsync() is { } why) return NotAtPrompt(sessionId, text, requeue, why);
+        if (Limited(sessionId, sent.Text, requeue) is { } limited) return limited;
+        var why = await typer.ReadyAsync(again: sent);
+        NoteLimit(sessionId, typer);
+        if (why is not null) return Limited(sessionId, sent.Text, requeue) ?? NotAtPrompt(sessionId, sent.Text, requeue, why);
         elsewhere.Remove(sessionId);
         // The refusal can have come meanwhile.
-        return Limited(sessionId, text, requeue);
+        return Limited(sessionId, sent.Text, requeue);
+    }
+
+    /// <summary>Keeps in mind that the menu of a reached limit was seen on the thread's screen, until its provider takes requests again.</summary>
+    void NoteLimit(string sessionId, PromptTyper typer)
+    {
+        if (!typer.LimitSeen) return;
+        turnErrors.Observed(sessionId, typer.LimitResets, QuotaOf(sessionId), DateTimeOffset.Now);
+        if (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is { } until) TaskLog($"{sessionId}: its client shows that its provider's limit is reached, until {until.LocalDateTime:ddd HH:mm}");
+    }
+
+    /// <summary>What is known of the quota of the thread's provider.</summary>
+    ProviderQuota? QuotaOf(string sessionId)
+    {
+        var source = State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider switch { "anthropic" => "claude", "gemini" => "gemini", _ => "codex" };
+        return Quotas.Shown.FirstOrDefault(q => q.Source == source);
+    }
+
+    /// <summary>Until when the thread's provider takes nothing; null when it does, as far as is known.</summary>
+    DateTimeOffset? LimitedUntil(string sessionId)
+    {
+        turnErrors.Renewed(sessionId, QuotaOf(sessionId));
+        return turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now);
     }
 
     /// <summary>Until the limit of its provider resets, a thread takes only commands.</summary>
     Typed? Limited(string sessionId, string text, bool requeue)
     {
-        if (text.StartsWith('/') || turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not { } until) return null;
+        if (text.StartsWith('/') || LimitedUntil(sessionId) is not { } until) return null;
         return Kept(sessionId, text, requeue, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
     }
 
@@ -51,9 +76,12 @@ sealed partial class ShellController
 
     /// <summary>The text was typed and is not seen in the prompt: no Enter. Or it still stands there after its Enters. It is taken out again and waits; what cannot be taken out
     /// counts as a text of the user's, so that nothing else is typed behind it.</summary>
-    async Task<Typed> NotSeenAsync(string sessionId, string text, bool requeue, PromptTyper typer, bool entered = false)
+    async Task<Typed> NotSeenAsync(string sessionId, SentText sent, bool requeue, PromptTyper typer, bool entered = false)
     {
-        var clean = await typer.TakeOutAsync();
+        var text = sent.Text;
+        // While Reframe stops it was kept as it stands there: the next start takes it out.
+        var clean = !Quitting && await typer.TakeOutAsync(sent);
+        NoteLimit(sessionId, typer);
         // Without its wait, the client took it after all.
         if (entered && !submitWaits.ContainsKey(sessionId)) return Typed.Yes;
         submitWaits.Remove(sessionId);
@@ -91,22 +119,43 @@ sealed partial class ShellController
     /// <summary>The thread went on by itself or by its user, or has ended: it is not told to.</summary>
     void WentOn(string sessionId)
     {
-        foreach (var run in pendingRuns.Values.Where(r => r.GoesOn && !r.Busy && r.Task.TargetThreadId == sessionId).ToList()) pendingRuns.Remove(run.Task.Id);
+        foreach (var run in pendingRuns.Values.Where(r => r.GoesOn && r.Task.TargetThreadId == sessionId).ToList())
+        {
+            // One waiting for its turn to be typed in is not written any more.
+            run.Superseded = true;
+            if (!run.Busy) pendingRuns.Remove(run.Task.Id);
+        }
         if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId) > 0) SaveHeld();
     }
 
+    readonly UserTurns userTurns = new();
+
+    /// <summary>The user sent the thread something, and its client took it: it is not told any more to go on with what it did before (#940).</summary>
+    void UserSent(string sessionId)
+    {
+        if (!Writable) return;
+        turnErrors.UserSent(sessionId);
+        WentOn(sessionId);
+    }
+
+    bool GoOnWaits(string sessionId) =>
+        pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId);
+
     /// <summary>A running thread that waits for its provider's limit to reset; also right after a start of Reframe.</summary>
-    bool GoesOnLater(string sessionId) => Runs(sessionId) && (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not null
-        || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId));
+    bool GoesOnLater(string sessionId) => Runs(sessionId) && (IsGemini(sessionId) && LimitedUntil(sessionId) is not null || GoOnWaits(sessionId));
 
     /// <summary>Until when a thread with something waiting is held by its limit; null when it goes on (<see cref="GeminiTurnErrors.Holds"/>).</summary>
     DateTimeOffset? LimitHolds(string sessionId)
     {
+        turnErrors.Renewed(sessionId, QuotaOf(sessionId));
         var (until, ask) = turnErrors.Holds(sessionId, DateTimeOffset.Now);
-        if (ask) _ = AskHostForLimitAsync(sessionId);
+        if (ask && IsGemini(sessionId)) _ = AskHostForLimitAsync(sessionId);
         return until;
     }
 
+    bool IsGemini(string sessionId) => State.Sessions.GetValueOrDefault(sessionId)?.Launch.Provider == "gemini";
+
+    /// <summary>The host keeps the refusals of Gemini's provider.</summary>
     async Task<bool> AskHostForLimitAsync(string sessionId)
     {
         if (Services is not { } services) return false;
@@ -129,26 +178,40 @@ sealed partial class ShellController
     }
 
     /// <summary>Refused for its provider's limit: it goes on after the reset, and the thread that opened it is told so once.</summary>
-    /// <param name="first">Its first prompt still waited: that is what it goes on with.</param>
-    async Task LimitReachedAsync(SessionRecord record, string error, bool first)
+    /// <param name="brief">Its first prompt, when that is on its way: it decides whether the thread has to be told to go on (#930).</param>
+    /// <param name="tell">Whether this limit is news.</param>
+    async Task LimitReachedAsync(SessionRecord record, string error, FirstBrief? brief, bool tell)
     {
         var id = record.Id;
+        var turn = userTurns.Count(id);
+        // Its user has sent it something else since: that turn has its own end.
+        bool Old() => userTurns.Count(id) != turn;
+        var goesOn = brief is null;
         // At once, so that a stop of Reframe keeps it; the time follows.
         void GoesOnThen()
         {
-            if (first || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == id)) return;
+            if (!goesOn || Old() || Quitting || !Runs(id) || GoOnWaits(id)) return;
             if (turnErrors.GoOnLater(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), DateTimeOffset.Now) is { } goOn) WakeRun(goOn, resume: false);
+        }
+        async Task WithBriefAsync()
+        {
+            if (brief is null) return;
+            goesOn = await brief.NeedsGoOnAsync();
+            GoesOnThen();
         }
         turnErrors.Looked(id, DateTimeOffset.Now);
         GoesOnThen();
+        _ = WithBriefAsync();
+        if (!tell) return;
         // The host writes the refusal down beside passing the Stop on.
         for (var tries = 0; tries < 3; tries++)
         {
             await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(1));
             // It works again, or is gone: nothing to tell.
-            if (Quitting || !Runs(id) || StatusOf(id) == "busy") return;
+            if (Quitting || !Runs(id) || StatusOf(id) == "busy" || Old()) return;
             if (await AskHostForLimitAsync(id)) break;
         }
+        if (Old()) return;
         var opener = SidebarDrop.ShownParent(record, State.Sessions);
         if (turnErrors.LimitedUntil(id, DateTimeOffset.Now) is not { } until)
         {
@@ -178,7 +241,8 @@ sealed partial class ShellController
             try
             {
                 await view.OpenAsync();
-                TaskLog($"{sessionId}: {await TyperOf(sessionId, view).ReadyAsync() ?? "the menu of its reached limit is closed"}");
+                var typer = TyperOf(sessionId, view);
+                TaskLog($"{sessionId}: {await typer.ReadyAsync() ?? "the menu of its reached limit is closed"}");
             }
             catch (Exception e)
             {

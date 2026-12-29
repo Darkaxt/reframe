@@ -20,7 +20,7 @@ public sealed partial class ChatDrafts
         return records;
     }
 
-    static DateTimeOffset? Time(string? timestamp) =>
+    internal static DateTimeOffset? Time(string? timestamp) =>
         DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
     /// <summary>The messages of a conversation that you wrote.</summary>

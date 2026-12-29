@@ -135,13 +135,24 @@ sealed partial class ShellController
         return (hold, why);
     }
 
+    /// <summary>Until its provider takes requests again a message stays in the box: sent, it would only be refused (#941). Commands go in. The
+    /// host is asked first, as a limit can end early.</summary>
+    async Task<string?> LimitForChatAsync(string sessionId, string text)
+    {
+        if (text.StartsWith('/') || LimitedUntil(sessionId) is null) return null;
+        if (IsGemini(sessionId)) await AskHostForLimitAsync(sessionId);
+        return LimitedUntil(sessionId) is not { } until ? null
+            : $"Its provider's usage limit is reached until {until.LocalDateTime.ToString("ddd HH:mm", System.Globalization.CultureInfo.InvariantCulture)}, so it was not sent. Send it after that. In the session's terminal you can still try.";
+    }
+
     /// <summary>Types your message into the session through a view of its own: its images, each seen taken as one, then the text as one
-    /// paste, then Enter exactly once. Nothing is written
+    /// paste, then Enter, each only after a look that shows all of the message and nothing else (#926, #928). Nothing is written
     /// while its prompt holds something you have not sent, which that Enter would send too. A quit waits until the Enter is in.
     /// A message whose Enter may be missing can be in the prompt: nothing else is written there until it is sent, cleared or seen gone.</summary>
     async Task<(SendOutcome, string)> TypeOnceAsync(string sessionId, string waiting, string text, IReadOnlyList<string> images)
     {
         if (TakesNoMessage(sessionId) is { } early) return (SendOutcome.NotWritten, early);
+        if (await LimitForChatAsync(sessionId, text) is { } limit) return (SendOutcome.NotWritten, limit);
         var (hold, why) = await TakePromptAsync(sessionId);
         if (hold is null)
             return (SendOutcome.NotWritten, why == InputGuard.Blocked.Busy ? "Reframe is typing another message into the session. Try again in a moment."
@@ -151,48 +162,57 @@ sealed partial class ShellController
             if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
             var view = connection.CreateView(sessionId);
             var (began, entered, writing, left) = (false, false, false, false);
+            const string Partly = " Part of it may still stand in the session's terminal: clear it there (Ctrl+U) before you send again.";
             try
             {
                 await view.OpenAsync();
                 if (TakesNoMessage(sessionId) is { } late) return (SendOutcome.NotWritten, late);
                 if (!view.Connected) return (SendOutcome.NotWritten, "The session's terminal could not be reached.");
                 var typer = TyperOf(sessionId, view);
-                if (await typer.ReadyAsync() is { } other) return (SendOutcome.NotWritten, $"Nothing was typed, as {other}. Look in its terminal, then try again.");
+                var other = await typer.ReadyAsync();
+                NoteLimit(sessionId, typer);
+                // Its menu was there: that it is closed does not end the limit.
+                if (typer.LimitSeen && await LimitForChatAsync(sessionId, text) is { } reached) return (SendOutcome.NotWritten, reached);
+                if (other is not null) return (SendOutcome.NotWritten, $"Nothing was typed, as {other}. Look in its terminal, then try again.");
+                if (TakesNoMessage(sessionId) is { } changed) return (SendOutcome.NotWritten, changed);
                 writesBeforeEnter++;
                 writing = true;
                 if (images.Count > 0)
                 {
                     left = true;
                     (var refused, left) = await PutImagesAsync(sessionId, view, images);
-                    if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? " Part of it may still stand in the session's terminal: clear it there (Ctrl+U) before you send again." : ""));
+                    if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? Partly : ""));
                     left = true;
                     // From here on its prompt holds the images.
-                    if (await typer.ReadyAsync() is { } over) return (SendOutcome.NotWritten, $"The text was not typed, as {over}. The images may still stand in its prompt: look in its terminal.");
+                    if (await typer.ReadyAsync(images.Count) is { } over) return (SendOutcome.NotWritten, $"The text was not typed, as {over}. The images may still stand in its prompt: look in its terminal.");
                 }
                 chatSentAt[sessionId] = DateTimeOffset.Now;
                 TakenOver(sessionId, "the user wrote to it in the chat view");
                 SetPaused(sessionId, false, "the user wrote to it in the chat view");
                 began = true;
                 Drafts.Dispatch(sessionId, waiting, State.Sessions[sessionId].ClaudeSessionId);
-                if (text.Length > 0) await view.InputAsync(PasteText.Prepare(text, true));
+                var (words, sent) = (new SentText(text), new SentText(text, images.Count));
+                if (text.Length > 0) await typer.PasteAsync(words);
                 // A write that failed closes the connection and says nothing.
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was written.");
                 await Task.Delay(TimeSpan.FromMilliseconds(300 + Math.Min(text.Length / 20, 1200)));
-                if (text.Length > 0 && !await typer.SeenAsync(text))
+                var became = await typer.SeenAsync(sent) ? await EnterChatAsync(sessionId, sent, typer, () =>
                 {
-                    began = !await typer.TakeOutAsync();
-                    return (SendOutcome.NotWritten, "The session's prompt did not take the text, so it was not sent." + (began || left ? " Part of it may still stand there: clear it in its terminal (Ctrl+U) before you send again." : ""));
-                }
-                await view.InputAsync("\r");
-                if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke before its Enter was written.");
-                entered = true;
-                InputGuard.NoteSent(sessionId);
-                idleClock.Used(sessionId, DateTimeOffset.Now);
-                return (SendOutcome.Written, "");
+                    (entered, writing) = (true, false);
+                    WriteEntered();
+                }) : Delivery.NotSeen;
+                NoteLimit(sessionId, typer);
+                if (became == Delivery.Taken) return (SendOutcome.Written, "");
+                if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was sent.");
+                if (became == Delivery.Unsure) return (SendOutcome.Uncertain, "It was typed in, but the session's terminal did not show that it was sent. Look there before you send it again.");
+                // Taken out, images and all.
+                entered = false;
+                left = began = !(await typer.TakeOutAsync(sent) && await typer.ReadyAsync() is null);
+                return (SendOutcome.NotWritten, (became == Delivery.Still ? "The session did not take the message." : "The session's prompt did not show the whole message, so it was not sent.") + (left ? Partly : ""));
             }
             catch (Exception e)
             {
-                return (began ? SendOutcome.Uncertain : SendOutcome.NotWritten, e.Message);
+                return (began || entered ? SendOutcome.Uncertain : SendOutcome.NotWritten, e.Message);
             }
             finally
             {
@@ -203,11 +223,33 @@ sealed partial class ShellController
         }
     }
 
+    /// <summary>Enter for a message of yours that stands in the prompt, and what became of it.</summary>
+    async Task<Delivery> EnterChatAsync(string sessionId, SentText sent, PromptTyper typer, System.Action entered)
+    {
+        var wait = new SubmitWait(sent, new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously), StatusOf(sessionId) == "idle");
+        submitWaits[sessionId] = wait;
+        try
+        {
+            var became = await typer.EnterAsync(sent, wait.Taken.Task, () =>
+            {
+                entered();
+                userTurns.Entered(sessionId, DateTimeOffset.Now);
+                InputGuard.NoteSent(sessionId);
+                idleClock.Used(sessionId, DateTimeOffset.Now);
+            }, () => !Runs(sessionId));
+            if (became == Delivery.Taken && !sent.Text.StartsWith('/')) TheirsTaken(sessionId);
+            return became;
+        }
+        finally
+        {
+            if (submitWaits.GetValueOrDefault(sessionId) == wait) submitWaits.Remove(sessionId);
+        }
+    }
+
     /// <summary>Looks in the conversation's own record for the messages sent to it. That the session turned busy proves nothing:
     /// another prompt may have started it.</summary>
     async Task ConfirmChatAsync(string sessionId)
     {
-        const long Some = 4 * 1024 * 1024, Most = 64 * 1024 * 1024;
         if (!Drafts.AnyWaiting(sessionId) || !State.Sessions.TryGetValue(sessionId, out var record) || !confirming.Add(sessionId)) return;
         var (conversation, gemini, known) = (record.ClaudeSessionId, record.Launch.Provider == "gemini", confirmedAt.GetValueOrDefault(sessionId));
         var oldest = Drafts.Of(sessionId).Waiting.Where(w => w.State != WaitingState.NotWritten).Min(w => w.At);
@@ -218,17 +260,7 @@ sealed partial class ShellController
                 if ((gemini ? Antigravity.TranscriptFile(conversation) : FindTranscript(conversation)) is not { } file) return default;
                 var looked = (conversation, file, TranscriptHistory.Length(file), File.GetLastWriteTimeUtc(file));
                 if (looked == known) return default;
-                TranscriptModel model;
-                using var stream = TranscriptHistory.Open(file);
-                // Further back as long as the part read starts after the message was sent.
-                for (var size = Some; ; size *= 2)
-                {
-                    var from = TranscriptReader.LineStart(stream, looked.Item3 - size);
-                    model = new TranscriptModel();
-                    model.Append(TranscriptReader.ReadRange(file, from, looked.Item3));
-                    if (from == 0 || size >= Most || model.Items.FirstOrDefault(i => i.Timestamp is not null)?.Timestamp is { } first
-                        && DateTimeOffset.TryParse(first, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at) && at < oldest) break;
-                }
+                var model = ReadBackTo(file, looked.Item3, oldest);
                 return (Looked: looked, Records: ChatDrafts.RecordsOf(model.Items), Queued: model.Queued);
             });
             if (read.Records is null) return;
