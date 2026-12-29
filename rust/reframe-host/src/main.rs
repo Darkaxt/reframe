@@ -31,6 +31,7 @@ mod process;
 mod protocol;
 mod quota;
 mod quota_usage;
+mod refusal;
 mod running;
 mod services;
 mod size_report;
@@ -124,9 +125,22 @@ async fn run(files: Files, mut config: Config) -> i32 {
     let profile = quota_file.parent().unwrap_or(&quota_file).to_path_buf();
     let quota = std::sync::Arc::new(hooks::QuotaNotes::new(quota_file));
     let told = inputs.clone();
-    let running = running::Running::new(attached.clone(), move |list| {
-        let _ = told.send(Input::Running(list));
-    });
+    let (limits, log) = (profile.clone(), files.clone());
+    let running = running::Running::new(
+        attached.clone(),
+        move |list| {
+            let _ = told.send(Input::Running(list));
+        },
+        move |thread, refused| {
+            // Seldom, and it may wait for the file's lock.
+            let (limits, log, thread) = (limits.clone(), log.clone(), thread.to_owned());
+            std::thread::spawn(move || {
+                if let Err(error) = refusal::keep(&limits, &thread, &refused, reframe_services::usage::now()) {
+                    log.log("refusal not saved", json!({ "error": error }));
+                }
+            });
+        },
+    );
     config.hooks_port = match hooks::start(
         config.hooks_token.clone(),
         hook_tx,

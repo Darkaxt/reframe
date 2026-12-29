@@ -21,7 +21,8 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
-use self::follow::{Follower, Saw, Tell};
+use self::follow::{Follower, Saw, Tell, Tellers};
+use crate::refusal::{self, Refusal};
 
 pub(crate) const SERVICE: &str = "running";
 
@@ -46,11 +47,19 @@ pub(crate) struct Running {
 }
 
 impl Running {
-    /// `told` gets each thread's list when it is another one. While no window is attached, what runs is looked at less.
-    pub(crate) fn new(attached: Arc<AtomicBool>, told: impl Fn(Value) + Send + 'static) -> Self {
+    /// `told` gets each thread's list when it is another one, `refused` a provider's refusal of a thread for its limit. While no window is attached, what runs is looked at less.
+    pub(crate) fn new(
+        attached: Arc<AtomicBool>,
+        told: impl Fn(Value) + Send + 'static,
+        refused: impl Fn(&str, Refusal) + Send + 'static,
+    ) -> Self {
         let (tells, received) = channel();
         let lists = Lists::default();
-        let follower = Follower::new(attached, Arc::clone(&lists), Box::new(told), crate::tasks::now_ms());
+        let tellers = Tellers {
+            told: Box::new(told),
+            refused: Box::new(refused),
+        };
+        let follower = Follower::new(attached, Arc::clone(&lists), tellers, crate::tasks::now_ms());
         // Ends when the host does.
         std::thread::spawn(move || follower.follow(&received));
         Self {
@@ -74,10 +83,14 @@ impl Running {
         let began =
             event == "SessionStart" && (agy || matches!(payload["source"].as_str(), Some("startup" | "resume")));
         let file = payload["transcript_path"].as_str().filter(|path| !path.is_empty());
+        let at_ms = crate::tasks::now_ms();
         self.tell(Tell::Saw(Saw {
             thread: thread.to_owned(),
             heard,
-            at_ms: crate::tasks::now_ms(),
+            at_ms,
+            refused: (agy && event == "Stop")
+                .then(|| refusal::by_agy(payload, at_ms))
+                .flatten(),
             agy,
             began,
             file: file.map(PathBuf::from),

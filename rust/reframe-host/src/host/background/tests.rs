@@ -34,9 +34,13 @@ impl Thread {
         std::fs::write(folder.join("s.jsonl"), "").unwrap();
         let (inputs, told) = unbounded_channel();
         let tell = inputs.clone();
-        let running = Running::new(Arc::new(AtomicBool::new(true)), move |list| {
-            let _ = tell.send(Input::Running(list));
-        });
+        let running = Running::new(
+            Arc::new(AtomicBool::new(true)),
+            move |list| {
+                let _ = tell.send(Input::Running(list));
+            },
+            |_, _| {},
+        );
         let config = Config {
             version: String::new(),
             pipe: String::new(),

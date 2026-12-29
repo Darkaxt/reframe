@@ -9,7 +9,7 @@ use super::*;
 
 /// For the tests of what else the hooks tell.
 pub(crate) fn nothing_told() -> Running {
-    Running::new(Arc::default(), |_| {})
+    Running::new(Arc::default(), |_| {}, |_, _| {})
 }
 
 /// A thread's lines as Claude Code writes them, one a second from 10:00:00 on.
@@ -323,6 +323,7 @@ struct Session {
     folder: PathBuf,
     running: Running,
     told: Receiver<Value>,
+    refused: Receiver<(String, Refusal)>,
 }
 
 impl Drop for Session {
@@ -336,10 +337,22 @@ impl Session {
         let folder = std::env::temp_dir().join(format!("reframe-running-{}", crate::files::random_hex(8)));
         std::fs::create_dir_all(&folder).unwrap();
         let (tell, told) = channel();
-        let running = Running::new(Arc::new(AtomicBool::new(true)), move |list| {
-            let _ = tell.send(list);
-        });
-        Self { folder, running, told }
+        let (refuse, refused) = channel();
+        let running = Running::new(
+            Arc::new(AtomicBool::new(true)),
+            move |list| {
+                let _ = tell.send(list);
+            },
+            move |thread, refusal| {
+                let _ = refuse.send((thread.to_owned(), refusal));
+            },
+        );
+        Self {
+            folder,
+            running,
+            told,
+            refused,
+        }
     }
 
     fn file(&self) -> PathBuf {
@@ -475,4 +488,19 @@ fn an_output_is_found_in_the_clients_own_temporary_folder_also_when_that_is_made
     let tasks = runtime.join("claude").join("project").join("s").join("tasks");
     std::fs::create_dir_all(&tasks).unwrap();
     assert_eq!(next()["output"], json!(tasks.join("m1.output")));
+}
+
+#[test]
+fn a_refusal_for_the_limit_is_handed_on_from_the_transcript_and_from_agys_stop() {
+    let session = Session::new();
+    session.hook("SessionStart", json!({ "source": "startup" }));
+    let limits = json!({ "status": "rejected", "rateLimitType": "five_hour", "resetsAt": 1 });
+    session
+        .write(json!({ "type": "assistant", "isApiErrorMessage": true, "error": "rate_limit", "quotaLimits": limits }));
+    let next = || session.refused.recv_timeout(Duration::from_secs(20)).unwrap();
+    let line = std::fs::read(session.file()).unwrap();
+    assert_eq!(next(), ("t".to_owned(), refusal::in_transcript(&line).unwrap()));
+    let error = "Individual quota reached. Resets in 34m42s.";
+    session.hook("Stop", json!({ "reframe_agy": true, "error": error }));
+    assert_eq!(next().0, "t");
 }

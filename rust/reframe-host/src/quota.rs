@@ -11,6 +11,8 @@ pub const WEEKLY_FLOOR: f64 = 25.0;
 pub const SHORT_FLOOR: f64 = 10.0;
 pub const NO_FLOOR_HOURS: f64 = 32.0;
 const WEEKLY_MINUTES: f64 = 10_080.0;
+/// A window with less than this percent left is used up: providers refuse before nothing at all is left.
+const USED_UP_BELOW: f64 = 1.0;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Window {
@@ -24,8 +26,11 @@ pub struct Reading {
     pub weekly: Option<Window>,
     pub shorts: Vec<Window>,
     pub credits: u64,
-    /// Whether any current window (weekly or short) has nothing left (a fraction of a percent is something).
+    /// Whether any current window (weekly or short) has less than one percent left, or the provider itself refused for
+    /// its limit and that still holds (reframe_services::usage).
     pub used_up: bool,
+    /// Whether the provider's own refusal says so.
+    pub refused: bool,
     /// When the used-up windows will all have reset (seconds since the epoch), when known.
     pub used_up_until: Option<f64>,
 }
@@ -76,6 +81,7 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
         shorts: Vec::new(),
         credits: 0,
         used_up: false,
+        refused: false,
         used_up_until: None,
     };
     let Some(provider) = provider else {
@@ -83,8 +89,8 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
     };
     let mut weekly = None;
     let mut shorts = Vec::new();
-    let mut used_up = false;
-    let mut used_up_resets: Vec<Option<f64>> = Vec::new();
+    let refusal = provider.get("refused").filter(|refused| refused.is_object());
+    let mut used_up_resets: Vec<Option<f64>> = refusal.iter().map(|refused| seconds(&refused["until"])).collect();
     for window in provider["windows"].as_array().into_iter().flatten() {
         if window["status"] != "current" || window["bucket"].as_str().is_some_and(|b| b != bucket) {
             continue;
@@ -99,8 +105,7 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
             continue;
         }
         let w = Window { remaining, resets_at };
-        if remaining <= 0.0 {
-            used_up = true;
+        if remaining < USED_UP_BELOW {
             used_up_resets.push(resets_at);
         }
         if minutes == WEEKLY_MINUTES {
@@ -110,17 +115,28 @@ pub fn read(provider: Option<&Value>, bucket: &str) -> Reading {
         }
     }
     let credits = provider["resetCredits"].as_u64().unwrap_or(0);
-    let used_up_until = if used_up {
-        used_up_resets.into_iter().flatten().reduce(f64::max)
-    } else {
-        None
-    };
+    let used_up = !used_up_resets.is_empty();
+    let used_up_until = used_up_resets.into_iter().flatten().reduce(f64::max);
     Reading {
         weekly,
         shorts,
         credits,
         used_up,
+        refused: refusal.is_some(),
         used_up_until,
+    }
+}
+
+/// Why a used-up provider is left out, and until when: "refused for its limit, resets in 35 m".
+pub fn spent(reading: &Reading, now: f64) -> String {
+    let why = if reading.refused {
+        "refused for its limit"
+    } else {
+        "used up"
+    };
+    match reading.used_up_until {
+        Some(at) => format!("{why}, resets in {}", format_duration(at - now)),
+        None => format!("{why}, no reset time known"),
     }
 }
 
@@ -146,7 +162,7 @@ pub fn seat_status(provider: Option<&Value>, bucket: &str, now: f64) -> SeatStat
             eligible: false,
             weekly: Some(weekly.remaining),
             eligible_at: reading.used_up_until,
-            note: "used up".into(),
+            note: spent(&reading, now),
             credited: false,
         };
     }

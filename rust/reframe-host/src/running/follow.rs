@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+use crate::refusal::{self, Refusal};
+
 use super::claude::Calls;
 use super::tasks::Tasks;
 use super::{agy, claude, of, Lists, Told};
@@ -37,6 +39,13 @@ pub(super) struct Saw {
     pub file: Option<PathBuf>,
     /// The client's list at the end of a turn.
     pub listed: Option<Vec<Value>>,
+    pub refused: Option<Refusal>,
+}
+
+/// Who gets what was found.
+pub(super) struct Tellers {
+    pub told: Box<dyn Fn(Value) + Send>,
+    pub refused: Box<dyn Fn(&str, Refusal) + Send>,
 }
 
 pub(super) enum Tell {
@@ -58,6 +67,8 @@ struct Thread {
     mark: Vec<u8>,
     calls: Calls,
     tasks: Tasks,
+    /// Its provider's last refusal, not handed on yet.
+    refused: Option<Refusal>,
     /// Its client told something: an empty list means that nothing runs.
     told: bool,
     next: Option<Instant>,
@@ -68,17 +79,17 @@ struct Thread {
 pub(super) struct Follower {
     attached: Arc<AtomicBool>,
     lists: Lists,
-    told: Box<dyn Fn(Value) + Send>,
+    tellers: Tellers,
     started_ms: i64,
     threads: HashMap<String, Thread>,
 }
 
 impl Follower {
-    pub fn new(attached: Arc<AtomicBool>, lists: Lists, told: Box<dyn Fn(Value) + Send>, started_ms: i64) -> Self {
+    pub fn new(attached: Arc<AtomicBool>, lists: Lists, tellers: Tellers, started_ms: i64) -> Self {
         Self {
             attached,
             lists,
-            told,
+            tellers,
             started_ms,
             threads: HashMap::new(),
         }
@@ -120,6 +131,7 @@ impl Follower {
     fn saw(&mut self, saw: Saw) {
         let thread = self.thread(&saw.thread);
         thread.heard = thread.heard.max(saw.heard);
+        thread.refused = saw.refused.or(thread.refused.take());
         thread.agy = saw.agy;
         if saw.file.is_some() && saw.file != thread.file {
             thread.file = saw.file;
@@ -188,6 +200,9 @@ impl Follower {
     }
 
     fn publish(&mut self, id: &str) {
+        if let Some(refused) = self.threads.get_mut(id).and_then(|thread| thread.refused.take()) {
+            (self.tellers.refused)(id, refused);
+        }
         let Some(thread) = self.threads.get_mut(id).filter(|thread| thread.told) else {
             return;
         };
@@ -206,7 +221,7 @@ impl Follower {
         );
         drop(lists);
         if before.is_none_or(|before| before.work != work) {
-            (self.told)(of(id, &work));
+            (self.tellers.told)(of(id, &work));
         }
     }
 }
@@ -269,6 +284,7 @@ impl Thread {
                 agy::line(&mut self.tasks, &line);
             } else {
                 claude::line(&mut self.tasks, &mut self.calls, &line);
+                self.refused = refusal::in_transcript(&line).or(self.refused.take());
             }
         }
     }
@@ -292,7 +308,11 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         let file = folder.join("s.jsonl");
         std::fs::write(&file, "").unwrap();
-        let mut follower = Follower::new(Arc::default(), Lists::default(), Box::new(|_| {}), 0);
+        let tellers = Tellers {
+            told: Box::new(|_| {}),
+            refused: Box::new(|_, _| {}),
+        };
+        let mut follower = Follower::new(Arc::default(), Lists::default(), tellers, 0);
         follower.saw(Saw {
             thread: "t".into(),
             heard: 1,
@@ -301,6 +321,7 @@ mod tests {
             began: false,
             file: Some(file.clone()),
             listed: Some(vec![json!({ "id": "b1", "type": "shell" })]),
+            refused: None,
         });
         let notice = "<task-notification><task-id>b1</task-id><status>completed</status></task-notification>";
         let row = json!({ "type": "queue-operation", "operation": "enqueue", "content": notice,
