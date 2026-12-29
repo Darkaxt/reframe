@@ -3,7 +3,7 @@
 
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const POST_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -18,9 +18,31 @@ fn split_url(url: &str) -> Option<(u16, &str)> {
 pub fn post(url: &str, token: &str, body: &[u8]) -> std::io::Result<bool> {
     let mut stream = send(url, token, body)?;
     // The answer (200) only says it arrived.
-    let mut answer = [0u8; 256];
-    let n = stream.read(&mut answer).unwrap_or(0);
-    Ok(answer[..n].starts_with(b"HTTP/1.1 200"))
+    Ok(says_ok(|chunk, left| {
+        stream.set_read_timeout(Some(left))?;
+        stream.read(chunk)
+    }))
+}
+
+/// Whether the status line is a 200's: read to its end, however many pieces it comes in, all within one time limit.
+/// `read` waits for the next piece at most as long as it is told.
+fn says_ok(mut read: impl FnMut(&mut [u8], Duration) -> std::io::Result<usize>) -> bool {
+    let until = Instant::now() + POST_TIMEOUT;
+    let mut line = Vec::new();
+    let mut chunk = [0u8; 256];
+    while !line.contains(&b'\n') && line.len() < chunk.len() {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            break;
+        }
+        match read(&mut chunk, left) {
+            Ok(0) => break,
+            Ok(n) => line.extend_from_slice(&chunk[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    line.starts_with(b"HTTP/1.1 200")
 }
 
 /// The body of the hook server's 200 answer (the agy relay's PreToolUse, agyhook.rs); None for any other answer.
@@ -69,6 +91,27 @@ pub fn decode_uri_component(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_line_in_pieces_is_read_to_its_end() {
+        let answer = |pieces: &[&str]| {
+            let mut pieces = pieces.iter();
+            says_ok(|chunk, left| {
+                assert!(left <= POST_TIMEOUT);
+                // Nothing more comes: as a read past its time limit.
+                let piece = pieces.next().ok_or(std::io::ErrorKind::TimedOut)?;
+                chunk[..piece.len()].copy_from_slice(piece.as_bytes());
+                Ok(piece.len())
+            })
+        };
+        assert!(answer(&["HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\n{}"]));
+        assert!(answer(&["HTTP/1.1 ", "200 OK\r\n"]));
+        assert!(answer(&["H", "TTP/1.1 2", "00", " OK\r", "\n"]));
+        assert!(!answer(&["HTTP/1.1 ", "403 Forbidden\r\n"]));
+        assert!(!answer(&["HTTP/1.1 ", ""]), "closed before its status");
+        assert!(!answer(&["HTTP/1.1 "]), "no more within the time limit");
+        assert!(!answer(&[]));
+    }
 
     #[test]
     fn takes_only_the_local_hook_server() {
