@@ -38,11 +38,14 @@ use gets a ledger of its own.
   asked for and the deletion goes on.
 - **U6** The first time, the last 8 days are read in the background at background priority; the answer says so meanwhile. 35 days
   are kept, in one file in the profile, written whole through a temporary file. Two hosts at once never lose each
-  other's figures: the later reading of a file wins, and a host writes only what it read itself since its last
+  other's figures: no clock decides between two readings. A host writes a file's figures only when the record still holds the reading its own
+  scan began from; otherwise it reads that file again from what the record holds now, and only then says it is saved. When the file is gone by
+  then, the reading that saw its later state (the file's own time, then its size) counts. A host writes only what it read itself since its last
   good write, never old figures it still holds in memory. A failed write is tried again after a minute, whoever asked for it, and nothing read is
   dropped meanwhile. A damaged file is started again, not an error; one that cannot be
   read just now is not taken for damaged.
-  Of two readings of a file the one that began later counts. Other homes for the same record keep what is not written yet.
+  A thread's name is as new as the thread list it was read from (the time in the list itself). The record belongs to the host's own profile
+  for as long as the host runs: other homes keep what is not written yet, and another cache path does not move it.
 - **U7** The quota's own readings are kept: each change of a window's used share, with its time and reset, for 35 days, in the
   store the readings are already in (`usage.rs`). A reset is a reset time more than an
   hour later, or a use that fell by 2 points or more to less than half: idle threads repeat old readings, so a small fall is no reset. Within
