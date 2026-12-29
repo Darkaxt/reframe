@@ -114,4 +114,29 @@ public class HostReadingTests
         await Assert.ThrowsAsync<HostServiceException>(() => call.WaitAsync(Wait));
         Assert.False(connection.IsOpen);
     }
+
+    /// <summary>The user's keys count as not written until their write ends (#875): it has to, however the connection goes.</summary>
+    [Theory]
+    [InlineData("the host closes the pipe")]
+    [InlineData("the host is gone")]
+    [InlineData("the shell closes it")]
+    [InlineData("the shell closes it and a handler fails")]
+    public async Task Writes_the_host_does_not_take_end_with_their_connection(string how)
+    {
+        await using var pair = await Pair.OpenAsync();
+        var connection = await HandshakeAsync(pair, Welcome(null));
+        var view = connection.CreateView("s1");
+        if (how.EndsWith("a handler fails")) view.Closed += () => throw new InvalidOperationException("a handler failed");
+        // Nobody reads: the first waits in the pipe, the second for the first.
+        Task[] writes = [view.InputAsync(new string('x', 1 << 20)), view.InputAsync("y")];
+        Assert.All(writes, w => Assert.False(w.IsCompleted));
+
+        if (how == "the host closes the pipe") pair.Server.Disconnect();
+        else if (how == "the host is gone") await pair.Server.DisposeAsync();
+        else
+            try { await connection.DisposeAsync(); }
+            catch (InvalidOperationException) { }
+        foreach (var write in writes) await Task.WhenAny(write).WaitAsync(Wait);
+        Assert.False(connection.IsOpen);
+    }
 }
