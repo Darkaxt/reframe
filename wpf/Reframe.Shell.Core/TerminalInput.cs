@@ -188,6 +188,22 @@ public static class Drops
     public static string? SaveOnce(string name, byte[] data, string? root = null) =>
         Write(name, data, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data))[..32], root);
 
+    /// <summary>Refreshes a drop folder's write time when an existing drop path is reused.</summary>
+    public static void Touch(string path, string? root = null, DateTime? now = null)
+    {
+        try
+        {
+            if (string.IsNullOrWhiteSpace(path)) return;
+            var dir = Path.GetDirectoryName(path);
+            var baseDir = Path.GetFullPath(root ?? Dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            if (dir is null || !Directory.Exists(dir)) return;
+            var parent = Path.GetDirectoryName(Path.GetFullPath(dir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar));
+            if (parent is not null && string.Equals(parent, baseDir, StringComparison.OrdinalIgnoreCase))
+                Directory.SetLastWriteTimeUtc(dir, now ?? DateTime.UtcNow);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or ArgumentException) { }
+    }
+
     static string? Write(string name, byte[] data, string folder, string? root)
     {
         if (data.LongLength > MaxBytes) return null;

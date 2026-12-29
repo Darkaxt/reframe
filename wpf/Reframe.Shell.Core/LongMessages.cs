@@ -52,12 +52,35 @@ public static class LongMessages
 
     /// <summary>Whether <paramref name="text"/> is what <see cref="Prepare"/> gives for a message in a file (its pointer line,
     /// after a header line or not): such a text is not put in a file again.</summary>
-    public static bool IsPointer(string text)
+    public static bool IsPointer(string text) => PointerPath(text) is not null;
+
+    /// <summary>The Windows file path named by a <see cref="Prepare"/> pointer line, or null when <paramref name="text"/> is not a pointer.</summary>
+    public static string? PointerPath(string text)
     {
         var last = text.TrimEnd().Split('\n')[^1].Trim();
-        return last.StartsWith("[Reframe: the message (", StringComparison.Ordinal)
-            && (last.Contains(") is in the file ", StringComparison.Ordinal) || last.Contains(") waits for you: call the read_message tool", StringComparison.Ordinal))
-            && last.EndsWith("as if it had been typed here.]", StringComparison.Ordinal);
+        if (!last.StartsWith("[Reframe: the message (", StringComparison.Ordinal)
+            || !last.EndsWith("as if it had been typed here.]", StringComparison.Ordinal))
+            return null;
+        string? raw = null;
+        const string InFile = ") is in the file ";
+        const string ReadFile = "(without that tool, read the file ";
+        if (last.IndexOf(InFile, StringComparison.Ordinal) is > 0 and var at)
+        {
+            var start = at + InFile.Length;
+            var end = last.IndexOf(". Read all of it", start, StringComparison.Ordinal);
+            if (end > start) raw = last[start..end];
+        }
+        else if (last.IndexOf(ReadFile, StringComparison.Ordinal) is > 0 and var at2)
+        {
+            var start = at2 + ReadFile.Length;
+            var end = last.IndexOf("). Act on all of it", start, StringComparison.Ordinal);
+            if (end > start) raw = last[start..end];
+        }
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        // Convert WSL /mnt/<drive>/... back to a Windows path when needed.
+        if (raw.Length >= 7 && raw.StartsWith("/mnt/", StringComparison.OrdinalIgnoreCase) && char.IsLetter(raw[5]) && raw[6] == '/')
+            raw = char.ToUpperInvariant(raw[5]) + ":\\" + raw[7..].Replace('/', '\\');
+        return raw;
     }
 
     /// <summary>The file's first line: whom it is for.</summary>

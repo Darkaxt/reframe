@@ -19,16 +19,21 @@ sealed partial class ChatView
     /// <summary>One image in the strip. The picture is decoded once, however often the strip is drawn.</summary>
     sealed record Attachment(Border Tile, FrameworkElement Picture, Button Remove, TextBlock Note);
 
-    readonly Dictionary<string, Attachment> attachments = [];
+    readonly Dictionary<(string File, int Occurrence), Attachment> attachments = [];
 
     void ShowPictures()
     {
         var images = thread.Drafts.Of(thread.Id).Images;
-        foreach (var gone in attachments.Keys.Except(images).ToList()) attachments.Remove(gone);
+        var seen = new Dictionary<string, int>(StringComparer.Ordinal);
+        var active = new HashSet<(string File, int Occurrence)>();
         List<UIElement> tiles = [];
         foreach (var (file, n) in images.Select((f, n) => (f, n)))
         {
-            if (!attachments.TryGetValue(file, out var one)) attachments[file] = one = Attached(file);
+            var occ = seen.GetValueOrDefault(file);
+            seen[file] = occ + 1;
+            var key = (file, occ);
+            active.Add(key);
+            if (!attachments.TryGetValue(key, out var one)) attachments[key] = one = Attached(file);
             var (name, away) = (System.IO.Path.GetFileName(file), missing.Contains(file));
             var note = away ? "Not there any more" : thread.Gemini ? "Sent as a path" : "";
             SetText(one.Note, note);
@@ -37,6 +42,7 @@ sealed partial class ChatView
             AutomationProperties.SetName(one.Remove, $"Remove image {n + 1}: {name}");
             tiles.Add(one.Tile);
         }
+        foreach (var gone in attachments.Keys.Where(k => !active.Contains(k)).ToList()) attachments.Remove(gone);
         if (!tiles.SequenceEqual(pictures.Children.Cast<UIElement>()))
         {
             pictures.Children.Clear();
@@ -91,14 +97,15 @@ sealed partial class ChatView
         var name = System.IO.Path.GetFileName(file);
         var picture = Picture(FromFile(file), 64, name, "No preview");
         picture.Margin = new Thickness(0, 0, 0, 4);
-        var remove = Bare(Glyph("\uE711", size: 10), "Remove " + name, () => Remove(file), "Remove this image");
+        Border tile = null!;
+        var remove = Bare(Glyph("\uE711", size: 10), "Remove " + name, () => RemoveAt(tile), "Remove this image");
         remove.Padding = new Thickness(6);
         remove.VerticalAlignment = VerticalAlignment.Top;
         var words = Text(name, "textBrush");
         words.ToolTip = file;
         var note = Text("", wrap: true);
         DockPanel.SetDock(remove, Dock.Right);
-        var tile = new Border
+        tile = new Border
         {
             Width = 156, BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8), Padding = new Thickness(8, 6, 2, 6), Margin = new Thickness(0, 0, 8, 6),
             Child = new DockPanel { Children = { remove, new StackPanel { Children = { picture, words, note } } } },
@@ -107,12 +114,14 @@ sealed partial class ChatView
     }
 
     /// <summary>Takes an image out; the keyboard goes on at the next one, or in the text.</summary>
-    void Remove(string file)
+    void RemoveAt(Border tile)
     {
-        var at = thread.Drafts.Of(thread.Id).Images.IndexOf(file);
-        thread.Drafts.Detach(thread.Id, file);
+        var at = pictures.Children.IndexOf(tile);
+        if (at < 0) return;
+        thread.Drafts.DetachAt(thread.Id, at);
         var left = thread.Drafts.Of(thread.Id).Images;
-        if (left.Count > 0 && attachments.TryGetValue(left[Math.Clamp(at, 0, left.Count - 1)], out var next)) next.Remove.Focus();
+        if (left.Count > 0 && pictures.Children[Math.Clamp(at, 0, left.Count - 1)] is Border next
+            && attachments.Values.FirstOrDefault(a => ReferenceEquals(a.Tile, next)) is { } target) target.Remove.Focus();
         else input.Focus();
     }
 
@@ -128,7 +137,12 @@ sealed partial class ChatView
     {
         try
         {
-            return picture.File ?? Drops.SaveOnce("picture" + picture.Ending, Convert.FromBase64String(picture.Data ?? ""));
+            if (picture.File is { } existing)
+            {
+                Drops.Touch(existing);
+                return existing;
+            }
+            return Drops.SaveOnce("picture" + picture.Ending, Convert.FromBase64String(picture.Data ?? ""));
         }
         catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException or FormatException)
         {

@@ -26,8 +26,16 @@ public static partial class ImageMarks
     /// <param name="text">As the transcript is read: with "[image]" on a line in the place of each picture.</param>
     public static string Words(string text, int images)
     {
-        text = string.Join('\n', text.Split('\n').Where(l => l.Trim() != "[image]"));
-        if (images == 0) return text.Trim();
+        if (images <= 0) return text.Trim();
+        var lines = text.Split('\n');
+        var drop = images;
+        for (var i = lines.Length - 1; i >= 0 && drop > 0; i--)
+        {
+            if (lines[i].Trim() != "[image]") continue;
+            lines[i] = null!;
+            drop--;
+        }
+        text = string.Join('\n', lines.Where(l => l is not null));
         var (words, at, n) = (new StringBuilder(), 0, 0);
         foreach (Match mark in Mark().Matches(text))
         {
@@ -36,7 +44,7 @@ public static partial class ImageMarks
             n++;
             var line = words.ToString();
             var alone = line[(line.LastIndexOf('\n') + 1)..].Trim().Length == 0 && (text.IndexOf('\n', at) is >= 0 and var end ? text[at..end] : text[at..]).Trim().Length == 0;
-            if (alone || string.IsNullOrWhiteSpace(line)) continue;
+            if (n <= images && (alone || string.IsNullOrWhiteSpace(line))) continue;
             words.Append(n <= images ? $"image {n}" : mark.Value);
         }
         return words.Append(text, at, text.Length - at).ToString().Trim();

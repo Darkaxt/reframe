@@ -78,6 +78,20 @@ public sealed class PastedTextTests
         var userQuoting = "Why did it say:\n<pasted_content id=\"d8d8\">\n[Reframe: note]\n</pasted_content id=\"d8d8\">";
         Assert.Null(InjectedMessage.Parse(userQuoting));
 
+        // #935: Sender name containing quotes, `" on `, and `"; ` is not truncated.
+        const string trickyName = "Check \"Save\" on exit; \"warn\"; ok";
+        var trickyReply = $"[message from the Reframe thread \"{trickyName}\"; answer it with message_thread to \"{trickyName}\"]\nDone";
+        Assert.Equal("Message from " + trickyName, InjectedMessage.Parse(trickyReply)!.Title);
+        var trickyNoAnswer = $"[message from the Reframe thread \"{trickyName}\"; it needs no answer]\nDone";
+        Assert.Equal("Message from " + trickyName, InjectedMessage.Parse(trickyNoAnswer)!.Title);
+        var trickyOpened = $"[opened by the Reframe thread \"{trickyName}\" on Claude (Anthropic); answer it with message_thread to \"{trickyName}\"; you are the thread \"Worker\"]\nGo";
+        Assert.Equal("Message from " + trickyName, InjectedMessage.Parse(trickyOpened)!.Title);
+
+        // #943: A literal inner pasted block containing a Reframe header inside an outer paste stays the user's text.
+        var doubleWrapped = "<pasted_content id=\"outer\">\n<pasted_content id=\"inner\">\n[Reframe: example]\n</pasted_content id=\"inner\">\n</pasted_content id=\"outer\">";
+        Assert.Null(InjectedMessage.Parse(doubleWrapped));
+        Assert.False(PromptHistory.IsReframes(doubleWrapped));
+
         // B9: CronCreate scheduled job named after its prompt, with no thread id.
         var cronJob = "<pasted_content id=\"c1c1\">\n[Reframe: a scheduled job of the thread b8bd3ad3-1111-2222-3333-444444444444]\nCheck the nightly build and report failures.\n</pasted_content id=\"c1c1\">";
         var parsedJob = InjectedMessage.Parse(cronJob);

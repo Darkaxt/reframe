@@ -29,7 +29,7 @@ sealed partial class ChatView
         CornerRadius = new CornerRadius(10),
         BorderThickness = new Thickness(1),
     };
-    readonly Dictionary<string, ThreadActionCache> threadActions = new(StringComparer.Ordinal);
+    readonly Dictionary<(string Id, string ConversationId), ThreadActionCache> threadActions = [];
     readonly Dictionary<string, OutputTailCache> runningOutputs = new(StringComparer.Ordinal);
     readonly HashSet<string> openRunning = new(StringComparer.Ordinal);
     readonly Dictionary<string, ThreadRowRefs> threadRowRefs = new(StringComparer.Ordinal);
@@ -102,9 +102,9 @@ sealed partial class ChatView
 
     void TrimCaches(IReadOnlyList<WorkingThread> list, IReadOnlyList<RunningWork> running)
     {
-        var activeThreads = list.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
-        foreach (var id in threadActions.Keys.Where(id => !activeThreads.Contains(id)).ToList())
-            threadActions.Remove(id);
+        var activeThreads = list.Select(t => (t.Id, t.ConversationId)).ToHashSet();
+        foreach (var key in threadActions.Keys.Where(k => !activeThreads.Contains(k)).ToList())
+            threadActions.Remove(key);
         var activeRunning = running.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
         openRunning.RemoveWhere(id => !activeRunning.Contains(id));
         foreach (var id in runningOutputs.Keys.Where(id => !activeRunning.Contains(id)).ToList())
@@ -207,7 +207,7 @@ sealed partial class ChatView
             var dur = item.BackgroundSince is { } since && now - new DateTimeOffset(since, TimeSpan.Zero) is { Ticks: > 0 } took ? Span(took) : null;
             return (item.BackgroundLabel, dur);
         }
-        if (threadActions.TryGetValue(item.Id, out var cached))
+        if (threadActions.TryGetValue((item.Id, item.ConversationId), out var cached))
         {
             var dur = cached.Since is { } since && now - since is { Ticks: > 0 } took ? Span(took) : null;
             return (cached.Action, dur);
@@ -574,18 +574,28 @@ sealed partial class ChatView
 
         readingThreads = true;
         lastThreadReadUtc = nowUtc;
-        var snapshot = new Dictionary<string, ThreadActionCache>(threadActions, StringComparer.Ordinal);
+        var snapshot = new Dictionary<(string Id, string ConversationId), ThreadActionCache>(threadActions);
         var locate = LocateThread ?? ((convId, gemini) => Locate is not null ? Locate(convId) : FileOfConversation(convId, gemini));
         try
         {
             var updates = await Task.Run(() => ReadThreadTails(targets, snapshot, locate));
             if (updates.Count == 0) return;
-            foreach (var (id, cache) in updates)
+            var current = thread.WorkingThreads().Select(t => (t.Id, t.ConversationId)).ToHashSet();
+            var changed = false;
+            foreach (var (key, cache) in updates)
             {
-                threadActions[id] = cache;
-                ThreadReadCount++;
+                if (cache is null)
+                {
+                    if (threadActions.Remove(key)) changed = true;
+                }
+                else if (current.Contains(key))
+                {
+                    threadActions[key] = cache;
+                    ThreadReadCount++;
+                    changed = true;
+                }
             }
-            if (IsVisible && !ThreadsWindowMinimized()) ShowThreads();
+            if (changed && IsVisible && !ThreadsWindowMinimized()) ShowThreads();
         }
         finally { readingThreads = false; }
     }
@@ -696,35 +706,52 @@ sealed partial class ChatView
         return results;
     }
 
-    static List<(string Id, ThreadActionCache Cache)> ReadThreadTails(
+    static List<((string Id, string ConversationId) Key, ThreadActionCache? Cache)> ReadThreadTails(
         List<WorkingThread> targets,
-        Dictionary<string, ThreadActionCache> snapshot,
+        Dictionary<(string Id, string ConversationId), ThreadActionCache> snapshot,
         Func<string, bool, string?> locate)
     {
-        var results = new List<(string, ThreadActionCache)>();
+        var results = new List<((string, string), ThreadActionCache?)>();
         foreach (var item in targets)
         {
+            var key = (item.Id, item.ConversationId);
+            snapshot.TryGetValue(key, out var prev);
             try
             {
-                var file = snapshot.TryGetValue(item.Id, out var prev) && File.Exists(prev.File)
+                var file = prev is not null && File.Exists(prev.File)
                     ? prev.File
                     : locate(item.ConversationId, item.Provider == "gemini");
-                if (string.IsNullOrEmpty(file) || !File.Exists(file)) continue;
+                if (string.IsNullOrEmpty(file) || !File.Exists(file))
+                {
+                    if (prev is not null) results.Add((key, null));
+                    continue;
+                }
                 var info = new FileInfo(file);
                 if (prev is not null && prev.File == file && prev.Length == info.Length && prev.LastWriteUtc == info.LastWriteTimeUtc)
                     continue;
                 using var stream = TranscriptHistory.Open(file);
                 var end = TranscriptReader.LineStart(stream, stream.Length, ThreadTailMax);
-                if (end < 0) continue;
+                if (end < 0)
+                {
+                    if (prev is not null) results.Add((key, null));
+                    continue;
+                }
                 var window = TranscriptWindow.LoadEnd(stream, Math.Max(0, end - ThreadTailBytes), end, whole: false, step: ThreadTailBytes, most: ThreadTailMax, quick: true);
-                if (window is null) continue;
+                if (window is null)
+                {
+                    if (prev is not null) results.Add((key, null));
+                    continue;
+                }
                 var built = ChatTurns.Build(window.Model.Items);
                 var last = built.Count > 0 ? built[^1] : null;
                 var action = WorkingThreads.CurrentAction(last);
                 var since = At(last?.Ask?.Timestamp);
-                results.Add((item.Id, new ThreadActionCache(file, info.Length, info.LastWriteTimeUtc, action, since)));
+                results.Add((key, new ThreadActionCache(file, info.Length, info.LastWriteTimeUtc, action, since)));
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                if (prev is not null) results.Add((key, null));
+            }
         }
         return results;
     }

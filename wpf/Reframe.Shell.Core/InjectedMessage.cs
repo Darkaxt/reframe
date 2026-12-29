@@ -35,7 +35,7 @@ public sealed record InjectedMessage(string Title, string Body)
             var title = summary ?? (status is { Length: > 0 } ? $"Background task {status}" : "Background task");
             return new InjectedMessage(title, "");
         }
-        return PromptHistory.IsReframes(trimmed) ? FromReframe(trimmed) : null;
+        return PromptHistory.IsReframesUnwrapped(trimmed) ? FromReframe(trimmed) : null;
     }
 
     /// <summary>What Reframe typed in: another thread's message, or a note of its own. Its first line, in brackets, says which.</summary>
@@ -68,8 +68,22 @@ public sealed record InjectedMessage(string Title, string Body)
         var at = head.IndexOf(named, StringComparison.Ordinal);
         if (at < 0) return null;
         var rest = head[(at + named.Length)..];
+        const string NoAnswer = "\"; it needs no answer";
+        if (rest.EndsWith(NoAnswer, StringComparison.Ordinal) && rest.Length > NoAnswer.Length)
+            return rest[..^NoAnswer.Length];
+        const string AnswerTo = "; answer it with message_thread to \"";
+        const string YouAre = "\"; you are the thread \"";
+        for (var pos = rest.LastIndexOf(AnswerTo, StringComparison.Ordinal); pos > 0; pos = rest.LastIndexOf(AnswerTo, pos - 1, StringComparison.Ordinal))
+        {
+            var after = rest[(pos + AnswerTo.Length)..];
+            var tail = after.LastIndexOf(YouAre, StringComparison.Ordinal);
+            var repeated = tail > 0 ? after[..tail] : after.EndsWith('"') ? after[..^1] : null;
+            if (repeated is { Length: > 0 } && rest.StartsWith(repeated + "\"", StringComparison.Ordinal)
+                && (pos == repeated.Length + 1 || rest.AsSpan(repeated.Length).StartsWith("\" on ", StringComparison.Ordinal)))
+                return repeated;
+        }
         var end = -1;
-        foreach (var marker in new[] { "\"; answer it with message_thread to \"", "\"; it needs no answer", "\" on ", "\"; " })
+        foreach (var marker in new[] { "\" on ", "\"; " })
         {
             var idx = rest.IndexOf(marker, StringComparison.Ordinal);
             if (idx > 0 && (end < 0 || idx < end)) end = idx;
