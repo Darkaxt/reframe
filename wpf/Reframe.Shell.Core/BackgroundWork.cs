@@ -7,7 +7,8 @@ namespace Reframe.Shell.Core;
 public sealed record ProcessEntry(int Pid, int ParentPid, string Exe, string? CommandLine, DateTime Started);
 
 /// <summary>What a "background" thread is running: its claude ended its turn while commands it started (tool shells,
-/// bash -c …) keep running. Names the work from the process table, for the tile header and the sidebar row.</summary>
+/// bash -c …) keep running. Names the work from the process table, for the tile header and the sidebar row, where the
+/// client does not say it itself (<see cref="RunningWork"/>).</summary>
 public static class BackgroundWork
 {
     const int MaxLabel = 80;
@@ -23,7 +24,7 @@ public static class BackgroundWork
     static readonly HashSet<string> Interpreters = new(StringComparer.OrdinalIgnoreCase)
         { "python.exe", "pythonw.exe", "python3.exe", "node.exe", "pwsh.exe", "powershell.exe" };
 
-    static readonly Regex OwnerTask = new("--owner-task(?:=|\\s+)(?:\"([^\"]*)\"|(\\S+))", RegexOptions.CultureInvariant);
+    static readonly Regex OwnerTask = new("--owner-task(?:=|\\s+)(?:\"([^\"]*)\"|'([^']*)'|(\\S+))", RegexOptions.CultureInvariant);
     static readonly Regex Eval = new("eval '((?:[^']|'\\\\'')*)'", RegexOptions.CultureInvariant);
 
     /// <summary>The label of the work a claude (<paramref name="claudePid"/>) runs in its tool shells, and since when
@@ -81,14 +82,18 @@ public static class BackgroundWork
         // A gated workload names itself: coordinator-client … --owner-task "…".
         foreach (var (process, _) in found)
             if (process.Exe.Equals("coordinator-client.exe", StringComparison.OrdinalIgnoreCase)
-                && process.CommandLine is { } line && OwnerTask.Match(line) is { Success: true } match)
-            {
-                var task = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
-                if (task.Trim() is { Length: > 0 } trimmed) return trimmed;
-            }
+                && process.CommandLine is { } line && OwnerTaskIn(line) is { } task) return task;
         var work = found.Where(f => !Plumbing.Contains(f.Process.Exe))
             .OrderByDescending(f => f.Depth).ThenBy(f => f.Process.Started).Select(f => f.Process).FirstOrDefault();
         return work is null ? ShellCommand(shell.CommandLine) : Program(work);
+    }
+
+    /// <summary>The task a gated command names itself, or null; one that a variable holds is not known.</summary>
+    public static string? OwnerTaskIn(string command)
+    {
+        if (OwnerTask.Match(command) is not { Success: true } match) return null;
+        var task = (match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Success ? match.Groups[2].Value : match.Groups[3].Value).Trim();
+        return task.Length == 0 || task.Contains('$') ? null : task;
     }
 
     /// <summary>"python gemini_image.py", "gh run", or the exe's name.</summary>
@@ -150,5 +155,5 @@ public static class BackgroundWork
         if (any) yield return current.ToString();
     }
 
-    static string Truncate(string label) => label.Length > MaxLabel ? label[..(MaxLabel - 1)] + "…" : label;
+    public static string Truncate(string label) => label.Length > MaxLabel ? label[..(MaxLabel - 1)] + "…" : label;
 }

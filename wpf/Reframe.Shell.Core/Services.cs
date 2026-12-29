@@ -43,11 +43,19 @@ public sealed class HostServices
                 var status = SessionStatus.From(data);
                 if (Accept(status, fromList: false)) StatusChanged?.Invoke(status);
             }
+            else if (service == "running" && name == "changed" && RunningWork.Parse(data) is { } running) RunningChanged?.Invoke(running.SessionId, running.Work);
             else if (service == "transcripts" && name == "changed") TranscriptsChanged?.Invoke();
             else if (service == "monitor" && name == "warning" && MonitorWarning.From(data) is { } warning) WarningRaised?.Invoke(warning);
             else if (service == "monitor" && name == "cleared" && (string?)data?["id"] is { } cleared) WarningCleared?.Invoke(cleared);
         };
     }
+
+    /// <summary>What a thread keeps running is something else now (<c>running.changed</c>), on the connection's reading thread.</summary>
+    public event Action<string, IReadOnlyList<RunningWork>>? RunningChanged;
+
+    /// <summary><c>running.list {}</c>: what each thread keeps running; one that is missing told nothing yet, as all of an older host's.</summary>
+    public async Task<IReadOnlyList<(string SessionId, IReadOnlyList<RunningWork> Work)>> RunningAsync() =>
+        !Offers("running") ? [] : [.. ((await connection.CallAsync("running", "list", new JsonObject()))?["sessions"]?.AsArray() ?? []).Select(RunningWork.Parse).OfType<(string, IReadOnlyList<RunningWork>)>()];
 
     /// <summary>A transcript was added, changed or removed in a watched Claude Code folder (<c>transcripts.changed</c>).</summary>
     public event Action? TranscriptsChanged;
