@@ -146,13 +146,18 @@ public sealed class SignInHold
         if (certain) seenOut = true;
     }
 
-    /// <summary>What a check of the provider said. A positive answer ends a confirmed hold only when the check started
-    /// at or after the latest refusal (<paramref name="startedAt"/>).</summary>
+    /// <summary>What a check of the provider said. When a check first puts the provider on hold, turns already running
+    /// count as begun before the loss (once per loss, not on repeated checks). A positive answer ends a confirmed hold
+    /// only when the check started at or after the latest loss (<paramref name="startedAt"/>).</summary>
     public void Checked(bool signedIn, DateTimeOffset now, DateTimeOffset? startedAt = null)
     {
         if (!signedIn)
         {
-            lostAt ??= now;
+            if (lostAt is null)
+            {
+                lostAt = now;
+                refusalGen++;
+            }
             seenOut = true;
         }
         else if (seenOut && (lostAt is null || (startedAt ?? now) >= lostAt.Value))
@@ -184,8 +189,9 @@ public sealed class SignInHold
     {
         if (fromList)
         {
+            // A snapshot of work already running when Reframe connects is never proof of a post-loss turn (#968).
             if (status.Status == "busy" && !activeMainTurns.ContainsKey(sessionId))
-                activeMainTurns[sessionId] = refusalGen;
+                activeMainTurns[sessionId] = -1;
             return false;
         }
         if (status.Status == "busy")
