@@ -95,6 +95,10 @@ sealed partial class ShellController
         if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId) > 0) SaveHeld();
     }
 
+    /// <summary>A running thread that waits for its provider's limit to reset; also right after a start of Reframe.</summary>
+    bool GoesOnLater(string sessionId) => Runs(sessionId) && (turnErrors.LimitedUntil(sessionId, DateTimeOffset.Now) is not null
+        || pendingRuns.Values.Any(r => r.GoesOn && r.Task.TargetThreadId == sessionId) || Held.Any(m => m.GoesOn && m.TargetId == sessionId));
+
     /// <summary>When the host was last asked whether a thread's limit still holds.</summary>
     readonly Dictionary<string, DateTimeOffset> limitLooked = [];
     static readonly TimeSpan LimitLookEvery = TimeSpan.FromMinutes(5);
