@@ -174,6 +174,10 @@ fn an_agent_goes_on_while_it_waits_and_when_it_is_asked_again() {
         json!([{ "id": "a1", "type": "subagent", "status": "running", "description": "Check the design" }]),
     );
     assert_eq!(claude.ids(), ["a1"]);
+    // Its first end read again, as when the transcript's start was moved away.
+    claude.second = 4;
+    claude.notice(&ended("a1", "completed", "Agent \"Check\" finished"));
+    assert_eq!(claude.ids(), ["a1"]);
 }
 
 #[test]

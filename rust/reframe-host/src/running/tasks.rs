@@ -111,6 +111,11 @@ impl Tasks {
     }
 
     pub fn ended(&mut self, id: &str, at_ms: i64) {
+        // The notice of an agent's earlier end, read again after it was sent another message.
+        let again = |work: &Work| work.kind == Kind::Agent && work.id == id && work.told_ms > at_ms;
+        if self.work.iter().any(again) {
+            return;
+        }
         self.work.retain(|work| work.id != id);
         self.over.insert(id.to_owned(), at_ms);
     }
