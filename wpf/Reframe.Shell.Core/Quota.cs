@@ -135,7 +135,7 @@ public static class Quota
         var list = items as IReadOnlyCollection<FeedItem> ?? items.ToList();
         var announced = list.Where(i => i.Kind == "announced").MaxBy(i => i.PublishedAt);
         if (announced?.ExpectedAt is not { } at || at <= now) return null;
-        if (AnnouncementArrived(announced, windows)) return null;
+        if (AnnouncementArrived(announced, windows, now)) return null;
         return list.Any(i => IsPublishedReset(i, now) && i.PublishedAt > announced.PublishedAt) ? null : at;
     }
 
@@ -160,14 +160,14 @@ public static class Quota
     const double EarlyResetMarginMs = 2 * 60 * 60_000d;
 
     /// <summary>Whether an announced reset already arrived: the provider's weekly window started after the announcement
-    /// was published and no earlier than 2 hours before its expected time.</summary>
-    static bool AnnouncementArrived(FeedItem announced, IEnumerable<QuotaWindow> windows)
+    /// was published, at or before <paramref name="now"/>, and no earlier than 2 hours before its expected time.</summary>
+    static bool AnnouncementArrived(FeedItem announced, IEnumerable<QuotaWindow> windows, double now)
     {
         if (announced.ExpectedAt is not { } expected) return false;
         var earliest = expected - EarlyResetMarginMs;
         return windows.Any(w => w.Minutes == WeekMinutes
             && w.ResetsAt - WeekMinutes * 60_000 is var start
-            && start > announced.PublishedAt && start >= earliest);
+            && start > announced.PublishedAt && start >= earliest && start <= now);
     }
 
     /// <summary>Whether <paramref name="item"/>, one of <paramref name="items"/> (its source's), has no effect any more at
@@ -178,7 +178,7 @@ public static class Quota
     {
         if (item.BoostUntil is { } until) return until <= now;
         var replaced = items.Any(i => IsPublishedReset(i, now) && i.PublishedAt > item.PublishedAt);
-        if (item.Kind == "announced") return replaced || item.ExpectedAt <= now || AnnouncementArrived(item, windows);
+        if (item.Kind == "announced") return replaced || item.ExpectedAt <= now || AnnouncementArrived(item, windows, now);
         if (!IsPublishedReset(item, now)) return false;
         return replaced || now - item.PublishedAt >= WeekMinutes * 60_000
             || windows.Any(w => w.Minutes == WeekMinutes && w.ResetsAt - WeekMinutes * 60_000 > item.PublishedAt + DayMs);

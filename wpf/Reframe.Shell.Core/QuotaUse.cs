@@ -134,6 +134,16 @@ public static class QuotaUse
         return $"{Math.Round(percent).ToString("0", En)}%";
     }
 
+    /// <summary>Lower bound for a partial percentage: null for 0 (show tokens instead), "&gt;0%" / "more than 0%"
+    /// for (0, 1), and rounded down to a whole percent above.</summary>
+    public static (string Short, string Long)? FormatPartialPercent(double percent)
+    {
+        if (percent <= 0) return null;
+        if (percent < 1.0) return (">0%", "more than 0%");
+        var whole = Math.Floor(percent).ToString("0", En);
+        return ($"≥{whole}%", $"at least {whole}%");
+    }
+
     public static string FormatTokens(long tokens) => tokens switch
     {
         >= 1_000_000_000 => $"{(tokens / 1_000_000_000.0).ToString("0.#", En)}B",
@@ -155,11 +165,12 @@ public static class QuotaUse
         var missingWsl = data.Missing.Any(m => string.Equals(m, "wsl", StringComparison.OrdinalIgnoreCase));
         var unknownModels = provider?.UnknownModels ?? [];
 
-        var maxColumns = range == QuotaRange.WeekWindow ? 169 : 168;
+        var hasWindowStart = range == QuotaRange.WeekWindow && provider?.Window is { Start: > 0 };
+        var maxColumns = hasWindowStart ? 169 : 168;
         var from = data.From > 0 ? FloorHour(data.From) : 0;
         var to = data.To > from ? data.To : from + RequestHours(range) * 3600L;
         long? minSliceStart = null;
-        if (range == QuotaRange.WeekWindow && provider?.Window is { } window && window.Start > 0)
+        if (hasWindowStart && provider?.Window is { } window)
         {
             from = Math.Max(from, FloorHour(window.Start));
             minSliceStart = window.Start;
@@ -382,7 +393,7 @@ public static class QuotaUse
         var isPartial = g.Total.IsPartial;
         var share = allUnits > 0 ? 100.0 * g.Total.Units / allUnits : 0;
         var quotaLabel = totalPercent is { } p
-            ? (isPartial ? $"≥{FormatPercent(p)}" : FormatPercent(p))
+            ? (isPartial ? (FormatPartialPercent(p)?.Short ?? FormatTokens(totalTokens)) : FormatPercent(p))
             : FormatTokens(totalTokens);
         var shareLabel = isAll ? "100%" : FormatPercent(share);
         var models = g.ModelUnits.OrderByDescending(p => p.Value).Select(p => p.Key).ToList();
@@ -394,9 +405,16 @@ public static class QuotaUse
     static string BuildAccessibleRowName(string name, bool gone, bool isAll, double? totalPercent, bool isPartial, long totalTokens, double share)
     {
         var deleted = gone ? " (deleted)" : "";
-        var quota = totalPercent is { } p
-            ? (isPartial ? $"estimated at least {FormatPercent(p)} of weekly quota" : $"estimated {FormatPercent(p)} of weekly quota")
-            : $"{FormatTokens(totalTokens)} tokens";
+        string quota;
+        if (totalPercent is { } p)
+        {
+            if (isPartial)
+                quota = FormatPartialPercent(p) is { } bound ? $"estimated {bound.Long} of weekly quota" : $"{FormatTokens(totalTokens)} tokens";
+            else
+                quota = $"estimated {FormatPercent(p)} of weekly quota";
+        }
+        else
+            quota = $"{FormatTokens(totalTokens)} tokens";
         return isAll ? $"{name}: {quota}" : $"{name}{deleted}: {quota}, {FormatPercent(share)} of total";
     }
 
@@ -446,7 +464,12 @@ public static class QuotaUse
             return string.Join("\n", lines);
         }
         if (cell.Percent is { } p)
-            lines.Add(cell.IsPartial ? $"Estimated at least {FormatPercent(p)} of weekly quota" : $"Estimated {FormatPercent(p)} of weekly quota");
+        {
+            if (cell.IsPartial)
+                lines.Add(FormatPartialPercent(p) is { } bound ? $"Estimated {bound.Long} of weekly quota" : "No quota reading for this hour");
+            else
+                lines.Add($"Estimated {FormatPercent(p)} of weekly quota");
+        }
         else
             lines.Add("No quota reading for this hour");
         var req = cell.Requests == 1 ? "1 request" : $"{cell.Requests.ToString("N0", En)} requests";
