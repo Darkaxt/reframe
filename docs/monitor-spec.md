@@ -36,13 +36,21 @@ target is one more thing a watch can run. The sign and the text are those of the
 - **M7 The owner sees it.** `Waiting for the GitHub run "CI" of owner/repo, since 14:05` in the sidebar row's line, the tile, the chat view, the tooltip of the sign and the thread's properties. `Stop waiting` in the
   row's menu and in the tasks list ends a wait. `threads.json` and `list_threads` get `waitsFor` (text and since, or null); `read_thread` and the texts that name a thread's status say it as they say a pause.
 - **M8 Every client.** Claude, ChatGPT and Gemini threads have the tool. Its description, and those of `schedule_task` and the server's instructions, name it as the way to wait for such work,
-  in place of a loop in the background or a guessed time.
+  in place of a loop in the background or a guessed time. The guide for threads, the skill `reframe-tasks` (one copy for Claude Code and ChatGPT, an identical one for Gemini), has a section on it and
+  names 0.11.0.268 as the first version with the tool.
 - **M9 Checked in the installed program** with a run that passes, one that fails, and a restart of Reframe in between.
 - **M10 The sign.** The clock takes the place of the green tick, by shape and not by colour alone, in the sidebar, tile, strip of collapsed threads, a collapsed group and the chat view, for a wait, a one-time task of its own due
   within two hours, and a wake-up it set. Before it go a question, an error, work in progress and a pause. The tick is back only when nothing is waited for.
-  A thread that has ended keeps the square of an ended one; the clock at the right of its row and the line under it say that it waits.
+  A thread that has ended keeps the square of an ended one; the clock at the right of its row and the line under it say that it waits. Sidebar, tile and strip take the sign from one function.
 
 **Ruling:** two hours for a one-time task. A look later today or tomorrow is a plan, and the thread is free meanwhile; the looks that went wrong were 8 to 22 minutes ahead. If it is wrong, a thread shows a tick although it looks again in three hours.
+
+**Ruling:** background work of its own beside a wait shows the clock, as it always did beside a wake-up; the line and the tooltip name both. The turn is over then, so it is not the work in progress that goes before the clock.
+If it is wrong, a thread that also runs something shows a clock in place of the sign of background work.
+
+**Ruling:** what is queued, kept or saved for a wait belongs to the wait as it was set up (its task and `updated_at`). Setting it up again, ending it or an answer at once makes the older result or note void.
+
+**Ruling:** a check is its check suite and its name. Only a repeat in the same suite counts as a retry; a run that was started anew is a check of its own, and one that was cancelled before is told as such.
 
 **Ruling:** `tell_after` is 60 minutes. It only tells, and the thread can set it.
 
