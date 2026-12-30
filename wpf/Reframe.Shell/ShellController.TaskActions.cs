@@ -8,6 +8,9 @@ namespace Reframe.Shell;
 /// the file was changed (#1090).</summary>
 sealed partial class ShellController
 {
+    /// <summary>A task could not be read at the last <see cref="ReloadTasks"/> and is not in the list: they are read again at each tick until all were.</summary>
+    bool tasksUnread;
+
     /// <summary>An action that was not carried out, as the toast tells it (title, text); for the tests.</summary>
     internal Action<string, string>? ActionRefused { get; set; }
 

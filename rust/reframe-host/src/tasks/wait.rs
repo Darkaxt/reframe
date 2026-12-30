@@ -227,7 +227,7 @@ fn drop_own(tasks: &Tasks, target: &str) -> std::io::Result<()> {
 fn keep(tasks: &Tasks, target: &Target, seen: &Look, then: &str, tell_after: i64) -> std::io::Result<String> {
     let target = target.to_string();
     let name = format!("Waiting for {}", seen.what);
-    let _held = reserve::hold(&tasks.dir)?;
+    let held = reserve::hold(&tasks.dir)?;
     let had = own(tasks, &target);
     let now = match had.as_ref().and_then(|(_, fields)| fields.get("updated_at")) {
         Some(Field::Int(before)) => now_ms().max(before + 1),
@@ -244,7 +244,6 @@ fn keep(tasks: &Tasks, target: &Target, seen: &Look, then: &str, tell_after: i64
                 ("rrule".into(), text("FREQ=MINUTELY;INTERVAL=5")),
                 ("target_thread_id".into(), text(&tasks.session_id)),
                 ("notification_policy".into(), text("important")),
-                ("created_at".into(), Field::Int(now)),
                 ("wait_for".into(), Field::Text(target)),
             ]);
             (None, fields)
@@ -255,10 +254,10 @@ fn keep(tasks: &Tasks, target: &Target, seen: &Look, then: &str, tell_after: i64
     fields.insert("prompt".into(), Field::Text(then.to_owned()));
     fields.insert("wait_what".into(), Field::Text(seen.what.clone()));
     fields.insert("tell_after".into(), Field::Int(tell_after));
-    fields.insert("updated_at".into(), Field::Int(now));
     let Some(folder) = folder else {
-        return reserve::add(&tasks.dir, &name, fields);
+        return reserve::add(&held, &tasks.dir, &name, fields, now);
     };
+    fields.insert("updated_at".into(), Field::Int(now));
     reserve::save(&folder, &fields)?;
     Ok(fields.get("id").and_then(Field::text).unwrap_or_default().to_owned())
 }

@@ -254,8 +254,10 @@ public class ScheduledTasksTests
         var dir = Path.Combine(Path.GetTempPath(), $"reframe-tasks-{Guid.NewGuid():N}");
         try
         {
-            // The same moment gives the same id as in the host's tests.
+            // The same moments give the same ids as in the host's tests.
             const long At = 1_798_653_600_000;
+            var last = dir + ".lock";
+            File.WriteAllText(last, "no time");
             string Made(string name, long now)
             {
                 var chosen = new Dictionary<string, object> { ["name"] = name, ["prompt"] = "Write the report.", ["rrule"] = "FREQ=DAILY;BYHOUR=9;BYMINUTE=0", ["notification_policy"] = "all" };
@@ -263,15 +265,19 @@ public class ScheduledTasksTests
                 Assert.True(ScheduledTasks.ValidId(id), id);
                 return id;
             }
-            Assert.Equal("check-the-mail-daily-myafww00", Made("Check the mail (daily)!", At));
-            Assert.Equal("check-the-mail-daily-myafww00-2", Made("Check the mail (daily)!", At));
-            Assert.Equal("task-myafww00", Made("★★", At));
-            var first = Made(string.Concat(Enumerable.Repeat("Report ", 20)), At);
-            var task = ScheduledTasks.Read(dir, first)!;
-            Assert.Equal((first, "thread-1", "all", true, At), (task.Id, task.TargetThreadId, task.NotificationPolicy, task.Active, task.CreatedAt));
-            // Deleted and made anew with the same name, it is another task.
-            ScheduledTasks.Delete(dir, task);
-            Assert.NotEqual(first, Made(task.Name, At + 1));
+            // Deleted and made anew with the same name, it is another task: in the same millisecond, and after the clock was set back.
+            foreach (var (now, made, id) in new[] { (At, At, "report-myafww00"), (At, At + 1, "report-myafww01"), (At - 5000, At + 2, "report-myafww02") })
+            {
+                Assert.Equal(id, Made("Report!", now));
+                var task = ScheduledTasks.Read(dir, id)!;
+                Assert.Equal((id, "thread-1", "all", true, made, made), (task.Id, task.TargetThreadId, task.NotificationPolicy, task.Active, task.CreatedAt, task.UpdatedAt));
+                Assert.Equal($"{made}", File.ReadAllText(last));
+                ScheduledTasks.Delete(dir, task);
+            }
+            // A host made one since.
+            File.WriteAllText(last, $"{At + 34}");
+            Assert.Equal("task-myafww0z", Made("★★", At));
+            Assert.EndsWith("-report-myafww10", Made(string.Concat(Enumerable.Repeat("Report ", 20)), At));
         }
         finally
         {
@@ -297,7 +303,7 @@ public class ScheduledTasksTests
             File.WriteAllText(Path.Combine(dir, "report-1", ScheduledTasks.FileName), ScheduledTasks.WriteToml(theirs));
             held.Dispose();
             Assert.Equal("report-1-2", made.GetAwaiter().GetResult());
-            Assert.Equal("report-1-3", ScheduledTasks.Import(dir, codex, 1));
+            Assert.Equal("report-2", ScheduledTasks.Import(dir, codex, 1));
             var task = ScheduledTasks.Read(dir, "report-1")!;
             Assert.Equal("Theirs.", task.Prompt);
             // While it stays taken nothing is written or deleted.
@@ -310,7 +316,7 @@ public class ScheduledTasksTests
                     () => ScheduledTasks.Delete(dir, task),
                 })
                     Assert.ThrowsAny<IOException>(change);
-            Assert.Equal(["report-1", "report-1-2", "report-1-3"], ScheduledTasks.Load(dir).Select(t => t.Id).Order());
+            Assert.Equal(["report-1", "report-1-2", "report-2"], ScheduledTasks.Load(dir).Select(t => t.Id).Order());
             Assert.True(ScheduledTasks.Read(dir, "report-1")!.Active);
         }
         finally

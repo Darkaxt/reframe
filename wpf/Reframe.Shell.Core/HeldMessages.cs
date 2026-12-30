@@ -43,16 +43,19 @@ public sealed record HeldMessage(string TargetId, string TargetName, string Aske
         UnsureOwn = unsure?.Own ?? false, UnsureBegun = unsure?.Begun ?? false,
     };
 
-    /// <summary>The task it is a run of; null when that was deleted, its runs go to another thread now, or it is a wait that was set up again.</summary>
+    /// <summary>The task it is a run of; null when that was deleted (another one can have its id), its runs go to another thread now, or it is a wait
+    /// that was set up again.</summary>
     public ScheduledTask? TaskIn(IEnumerable<ScheduledTask> tasks) =>
-        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !t.NewChat && (run.Revision ?? t.UpdatedAt) == t.UpdatedAt) : null;
+        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !t.NewChat && (run.Revision ?? t.UpdatedAt) == t.UpdatedAt
+            && (run.Created ?? t.CreatedAt) == t.CreatedAt) : null;
 }
 
 /// <summary>Which run of which task a kept message is.</summary>
 /// <param name="Before">The task's runs before it was taken.</param>
 /// <param name="WatchItems">The items a watch's wake brings.</param>
 /// <param name="Revision">For a wait's result: <see cref="WaitKey.Revision"/>.</param>
-public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null, long? Revision = null);
+/// <param name="Created">When its task was made, which tells it from another one with its id; not in a file of before 0.11.0.269.</param>
+public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null, long? Revision = null, long? Created = null);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

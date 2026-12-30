@@ -468,7 +468,6 @@ impl Tasks {
                 if !new_chat && (model.is_some_and(|m| !m.is_empty()) || effort.is_some_and(|e| !e.is_empty())) {
                     return Err(NOT_NEW_CHAT.into());
                 }
-                let now = now_ms();
                 let mut fields = Fields::new();
                 fields.insert("version".into(), Field::Int(1));
                 fields.insert(
@@ -481,8 +480,6 @@ impl Tasks {
                 fields.insert("rrule".into(), Field::Text(rule.into()));
                 fields.insert("target_thread_id".into(), Field::Text(self.session_id.clone()));
                 fields.insert("notification_policy".into(), Field::Text(notify.into()));
-                fields.insert("created_at".into(), Field::Int(now));
-                fields.insert("updated_at".into(), Field::Int(now));
                 if let Some(argv) = watch {
                     fields.insert("watch".into(), Field::List(argv));
                 }

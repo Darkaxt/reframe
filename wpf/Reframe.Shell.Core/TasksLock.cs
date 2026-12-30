@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+
 namespace Reframe.Shell.Core;
 
 /// <summary>The lock of the tasks folder. Every thread's reframe-host (its tasks/reserve.rs) and the shell change that folder at the same time:
@@ -15,7 +18,7 @@ public static class TasksLock
     static string FileOf(string dir) => Path.TrimEndingDirectorySeparator(Path.GetFullPath(dir)) + ".lock";
 
     /// <summary>Holds it until it is disposed; the system frees it when the process dies. One that stays taken is an <see cref="IOException"/>.</summary>
-    public static IDisposable Hold(string dir)
+    public static FileStream Hold(string dir)
     {
         var file = FileOf(dir);
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
@@ -31,5 +34,21 @@ public static class TasksLock
                 Thread.Sleep(Again);
             }
         }
+    }
+
+    /// <summary>The time a new task is made at, in milliseconds: <paramref name="now"/>, but always later than the one before it, by whichever
+    /// program, also when the clock was set back. The last one is the text of the lock's file (the host's reserve.rs reads and writes the same).</summary>
+    public static long Next(FileStream held, long now)
+    {
+        held.Position = 0;
+        using var reader = new StreamReader(held, leaveOpen: true);
+        var last = long.TryParse(reader.ReadToEnd().Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var n) && n < long.MaxValue ? n : 0;
+        var next = Math.Max(now, last + 1);
+        var text = Encoding.ASCII.GetBytes(next.ToString(CultureInfo.InvariantCulture));
+        held.Position = 0;
+        held.Write(text);
+        held.SetLength(text.Length);
+        held.Flush();
+        return next;
     }
 }

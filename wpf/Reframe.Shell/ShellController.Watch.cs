@@ -30,12 +30,18 @@ sealed partial class ShellController
     {
         ScheduledTasks.Start(TasksDir, task, now.ToUnixTimeMilliseconds());
         watchesRunning.Add(task.Id);
-        var cwd = State.Sessions.TryGetValue(task.TargetThreadId, out var record) && Directory.Exists(record.Cwd) ? record.Cwd : null;
-        _ = PollWatchAsync(task, cwd);
+        _ = PollWatchAsync(LookOf(task));
     }
 
-    async Task PollWatchAsync(ScheduledTask task, string? cwd)
+    /// <summary>A look at a watch: the task and its thread's folder as they were when its command was started.</summary>
+    internal sealed record WatchLook(ScheduledTask Task, string? Folder);
+
+    internal WatchLook LookOf(ScheduledTask task) =>
+        new(task, State.Sessions.TryGetValue(task.TargetThreadId, out var record) && Directory.Exists(record.Cwd) ? record.Cwd : null);
+
+    async Task PollWatchAsync(WatchLook look)
     {
+        var task = look.Task;
         try
         {
             WatchSource? source = null;
@@ -45,16 +51,16 @@ sealed partial class ShellController
                 source = WatchSources.Parse(text, out var problem);
                 if (source is null)
                 {
-                    WatchFailed(task, $"source error: {problem}");
+                    WatchFailed(look,$"source error: {problem}");
                     return;
                 }
                 argv = WatchSources.Argv(source);
             }
             else argv = [.. task.Watch!];
-            var outcome = await Task.Run(() => RunWatchCommandAsync(argv, cwd));
+            var outcome = await Task.Run(() => RunWatchCommandAsync(argv, look.Folder));
             if (outcome.TimedOut)
             {
-                WatchFailed(task, "source error: timed out after 60 s");
+                WatchFailed(look,"source error: timed out after 60 s");
                 return;
             }
             if (outcome.Exit != 0)
@@ -62,7 +68,7 @@ sealed partial class ShellController
                 var why = source is not null ? WatchSources.GhProblem(outcome.Exit, outcome.Error)
                     : outcome.Exit is null ? $"did not start: {Short(outcome.Error)}"
                     : $"exit {outcome.Exit}{(outcome.Error.Trim().Length > 0 ? ": " + Short(outcome.Error) : "")}";
-                WatchFailed(task, $"source error: {why}");
+                WatchFailed(look,$"source error: {why}");
                 return;
             }
             var output = outcome.Output;
@@ -80,15 +86,15 @@ sealed partial class ShellController
                 }
                 catch (JsonException)
                 {
-                    WatchFailed(task, "source error: gh: unreadable output");
+                    WatchFailed(look,"source error: gh: unreadable output");
                     return;
                 }
             }
-            WatchSucceeded(task, Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true);
+            WatchSucceeded(look,Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true);
         }
         catch (Exception e)
         {
-            WatchFailed(task, $"source error: {e.GetType().Name}");
+            WatchFailed(look,$"source error: {e.GetType().Name}");
         }
         finally
         {
@@ -103,40 +109,74 @@ sealed partial class ShellController
         return flat.Length > 200 ? flat[..200] + "…" : flat;
     }
 
-    /// <summary>The watch as it is now, for the answer of a command that was started for it as <paramref name="asked"/>; null when that answer is
-    /// of no use any more: the task is gone, no watch, or looks at something else (#1093).</summary>
-    ScheduledTask? Answered(ScheduledTask asked)
+    /// <summary>The watch as it is now, for the answer of <paramref name="look"/>; null when that answer is of no use any more: the task is gone, no
+    /// watch, looks at something else, or runs for another thread or in another folder (#1093, #1101). Under the lock.</summary>
+    ScheduledTask? Answered(WatchLook look)
     {
-        if (ScheduledTasks.Read(TasksDir, asked.Id) is { IsWatch: true } now && Watches.CommandKey(now) == Watches.CommandKey(asked)) return now;
-        TaskLog($"watch {asked.Id}: changed or deleted while its command ran; the answer is dropped");
+        var asked = look.Task;
+        if (ScheduledTasks.Read(TasksDir, asked.Id) is { IsWatch: true } now && now.CreatedAt == asked.CreatedAt && now.TargetThreadId == asked.TargetThreadId
+            && Watches.CommandKey(now) == Watches.CommandKey(asked) && LookOf(now).Folder == look.Folder) return now;
+        TaskLog($"watch {asked.Id}: changed, moved or deleted while its command ran; the answer is dropped");
         return null;
     }
 
-    internal void WatchFailed(ScheduledTask asked, string why)
+    /// <summary>What a look found, in one hold of the lock from the reading of the task on, so that no edit comes between; nothing of it is noted when
+    /// a file cannot be read or written, and the next look finds it again. Returns the new run, which is given after the hold.</summary>
+    PendingRun? Note(WatchLook look, Func<ScheduledTask, PendingRun?> note)
     {
-        if (Answered(asked) is not { } task) return;
-        var state = Watches.ReadState(TasksDir, task.Id);
-        var failures = Watches.FailuresOf(state, task) + 1;
-        var failing = Watches.CommandKey(task);
         try
         {
-            // A source error keeps the items seen (and whether this is still the baseline).
-            Watches.WriteState(TasksDir, task.Id, state is null ? new WatchState("", [], failures, failing) : state with { Failures = failures, Failing = failing });
+            using var held = TasksLock.Hold(TasksDir);
+            return Answered(look) is { } task ? note(task) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            TaskLog($"watch {task.Id}: state not saved: {e.Message}");
+            TaskLog($"watch {look.Task.Id}: its look is not noted: {e.Message}");
+            return null;
         }
-        var factor = 1 << Math.Min(failures, 3);
-        why = Short(why);
-        SetWatchResult(task, $"{why} · backing off (×{factor}, failure {failures} in a row)");
-        // No item text; error output only as the short reason (at most 200 characters).
-        TaskLog($"watch {task.Id}: {why}, failure {failures}");
     }
 
-    internal void WatchSucceeded(ScheduledTask asked, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
+    /// <summary>Writes a look's state and history, or neither.</summary>
+    static void WriteLook(ScheduledTask task, WatchState state, Func<TaskRuns, TaskRuns> change)
     {
-        if (Answered(asked) is not { } task) return;
+        var before = ScheduledTasks.ReadRuns(TasksDir, task.Id);
+        ScheduledTasks.WriteRuns(TasksDir, task.Id, change(before));
+        try
+        {
+            Watches.WriteState(TasksDir, task.Id, state);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            ScheduledTasks.WriteRuns(TasksDir, task.Id, before);
+            throw;
+        }
+    }
+
+    static Func<TaskRuns, TaskRuns> Result(string result) => runs => runs with { LastResult = result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds() };
+
+    internal void WatchFailed(WatchLook look, string why) => Note(look, task =>
+    {
+        var state = Watches.ReadState(TasksDir, task.Id);
+        var failures = Watches.FailuresOf(state, task) + 1;
+        var failing = Watches.CommandKey(task);
+        var factor = 1 << Math.Min(failures, 3);
+        why = Short(why);
+        // A source error keeps the items seen (and whether this is still the baseline).
+        WriteLook(task, state is null ? new WatchState("", [], failures, failing) : state with { Failures = failures, Failing = failing },
+            Result($"{why} · backing off (×{factor}, failure {failures} in a row)"));
+        // No item text; error output only as the short reason (at most 200 characters).
+        TaskLog($"watch {task.Id}: {why}, failure {failures}");
+        return null;
+    });
+
+    internal void WatchSucceeded(WatchLook look, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
+    {
+        if (Note(look, task => Found(task, items, truncated, newOnly, baselineNone)) is { } run) GiveWake(run);
+    }
+
+    /// <summary>Notes the items of a look and returns the run that brings the new ones, if they need one of their own. Under the lock.</summary>
+    PendingRun? Found(ScheduledTask task, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
+    {
         var state = Watches.ReadState(TasksDir, task.Id);
         var command = Watches.CommandKey(task);
         // A first run, or one after the command changed (or after only source errors), is a baseline: it wakes
@@ -148,41 +188,33 @@ sealed partial class ShellController
         {
             // From before the task became a watch. Nothing is noted as seen, so the next look finds it again.
             TaskLog($"watch {task.Id}: {added.Count} new, left for the next look: an earlier run of the task still waits for its thread");
-            return;
+            return null;
         }
-        try
-        {
-            // A wake kept at a stop and not claimed yet stays kept.
-            Watches.WriteState(TasksDir, task.Id, new WatchState(command, items.ToDictionary(i => i.Key, i => i.Value), 0, Pending: state?.Pending));
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"watch {task.Id}: state not saved: {e.Message}");
-            return;
-        }
-        TaskLog($"watch {task.Id}: {items.Count} items, {added.Count} new{(baseline ? " (baseline)" : "")}{(truncated ? " (output cut at 64 KiB)" : "")}");
         var note = truncated ? " (output cut at 64 KiB)" : "";
-        if (added.Count == 0)
-        {
-            SetWatchResult(task, baseline ? $"baseline: {items.Count} items{note}" : $"checked: {items.Count} items, none new{note}");
-            return;
-        }
-        if (waiting is not null)
-        {
-            waiting.Found(added);
-            SetWatchResult(task, $"{added.Count} new merged into the wake waiting for its thread{note}");
-            return;
-        }
-        WakeWatch(task, added);
+        // A wake kept at a stop and not claimed yet stays kept.
+        WriteLook(task, new WatchState(command, items.ToDictionary(i => i.Key, i => i.Value), 0, Pending: state?.Pending),
+            added.Count == 0 ? Result(baseline ? $"baseline: {items.Count} items{note}" : $"checked: {items.Count} items, none new{note}")
+            : waiting is not null ? Result($"{added.Count} new merged into the wake waiting for its thread{note}")
+            : runs => runs with { Runs = runs.Runs + 1 });
+        TaskLog($"watch {task.Id}: {items.Count} items, {added.Count} new{(baseline ? " (baseline)" : "")}{note}");
+        if (added.Count == 0) return null;
+        if (waiting is null) return QueueWake(task, added);
+        waiting.Found(added);
+        return null;
     }
+
+    PendingRun QueueWake(ScheduledTask task, List<string> items) => pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
 
     /// <summary>A watch's run with what it found.</summary>
     void WakeWatch(ScheduledTask task, List<string> items)
     {
         var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
         ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { Runs = runs.Runs + 1 });
-        var run = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
-        pendingRuns[task.Id] = run;
+        GiveWake(QueueWake(task, items));
+    }
+
+    void GiveWake(PendingRun run)
+    {
         TasksChanged?.Invoke();
         _ = AdvanceAsync(run);
     }
@@ -216,12 +248,6 @@ sealed partial class ShellController
             else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
             TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
         }
-    }
-
-    void SetWatchResult(ScheduledTask task, string result)
-    {
-        var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
-        ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { LastResult = result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds() });
     }
 
     /// <summary>Runs the argv (no shell, no window) and reads its output, at most 64 KiB of it (the rest is read and

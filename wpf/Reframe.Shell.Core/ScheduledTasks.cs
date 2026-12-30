@@ -187,22 +187,28 @@ public static partial class ScheduledTasks
     }
 
     /// <summary>The tasks under <paramref name="dir"/> (unreadable ones left out).</summary>
-    public static List<ScheduledTask> Load(string dir)
+    public static List<ScheduledTask> Load(string dir) => Load(dir, out _);
+
+    /// <param name="unread">Whether there is one that could not be read just now (another program has its file open).</param>
+    public static List<ScheduledTask> Load(string dir, out bool unread)
     {
+        unread = false;
         var tasks = new List<ScheduledTask>();
         if (!Directory.Exists(dir)) return tasks;
         foreach (var folder in Directory.EnumerateDirectories(dir))
         {
-            if (ReadIn(folder) is { } task) tasks.Add(task);
+            if (ReadIn(folder, out var failed) is { } task) tasks.Add(task);
+            unread |= failed;
         }
         return tasks.OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     /// <summary>One task as it is on the disk now; null when it is not there or cannot be read.</summary>
-    public static ScheduledTask? Read(string dir, string id) => ReadIn(Path.Combine(dir, id));
+    public static ScheduledTask? Read(string dir, string id) => ReadIn(Path.Combine(dir, id), out _);
 
-    static ScheduledTask? ReadIn(string folder)
+    static ScheduledTask? ReadIn(string folder, out bool failed)
     {
+        failed = false;
         try
         {
             var file = Path.Combine(folder, FileName);
@@ -210,6 +216,7 @@ public static partial class ScheduledTasks
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
+            failed = true;
             return null;
         }
     }
@@ -221,11 +228,11 @@ public static partial class ScheduledTasks
         Write(dir, fields);
     }
 
-    /// <summary>Makes a task with <see cref="NewTask"/>, under an id that is free, and returns its fields.</summary>
+    /// <summary>Makes a task with <see cref="NewTask"/>, under an id that no task had before, and returns its fields.</summary>
     public static Dictionary<string, object> Create(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now)
     {
         using var held = TasksLock.Hold(dir);
-        var fields = NewTask(dir, threadId, chosen, now);
+        var fields = NewTask(dir, threadId, chosen, TasksLock.Next(held, now));
         Write(dir, fields);
         return fields;
     }
@@ -235,6 +242,7 @@ public static partial class ScheduledTasks
     public static string Import(string dir, CodexCandidate candidate, long now)
     {
         using var held = TasksLock.Hold(dir);
+        now = TasksLock.Next(held, now);
         var taken = Directory.Exists(dir) ? Directory.EnumerateDirectories(dir).Select(d => Path.GetFileName(d)) : [];
         var fields = Imported(candidate, taken.ToHashSet(StringComparer.OrdinalIgnoreCase), now);
         Write(dir, fields);
@@ -521,7 +529,8 @@ public static partial class ScheduledTasks
             .OfType<CodexCandidate>().ToList();
     }
 
-    /// <summary>The fields of a Codex task brought over to reframe's thread, under a new id made from its own.</summary>
+    /// <summary>The fields of a Codex task brought over to reframe's thread, under a new id made from its own. It keeps the time it was
+    /// made at: its rule counts its runs (COUNT) and its intervals from there (<see cref="Recurrence.Next"/>).</summary>
     public static Dictionary<string, object> Imported(CodexCandidate candidate, ISet<string> takenIds, long now)
     {
         var fields = new Dictionary<string, object>(candidate.Task.Fields)

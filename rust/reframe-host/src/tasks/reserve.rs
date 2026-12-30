@@ -2,7 +2,7 @@
 //! changes or deletes a task, or takes an id for a new one, holds the lock from its reading to its writing.
 
 use std::fs::File;
-use std::io::{ErrorKind, Result};
+use std::io::{ErrorKind, Read, Result, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -83,10 +83,29 @@ fn base36(mut n: u64) -> String {
     digits.iter().rev().collect()
 }
 
-/// Makes the folder of a new task called `name` and returns its id: the name, then the time `now` (milliseconds), so that
-/// no task gets the id of one that was deleted, and a number behind it when it is taken (as the shell's ScheduledTasks.cs).
-fn new_folder(dir: &Path, name: &str, now: i64) -> Result<String> {
-    let stem = format!("{}-{}", slug_of(name), base36(now.unsigned_abs()));
+/// The time a new task is made at, in milliseconds: `now`, but always later than the one before it, by whichever program,
+/// also when the clock was set back. The last one is the text of the lock's file (the shell's TasksLock.cs has the same).
+fn next(mut held: &File, now: i64) -> Result<i64> {
+    let mut text = Vec::new();
+    held.rewind()?;
+    held.read_to_end(&mut text)?;
+    let last = std::str::from_utf8(&text)
+        .ok()
+        .and_then(|text| text.trim().parse::<i64>().ok())
+        .and_then(|last| last.checked_add(1));
+    let next = now.max(last.unwrap_or(0));
+    let text = next.to_string();
+    held.rewind()?;
+    held.write_all(text.as_bytes())?;
+    held.set_len(text.len() as u64)?;
+    Ok(next)
+}
+
+/// Makes the folder of a new task called `name` and returns its id: the name, then the time it is `made` at (`next`), so
+/// that no task gets the id of one that was deleted, and a number behind it when it is taken (as the shell's
+/// ScheduledTasks.cs).
+fn new_folder(dir: &Path, name: &str, made: i64) -> Result<String> {
+    let stem = format!("{}-{}", slug_of(name), base36(made.unsigned_abs()));
     let mut n = 1;
     loop {
         let id = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
@@ -100,15 +119,18 @@ fn new_folder(dir: &Path, name: &str, now: i64) -> Result<String> {
 
 /// Saves a new task under an id of its own.
 pub(super) fn save_new(dir: &Path, name: &str, fields: Fields) -> Result<String> {
-    let _held = hold(dir)?;
-    add(dir, name, fields)
+    let held = hold(dir)?;
+    add(&held, dir, name, fields, now_ms())
 }
 
-/// The same under the lock.
-pub(super) fn add(dir: &Path, name: &str, mut fields: Fields) -> Result<String> {
+/// The same under the lock `held`. It sets when the task was made.
+pub(super) fn add(held: &File, dir: &Path, name: &str, mut fields: Fields, now: i64) -> Result<String> {
     std::fs::create_dir_all(dir)?;
-    let id = new_folder(dir, name, now_ms())?;
+    let made = next(held, now)?;
+    let id = new_folder(dir, name, made)?;
     fields.insert("id".into(), Field::Text(id.clone()));
+    fields.insert("created_at".into(), Field::Int(made));
+    fields.insert("updated_at".into(), Field::Int(made));
     save_or_clear(&dir.join(&id), &fields)?;
     Ok(id)
 }
@@ -175,19 +197,31 @@ mod tests {
         let tasks = temp("anew");
         let name = "Watch the releases of a project, ".repeat(4);
         let new = json!({ "name": name, "prompt": "Look", "rrule": "FREQ=DAILY" });
-        let mut ids = Vec::new();
-        for _ in 0..2 {
-            let made = tasks.call("schedule_task", &new).unwrap();
-            let id = id_in(&made).to_owned();
-            assert!(valid_id(&id) && load(&tasks.dir.join(&id)).is_some(), "{id}");
-            tasks.call("delete_task", &json!({ "id": id })).unwrap();
-            ids.push(id);
-            // The clock's next millisecond.
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        assert_ne!(ids[0], ids[1]);
-        // Two in one millisecond.
+        // The same moments give the same ids as in the shell's tests: made anew in the same millisecond, and after the clock
+        // was set back. What stands in the file and is no time counts as none.
         let at = 1_798_653_600_000;
+        std::fs::write(lock_file(&tasks.dir), "no time").unwrap();
+        for (now, made, id) in [
+            (at, at, "report-myafww00"),
+            (at, at + 1, "report-myafww01"),
+            (at - 5000, at + 2, "report-myafww02"),
+        ] {
+            let held = hold(&tasks.dir).unwrap();
+            assert_eq!(add(&held, &tasks.dir, "Report!", named("Report!"), now).unwrap(), id);
+            drop(held);
+            let fields = load(&tasks.dir.join(id)).unwrap();
+            assert_eq!(fields["created_at"], Field::Int(made));
+            assert_eq!(fields["updated_at"], Field::Int(made));
+            assert_eq!(
+                std::fs::read_to_string(lock_file(&tasks.dir)).unwrap(),
+                made.to_string()
+            );
+            std::fs::remove_dir_all(tasks.dir.join(id)).unwrap();
+        }
+        // The tool goes by it too. An old host made a folder of that very id: a number comes behind it.
+        let made = tasks.call("schedule_task", &new).unwrap();
+        let id = id_in(&made);
+        assert!(valid_id(id) && load(&tasks.dir.join(id)).is_some(), "{id}");
         assert_eq!(new_folder(&tasks.dir, "Report!", at).unwrap(), "report-myafww00");
         assert_eq!(new_folder(&tasks.dir, "Report!", at).unwrap(), "report-myafww00-2");
         clear(&tasks);

@@ -148,7 +148,7 @@ sealed partial class ShellController
 
     public void ReloadTasks()
     {
-        tasks = ScheduledTasks.Load(TasksDir);
+        tasks = ScheduledTasks.Load(TasksDir, out tasksUnread);
         // Deleted or handed over by a thread's tool: as DeleteTask and MoveTasks do it.
         foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) || Obsolete(r)).ToList())
         {
@@ -206,6 +206,8 @@ sealed partial class ShellController
     /// the next tick.</summary>
     internal void StartDue(DateTimeOffset now)
     {
+        // A file that can be read again raises no event (#1102).
+        if (tasksUnread) ReloadTasks();
         var skipped = false;
         // A watch polls even while its last wake waits for its thread: new items merge into that wake.
         // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
