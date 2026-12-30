@@ -280,7 +280,7 @@ impl Job<'_> {
 
 fn jpeg(bitmap: &Bitmap, quality: u8) -> Result<Vec<u8>, String> {
     let mut rgb = Vec::with_capacity(bitmap.data.len() / 4 * 3);
-    for px in bitmap.data.chunks_exact(4) {
+    for px in bitmap.data.as_chunks::<4>().0 {
         let alpha = u32::from(px[3]);
         // JPEG has no transparency: composite on white, as the document previews do.
         rgb.extend([px[2], px[1], px[0]].map(|c| ((u32::from(c) * alpha + 255 * (255 - alpha) + 127) / 255) as u8));
@@ -346,7 +346,7 @@ impl Reducer {
     fn push(&mut self, pixels: &[u8]) {
         self.row.fill(0.0);
         let (mut at, mut room) = (0, self.source.0);
-        for px in pixels.chunks_exact(4) {
+        for px in pixels.as_chunks::<4>().0 {
             // Weight colour by alpha, so hidden colours do not bleed into edges.
             let alpha = f32::from(px[3]);
             let value = [px[0], px[1], px[2]].map(|c| f32::from(c) * alpha / 255.0);
@@ -382,7 +382,7 @@ impl Reducer {
 
     fn emit(&mut self) {
         let area = self.source.0 as f32 * self.source.1 as f32;
-        for px in self.sum.chunks_exact(4) {
+        for px in self.sum.as_chunks::<4>().0 {
             let alpha = (px[3] / area).round() as u8;
             let colour = |c: f32| {
                 if alpha == 0 {

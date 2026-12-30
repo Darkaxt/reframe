@@ -714,6 +714,7 @@ fn tool_component(name: &str) -> bool {
 }
 
 impl Extensions {
+    #[cfg(test)]
     pub fn schemas(&self) -> Vec<Value> {
         let mut schemas: Vec<_> = self.tools.iter().map(|tool| tool.schema.clone()).collect();
         if self.has_live_resource_server() {

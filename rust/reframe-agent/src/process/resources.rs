@@ -564,7 +564,7 @@ impl Extensions {
                 // This thread also drains the queue, so a failed spawn only reduces parallelism.
                 let _ = thread::Builder::new()
                     .name("agent-mcp-resources".into())
-                    .spawn_scoped(scope, &work);
+                    .spawn_scoped(scope, work);
             }
             work();
         });

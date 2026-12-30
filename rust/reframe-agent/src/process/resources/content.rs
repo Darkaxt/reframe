@@ -63,7 +63,6 @@ impl ResourceContent {
 #[derive(Debug)]
 pub(crate) struct ResourceContents {
     items: Json,
-    count: usize,
 }
 
 impl ResourceContents {
@@ -73,18 +72,22 @@ impl ResourceContents {
         let items = items
             .filter(Json::is_array)
             .ok_or_else(|| RpcError::Invalid("Missing MCP resource contents".into()))?;
-        let mut contents = Self { items, count: 0 };
-        let mut count = 0;
+        let contents = Self { items };
         for item in contents.iter(watch) {
             item?.verify(watch)?;
-            count += 1;
         }
-        contents.count = count;
         Ok(contents)
     }
 
+    #[cfg(test)]
     pub(crate) fn len(&self) -> usize {
-        self.count
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        let watch = Watch {
+            cancel: &cancel,
+            until: None,
+        };
+        let parts: Result<Vec<_>> = self.iter(watch).collect();
+        parts.unwrap().len()
     }
 
     pub(crate) fn iter<'a>(&self, watch: Watch<'a>) -> impl Iterator<Item = Result<ResourceContent>> + 'a {

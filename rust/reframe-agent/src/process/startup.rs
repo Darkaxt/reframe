@@ -172,7 +172,7 @@ pub(super) fn start(root: &Workspace, launches: &[Launch], limit: Duration, canc
             // This thread also takes servers, so a failed spawn only reduces parallelism.
             let _ = thread::Builder::new()
                 .name("agent-mcp-startup".into())
-                .spawn_scoped(scope, &work);
+                .spawn_scoped(scope, work);
         }
         work();
     });

@@ -272,7 +272,7 @@ pub(super) struct ServerRows {
     count: usize,
 }
 
-/// What completion needs of one row. Never a substitute for the row: see `shortened`.
+/// What completion needs of one row. Never a substitute for the row, as its texts can be cut or left out.
 #[derive(Debug)]
 pub(crate) struct ResourceHint {
     pub server: String,
@@ -282,20 +282,23 @@ pub(crate) struct ResourceHint {
     pub title: Option<String>,
     pub description: Option<String>,
     /// Some text above was cut or left out.
+    #[cfg(test)]
     pub shortened: bool,
 }
 
 impl ResourceHint {
     fn of(row: &ResourceRow) -> Result<Self> {
-        let mut shortened = false;
-        let mut cut = |text: &JsonText, limit| -> Result<(String, bool)> {
+        #[cfg(test)]
+        let shortened = std::cell::Cell::new(false);
+        let cut = |text: &JsonText, limit| -> Result<(String, bool)> {
             let (text, complete) = text.prefix(limit)?;
-            shortened |= !complete;
+            #[cfg(test)]
+            shortened.set(shortened.get() || !complete);
             Ok((text, complete))
         };
         let (uri, exact) = cut(&row.uri, INDEX_URI)?;
         let name = cut(&row.name, INDEX_TEXT)?.0;
-        let mut short = |text: &Option<JsonText>| -> Result<Option<String>> {
+        let short = |text: &Option<JsonText>| -> Result<Option<String>> {
             text.as_ref().map(|text| Ok(cut(text, INDEX_TEXT)?.0)).transpose()
         };
         let (title, description) = (short(&row.title)?, short(&row.description)?);
@@ -305,7 +308,8 @@ impl ResourceHint {
             name,
             title,
             description,
-            shortened,
+            #[cfg(test)]
+            shortened: shortened.get(),
         })
     }
 
