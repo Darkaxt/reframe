@@ -17,6 +17,8 @@ public sealed class TileHeader : DockPanel
     const double ShortTitle = 40, GripFrom = 460;
     /// <summary>The least of the pause's text that still says something; below it only its sign is shown.</summary>
     const double ShortPause = 100, PauseGap = 8, TitleGap = 6;
+    /// <summary>The least that holds the title's ellipsis, which is drawn whole in any width.</summary>
+    const double Ellipsis = 12;
 
     readonly VectorIcon grip, client;
     string pauseLine = "";
@@ -126,6 +128,7 @@ public sealed class TileHeader : DockPanel
             grip.Visibility = staged && constraint.Width < GripFrom ? Visibility.Collapsed : Visibility.Visible;
             client.Visibility = Dot.Visibility = Visibility.Visible;
             Title.Margin = new Thickness(TitleGap, 0, 0, 0);
+            Title.Visibility = Visibility.Visible;
             if (staged) Stage.FitTo(constraint.Width);
             var stage = staged ? Stage.Needs() : 0;
             if (Pause.Visibility == Visibility.Visible) title = FitPause(constraint, title, stage);
@@ -184,6 +187,7 @@ public sealed class TileHeader : DockPanel
         if (free < sign - 0.01)
         {
             Pause.MaxWidth = 0;
+            Title.Visibility = Visibility.Collapsed;
             return 0;
         }
         var wanted = Math.Min(most, Whole(Title));
@@ -198,7 +202,9 @@ public sealed class TileHeader : DockPanel
         }
         else if (room < pause) Pause.MaxWidth = pause = room;
         var left = Math.Max(0, Math.Max(rest - pause, Math.Min(ShortTitle, free - pause)));
-        return left < wanted ? left : most;
+        if (left >= wanted) return most;
+        if (left < Ellipsis) Title.Visibility = Visibility.Collapsed;
+        return left;
     }
 
     /// <summary>Takes no room when its child does not fit whole: half a figure reads as another one.</summary>
