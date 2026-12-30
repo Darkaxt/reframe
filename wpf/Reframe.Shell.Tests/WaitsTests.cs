@@ -428,6 +428,29 @@ public class WaitsTests : IDisposable
         }
     });
 
+    /// <summary>The clock was set back by an hour: the number in its id is ahead, its times are not (#1107).</summary>
+    [Fact]
+    public void AResultIsGivenWhenTheNumbersOfTheIdsAreAheadOfTheClock() => WpfThread.Run(() =>
+    {
+        var file = ShellController.TasksDir + ".lock";
+        try
+        {
+            File.WriteAllText(file, $"{Now.AddHours(1).ToUnixTimeMilliseconds()}");
+            var chosen = Fields("", "a", minutesAgo: 0);
+            var fields = ScheduledTasks.Create(ShellController.TasksDir, "a", chosen, Now.ToUnixTimeMilliseconds());
+            // As the host's monitor saves it.
+            foreach (var key in new[] { "wait_for", "wait_what", "tell_after" }) fields[key] = chosen[key];
+            Save(fields);
+            var shell = Shell(() => Ended);
+            shell.TickWaits(Now.AddMinutes(1));
+            Assert.Contains(Passed, Assert.Single(shell.RunsFor("a")).Text);
+        }
+        finally
+        {
+            File.Delete(file);
+        }
+    });
+
     [Fact]
     public void AWaitSetUpAgainBeforeTheOldOneIsDeletedIsAnotherOne() => WpfThread.Run(() =>
     {

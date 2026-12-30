@@ -232,7 +232,7 @@ public static partial class ScheduledTasks
     public static Dictionary<string, object> Create(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now)
     {
         using var held = TasksLock.Hold(dir);
-        var fields = NewTask(dir, threadId, chosen, TasksLock.Next(held, now));
+        var fields = NewTask(dir, threadId, chosen, now, TasksLock.Next(held, now));
         Write(dir, fields);
         return fields;
     }
@@ -242,9 +242,8 @@ public static partial class ScheduledTasks
     public static string Import(string dir, CodexCandidate candidate, long now)
     {
         using var held = TasksLock.Hold(dir);
-        now = TasksLock.Next(held, now);
         var taken = Directory.Exists(dir) ? Directory.EnumerateDirectories(dir).Select(d => Path.GetFileName(d)) : [];
-        var fields = Imported(candidate, taken.ToHashSet(StringComparer.OrdinalIgnoreCase), now);
+        var fields = Imported(candidate, taken.ToHashSet(StringComparer.OrdinalIgnoreCase), now, TasksLock.Next(held, now));
         Write(dir, fields);
         var id = (string)fields["id"];
         WriteRuns(dir, id, new TaskRuns(now, 0, "imported from Codex", null));
@@ -338,9 +337,9 @@ public static partial class ScheduledTasks
     /// <summary>The longest prompt a task takes (as the host's schedule_task).</summary>
     public const int MaxPrompt = 19_000;
 
-    /// <summary>A new task's id: its name as a slug (at most 60 characters) and the time in milliseconds in base 36, so that no task gets the id of
-    /// one that was deleted; "-2", "-3"… behind it when taken (as the host's). Never longer than the 80 of <see cref="ValidId"/>.</summary>
-    static string NewId(string name, long now, Func<string, bool> taken)
+    /// <summary>A new task's id: its name as a slug (at most 60 characters) and its number (<see cref="TasksLock.Next"/>) in base 36, so that no task
+    /// gets the id of one that was deleted; "-2", "-3"… behind it when taken (as the host's). Never longer than the 80 of <see cref="ValidId"/>.</summary>
+    static string NewId(string name, long number, Func<string, bool> taken)
     {
         var slug = new StringBuilder();
         foreach (var c in name.ToLowerInvariant())
@@ -351,29 +350,29 @@ public static partial class ScheduledTasks
         }
         var stem = slug.ToString().TrimEnd('-');
         if (stem.Length == 0) stem = "task";
-        var time = "";
-        for (var rest = now; rest > 0; rest /= 36) time = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(rest % 36)] + time;
+        var digits = "";
+        for (var rest = number; rest > 0; rest /= 36) digits = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(rest % 36)] + digits;
         for (var n = 1; ; n++)
         {
-            var id = n == 1 ? $"{stem}-{time}" : $"{stem}-{time}-{n}";
+            var id = n == 1 ? $"{stem}-{digits}" : $"{stem}-{digits}-{n}";
             if (!taken(id)) return id;
         }
     }
 
     /// <summary>The fields of a task made for <paramref name="threadId"/> with the name, prompt, rrule and
     /// notification_policy chosen (as the host's schedule_task writes them).</summary>
-    public static Dictionary<string, object> NewTask(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now)
+    public static Dictionary<string, object> NewTask(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now, long number)
     {
-        var fields = NewTaskFields(dir, threadId, chosen, now);
+        var fields = NewTaskFields(dir, threadId, chosen, now, number);
         foreach (var key in new[] { "watch", "watch_source" })
             if (chosen.TryGetValue(key, out var v) && v is IReadOnlyList<string> { Count: > 0 } or string { Length: > 0 }) fields[key] = v;
         return fields;
     }
 
-    static Dictionary<string, object> NewTaskFields(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now) => new()
+    static Dictionary<string, object> NewTaskFields(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now, long number) => new()
     {
         ["version"] = 1L,
-        ["id"] = NewId((string)chosen["name"], now, id => Directory.Exists(Path.Combine(dir, id))),
+        ["id"] = NewId((string)chosen["name"], number, id => Directory.Exists(Path.Combine(dir, id))),
         ["kind"] = "heartbeat",
         ["name"] = chosen["name"],
         ["prompt"] = chosen["prompt"],
@@ -531,7 +530,7 @@ public static partial class ScheduledTasks
 
     /// <summary>The fields of a Codex task brought over to reframe's thread, under a new id made from its own. It keeps the time it was
     /// made at: its rule counts its runs (COUNT) and its intervals from there (<see cref="Recurrence.Next"/>).</summary>
-    public static Dictionary<string, object> Imported(CodexCandidate candidate, ISet<string> takenIds, long now)
+    public static Dictionary<string, object> Imported(CodexCandidate candidate, ISet<string> takenIds, long now, long number)
     {
         var fields = new Dictionary<string, object>(candidate.Task.Fields)
         {
@@ -539,7 +538,7 @@ public static partial class ScheduledTasks
             ["imported_from"] = "codex:" + candidate.Task.Id,
             ["updated_at"] = now,
         };
-        fields["id"] = NewId(candidate.Task.Id, now, takenIds.Contains);
+        fields["id"] = NewId(candidate.Task.Id, number, takenIds.Contains);
         if (!fields.ContainsKey("created_at")) fields["created_at"] = now;
         return fields;
     }

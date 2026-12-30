@@ -36,8 +36,8 @@ public static class TasksLock
         }
     }
 
-    /// <summary>The time a new task is made at, in milliseconds: <paramref name="now"/>, but always later than the one before it, by whichever
-    /// program, also when the clock was set back. The last one is the text of the lock's file (the host's reserve.rs reads and writes the same).</summary>
+    /// <summary>The number in a new task's id: <paramref name="now"/>, but always higher than the one before it, by whichever program, also when the
+    /// clock was set back; so it is no time to go by (#1107). The last one is the text of the lock's file (the host's reserve.rs has the same).</summary>
     public static long Next(FileStream held, long now)
     {
         held.Position = 0;
