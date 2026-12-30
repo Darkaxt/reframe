@@ -225,7 +225,17 @@ sealed partial class ShellController
     {
         foreach (var task in tasks)
         {
-            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state) continue;
+            WatchState? state;
+            try
+            {
+                state = Watches.ReadState(TasksDir, task.Id);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                TaskLog($"watch {task.Id}: whether a wake was kept at the last stop could not be read ({e.Message}); one that was waits for the next start");
+                continue;
+            }
+            if (state is not { Pending: { Count: > 0 } items }) continue;
             var waiting = pendingRuns.GetValueOrDefault(task.Id);
             if (waiting is { WatchItems: null }) continue;
             try

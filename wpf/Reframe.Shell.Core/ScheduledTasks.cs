@@ -211,8 +211,7 @@ public static partial class ScheduledTasks
         failed = false;
         try
         {
-            var file = Path.Combine(folder, FileName);
-            return File.Exists(file) && ParseToml(File.ReadAllText(file)) is { } fields ? FromFields(fields) : null;
+            return SharedFile.ReadText(Path.Combine(folder, FileName)) is { } text && ParseToml(text) is { } fields ? FromFields(fields) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -264,15 +263,7 @@ public static partial class ScheduledTasks
     /// cannot be read is an <see cref="IOException"/>.</summary>
     static ScheduledTask? Current(string dir, string id)
     {
-        string text;
-        try
-        {
-            text = File.ReadAllText(Path.Combine(dir, id, FileName));
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
+        if (SharedFile.ReadText(Path.Combine(dir, id, FileName)) is not { } text) return null;
         return ParseToml(text) is { } fields && FromFields(fields) is { } task ? task : throw new IOException($"the file of the task {id} cannot be read");
     }
 
@@ -391,9 +382,8 @@ public static partial class ScheduledTasks
     {
         try
         {
-            var file = Path.Combine(dir, id, RunsFile);
-            if (!File.Exists(file)) return new TaskRuns(null, 0, null, null);
-            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            if (SharedFile.ReadText(Path.Combine(dir, id, RunsFile)) is not { } text) return new TaskRuns(null, 0, null, null);
+            using var doc = JsonDocument.Parse(text);
             var r = doc.RootElement;
             long? Long(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : null;
             return new TaskRuns(Long("lastRunAt"), (int)(Long("runs") ?? 0),

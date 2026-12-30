@@ -62,7 +62,17 @@ sealed partial class ShellController
         foreach (var (key, kept) in undelivered.ToList())
         {
             if (kept.Next > now || pendingRuns.ContainsKey(key.Id)) continue;
-            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || Watches.ReadState(TasksDir, key.Id) is not { Pending: { Count: > 0 } result } state || state.PendingFor != key.Revision)
+            WatchState? state;
+            try
+            {
+                state = Watches.ReadState(TasksDir, key.Id);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                TaskLog($"{key.Id}: its result cannot be read, tried again at the next tick: {e.Message}");
+                continue;
+            }
+            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || state is not { Pending: { Count: > 0 } result } || state.PendingFor != key.Revision)
                 undelivered.Remove(key);
             else WakeWatch(task, result);
         }

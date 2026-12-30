@@ -65,7 +65,8 @@ public static class HeldMessages
     {
         try
         {
-            return JsonSerializer.Deserialize<List<HeldMessage>>(File.ReadAllText(file))?.Where(m => m is { TargetId: not null, Text: not null }).ToList() ?? [];
+            if (SharedFile.ReadText(file) is not { } text) return [];
+            return JsonSerializer.Deserialize<List<HeldMessage>>(text)?.Where(m => m is { TargetId: not null, Text: not null }).ToList() ?? [];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {

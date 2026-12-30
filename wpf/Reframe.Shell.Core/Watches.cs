@@ -134,13 +134,14 @@ public static class Watches
 
     // ---------- the state file ----------
 
+    /// <summary>The state; null when there is none, or its file holds none. One that cannot be read is an <see cref="IOException"/> or an
+    /// <see cref="UnauthorizedAccessException"/>: it is not to be taken for none, nor written over (#1108).</summary>
     public static WatchState? ReadState(string dir, string id)
     {
+        if (SharedFile.ReadText(Path.Combine(dir, id, StateFile)) is not { } text) return null;
         try
         {
-            var file = Path.Combine(dir, id, StateFile);
-            if (!File.Exists(file)) return null;
-            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            using var doc = JsonDocument.Parse(text);
             var r = doc.RootElement;
             var items = new Dictionary<string, string>();
             if (r.TryGetProperty("items", out var i) && i.ValueKind == JsonValueKind.Object)
@@ -153,7 +154,7 @@ public static class Watches
                     ? w.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!).ToList() : null,
                 r.TryGetProperty("pending_for", out var u) && u.ValueKind == JsonValueKind.Number && u.TryGetInt64(out var at) ? at : null);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
             return null;
         }
