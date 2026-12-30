@@ -23,7 +23,8 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<string, TargetLooks> looks = [];
-    /// <summary>Results that could not be given (the thread did not start): how often it was tried, and when it is again. They are kept with their task.</summary>
+    /// <summary>Results that could not be given (the thread did not start), or perhaps not be read at the start: how often it was tried, and when it is
+    /// again. They are kept with their task.</summary>
     readonly Dictionary<WaitKey, (int Tries, DateTimeOffset Next)> undelivered = [];
     /// <summary>Waits that are over while their file could not be deleted yet: not looked at again, so that nothing is told twice. One that was set up
     /// again since is another one (#1098).</summary>
@@ -72,7 +73,7 @@ sealed partial class ShellController
                 TaskLog($"{key.Id}: its result cannot be read, tried again at the next tick: {e.Message}");
                 continue;
             }
-            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || state is not { Pending: { Count: > 0 } result } || state.PendingFor != key.Revision)
+            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || state is not { Pending: { Count: > 0 } result } || (state.PendingFor ?? key.Revision) != key.Revision)
                 undelivered.Remove(key);
             else WakeWatch(task, result);
         }

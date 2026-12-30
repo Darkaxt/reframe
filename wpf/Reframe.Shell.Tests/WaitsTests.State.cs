@@ -7,7 +7,15 @@ namespace Reframe.Shell.Tests;
 /// <summary>A watch's or a wait's state that another program holds (#1108): nothing is lost or told twice for it.</summary>
 public partial class WaitsTests
 {
-    static FileStream HoldState(string id) => new(Path.Combine(ShellController.TasksDir, id, Watches.StateFile), FileMode.Open, FileAccess.Read, FileShare.None);
+    static FileStream HoldState(string id, FileShare share = FileShare.None) => new(Path.Combine(ShellController.TasksDir, id, Watches.StateFile), FileMode.Open, FileAccess.Read, share);
+
+    static FileStream HoldRuns(string id) => new(Path.Combine(ShellController.TasksDir, id, ScheduledTasks.RunsFile), FileMode.Open, FileAccess.Read, FileShare.None);
+
+    static Task Release(FileStream held, int after) => Task.Run(() =>
+    {
+        Thread.Sleep(after);
+        held.Dispose();
+    });
 
     static void LookAt(ShellController shell, params string[] found) => shell.WatchSucceeded(shell.LookOf(shell.ScheduledTasksList.Single(t => t.Id == "t")),
         [.. found.Select(v => new KeyValuePair<string, string>(v, $"{v} new"))], truncated: false, newOnly: false, baselineNone: false);
@@ -20,15 +28,80 @@ public partial class WaitsTests
         Save(Watch("t", "a", "github-releases:o/r"));
         var shell = Shell();
         LookAt(shell, "v1");
-        var held = HoldState("t");
-        var released = Task.Run(() =>
-        {
-            Thread.Sleep(100);
-            held.Dispose();
-        });
+        var released = Release(HoldState("t"), 100);
         LookAt(shell, "v1", "v2");
         released.GetAwaiter().GetResult();
         Assert.Equal(["v2 new"], Assert.Single(shell.RunsFor("a")).WatchItems!);
+        // At a stop: a reader that only keeps the file from being replaced (#1116).
+        released = Release(HoldState("t", FileShare.Read), 100);
+        shell.KeepPendingMessages();
+        released.GetAwaiter().GetResult();
+        Assert.Equal(["v2 new"], Watches.ReadState(ShellController.TasksDir, "t")!.Pending!);
+    });
+
+    [Fact]
+    public void ATaskWhoseHistoryCannotBeReadIsNotTakenForOneThatNeverRan() => WpfThread.Run(() =>
+    {
+        var (once, often) = (Ordinary("t", "a"), Ordinary("u", "a2"));
+        once["rrule"] = $"DTSTART:{Now.AddMinutes(-5).LocalDateTime:yyyyMMdd'T'HHmmss}\nRRULE:FREQ=DAILY;COUNT=1";
+        often["rrule"] = "FREQ=MINUTELY;INTERVAL=5";
+        Save(once, often);
+        ScheduledTasks.WriteRuns(ShellController.TasksDir, "u", new TaskRuns(Now.AddMinutes(-9).ToUnixTimeMilliseconds(), 3, "delivered", null));
+        var shell = Shell();
+        var refused = new List<string>();
+        shell.ActionRefused = (title, _) => refused.Add(title);
+        using (HoldRuns("u"))
+        {
+            shell.StartDue(Now);
+            shell.Finish(Assert.Single(shell.RunsFor("a")), true, "delivered");
+            // It can be read again only after the scheduler gave up: once more would be a second run (#1105).
+            var released = Release(HoldRuns("t"), 750);
+            shell.StartDue(Now);
+            released.GetAwaiter().GetResult();
+            Assert.Empty(shell.RunsFor("a"));
+            Assert.Empty(shell.RunsFor("a2"));
+            shell.RunTaskNow(shell.ScheduledTasksList.Single(t => t.Id == "u"));
+            Assert.Single(refused);
+        }
+        shell.StartDue(Now);
+        Assert.Empty(shell.RunsFor("a"));
+        Assert.Equal((1, "delivered"), (RunsOf("t").Runs, RunsOf("t").LastResult));
+        // What is told of a run while the history cannot be read does not empty it.
+        var run = Assert.Single(shell.RunsFor("a2"));
+        using (HoldRuns("u")) shell.Finish(run, true, "delivered");
+        Assert.Equal(4, RunsOf("u").Runs);
+        shell.StartDue(Now);
+        Assert.Empty(shell.RunsFor("a2"));
+    });
+
+    [Fact]
+    public void ASavedResultThatCannotBeReadAtTheStartIsGivenOnce() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a2"));
+        var shell = Shell(() => Ended);
+        shell.TickWaits(Now);
+        shell.KeepPendingMessages();
+        // Its target is gone by the next start (#1117).
+        var looked = 0;
+        shell = Shell(() =>
+        {
+            looked++;
+            return new(WaitState.Gone, "");
+        });
+        using (HoldState("w"))
+        {
+            shell.RestoreWatchWakes();
+            shell.TickWaits(Now);
+            Assert.Empty(shell.RunsFor("a2"));
+        }
+        shell.TickWaits(Now);
+        shell.TickWaits(Now);
+        var run = Assert.Single(shell.RunsFor("a2"));
+        Assert.Equal([Passed], run.WatchItems!);
+        shell.Finish(run, true, "delivered");
+        shell.TickWaits(Now);
+        Assert.Empty(shell.RunsFor("a2"));
+        Assert.Equal((false, 0), (Kept("w"), looked));
     });
 
     [Fact]

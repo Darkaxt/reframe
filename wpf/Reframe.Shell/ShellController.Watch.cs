@@ -139,7 +139,7 @@ sealed partial class ShellController
     /// <summary>Writes a look's state and history, or neither.</summary>
     static void WriteLook(ScheduledTask task, WatchState state, Func<TaskRuns, TaskRuns> change)
     {
-        var before = ScheduledTasks.ReadRuns(TasksDir, task.Id);
+        var before = ScheduledTasks.History(TasksDir, task.Id);
         ScheduledTasks.WriteRuns(TasksDir, task.Id, change(before));
         try
         {
@@ -208,9 +208,25 @@ sealed partial class ShellController
     /// <summary>A watch's run with what it found.</summary>
     void WakeWatch(ScheduledTask task, List<string> items)
     {
-        var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
-        ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { Runs = runs.Runs + 1 });
+        ChangeRuns(task, runs => runs with { Runs = runs.Runs + 1 });
         GiveWake(QueueWake(task, items));
+    }
+
+    /// <summary>Notes something in the task's history. One that cannot be read stays as it is: written over as an empty one, the task would be due
+    /// again (#1105).</summary>
+    static void ChangeRuns(ScheduledTask task, Func<TaskRuns, TaskRuns> change)
+    {
+        TaskRuns runs;
+        try
+        {
+            runs = ScheduledTasks.History(TasksDir, task.Id);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"{task.Id}: its history cannot be read and stays as it is: {e.Message}");
+            return;
+        }
+        ScheduledTasks.WriteRuns(TasksDir, task.Id, change(runs));
     }
 
     void GiveWake(PendingRun run)
@@ -232,7 +248,7 @@ sealed partial class ShellController
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                TaskLog($"watch {task.Id}: whether a wake was kept at the last stop could not be read ({e.Message}); one that was waits for the next start");
+                Unclaimed(task, $"whether a wake was kept at the last stop could not be read ({e.Message}); one that was");
                 continue;
             }
             if (state is not { Pending: { Count: > 0 } items }) continue;
@@ -245,7 +261,7 @@ sealed partial class ShellController
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
-                TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
+                Unclaimed(task, $"the wake kept at the last stop could not be claimed ({e.Message}); it");
                 continue;
             }
             if (task.IsWait && (state.PendingFor ?? task.UpdatedAt) != task.UpdatedAt)
@@ -257,6 +273,12 @@ sealed partial class ShellController
             if (waiting is not null) waiting.Found(items);
             else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
             TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
+        }
+        // A wait's saved result is tried at the next tick, before its target is looked at again: that can be gone by now (#1117).
+        void Unclaimed(ScheduledTask task, string what)
+        {
+            TaskLog($"watch {task.Id}: {what} waits for the next {(task.IsWait ? "tick" : "start")}");
+            if (task.IsWait) undelivered[WaitKey.Of(task)] = default;
         }
     }
 

@@ -167,7 +167,7 @@ public static class Watches
         if (!Directory.Exists(folder)) return;
         var temp = Path.Combine(folder, StateFile + ".tmp");
         File.WriteAllText(temp, JsonSerializer.Serialize(new { command = state.Command, items = state.Items, failures = state.Failures, failing = state.Failing, pending = state.Pending, pending_for = state.PendingFor }), new UTF8Encoding(false));
-        File.Move(temp, Path.Combine(folder, StateFile), true);
+        SharedFile.Replace(temp, Path.Combine(folder, StateFile));
     }
 
     // ---------- the editor's command line ----------

@@ -80,7 +80,7 @@ public static class HeldMessages
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(messages));
-        File.Move(temp, file, overwrite: true);
+        SharedFile.Replace(temp, file);
     }
 
     /// <summary>What may still stand in a thread's prompt, as it is kept for the next start beside the messages (#1024).</summary>

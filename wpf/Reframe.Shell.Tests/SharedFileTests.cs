@@ -37,6 +37,26 @@ public sealed class SharedFileTests : IDisposable
         await released;
     }
 
+    /// <summary>It shares reading and not deleting, so the file can be read and not replaced (#1116).</summary>
+    [Fact]
+    public async Task A_reader_that_closes_has_no_effect_on_a_replacement_and_one_that_stays_is_an_error()
+    {
+        var temp = Name + ".tmp";
+        File.WriteAllText(temp, "two");
+        var reader = new FileStream(Name, FileMode.Open, FileAccess.Read, FileShare.Read);
+        Assert.True(Record.Exception(() => SharedFile.Replace(temp, Name)) is IOException or UnauthorizedAccessException);
+        Assert.Equal("one", SharedFile.ReadText(Name));
+        var closed = Task.Run(async () =>
+        {
+            await Task.Delay(100);
+            reader.Dispose();
+        });
+        SharedFile.Replace(temp, Name);
+        await closed;
+        Assert.Equal("two", SharedFile.ReadText(Name));
+        Assert.False(File.Exists(temp));
+    }
+
     [Fact]
     public void A_file_that_is_written_or_replaced_while_it_is_open_is_read()
     {

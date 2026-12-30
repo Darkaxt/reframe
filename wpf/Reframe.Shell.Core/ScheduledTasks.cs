@@ -256,7 +256,7 @@ public static partial class ScheduledTasks
         Directory.CreateDirectory(folder);
         var temp = Path.Combine(folder, FileName + ".tmp");
         File.WriteAllText(temp, WriteToml(fields), new UTF8Encoding(false));
-        File.Move(temp, Path.Combine(folder, FileName), true);
+        SharedFile.Replace(temp, Path.Combine(folder, FileName));
     }
 
     /// <summary>The task as it is on the disk now, for whoever changes or deletes it under the lock; null only when its file is not there. One that
@@ -282,7 +282,7 @@ public static partial class ScheduledTasks
     {
         using var held = TasksLock.Hold(dir);
         AsSeen(dir, task);
-        var runs = ReadRuns(dir, task.Id);
+        var runs = History(dir, task.Id);
         WriteRuns(dir, task.Id, runs with { LastRunAt = now, Runs = runs.Runs + (task.IsWatch ? 0 : 1) });
         return runs;
     }
@@ -378,7 +378,22 @@ public static partial class ScheduledTasks
     public static bool ValidId(string id) =>
         id.Length is > 0 and <= 80 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
+    /// <summary>The task's history to show; one that cannot be read is shown as none.</summary>
     public static TaskRuns ReadRuns(string dir, string id)
+    {
+        try
+        {
+            return History(dir, id);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new TaskRuns(null, 0, null, null);
+        }
+    }
+
+    /// <summary>The task's history to decide by, or to write back changed: one that cannot be read is an <see cref="IOException"/> or an
+    /// <see cref="UnauthorizedAccessException"/>, as a task that has run would count as one that never did (#1105).</summary>
+    public static TaskRuns History(string dir, string id)
     {
         try
         {
@@ -389,7 +404,7 @@ public static partial class ScheduledTasks
             return new TaskRuns(Long("lastRunAt"), (int)(Long("runs") ?? 0),
                 r.TryGetProperty("lastResult", out var res) && res.ValueKind == JsonValueKind.String ? res.GetString() : null, Long("lastResultAt"));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
             return new TaskRuns(null, 0, null, null);
         }
@@ -406,7 +421,7 @@ public static partial class ScheduledTasks
         {
             lastRunAt = runs.LastRunAt, runs = runs.Runs, lastResult = runs.LastResult, lastResultAt = runs.LastResultAt,
         }));
-        File.Move(temp, file, true);
+        SharedFile.Replace(temp, file);
     }
 
     // ---------- when ----------
