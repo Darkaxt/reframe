@@ -120,7 +120,7 @@ public class UnsureDeliveryTests
             HeldMessages.Save(file, [message.With(Report), message.With(Report with { Entered = false }), message.With(Report).With(null), message.With(Report with { Own = false }), message.With(Report with { Begun = true })]);
             var held = HeldMessages.Load(file);
             Assert.Equal(Report, held[0].Unsure());
-            Assert.Equal(UnsureDelivery.Verdict.Wait, held[1].Unsure()!.On(Prompt(""), [], Now.AddMinutes(1)));
+            Assert.Equal(UnsureDelivery.Verdict.NotEntered, held[1].Unsure()!.On(Prompt(""), [], Now.AddMinutes(1)));
             Assert.Equal(UnsureDelivery.Verdict.Arrived, held[1].Unsure()!.On(Prompt(""), [(Report.Text.Text, Now)], Now.AddMinutes(1)));
             Assert.Null(held[2].Unsure());
             Assert.Equal(message, held[2]);
@@ -134,6 +134,51 @@ public class UnsureDeliveryTests
             Assert.False(old.Unsure()!.Own);
             Assert.False(old.Theirs);
             Assert.Null(old.Run);
+        }
+        finally
+        {
+            Directory.Delete(Path.GetDirectoryName(file)!, true);
+        }
+    }
+
+    /// <summary>Reframe stops between the paste and its Enter, and starts again: the prompt is empty, or shows it still, after a minute or after hours
+    /// (#1024). It is one message that waits, and goes in once.</summary>
+    [Theory]
+    [InlineData("", 1)]
+    [InlineData("", 180)]
+    [InlineData("Go on.", 1)]
+    [InlineData("Go on.", 180)]
+    [InlineData(null, 180)]
+    public void Without_an_Enter_it_is_a_message_that_waits(string? shown, int minutes)
+    {
+        var message = new HeldMessage("a", "Worker", "b", "Opener", "Go on.", Now.ToUnixTimeMilliseconds());
+        var run = PendingRun.Of(message.With(new UnsureDelivery(new SentText("Go on."), Now, 7, Entered: false)), resume: false, [], Now.AddMinutes(minutes));
+        ClientScreen.Look? look = shown is null ? null : Prompt(shown);
+        Assert.Equal(UnsureDelivery.Verdict.NotEntered, run.Unsure!.On(look, [], Now.AddMinutes(minutes)));
+        // The user pressed Enter on it.
+        Assert.Equal(UnsureDelivery.Verdict.Arrived, run.Unsure.On(look, [("Go on.", Now.AddMinutes(1))], Now.AddMinutes(minutes)));
+        run.WaitsAgain();
+        Assert.Equal((PendingRun.Stop.Message, "Go on."), (run.AtStop, run.Text));
+        // An Enter leaves it as it was: only looked for.
+        Assert.Equal(minutes < 10 ? UnsureDelivery.Verdict.Wait : UnsureDelivery.Verdict.Unknown, new UnsureDelivery(new SentText("Go on."), Now, 7).On(Prompt(""), [], Now.AddMinutes(minutes)));
+    }
+
+    /// <summary>What a text without an Enter left in the prompt is kept beside the messages and never becomes one (#1024).</summary>
+    [Fact]
+    public void What_is_left_in_a_prompt_is_kept_beside_the_messages()
+    {
+        var file = Path.Combine(Path.GetTempPath(), $"left-{Guid.NewGuid():N}", "held.json");
+        try
+        {
+            var message = new HeldMessage("a", "Worker", "b", "Opener", "Go on.", Now.ToUnixTimeMilliseconds());
+            var left = new UnsureDelivery(new SentText("Go on."), Now, 7, Entered: false);
+            HeldMessages.Save(file, [message, HeldMessages.CleanUpOf("a", left, Now.AddMinutes(1)), HeldMessages.CleanUpOf("b", left with { Begun = true }, Now)]);
+            var held = HeldMessages.Load(file);
+            var clean = HeldMessages.TakeCleanUps(held);
+            Assert.Equal(message, Assert.Single(held));
+            Assert.Null(held[0].Unsure());
+            Assert.Equal((2, left, left with { Begun = true }), (clean.Count, clean["a"], clean["b"]));
+            Assert.Empty(HeldMessages.TakeCleanUps(held));
         }
         finally
         {

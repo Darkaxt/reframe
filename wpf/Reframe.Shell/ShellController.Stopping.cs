@@ -7,10 +7,25 @@ namespace Reframe.Shell;
 /// next start.</summary>
 sealed partial class ShellController
 {
+    /// <summary>What waits was kept: no Enter follows any more, so that what is kept as without one has got none (#1024).</summary>
+    bool stopKept;
+
+    /// <summary>The kept messages; what may still stand in a prompt from before the start is not one.</summary>
+    List<HeldMessage> LoadHeld()
+    {
+        held = HeldMessages.Load(HeldFile);
+        var left = HeldMessages.TakeCleanUps(held);
+        foreach (var (id, record) in left) leftBehind.TryAdd(id, record);
+        // The keys from now on are only known to this Reframe.
+        if (left.Count > 0) SaveHeld();
+        return held;
+    }
+
     /// <summary>Whatever waits for its thread, each by its one owner: the queue's runs (<see cref="PendingRun.AtStop"/>), what is typed in directly
     /// (<see cref="DirectSends"/>), and the first prompts whose turn has not come. The chat keeps its own (<see cref="ChatDrafts"/>).</summary>
     void KeepPendingMessages()
     {
+        stopKept = true;
         var kept = 0;
         KeepCarriedWakeups();
         foreach (var run in pendingRuns.Values.ToList())
@@ -33,6 +48,14 @@ sealed partial class ShellController
             TaskLog($"first prompt: {id} has not had its first prompt yet; kept for the next start");
             kept++;
         }
+        // Not messages: what is taken out before the next text, by its record.
+        foreach (var (id, left) in leftBehind)
+            if (AsKept(id, left) is { Own: true } own)
+            {
+                Held.Add(HeldMessages.CleanUpOf(id, own, DateTimeOffset.Now));
+                kept++;
+            }
+        leftBehind.Clear();
         if (kept == 0) return;
         SaveHeld();
         TaskLog($"wake: {kept} undelivered message(s) and run(s) kept for the next start");
@@ -56,7 +79,6 @@ sealed partial class ShellController
     bool KeepForNextStart(PendingRun run)
     {
         var target = run.Task.TargetThreadId;
-        if (run.TakesLeft(AsKept(target, leftBehind.GetValueOrDefault(target)))) leftBehind.Remove(target);
         var next = run.AtStop;
         if (next is PendingRun.Stop.Given or PendingRun.Stop.LookedFor && run.Later is { } later) KeepItems(run.Task, later);
         switch (next)

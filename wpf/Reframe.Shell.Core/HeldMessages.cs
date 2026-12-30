@@ -26,9 +26,11 @@ namespace Reframe.Shell.Core;
 /// <param name="UnsureBegun"><see cref="UnsureDelivery.Begun"/>.</param>
 /// <param name="Theirs">The user's own words (a broadcast of theirs, Continue): they make an older word to go on obsolete once they are taken.</param>
 /// <param name="Run">The task's run that it is, for one that was typed in and is not known to have arrived.</param>
+/// <param name="CleanUp">No message: only the record of a text without an Enter that may still stand in the prompt, and goes before the next one
+/// (<see cref="HeldMessages.TakeCleanUps"/>).</param>
 public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false,
     long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false, bool UnsureBegun = false,
-    bool Theirs = false, TaskRun? Run = null)
+    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false)
 {
     /// <summary>What is not known of it, or null.</summary>
     public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn, UnsureBegun) : null;
@@ -73,6 +75,18 @@ public static class HeldMessages
         var temp = file + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(messages));
         File.Move(temp, file, overwrite: true);
+    }
+
+    /// <summary>What may still stand in a thread's prompt, as it is kept for the next start beside the messages (#1024).</summary>
+    public static HeldMessage CleanUpOf(string targetId, UnsureDelivery left, DateTimeOffset now) =>
+        new HeldMessage(targetId, "", "", "Reframe", "", now.ToUnixTimeMilliseconds(), CleanUp: true).With(left);
+
+    /// <summary>Removes and returns these: thread id → record.</summary>
+    public static Dictionary<string, UnsureDelivery> TakeCleanUps(List<HeldMessage> messages)
+    {
+        var all = messages.Where(m => m.CleanUp).ToList();
+        messages.RemoveAll(m => m.CleanUp);
+        return all.Where(m => m.Unsure() is not null).GroupBy(m => m.TargetId).ToDictionary(g => g.Key, g => g.Last().Unsure()!);
     }
 
     /// <summary>Removes and returns the messages for <paramref name="targetId"/>, oldest first.</summary>

@@ -80,16 +80,6 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
         };
     }
 
-    /// <summary>As Reframe stops: what was pasted for this text without an Enter, and still stands in the prompt by its record, is kept with it, so that
-    /// the next start takes it out first (#1018). False when that is not its own.</summary>
-    /// <param name="left">What is left in its thread's prompt, as it is kept.</param>
-    public bool TakesLeft(UnsureDelivery? left)
-    {
-        if (Unsure is not null || Committed || left is not { Own: true, Entered: false } || left.Text != new SentText(Text)) return false;
-        Unsure = left;
-        return true;
-    }
-
     /// <summary>What a stop of Reframe does with it. Nothing: it was dropped. Given: it counts as run, and only what its watch found since is kept.
     /// LookedFor: it was typed in and is not known to have arrived. Message: it is held. Items: they stay with their watch. DueAgain: the task's
     /// runs are written back.</summary>

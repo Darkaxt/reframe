@@ -54,6 +54,26 @@ public partial class PromptTyperTests
         Assert.DoesNotContain("\u0015", client.Keys);
     }
 
+    /// <summary>Reframe starts again after a paste without an Enter: whatever its prompt shows of it, the message goes in once (#1024).</summary>
+    [Theory]
+    [InlineData("Go on.", true)]
+    [InlineData("Go on.", false)]
+    [InlineData("", true)]
+    [InlineData("", false)]
+    public async Task What_got_no_Enter_before_a_restart_goes_in_once(string shown, bool gemini)
+    {
+        var left = new UnsureDelivery(new SentText("Go on."), DateTimeOffset.Now.AddHours(-3), 7, Entered: false);
+        var client = new Client(gemini) { Prompt = shown };
+        var typer = client.Typer;
+        var sent = new SentText("Go on.");
+        Assert.Null(await typer.ReadyAsync(sent, left: left));
+        Assert.Null(await typer.PasteAsync(sent));
+        Assert.True(await typer.SeenAsync(sent));
+        Assert.Equal(Delivery.Taken, await typer.EnterAsync(sent, Task.CompletedTask));
+        Assert.Equal(["Go on."], client.Sent);
+        Assert.Equal((1, shown.Length > 0 ? 1 : 0), (client.Enters, client.Keys.Count(k => k == "\u0015")));
+    }
+
     /// <summary>What an earlier send left is watched the same way while the next one waits for the prompt.</summary>
     [Fact]
     public async Task What_an_earlier_send_left_and_was_gone_once_stays_too()

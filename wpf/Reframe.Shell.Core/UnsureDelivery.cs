@@ -6,6 +6,8 @@ namespace Reframe.Shell.Core;
 /// delivered nor typed again, unless it is seen standing in the prompt still; after ten minutes whoever sent it is told that it is not known.</para>
 /// <para>It is taken out of the prompt only by this record and when all of it stands there; a shorter beginning is only the rest of a removal
 /// that Reframe has begun (<see cref="Holds"/>, #927).</para>
+/// <para>Without an Enter nothing arrives: such a text is a message that waits, whatever its prompt shows and however long ago it was (#1024). Its
+/// record then only tells what may be taken out before the next text.</para>
 /// <para>Its time and its process are those of its first Enter, however long the wait after it (#997).</para></summary>
 /// <param name="Text">All that was typed in: one or more messages together.</param>
 /// <param name="Since">When it got its first Enter; before that, when it was pasted.</param>
@@ -16,8 +18,8 @@ namespace Reframe.Shell.Core;
 /// <param name="Begun">Reframe has begun to take it out: it can be interrupted, and goes on later.</param>
 public sealed record UnsureDelivery(SentText Text, DateTimeOffset Since, int Client = 0, bool Entered = true, bool Own = true, bool Begun = false)
 {
-    /// <summary>NotSent: it stands in the prompt still.</summary>
-    public enum Verdict { Wait, Arrived, NotSent, Unknown }
+    /// <summary>NotSent: it stands in the prompt still. NotEntered: it never got an Enter, and waits for its turn again.</summary>
+    public enum Verdict { Wait, Arrived, NotSent, Unknown, NotEntered }
 
     /// <summary>How long it is looked for, whatever stands in the way. After that whoever sent it is told that it is not known, and what still stands in
     /// the prompt is the user's.</summary>
@@ -51,7 +53,9 @@ public sealed record UnsureDelivery(SentText Text, DateTimeOffset Since, int Cli
     /// <param name="said">What the conversation holds of its user's messages, and what its client has in its queue.</param>
     public Verdict On(ClientScreen.Look? look, IEnumerable<(string Text, DateTimeOffset At)> said, DateTimeOffset now)
     {
+        // Also without an Enter of Reframe's: the user can have sent what stood there.
         if (ArrivedIn(said)) return Verdict.Arrived;
+        if (!Entered) return Verdict.NotEntered;
         if (now - Since >= GivesUp) return Verdict.Unknown;
         return look is { } there && MayTakeOut(there) ? Verdict.NotSent : Verdict.Wait;
     }

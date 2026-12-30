@@ -192,7 +192,7 @@ sealed partial class ShellController
             if (pasted && typer.Sent is { Entered: true } maybe) return NotKnown(sessionId, maybe, requeue);
             // Pasted, maybe: it goes before the next text.
             if (beforeEnter && typer.Sent is { } left) leftBehind[sessionId] = left;
-            return requeue ? NotWritten() : Typed.No;
+            return requeue || pasted ? NotWritten() : Typed.No;
         }
         finally
         {

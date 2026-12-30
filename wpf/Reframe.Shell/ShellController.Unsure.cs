@@ -14,12 +14,15 @@ sealed partial class ShellController
     UnsureDelivery? UnsureIn(string sessionId) =>
         pendingRuns.Values.Where(r => r.Unsure is not null && r.Task.TargetThreadId == sessionId).OrderBy(r => r.Unsure!.Since).FirstOrDefault()?.Unsure;
 
-    /// <summary>Session id → a text that nobody looks for (a command, a starting message) and that may still stand in its prompt.</summary>
+    /// <summary>Session id → a text that nobody looks for (a command, a starting message, a message that waits again) and that may still stand in its
+    /// prompt. A stop of Reframe keeps it beside the messages (<see cref="HeldMessage.CleanUp"/>).</summary>
     readonly Dictionary<string, UnsureDelivery> leftBehind = [];
 
     /// <summary>What may be taken out of the thread's prompt before the next text; not while a message is looked for there.</summary>
     UnsureDelivery? LeftBehind(string sessionId)
     {
+        // Those of before the start come with the kept messages.
+        _ = Held;
         if (UnsureIn(sessionId) is not null || !leftBehind.TryGetValue(sessionId, out var left)) return null;
         if (left.StillOwn(ProcessOf(sessionId), InputGuard.LastUserKey(sessionId))) return left;
         leftBehind.Remove(sessionId);
@@ -98,6 +101,11 @@ sealed partial class ShellController
             case UnsureDelivery.Verdict.NotSent:
                 await BackInQueueAsync(id, now);
                 break;
+            case UnsureDelivery.Verdict.NotEntered:
+                TaskLog($"typing into {id}: the text ({now.Text.Text.Length} characters) got no Enter before the restart; it waits again");
+                WaitAgain(id, now);
+                if (now.Own) leftBehind[id] = now;
+                break;
             case UnsureDelivery.Verdict.Unknown:
                 // What stands there now is the user's.
                 if (look is { At: Standing.Cropped } or { At: Standing.Prompt, Text.Length: > 0 } && !InputGuard.HasUnsent(id)) InputGuard.Restore(id, InputGuard.UserWrote(id));
@@ -144,6 +152,11 @@ sealed partial class ShellController
         }
         userTurns.NotTheirs(sessionId);
         TaskLog($"typing into {sessionId}: the text ({unsure.Text.Text.Length} characters) had not been sent; it waits again");
+        WaitAgain(sessionId, unsure);
+    }
+
+    void WaitAgain(string sessionId, UnsureDelivery unsure)
+    {
         foreach (var run in Enumerable.Reverse(RunsOf(sessionId, unsure)))
         {
             run.WaitsAgain();

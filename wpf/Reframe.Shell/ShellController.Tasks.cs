@@ -31,7 +31,7 @@ sealed partial class ShellController
     static string HeldFile => Path.Combine(MessagesDir, "held.json");
     /// <summary>Messages for ended threads (HeldMessages), loaded at the first use; the shell alone writes the file.</summary>
     List<HeldMessage>? held;
-    List<HeldMessage> Held => held ??= HeldMessages.Load(HeldFile);
+    List<HeldMessage> Held => held ??= LoadHeld();
     public IReadOnlyList<ScheduledTask> ScheduledTasksList => tasks;
     public bool IsRunPending(string taskId) => pendingRuns.ContainsKey(taskId);
 

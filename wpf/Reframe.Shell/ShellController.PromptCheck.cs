@@ -14,7 +14,7 @@ sealed partial class ShellController
     PromptTyper TyperOf(string sessionId, HostView view, Func<string?>? unwanted = null) => new(view.InputAsync, () => ScreenOfAsync(sessionId), () => OutputOf(view), IsGemini(sessionId),
         resets => NoteLimit(sessionId, resets),
         new SendCheck(() => LimitedUntil(sessionId), () => SignedOutOf(sessionId),
-            () => !State.Sessions.ContainsKey(sessionId) ? "its thread is not in Reframe any more" : !Runs(sessionId) ? "its client has ended" : unwanted?.Invoke()),
+            () => !State.Sessions.ContainsKey(sessionId) ? "its thread is not in Reframe any more" : !Runs(sessionId) ? "its client has ended" : stopKept ? "Reframe stops" : unwanted?.Invoke()),
         () => ProcessOf(sessionId), (was, now) => Noted(sessionId, was, now));
 
     /// <summary>Which provider's sign-in the thread waits for, in words; null when a message can go in (<see cref="SignedOut"/> decides).</summary>
