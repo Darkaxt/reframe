@@ -23,6 +23,10 @@ sealed partial class ShellController
     /// <summary>Its pause after the status that another thread is told of it: " (Paused since 04:13)", or nothing.</summary>
     string PauseNote(string sessionId) => PauseOf(sessionId) is { } pause ? $" ({pause.Text})" : "";
 
+    /// <summary>Threads of one name, for the thread that has to say which it means: "[1a2b3c] (claude, running (Paused since 04:13)), ...".</summary>
+    internal string Candidates(IEnumerable<SessionRecord> threads) =>
+        string.Join(", ", threads.Select(t => $"[{t.Id[..Math.Min(6, t.Id.Length)]}] ({ToolProvider(t)}, {(Runs(t.Id) ? "running" : "ended")}{PauseNote(t.Id)})"));
+
     /// <summary>The top bar's counts, over all threads.</summary>
     public PauseSummary? PauseCounts()
     {

@@ -30,7 +30,7 @@ sealed partial class ShellController
         if (folder is null) return "not moved: give the folder to move it to";
         var matches = ThreadsNamed(askerId, name);
         if (matches.Count == 0) return "not moved: no thread has that name";
-        if (matches.Count > 1) return "not moved: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
+        if (matches.Count > 1) return "not moved: more than one thread has that name; name the one you mean with its id in brackets: " + Candidates(matches);
         var target = matches[0];
         var id = target.Id;
         if (target.Launch.Provider == "gemini") return "not moved: a Gemini thread's conversation is not kept by folder; open a new thread there instead";

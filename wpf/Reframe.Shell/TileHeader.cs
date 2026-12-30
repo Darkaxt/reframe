@@ -16,7 +16,7 @@ public sealed class TileHeader : DockPanel
     /// whole header drags the tile).</summary>
     const double ShortTitle = 40, GripFrom = 460;
     /// <summary>The least of the pause's text that still says something; below it only its sign is shown.</summary>
-    const double ShortPause = 100, PauseGap = 8;
+    const double ShortPause = 100, PauseGap = 8, TitleGap = 6;
 
     readonly VectorIcon grip, client;
     string pauseLine = "";
@@ -48,7 +48,7 @@ public sealed class TileHeader : DockPanel
             Foreground = B(provider switch { "anthropic" => "providerAnthropicBrush", "gemini" => "providerGeminiBrush", _ => "providerChatgptBrush" }),
         };
         Left(client, 6);
-        Left(Title, 6);
+        Left(Title, TitleGap);
         Pause = new TextBlock { Style = S("Text12"), Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
         Left(Pause, PauseGap);
         buttons = Children.Count;
@@ -124,7 +124,8 @@ public sealed class TileHeader : DockPanel
             var title = constraint.Width * 0.4;
             var staged = Stage.Visibility == Visibility.Visible;
             grip.Visibility = staged && constraint.Width < GripFrom ? Visibility.Collapsed : Visibility.Visible;
-            client.Visibility = Visibility.Visible;
+            client.Visibility = Dot.Visibility = Visibility.Visible;
+            Title.Margin = new Thickness(TitleGap, 0, 0, 0);
             if (staged) Stage.FitTo(constraint.Width);
             var stage = staged ? Stage.Needs() : 0;
             if (Pause.Visibility == Visibility.Visible) title = FitPause(constraint, title, stage);
@@ -148,7 +149,8 @@ public sealed class TileHeader : DockPanel
     }
 
     /// <summary>Divides what the buttons leave between the title and the pause, and gives the title's width: the pause's text whole
-    /// or at least <see cref="ShortPause"/> of it, else only its sign. The title gives way before the sign, the stage after both.</summary>
+    /// or at least <see cref="ShortPause"/> of it, else only its sign. The sign has its place right after the buttons: the stage, the
+    /// title, the grip, the client's icon, the gaps and the dot give way to it, in this order.</summary>
     double FitPause(Size constraint, double most, double stage)
     {
         double Whole(TextBlock text)
@@ -158,27 +160,43 @@ public sealed class TileHeader : DockPanel
             return text.DesiredSize.Width - text.Margin.Left;
         }
         Pause.Margin = new Thickness(PauseGap, 0, 0, 0);
-        var free = constraint.Width - Title.Margin.Left - PauseGap - Fixed(constraint.Height);
-        foreach (var icon in new[] { grip, client })
+        Pause.Text = pauseLine[..1];
+        var sign = Whole(Pause);
+        var free = constraint.Width - TitleGap - PauseGap - Fixed(constraint.Height);
+        void Yield(FrameworkElement icon)
         {
-            if (free >= 0 || icon.Visibility != Visibility.Visible) continue;
+            if (free >= sign || icon.Visibility != Visibility.Visible) return;
             free += icon.DesiredSize.Width;
             icon.Visibility = Visibility.Collapsed;
         }
+        void Close(TextBlock text)
+        {
+            var by = Math.Clamp(sign - free, 0, text.Margin.Left);
+            free += by;
+            text.Margin = new Thickness(text.Margin.Left - by, 0, 0, 0);
+        }
+        Yield(grip);
+        Yield(client);
+        Close(Title);
+        Close(Pause);
+        Yield(Dot);
+        // Half a sign says nothing: whole, or not there when the buttons leave no room for it. (The sums are not exact to the last digit.)
+        if (free < sign - 0.01)
+        {
+            Pause.MaxWidth = 0;
+            return 0;
+        }
         var wanted = Math.Min(most, Whole(Title));
-        Pause.Text = pauseLine;
-        var whole = Whole(Pause);
         var rest = free - stage;
-        var pause = Math.Min(whole, Math.Min(rest - Math.Min(wanted, ShortTitle), Math.Max(rest - wanted, constraint.Width * (stage > 0 ? 0.3 : 0.4))));
-        if (pause < Math.Min(whole, ShortPause))
+        Pause.Text = pauseLine;
+        var pause = Whole(Pause);
+        var room = Math.Min(rest - Math.Min(wanted, ShortTitle), Math.Max(rest - wanted, constraint.Width * (stage > 0 ? 0.3 : 0.4)));
+        if (room < Math.Min(pause, ShortPause))
         {
             Pause.Text = pauseLine[..1];
-            whole = Whole(Pause);
-            pause = Math.Min(whole, Math.Max(0, free));
+            pause = sign;
         }
-        // Not even room for the gap: the buttons are never pushed out by a pause.
-        if (free < 0) Pause.Margin = new Thickness(Math.Max(0, PauseGap + free), 0, 0, 0);
-        if (pause < whole) Pause.MaxWidth = pause;
+        else if (room < pause) Pause.MaxWidth = pause = room;
         var left = Math.Max(0, Math.Max(rest - pause, Math.Min(ShortTitle, free - pause)));
         return left < wanted ? left : most;
     }

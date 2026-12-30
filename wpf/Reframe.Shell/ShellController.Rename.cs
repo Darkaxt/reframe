@@ -27,7 +27,7 @@ sealed partial class ShellController
         if (to.Length > 100) to = to[..100].TrimEnd();
         var matches = ThreadsNamed(askerId, name);
         if (matches.Count == 0) return "not renamed: no thread has that name";
-        if (matches.Count > 1) return "not renamed: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
+        if (matches.Count > 1) return "not renamed: more than one thread has that name; name the one you mean with its id in brackets: " + Candidates(matches);
         var target = matches[0];
         var label = StateValues.SessionLabel(target.Name, target.ClaudeName, target.Cwd);
         if (string.Equals(label, to, StringComparison.Ordinal)) return $"it is already named \"{to}\"";

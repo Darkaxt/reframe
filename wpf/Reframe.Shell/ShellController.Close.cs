@@ -41,7 +41,7 @@ sealed partial class ShellController
             // Threads of the same name are all acted on when every one of them is the asker's own (a worker opened twice under one
             // name); otherwise the name must say which, with the id suffix in brackets that the list shows.
             else if (matches.Count > 1 && !matches.All(r => r.OpenedBy == askerId))
-                why = "more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
+                why = "more than one thread has that name; name the one you mean with its id in brackets: " + Candidates(matches);
             else if (action == "delete" && State.Preferences.ManagerThread != askerId && matches.Any(r => r.OpenedBy != askerId)) why = "you did not open that thread; end or archive it instead";
             if (why is not null)
             {

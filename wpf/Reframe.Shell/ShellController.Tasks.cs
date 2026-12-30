@@ -327,7 +327,7 @@ sealed partial class ShellController
             : $"[message from the Reframe thread \"{askerName}\"; answer it with message_thread to \"{askerName}\"]";
         var notes = new List<string>();
         if (matches.Count > 1)
-            notes.Add($"{matches.Count} threads are named \"{name}\" and each gets your message: {string.Join(", ", matches.Select(t => $"[{t.Id[..6]}] ({ToolProvider(t)}, {(Runs(t.Id) ? "running" : "ended")}{PauseNote(t.Id)})"))}. Give provider, or the id in brackets after the name, to reach one.");
+            notes.Add($"{matches.Count} threads are named \"{name}\" and each gets your message: {Candidates(matches)}. Give provider, or the id in brackets after the name, to reach one.");
         var runs = new List<PendingRun>();
         foreach (var target in matches)
         {

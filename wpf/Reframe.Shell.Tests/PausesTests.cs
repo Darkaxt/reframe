@@ -187,6 +187,20 @@ public class PausesTests
     });
 
     [Fact]
+    public void ThreadsOfOneNameAreToldApartWithTheirPause() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        string Told() => shell.Candidates([shell.State.Sessions["a"], shell.State.Sessions["b"]]);
+        var before = Told();
+        Assert.Matches(@"^\[a\] \(\w+, (running|ended)\), \[b\] \(\w+, (running|ended)\)$", before);
+        shell.SetPaused("b", true, "Pause");
+        // Only the paused one says so.
+        Assert.Equal($"{before[..^1]} ({shell.PauseOf("b")!.Text}))", Told());
+        shell.SetPaused("b", false, "the user sent a prompt in it");
+        Assert.Equal(before, Told());
+    });
+
+    [Fact]
     public void TheTimerStopsWithTheLastPausedThread() => WpfThread.Run(() =>
     {
         var shell = Shell();
@@ -319,6 +333,61 @@ public class PausesTests
                 header.UpdateLayout();
                 Assert.Equal(before, header.Title.ActualWidth);
             }
+    });
+
+    /// <summary>At every width that has room for the buttons and the sign, each of them is whole: no width between two steps loses one.</summary>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public void ATileHeaderShowsTheSignAtEveryWidth(bool staged, bool chat) => WpfThread.Run(() =>
+    {
+        var stage = new StageMark(Path.Combine(Path.GetTempPath(), "reframe-no-stage.json"));
+        var header = new TileHeader("anthropic", "A thread with a long name of its own, longer than its tile", "idle", stage);
+        var toggle = MainWindow.ChatToggle();
+        MainWindow.ShowToggle(toggle, chat);
+        Button[] buttons = [MainWindow.TileButton("close", "End session", ""), MainWindow.TileButton("collapse", "Collapse", ""), MainWindow.TileButton("zoom", "Zoom", ""), toggle];
+        foreach (var button in buttons) header.AddButton(button);
+        header.AddText(6).Text = @"~\projects\a folder with a long name";
+        using var window = Window(header, 460, 30);
+        if (staged)
+            stage.Show(new ThreadStage(42, "Query planner reads the index", "https://github.com/Acme/Alpha/issues/42", StagePhase.Active,
+                [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], null, null, null, null, DateTimeOffset.UtcNow));
+        Rect Place(FrameworkElement e) => e.TransformToAncestor(header).TransformBounds(new Rect(e.RenderSize));
+        foreach (var line in new[] { "\u23F8 Pausing, asked at 29 Dec 23:59", "\u23F8 Paused since 29 Dec 23:59", "\u25B7 Continuing, waits for its turn", "\u25B6 Resumed at 23:59" })
+        {
+            var alone = new TextBlock { Style = (Style)Application.Current.FindResource("Text12"), Text = line[..1] };
+            alone.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            var sign = alone.DesiredSize.Width;
+            Assert.InRange(sign, 5, 30);
+            header.ShowPause(line, line[2..]);
+            header.Width = 460;
+            header.UpdateLayout();
+            for (var width = (int)Math.Ceiling(buttons.Sum(b => b.DesiredSize.Width) + sign); width <= 460; width++)
+            {
+                header.Width = width;
+                header.UpdateLayout();
+                var (at, about) = (Place(header.Pause), $"{line} at {width}: \"{header.Pause.Text}\" {Place(header.Pause)}");
+                Assert.True(header.Pause.IsVisible && header.Pause.Text.StartsWith(line[..1], StringComparison.Ordinal), about);
+                Assert.True(at.Width >= sign - 0.05 && at.Left >= 0 && LayoutInformation.GetLayoutClip(header.Pause) is null, about);
+                foreach (var button in buttons)
+                {
+                    var place = Place(button);
+                    Assert.True(place.Width >= 22 && place.Left >= at.Right - 0.05 && place.Right <= width + 0.05 && LayoutInformation.GetLayoutClip(button) is null,
+                        $"{about}, {AutomationProperties.GetName(button)} {place}");
+                }
+                foreach (var other in new FrameworkElement[] { header.Dot, header.Title }.Where(o => o.IsVisible))
+                    Assert.True(Place(other).Right <= at.Left + 0.05, $"{about} under {other} {Place(other)}");
+            }
+        }
+        // What gave way is back without a pause.
+        header.Width = 130;
+        header.UpdateLayout();
+        header.ShowPause(null, null);
+        header.UpdateLayout();
+        Assert.True(header.Dot.IsVisible);
+        Assert.Equal(6, header.Title.Margin.Left);
     });
 
     /// <summary>The window's own top bar: the counts never bring its two groups closer than they are without them, and are never gone.</summary>

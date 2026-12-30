@@ -25,7 +25,7 @@ sealed partial class ShellController
         if (!Writable) return "not set: Reframe is watching read-only";
         var matches = ThreadsNamed(askerId, name);
         if (matches.Count == 0) return "not set: no other thread has that name (a thread does not set or clear its own goal)";
-        if (matches.Count > 1) return "not set: more than one thread has that name; name the one you mean with its id in brackets: " + string.Join(", ", matches.Select(r => $"[{r.Id[..6]}] ({r.Lifecycle})"));
+        if (matches.Count > 1) return "not set: more than one thread has that name; name the one you mean with its id in brackets: " + Candidates(matches);
         var target = matches[0];
         if (!ThreadGoals.MaySet(askerId, target, State.Preferences.ManagerThread, State.Sessions)) return "not set: only the thread it is listed under (its opener unless the user moved it) or the manager thread sets its goal";
         SetGoalOf(target, goal);
