@@ -44,7 +44,6 @@ sealed partial class ShellController
     {
         var patient = !late && !stopKept;
         List<HeldMessage> all;
-        Dictionary<string, UnsureDelivery> left;
         try
         {
             var others = Directory.Exists(MessagesDir) ? Directory.GetFiles(MessagesDir, MeanwhileFiles).Order(StringComparer.Ordinal).ToList() : [];
@@ -55,7 +54,10 @@ sealed partial class ShellController
             all.RemoveAll(m => m is { GoesOn: true, UnsureSince: null } && pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Task.TargetThreadId == m.TargetId));
             // The time in an unread file does not count toward their 14 days, nor that of a pause that ended meanwhile.
             if (late || others.Count > 0) all = all.ConvertAll(m => m with { KeptSince = DateTimeOffset.Now.ToUnixTimeMilliseconds() });
-            left = HeldMessages.TakeCleanUps(all);
+            // What may still stand in a prompt from before the start is no message. Known before the save takes it out of the file: a file that cannot be
+            // deleted ends this read, and the next one does not find it any more.
+            var left = HeldMessages.TakeCleanUps(all);
+            foreach (var (id, record) in left) leftBehind.TryAdd(id, record);
             // One that only looks on leaves the files to the Reframe whose they are.
             if (Writable)
             {
@@ -73,8 +75,6 @@ sealed partial class ShellController
         heldOnDisk = [.. all.Select(HeldMessages.Key)];
         (heldUnread, heldUnsaved) = (false, false);
         droppedUnread.Clear();
-        // What may still stand in a prompt from before the start is no message.
-        foreach (var (id, record) in left) leftBehind.TryAdd(id, record);
         if (!late) return;
         TaskLog($"the kept messages are read now: {all.Count}");
         foreach (var run in pendingRuns.Values) run.WaitingSince = DateTimeOffset.Now;

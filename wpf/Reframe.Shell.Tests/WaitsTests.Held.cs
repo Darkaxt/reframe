@@ -102,7 +102,14 @@ public partial class WaitsTests
     [Fact]
     public void AStopWhileTheFileIsUnreadLeavesBothForTheNextStart() => WpfThread.Run(() =>
     {
-        HeldMessages.Save(HeldFile, [Message("old", 60)]);
+        // Beside the message, the record of a text that may still stand in a thread's prompt.
+        HeldMessages.Save(HeldFile, [Message("old", 60), HeldMessages.CleanUpOf("prompt", new UnsureDelivery(new SentText("left there"), Now, 7), Now)]);
+        void StopWithItsClient(ShellController shell)
+        {
+            shell.HostSessions["prompt"] = new HostSession("prompt", 1, 7, null, null, null);
+            shell.KeepPendingMessages();
+        }
+        static string? LeftIn(string file) => Assert.Single(HeldMessages.Load(file), m => m.CleanUp).UnsureText;
         using (HoldMessages())
         {
             var shell = Started();
@@ -111,13 +118,21 @@ public partial class WaitsTests
             Assert.Contains(Logged(shell.KeepPendingMessages), line => line.Contains("wake: 1 undelivered message(s) and run(s) kept"));
             Assert.Equal(["kept", "queued"], InOtherFile());
         }
-        Assert.Equal(["old"], InFile());
+        Assert.Equal("left there", LeftIn(HeldFile));
+        Assert.Equal(["old", ""], InFile());
         var other = Assert.Single(OtherFiles());
         var copy = File.ReadAllText(other);
         // A stop, or a reader, between the saving and the deletion: the same messages are in both.
         ShellController next;
         using (new FileStream(other, FileMode.Open, FileAccess.Read, FileShare.Read))
         {
+            next = Started();
+            Tick(next);
+            Assert.Empty(next.RunsFor("a2"));
+            // The record is in no file now: a stop writes it.
+            Assert.Equal(["old", "kept", "queued"], InFile());
+            StopWithItsClient(next);
+            Assert.Equal("left there", LeftIn(Assert.Single(OtherFiles(), f => f != other)));
             next = Started();
             Tick(next);
             Assert.Empty(next.RunsFor("a2"));
@@ -128,6 +143,8 @@ public partial class WaitsTests
         Assert.Equal(["old", "kept", "queued"], Texts(next, "a2"));
         Assert.Empty(OtherFiles());
         Assert.Empty(InFile());
+        StopWithItsClient(next);
+        Assert.Equal("left there", LeftIn(HeldFile));
     });
 
     [Fact]
