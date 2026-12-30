@@ -297,7 +297,7 @@ sealed partial class ShellController
         string? Text(string key) => hook["payload"] is JsonObject o && o[key] is JsonValue v && v.TryGetValue<string>(out var s) && s.Trim() is { Length: > 0 } t ? t : null;
         if (askerId is null || !State.Sessions.TryGetValue(askerId, out var asker) || Text("wake") is not { } name || Text("message") is not { } message)
         {
-            DeliveryWithdrawn(hook);
+            DeliveryRefused(hook);
             return;
         }
         var provider = Text("provider");
@@ -310,11 +310,11 @@ sealed partial class ShellController
         {
             var why = $"no thread{(provider is null ? "" : $" on {provider}")} is named \"{name}\"";
             TaskLog($"wake: {askerId}: {why}");
-            DeliveryWithdrawn(hook);
+            DeliveryRefused(hook);
             if (Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: your message was not delivered: {why}]");
             return;
         }
-        DeliveryTaken(hook);
+        DeliveryAccepted(hook);
         // A subthread messaging its opener has reported; an opener messaging its subthread awaits its answer.
         ReportSent(askerId, matches.Select(t => t.Id));
         // Once the message is in, its sender awaits the thread's report: a working parent unless it says expect_report:

@@ -45,9 +45,30 @@ impl Profile {
         };
         let me = threads.iter().find(|t| field(t, "id") == owner).unwrap();
         let given = arguments["delivers"].as_str().unwrap();
-        let checked = opening(&caller, me, "W", &arguments, given, issue)?;
-        checked.record(NOW);
+        let checked = opening(&caller, me, &arguments, given, issue)?;
+        checked.send(b"{}", &mut |body| {
+            self.settle(&serde_json::from_slice(body).unwrap(), true);
+            true
+        });
         Ok(checked)
+    }
+
+    /// What the shell writes once it has carried a request out or refused it (Deliveries.Settle).
+    fn settle(&self, posted: &Value, accepted: bool) {
+        let mut line = posted["deliveryRecord"].clone();
+        if line.is_null() {
+            return;
+        }
+        if !accepted {
+            line["events"] = json!([]);
+        }
+        let file = self.0.join("deliveries.jsonl");
+        let mut text = std::fs::read(&file).unwrap_or_default();
+        if text.last().is_some_and(|last| *last != b'\n') {
+            text.push(b'\n');
+        }
+        text.extend(format!("{line}\n").bytes());
+        std::fs::write(file, text).unwrap();
     }
 
     fn open(&self, owner: &str, delivers: &str) {
@@ -59,8 +80,15 @@ impl Profile {
         book.open.iter().map(|open| open.name.clone()).collect()
     }
 
-    /// A tool's call through JSON-RPC: its answer, whether it is an error, and what the shell got.
+    /// A tool's call through JSON-RPC, carried out by the shell: its answer, whether it is an error, and what the shell got.
     fn call(&self, owner: &str, tool: &str, arguments: Value) -> (String, bool, Vec<Value>) {
+        let called = self.call_unsettled(owner, tool, arguments);
+        called.2.iter().for_each(|posted| self.settle(posted, true));
+        called
+    }
+
+    /// The same while the shell has not come to it yet.
+    fn call_unsettled(&self, owner: &str, tool: &str, arguments: Value) -> (String, bool, Vec<Value>) {
         let mut posted = Vec::new();
         let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
         let answer = crate::threads::answer(&message, Some(&self.tasks(owner)), &mut |body| {
@@ -118,7 +146,7 @@ fn another_delivery_waits_and_a_part_of_the_open_one_passes() {
     for part in [
         "o/r#2 waits",
         "o/r#1 is open since 2026-12-30",
-        "\"W1\" (idle); 1 more deleted",
+        "Its workers: \"W1\" (idle).",
         "- AC1 It works",
         "an audit fix, also one with an issue of its own",
         "delivers: \"o/r#1\"",
@@ -190,8 +218,14 @@ fn it_ends_with_its_issue_or_by_the_owners_word() {
     assert_eq!((checked.lines.len(), &checked.lines[0]["kind"]), (1, &json!("unused")));
     let asked = json!({ "delivers": "o/r#5", "previous": "released: 4\no/r#8 parked: gone" });
     let checked = profile.ask("m1", asked, &mut never).unwrap();
-    let kinds: Vec<&Value> = checked.lines.iter().map(|line| &line["kind"]).collect();
-    assert_eq!(kinds, ["ended", "unused"]);
+    assert_eq!(
+        checked.lines,
+        [
+            json!({ "kind": "ended", "delivery": "o/r#4", "for": "o/r#5", "line": "released: 4" }),
+            json!({ "kind": "unused", "delivery": "", "for": "o/r#5", "line": "o/r#8 parked: gone" }),
+        ]
+    );
+    assert!(checked.notes[0].contains("o/r#8 parked: gone"), "{:?}", checked.notes);
     assert_eq!(profile.book("m1"), ["o/r#5"]);
 }
 
@@ -286,7 +320,7 @@ fn a_damaged_or_missing_record_locks_nobody_out() {
     let file = profile.0.join("deliveries.jsonl");
     // A line cut off in the middle, and one that is no text, lose only themselves.
     let mut bytes = std::fs::read(&file).unwrap();
-    bytes.extend(b"{\"event\":\"opened\",\xff\n[1]\n{\"event\":\"ended\",\"own");
+    bytes.extend(b"{\"owner\":\"m1\",\xff\n[1]\n{\"owner\":\"m1\",\"events\":7}\n{\"owner\":\"m1\",\"eve");
     std::fs::write(&file, bytes).unwrap();
     assert_eq!(profile.book("m1"), ["o/r#1"]);
     let asked = json!({ "delivers": "o/r#2", "previous": "parked: waits" });
@@ -299,109 +333,157 @@ fn a_damaged_or_missing_record_locks_nobody_out() {
     let asked = json!({ "delivers": "o/r#3", "previous": "released: 2" });
     let checked = profile.ask("m1", asked, &mut never).unwrap();
     assert_eq!(checked.lines[0]["line"], "released: 2");
-    assert!(checked.record(NOW).contains("The delivery was not recorded"));
-    let unwritten = Checked {
-        profile: profile.0.clone(),
-        events: vec![json!({ "event": "opened", "delivery": "x" })],
-        ..Checked::default()
-    };
-    assert!(unwritten.record(NOW).contains("The delivery was not recorded"));
+    assert!(checked.notes().contains("The delivery was not recorded"));
+}
+
+/// A request for a worker, with a brief that is there.
+fn worker_for(profile: &Profile, more: Value) -> Value {
+    let brief = profile.0.join("brief.md");
+    std::fs::write(&brief, "Do it.").unwrap();
+    // A named provider reads no quota.
+    let mut arguments = json!({ "name": "W", "brief_file": brief.to_str().unwrap(), "prompt": "p", "provider": "claude", "reason": "owner" });
+    for (key, value) in more.as_object().unwrap() {
+        arguments[key] = value.clone();
+    }
+    arguments
 }
 
 /// The shell took the request and then refused it (a missing folder, a worker limit): nothing began or ended (#1031).
 #[test]
 fn what_the_shell_refused_changes_nothing() {
-    let withdraw = |profile: &Profile, posted: &[Value]| {
-        let id = posted[0]["deliveryRequest"].as_str().unwrap().to_owned();
-        let file = profile.0.join("deliveries-withdrawn.txt");
-        let before = std::fs::read_to_string(&file).unwrap_or_default();
-        std::fs::write(file, before + &id + "\n").unwrap();
-    };
-    let start = |tag: &str| {
-        let profile = Profile::new(tag);
-        std::fs::write(profile.0.join("brief.md"), "Do it.").unwrap();
-        profile.open("m1", "A");
-        profile
-    };
-    let ask = |profile: &Profile, tool: &str, more: Value| {
-        let brief = profile.0.join("brief.md");
-        let mut arguments =
-            json!({ "name": "W", "brief_file": brief.to_str().unwrap(), "prompt": "p", "provider": "claude" });
-        arguments["reason"] = json!(if tool == "open_thread" { "service" } else { "owner" });
-        for (key, value) in more.as_object().unwrap() {
-            arguments[key] = value.clone();
-        }
-        profile.call("m1", tool, arguments)
-    };
-    for tool in ["request_worker", "open_thread"] {
+    for (tool, reason) in [("request_worker", "owner"), ("open_thread", "service")] {
         for words in [
             json!({ "beside": "repair: 1.0 does not start" }),
             json!({ "previous": "released: 1" }),
         ] {
-            let profile = start("refused");
-            let mut asked = words.clone();
+            let profile = Profile::new("refused");
+            profile.open("m1", "A");
+            let mut asked = worker_for(&profile, words);
             asked["delivers"] = json!("B");
-            let (_, error, posted) = ask(&profile, tool, asked);
+            asked["reason"] = json!(reason);
+            let (_, error, posted) = profile.call_unsettled("m1", tool, asked);
             assert!(!error);
-            // Not known yet: the request stands.
-            assert!(ask(&profile, tool, json!({ "delivers": "A" })).1);
-            withdraw(&profile, &posted);
+            // Sent, and nothing of it is recorded.
             assert_eq!(profile.book("m1"), ["A"]);
-            let (text, error, _) = ask(&profile, tool, json!({ "delivers": "A" }));
+            profile.settle(&posted[0], false);
+            assert_eq!(profile.book("m1"), ["A"]);
+            let asked = |delivers: &str| worker_for(&profile, json!({ "delivers": delivers, "reason": reason }));
+            let (text, error, _) = profile.call("m1", tool, asked("A"));
             assert!(!error, "{text}");
-            assert!(ask(&profile, tool, json!({ "delivers": "B" })).1);
+            assert!(profile.call("m1", tool, asked("B")).1);
         }
     }
 
-    // A newer request that Reframe did carry out keeps what it was built on, also over two that were refused.
-    let profile = start("built-on");
-    let next = json!({ "delivers": "B", "previous": "released: 1" });
-    let first = ask(&profile, "request_worker", next).2;
-    ask(&profile, "request_worker", json!({ "delivers": "B" }));
-    withdraw(&profile, &first);
-    assert_eq!(profile.book("m1"), ["B"]);
-    let next = json!({ "delivers": "C", "previous": "released: 2" });
-    let second = ask(&profile, "request_worker", next).2;
-    let third = ask(&profile, "request_worker", json!({ "delivers": "C" })).2;
-    withdraw(&profile, &second);
-    assert_eq!(profile.book("m1"), ["C"]);
-    withdraw(&profile, &third);
-    assert_eq!(profile.book("m1"), ["B"]);
+    // Two are open by the user's word. A refused request parks one, and later work for the other leaves it open.
+    let profile = Profile::new("refused-parks");
+    profile.open("m1", "A");
+    let asked = json!({ "delivers": "B", "beside": "owner: both" });
+    profile.ask("m1", asked, &mut never).unwrap();
+    profile.threads(json!([
+        { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "B" },
+    ]));
+    let asked = worker_for(&profile, json!({ "delivers": "A", "previous": "B parked: waiting" }));
+    let (_, error, posted) = profile.call_unsettled("m1", "request_worker", asked);
+    assert!(!error);
+    profile.settle(&posted[0], false);
+    let asked = worker_for(&profile, json!({ "delivers": "A" }));
+    assert!(!profile.call("m1", "request_worker", asked).1);
+    assert_eq!(profile.book("m1"), ["A", "B"]);
+    let message = json!({ "name": "First", "message": "Go on" });
+    let (text, error, _) = profile.call("m1", "message_thread", message);
+    assert!(!error, "{text}");
 
-    // A closed issue stays ended, and a worker's move to another delivery is taken back too.
-    let profile = Profile::new("closed-stays");
-    profile.open("m1", "o/r#1");
-    let checked = profile
-        .ask("m1", json!({ "delivers": "o/r#2" }), &mut is_closed)
-        .unwrap();
-    withdraw(&profile, &[json!({ "deliveryRequest": checked.request })]);
-    assert!(profile.book("m1").is_empty());
+    // A worker stays with its delivery until its message is accepted.
+    let profile = Profile::new("refused-moves");
     profile.open("m1", "2.0");
     profile.threads(json!([
         { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "1.0" },
     ]));
     let message = json!({ "name": "First", "message": "Go on", "delivers": "2.0" });
-    let (_, error, posted) = profile.call("m1", "message_thread", message);
-    assert!(!error);
-    let moved = || Book::open(&profile.0, "m1").unwrap().moved;
-    assert!(moved().contains_key("w1"));
-    withdraw(&profile, &posted);
-    assert!(moved().is_empty());
+    let moved = || Book::open(&profile.0, "m1").unwrap().moved.contains_key("w1");
+    for accepted in [false, true] {
+        let (_, error, posted) = profile.call_unsettled("m1", "message_thread", message.clone());
+        assert!(!error && !moved());
+        profile.settle(&posted[0], accepted);
+        assert_eq!(moved(), accepted);
+    }
+}
+
+/// A second worker for the next delivery, asked for before the shell has settled the first (#1031, #1036).
+#[test]
+fn a_request_waits_for_the_one_before_it() {
+    let start = |tag: &str| {
+        let profile = Profile::new(tag);
+        profile.open("m1", "A");
+        let asked = worker_for(&profile, json!({ "delivers": "B", "previous": "released: 1" }));
+        let (_, error, mut posted) = profile.call_unsettled("m1", "request_worker", asked);
+        assert!(!error && posted[0]["deliveryLines"].as_array().unwrap().len() == 1);
+        (profile, posted.remove(0))
+    };
+    let next = |profile: &Profile| {
+        let asked = worker_for(profile, json!({ "delivers": "B" }));
+        profile.call("m1", "request_worker", asked)
+    };
+    // It is settled while the second one waits; the change goes to the shell with the first one only.
+    for accepted in [true, false] {
+        let (profile, first) = start("waits");
+        let (text, error, posted) = std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(PATIENCE / 4);
+                profile.settle(&first, accepted);
+            });
+            next(&profile)
+        });
+        assert_eq!(error, !accepted, "{text}");
+        if accepted {
+            assert!(posted[0].get("deliveryLines").is_none() && posted[0].get("deliveryRecord").is_none());
+            assert_eq!(profile.book("m1"), ["B"]);
+        } else {
+            assert!(posted.is_empty() && text.contains("A is open"), "{text}");
+            assert_eq!(profile.book("m1"), ["A"]);
+        }
+    }
+
+    // Not settled in time: ask again. Another thread waits for nothing, and neither does a closing word.
+    let (profile, _) = start("never-settled");
+    let (text, error, posted) = next(&profile);
+    assert!(
+        error && posted.is_empty() && text.contains("Ask again in a moment"),
+        "{text}"
+    );
+    profile.open("s1", "C");
+    profile.threads(json!([
+        { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "A" },
+    ]));
+    let message = |more: Value| {
+        let mut arguments = json!({ "name": "First", "message": "Go on" });
+        for (key, value) in more.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        profile.call("m1", "message_thread", arguments)
+    };
+    assert!(message(json!({})).0.contains("Ask again in a moment"));
+    assert!(!message(json!({ "expect_report": false })).1);
+    // The shell was stopped before it came to it: after a minute it holds nothing up, and nothing has changed.
+    let owner = (profile.0.clone(), "m1".to_owned());
+    let before = Instant::now().checked_sub(HOLD).unwrap();
+    pending().get_mut(&owner).unwrap().1 = before;
+    assert!(next(&profile).0.contains("A is open"));
+    assert!(!message(json!({})).1);
+    assert_eq!(profile.book("m1"), ["A"]);
 }
 
 /// A record that can be read and not added to (#1032).
 #[test]
 fn a_record_that_cannot_be_added_to_refuses_nothing() {
     let profile = Profile::new("readonly");
-    let brief = profile.0.join("brief.md");
-    std::fs::write(&brief, "Do it.").unwrap();
     profile.open("m1", "1.0");
     let asked = json!({ "delivers": "2.0", "previous": "parked: waits" });
     profile.ask("m1", asked, &mut never).unwrap();
     profile.threads(json!([
         { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "1.0" },
     ]));
-    let worker = json!({ "name": "B", "brief_file": brief.to_str().unwrap(), "provider": "claude", "reason": "owner", "delivers": "3.0" });
+    let worker = worker_for(&profile, json!({ "delivers": "3.0" }));
     let message = json!({ "name": "First", "message": "Go on" });
     // Healthy, both are refused.
     assert!(profile.call("m1", "request_worker", worker.clone()).1);
@@ -446,15 +528,9 @@ fn a_name_is_an_issue_where_there_is_a_repository() {
 #[test]
 fn the_tools_check_what_hands_work_out() {
     let profile = Profile::new("tools");
-    let brief = profile.0.join("brief.md");
-    std::fs::write(&brief, "Do it.").unwrap();
-    // A named provider reads no quota.
     let worker = |name: &str, more: Value| {
-        let mut arguments =
-            json!({ "name": name, "brief_file": brief.to_str().unwrap(), "provider": "claude", "reason": "owner" });
-        for (key, value) in more.as_object().unwrap() {
-            arguments[key] = value.clone();
-        }
+        let mut arguments = worker_for(&profile, more);
+        arguments["name"] = json!(name);
         arguments
     };
     let (text, error, posted) = profile.call("m1", "request_worker", worker("A", json!({})));
@@ -545,7 +621,7 @@ fn a_message_gives_a_worker_no_work_for_a_delivery_that_has_ended() {
         assert_eq!(schema["properties"]["expect_report"]["type"], "boolean");
         assert_eq!(schema["properties"].get("wake").is_some(), tool == "message_thread");
         let posted = passes(tool, "First", json!({ "expect_report": false }));
-        assert!(posted["expect_report"] == false && posted.get("deliveryOf").is_none());
+        assert!(posted["expect_report"] == false && posted.get("deliveryRecord").is_none());
     }
     assert!(send("wake_thread", "First", json!({})).1);
     let posted = passes(
@@ -562,8 +638,11 @@ fn a_message_gives_a_worker_no_work_for_a_delivery_that_has_ended() {
     // Given to the open one, it belongs to that from then on.
     let posted = passes("message_thread", "First", json!({ "delivers": "2.0" }));
     assert_eq!(
-        (&posted["delivers"], &posted["deliveryOf"]),
-        (&json!("2.0"), &json!(["w1"]))
+        (&posted["delivers"], &posted["deliveryRecord"]["events"]),
+        (
+            &json!("2.0"),
+            &json!([{ "event": "worker", "delivery": "2.0", "id": "w1" }])
+        )
     );
     passes("message_thread", "First", json!({}));
 

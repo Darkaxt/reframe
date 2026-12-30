@@ -17,21 +17,12 @@ pub(super) struct Ask<'a> {
 
 #[derive(Debug, Default, PartialEq)]
 pub(super) struct Pass {
-    /// For the record, without owner and time.
+    /// What changes, for the record.
     pub events: Vec<Value>,
-    /// The deliveries found ended on the way, which holds whatever comes of the request.
-    pub closed: Vec<Value>,
     /// What the user is shown.
     pub lines: Vec<Value>,
     /// For the answer.
     pub notes: Vec<String>,
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) struct Refused {
-    /// The deliveries found ended on the way: that holds for a refused request too.
-    pub events: Vec<Value>,
-    pub text: String,
 }
 
 const PREVIOUS: &str = "previous is \"released: <version or commit>\" or \"parked: <reason>\", with a text after the \
@@ -102,13 +93,9 @@ pub(super) fn decide(
     workers: &dyn Fn(&str) -> String,
     issue: &mut dyn FnMut(&str) -> Result<Look, String>,
     now_ms: i64,
-) -> Result<Pass, Refused> {
-    let wrong = |text: String| Refused {
-        events: Vec::new(),
-        text,
-    };
-    let words = words(ask.previous).map_err(wrong)?;
-    let beside = exception(ask.beside).map_err(wrong)?;
+) -> Result<Pass, String> {
+    let words = words(ask.previous)?;
+    let beside = exception(ask.beside)?;
     let wanted = key(ask.delivers);
     let is_open = book.find(&wanted).is_some();
     let in_way: Vec<&Open> = if is_open {
@@ -127,11 +114,15 @@ pub(super) fn decide(
             None => None,
         };
         let Some(ends) = ends.filter(|open| !gone.contains(&key(&open.name))) else {
+            // As it was said, with the name it gave.
+            let line = match &word.named {
+                Some(named) => format!("{named} {}", word.text),
+                None => word.text.clone(),
+            };
             pass.notes.push(format!(
-                "previous (\"{}\") ended nothing: it names no other delivery that is open.",
-                word.text
+                "previous (\"{line}\") ended nothing: it names no other delivery that is open."
             ));
-            pass.lines.push(unused(ask.delivers, &word.text));
+            pass.lines.push(unused(ask.delivers, &line));
             continue;
         };
         gone.push(key(&ends.name));
@@ -141,7 +132,6 @@ pub(super) fn decide(
         pass.lines
             .push(json!({ "kind": "ended", "delivery": ends.name, "for": ask.delivers, "line": word.text }));
     }
-    let mut closed = Vec::new();
     let mut left: Vec<(&Open, Option<Result<Look, String>>)> = Vec::new();
     for &open in &in_way {
         let id = key(&open.name);
@@ -150,7 +140,8 @@ pub(super) fn decide(
         }
         let look = issue_name(&open.name).map(|name| issue(&name));
         if matches!(&look, Some(Ok(look)) if look.closed) {
-            closed.push(json!({ "event": "ended", "delivery": open.name, "word": "its issue is closed" }));
+            pass.events
+                .push(json!({ "event": "ended", "delivery": open.name, "word": "its issue is closed" }));
             gone.push(id);
         } else {
             left.push((open, look));
@@ -171,14 +162,13 @@ pub(super) fn decide(
         if !words.is_empty() {
             text.push_str("\nNothing of this request's previous was recorded.");
         }
-        return Err(Refused { events: closed, text });
+        return Err(text);
     }
-    pass.closed = closed;
     if !is_open {
         pass.events.push(json!({ "event": "opened", "delivery": ask.delivers }));
         pass.notes.push(format!(
             "With this, {} is your open delivery; another one waits until it has ended. If Reframe tells you that it could \
-             not do this, that is taken back.",
+             not do this, nothing has changed.",
             ask.delivers
         ));
     }

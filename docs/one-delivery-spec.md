@@ -24,8 +24,9 @@ Two apps that get the same change but are released separately are two deliveries
   is left (the unticked criteria of its issue, when they can be read in a few seconds, else nothing is said of them), and the ways
   on: name the open delivery when this is a part of it; end it; or an exception of D5.
 - **D3** It stays open when its workers stop, end or are deleted, and over a restart of Reframe or of the host. A request that Reframe refuses
-  before the thread is made, or whose message reaches no thread, neither opens nor ends one; a start that is not confirmed does. What a
-  later request was built on stays.
+  before the thread is made, or whose message reaches no thread, neither opens nor ends one; a start that is not confirmed does. Nothing is
+  recorded before the request is accepted. The next request of the same thread waits a few seconds for that; if it is still open then, the
+  answer is to ask again in a moment. After a minute it holds nothing up: Reframe was stopped, and nothing has changed.
 - **D4** It ends when its issue is closed, which is looked up only when another one is asked for; or by the owner's word in that same
   request: `previous: "released: <version or commit>"` or `"parked: <reason>"`. One without a text after the colon is refused. With more than one
   delivery open (D5), `previous` takes one line for each, starting with its name: `"owner/repo#12 released: <version or commit>"`; a refusal
@@ -36,7 +37,7 @@ Two apps that get the same change but are released separately are two deliveries
   - `"repair: <the released version and what is broken in it>"`: the repair goes first. Until it has ended, new work for the older
     delivery is refused as in D2; the workers that it has go on.
 - **D6** The user is shown every line of `previous` and `beside`, once, as a notification that names the thread and both deliveries, and the
-  thread's click target is that thread. A line that turned out not to be needed is shown as not used. All of it is
+  thread's click target is that thread. A line that turned out not to be needed is shown as not used, with the delivery it named. All of it is
   shown once the thread is made or the message is accepted. The worker's row says what it delivers, beside why its provider was chosen.
 - **D7** `open_thread` with reason `service` needs `delivers` and is checked the same way. With reason `owner` it is optional, and checked when given.
   A reviewer hands over no implementation: no check, `delivers` is not taken.
@@ -47,7 +48,7 @@ Two apps that get the same change but are released separately are two deliveries
 - **D9** Service threads are owners like managers, each for itself: a manager's open delivery does not limit its service threads, nor theirs it.
 - **D10** Workers opened before this version have no delivery. They work on, and messages to them pass. They open none.
 - **D11** A record that cannot be read or written refuses nothing: the request goes on and its answer says that the delivery was not recorded.
-  Whether it can be written is looked at before a request is refused by it.
+  Whether it can be written is looked at before a request is refused by it. If writing it fails after that, the thread that asked is told.
   One damaged line does not lose the others.
 - **D12** The text above every worker's brief also says: "Fix only what the task names. Report any other fault you find with file, line and how
   it fails, and leave it alone." The owner, 30 December 2026: "workers shouldn't have the power to misslead the manager, all potential issues
@@ -66,11 +67,12 @@ Two apps that get the same change but are released separately are two deliveries
 
 ## Built from
 
-- `rust/reframe-host/src/delivery.rs`: the record `<profile>/deliveries.jsonl` (append only, one line per event: opened, ended, exception, worker assigned; read
-  whole, last word wins), and one pure function that decides from the record, the owner, the request and the state of the open issue. `worker.rs`
-  and `threads.rs` call it. Issue names, the repository of a folder and `gh` calls come from `stage/`.
-- Each event carries its request's id, which goes to the shell too. The shell writes the id of a request that it refuses to
-  `<profile>/deliveries-withdrawn.txt`, and reading the record passes over its events.
+- `rust/reframe-host/src/delivery.rs`: one pure function that decides from the record, the owner, the request and the state of the open issue.
+  `worker.rs` and `threads.rs` call it. Issue names, the repository of a folder and `gh` calls come from `stage/`. It sends what changes
+  (opened, ended, exception, worker given to another delivery) with the request, under an id of its own, and writes nothing.
+- The record `<profile>/deliveries.jsonl`: append only, one line per request with all its events, read whole, last word wins. Only the shell writes
+  it: the events once the thread is made or the message accepted, or the id without events when it refused the request. By the id the host
+  sees that its last request is settled. A worker that is opened needs no event: its thread carries its delivery.
 - The shell gets the worker's delivery with the request that opens it (as `why`), and D6's line by the same post.
 
 ## Checked by

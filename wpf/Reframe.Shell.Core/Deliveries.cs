@@ -41,20 +41,36 @@ public static class Deliveries
         };
     }
 
-    /// <summary>The ids of the workers that a message gives to another delivery (<c>deliveryOf</c>), and that delivery.</summary>
-    public static (IReadOnlyList<string> Workers, string Delivers) Moved(JsonNode? payload) =>
-        payload is JsonObject o && o["deliveryOf"] is JsonArray ids && Text(o["delivers"]) is { Length: > 0 } delivers
-            ? ([.. ids.Select(Text).Where(id => id != "")], delivers)
-            : ([], "");
+    /// <summary>The workers (their ids) that a message gives to another delivery, each with that one.</summary>
+    public static List<(string Worker, string Delivers)> Moved(JsonNode? payload) =>
+        [.. (RecordOf(payload)?["events"] as JsonArray ?? []).OfType<JsonObject>()
+            .Where(e => Text(e["event"]) == "worker").Select(e => (Text(e["id"]), Text(e["delivery"]))).Where(m => m.Item1 != "" && m.Item2 != "")];
 
-    /// <summary>The host reads it beside its record of deliveries (reframe-host's delivery/book.rs). Only the shell writes it.</summary>
-    public const string WithdrawnFile = "deliveries-withdrawn.txt";
+    /// <summary>For the thread that asked, whose request went on.</summary>
+    public static string NotRecorded(string why) => $"your last request was carried out, but its delivery was not recorded: {why}";
 
-    /// <summary>The request was refused after all: what it said of deliveries does not count. Whether there was anything to withdraw.</summary>
-    public static bool Withdraw(JsonNode? payload, string profile)
+    static JsonObject? RecordOf(JsonNode? payload) => payload is JsonObject o ? o["deliveryRecord"] as JsonObject : null;
+
+    /// <summary>The record that the host decides by (reframe-host's delivery/book.rs). Only the shell writes it.</summary>
+    public const string RecordFile = "deliveries.jsonl";
+
+    /// <summary>Records what became of a request that changes deliveries (<c>deliveryRecord</c>: <c>{ owner, at, request, events }</c>), as
+    /// one line: its events once the thread is made or the message accepted, none when it was refused. Whether there was anything to record.</summary>
+    public static bool Settle(JsonNode? payload, string owner, bool accepted, string profile)
     {
-        if (payload is not JsonObject o || Text(o["deliveryRequest"]) is not { Length: > 0 and <= 100 } id || id.Any(char.IsWhiteSpace)) return false;
-        File.AppendAllText(Path.Combine(profile, WithdrawnFile), id + "\n");
+        if (RecordOf(payload) is not { } record || Text(record["owner"]) != owner) return false;
+        var line = record.DeepClone();
+        if (!accepted) line["events"] = new JsonArray();
+        // The host opens it now and then to see whether it can be written.
+        using var file = new FileStream(Path.Combine(profile, RecordFile), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
+        var cutOff = false;
+        if (file.Length > 0)
+        {
+            file.Seek(-1, SeekOrigin.End);
+            cutOff = file.ReadByte() != '\n';
+        }
+        file.Seek(0, SeekOrigin.End);
+        file.Write(System.Text.Encoding.UTF8.GetBytes($"{(cutOff ? "\n" : "")}{line.ToJsonString()}\n"));
         return true;
     }
 

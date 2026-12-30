@@ -1,7 +1,10 @@
 //! One delivery at a time (docs/one-delivery-spec.md): a thread that hands work out finishes, or parks, what it is
 //! delivering before it opens workers for the next. Checked in request_worker, open_thread and message_thread.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 
@@ -10,8 +13,8 @@ mod decide;
 #[cfg(test)]
 mod tests;
 
-use self::book::{append, key, Book};
-use self::decide::{decide, Ask, Refused};
+use self::book::{key, Book};
+use self::decide::{decide, Ask};
 use crate::audit::{field, is_manager, read_threads};
 use crate::stage::{issue_name, look, repository, Look};
 use crate::tasks::{now_ms, Tasks};
@@ -55,24 +58,21 @@ pub(crate) fn add_fields(tools: &mut [Value]) {
     }
 }
 
-/// A request that may go on: what the shell gets with it, and what is recorded once it was taken.
+/// A request that may go on: what the shell gets with it. The shell records the events once it has carried the request
+/// out, and nothing of a request that it refuses.
 #[derive(Debug, Default)]
 pub(crate) struct Checked {
     profile: PathBuf,
     owner: String,
+    now_ms: i64,
     delivers: Option<String>,
-    /// Its events carry this id, by which the shell withdraws them when it refuses the request after all.
-    request: String,
     events: Vec<Value>,
-    closed: Vec<Value>,
     lines: Vec<Value>,
     notes: Vec<String>,
-    /// The ids of the workers a message gives to `delivers`.
-    moved: Vec<String>,
 }
 
 impl Checked {
-    /// Posts the tool's request with the delivery and the lines the user is shown.
+    /// Posts the tool's request with the delivery, what changes and the lines the user is shown.
     pub fn send(&self, body: &[u8], post: Post<'_>) -> bool {
         let Ok(mut request) = serde_json::from_slice::<Value>(body) else {
             return post(body);
@@ -83,37 +83,54 @@ impl Checked {
         if !self.lines.is_empty() {
             request["deliveryLines"] = json!(self.lines);
         }
-        if !self.events.is_empty() {
-            request["deliveryRequest"] = json!(self.request);
+        if self.events.is_empty() {
+            return post(request.to_string().as_bytes());
         }
-        if !self.moved.is_empty() {
-            request["deliveryOf"] = json!(self.moved);
+        let id = request_id();
+        request["deliveryRecord"] =
+            json!({ "owner": self.owner, "at": self.now_ms, "request": id, "events": self.events });
+        let taken = post(request.to_string().as_bytes());
+        if taken {
+            pending().insert((self.profile.clone(), self.owner.clone()), (id, Instant::now()));
         }
-        post(request.to_string().as_bytes())
+        taken
     }
 
-    /// Records it, once the shell took the request, and says in the answer what there is to say.
-    pub fn record(&self, now_ms: i64) -> String {
-        let mut notes = self.notes.clone();
-        let mut events = self.stamped(&self.closed, now_ms);
-        events.extend(self.stamped(&self.events, now_ms).into_iter().map(|mut event| {
-            event["request"] = json!(self.request);
-            event
-        }));
-        if let Err(e) = append(&self.profile, &events) {
-            notes = vec![format!("The delivery was not recorded ({e}).")];
-        }
-        notes.iter().map(|note| format!("\n{note}")).collect()
+    /// What the tool's answer says of it.
+    pub fn notes(&self) -> String {
+        self.notes.iter().map(|note| format!("\n{note}")).collect()
     }
+}
 
-    fn stamped(&self, events: &[Value], now_ms: i64) -> Vec<Value> {
-        let stamp = |event: &Value| {
-            let mut event = event.clone();
-            event["owner"] = json!(self.owner);
-            event["at"] = json!(now_ms);
-            event
-        };
-        events.iter().map(stamp).collect()
+/// Each owner's last request that changes something (its id and when it was sent), until the record shows what became of
+/// it. A thread's tool server is one process, so it is all in here.
+type Pending = HashMap<(PathBuf, String), (String, Instant)>;
+
+fn pending() -> MutexGuard<'static, Pending> {
+    static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Mutex::default);
+    PENDING.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// How long a request waits for the one before it.
+const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 4_000 });
+/// After this a request holds nothing up any more: Reframe was stopped before it carried it out, and nothing changed.
+const HOLD: Duration = Duration::from_secs(60);
+
+/// The owner's record, once the shell has settled its last request: what it asks next depends on that.
+fn settled_book(profile: &Path, owner: &str) -> Result<std::io::Result<Book>, String> {
+    let last = pending().get(&(profile.to_path_buf(), owner.to_owned())).cloned();
+    let last = last.filter(|(_, sent)| sent.elapsed() < HOLD);
+    let begun = Instant::now();
+    loop {
+        let book = Book::open(profile, owner);
+        match (&last, &book) {
+            (Some((id, _)), Ok(known)) if !known.settled.contains(id) => {}
+            _ => return Ok(book),
+        }
+        if begun.elapsed() >= PATIENCE {
+            return Err("Reframe is still carrying out your last request, which changes your deliveries. Ask again in a moment.".into());
+        }
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -176,25 +193,16 @@ fn delivery_of<'a>(thread: &'a Value, book: &'a Book) -> Option<&'a str> {
     moved.or(thread["delivers"].as_str()).filter(|name| !name.is_empty())
 }
 
-/// `Its workers: "A" (busy), "B" (ended); 2 more are deleted or not listed yet.`
+/// `Its workers: "A" (busy), "B" (ended).`
 fn workers_of(id: &str, threads: &[Value], owner: &str, book: &Book) -> String {
     let own = mine(threads, owner).filter(|thread| delivery_of(thread, book).is_some_and(|name| key(name) == id));
-    let own: Vec<&Value> = own.collect();
-    let asked = book.workers.get(id).into_iter().flatten();
-    let away = asked.filter(|name| !own.iter().any(|thread| field(thread, "name") == *name));
-    let away = away.count();
     let listed: Vec<String> = own
-        .iter()
         .map(|thread| format!("\"{}\" ({})", field(thread, "name"), field(thread, "status")))
         .collect();
-    match (listed.is_empty(), away) {
-        (true, 0) => "It has no workers.".into(),
-        (true, away) => format!("Its workers ({away}) are deleted or not listed yet."),
-        (false, 0) => format!("Its workers: {}.", listed.join(", ")),
-        (false, away) => format!(
-            "Its workers: {}; {away} more deleted, renamed or not listed yet.",
-            listed.join(", ")
-        ),
+    if listed.is_empty() {
+        "None of its workers is listed.".into()
+    } else {
+        format!("Its workers: {}.", listed.join(", "))
     }
 }
 
@@ -224,7 +232,7 @@ fn check(
     let mut checked = Checked {
         profile: caller.profile.to_path_buf(),
         owner: caller.owner.to_owned(),
-        request: request_id(),
+        now_ms: caller.now_ms,
         ..Checked::default()
     };
     let (previous, beside) = (text(arguments, "previous"), text(arguments, "beside"));
@@ -254,20 +262,12 @@ fn check(
         beside,
     };
     let workers = |id: &str| workers_of(id, caller.threads, caller.owner, &book);
-    match decide(&book, &ask, &workers, issue, caller.now_ms) {
-        Ok(pass) => {
-            checked.events = pass.events;
-            checked.closed = pass.closed;
-            checked.lines = pass.lines;
-            checked.notes = pass.notes;
-            checked.delivers = Some(name);
-            Ok(checked)
-        }
-        Err(Refused { events, text }) => {
-            let _ = append(caller.profile, &checked.stamped(&events, caller.now_ms));
-            Err(text)
-        }
-    }
+    let pass = decide(&book, &ask, &workers, issue, caller.now_ms)?;
+    checked.events = pass.events;
+    checked.lines = pass.lines;
+    checked.notes = pass.notes;
+    checked.delivers = Some(name);
+    Ok(checked)
 }
 
 /// The lines of a request whose words on deliveries do not count: the user is still shown them.
@@ -284,12 +284,11 @@ fn not_used(arguments: &Value) -> Vec<Value> {
 const NEEDED: &str = "Give delivers: the delivery this work is part of (a stage, a bug fix or a release), as \
                       owner/repo#number, #number, or a short release name where there is no GitHub repository.";
 
-/// Checks a request_worker call of the thread `me` for the worker `name`.
+/// Checks a request_worker call of the thread `me`.
 pub(crate) fn worker(
     tasks: &Tasks,
     threads: &[Value],
     me: &Value,
-    name: &str,
     arguments: &Value,
     now_ms: i64,
 ) -> Result<Checked, String> {
@@ -308,41 +307,32 @@ pub(crate) fn worker(
         });
     }
     let given = text(arguments, "delivers").ok_or(NEEDED)?;
-    opening(&caller, me, name, arguments, given, &mut look)
+    opening(&caller, me, arguments, given, &mut look)
 }
 
-/// The check of a thread to be opened, which is noted as one of the delivery's workers.
+/// The check of a thread to be opened.
 fn opening(
     caller: &Caller<'_>,
     me: &Value,
-    name: &str,
     arguments: &Value,
     given: &str,
     issue: ReadIssue<'_>,
 ) -> Result<Checked, String> {
     let folder = text(arguments, "folder").unwrap_or(field(me, "folder"));
-    let book = Book::open(caller.profile, caller.owner);
-    let readable = book.is_ok();
-    let mut checked = check(caller, book, arguments, given, folder, issue)?;
-    if let (true, Some(delivers)) = (readable, &checked.delivers) {
-        checked
-            .events
-            .push(json!({ "event": "worker", "delivery": delivers, "worker": name }));
-    }
-    Ok(checked)
+    let book = settled_book(caller.profile, caller.owner)?;
+    check(caller, book, arguments, given, folder, issue)
 }
 
 fn refused(text: &str) -> Value {
     json!({ "content": [{ "type": "text", "text": text }], "isError": true })
 }
 
-/// Runs the tool with the checked request, and records it when Reframe took it.
-fn go_on(checked: &Checked, now_ms: i64, post: Post<'_>, run: impl FnOnce(Post<'_>) -> Value) -> Value {
+/// Runs the tool with the checked request.
+fn go_on(checked: &Checked, post: Post<'_>, run: impl FnOnce(Post<'_>) -> Value) -> Value {
     let mut result = run(&mut |body| checked.send(body, post));
     if result["isError"] != true {
-        let note = checked.record(now_ms);
         if let Some(Value::String(answer)) = result.pointer_mut("/content/0/text") {
-            answer.push_str(&note);
+            answer.push_str(&checked.notes());
         }
     }
     result
@@ -355,9 +345,7 @@ pub(crate) fn open_thread(
     post: Post<'_>,
     open: impl FnOnce(Post<'_>) -> Value,
 ) -> Value {
-    let (Some(tasks), Some(reason @ ("owner" | "service" | "reviewer")), Some(name)) =
-        (tasks, text(arguments, "reason"), text(arguments, "name"))
-    else {
+    let (Some(tasks), Some(reason @ ("owner" | "service" | "reviewer"))) = (tasks, text(arguments, "reason")) else {
         return open(post);
     };
     if reason == "reviewer" {
@@ -384,8 +372,8 @@ pub(crate) fn open_thread(
         threads: &threads,
         now_ms: now_ms(),
     };
-    match opening(&caller, me.unwrap_or(&Value::Null), name, arguments, given, &mut look) {
-        Ok(checked) => go_on(&checked, caller.now_ms, post, open),
+    match opening(&caller, me.unwrap_or(&Value::Null), arguments, given, &mut look) {
+        Ok(checked) => go_on(&checked, post, open),
         Err(text) => refused(&text),
     }
 }
@@ -468,7 +456,7 @@ pub(crate) fn message(
         return send(post);
     };
     match check_message(tasks, arguments, now_ms(), &mut look) {
-        Ok(checked) => go_on(&checked, now_ms(), post, send),
+        Ok(checked) => go_on(&checked, post, send),
         Err(text) => refused(&text),
     }
 }
@@ -496,7 +484,7 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
     if workers.is_empty() {
         return as_before("they are for a message to your own worker");
     }
-    let book = Book::open(profile, owner);
+    let book = settled_book(profile, owner).map_err(|text| format!("Not sent. {text}"))?;
     let empty = Book::default();
     let known = book.as_ref().unwrap_or(&empty);
     // One opened before there were deliveries has none, and works on.
@@ -531,9 +519,9 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
             }
         }
     };
-    let moves: Vec<(String, String, String)> = workers
+    let before: Vec<(String, String)> = workers
         .iter()
-        .map(|(thread, name)| (field(thread, "id").into(), field(thread, "name").into(), key(name)))
+        .map(|(thread, name)| (field(thread, "id").into(), key(name)))
         .collect();
     let caller = Caller {
         profile,
@@ -545,15 +533,10 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
     let mut checked = check(&caller, book, arguments, &delivers, folder, issue)
         .map_err(|text| format!("Not sent. {text}\nA closing word goes with expect_report: false."))?;
     let name = checked.delivers.clone().unwrap_or_default();
-    for (id, worker, before) in moves {
-        if before != key(&name) {
-            if readable {
-                checked
-                    .events
-                    .push(json!({ "event": "worker", "delivery": name, "worker": worker, "id": id }));
-            }
-            checked.moved.push(id);
-        }
+    if readable {
+        let moved = before.iter().filter(|(_, before)| *before != key(&name));
+        let moved = moved.map(|(id, _)| json!({ "event": "worker", "delivery": name, "id": id }));
+        checked.events.extend(moved);
     }
     Ok(checked)
 }
