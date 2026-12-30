@@ -52,7 +52,7 @@ sealed partial class ShellController
             {
                 var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, target.Id)) ?? State.Windows.FirstOrDefault();
                 if (window is null) { problems.Add($"\"{name}\": no window"); continue; }
-                if (Runs(target.Id) || LayoutActions.WindowHasSession(window, target.Id)) EndSession(window.Id, target.Id);
+                if (Runs(target.Id) || LayoutActions.WindowHasSession(window, target.Id)) EndSession(window.Id, target.Id, endedBy: askerId);
                 TaskLog($"close: {askerId} {action}: {target.Id}{(target.OpenedBy == askerId ? " (its own)" : "")}");
                 if (action is "archive" or "delete") (target.OpenedBy == askerId ? owned : asking).Add(target.Id);
             }

@@ -187,6 +187,7 @@ sealed partial class ShellController
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
+        TickWaiting(now);
         ShowHeldForUser();
         CheckHeldPrompts(now);
         AdoptRenames(now);
@@ -291,7 +292,7 @@ sealed partial class ShellController
             var why = $"no thread{(provider is null ? "" : $" on {provider}")} is named \"{name}\"";
             TaskLog($"wake: {askerId}: {why}");
             DeliveryRefused(hook);
-            if (Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: your message was not delivered: {why}]");
+            await TellSenderAsync(askerId, $"[Reframe: your message was not delivered: {why}]");
             return;
         }
         DeliveryAccepted(hook);
@@ -323,7 +324,7 @@ sealed partial class ShellController
             runs.Add(WakeRun(kept, resume));
             TaskLog($"wake: {askerId} {(resume ? "wakes" : "messages")} {target.Id}");
         }
-        if (notes.Count > 0 && Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: {string.Join(" ", notes)}]");
+        if (notes.Count > 0) await TellSenderAsync(askerId, $"[Reframe: {string.Join(" ", notes)}]");
         await Task.WhenAll(runs.Select(AdvanceAsync));
     }
 
@@ -384,8 +385,7 @@ sealed partial class ShellController
         {
             changed = true;
             TaskLog($"wake: held message for {message.TargetId} expired");
-            if (Runs(message.AskerId))
-                _ = TypeIntoAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
+            _ = TellSenderAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
         }
         var runs = new List<PendingRun>();
         foreach (var targetId in Held.Where(m => m.Wake || m.Continues || m.UnsureSince is not null || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
@@ -494,6 +494,7 @@ sealed partial class ShellController
                 if (run.Unsure is { } unsure) await SettleAsync(record, unsure);
                 return;
             }
+            if (CameBack(run)) return;
             // Paused from the top bar: it waits, not resumed nor typed into, until Continue (no time limit meanwhile).
             // Continue itself goes on, and takes what waited with it.
             if (record.PausedAt is not null && !run.Continues)
@@ -509,10 +510,7 @@ sealed partial class ShellController
             // waits without the busy thread's time limit until its provider can take requests again.
             if (SignInBlocks(record))
             {
-                var why = (record.Launch.Provider ?? "chatgpt") == "gemini"
-                    ? "Gemini is not signed in"
-                    : proxy.State == Core.ProxyState.Up ? "ChatGPT is not signed in" : "the proxy does not answer";
-                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {why}");
+                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {SignInWhy(record)}");
                 run.WaitedFor = "proxy";
                 run.WaitingSince = DateTimeOffset.Now;
                 if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
@@ -554,11 +552,9 @@ sealed partial class ShellController
                 if (!run.Superseded) SetPaused(record.Id, false, "Continue: its thread has ended", continued: true);
                 return;
             }
-            if (run.HoldIfEnded is { } again)
+            if (run.HoldIfEnded is not null)
             {
-                pendingRuns.Remove(task.Id);
-                // Its 14 days start again: it waited in the queue (perhaps paused) meanwhile.
-                Hold((again with { KeptSince = DateTimeOffset.Now.ToUnixTimeMilliseconds() }).With(null));
+                HoldAgain(run);
                 return;
             }
             if (run.ResumedAt is { } resumed)
@@ -656,8 +652,8 @@ sealed partial class ShellController
             TaskLog($"{task.Id}: {result}");
             if (!delivered) toasts?.Show(task.TargetThreadId, $"Could not wake: {task.Name}", result);
             // The sender is told too, so it can send again instead of waiting for an answer that cannot come.
-            if (!delivered && run.AskerId is { } asker && Runs(asker))
-                _ = TypeIntoAsync(asker, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]");
+            if (!delivered)
+                _ = TellSenderAsync(run.AskerId, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]");
             return;
         }
         if (task.IsWait)

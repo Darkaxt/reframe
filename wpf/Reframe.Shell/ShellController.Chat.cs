@@ -154,6 +154,7 @@ sealed partial class ShellController
         for (var again = false; ; again = true)
         {
             if (await typer.ReadyAsync(new SentText(text, images), images) is not { } no) return null;
+            LogScreen(sessionId, no.Screen);
             if (await LimitForChatAsync(sessionId, text) is { } limit) return limit;
             // The host says that the limit has ended: once more.
             if (no.Until is null || again) return $"Nothing was typed, as {no.Why}. Look in its terminal, then try again.";
@@ -219,6 +220,7 @@ sealed partial class ShellController
                 if (became == Delivery.Taken) return (SendOutcome.Written, "");
                 if (!view.Connected) return (SendOutcome.Uncertain, "The connection to the session broke while the message was sent.");
                 if (became == Delivery.Unsure) return (SendOutcome.Uncertain, "It was typed in, but the session's terminal did not show that it was sent. Look there before you send it again.");
+                LogScreen(sessionId, typer.Stood);
                 // Taken out, images and all.
                 var clean = await typer.TakeOutAsync();
                 if (clean) SeenEmpty(sessionId);

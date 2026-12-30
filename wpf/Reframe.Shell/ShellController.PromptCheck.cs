@@ -6,8 +6,6 @@ namespace Reframe.Shell;
 /// stands at something else, or because its provider's limit is reached, waits in the thread's queue.</summary>
 sealed partial class ShellController
 {
-    /// <summary>The threads seen at something else than their prompt: when last.</summary>
-    readonly Dictionary<string, DateTimeOffset> elsewhere = [];
     static readonly TimeSpan LookAgainAfter = TimeSpan.FromMinutes(1);
 
     /// <param name="unwanted">Why what it is for is not to be sent any more, or null (<see cref="SendCheck"/>).</param>
@@ -40,7 +38,7 @@ sealed partial class ShellController
         if (!Runs(sessionId)) return requeue ? Typed.No : Typed.Held;
         // Nothing is wrong with its client.
         return Limited(sessionId, sent.Text, requeue, theirs)
-            ?? (no.Unwanted ? Kept(sessionId, sent.Text, requeue, theirs, no.Why) : NotAtPrompt(sessionId, sent.Text, requeue, theirs, no.Why));
+            ?? (no.Unwanted ? Kept(sessionId, sent.Text, requeue, theirs, no.Why) : NotAtPrompt(sessionId, sent.Text, requeue, theirs, no));
     }
 
     /// <summary>Keeps in mind that the menu of a reached limit was seen on the thread's screen, until its provider takes requests again.</summary>
@@ -72,16 +70,11 @@ sealed partial class ShellController
         return Kept(sessionId, text, requeue, theirs, $"its provider's limit is reached until {until.LocalDateTime:HH:mm}");
     }
 
-    Typed NotAtPrompt(string sessionId, string text, bool requeue, bool theirs, string why)
+    Typed NotAtPrompt(string sessionId, string text, bool requeue, bool theirs, NotNow no)
     {
         if (!Runs(sessionId)) return requeue ? Typed.No : Typed.Held;
-        if (!elsewhere.ContainsKey(sessionId))
-        {
-            TaskLog($"typing into {sessionId} waits: {why}");
-            if (text != Starting) toasts?.Show(sessionId, $"A message waits: {State.Sessions.GetValueOrDefault(sessionId)?.Name ?? "thread"}", $"It is not typed in, as {why}. Look in its terminal.");
-        }
-        elsewhere[sessionId] = DateTimeOffset.Now;
-        return Kept(sessionId, text, requeue, theirs, why);
+        StandsElsewhere(sessionId, text, no, DateTimeOffset.Now);
+        return Kept(sessionId, text, requeue, theirs, no.Why);
     }
 
     /// <summary>Not typed in now: it waits (<see cref="TypeInAsync"/> queues it, or the caller has it), but for what is no use later.</summary>
@@ -116,7 +109,7 @@ sealed partial class ShellController
         TaskLog($"typing into {sessionId}: the text ({text.Length} characters) {(typer.Refused is { } why ? $"may not go now ({why.Why})" : entered ? "stayed in the prompt after 4 Enters" : "was not seen in the prompt, so no Enter")}; {(clean ? "the prompt is empty again" : "it may still stand there")}");
         if (!clean && broke && typer.Sent is { Own: true, Entered: false } left) leftBehind[sessionId] = left;
         else if (!clean && Runs(sessionId)) InputGuard.Restore(sessionId);
-        return NotTyped(sessionId, sent, requeue, theirs, typer.Refused ?? new NotNow(entered ? "its client does not take what is sent" : "its prompt did not take the text"));
+        return NotTyped(sessionId, sent, requeue, theirs, typer.Refused ?? new NotNow(entered ? "its client does not take what is sent" : "its prompt did not take the text", Screen: typer.Stood));
     }
 
     /// <summary>Whether a queued run waits for its thread's limit or its screen.</summary>
@@ -135,7 +128,7 @@ sealed partial class ShellController
             Finish(run, false, "its client did not stand at its prompt for 12 hours");
             return true;
         }
-        return DateTimeOffset.Now - seen < LookAgainAfter;
+        return DateTimeOffset.Now - seen.Seen < LookAgainAfter;
     }
 
     /// <summary>The thread's client ended, or the thread was closed (a client Reframe starts again is neither).</summary>

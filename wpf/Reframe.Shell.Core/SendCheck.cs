@@ -3,7 +3,8 @@ namespace Reframe.Shell.Core;
 /// <summary>Why nothing may go in now.</summary>
 /// <param name="Until">Its provider's limit is reached, and takes requests again then.</param>
 /// <param name="Unwanted">What was to be sent is not to be sent any more, or not now: nothing is wrong with the client.</param>
-public sealed record NotNow(string Why, DateTimeOffset? Until = null, bool Unwanted = false);
+/// <param name="Screen">What the client shows, when that is something else than its prompt or not known.</param>
+public sealed record NotNow(string Why, DateTimeOffset? Until = null, bool Unwanted = false, ClientScreen.Stand? Screen = null);
 
 /// <summary>The one question right before each key that sends, a paste and every Enter: asked after the last look at the screen, with no wait between
 /// it and the key (<see cref="PromptTyper"/>). All of it can change while a text is read in or an Enter is waited for: the limit (#941), the

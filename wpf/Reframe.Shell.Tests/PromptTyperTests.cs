@@ -172,6 +172,8 @@ public partial class PromptTyperTests
         /// <summary>The menu of a reached limit, another menu below the prompt, a dialog in its place, a screen that cannot be read.</summary>
         public bool Menu, Update, Dialog, Blind;
         public bool Deaf, Stuck;
+        /// <summary>The survey of Gemini's client, which a paste dismisses, unless it stays; what else is pressed there rates.</summary>
+        public bool Survey, SurveyStays;
         /// <summary>Looks until a paste is drawn.</summary>
         public int Late;
         /// <summary>What happens with the paste, and with each Enter instead of its being taken.</summary>
@@ -210,6 +212,7 @@ public partial class PromptTyperTests
             }
             else if (data == "\r")
             {
+                if (Survey) Elsewhere++;
                 if (OnEnter is not null) OnEnter(this);
                 else Take();
             }
@@ -219,6 +222,7 @@ public partial class PromptTyperTests
                 coming = Draws(data.Replace("\u001b[200~", "").Replace("\u001b[201~", "").Replace("\r", "\r\n  "));
                 if (OnPaste is not null) (Prompt, coming) = (coming, null);
                 OnPaste?.Invoke(this);
+                Survey &= SurveyStays;
             }
             return Task.CompletedTask;
         }
@@ -236,7 +240,7 @@ public partial class PromptTyperTests
             OnLook?.Invoke(this);
             if (Blind) return Task.FromResult<(string, int)?>(null);
             var other = "  ❯ Update now\r\n    Later\r\n  Enter to confirm · Esc to cancel\r\n";
-            var screen = Dialog ? "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No" : gemini ? Gemini(Prompt, Menu ? LimitMenu : Update ? other : "")
+            var screen = Dialog ? "Do you want to proceed?\r\n❯ 1. Yes\r\n  2. No" : gemini ? Gemini(Prompt, Menu ? LimitMenu : Update ? other : Survey ? SurveyBelow : "")
                 : Menu ? ClaudeLimit : Claude(Prompt, Update ? other : "");
             return Task.FromResult<(string, int)?>((screen, 50));
         }

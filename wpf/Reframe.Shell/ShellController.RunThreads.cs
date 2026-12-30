@@ -68,7 +68,7 @@ sealed partial class ShellController
         {
             runThreadsDeleted[id] = DateTimeOffset.Now;
             runThreadsKept.Remove(id);
-            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id);
+            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id, endedBy: "reframe");
             TaskLog($"deleting {id}: its scheduled run is over");
             if (State.Sessions.TryGetValue(id, out var run) && run.Launch.Provider != "gemini" && WslPaths.Parse(run.Cwd, WslShare) is null) folders[id] = run.Cwd;
         }
@@ -76,10 +76,12 @@ sealed partial class ShellController
         TellUndeleted(done, results);
         foreach (var id in done.Where(id => !State.Sessions.ContainsKey(id)))
         {
-            if (HeldMessages.TakeFor(Held, id).Count is > 0 and var dropped)
+            if (HeldMessages.TakeFor(Held, id) is { Count: > 0 } dropped)
             {
                 SaveHeld();
-                TaskLog($"wake: {dropped} held message(s) for the finished run thread {id} dropped");
+                foreach (var message in dropped)
+                    _ = TellSenderAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: its scheduled run is over, and the thread was deleted.]");
+                TaskLog($"wake: {dropped.Count} held message(s) for the finished run thread {id} dropped");
             }
             // A durable cron job it made (a watchdog) would outlive it and fire in the folder's other threads.
             if (folders.TryGetValue(id, out var cwd) && File.Exists(Path.Combine(cwd, ".claude", "scheduled_tasks.json"))) RemoveOrphanCronJobs(cwd, id);

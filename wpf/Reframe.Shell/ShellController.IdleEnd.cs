@@ -94,15 +94,16 @@ sealed partial class ShellController
     }
 
     /// <summary>Why the thread's client must be left alone now; null when it is idle and nobody uses it. <paramref name="promptAside"/>:
-    /// whatever its prompt holds, which the caller looks at itself.</summary>
-    string? InUse(string id, SessionRecord record, bool promptAside = false) =>
+    /// whatever its prompt holds, which the caller looks at itself. <paramref name="waitingAside"/>: also when messages wait for it that are not
+    /// being typed in now, or its tile has the focus.</summary>
+    string? InUse(string id, SessionRecord record, bool promptAside = false, bool waitingAside = false) =>
         StatusOf(id) is var status && status != "idle" ? status
         : startsPending.Contains(id) || AwaitsFirstPrompt(id) ? "starting"
         : InputGuard.UserOwns(id) && !(promptAside && InputGuard.HasUnsent(id)) || Drafts.Holds(id) ? "the user writes in it"
         // Being typed in right now (a goal, a model change, a broadcast), or waiting for its turn to be.
-        : InputGuard.Queued(id) || JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
+        : InputGuard.Queued(id) || JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id && (r.Busy || !waitingAside)) ? "a message is going in"
         : HistoryBusy.Contains(record.ClaudeSessionId) ? "its history is being moved"
-        : windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
+        : !waitingAside && windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
         : null;
 
     /// <summary>Idle, but something is still to come that only a running thread gets: its wake-up, the end of what it waits for, the Continue after a

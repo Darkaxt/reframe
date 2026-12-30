@@ -189,7 +189,7 @@ sealed partial class ShellController
         if (run.Continues) PauseChanged(task.TargetThreadId);
         TaskLog($"{task.Id}: {Result}");
         toasts?.Show(task.TargetThreadId, $"Did it arrive? {task.Name}", "A message was typed in, but the thread did not show that it took it. Look in its conversation.");
-        if (run.AskerId is { Length: > 0 } asker && Runs(asker)) _ = TypeIntoAsync(asker, UnsureDelivery.NotKnown(task.Name));
+        _ = TellSenderAsync(run.AskerId, UnsureDelivery.NotKnown(task.Name));
         if (run.Wake is not null) return;
         if (task.IsWait)
         {
