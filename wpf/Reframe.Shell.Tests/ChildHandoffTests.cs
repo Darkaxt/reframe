@@ -9,7 +9,8 @@ public class ChildHandoffTests
     static ChildHandoff.Step Ask(bool live = true, bool parent = true, bool stops = false, bool paused = false, string? signedOut = null, DateTimeOffset? limited = null) =>
         ChildHandoff.Ask(live, parent, stops, paused, signedOut, limited).Next;
 
-    /// <summary>The start could not be written, or the host could not start the process: not told as started (#1025).</summary>
+    /// <summary>The start could not be written, or the host could not start the process: not told as started (#1025). Nor while the host has not said that
+    /// it runs, on an open connection too; it is not given again for that (#1026).</summary>
     [Theory]
     [InlineData(false, null, false, false)]
     [InlineData(false, false, false, false)]
@@ -23,7 +24,13 @@ public class ChildHandoffTests
     {
         var told = ChildHandoff.Started(sent, runs, open);
         Assert.Equal(given, told.Given);
-        Assert.Equal(given && (runs == true || open), told.Result == "started a new thread");
+        var confirmed = given && runs == true;
+        Assert.Equal((confirmed, confirmed), (told.Confirmed, told.Result == "started a new thread"));
+        Assert.Equal(given && !confirmed, told.Result.Contains("was sent, but it is not confirmed"));
+        var notice = ThreadLimits.NotConfirmed(worker: true, "Worker", told.Result);
+        Assert.Contains("read_thread before you open another", notice);
+        Assert.DoesNotContain("did not start", notice);
+        Assert.DoesNotContain("not got its prompt", notice);
         if (!sent) Assert.Equal("the connection to the host broke as its thread was started", told.Result);
     }
 

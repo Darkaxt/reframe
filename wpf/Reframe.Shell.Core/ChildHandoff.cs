@@ -22,15 +22,16 @@ public readonly record struct ChildHandoff(ChildHandoff.Step Next, string Why = 
         : limited is { } until ? new(Step.Wait, $"its provider takes nothing before {until.LocalDateTime:ddd HH:mm}")
         : new(Step.Go);
 
-    /// <summary>What its task is told once the start was handed to the connection (#1025). Whatever it is, the run is not given a second time.</summary>
+    /// <summary>What its task is told once the start was handed to the connection (#1025). Whatever it is, the run is not given a second time. Confirmed
+    /// only by the host's word that its process runs: without it the start was sent, and that is all that is known (#1026).</summary>
     /// <param name="sent">The connection took it.</param>
     /// <param name="runs">What the host said of its process; null: nothing yet.</param>
     /// <param name="open">The host can still tell.</param>
-    public static (bool Given, string Result) Started(bool sent, bool? runs, bool open) =>
-        !sent ? (false, "the connection to the host broke as its thread was started")
-        : runs == false ? (false, "the host could not start its thread's process")
-        : runs is null && !open ? (true, "its thread's start was sent, but the connection to the host broke before the host told whether it runs")
-        : (true, "started a new thread");
+    public static (bool Given, bool Confirmed, string Result) Started(bool sent, bool? runs, bool open) =>
+        !sent ? (false, false, "the connection to the host broke as its thread was started")
+        : runs == false ? (false, false, "the host could not start its thread's process")
+        : runs == true ? (true, true, "started a new thread")
+        : (true, false, $"its thread's start was sent, but it is not confirmed: {(open ? "the host has not told whether it runs" : "the connection to the host broke before the host told whether it runs")}");
 
     /// <summary>For a run whose thread was on its way as Reframe stopped.</summary>
     public const string Stopped = "its thread was being started as Reframe stopped";

@@ -106,7 +106,7 @@ sealed partial class ShellController
         }
         // The new thread's run (its clock pulses until it is done).
         if (error is null && State.Sessions.ContainsKey(made)) taskActive[made] = new TaskActivity(DateTimeOffset.Now);
-        var (given, result) = ChildHandoff.Started(error is null, error is null ? await ProcessRunsAsync(made, wait) : false, Connection is { IsOpen: true });
+        var (given, _, result) = ChildHandoff.Started(error is null, error is null ? await ProcessRunsAsync(made, wait) : false, Connection is { IsOpen: true });
         if (!given) EndTaskActivity(made);
         // Accounted by a stop of Reframe, or dropped with its task, meanwhile.
         if (pendingRuns.GetValueOrDefault(task.Id) == run) Finish(run, given, result);

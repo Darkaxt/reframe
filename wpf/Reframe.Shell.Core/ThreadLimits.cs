@@ -41,6 +41,10 @@ public static class ThreadLimits
     public static string NotStarted(bool worker, string? name, string why) =>
         $"[Reframe: {(worker ? "request_worker" : "open_thread")}: \"{name}\" was made, but it did not start: {why}. It has not got its prompt. Reframe does not start it again by itself.]";
 
+    /// <summary>For the thread that asked for it: its start was sent, and it is not known whether it runs (#1026).</summary>
+    public static string NotConfirmed(bool worker, string? name, string why) =>
+        $"[Reframe: {(worker ? "request_worker" : "open_thread")}: \"{name}\" was made, but {why}. It may run and have its prompt: look at it with read_thread before you open another.]";
+
     /// <summary>Why <paramref name="parentId"/> may not have another worker now (request_worker), or null: at most
     /// <see cref="MaxWorkers"/> of those listed under it work at a time, with <paramref name="starting"/> (ids) still being
     /// opened, each counted once also when it runs already. One that has stopped and waits for review does not count.</summary>

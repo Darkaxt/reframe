@@ -29,12 +29,14 @@ sealed partial class ShellController
         return wait.Task.IsCompletedSuccessfully ? wait.Task.Result : null;
     }
 
-    /// <summary>The thread that asked for a new one is told when that does not start; its first turn is watched otherwise.</summary>
+    /// <summary>The thread that asked for a new one is told when that does not start, or when it is not known whether it did; its first turn is watched
+    /// otherwise.</summary>
     async Task TellIfNotStartedAsync(string openerId, NewSessionRequest request, string id, TaskCompletionSource<bool> wait, bool sent)
     {
-        var (given, why) = ChildHandoff.Started(sent, sent ? await ProcessRunsAsync(id, wait) : false, Connection is { IsOpen: true });
-        if (given || !State.Sessions.ContainsKey(openerId)) return;
-        System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} did not start: {why}");
-        await TypeIntoAsync(openerId, ThreadLimits.NotStarted(request.Role == "worker", request.Name, why));
+        var (given, confirmed, why) = ChildHandoff.Started(sent, sent ? await ProcessRunsAsync(id, wait) : false, Connection is { IsOpen: true });
+        if (confirmed || !State.Sessions.ContainsKey(openerId)) return;
+        System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} {(given ? "is not known to run" : "did not start")}: {why}");
+        var worker = request.Role == "worker";
+        await TypeIntoAsync(openerId, given ? ThreadLimits.NotConfirmed(worker, request.Name, why) : ThreadLimits.NotStarted(worker, request.Name, why));
     }
 }
