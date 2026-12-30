@@ -24,12 +24,13 @@ One pure function in the core gives a thread's pause display from what is record
   it. The status icon of a paused or continuing thread is pause bars in a circle, unlike the plain bars of background work, in the text colour; a thread that
   asks something keeps its question mark, one that still works its play sign, one in error its exclamation mark. Tooltip and screen reader name say the text.
 - **P2 Tile and chat view.** The tile's header shows the same icon and text, in terminal and chat view, in the grid, in tabs and full size, and the icon in
-  the strip of collapsed threads. The chat view has a card above the message box while the thread is pausing, paused or continuing: the text, "Messages and
+  the strip of collapsed threads. In a narrow header the buttons keep their places first; the text is cut, then only its sign is left. The chat view has a card above the message box while the thread is pausing, paused or continuing: the text, "Messages and
   task runs for it wait until it continues. What you send yourself continues it.", and a button "Continue" that does for this thread what the top bar's
   button does. The strip of threads at work says how many of the threads below are paused (`· 3 paused`), as they drop out of it.
 - **P3 Top bar.** Beside the Pause and Continue buttons, only while there is something to say: `31 paused`, `31 paused · 4 still at work` while some are pausing,
   `12 of 31 continued` while Continue is being typed in, `31 continued` for 2 minutes after the last. The tooltip lists the names by state. Where the whole text
-  has no room it is a sign and the number, the whole text in the tooltip. It counts all threads, whatever
+  has no room it is a sign and the number; where that has none either, a dot on the Pause or Continue button, which takes no room, with counts and names in its
+  tooltip. It never lies over another button. It counts all threads, whatever
   "All" or "This" says, and in every window. It is worked out from the threads' states, so it is right after a restart too; only the counts of a Continue in progress are lost by one.
 - **P4 Every end of a pause** changes all places at once: Continue, the user's own prompt (no "Resumed" then, as he sees his own prompt), a new Pause while Continue waits (back to
   Paused), an ended thread (it stays paused until Continue, and shows it), a restart of Reframe.
@@ -47,6 +48,8 @@ One pure function in the core gives a thread's pause display from what is record
 | Chat view: card, strip of threads at work | P2 |
 | Top bar of every window | P3 |
 | `list_threads`, `threads.json` | P5 |
+| What another thread is told of a thread's status: `read_thread`, the notice that it stopped, several threads of one name, the workers in a refused delivery, the answer of `message_thread` | the pause stands beside the status |
+| Notices why a turn ended in an error, or why a thread was not moved | Not applicable: they tell a cause, not how the thread stands |
 | Properties of a thread | its state names the pause too |
 | Overview and Stages pages, tray menu, thread pickers | Not applicable: they show names or counts, no thread's status |
 | Notifications | Not applicable: he pressed the button himself, and every thread at once would flood him |
@@ -55,7 +58,8 @@ One pure function in the core gives a thread's pause display from what is record
 ## Checked by
 
 - The function: each state, the day in the text, the 2 minutes, and which one wins; the counts of the top bar.
-- The shell: each end of a pause in P4 changes what is shown.
+- The shell: each end of a pause in P4 changes what is shown; the real header at 250, 400 and 640 and the real toolbar at 1280, 1240 and 640 keep every button free;
+  the timer stops with the last paused thread, also when it is archived.
 - CI's pictures of a row, tile, chat card and top bar in every state, looked at before the audit (Reframe has one theme, the dark one).
 - In the installed version: one Pause and one Continue of a disposable thread with the scope "This".
 
