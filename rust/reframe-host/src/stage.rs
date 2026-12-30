@@ -8,6 +8,7 @@ mod checkpoint;
 mod facts;
 mod github;
 mod guard;
+mod look;
 mod recall;
 mod record;
 mod reminder;
@@ -18,6 +19,7 @@ mod tests;
 mod update;
 
 pub(crate) use checkpoint::latest as latest_agy_checkpoint;
+pub(crate) use look::{issue_name, look, repository, Look};
 pub(crate) use recall::Recall;
 
 use std::collections::{BTreeMap, HashMap};

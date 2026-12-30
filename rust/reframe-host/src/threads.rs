@@ -142,7 +142,7 @@ fn session_of(url: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) -> bool) -> Option<Value> {
+pub(crate) fn answer(message: &Value, tasks: Option<&Tasks>, post: &mut dyn FnMut(&[u8]) -> bool) -> Option<Value> {
     answer_with_pending(message, tasks, &mut Vec::new(), post)
 }
 
@@ -173,7 +173,10 @@ fn answer_with_pending(
             json!({ "tools": tool_list(tasks) })
         }
         "tools/call" if message["params"]["name"] == "open_thread" => {
-            call(&message["params"]["arguments"], catalog(tasks).as_ref(), post)
+            let arguments = &message["params"]["arguments"];
+            crate::delivery::open_thread(tasks, arguments, post, |post| {
+                call(arguments, catalog(tasks).as_ref(), post)
+            })
         }
         "tools/call" if message["params"]["name"] == "request_worker" => match tasks {
             Some(tasks) => match crate::worker::call(
@@ -190,7 +193,8 @@ fn answer_with_pending(
         },
         "tools/call" if message["params"]["name"] == "message_thread" => {
             let arguments = &message["params"]["arguments"];
-            let mut result = wake(arguments, arguments["wake"].as_bool().unwrap_or(false), post);
+            let resume = arguments["wake"].as_bool().unwrap_or(false);
+            let mut result = crate::delivery::message(tasks, arguments, post, |post| wake(arguments, resume, post));
             // A verdict line in a message Reframe took goes in the audit ledger (request_audit), and the answer says so.
             if let (Some(tasks), Some(text), false) = (tasks, arguments["message"].as_str(), result["isError"] == true)
             {
@@ -202,7 +206,10 @@ fn answer_with_pending(
             }
             result
         }
-        "tools/call" if message["params"]["name"] == "wake_thread" => wake(&message["params"]["arguments"], true, post),
+        "tools/call" if message["params"]["name"] == "wake_thread" => {
+            let arguments = &message["params"]["arguments"];
+            crate::delivery::message(tasks, arguments, post, |post| wake(arguments, true, post))
+        }
         "tools/call" if message["params"]["name"] == "read_thread" => read(&message["params"]["arguments"], post),
         "tools/call" if message["params"]["name"] == "close_thread" => close(&message["params"]["arguments"], post),
         "tools/call" if message["params"]["name"] == "move_thread" => {
@@ -293,6 +300,7 @@ fn tool_list(tasks: Option<&Tasks>) -> Vec<Value> {
         tools.push(crate::stage::tool());
         tools.push(crate::thread_facts::tool());
         tools.extend(tasks::tools());
+        crate::delivery::add_fields(&mut tools);
     }
     tools
 }
@@ -591,20 +599,17 @@ fn message_tool() -> Value {
     })
 }
 
+/// It takes what message_thread takes, but for `wake`.
 fn wake_tool() -> Value {
-    json!({
-        "name": "wake_thread",
-        "description": "The same as message_thread with wake: true (its older name): an ended thread is resumed to get \
-            the message.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "description": "The name of the thread to wake, as Reframe shows it." },
-                "message": { "type": "string", "description": "What it should do or know: stand-alone, as it does not know why you write." },
-            },
-            "required": ["name", "message"],
-        },
-    })
+    let mut tool = message_tool();
+    tool["name"] = json!("wake_thread");
+    tool["description"] = json!(
+        "The same as message_thread with wake: true (its older name): an ended thread is resumed to get the message."
+    );
+    if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
+        properties.remove("wake");
+    }
+    tool
 }
 
 fn read_tool() -> Value {

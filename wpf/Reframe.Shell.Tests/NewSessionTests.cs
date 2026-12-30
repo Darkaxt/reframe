@@ -366,4 +366,21 @@ public class NewSessionTests
             new ListItem { Kind = ListItemKind.App, Id = "plain", ClaudeSessionId = "cp", Cwd = @"D:\p" }), "recents", 100);
         Assert.DoesNotContain("\n\n", withoutWhy.Tooltip);
     }
+
+    [Fact]
+    public void A_workers_delivery_goes_from_the_request_through_the_state_to_its_row()
+    {
+        var preferences = new Preferences();
+        var opener = new SessionRecord { Id = "m1", Cwd = @"D:\p", Name = "Reframe", Launch = new LaunchOptions { Provider = "anthropic" } };
+        var request = NewSession.OpenedBy(JsonNode.Parse("""{ "name": "W", "prompt": "do it", "provider": "gemini", "role": "worker", "why": "Gemini: 95% left", "delivers": "o/r#12" }"""), opener, preferences)!;
+        var state = AppState.CreateDefault();
+        state.Sessions["w1"] = NewSession.CreateRecord(request, preferences, "w1", "cw1", 100);
+        state.Sessions["old"] = new SessionRecord { Id = "old", ClaudeSessionId = "co", Cwd = @"D:\p", Launch = new LaunchOptions { Provider = "anthropic" } };
+        var parsed = StateParser.Parse(StateJson.ToText(state)).State!;
+        Assert.Equal(("o/r#12", null), (parsed.Sessions["w1"].Delivers, parsed.Sessions["old"].Delivers));
+
+        var row = SidebarView.Row(new SidebarChat("k1", new ListItemRef(ListItemKind.App, "w1"), "W", @"D:\p", "gemini", false, 0, "busy",
+            new ListItem { Kind = ListItemKind.App, Id = "w1", ClaudeSessionId = "cw1", Cwd = @"D:\p", Why = "Gemini: 95% left", Delivers = parsed.Sessions["w1"].Delivers }), "recents", 100);
+        Assert.Contains("Gemini: 95% left\nDelivers: o/r#12\n", row.Tooltip);
+    }
 }

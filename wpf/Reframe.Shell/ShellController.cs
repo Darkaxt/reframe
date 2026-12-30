@@ -763,6 +763,7 @@ sealed partial class ShellController
             return;
         }
         if (OpenPageFromToast(sessionId)) return;
+        sessionId = Deliveries.ThreadOfToast(sessionId);
         var owner = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId));
         if (owner is null || !windows.TryGetValue(owner.Id, out var window))
         {

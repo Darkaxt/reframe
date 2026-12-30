@@ -19,6 +19,7 @@ mod cli_request;
 mod commits;
 mod cron;
 mod deleteguard;
+mod delivery;
 mod files;
 mod hooks;
 mod host;

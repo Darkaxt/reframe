@@ -343,13 +343,17 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
         dir: dir.join("tasks"),
         session_id: "w_self".into(),
     };
+    // Their delivery is open: no shell is here to record it with the first of them.
+    let open =
+        json!({ "owner": "m1", "at": now_ms, "request": "0", "events": [{ "event": "opened", "delivery": "1.0" }] });
+    std::fs::write(dir.join("deliveries.jsonl"), format!("{open}\n")).unwrap();
     let mut pending = Vec::new();
     let mut posts: Vec<Value> = Vec::new();
 
     // A worker cannot open a worker.
     let err = request(
         &worker_caller,
-        &json!({ "name": "Sub", "brief_file": brief.to_str().unwrap() }),
+        &json!({ "name": "Sub", "brief_file": brief.to_str().unwrap(), "delivers": "1.0" }),
         None,
         &mut pending,
         &mut healthy_quota.clone(),
@@ -362,7 +366,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     // Provider without reason is refused (R2).
     let err = request(
         &manager,
-        &json!({ "name": "W1", "brief_file": brief.to_str().unwrap(), "provider": "openai" }),
+        &json!({ "name": "W1", "brief_file": brief.to_str().unwrap(), "delivers": "1.0", "provider": "openai" }),
         None,
         &mut pending,
         &mut healthy_quota.clone(),
@@ -375,7 +379,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     // Unreadable quota -> error asking for provider + reason (R4).
     let err = request(
         &manager,
-        &json!({ "name": "W1", "brief_file": brief.to_str().unwrap() }),
+        &json!({ "name": "W1", "brief_file": brief.to_str().unwrap(), "delivers": "1.0" }),
         None,
         &mut pending,
         &mut || Err("store failed".into()),
@@ -389,7 +393,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     // Given effort "medium" is used as it is; provider picks gemini (0 working vs 1 on claude).
     let reply = request(
         &manager,
-        &json!({ "name": "W2", "brief_file": brief.to_str().unwrap(), "reasoning_effort": "medium" }),
+        &json!({ "name": "W2", "brief_file": brief.to_str().unwrap(), "delivers": "1.0", "reasoning_effort": "medium" }),
         None,
         &mut pending,
         &mut healthy_quota.clone(),
@@ -408,14 +412,18 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     assert_eq!(posts[0]["why"], "Gemini: 95% left, resets in 19 h");
     let prompt = posts[0]["prompt"].as_str().unwrap();
     assert!(
-        prompt.contains("Workers open nothing") && prompt.contains("Do the bounded task."),
+        prompt.contains("Workers open nothing")
+            && prompt.contains(
+                "Fix only what the task names. Report any other fault you find with file, line and how it fails, and leave it alone."
+            )
+            && prompt.contains("Do the bounded task."),
         "{prompt}"
     );
 
     // Opening a 3rd worker within 60s counts the pending W2 (on gemini) + w_self (on claude) -> tie 1 vs 1 -> picks gemini.
     let reply3 = request(
         &manager,
-        &json!({ "name": "W3", "brief_file": brief.to_str().unwrap() }),
+        &json!({ "name": "W3", "brief_file": brief.to_str().unwrap(), "delivers": "1.0" }),
         None,
         &mut pending,
         &mut healthy_quota.clone(),
@@ -438,7 +446,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     ]));
     let err4 = request(
         &manager,
-        &json!({ "name": "W4", "brief_file": brief.to_str().unwrap() }),
+        &json!({ "name": "W4", "brief_file": brief.to_str().unwrap(), "delivers": "1.0" }),
         None,
         &mut pending,
         &mut healthy_quota.clone(),
@@ -460,7 +468,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     std::fs::write(&brief, "Fix this: \u{1b}[31merror\u{1b}[0m").unwrap();
     let reply_img = request(
         &manager,
-        &json!({ "name": "Img", "brief_file": brief.to_str().unwrap(), "provider": "openai", "reason": "image" }),
+        &json!({ "name": "Img", "brief_file": brief.to_str().unwrap(), "delivers": "1.0", "provider": "openai", "reason": "image" }),
         None,
         &mut pending,
         &mut || panic!("quota should not be read for explicit exception"),
@@ -487,7 +495,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     ]));
     request(
         &worker_caller,
-        &json!({ "name": "Own", "brief_file": brief.to_str().unwrap() }),
+        &json!({ "name": "Own", "brief_file": brief.to_str().unwrap(), "delivers": "1.0" }),
         None,
         &mut Vec::new(),
         &mut healthy_quota.clone(),

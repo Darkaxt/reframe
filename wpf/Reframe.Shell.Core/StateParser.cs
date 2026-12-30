@@ -225,6 +225,7 @@ public static class StateParser
         s.PausedAt = o.OptNum("pausedAt");
         s.Role = o.IfText("role", StateValues.ThreadRoles);
         s.Why = o.IfText("why");
+        s.Delivers = o.IfText("delivers");
         o.KeepExtra(s);
         return s;
     }

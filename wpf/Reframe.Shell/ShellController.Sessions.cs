@@ -283,6 +283,7 @@ sealed partial class ShellController
             || NewSession.OpenedBy(hook["payload"], opener, State.Preferences) is not { } request)
         {
             System.Diagnostics.Trace.WriteLine($"threads: an open_thread request of {openerId} is not one reframe can open");
+            DeliveryRefused(hook);
             return;
         }
         // A model the subscription does not offer is not opened: agy would run its default instead, silently. The thread
@@ -291,6 +292,7 @@ sealed partial class ShellController
         if (ModelCatalog.Refusal(ModelCatalog.Current, request.Provider, asked) is { } refusal)
         {
             System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} not opened: {refusal}");
+            DeliveryRefused(hook);
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {refusal}]");
             return;
         }
@@ -298,6 +300,7 @@ sealed partial class ShellController
         if (ThreadLimits.Refusal(openerId, State.Sessions, Runs) is { } limit)
         {
             System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} not opened: {limit}");
+            DeliveryRefused(hook);
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {limit}.]");
             return;
         }
@@ -311,6 +314,7 @@ sealed partial class ShellController
                 [.. startingWorkers.Where(s => s.Value == openerId).Select(s => s.Key)]) is { } full)
         {
             System.Diagnostics.Trace.WriteLine($"threads: worker \"{request.Name}\" for {openerId} not opened: {full}");
+            DeliveryRefused(hook);
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: request_worker: \"{request.Name}\" was not opened: {full}.]");
             return;
         }
@@ -349,8 +353,11 @@ sealed partial class ShellController
                 wait = AwaitSpawn(id);
                 // A quit waits a little for its start.
                 writesBeforeEnter++;
+                // Its delivery stands from here on, whether its start is confirmed or not.
+                DeliveryAccepted(hook);
                 return true;
             });
+            if (wait is null) DeliveryRefused(hook);
             if (wait is { } started) _ = TellIfNotStartedAsync(openerId, request, id, started, sent: error != NotStartedError);
             // Nothing is there that could tell it.
             else if (!Quitting && State.Sessions.ContainsKey(openerId)) await TypeIntoAsync(openerId, ThreadLimits.NotOpened(request.Role == "worker", request.Name, error switch

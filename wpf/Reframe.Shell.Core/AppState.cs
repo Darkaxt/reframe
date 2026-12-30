@@ -152,6 +152,8 @@ public sealed class SessionRecord : StateObject
     public string? Role { get; set; }
     /// <summary>Why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
     public string? Why { get; set; }
+    /// <summary>The delivery its work is part of (e.g. "owner/repo#12"), as its opener named it (<see cref="Deliveries"/>), or null.</summary>
+    public string? Delivers { get; set; }
 }
 
 public sealed class LaunchOptions : StateObject

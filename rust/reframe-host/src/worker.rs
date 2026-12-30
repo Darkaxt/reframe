@@ -283,7 +283,8 @@ pub(crate) fn refusal(name: &str, prompt: &str) -> Option<&'static str> {
 fn first_prompt(my_name: &str, brief_file: &str, brief: &str) -> String {
     let prefix = format!(
         "You are a Reframe thread opened by the thread \"{my_name}\" as its worker. Workers open nothing: no threads, \
-         no agents. When done or blocked, send your report to \"{my_name}\" with the message_thread tool; writing it \
+         no agents. Fix only what the task names. Report any other fault you find with file, line and how it fails, and \
+         leave it alone. When done or blocked, send your report to \"{my_name}\" with the message_thread tool; writing it \
          as your final answer does not send it."
     );
     let prompt = format!("{prefix}\n\n{}", brief.trim());
@@ -333,6 +334,9 @@ pub fn request(
     if field(me, "role") == "worker" && me.get("parent").is_none_or(Value::is_string) {
         return Err("A worker thread cannot open workers.".into());
     }
+
+    // One delivery at a time: refused before the quota is read and before anything is opened.
+    let delivery = crate::delivery::worker(tasks, &threads, me, arguments, now_ms)?;
 
     let working: Vec<&Value> = threads
         .iter()
@@ -387,7 +391,9 @@ pub fn request(
         "reasoning_effort": effort,
         "goal": goal,
     });
-    let result = threads::open(&open_args, catalog, Some("worker"), Some(&why), post);
+    let result = threads::open(&open_args, catalog, Some("worker"), Some(&why), &mut |body| {
+        delivery.send(body, post)
+    });
     let reply = result
         .pointer("/content/0/text")
         .and_then(Value::as_str)
@@ -401,6 +407,7 @@ pub fn request(
         provider: provider.to_string(),
         at_ms: now_ms,
     });
+    let reply = reply + &delivery.notes();
     Ok(match left_out {
         Some(left_out) => format!("{reply}\n{left_out}"),
         None => reply,

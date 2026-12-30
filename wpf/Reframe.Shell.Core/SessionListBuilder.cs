@@ -111,6 +111,8 @@ public static class SessionListBuilder
                     OpenedBy = record.OpenedBy,
                     SidebarParent = record.SidebarParent,
                     Why = record.Why,
+                    // A service thread outlives the delivery it was opened for.
+                    Delivers = record.Role == "worker" ? record.Delivers : null,
                 };
             })
             .Where(item => Matches(item.Label, item.Cwd) && InFolder(item.Cwd))
