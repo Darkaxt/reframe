@@ -42,6 +42,21 @@ public class DeliveriesTests
     }
 
     [Fact]
+    public void A_refused_request_is_withdrawn_by_its_id()
+    {
+        var profile = Directory.CreateTempSubdirectory("reframe-deliveries-").FullName;
+        var file = Path.Combine(profile, "deliveries-withdrawn.txt");
+        Assert.False(Deliveries.Withdraw(JsonNode.Parse("""{ "name": "W" }"""), profile));
+        Assert.False(Deliveries.Withdraw(null, profile));
+        Assert.False(File.Exists(file));
+        Assert.True(Deliveries.Withdraw(JsonNode.Parse("""{ "deliveryRequest": "18a-1f" }"""), profile));
+        Assert.True(Deliveries.Withdraw(JsonNode.Parse("""{ "deliveryRequest": "18b-1f" }"""), profile));
+        Assert.Equal("18a-1f\n18b-1f\n", File.ReadAllText(file));
+        File.Delete(file);
+        Directory.Delete(profile);
+    }
+
+    [Fact]
     public void Names_the_workers_that_got_work_for_another_delivery()
     {
         var (workers, delivers) = Deliveries.Moved(JsonNode.Parse("""{ "wake": "W", "delivers": "o/r#2", "deliveryOf": ["w1", 2] }"""));

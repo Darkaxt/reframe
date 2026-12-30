@@ -308,6 +308,87 @@ fn a_damaged_or_missing_record_locks_nobody_out() {
     assert!(unwritten.record(NOW).contains("The delivery was not recorded"));
 }
 
+/// The shell took the request and then refused it (a missing folder, a worker limit): nothing began or ended (#1031).
+#[test]
+fn what_the_shell_refused_changes_nothing() {
+    let withdraw = |profile: &Profile, posted: &[Value]| {
+        let id = posted[0]["deliveryRequest"].as_str().unwrap().to_owned();
+        let file = profile.0.join("deliveries-withdrawn.txt");
+        let before = std::fs::read_to_string(&file).unwrap_or_default();
+        std::fs::write(file, before + &id + "\n").unwrap();
+    };
+    let start = |tag: &str| {
+        let profile = Profile::new(tag);
+        std::fs::write(profile.0.join("brief.md"), "Do it.").unwrap();
+        profile.open("m1", "A");
+        profile
+    };
+    let ask = |profile: &Profile, tool: &str, more: Value| {
+        let brief = profile.0.join("brief.md");
+        let mut arguments =
+            json!({ "name": "W", "brief_file": brief.to_str().unwrap(), "prompt": "p", "provider": "claude" });
+        arguments["reason"] = json!(if tool == "open_thread" { "service" } else { "owner" });
+        for (key, value) in more.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        profile.call("m1", tool, arguments)
+    };
+    for tool in ["request_worker", "open_thread"] {
+        for words in [
+            json!({ "beside": "repair: 1.0 does not start" }),
+            json!({ "previous": "released: 1" }),
+        ] {
+            let profile = start("refused");
+            let mut asked = words.clone();
+            asked["delivers"] = json!("B");
+            let (_, error, posted) = ask(&profile, tool, asked);
+            assert!(!error);
+            // Not known yet: the request stands.
+            assert!(ask(&profile, tool, json!({ "delivers": "A" })).1);
+            withdraw(&profile, &posted);
+            assert_eq!(profile.book("m1"), ["A"]);
+            let (text, error, _) = ask(&profile, tool, json!({ "delivers": "A" }));
+            assert!(!error, "{text}");
+            assert!(ask(&profile, tool, json!({ "delivers": "B" })).1);
+        }
+    }
+
+    // A newer request that Reframe did carry out keeps what it was built on, also over two that were refused.
+    let profile = start("built-on");
+    let next = json!({ "delivers": "B", "previous": "released: 1" });
+    let first = ask(&profile, "request_worker", next).2;
+    ask(&profile, "request_worker", json!({ "delivers": "B" }));
+    withdraw(&profile, &first);
+    assert_eq!(profile.book("m1"), ["B"]);
+    let next = json!({ "delivers": "C", "previous": "released: 2" });
+    let second = ask(&profile, "request_worker", next).2;
+    let third = ask(&profile, "request_worker", json!({ "delivers": "C" })).2;
+    withdraw(&profile, &second);
+    assert_eq!(profile.book("m1"), ["C"]);
+    withdraw(&profile, &third);
+    assert_eq!(profile.book("m1"), ["B"]);
+
+    // A closed issue stays ended, and a worker's move to another delivery is taken back too.
+    let profile = Profile::new("closed-stays");
+    profile.open("m1", "o/r#1");
+    let checked = profile
+        .ask("m1", json!({ "delivers": "o/r#2" }), &mut is_closed)
+        .unwrap();
+    withdraw(&profile, &[json!({ "deliveryRequest": checked.request })]);
+    assert!(profile.book("m1").is_empty());
+    profile.open("m1", "2.0");
+    profile.threads(json!([
+        { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "1.0" },
+    ]));
+    let message = json!({ "name": "First", "message": "Go on", "delivers": "2.0" });
+    let (_, error, posted) = profile.call("m1", "message_thread", message);
+    assert!(!error);
+    let moved = || Book::open(&profile.0, "m1").unwrap().moved;
+    assert!(moved().contains_key("w1"));
+    withdraw(&profile, &posted);
+    assert!(moved().is_empty());
+}
+
 /// A record that can be read and not added to (#1032).
 #[test]
 fn a_record_that_cannot_be_added_to_refuses_nothing() {
@@ -379,7 +460,7 @@ fn the_tools_check_what_hands_work_out() {
     let (text, error, posted) = profile.call("m1", "request_worker", worker("A", json!({})));
     assert!(error && posted.is_empty() && text.contains("Give delivers"), "{text}");
     let (text, error, posted) = profile.call("m1", "request_worker", worker("A", json!({ "delivers": "1.0" })));
-    assert!(!error && text.contains("Your delivery 1.0 is open now"), "{text}");
+    assert!(!error && text.contains("1.0 is your open delivery"), "{text}");
     assert_eq!(posted[0]["delivers"], "1.0");
     let (text, error, posted) = profile.call("m1", "request_worker", worker("B", json!({ "delivers": "2.0" })));
     assert!(error && posted.is_empty() && text.contains("1.0 is open"), "{text}");

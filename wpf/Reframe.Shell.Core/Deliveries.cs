@@ -47,6 +47,17 @@ public static class Deliveries
             ? ([.. ids.Select(Text).Where(id => id != "")], delivers)
             : ([], "");
 
+    /// <summary>The host reads it beside its record of deliveries (reframe-host's delivery/book.rs). Only the shell writes it.</summary>
+    public const string WithdrawnFile = "deliveries-withdrawn.txt";
+
+    /// <summary>The request was refused after all: what it said of deliveries does not count. Whether there was anything to withdraw.</summary>
+    public static bool Withdraw(JsonNode? payload, string profile)
+    {
+        if (payload is not JsonObject o || Text(o["deliveryRequest"]) is not { Length: > 0 and <= 100 } id || id.Any(char.IsWhiteSpace)) return false;
+        File.AppendAllText(Path.Combine(profile, WithdrawnFile), id + "\n");
+        return true;
+    }
+
     /// <summary>A notification of its own: the thread's next one (done, waiting) does not replace it.</summary>
     public static string ToastId(string sessionId, long at) => $"{ToastPrefix}{at}:{sessionId}";
 

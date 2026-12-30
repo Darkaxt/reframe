@@ -61,7 +61,10 @@ pub(crate) struct Checked {
     profile: PathBuf,
     owner: String,
     delivers: Option<String>,
+    /// Its events carry this id, by which the shell withdraws them when it refuses the request after all.
+    request: String,
     events: Vec<Value>,
+    closed: Vec<Value>,
     lines: Vec<Value>,
     notes: Vec<String>,
     /// The ids of the workers a message gives to `delivers`.
@@ -80,6 +83,9 @@ impl Checked {
         if !self.lines.is_empty() {
             request["deliveryLines"] = json!(self.lines);
         }
+        if !self.events.is_empty() {
+            request["deliveryRequest"] = json!(self.request);
+        }
         if !self.moved.is_empty() {
             request["deliveryOf"] = json!(self.moved);
         }
@@ -89,7 +95,12 @@ impl Checked {
     /// Records it, once the shell took the request, and says in the answer what there is to say.
     pub fn record(&self, now_ms: i64) -> String {
         let mut notes = self.notes.clone();
-        if let Err(e) = append(&self.profile, &self.stamped(&self.events, now_ms)) {
+        let mut events = self.stamped(&self.closed, now_ms);
+        events.extend(self.stamped(&self.events, now_ms).into_iter().map(|mut event| {
+            event["request"] = json!(self.request);
+            event
+        }));
+        if let Err(e) = append(&self.profile, &events) {
             notes = vec![format!("The delivery was not recorded ({e}).")];
         }
         notes.iter().map(|note| format!("\n{note}")).collect()
@@ -187,6 +198,12 @@ fn workers_of(id: &str, threads: &[Value], owner: &str, book: &Book) -> String {
     }
 }
 
+/// Unlike any other request's: each thread's tool server is a process of its own and answers one request at a time.
+fn request_id() -> String {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    format!("{:x}-{:x}", now.unwrap_or_default().as_nanos(), std::process::id())
+}
+
 /// What a check needs beside the request's own words.
 struct Caller<'a> {
     profile: &'a Path,
@@ -207,6 +224,7 @@ fn check(
     let mut checked = Checked {
         profile: caller.profile.to_path_buf(),
         owner: caller.owner.to_owned(),
+        request: request_id(),
         ..Checked::default()
     };
     let (previous, beside) = (text(arguments, "previous"), text(arguments, "beside"));
@@ -239,6 +257,7 @@ fn check(
     match decide(&book, &ask, &workers, issue, caller.now_ms) {
         Ok(pass) => {
             checked.events = pass.events;
+            checked.closed = pass.closed;
             checked.lines = pass.lines;
             checked.notes = pass.notes;
             checked.delivers = Some(name);

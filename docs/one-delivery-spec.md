@@ -23,7 +23,9 @@ Two apps that get the same change but are released separately are two deliveries
   is read and before anything is opened. The refusal names the open delivery, since when it is open, its workers with their state, what
   is left (the unticked criteria of its issue, when they can be read in a few seconds, else nothing is said of them), and the ways
   on: name the open delivery when this is a part of it; end it; or an exception of D5.
-- **D3** It stays open when its workers stop, end or are deleted, and over a restart of Reframe or of the host.
+- **D3** It stays open when its workers stop, end or are deleted, and over a restart of Reframe or of the host. A request that Reframe refuses
+  before the thread is made, or whose message reaches no thread, neither opens nor ends one; a start that is not confirmed does. What a
+  later request was built on stays.
 - **D4** It ends when its issue is closed, which is looked up only when another one is asked for; or by the owner's word in that same
   request: `previous: "released: <version or commit>"` or `"parked: <reason>"`. One without a text after the colon is refused. With more than one
   delivery open (D5), `previous` takes one line for each, starting with its name: `"owner/repo#12 released: <version or commit>"`; a refusal
@@ -34,7 +36,8 @@ Two apps that get the same change but are released separately are two deliveries
   - `"repair: <the released version and what is broken in it>"`: the repair goes first. Until it has ended, new work for the older
     delivery is refused as in D2; the workers that it has go on.
 - **D6** The user is shown every line of `previous` and `beside`, once, as a notification that names the thread and both deliveries, and the
-  thread's click target is that thread. A line that turned out not to be needed is shown as not used. The worker's row says what it delivers, beside why its provider was chosen.
+  thread's click target is that thread. A line that turned out not to be needed is shown as not used. All of it is
+  shown once the thread is made or the message is accepted. The worker's row says what it delivers, beside why its provider was chosen.
 - **D7** `open_thread` with reason `service` needs `delivers` and is checked the same way. With reason `owner` it is optional, and checked when given.
   A reviewer hands over no implementation: no check, `delivers` is not taken.
 - **D8** `message_thread` to a worker of the sender: a worker belongs to the delivery it was opened for. Once that has ended, or while a repair goes
@@ -66,6 +69,8 @@ Two apps that get the same change but are released separately are two deliveries
 - `rust/reframe-host/src/delivery.rs`: the record `<profile>/deliveries.jsonl` (append only, one line per event: opened, ended, exception, worker assigned; read
   whole, last word wins), and one pure function that decides from the record, the owner, the request and the state of the open issue. `worker.rs`
   and `threads.rs` call it. Issue names, the repository of a folder and `gh` calls come from `stage/`.
+- Each event carries its request's id, which goes to the shell too. The shell writes the id of a request that it refuses to
+  `<profile>/deliveries-withdrawn.txt`, and reading the record passes over its events.
 - The shell gets the worker's delivery with the request that opens it (as `why`), and D6's line by the same post.
 
 ## Checked by

@@ -19,6 +19,8 @@ pub(super) struct Ask<'a> {
 pub(super) struct Pass {
     /// For the record, without owner and time.
     pub events: Vec<Value>,
+    /// The deliveries found ended on the way, which holds whatever comes of the request.
+    pub closed: Vec<Value>,
     /// What the user is shown.
     pub lines: Vec<Value>,
     /// For the answer.
@@ -171,11 +173,12 @@ pub(super) fn decide(
         }
         return Err(Refused { events: closed, text });
     }
-    pass.events.extend(closed);
+    pass.closed = closed;
     if !is_open {
         pass.events.push(json!({ "event": "opened", "delivery": ask.delivers }));
         pass.notes.push(format!(
-            "Your delivery {} is open now; another one waits until it has ended.",
+            "With this, {} is your open delivery; another one waits until it has ended. If Reframe tells you that it could \
+             not do this, that is taken back.",
             ask.delivers
         ));
     }

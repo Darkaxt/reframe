@@ -60,7 +60,6 @@ sealed partial class ShellController
                     _ = ToolsReadyAsync((string?)asked["sessionId"]);
                     return;
                 }
-                DeliveryAsked(asked);
                 _ = asked["payload"] is JsonObject { } body ? body.ContainsKey("wake") ? WakeThreadAsync(asked) : body.ContainsKey("read") ? ReadThreadAsync(asked) : body.ContainsKey("close") ? CloseThreadAsync(asked) : body.ContainsKey("move") ? MoveThreadAsync(asked) : body.ContainsKey("rename") ? RenameThreadAsync(asked) : body.ContainsKey("setGoal") ? SetGoalAsync(asked) : body.ContainsKey("setModel") ? SetThreadModelAsync(asked) : OpenThreadAsync(asked) : OpenThreadAsync(asked);
                 return;
             }
@@ -284,6 +283,7 @@ sealed partial class ShellController
             || NewSession.OpenedBy(hook["payload"], opener, State.Preferences) is not { } request)
         {
             System.Diagnostics.Trace.WriteLine($"threads: an open_thread request of {openerId} is not one reframe can open");
+            DeliveryWithdrawn(hook);
             return;
         }
         // A model the subscription does not offer is not opened: agy would run its default instead, silently. The thread
@@ -292,6 +292,7 @@ sealed partial class ShellController
         if (ModelCatalog.Refusal(ModelCatalog.Current, request.Provider, asked) is { } refusal)
         {
             System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} not opened: {refusal}");
+            DeliveryWithdrawn(hook);
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {refusal}]");
             return;
         }
@@ -299,6 +300,7 @@ sealed partial class ShellController
         if (ThreadLimits.Refusal(openerId, State.Sessions, Runs) is { } limit)
         {
             System.Diagnostics.Trace.WriteLine($"threads: \"{request.Name}\" for {openerId} not opened: {limit}");
+            DeliveryWithdrawn(hook);
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: open_thread: \"{request.Name}\" was not opened: {limit}.]");
             return;
         }
@@ -312,6 +314,7 @@ sealed partial class ShellController
                 [.. startingWorkers.Where(s => s.Value == openerId).Select(s => s.Key)]) is { } full)
         {
             System.Diagnostics.Trace.WriteLine($"threads: worker \"{request.Name}\" for {openerId} not opened: {full}");
+            DeliveryWithdrawn(hook);
             if (Runs(openerId)) await TypeIntoAsync(openerId, $"[Reframe: request_worker: \"{request.Name}\" was not opened: {full}.]");
             return;
         }
@@ -339,6 +342,15 @@ sealed partial class ShellController
         var openerId = opener.Id;
         var id = sessionId ?? Guid.NewGuid().ToString();
         TaskCompletionSource<bool>? wait = null;
+        // Its delivery stands once the thread is made, whether its start is confirmed or not.
+        var settled = false;
+        void SettleDelivery()
+        {
+            if (settled) return;
+            settled = true;
+            if (wait is null) DeliveryWithdrawn(hook);
+            else DeliveryTaken(hook);
+        }
         // The prompt is only here until its thread is there: a stop of Reframe before that is told to who asked for it (#1018).
         var lost = Direct(openerId, ThreadLimits.NotOpened(request.Role == "worker", request.Name, "Reframe stopped before it was started. Ask for it again if it is still needed"));
         try
@@ -352,6 +364,7 @@ sealed partial class ShellController
                 writesBeforeEnter++;
                 return true;
             });
+            SettleDelivery();
             if (wait is { } started) _ = TellIfNotStartedAsync(openerId, request, id, started, sent: error != NotStartedError);
             // Nothing is there that could tell it.
             else if (!Quitting && State.Sessions.ContainsKey(openerId)) await TypeIntoAsync(openerId, ThreadLimits.NotOpened(request.Role == "worker", request.Name, error switch
@@ -364,6 +377,7 @@ sealed partial class ShellController
         }
         finally
         {
+            SettleDelivery();
             if (wait is not null) WriteEntered();
             if (!Quitting) EndDirect(lost, Typed.Yes);
         }

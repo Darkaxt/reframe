@@ -1,5 +1,6 @@
 //! The record of deliveries: `<profile>/deliveries.jsonl`, one line per event, append only. An owner's state is its
-//! events in order, the last word wins; a line that cannot be read is passed over.
+//! events in order, the last word wins; a line that cannot be read is passed over. The events of a request that the
+//! shell refused after all do not count: it writes the request's id to `deliveries-withdrawn.txt`, a line each.
 
 use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -8,6 +9,8 @@ use std::path::Path;
 use serde_json::Value;
 
 const FILE: &str = "deliveries.jsonl";
+/// Only the shell writes it (Deliveries.cs), so that no two programs' writes meet in one file.
+const WITHDRAWN: &str = "deliveries-withdrawn.txt";
 
 /// What a delivery is compared by.
 pub(super) fn key(name: &str) -> String {
@@ -44,16 +47,20 @@ impl Book {
 
     /// A missing record is an empty one.
     fn read(profile: &Path, owner: &str) -> std::io::Result<Self> {
-        let bytes = match std::fs::read(profile.join(FILE)) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-            other => other?,
+        let text = |file: &str| match std::fs::read(profile.join(file)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            other => other.map(|bytes| String::from_utf8_lossy(&bytes).into_owned()),
         };
+        let events = text(FILE)?;
+        let events = events
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|event| event["owner"] == owner);
+        let withdrawn = text(WITHDRAWN)?;
+        let withdrawn = withdrawn.lines().map(str::trim).filter(|id| !id.is_empty()).collect();
         let mut book = Self::default();
-        for line in String::from_utf8_lossy(&bytes).lines() {
-            match serde_json::from_str::<Value>(line) {
-                Ok(event) if event["owner"] == owner => book.apply(&event),
-                _ => {}
-            }
+        for event in standing(events.collect(), &withdrawn) {
+            book.apply(&event);
         }
         Ok(book)
     }
@@ -117,6 +124,41 @@ impl Book {
             .filter(|open| open.over.iter().any(|waits| waits == id))
             .collect()
     }
+}
+
+/// The events without those of withdrawn requests. A withdrawn change of delivery stands when a later request that was
+/// not withdrawn builds on it: one more worker for the delivery it opened, or a word that ended that one.
+fn standing(events: Vec<Value>, withdrawn: &HashSet<&str>) -> Vec<Value> {
+    let is = |event: &Value, kind: &str| event["event"] == kind;
+    let delivery = |event: &Value| key(event["delivery"].as_str().unwrap_or(""));
+    // What each request was for.
+    let mut wanted: HashMap<String, String> = HashMap::new();
+    for event in events.iter().filter(|event| !is(event, "ended")) {
+        if let Some(request) = event["request"].as_str() {
+            wanted.insert(request.to_owned(), delivery(event));
+        }
+    }
+    let mut built_on: HashSet<String> = HashSet::new();
+    let mut kept = Vec::new();
+    for event in events.into_iter().rev() {
+        // A closed issue ended its delivery whatever came of the request that found it.
+        if let Some(request) = event["request"].as_str() {
+            let needed = wanted.get(request).is_some_and(|name| built_on.contains(name));
+            if withdrawn.contains(request) && (is(&event, "worker") || !needed) {
+                continue;
+            }
+            // One that opened the delivery itself needs no earlier opening of it. (A withdrawn one stays noted, as its
+            // other events stand with it.)
+            if !withdrawn.contains(request) && is(&event, "opened") {
+                built_on.remove(&delivery(&event));
+            } else {
+                built_on.insert(delivery(&event));
+            }
+        }
+        kept.push(event);
+    }
+    kept.reverse();
+    kept
 }
 
 fn writable(profile: &Path) -> std::io::Result<std::fs::File> {

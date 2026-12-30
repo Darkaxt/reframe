@@ -1,3 +1,4 @@
+using System.IO;
 using System.Text.Json.Nodes;
 using Reframe.Shell.Core;
 
@@ -6,8 +7,23 @@ namespace Reframe.Shell;
 /// <summary>What a thread says of its deliveries with a request of its thread tools (<see cref="Deliveries"/>).</summary>
 sealed partial class ShellController
 {
-    /// <summary>Shows the user how a delivery ended or why there is a second one, and notes the workers that got work for another.</summary>
-    void DeliveryAsked(JsonObject asked)
+    /// <summary>The request was refused before anything came of it: the host takes back what it recorded for it, and the user is
+    /// shown nothing. Called before the asking thread is told, which may ask again at once.</summary>
+    static void DeliveryWithdrawn(JsonObject asked)
+    {
+        try
+        {
+            if (Deliveries.Withdraw(asked["payload"], App.ProfileDir)) Log($"delivery: {(string?)asked["sessionId"]}: withdrawn, as the request was refused");
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log($"delivery: not withdrawn: {e.Message}");
+        }
+    }
+
+    /// <summary>The thread is made, or the message accepted: shows the user how a delivery ended or why there is a second one, and
+    /// notes the workers that got work for another.</summary>
+    void DeliveryTaken(JsonObject asked)
     {
         if ((string?)asked["sessionId"] is not { Length: > 0 } id || !State.Sessions.TryGetValue(id, out var asker)) return;
         var payload = asked["payload"];
