@@ -405,10 +405,41 @@ public class WaitsTests : IDisposable
             Assert.Null(shell.WaitOf("a"));
             held?.Dispose();
             File.WriteAllText(file, saved);
+            if (taken)
+            {
+                // Before the retry it is deleted, and a one-time task of the same thread has its id and a queued run: both stay.
+                ScheduledTasks.Delete(ShellController.TasksDir, ScheduledTasks.Read(ShellController.TasksDir, "w")!);
+                var other = Ordinary("w", "a");
+                other["created_at"] = other["updated_at"] = Now.ToUnixTimeMilliseconds();
+                Save(other);
+                shell.ReloadTasks();
+                shell.RunTaskNow(shell.ScheduledTasksList.Single());
+                var its = Assert.Single(shell.RunsFor("a"));
+                shell.TickWaits(Now.AddMinutes(5));
+                Assert.Same(its, Assert.Single(shell.RunsFor("a")));
+                Assert.False(its.Superseded);
+                Assert.True(Kept("w"));
+                Clear();
+                continue;
+            }
             shell.TickWaits(Now.AddMinutes(5));
             Assert.False(Kept("w"));
             Assert.Empty(shell.RunsFor("a"));
         }
+    });
+
+    [Fact]
+    public void AWatchThatEndsItsLookLateLeavesTheRunOfTheTaskThatHasItsId() => WpfThread.Run(() =>
+    {
+        var watch = Ordinary("t", "a");
+        watch["watch_source"] = "github-releases:o/r";
+        Save(Ordinary("t", "a"));
+        var shell = Shell();
+        shell.RunTaskNow(shell.ScheduledTasksList.Single());
+        var run = Assert.Single(shell.RunsFor("a"));
+        shell.WatchSucceeded(ScheduledTasks.FromFields(watch)!, [new("v2", "v2 new")], truncated: false, newOnly: false, baselineNone: true);
+        Assert.Same(run, Assert.Single(shell.RunsFor("a")));
+        Assert.Null(run.WatchItems);
     });
 
     [Fact]

@@ -180,7 +180,8 @@ sealed partial class ShellController
     /// <summary>The wait is over, and its task is deleted, unless its thread has set up the same one again meanwhile (its run was started again).</summary>
     void EndWait(ScheduledTask task, string why)
     {
-        DropRun(task.Id);
+        // Tried again later, its id can be another task's, whose run stays (#1092).
+        DropRunOf(task);
         undelivered.Remove(WaitKey.Of(task));
         try
         {

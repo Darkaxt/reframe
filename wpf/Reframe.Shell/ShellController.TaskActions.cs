@@ -40,7 +40,7 @@ sealed partial class ShellController
     /// <summary>Drops the run queued for the task as it was then, not one of another task that has its id by now.</summary>
     void DropRunOf(ScheduledTask task)
     {
-        if (pendingRuns.GetValueOrDefault(task.Id) is { } run && run.Task.UpdatedAt == task.UpdatedAt) DropRun(task.Id);
+        if (pendingRuns.GetValueOrDefault(task.Id) is { } run && run.Task.UpdatedAt == task.UpdatedAt && run.Task.TargetThreadId == task.TargetThreadId) DropRun(task.Id);
     }
 
     /// <summary>Run now, or a watch's Check now: taken at once, the schedule going on from now.</summary>
