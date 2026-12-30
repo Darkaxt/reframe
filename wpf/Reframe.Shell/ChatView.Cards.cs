@@ -30,6 +30,7 @@ sealed partial class ChatView
         var draft = thread.Drafts.Of(thread.Id);
         var list = new List<RowList.Row>();
         if (thread.Status() == "waiting") list.Add(new("waiting", null, WaitingCard));
+        if (thread.Pause() is { State: not PauseState.Resumed } pause) list.Add(new("pause", pause.Text, () => PauseCard(pause)));
         if (thread.Drafts.Unsaved(thread.Id))
             list.Add(new("unsaved", null, () => Card("\uE7BA", "warnBrush", "What you write here is not saved yet", "It could not be written to the disk. Reframe keeps trying; until then it is lost when Reframe closes.", null)));
         if (Failure() is { } failed && !dismissed.Contains(EventOf(failed.Key))) list.Add(new("error:" + failed.Key, failed.Text, () => ErrorCard(failed)));
@@ -91,6 +92,13 @@ sealed partial class ChatView
 
     Border WaitingCard() => Card("\uE8BD", "accentBrush", "The session is waiting for you in the terminal", "A permission prompt or a question: it is answered there.", null,
         Word("Open the terminal", thread.ShowTerminal, brush: "textBrush"));
+
+    Border PauseCard(PauseDisplay pause) => Card(pause.State == PauseState.Continuing ? "\uE768" : "\uE769", "mutedBrush", pause.Text,
+        "Messages and task runs for it wait until it continues. What you send yourself continues it.", null,
+        Word("Continue", () =>
+        {
+            if (!thread.Continue()) Tell("Not continued: Reframe is not connected to its sessions, or the thread goes on already.");
+        }, brush: "textBrush"));
 
     Border ErrorCard(AssistantTextItem item)
     {

@@ -291,13 +291,18 @@ fn lists_the_threads_from_the_map_beside_the_tasks() {
         true
     );
     std::fs::create_dir_all(&root).unwrap();
-    std::fs::write(root.join("threads.json"), r#"{"threads":[{"name":"Doodle Jump"}]}"#).unwrap();
+    std::fs::write(
+        root.join("threads.json"),
+        r#"{"threads":[{"name":"Doodle Jump","paused":"2026-12-30T04:13:00+02:00"}]}"#,
+    )
+    .unwrap();
     let result = answer(&call, Some(&tasks), &mut never).unwrap();
     assert_eq!(result["result"]["isError"], false);
     assert!(result["result"]["content"][0]["text"]
         .as_str()
         .unwrap()
-        .contains("Doodle Jump"));
+        .contains(r#""Doodle Jump","paused":"2026-12-30T04:13:00+02:00""#));
+    assert!(list_tool()["description"].as_str().unwrap().contains("paused (since"));
     assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
     std::fs::remove_dir_all(&root).unwrap();
 }

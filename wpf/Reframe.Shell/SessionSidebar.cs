@@ -15,7 +15,7 @@ namespace Reframe.Shell;
 /// list items named after the chats. A click selects a row and asks to open it (<see cref="Open"/>), a right click asks for its menu (<see cref="RowMenu"/>); a
 /// project opens or closes locally (<see cref="ProjectToggled"/>); the per-project + is inert.
 /// </summary>
-sealed class SessionSidebar : Border
+sealed partial class SessionSidebar : Border
 {
     public TextBox Search { get; }
     public ScrollViewer Scroll { get; }
@@ -24,8 +24,6 @@ sealed class SessionSidebar : Border
     public ProxyPanel Proxy { get; } = new();
     readonly StackPanel content = new();
     readonly Dictionary<string, Border> rows = [];
-    /// <summary>Each chat row's background line and status dot (by the row's key), updated in place.</summary>
-    readonly Dictionary<string, (ChatRow Chat, TextBlock Line, StatusDot Mark)> backgroundLines = [];
     /// <summary>Each shown chat row's item by the row's key (<c>key|section</c>) with what it shows: drawing the list
     /// again keeps the items of rows that show the same, and builds only new or changed ones.</summary>
     Dictionary<string, (string Signature, ListBoxItem Item, TextBlock Line, StatusDot Mark)> chatItems = [];
@@ -76,8 +74,6 @@ sealed class SessionSidebar : Border
     /// <summary>A row's bell is clicked: mute or unmute the thread.</summary>
     public event Action<ChatRow>? BellClicked;
     const string BellTag = "bell-mark";
-    /// <summary>What a background chat's thread runs ("Background: python x.py · 14 min"), or null; shown under its title.</summary>
-    public Func<ChatRow, string?>? BackgroundText { get; set; }
     /// <summary>A row's clock is clicked: the thread's tasks.</summary>
     public event Action<ChatRow, FrameworkElement>? TasksClicked;
 
@@ -335,7 +331,6 @@ sealed class SessionSidebar : Border
         foreach (var old in chatLists) old.Items.Clear();
         chatLists.Clear();
         rows.Clear();
-        backgroundLines.Clear();
         content.Children.Clear();
         Heading("Pinned");
         if (sections.Pinned.Count > 0) content.Children.Add(List("Pinned", sections.Pinned));
@@ -506,20 +501,18 @@ sealed class SessionSidebar : Border
             // Shows the same: kept as drawn, with the row's newest record (its handlers read it from the row).
             keptRow.Tag = chat;
             rows[id] = keptRow;
-            backgroundLines[id] = (chat, kept.Line, kept.Mark);
-            SetBackground(kept.Line, kept.Mark, BackgroundText?.Invoke(chat));
+            ShowState(chat, kept.Item, kept.Line, kept.Mark);
             chatItems[id] = kept;
             reused++;
             return kept.Item;
         }
         built++;
-        var row = ChatVisual(chat);
-        var (_, backgroundLine, statusMark) = backgroundLines[id];
+        var (row, backgroundLine, statusMark) = ChatVisual(chat);
         var item = new ListBoxItem { Content = row, ToolTip = chat.Tooltip };
         chatItems[id] = (signature, item, backgroundLine, statusMark);
         ChatRow Current() => row.Tag as ChatRow ?? chat;
-        AutomationProperties.SetName(item, chat.Label);
         AutomationProperties.SetHelpText(item, chat.Tooltip);
+        ShowState(chat, item, backgroundLine, statusMark);
         item.PreviewMouseLeftButtonUp += (_, e) =>
         {
             if (e.OriginalSource is FrameworkElement { Tag: TasksMarkTag } mark)
@@ -624,10 +617,10 @@ sealed class SessionSidebar : Border
 
     /// <summary>.sidebar-row of a chat: status dot (or the running mark), provider icon, title (wrapping) with the
     /// time at its right, and the meta line.</summary>
-    Border ChatVisual(ChatRow chat)
+    (Border Row, TextBlock Line, StatusDot Mark) ChatVisual(ChatRow chat)
     {
         var grid = new Grid();
-        foreach (var w in new[] { 8.0, 8, 16, 8 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
+        foreach (var w in new[] { 10.0, 6, 16, 8 }) grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(w) });
         grid.ColumnDefinitions.Add(new ColumnDefinition());
         // A claude running in another terminal is "detached" (Electron's green ▶ before).
         var mark = new StatusDot { Status = chat.Status, VerticalAlignment = VerticalAlignment.Center };
@@ -714,34 +707,15 @@ sealed class SessionSidebar : Border
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(titleLine);
         text.Children.Add(new TextBlock { Text = chat.Meta, Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
-        // Always there (collapsed without work), so the background text can change without building the row again.
+        // Always there (empty without a text), so that it can change without building the row again (ShowState).
         var line = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
         text.Children.Add(line);
-        SetBackground(line, mark, BackgroundText?.Invoke(chat));
         Grid.SetColumn(text, 4);
         grid.Children.Add(text);
-        var id = chat.Key + "|" + chat.Section;
-        backgroundLines[id] = (chat, line, mark);
-        var visual = Row(grid, chat, id);
+        var visual = Row(grid, chat, chat.Key + "|" + chat.Section);
         // A subagent sits under its parent, indented.
         if (chat.Depth > 0) visual.Margin = new Thickness(16 * chat.Depth, 0, 0, 0);
-        return visual;
-    }
-
-    static void SetBackground(TextBlock line, StatusDot mark, string? background)
-    {
-        if (line.Text == (background ?? "") && mark.Detail == background) return;
-        line.Text = background ?? "";
-        line.ToolTip = background;
-        line.Visibility = background is null ? Visibility.Collapsed : Visibility.Visible;
-        mark.Detail = background;
-    }
-
-    /// <summary>The background text of every shown chat row read again (<see cref="BackgroundText"/>) and set in place:
-    /// no row is built again.</summary>
-    public void UpdateBackground()
-    {
-        foreach (var (chat, line, mark) in backgroundLines.Values) SetBackground(line, mark, BackgroundText?.Invoke(chat));
+        return (visual, line, mark);
     }
 
     Border Row(UIElement child, object tag, string id)

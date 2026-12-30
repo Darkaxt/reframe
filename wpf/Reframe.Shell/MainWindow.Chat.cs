@@ -23,13 +23,7 @@ public partial class MainWindow
     (Action<bool> Show, Func<ChatView?> Chat, Button Toggle) ChatOf(string sessionId, TerminalControl control, HostTerminalConnection terminal, FrameworkElement terminalHost, Grid content)
     {
         ChatView? chat = null;
-        var toggle = new Button
-        {
-            Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, ToolTip = "Show the conversation as a chat",
-            Width = double.NaN, MinWidth = 24,
-            Content = new TextBlock { Text = "Chat", Style = S("Text12"), Margin = new Thickness(8, 0, 8, 0) },
-        };
-        AutomationProperties.SetName(toggle, "Chat view");
+        var toggle = ChatToggle();
         void Show(bool on)
         {
             if (chat is null)
@@ -46,8 +40,7 @@ public partial class MainWindow
             chat.Visibility = on ? Visibility.Visible : Visibility.Collapsed;
             // Hidden, not Collapsed: the terminal keeps its size (a collapsed one was resized to nothing under the session).
             terminalHost.Visibility = on ? Visibility.Hidden : Visibility.Visible;
-            ((TextBlock)toggle.Content).Text = on ? "Terminal" : "Chat";
-            toggle.ToolTip = on ? "Back to the terminal" : "Show the conversation as a chat";
+            ShowToggle(toggle, on);
             tiles.GetValueOrDefault(sessionId)?.Stage.Place();
         }
         toggle.Click += (_, _) =>
@@ -58,6 +51,24 @@ public partial class MainWindow
             if (!on && FindHost(control) is { } host) FocusTerminal(host);
         };
         return (Show, () => chat, toggle);
+    }
+
+    internal static Button ChatToggle()
+    {
+        var toggle = new Button
+        {
+            Style = S("IconButton"), VerticalAlignment = VerticalAlignment.Center, Width = double.NaN, MinWidth = 24,
+            Content = new TextBlock { Style = S("Text12"), Margin = new Thickness(8, 0, 8, 0) },
+        };
+        AutomationProperties.SetName(toggle, "Chat view");
+        ShowToggle(toggle, false);
+        return toggle;
+    }
+
+    internal static void ShowToggle(Button toggle, bool on)
+    {
+        ((TextBlock)toggle.Content).Text = on ? "Terminal" : "Chat";
+        toggle.ToolTip = on ? "Back to the terminal" : "Show the conversation as a chat";
     }
 
     ChatThread ChatThreadOf(string sessionId, HostTerminalConnection terminal, Action showTerminal)
@@ -108,6 +119,9 @@ public partial class MainWindow
             WrapCode = () => state.Preferences.WrapCode,
             Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
             WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.StatusOf, shell.BackgroundWorkOf),
+            PausedBelow = () => Core.WorkingThreads.PausedBelow(sessionId, state.Sessions),
+            Pause = () => shell.PauseOf(sessionId),
+            Continue = () => shell.ContinueThread(sessionId),
             RunningWork = () => shell.RunningWorkOf(sessionId),
             ShowThread = id =>
             {

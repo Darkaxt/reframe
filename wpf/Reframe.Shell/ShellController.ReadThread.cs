@@ -27,7 +27,7 @@ sealed partial class ShellController
         var parts = new List<string>();
         foreach (var target in matches.Take(3))
         {
-            var state = Runs(target.Id) ? StatusOf(target.Id) : "ended";
+            var state = StateOf(target);
             if (TurnFailureOf(target.Id) is { } failed) state += $", its last turn ended in an error: {failed.Text}";
             var head = $"## \"{name}\" [{target.Id[..6]}] ({ToolProvider(target)}{(target.Launch.Model is { Length: > 0 } m ? " " + m : "")}, {state}, folder {target.Cwd})";
             var (file, digest) = await DigestAsync(target, turns);
@@ -37,6 +37,9 @@ sealed partial class ShellController
         TaskLog($"read: {askerId} read {string.Join(", ", matches.Take(3).Select(t => t.Id))}");
         await TypeIntoAsync(askerId, $"[Reframe: read_thread: the last {turns} turns of \"{name}\", as you asked; for information, not a request]\n\n{string.Join("\n\n", parts)}");
     }
+
+    /// <summary>How the thread stands now: "idle", or "idle (Paused since 04:13)".</summary>
+    internal string StateOf(SessionRecord target) => (Runs(target.Id) ? StatusOf(target.Id) : "ended") + PauseNote(target.Id);
 
     /// <summary>The thread's transcript and its last <paramref name="turns"/> turns (the end of the transcript, at most
     /// TranscriptReader.MaxRead, parsed off the UI thread); no file when it has no transcript yet.</summary>

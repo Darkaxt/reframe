@@ -327,7 +327,7 @@ sealed partial class ShellController
             : $"[message from the Reframe thread \"{askerName}\"; answer it with message_thread to \"{askerName}\"]";
         var notes = new List<string>();
         if (matches.Count > 1)
-            notes.Add($"{matches.Count} threads are named \"{name}\" and each gets your message: {string.Join(", ", matches.Select(t => $"[{t.Id[..6]}] ({ToolProvider(t)}, {(Runs(t.Id) ? "running" : "ended")})"))}. Give provider, or the id in brackets after the name, to reach one.");
+            notes.Add($"{matches.Count} threads are named \"{name}\" and each gets your message: {Candidates(matches)}. Give provider, or the id in brackets after the name, to reach one.");
         var runs = new List<PendingRun>();
         foreach (var target in matches)
         {
@@ -391,18 +391,6 @@ sealed partial class ShellController
         Held.Add(message);
         SaveHeld();
         TaskLog($"wake: held for ended {message.TargetId} from {message.AskerId}");
-    }
-
-    void SaveHeld()
-    {
-        try
-        {
-            HeldMessages.Save(HeldFile, Held);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"held messages not saved: {e.Message}");
-        }
     }
 
     /// <summary>At each tick: the held messages of threads that run now (and those kept with wake, whatever their thread)
@@ -694,6 +682,8 @@ sealed partial class ShellController
             return;
         }
         pendingRuns.Remove(task.Id);
+        // A Continue that could not be typed in leaves its thread paused.
+        if (run.Continues) PauseChanged(task.TargetThreadId);
         if (run.Wake is not null)
         {
             TaskLog($"{task.Id}: {result}");

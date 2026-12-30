@@ -284,7 +284,7 @@ sealed partial class ShellController
             else if (isParent && compaction == PostReportCompaction.Worked)
             {
                 var whose = child.OpenedBy == to ? "you opened" : "listed under you";
-                text = $"[Reframe: the thread \"{name}\" {whose} worked on after its last message to you, was compacted on the way and has now stopped. "
+                text = $"[Reframe: the thread \"{name}\" {whose}{PauseNote(childId)} worked on after its last message to you, was compacted on the way and has now stopped. "
                     + $"That message may have been its report; read_thread shows the rest. Answer it with message_thread to \"{name}\".]";
                 TaskLog($"report: {childId} worked on after its last message and was compacted; short notice goes to {to}");
             }
@@ -294,14 +294,14 @@ sealed partial class ShellController
                     ? "stopped without sending you a report with message_thread"
                     : "went on working after its last message to you and has now stopped without another";
                 var whose = child.OpenedBy == to ? "you opened" : "listed under you";
-                text = $"[Reframe: the thread \"{name}\" {whose} {why}. "
+                text = $"[Reframe: the thread \"{name}\" {whose}{PauseNote(childId)} {why}. "
                     + $"Its last turn follows. Answer it with message_thread to \"{name}\"; read_thread shows more.]\n\n{digest}";
                 TaskLog($"report: {childId} stopped without a report{(wait.MessagedAt is null ? "" : " after its last message")}; its last turn goes to {to}");
             }
             else
             {
                 // A peer that asked for a report (expect_report) is told only that none came (read_thread shows more).
-                text = $"[Reframe: the thread \"{name}\" stopped after your message without answering you with message_thread. "
+                text = $"[Reframe: the thread \"{name}\"{PauseNote(childId)} stopped after your message without answering you with message_thread. "
                     + "Ask it again with message_thread, or see what it did with read_thread.]";
                 TaskLog($"report: {childId} stopped without answering {to}, which asked for a report");
             }

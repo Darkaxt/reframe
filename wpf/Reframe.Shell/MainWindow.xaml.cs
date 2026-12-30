@@ -149,6 +149,7 @@ public partial class MainWindow : Window
         infoButton.Margin = new Thickness(8, 0, 0, 0);
         right.Children.Add(infoButton);
         toolbar.Children.Add(right);
+        WatchToolbar(left, right);
         captionButtons.Children.Add(Caption("", "Minimize", "CaptionButton", () => WindowState = System.Windows.WindowState.Minimized));
         captionButtons.Children.Add(Caption("", "Maximize", "CaptionButton",
             () => WindowState = WindowState == System.Windows.WindowState.Maximized ? System.Windows.WindowState.Normal : System.Windows.WindowState.Maximized));
@@ -198,7 +199,8 @@ public partial class MainWindow : Window
         sidebar.RowMenu += (chat, target) => ShowMenu(ListMenuOf(chat), target, chat);
         sidebar.TaskCount = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? TaskCountOf(id) : 0;
         sidebar.TaskRunning = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.TaskRunningOn(id);
-        sidebar.BackgroundText = chat => chat.Status is "background" or "scheduled" or "idle" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
+        sidebar.BackgroundText = RowText;
+        sidebar.Pause = PauseOfRow;
         sidebar.Bell = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BellOf(id) : null;
         sidebar.Unsent = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.Drafts.Marked(id);
         sidebar.BellClicked += chat =>
@@ -381,6 +383,7 @@ public partial class MainWindow : Window
     public void HostStatusChanged(string sessionId)
     {
         UpdateTileStatus(sessionId);
+        PauseFollowsStatus(sessionId);
         NotifyChatThreads();
         RequestRefresh();
     }
@@ -451,7 +454,11 @@ public partial class MainWindow : Window
     }
 
     /// <summary>The state changed (this or another window, Settings): listed again.</summary>
-    public void ListChanged() => RequestRefresh();
+    public void ListChanged()
+    {
+        ShowPauseCount();
+        RequestRefresh();
+    }
 
     bool refreshQueued;
 
@@ -621,7 +628,7 @@ public partial class MainWindow : Window
     /// <summary>Any of reframe's sessions can be shown (one that does not run is resumed).</summary>
     bool CanShow(string sessionId) => state.Sessions.ContainsKey(sessionId);
 
-    static Button TileButton(string icon, string name, string tooltip)
+    internal static Button TileButton(string icon, string name, string tooltip)
     {
         var button = new Button { Style = S("IconButton"), Content = new VectorIcon { Kind = icon, Size = 14 }, ToolTip = tooltip, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(button, name);
@@ -817,6 +824,7 @@ public partial class MainWindow : Window
                     if (frames.Values.FirstOrDefault() is { } frame) DiagCapture.Save(popup, frame, dir, "group-frame");
                     DiagCapture.Save(popup, root, dir, "collapsed");
                     if (dockStrip.IsVisible) DiagCapture.Save(popup, dockStrip, dir, "dock-strip");
+                    await CaptureDockPausesAsync(popup, dir);
                     // Ctrl+Shift+Z in docs-refresh, then Ctrl+Shift+G: a single window showing it.
                     focused = "vt-docs-refresh";
                     ToggleZoom("vt-docs-refresh");
@@ -855,6 +863,7 @@ public partial class MainWindow : Window
                     }
                     await SaveMenusAsync(dir);
                     await CaptureStageMarksAsync(popup, dir);
+                    await CapturePausesAsync(popup, dir);
                     await CaptureDiskAsync(popup, dir);
                     await QuotaPanel.CaptureAsync(dir);
                     await CaptureFullscreenAsync(popup, dir);

@@ -84,12 +84,18 @@ public static class Pulse
 /// <summary>A thread's status as a media-player icon (StatusDot.tsx's dot before; the user's choice, in its colours):
 /// busy a play triangle (accent, pulsing), background work a pause (accent, dimmed), waiting for the user a question
 /// mark (yellow, pulsing faster), idle a check (green), starting an outlined play (grey, pulsing), ended a stop square
-/// (grey), error an exclamation mark (red), detached (running in another terminal) an arrow out of a box (accent). 10 px,
+/// (grey), error an exclamation mark (red), paused by the user pause bars in a circle (the text's colour), detached (running in another terminal) an arrow out of a box (accent). 10 px,
 /// with the status as its tooltip.</summary>
 public sealed class StatusDot : FrameworkElement
 {
     public static readonly DependencyProperty StatusProperty = DependencyProperty.Register(nameof(Status), typeof(string), typeof(StatusDot),
         new FrameworkPropertyMetadata("ended", FrameworkPropertyMetadataOptions.AffectsRender, (d, _) => ((StatusDot)d).Changed()));
+
+    public static readonly DependencyProperty PausedProperty = DependencyProperty.Register(nameof(Paused), typeof(bool), typeof(StatusDot),
+        new FrameworkPropertyMetadata(false, FrameworkPropertyMetadataOptions.AffectsRender));
+
+    /// <summary>The pause bars in a circle in place of the status's icon (<see cref="PauseDisplay.Icon"/>).</summary>
+    public bool Paused { get => (bool)GetValue(PausedProperty); set => SetValue(PausedProperty, value); }
 
     /// <summary>No pulse (diagnostic captures, so that the same frame is captured each time).</summary>
     public static bool Still { get; set; }
@@ -162,6 +168,14 @@ public sealed class StatusDot : FrameworkElement
 
     protected override void OnRender(DrawingContext dc)
     {
+        if (Paused)
+        {
+            var text = Resource("textBrush");
+            dc.DrawEllipse(null, new Pen(text, 1), new Point(5, 5), 4.5, 4.5);
+            dc.DrawRectangle(text, null, new Rect(3, 3, 1.4, 4));
+            dc.DrawRectangle(text, null, new Rect(5.6, 3, 1.4, 4));
+            return;
+        }
         var brush = Status switch
         {
             "idle" => Resource("okBrush"),

@@ -239,11 +239,14 @@ fn delivery_of<'a>(thread: &'a Value, book: &'a Book) -> Option<&'a str> {
     moved.or(thread["delivers"].as_str()).filter(|name| !name.is_empty())
 }
 
-/// `Its workers: "A" (busy), "B" (ended).`
+/// `Its workers: "A" (busy), "B" (idle, paused).`
 fn workers_of(id: &str, threads: &[Value], owner: &str, book: &Book) -> String {
     let own = mine(threads, owner).filter(|thread| delivery_of(thread, book).is_some_and(|name| key(name) == id));
     let listed: Vec<String> = own
-        .map(|thread| format!("\"{}\" ({})", field(thread, "name"), field(thread, "status")))
+        .map(|thread| {
+            let paused = if thread["paused"].is_string() { ", paused" } else { "" };
+            format!("\"{}\" ({}{paused})", field(thread, "name"), field(thread, "status"))
+        })
         .collect();
     if listed.is_empty() {
         "None of its workers is listed.".into()

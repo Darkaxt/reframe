@@ -13,7 +13,7 @@ sealed partial class ShellController
 
     /// <summary>Marks or unmarks the thread. Any change but Continue's own delivery (<paramref name="continued"/>) drops a
     /// Continue still waiting for it: a new Pause, or the user's own prompt, supersedes it.</summary>
-    void SetPaused(string sessionId, bool paused, string why, bool continued = false)
+    internal void SetPaused(string sessionId, bool paused, string why, bool continued = false)
     {
         maybeSentAt.Remove(sessionId);
         maybeSentTurns.Remove(sessionId);
@@ -22,6 +22,7 @@ sealed partial class ShellController
         record.PausedAt = paused ? DateTimeOffset.Now.ToUnixTimeMilliseconds() : null;
         TaskLog($"broadcast: {sessionId} {(paused ? "paused" : "no longer paused")} ({why})");
         SaveSoon();
+        PauseRecorded(sessionId, paused, continued);
         if (paused) return;
         // Time paused does not count toward the 12 hours a run waits for its thread, or the time a resumed thread has to
         // start: their clocks start again now (their order is kept).
@@ -47,6 +48,7 @@ sealed partial class ShellController
     /// or if already written, it no longer unmarks the thread).</summary>
     void DropContinue(string sessionId, string why)
     {
+        if (ContinueWaits(sessionId)) PauseChanged(sessionId);
         foreach (var waiting in pendingRuns.Values.Where(r => r.Continues && r.Task.TargetThreadId == sessionId).ToList())
         {
             waiting.Superseded = true;
@@ -139,9 +141,14 @@ sealed partial class ShellController
         if (Connection is not { IsOpen: true, IsObserver: false }) return;
         if (kind == Broadcast.Continue)
         {
+            ContinuePressed();
             foreach (var target in targets)
                 // An ended thread is only unmarked; a running one stays paused until its Continue is typed in.
-                if (target.Quiet) SetPaused(target.SessionId, false, "Continue");
+                if (target.Quiet)
+                {
+                    SetPaused(target.SessionId, false, "Continue");
+                    LetGoOn(target.SessionId);
+                }
                 else Continue(target.SessionId, text);
             System.Diagnostics.Trace.WriteLine($"broadcast: continue for {targets.Count} threads");
             return;
@@ -235,7 +242,7 @@ sealed partial class ShellController
     /// are queued now too), and delivered as the queue is (once the thread can take it: not into a question, a busy
     /// Gemini thread or the user's draft), the rest following in the same batch. The thread stays paused until it is
     /// typed in, so nothing else (a goal, a notice) goes in before it.</summary>
-    void Continue(string sessionId, string text)
+    internal void Continue(string sessionId, string text)
     {
         if (!State.Sessions.TryGetValue(sessionId, out var record)) return;
         DropContinue(sessionId, "a new Continue replaces it");
@@ -246,6 +253,7 @@ sealed partial class ShellController
         var first = pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order).DefaultIfEmpty(now).Min();
         var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now, theirs: true);
         run.Continues = true;
+        PauseChanged(sessionId);
         _ = AdvanceAsync(run);
     }
 

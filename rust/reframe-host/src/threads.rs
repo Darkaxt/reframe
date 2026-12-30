@@ -696,7 +696,7 @@ fn wake(arguments: &Value, resume: bool, post: &mut dyn FnMut(&[u8]) -> bool) ->
     text_result(
         false,
         &format!(
-            "Reframe was asked to give the thread \"{name}\" your message. A running thread gets it now; {} If no \
+            "Reframe was asked to give the thread \"{name}\" your message. A running thread gets it now (a paused one when it continues); {} If no \
              thread has that name, a message tells you; if several have it, those you work with get it, else all of them, unless provider says \
              which.",
             if resume {
@@ -961,7 +961,7 @@ fn list_tool() -> Value {
         "name": "list_threads",
         "description": "The threads Reframe has, as JSON: for each its name (as Reframe shows it), id (also its client's \
             REFRAME_SESSION environment variable), provider and model, conversationId (the Claude session or agy \
-            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), turnError (the error its last turn ended in), folder, and for a Gemini \
+            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), turnError (the error its last turn ended in), paused (since when the user has it paused, or null), folder, and for a Gemini \
             thread its hookFolder (where its agy runs). Read from the file Reframe keeps, threads.json in its profile, \
             which tools outside Reframe can read too. message_thread, read_thread and close_thread also take an id or \
             conversationId as the name.",
