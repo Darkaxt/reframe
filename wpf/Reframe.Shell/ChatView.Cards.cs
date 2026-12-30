@@ -102,7 +102,7 @@ sealed partial class ChatView
         }, brush: "textBrush"));
 
     Border WaitCard(WaitDisplay wait) => wait.Monitors
-        ? Card("\uE121", "mutedBrush", wait.Line(DateTimeOffset.Now), "Reframe looks once a minute and tells the thread how it ended. To stop waiting leaves the work itself alone.", null,
+        ? Card("\uE121", "mutedBrush", wait.Line(DateTimeOffset.Now), "Reframe looks once a minute and tells the thread how it ended. Stopping the wait leaves the work itself alone.", null,
             Word("Stop waiting", thread.StopWaiting, brush: "textBrush"))
         : Card("\uE121", "mutedBrush", wait.Line(DateTimeOffset.Now), "It goes on by itself then.", null);
 

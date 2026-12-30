@@ -38,6 +38,8 @@ public partial class MainWindow
         const string Run = "the GitHub run \"CI\" of acme/shop";
         string[] all = [Idle, Busy, Asks, Ended];
         if (!all.All(state.Sessions.ContainsKey)) return;
+        // The error of its last turn comes first in the line; without it the whole text is seen.
+        shell.Fixture!.TurnFailures.Remove(Idle, out var error);
         foreach (var (name, paused, captured) in new (string, bool, ScheduledTask[])[]
         {
             ("waiting", false, [CapturedWait(Idle, Run), CapturedWait(Busy, Run), CapturedWait(Asks, "the checks of pull request #12 of acme/shop"), CapturedWait(Ended, "the gate job 1f0c22ab (rust)")]),
@@ -51,15 +53,23 @@ public partial class MainWindow
             DiagCapture.Save(popup, tiles[Idle].Head, dir, $"tile-{name}");
             foreach (var id in all) await SaveRowAsync(popup, dir, $"sidebar-row-{name}-{StatusOf(id)}", LabelOf(id));
             // The other threads stand below the first one meanwhile, for the strip of threads at work.
-            foreach (var id in all.Skip(1)) state.Sessions[id].OpenedBy = Idle;
+            string[] below = [Busy, Ended];
+            foreach (var id in below) state.Sessions[id].OpenedBy = Idle;
             foreach (var tile in tiles.Values) tile.SetChat?.Invoke(true);
             await DiagCapture.SettleAsync(Dispatcher, 400);
             DiagCapture.Save(popup, root, dir, $"chat-{name}");
+            // With room for the whole card and every row of the strip.
+            ToggleZoom(Idle);
+            await DiagCapture.SettleAsync(Dispatcher, 800);
+            DiagCapture.Save(popup, root, dir, $"chat-{name}-full");
+            ToggleZoom(Idle);
+            await DiagCapture.SettleAsync(Dispatcher, 400);
             foreach (var tile in tiles.Values) tile.SetChat?.Invoke(false);
-            foreach (var id in all.Skip(1)) state.Sessions[id].OpenedBy = null;
+            foreach (var id in below) state.Sessions[id].OpenedBy = null;
             if (paused) await CapturePauseAsync(new Dictionary<string, PauseState?> { [Idle] = null, [Ended] = null });
             TasksDialog.Capture(shell, dir, $"tasks-{name}");
         }
+        if (error is not null) shell.Fixture.TurnFailures[Idle] = error;
         await CaptureTasksAsync(CapturedWait(Idle, Run));
         if (sidebar.ChatOf(LabelOf(Idle)) is { } chat)
         {
@@ -74,7 +84,7 @@ public partial class MainWindow
         if (expanded is { } open)
         {
             string[] had = [.. open];
-            var statuses = shell.Fixture!.Statuses;
+            var statuses = shell.Fixture.Statuses;
             var own = all.ToDictionary(id => id, id => statuses[id]);
             foreach (var id in all.Skip(1)) statuses[id] = "ended";
             open.Clear();
