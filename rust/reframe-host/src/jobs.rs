@@ -10,6 +10,7 @@ use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use reframe_services::cleanup;
 use reframe_services::history::{self, HelperEnv};
 use reframe_services::wsl::{self, Distros, WslCommand};
 use reframe_sessions::registry;
@@ -194,19 +195,27 @@ impl Jobs {
         Ok(match (service, method) {
             ("cleanup", "files") => {
                 let drops = absolute(params, "drops")?;
-                let hooks = absolute(params, "hooks")?;
-                let ids: HashSet<String> = strings(params, "sessionIds")?.into_iter().collect();
-                let now = match params.get("now") {
+                // Without a hooks folder only the drops are cleaned (version 2).
+                let hooks = match params.get("hooks") {
                     None | Some(Value::Null) => None,
-                    Some(v) => Some(v.as_f64().ok_or_else(|| bad("now must be a number"))?),
+                    Some(_) => {
+                        let ids: HashSet<String> = strings(params, "sessionIds")?.into_iter().collect();
+                        Some((absolute(params, "hooks")?, ids))
+                    }
                 };
+                let number = |name: &str| match params.get(name) {
+                    None | Some(Value::Null) => Ok(None),
+                    Some(v) => v
+                        .as_f64()
+                        .filter(|n| *n >= 0.0)
+                        .map(Some)
+                        .ok_or_else(|| bad(format!("{name} must be a number, not below 0"))),
+                };
+                let (now, keep) = (number("now")?, number("keepMs")?);
                 Box::new(move || {
-                    let (drops, hooks) = reframe_services::cleanup::clean_up(
-                        Path::new(&drops),
-                        Path::new(&hooks),
-                        &ids,
-                        now.unwrap_or_else(now_ms),
-                    );
+                    let keep = keep.unwrap_or(cleanup::DROPS_KEEP_MS);
+                    let drops = cleanup::clean_drops(Path::new(&drops), keep, now.unwrap_or_else(now_ms));
+                    let hooks = hooks.map_or(0, |(hooks, ids)| cleanup::clean_hooks(Path::new(&hooks), &ids));
                     Ok(json!({ "drops": drops, "hooks": hooks }))
                 })
             }
@@ -446,6 +455,8 @@ mod tests {
             ),
             Some("bad-params")
         );
+        let negative = json!({ "drops": "D:\\d", "keepMs": -1 });
+        assert_eq!(code("cleanup", "files", negative), Some("bad-params"));
         assert_eq!(
             code(
                 "cleanup",

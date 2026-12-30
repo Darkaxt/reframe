@@ -240,6 +240,14 @@ fn messages_to_other_threads_are_tagged_by_the_host() {
         content["hooks"]["PreToolUse"][2]["matcher"],
         json!(DELETE_GUARD_MATCHER)
     );
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        let group = &none["hooks"][event][0];
+        assert_eq!(group["matcher"], json!("Bash|PowerShell|Monitor"));
+        assert_eq!(
+            group["hooks"][0]["url"],
+            json!(format!("http://127.0.0.1:4100/hook/s/{event}"))
+        );
+    }
     assert_eq!(cron[0]["matcher"], json!("CronCreate"));
     assert_eq!(
         cron[0]["hooks"][0]["url"],
@@ -280,7 +288,7 @@ fn status_line_is_captured_and_relayed_to_the_users_own() {
 }
 
 /// A fixture's made-up disk (spawn-plan.fixtures.test.ts fixtureFs).
-struct FixtureFs(Value);
+pub(super) struct FixtureFs(pub(super) Value);
 
 impl PlanFs for FixtureFs {
     fn is_file(&self, file: &str) -> bool {

@@ -99,24 +99,38 @@ public sealed class TranscriptIndex
         if (user.MidTurn && InjectedMessage.Parse(user.Text) is { Body: "" }) return null;
         if (user.Text.StartsWith("[Image: source:", StringComparison.Ordinal)) return null;
         DateTimeOffset? at = DateTimeOffset.TryParse(user.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var when) ? when : null;
-        return new TurnMark(offset, at, Snippet(user.Text), IsMine(user.Text));
+        return new TurnMark(offset, at, Snippet(user), IsMine(user));
     }
 
+    /// <summary>Whether a user message is one you wrote (not typed in by Reframe, an interruption or the CLI's output),
+    /// using its text-only blocks rather than rejecting literal "[image]" (#945).</summary>
+    public static bool IsMine(UserMessageItem user) =>
+        user.UserText.Length > 0 && IsMineText(user.UserText);
+
     /// <summary>Whether a user message is one you wrote (not typed in by Reframe, an interruption or the CLI's output).</summary>
-    public static bool IsMine(string text) =>
-        InjectedMessage.Parse(text) is null && text != "[image]"
+    public static bool IsMine(string text) => text != "[image]" && IsMineText(text);
+
+    static bool IsMineText(string text) =>
+        InjectedMessage.Parse(text) is null
         && !text.StartsWith("[Request interrupted", StringComparison.Ordinal)
         && !text.StartsWith("<local-command", StringComparison.Ordinal)
         && !text.StartsWith("Caveat:", StringComparison.Ordinal)
         && !text.StartsWith("<system-reminder>", StringComparison.Ordinal);
 
+    /// <summary>The start of a user message on one line, keeping literal "[image]" text intact (#945).</summary>
+    public static string Snippet(UserMessageItem user) => SnippetCore(user.UserText, stripPlaceholder: false);
+
     /// <summary>The start of a message on one line: a slash command by its name, images and blank lines left out.</summary>
-    public static string Snippet(string text)
+    public static string Snippet(string text) => SnippetCore(text, stripPlaceholder: true);
+
+    static string SnippetCore(string text, bool stripPlaceholder)
     {
+        text = PastedText.Plain(text);
         var command = text.IndexOf("<command-name>", StringComparison.Ordinal);
         var close = text.IndexOf("</command-name>", StringComparison.Ordinal);
         if (command >= 0 && close > command) text = text[(command + "<command-name>".Length)..close];
-        var words = string.Join(' ', text.Split(['\n', '\r', '\t', ' '], StringSplitOptions.RemoveEmptyEntries).Where(w => w != "[image]"));
+        var parts = text.Split(['\n', '\r', '\t', ' '], StringSplitOptions.RemoveEmptyEntries);
+        var words = string.Join(' ', stripPlaceholder ? parts.Where(w => w != "[image]") : parts);
         return words.Length > SnippetLength ? words[..(SnippetLength - 1)] + "…" : words;
     }
 }

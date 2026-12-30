@@ -55,8 +55,10 @@ when available, otherwise its default root. Global New session defaults to the
 system Documents/ChatGPT or Documents/Anthropic folder. Existing project/history
 locations are preserved; this does not migrate or duplicate repositories.
 
-Windows releases from0.10.0-claudegpt.4 use thread-cleanup0.1.1 with its pinned
-psutil7.2.2 native process reader. The managed candidate binds a versioned helper
+Windows releases from 0.10.0-claudegpt.4 use thread-cleanup 0.1.1, from 0.11.0.265
+thread-cleanup 0.1.2, with its pinned psutil 7.2.2 native process reader. The helper a
+release installs is published with it as `thread-cleanup-<version>.zip`.
+The managed candidate binds a versioned helper
 bundle so the previous installation retains its original helper for rollback.
 Only the final exact-retirement operation performs a fresh activity census;
 read-only planning does not repeat system-wide PowerShell scans. Provider changes

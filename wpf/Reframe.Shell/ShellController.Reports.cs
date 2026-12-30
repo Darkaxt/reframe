@@ -211,6 +211,8 @@ sealed partial class ShellController
             if (reportStops.GetValueOrDefault(childId) != stop || !Stopped(Runs(childId) ? StatusOf(childId) : "ended")) return;
         }
         if (!State.Sessions.TryGetValue(childId, out var child) || child.ReportWaits is not { } waits) return;
+        // Refused for its limit: not done. It goes on after the reset, and that work's stop decides.
+        if (GoesOnLater(childId)) return;
         var now = DateTimeOffset.Now;
         var due = waits.Where(w => w.Started == true).ToList();
         if (due.Count == 0) return;
@@ -221,10 +223,12 @@ sealed partial class ShellController
             if (!restored || Runs(childId))
                 waits.Add(new ReportWait { To = wait.To, ArmedAt = wait.ArmedAt, Started = Runs(childId) && StatusOf(childId) is "busy" or "background" ? true : null });
         SaveWaits(child);
+        // One that ended in an error did not finish, whatever it wrote before.
+        var failed = TurnFailureOf(childId);
         // Those that got no report: a message to them shortly before the stop was one (or any answer for a peer),
         // unless a newer message was written in between (its work is what the stop ends).
         var reminded = SubthreadReports.RemindedAt(App.ProfileDir, childId);
-        due.RemoveAll(w => SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
+        due.RemoveAll(w => failed is null && SubthreadReports.Reported(w.MessagedAt is { } ms ? DateTimeOffset.FromUnixTimeMilliseconds((long)ms) : null,
             DateTimeOffset.FromUnixTimeMilliseconds((long)SubthreadReports.DecidingStop(w.MessagedAt, w.StoppedAt ?? now.ToUnixTimeMilliseconds(), reminded)), isPeer: w.To is not null)
             && !(w.ArmedAt > w.MessagedAt && w.ArmedAt < (w.StoppedAt ?? now.ToUnixTimeMilliseconds())));
         if (due.Count == 0) return;
@@ -245,7 +249,7 @@ sealed partial class ShellController
             TaskLog($"report: the transcript of {childId} could not be read: {e.Message}");
         }
         var compactionByWait = new Dictionary<ReportWait, PostReportCompaction>();
-        if (items is not null)
+        if (items is not null && failed is null)
         {
             foreach (var w in due)
             {
@@ -269,7 +273,15 @@ sealed partial class ShellController
             string text;
             var compaction = compactionByWait.GetValueOrDefault(wait);
             var isParent = to == parent && (compaction == PostReportCompaction.Worked || digest is not null);
-            if (isParent && compaction == PostReportCompaction.Worked)
+            if (failed is not null)
+            {
+                var whose = child.OpenedBy == to ? "you opened" : "listed under you";
+                if (ClaimFailureNotice(child, to, failed.Text, to == parent, digest,
+                    () => to == parent ? failed.Report(name, whose, child.Launch.Provider, digest) : failed.Answer(name, child.Launch.Provider)) is not { } notice) continue;
+                text = notice;
+                TaskLog($"report: {childId} stopped on an error; told to {to}");
+            }
+            else if (isParent && compaction == PostReportCompaction.Worked)
             {
                 var whose = child.OpenedBy == to ? "you opened" : "listed under you";
                 text = $"[Reframe: the thread \"{name}\" {whose} worked on after its last message to you, was compacted on the way and has now stopped. "

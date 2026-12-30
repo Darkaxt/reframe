@@ -1,5 +1,7 @@
 # Quota use per hour, model and thread (Overview)
 
+What the owner asks of Reframe as a whole: [standing requests](standing-requests.md).
+
 The owner's request: "Could we expand the overview tab to keep track of quota usage per model/thread per hour?" It
 followed the question what had used most of a weekly quota in one day, which the Overview could not answer.
 

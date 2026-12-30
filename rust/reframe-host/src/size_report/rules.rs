@@ -1,7 +1,7 @@
 //! What the size report measures: the limits (`.audit-size.toml`, else the auditor skill's defaults), the files it
 //! leaves out and the files it counts as tests.
 
-pub(super) const CONFIG: &str = ".audit-size.toml";
+pub(crate) const CONFIG: &str = ".audit-size.toml";
 
 /// Always excluded (the skill's list): lock files, vendored and dependency trees, generated files. Binary assets and
 /// files whose header says they are generated are recognised from their content.
@@ -27,7 +27,7 @@ const ASSET_EXTENSIONS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Limits {
+pub(crate) struct Limits {
     pub max_file_bytes: u64,
     pub max_file_lines: u64,
     pub max_function_lines: u64,
@@ -50,7 +50,7 @@ impl Default for Limits {
 /// Reads `.audit-size.toml`: the four integer keys and the `exclude` string array (on one line or several). Anything
 /// else (an unknown or repeated key, a table, a malformed value) rejects the whole file, so a typo never applies half
 /// a configuration; the report then uses the defaults and says why.
-pub(super) fn parse_config(text: &str) -> Result<Limits, String> {
+pub(crate) fn parse_config(text: &str) -> Result<Limits, String> {
     let mut limits = Limits::default();
     let mut seen: Vec<String> = Vec::new();
     let mut pending: Option<(String, String)> = None;
@@ -230,14 +230,14 @@ fn excluded_by(pattern: &str, path: &str) -> bool {
     }
 }
 
-pub(super) fn extension(path: &str) -> String {
+pub(crate) fn extension(path: &str) -> String {
     let name = path.rsplit('/').next().unwrap_or(path);
     name.rsplit_once('.')
         .map(|(_, e)| e.to_ascii_lowercase())
         .unwrap_or_default()
 }
 
-pub(super) fn excluded(limits: &Limits, path: &str) -> bool {
+pub(crate) fn excluded(limits: &Limits, path: &str) -> bool {
     path == CONFIG
         || ASSET_EXTENSIONS.contains(&extension(path).as_str())
         || DEFAULT_EXCLUDE.iter().any(|p| excluded_by(p, path))
@@ -246,7 +246,7 @@ pub(super) fn excluded(limits: &Limits, path: &str) -> bool {
 
 /// Test files are reported but never ratcheted: a test folder, or a test name (`test_x`, `x_test`, `x.test.ts`,
 /// `XTests.cs`, `XTest.java`, a Rust `tests.rs` module; the capital marks the word, so `contests.rs` is no test).
-pub(super) fn is_test(path: &str) -> bool {
+pub(crate) fn is_test(path: &str) -> bool {
     let parts: Vec<&str> = path.split('/').collect();
     let (name, folders) = parts.split_last().unwrap_or((&"", &[]));
     let in_test_folder = folders.iter().any(|f| {

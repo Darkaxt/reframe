@@ -224,8 +224,9 @@ public sealed class HostConnection : IAsyncDisposable
     public Task DisposeSessionAsync(string sessionId, int instance) => IsObserver ? Task.CompletedTask :
         SendAsync(new JsonObject { ["type"] = "dispose", ["sessionId"] = sessionId, ["instance"] = instance });
 
-    /// <summary>Sends <c>spawn</c> (a session started from a <c>launch.spawnPlan</c> answer); never as an observer.</summary>
-    public Task SpawnAsync(JsonObject spawn) => IsObserver ? Task.CompletedTask : SendAsync(spawn);
+    /// <summary>Sends <c>spawn</c> (a session started from a <c>launch.spawnPlan</c> answer); never as an observer. False when it was not sent: nothing
+    /// starts then, and the host tells nothing of it (#1025).</summary>
+    public Task<bool> SpawnAsync(JsonObject spawn) => IsObserver ? Task.FromResult(false) : SendAsync(spawn);
 
     /// <summary>Asks a service of the host (one its welcome advertises).</summary>
     public async Task<JsonNode?> CallAsync(string service, string method, JsonObject? parameters = null)
@@ -242,7 +243,8 @@ public sealed class HostConnection : IAsyncDisposable
         return await call.Task;
     }
 
-    async Task SendAsync(JsonObject message)
+    /// <summary>False when it could not be written, which closes the connection.</summary>
+    async Task<bool> SendAsync(JsonObject message)
     {
         var bytes = Encoding.UTF8.GetBytes(message.ToJsonString() + "\n");
         await writeLock.WaitAsync();
@@ -250,8 +252,13 @@ public sealed class HostConnection : IAsyncDisposable
         {
             await stream.WriteAsync(bytes);
             await stream.FlushAsync();
+            return true;
         }
-        catch (Exception e) when (e is IOException or ObjectDisposedException) { Close(false); }
+        catch (Exception e) when (e is IOException or ObjectDisposedException)
+        {
+            Close(false);
+            return false;
+        }
         finally { writeLock.Release(); }
     }
 

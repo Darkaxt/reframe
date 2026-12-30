@@ -35,15 +35,19 @@ sealed partial class ShellController
                 foreach (var set in new[] { defaults?.Chatgpt, defaults?.Anthropic })
                     if (set is not null && set.Model == bad) set.Model = better;
                 Saved();
-                await TypeIntoAsync(record.Id, "/model " + better);
-                await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(2));
-                await TypeIntoAsync(record.Id, task);
+                await TypeAfterAsync(record.Id, task, async () =>
+                {
+                    await TypeIntoAsync(record.Id, "/model " + better);
+                    await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(2));
+                });
                 if (State.Sessions.ContainsKey(openerId)) await TypeIntoAsync(openerId, OpenedThreadCheck.Recovered(name, bad, better));
                 return;
             }
             System.Diagnostics.Trace.WriteLine($"threads: \"{name}\" failed at its first request; telling {openerId}");
-            toasts?.Show(record.Id, $"Thread failed: {name}", error.Length > 200 ? error[..200] + "…" : error);
-            if (State.Sessions.ContainsKey(openerId)) await TypeIntoAsync(openerId, OpenedThreadCheck.Report(name, record.Launch.Model, error));
+            NotifyStoppedNow(record.Id, $"Thread failed: {name}", error.Length > 200 ? error[..200] + "…" : error);
+            if (State.Sessions.ContainsKey(openerId)
+                && ClaimFailureNotice(record, openerId, error, isParent: true, lastTurn: null, () => OpenedThreadCheck.Report(name, record.Launch.Model, error)) is { } notice)
+                await TypeIntoAsync(openerId, notice);
             return;
         }
     }

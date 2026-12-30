@@ -120,6 +120,8 @@ try {
     $steps.managedStop = @{ status = $stop.status; stateVersion = $state.version }
 
     # 4. Direct start: reframe-config.json beside the executable gives the profile; --quit for that profile ends it.
+    # With the smoke's own temporary folder, as start-managed.ps1 gives one: the shell cleans up in there.
+    $env:TEMP = $env:TMP = $runtime
     $direct = Start-Process -FilePath $exe -WorkingDirectory (Join-Path $Scratch 'work') -PassThru
     Wait-Window $direct
     $env:REFRAME_USER_DATA = $profile

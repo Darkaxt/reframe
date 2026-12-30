@@ -13,13 +13,13 @@ const ISSUE8: &str = "example/roadmap#8";
 const URL8: &str = "https://github.com/example/roadmap/issues/8";
 
 pub(super) struct ScriptedGh {
-    edits: RefCell<Vec<String>>,
-    comments: RefCell<Vec<Value>>,
+    pub(super) edits: RefCell<Vec<String>>,
+    pub(super) comments: RefCell<Vec<Value>>,
     labels: RefCell<Vec<String>>,
     milestone: Cell<u64>,
-    closed: Cell<bool>,
+    pub(super) closed: Cell<bool>,
     public: Cell<bool>,
-    offline: Cell<bool>,
+    pub(super) offline: Cell<bool>,
     author_login: RefCell<String>,
     author_assoc: RefCell<String>,
     permissions: RefCell<HashMap<String, String>>,
@@ -237,6 +237,12 @@ fn done_collision_restores_outside_criterion_and_keeps_issue_open() {
     let args: Args = serde_json::from_value(json!({"status":"done"})).unwrap();
     let pending = Pending {
         id: "op".into(),
+        captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Already done".into(),
+            ticked: true,
+        }]),
         ..Default::default()
     };
     let err = update::apply(
@@ -315,6 +321,12 @@ fn untrusted_author_read_only_member_and_untrusted_receipt_are_rejected() {
     let args: Args = serde_json::from_value(json!({"met":{"R1":"real evidence"}})).unwrap();
     let pending = Pending {
         id: "op".into(),
+        captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Already done".into(),
+            ticked: true,
+        }]),
         ..Default::default()
     };
     update::apply(
@@ -339,6 +351,12 @@ fn public_guard_rejects_new_credential_and_path_shapes_and_allows_safe_prose() {
     let issue = Issue::parse(ISSUE).unwrap();
     let pending = Pending {
         id: "op".into(),
+        captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Already done".into(),
+            ticked: true,
+        }]),
         ..Default::default()
     };
     for bad in [

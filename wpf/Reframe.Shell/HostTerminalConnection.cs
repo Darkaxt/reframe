@@ -18,9 +18,13 @@ sealed class HostTerminalConnection : ITerminalConnection
     /// <summary>Set by <see cref="Close"/>: the tile is going, and its native terminal may already be destroyed.</summary>
     volatile bool closed;
 
+    /// <summary>Whether the session's client shows suggested prompts (<see cref="InputGuard.NoteUser(string, string, int, bool)"/>).</summary>
+    readonly bool suggests;
+
     /// <param name="fitted">Told the size a shown terminal was fitted to.</param>
-    public HostTerminalConnection(HostView view, TerminalControl control, Action<TerminalSize> fitted)
+    public HostTerminalConnection(HostView view, TerminalControl control, Action<TerminalSize> fitted, bool suggests)
     {
+        this.suggests = suggests;
         this.view = view;
         this.control = control;
         this.fitted = fitted;
@@ -139,7 +143,7 @@ sealed class HostTerminalConnection : ITerminalConnection
     /// messages wait while the user writes (<see cref="InputGuard"/>).</summary>
     void Send(string data)
     {
-        var keys = InputGuard.NoteUser(view.SessionId, data, size.Columns);
+        var keys = InputGuard.NoteUser(view.SessionId, data, size.Columns, suggests);
         InputGuard.Write(view.SessionId, () => view.InputAsync(data), keys);
     }
 
@@ -151,7 +155,7 @@ sealed class HostTerminalConnection : ITerminalConnection
 
     Task SendAsync(string data)
     {
-        var keys = InputGuard.NoteUser(view.SessionId, data, size.Columns);
+        var keys = InputGuard.NoteUser(view.SessionId, data, size.Columns, suggests);
         var done = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         async Task Write()
         {

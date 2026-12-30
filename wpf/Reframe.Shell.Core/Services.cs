@@ -5,7 +5,7 @@ namespace Reframe.Shell.Core;
 /// <summary>A session's status from the host's <c>sessions</c> service (<c>sessions.status</c> / <c>list</c>).
 /// <c>Revision</c> is the host's status revision of the change (null from hosts before 0.10.1-claudegpt.25).</summary>
 public sealed record SessionStatus(string SessionId, int Instance, string Status, string? Name, string? ClaudeSessionId,
-    string? Cwd, string? Notify, long? Revision = null)
+    string? Cwd, string? Notify, long? Revision = null, TurnFailure? Error = null)
 {
     public static SessionStatus From(JsonNode node)
     {
@@ -15,7 +15,7 @@ public sealed record SessionStatus(string SessionId, int Instance, string Status
         if (status == "idle" && (bool?)node["background"] == true) status = "background";
         return new SessionStatus((string)node["sessionId"]!, (int?)node["instance"] ?? 0, status,
             (string?)registry?["name"], (string?)node["claudeSessionId"] ?? (string?)registry?["sessionId"],
-            (string?)registry?["cwd"], (string?)node["notify"], (long?)node["revision"]);
+            (string?)registry?["cwd"], (string?)node["notify"], (long?)node["revision"], TurnFailure.From(node["turnError"]));
     }
 }
 
@@ -43,11 +43,19 @@ public sealed class HostServices
                 var status = SessionStatus.From(data);
                 if (Accept(status, fromList: false)) StatusChanged?.Invoke(status);
             }
+            else if (service == "running" && name == "changed" && RunningWork.Parse(data) is { } running) RunningChanged?.Invoke(running.SessionId, running.Work);
             else if (service == "transcripts" && name == "changed") TranscriptsChanged?.Invoke();
             else if (service == "monitor" && name == "warning" && MonitorWarning.From(data) is { } warning) WarningRaised?.Invoke(warning);
             else if (service == "monitor" && name == "cleared" && (string?)data?["id"] is { } cleared) WarningCleared?.Invoke(cleared);
         };
     }
+
+    /// <summary>What a thread keeps running is something else now (<c>running.changed</c>), on the connection's reading thread.</summary>
+    public event Action<string, IReadOnlyList<RunningWork>>? RunningChanged;
+
+    /// <summary><c>running.list {}</c>: what each thread keeps running; one that is missing told nothing yet, as all of an older host's.</summary>
+    public async Task<IReadOnlyList<(string SessionId, IReadOnlyList<RunningWork> Work)>> RunningAsync() =>
+        !Offers("running") ? [] : [.. ((await connection.CallAsync("running", "list", new JsonObject()))?["sessions"]?.AsArray() ?? []).Select(RunningWork.Parse).OfType<(string, IReadOnlyList<RunningWork>)>()];
 
     /// <summary>A transcript was added, changed or removed in a watched Claude Code folder (<c>transcripts.changed</c>).</summary>
     public event Action? TranscriptsChanged;
@@ -158,6 +166,10 @@ public sealed class HostServices
     /// <summary><c>monitor.sample {}</c> (Rust host only): what each running session uses now; empty without the service.</summary>
     public async Task<Dictionary<string, SessionUsage>> MonitorSampleAsync() =>
         Offers("monitor") ? SessionUsage.ParseSample(await connection.CallAsync("monitor", "sample", new JsonObject())) : [];
+
+    /// <summary><c>commits.share {}</c> (Rust host only): each manager thread's own vs workers' committed lines over 7 days.</summary>
+    public async Task<JsonNode?> CommitShareAsync() =>
+        Offers("commits") ? await connection.CallAsync("commits", "share", new JsonObject()) : null;
 
     /// <summary>The <c>overview</c> service (Rust host only), or null without it.</summary>
     public IOverviewSource? Overview => Offers("overview") ? new HostOverviewSource(connection) : null;
@@ -298,6 +310,12 @@ public sealed class HostServices
         p["jobs"] = jobs;
         return Outcomes(await connection.CallAsync("history", "retire", p));
     }
+
+    /// <summary><c>cleanup.files</c>: removes what lies in the drops folder unused for longer than <paramref name="keep"/>; how much. Null
+    /// from a host from before version 2, which knows only 7 days: it is not asked.</summary>
+    public async Task<int?> CleanDropsAsync(string drops, TimeSpan keep) =>
+        connection.Welcome.Services.GetValueOrDefault("cleanup") < 2 ? null
+            : (int?)(await connection.CallAsync("cleanup", "files", new JsonObject { ["drops"] = drops, ["keepMs"] = keep.TotalMilliseconds }))?["drops"] ?? 0;
 
     /// <summary><c>history.restore</c>: puts an archived chat's files back.</summary>
     public async Task HistoryRestoreAsync(HistoryHelper helper, string home, ArchiveEntry entry)

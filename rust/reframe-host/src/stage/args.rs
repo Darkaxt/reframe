@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::body;
+use super::record::ObservedCriterion;
 use crate::cli_request::Error;
 
 const MAX_TEXT: usize = 8_000;
@@ -121,6 +122,7 @@ impl Args {
         facts: &BTreeMap<String, String>,
         currently_blocked: bool,
         captions: &BTreeMap<String, String>,
+        expected_criteria: Option<&[ObservedCriterion]>,
     ) -> Result<String, Error> {
         let mut edits = facts.clone();
         edits.extend(self.fields().map(|(key, value)| (key.to_owned(), value.to_owned())));
@@ -151,31 +153,88 @@ impl Args {
                     "Ambiguous duplicate acceptance criterion: {tick}"
                 )));
             }
-            if let Some(expected) = captions.get(tick) {
-                if matches[0].1 != expected.as_str() {
-                    return Err(Error::Refused(format!(
-                        "Acceptance criterion {tick} changed since it was queued"
-                    )));
-                }
+            let Some(expected) = captions.get(tick) else {
+                return Err(Error::Refused(format!(
+                    "Acceptance criterion {tick} has no recorded text from when it was queued"
+                )));
+            };
+            if normalize_caption(matches[0].1) != normalize_caption(expected) {
+                return Err(Error::Refused(format!(
+                    "Acceptance criterion {tick} changed since it was queued"
+                )));
             }
         }
         if self.status == Some(Status::Done) {
-            let missing: Vec<_> = criteria
-                .into_iter()
-                .filter(|(id, _, open)| *open && !ticks.contains(id))
-                .map(|(id, _, _)| id)
-                .collect();
-            if !missing.is_empty() {
-                return Err(Error::Refused(format!(
-                    "Stage still has unticked criteria: {}",
-                    missing.join(", ")
-                )));
-            }
+            verify_done_criteria(markdown, &ticks, expected_criteria)?;
         }
         let updated = body::replace(markdown, &edits, &ticks);
         fits(&updated, 0)?;
         Ok(updated)
     }
+}
+
+pub(super) fn verify_done_criteria(
+    markdown: &str,
+    ticks: &BTreeSet<String>,
+    expected: Option<&[ObservedCriterion]>,
+) -> Result<(), Error> {
+    let Some(expected) = expected else {
+        return Err(Error::Refused(
+            "Stage closure has no recorded acceptance criteria from when it was queued".into(),
+        ));
+    };
+    let actual: Vec<_> = body::criteria(markdown).collect();
+    let missing_ticks: Vec<_> = actual
+        .iter()
+        .filter(|(id, _, open)| *open && !ticks.contains(id))
+        .map(|(id, _, _)| id.clone())
+        .collect();
+    if !missing_ticks.is_empty() {
+        return Err(Error::Refused(format!(
+            "Stage still has unticked criteria: {}",
+            missing_ticks.join(", ")
+        )));
+    }
+    let mut expected_map = BTreeMap::new();
+    for item in expected {
+        if expected_map.insert(item.id.as_str(), item).is_some() {
+            return Err(Error::Refused(format!(
+                "Ambiguous duplicate acceptance criterion: {}",
+                item.id
+            )));
+        }
+    }
+    let mut actual_map = BTreeMap::new();
+    for (id, caption, _) in &actual {
+        if actual_map.insert(id.as_str(), *caption).is_some() {
+            return Err(Error::Refused(format!(
+                "Ambiguous duplicate acceptance criterion: {id}"
+            )));
+        }
+        let Some(recorded) = expected_map.get(id.as_str()) else {
+            return Err(Error::Refused(format!(
+                "Acceptance criterion {id} was added since the update was queued"
+            )));
+        };
+        if normalize_caption(caption) != normalize_caption(&recorded.text) {
+            return Err(Error::Refused(format!(
+                "Acceptance criterion {id} changed since it was queued"
+            )));
+        }
+    }
+    for item in expected {
+        if !actual_map.contains_key(item.id.as_str()) {
+            return Err(Error::Refused(format!(
+                "Acceptance criterion {} was removed since the update was queued",
+                item.id
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn normalize_caption(caption: &str) -> String {
+    caption.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub(super) fn schema() -> Value {

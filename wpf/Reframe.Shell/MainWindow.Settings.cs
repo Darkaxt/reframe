@@ -186,7 +186,16 @@ public partial class MainWindow
         sidebar.Quota.Show(quota.Shown, quota.Feed, Now);
     }
 
-    void ShowProxy() => sidebar.Proxy.Show(shell.ProxyState, shell.ProxyAddress, shell.ProxyCheckedAt, shell.ProxyControllable, shell.ProxyBusy, shell.ProxySignedIn);
+    void ShowProxy()
+    {
+        sidebar.Proxy.Show(shell.ProxyState, shell.ProxyAddress, shell.ProxyCheckedAt, shell.ChatGptSignInState, shell.ProxyControllable, shell.ProxyBusy);
+        foreach (var button in signInButtons) button.Update(shell.SignInStateOf(button.Provider));
+        foreach (var tile in tiles.Values)
+        {
+            tile.SignIn.Update(shell.SignInStateOf(tile.SignIn.Provider));
+            tile.Chat?.Invoke()?.SignInChanged();
+        }
+    }
 
     /// <summary>The proxy row's buttons. Stopping or restarting cuts the running ChatGPT threads off from their model for a
     /// moment, so it is confirmed while any runs.</summary>

@@ -186,14 +186,25 @@ public static partial class ScheduledTasks
         if (!Directory.Exists(dir)) return tasks;
         foreach (var folder in Directory.EnumerateDirectories(dir))
         {
-            try
-            {
-                var file = Path.Combine(folder, FileName);
-                if (File.Exists(file) && ParseToml(File.ReadAllText(file)) is { } fields && FromFields(fields) is { } task) tasks.Add(task);
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            if (ReadIn(folder) is { } task) tasks.Add(task);
         }
         return tasks.OrderBy(t => t.Name, StringComparer.CurrentCultureIgnoreCase).ToList();
+    }
+
+    /// <summary>One task as it is on the disk now; null when it is not there or cannot be read.</summary>
+    public static ScheduledTask? Read(string dir, string id) => ReadIn(Path.Combine(dir, id));
+
+    static ScheduledTask? ReadIn(string folder)
+    {
+        try
+        {
+            var file = Path.Combine(folder, FileName);
+            return File.Exists(file) && ParseToml(File.ReadAllText(file)) is { } fields ? FromFields(fields) : null;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     /// <summary>Saves a task's fields (written beside, then moved over the old file).</summary>

@@ -1,0 +1,698 @@
+{
+ "session-file-empty": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\4242.json",
+   "code": null
+  },
+  "sessionFile": ""
+ },
+ "session-file-cut": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\4242.json",
+   "code": null
+  },
+  "sessionFile": "{\"pid\": 1"
+ },
+ "session-file-no-entry": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\4242.json",
+   "code": null
+  },
+  "sessionFile": "[]"
+ },
+ "session-file-not-text": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\4242.json",
+   "code": null
+  }
+ },
+ "session-file-of-a-dead-name-with-a-running-process-inside": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\999999.json",
+   "code": null
+  },
+  "sessionFile": "{\"pid\": 4242}"
+ },
+ "session-file-without-a-number": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\copy.json",
+   "code": null
+  },
+  "sessionFile": ""
+ },
+ "session-file-contradictory": {
+  "answer": {
+   "ok": false,
+   "error": "Contradictory live Claude session registration: {home}\\sessions\\4242.json",
+   "code": null
+  },
+  "sessionFile": "{\"pid\": 999999, \"sessionId\": \"11111111-2222-4333-8444-555555555555\"}"
+ },
+ "in-use": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Claude session has a live registration or command reference",
+      "code": "chat_active"
+     }
+    ]
+   }
+  }
+ },
+ "session-file-held": {
+  "answer": {
+   "ok": false,
+   "error": "Unreadable live Claude session registration: {home}\\sessions\\999999.json",
+   "code": null
+  }
+ },
+ "file-held-delete": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 4
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "locked",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "deleted",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "deleted",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [],
+   "direct_sql_mutation": false
+  }
+ },
+ "file-held-archive": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "ZIP is verified but retirement is partial; recovery and exact residual receipt are retained",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 4
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "locked",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "deleted",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "deleted",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [],
+   "direct_sql_mutation": false
+  }
+ },
+ "file-held-before-zip": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "[Errno 13] Permission denied: '{home}\\\\projects\\\\p\\\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl'",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "file-held-after-the-history": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "locked",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 93
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [],
+   "direct_sql_mutation": false
+  }
+ },
+ "shared-index-held": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "[WinError 32] The process cannot access the file because it is being used by another process.",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "second-index-held": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [
+    {
+     "step": "prune_index:{home}\\projects\\p\\sessions-index.json",
+     "error": "[WinError 32] The process cannot access the file because it is being used by another process."
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "second-index-held-archive": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "ZIP is verified but retirement is partial; recovery and exact residual receipt are retained",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [
+    {
+     "step": "prune_index:{home}\\projects\\p\\sessions-index.json",
+     "error": "[WinError 32] The process cannot access the file because it is being used by another process."
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "shared-index-damaged": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Expecting property name enclosed in double quotes: line 2 column 1 (char 3)",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "second-index-damaged": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [
+    {
+     "step": "prune_index:{home}\\projects\\p\\sessions-index.json",
+     "error": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)"
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "second-index-other-format": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [
+    {
+     "step": "prune_index:{home}\\projects\\p\\sessions-index.json",
+     "error": "Unsupported Claude session-index format; preserved"
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "changed-in-between": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "modified_after_review",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 93
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [],
+   "direct_sql_mutation": false
+  }
+ },
+ "new-file-in-between": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 4
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 93
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [],
+   "direct_sql_mutation": false
+  }
+ },
+ "member-error": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Deletion is partial; exact residual receipt retained at {operation}",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "error",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 93
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [
+    {
+     "step": "delete_file:{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "error": "Reparse point protected: {home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl"
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "member-error-archive": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "ZIP is verified but retirement is partial; recovery and exact residual receipt are retained",
+      "code": null
+     }
+    ]
+   }
+  },
+  "receipt": {
+   "thread_id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+   "complete": false,
+   "members": [
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "outcome": "error",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a.jsonl",
+     "outcome": "deleted",
+     "deleted_bytes": 93
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    },
+    {
+     "path": "{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+     "outcome": "not_empty",
+     "deleted_bytes": 0
+    }
+   ],
+   "indexes": [
+    {
+     "path": "{home}\\history.jsonl",
+     "removed_entries": 1
+    },
+    {
+     "path": "{home}\\projects\\p\\sessions-index.json",
+     "removed_entries": 1
+    }
+   ],
+   "post_delete_errors": [
+    {
+     "step": "delete_file:{home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl",
+     "error": "Reparse point protected: {home}\\projects\\p\\6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a\\subagents\\agent-1.jsonl"
+    }
+   ],
+   "direct_sql_mutation": false
+  }
+ },
+ "changed-since": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Session artifacts changed after review; create a new plan",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "no-conversation": {
+  "answer": {
+   "ok": true,
+   "result": {
+    "complete": true,
+    "results": [
+     {
+      "id": "6d4c6300-9f9c-4fe5-a76d-5091b6b1f11a",
+      "ok": false,
+      "error": "Claude session must resolve to one exact project history",
+      "code": null
+     }
+    ]
+   }
+  }
+ },
+ "helper-hash": {
+  "answer": {
+   "ok": false,
+   "error": "Configured thread-cleanup helper is missing or changed; review its installation binding",
+   "code": null
+  }
+ },
+ "helper-missing": {
+  "answer": {
+   "ok": false,
+   "error": "Configured thread-cleanup helper is missing or changed; review its installation binding",
+   "code": null
+  }
+ }
+}

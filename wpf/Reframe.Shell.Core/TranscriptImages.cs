@@ -259,7 +259,7 @@ public static class TranscriptImages
         scratch.Append([Encoding.UTF8.GetString(line.AsSpan(0, Trimmed(line)))]);
         if (scratch.Items.OfType<UserMessageItem>().FirstOrDefault() is not { } user || user.Text.StartsWith("[Image: source:", StringComparison.Ordinal)) return null;
         DateTimeOffset? when = DateTimeOffset.TryParse(user.Timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var parsed) ? parsed : null;
-        return new TranscriptHistory.Turn(at, when, TranscriptIndex.IsMine(user.Text), TranscriptIndex.Snippet(user.Text));
+        return new TranscriptHistory.Turn(at, when, TranscriptIndex.IsMine(user), TranscriptIndex.Snippet(user));
     }
 
     /// <summary>The line's type when it goes to the archive (<see cref="ArchivedKinds"/>), else null; cheap byte checks first.</summary>

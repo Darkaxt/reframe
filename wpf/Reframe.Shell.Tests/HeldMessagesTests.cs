@@ -16,11 +16,12 @@ public class HeldMessagesTests
         var file = TempFile();
         try
         {
-            HeldMessages.Save(file, new List<HeldMessage> { Held("t1", 2), Held("t2", 1), Held("t1", 1) });
+            HeldMessages.Save(file, new List<HeldMessage> { Held("t1", 2), Held("t2", 1), Held("t1", 1) with { NotBefore = 99, GoesOn = true } });
             var held = HeldMessages.Load(file);
             Assert.Equal(3, held.Count);
             var taken = HeldMessages.TakeFor(held, "t1");
             Assert.Equal(new long[] { 1, 2 }, taken.Select(m => m.HeldAt));
+            Assert.Equal((99L, true), (taken[0].NotBefore, taken[0].GoesOn));
             Assert.Equal("t2", Assert.Single(held).TargetId);
             Assert.False(File.Exists(file + ".tmp"));
         }

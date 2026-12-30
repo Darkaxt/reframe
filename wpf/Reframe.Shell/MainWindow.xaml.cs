@@ -59,6 +59,7 @@ public partial class MainWindow : Window
     readonly SessionSidebar sidebar = new();
     readonly FrameworkElement empty;
     readonly Button sessionsButton, singleButton, tiledButton, infoButton;
+    readonly SignInButton[] signInButtons;
     readonly StackPanel captionButtons = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top };
 
     readonly ShellController shell;
@@ -130,6 +131,15 @@ public partial class MainWindow : Window
         exitFullscreenButton.Visibility = Visibility.Collapsed;
         right.Children.Add(exitFullscreenButton);
         right.Children.Add(BroadcastButtons());
+        signInButtons = new[] { "chatgpt", "anthropic", "gemini" }
+            .Select(p =>
+            {
+                var button = new SignInButton(p, inTitleBar: true);
+                button.Click += (_, _) => shell.ActOnSignIn(p);
+                right.Children.Add(button);
+                return button;
+            })
+            .ToArray();
         right.Children.Add(WarningsButton());
         var gearButton = IconButton("gear", "Settings", "Settings (Ctrl+,)");
         gearButton.Click += (_, _) => OpenSettings();
@@ -188,7 +198,7 @@ public partial class MainWindow : Window
         sidebar.RowMenu += (chat, target) => ShowMenu(ListMenuOf(chat), target, chat);
         sidebar.TaskCount = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? TaskCountOf(id) : 0;
         sidebar.TaskRunning = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.TaskRunningOn(id);
-        sidebar.BackgroundText = chat => chat.Status is "background" or "scheduled" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
+        sidebar.BackgroundText = chat => chat.Status is "background" or "scheduled" or "idle" && chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BackgroundTextOf(id)?.Text : null;
         sidebar.Bell = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BellOf(id) : null;
         sidebar.Unsent = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.Drafts.Marked(id);
         sidebar.BellClicked += chat =>
@@ -200,7 +210,8 @@ public partial class MainWindow : Window
             if (chat.Ref.SessionId is { } id) TasksDialog.OpenFor(this, shell, id, target);
         };
         shell.TasksChanged += TasksChangedHere;
-        Closed += (_, _) => shell.TasksChanged -= TasksChangedHere;
+        shell.RunningWorkChanged += RunningWorkChangedHere;
+        Closed += (_, _) => { shell.TasksChanged -= TasksChangedHere; shell.RunningWorkChanged -= RunningWorkChangedHere; };
         sidebar.SelectionMenu += ShowSelectionMenu;
         sidebar.RestoreArchive += RestoreArchiveAsync;
         sidebar.StartWsl += distro => _ = shell.StartWslAsync(distro);
@@ -219,6 +230,7 @@ public partial class MainWindow : Window
         shell.StatusChanged += ShowStatus;
         shell.QuotaChanged += ShowQuota;
         shell.ProxyChanged += ShowProxy;
+        ShowProxy();
         sidebar.SubagentsToggled += chat =>
         {
             subagentsShown[chat.Key] = !chat.SubagentsShown;
@@ -369,6 +381,7 @@ public partial class MainWindow : Window
     public void HostStatusChanged(string sessionId)
     {
         UpdateTileStatus(sessionId);
+        NotifyChatThreads();
         RequestRefresh();
     }
 
@@ -376,8 +389,19 @@ public partial class MainWindow : Window
     public void BackgroundWorkChanged(IReadOnlyList<string> sessionIds)
     {
         foreach (var id in sessionIds) UpdateTileStatus(id);
+        NotifyChatThreads();
         // Only the text changed: set in place, the rows are not built again (a status change refreshes the list itself).
         sidebar.UpdateBackground();
+    }
+
+    void NotifyChatThreads()
+    {
+        foreach (var tile in tiles.Values) tile.Chat?.Invoke()?.ThreadsChanged();
+    }
+
+    void RunningWorkChangedHere(string sessionId)
+    {
+        if (tiles.TryGetValue(sessionId, out var tile)) tile.Chat?.Invoke()?.ThreadsChanged();
     }
 
     /// <summary>What the sessions use now (<c>monitor.sample</c>): each tile's meters; a tile not in it shows none.</summary>
@@ -514,6 +538,14 @@ public partial class MainWindow : Window
     }
 
     string? shownSignature;
+    readonly CommitShareCache commitShares = new();
+
+    async Task RefreshCommitSharesAsync()
+    {
+        if (services is null) return;
+        if (await commitShares.RefreshIfDueAsync(services.CommitShareAsync, IsVisible && WindowState != System.Windows.WindowState.Minimized, DateTimeOffset.UtcNow))
+            _ = Dispatcher.BeginInvoke(Render);
+    }
 
     void Render()
     {
@@ -527,7 +559,8 @@ public partial class MainWindow : Window
         // Projects start closed, like folders in a tree: the header tells how many chats there are and what runs, and
         // the chats' rows are built only when the user opens it.
         expanded ??= [];
-        var sections = SidebarView.Build(list with { ExpandedProjects = [.. expanded] }, Now, subagentsShown: subagentsShown);
+        var sections = SidebarView.Build(list with { ExpandedProjects = [.. expanded] }, Now, subagentsShown: subagentsShown, commitShares: commitShares.Shares);
+        if (services is not null && IsVisible && WindowState != System.Windows.WindowState.Minimized) _ = RefreshCommitSharesAsync();
         // The same list as shown, with the same scheduled-task clocks: nothing is built again.
         var signature = sections.Signature() + string.Join(",", sections.Ordered().Select(r => $"{sidebar.TaskCount?.Invoke(r)}{(sidebar.TaskRunning?.Invoke(r) == true ? "r" : "")}{sidebar.Bell?.Invoke(r)}{(sidebar.Unsent?.Invoke(r) == true ? "u" : "")}"));
         if (signature == shownSignature) return;
@@ -813,9 +846,12 @@ public partial class MainWindow : Window
                         {
                             fixture.Statuses["vs-checkout-fix"] = rowStatus;
                             await RefreshAsync();
+                            UpdateTileStatus("vs-checkout-fix");
                             await SaveRowAsync(popup, dir, stateId, "checkout-fix");
+                            if (rowStatus == "background") DiagCapture.Save(popup, root, dir, "main-background");
                         }
                         fixture.Statuses["vs-checkout-fix"] = "idle";
+                        UpdateTileStatus("vs-checkout-fix");
                     }
                     await SaveMenusAsync(dir);
                     await CaptureStageMarksAsync(popup, dir);

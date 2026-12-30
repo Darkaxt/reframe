@@ -62,6 +62,7 @@ sealed partial class ChatView : Border
     readonly TextBox timelineFilter;
     readonly TextBlock timelineCount;
     readonly TextBlock titleText = Text("", "textBrush", "Text13");
+    SignInButton? signInButton;
     readonly DispatcherTimer timer;
     List<ChatTurn> turns = [];
     bool working;
@@ -75,7 +76,8 @@ sealed partial class ChatView : Border
         Background = B("terminalBrush");
         var layout = new DockPanel();
         composer = BuildComposer();
-        foreach (var bottom in new FrameworkElement[] { composer, cards })
+        InitThreads();
+        foreach (var bottom in new FrameworkElement[] { composer, workingThreads, cards })
         {
             DockPanel.SetDock(bottom, Dock.Bottom);
             layout.Children.Add(bottom);
@@ -131,7 +133,7 @@ sealed partial class ChatView : Border
             var menu = ShellMenus.Build([new MenuSpec("normal", "Copy conversation", Action: "copy"), new MenuSpec("normal", "Copy session id", Action: "id")], _ => true, action =>
                 ToClipboard(action == "id" ? thread.Conversation() : string.Join("\n\n", model.Items.Select(i => i switch
                 {
-                    UserMessageItem u => "You: " + (ClientCommand.Parse(u.Text)?.Text ?? u.Text),
+                    UserMessageItem u => "You: " + (ClientCommand.Parse(u.UserText)?.Text ?? PastedText.Plain(u.UserText)),
                     AssistantTextItem a => a.Text,
                     _ => "",
                 }).Where(t => t.Length > 0))));
@@ -143,14 +145,23 @@ sealed partial class ChatView : Border
         toggle.Click += (_, _) => ToggleSide();
         var timeline = HeaderButton("\uE81C", "Timeline", "Timeline of your messages: jump to any point of the conversation");
         timeline.Click += (_, _) => ShowTimeline(!timelineOpen);
+        var provider = thread.Provider() ?? "chatgpt";
+        signInButton = new SignInButton(provider) { Margin = new Thickness(0, 0, 4, 0) };
+        signInButton.Click += (_, _) => thread.SignInAct();
+        SignInChanged();
         var header = new DockPanel { Margin = new Thickness(16, 6, 10, 2) };
-        foreach (var button in new[] { toggle, timeline, more })
+        foreach (var button in new FrameworkElement[] { toggle, timeline, more, signInButton })
         {
             DockPanel.SetDock(button, Dock.Right);
             header.Children.Add(button);
         }
         header.Children.Add(titleText);
         return header;
+    }
+
+    public void SignInChanged()
+    {
+        if (signInButton is not null && thread.SignInState() is { } state) signInButton.Update(state);
     }
 
     /// <summary>A selection made with the mouse gets an "Add to chat" button: the text goes in the message box as a quote.</summary>
@@ -225,9 +236,11 @@ sealed partial class ChatView : Border
         return path = string.IsNullOrEmpty(pathFor) ? null : (Locate ?? FileOfConversation)(pathFor);
     }
 
-    string? FileOfConversation(string id)
+    string? FileOfConversation(string id) => FileOfConversation(id, thread.Gemini);
+
+    internal static string? FileOfConversation(string id, bool gemini)
     {
-        if (thread.Gemini) return Antigravity.TranscriptFile(id);
+        if (gemini) return Antigravity.TranscriptFile(id);
         try
         {
             var projects = Path.Combine(ClaudeRegistry.Home(), "projects");
@@ -393,6 +406,7 @@ sealed partial class ChatView : Border
         stopButton.Visibility = working ? Visibility.Visible : Visibility.Collapsed;
         sendButton.Visibility = working ? Visibility.Collapsed : Visibility.Visible;
         ShowWorking();
+        ShowThreads();
         SetText(titleText, thread.Title());
         ShowChips();
         ShowWidth();
@@ -440,7 +454,7 @@ sealed partial class ChatView : Border
         if (!working) return;
         var turn = turns.Count > 0 ? turns[^1] : null;
         var time = At(turn?.Ask?.Timestamp) is { } since && DateTimeOffset.Now - since is { Ticks: > 0 } took ? Span(took) : null;
-        var step = turn is null ? null : turn.Calls.LastOrDefault(c => c.IsPending) is { } call ? Verb(call) : turn.Steps.LastOrDefault() is ThinkingItem && turn.Answer.Count == 0 ? "Thinking" : null;
+        var step = WorkingThreads.CurrentAction(turn);
         SetText(workingLine, string.Join(" · ", new[] { "Working", time, step }.OfType<string>()));
     }
 
@@ -456,6 +470,6 @@ sealed partial class ChatView : Border
         var width = thread.Width().Pixels();
         if (rows.MaxWidth == width) return;
         rows.MaxWidth = width;
-        cards.MaxWidth = composer.MaxWidth = width;
+        cards.MaxWidth = workingThreads.MaxWidth = composer.MaxWidth = width;
     }
 }

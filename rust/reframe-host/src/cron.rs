@@ -21,7 +21,7 @@ const MISSED_START: &str = "The following one-shot scheduled task";
 /// What the hook server answers a hook with.
 #[derive(Debug, PartialEq)]
 pub enum Answer {
-    /// The hook's answer; nothing else is told.
+    /// The hook's answer.
     Reply(Value),
     /// The prompt blocked in this thread and what goes to which thread instead: (thread, prompt).
     HandOff { reply: Value, to: Vec<(String, String)> },
@@ -33,6 +33,7 @@ fn tag(thread: &str) -> String {
 
 /// The thread a job's prompt names on its first line.
 pub fn owner(prompt: &str) -> Option<&str> {
+    let prompt = reframe_transcripts::pasted::unwrap_single(prompt);
     let (id, _) = prompt.trim_start().strip_prefix(TAG_START)?.split_once(']')?;
     (!id.is_empty()).then_some(id)
 }
@@ -64,6 +65,7 @@ pub fn answer(thread: &str, event: &str, payload: &Value) -> Option<Answer> {
 /// A notice of missed jobs with another thread's among them: the notice for each thread with its jobs only (this
 /// thread's, and untagged ones, back to this thread). None when all are this thread's.
 fn missed(thread: &str, prompt: &str) -> Option<Vec<(String, String)>> {
+    let prompt = reframe_transcripts::pasted::unwrap_single(prompt);
     if !prompt.starts_with(MISSED_START) {
         return None;
     }

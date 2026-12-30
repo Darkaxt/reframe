@@ -19,18 +19,21 @@ use serde_json::{json, Value};
 use crate::jobs::Jobs;
 use crate::limit::Limit;
 use crate::quota_usage;
+use crate::running::{self, Running};
 use crate::transcripts::{SvcError, Work};
 
 /// The services and the version of each the welcome advertises.
-pub const SERVICES: [(&str, u32); 8] = [
+pub const SERVICES: [(&str, u32); 10] = [
     ("quota", 1),
     ("clients", 1),
     ("launch", 5),
     ("state", 1),
     ("overview", 2),
-    ("cleanup", 1),
+    ("cleanup", 2),
     ("wsl", 2),
     ("history", 1),
+    ("commits", 1),
+    (running::SERVICE, 1),
 ];
 const MAX_IN_FLIGHT: usize = 8;
 const MAX_WAITING: usize = 64;
@@ -52,6 +55,8 @@ pub struct Services {
     jobs: Jobs,
     /// The profile's quota.json (reframe_services::usage).
     quota_file: PathBuf,
+    /// What the threads keep running; none in a host that follows no hooks (tests).
+    pub running: Option<Running>,
 }
 
 fn bad(message: impl Into<String>) -> SvcError {
@@ -83,6 +88,7 @@ impl Services {
             usage_ledger: quota_usage::new_ledger(profile_dir, quota_file.clone()),
             jobs: Jobs::default(),
             quota_file,
+            running: None,
         }
     }
 
@@ -191,6 +197,19 @@ impl Services {
                         .map_err(state_error)?;
                     Ok(json!({ "revision": revision }))
                 })
+            }
+            ("commits", "share") => {
+                let profile = self.quota_file.parent().unwrap_or(Path::new(".")).to_path_buf();
+                Box::new(move || {
+                    crate::commits::share(&profile, now_unix_sec()).map_err(|e| SvcError {
+                        code: "io",
+                        message: e.to_string(),
+                    })
+                })
+            }
+            (running::SERVICE, "list") => {
+                let running = self.running.clone();
+                Box::new(move || Ok(running.map_or_else(|| json!({ "sessions": [] }), |running| running.list())))
             }
             ("overview", method) => self.overview_work(method, params)?,
             (service, method) if crate::jobs::serves(service) => self.jobs.work(service, method, params)?,

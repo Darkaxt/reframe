@@ -1,5 +1,7 @@
 # Chat view, part 1 (Reading): specification
 
+What the owner asks of Reframe as a whole: [standing requests](standing-requests.md).
+
 ## Request
 
 The owner's words:

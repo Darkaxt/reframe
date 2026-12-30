@@ -254,7 +254,14 @@ public class HostStartTests
             Assert.False(result.Connection.IsObserver);
             var descriptor = Assert.Single(HostFiles.ReadDescriptors(Path.Combine(profile, "ptyhost")));
             Assert.Equal(pid, descriptor.Pid);
-            Assert.True(File.Exists(Path.Combine(profile, "ptyhost", "runtimes", $"shell-rust-{HostLauncher.Hash(source)[..12]}", HostLauncher.Exe)));
+            var runtime = Assert.Single(Directory.GetDirectories(Path.Combine(profile, "ptyhost", "runtimes"), "shell-rust-*"));
+            Assert.True(File.Exists(Path.Combine(runtime, HostLauncher.Exe)));
+
+            // The page gate comes with it, in a folder of its own.
+            Assert.True(File.Exists(Path.Combine(runtime, "page-gate", "rundll32.exe")));
+
+            await RunningWorkTests.FollowsAThreadAsync(result.Connection, profile);
+            await GatedParentTests.IsNotSpokenForByItsParentAsync(result.Connection, profile, runtime);
 
             // A later client (here a take-over) finds the running host: no second host is started.
             var again = await ShellAttach.AttachAsync(profile, takeOver: true,

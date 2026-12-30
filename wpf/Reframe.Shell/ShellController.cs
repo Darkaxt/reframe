@@ -43,9 +43,6 @@ sealed partial class ShellController
     /// <summary>What the session reported last; null before its first status line (or for agy).</summary>
     public ModelInUse? ModelInUseOf(string sessionId) => modelsInUse.GetValueOrDefault(sessionId);
 
-    /// <summary>Typed-in prompts waiting to be taken: completed when the session's status leaves idle.</summary>
-    readonly Dictionary<string, TaskCompletionSource> submitWaits = [];
-
     /// <summary>When each session's transcript tail was read last (the status line comes often: at most every 3 s).</summary>
     readonly Dictionary<string, long> modelReadAt = [];
 
@@ -269,8 +266,7 @@ sealed partial class ShellController
         {
             var before = HostStatus.GetValueOrDefault(changed.SessionId);
             HostStatus[changed.SessionId] = changed;
-            // A prompt Reframe typed in was taken (UserPromptSubmit made the session busy).
-            if (changed.Status != "idle" && submitWaits.Remove(changed.SessionId, out var taken)) taken.TrySetResult();
+            TurnFailureChanged(changed, before, fromList: false);
             // agy names its own conversation (its SessionStart hook): the thread resumes and reads that one from now on.
             // agy's hooks fire for the subagent conversations it starts (image work) too: once the thread has a
             // conversation, only one that is there and was not started by another conversation takes its place.
@@ -297,7 +293,7 @@ sealed partial class ShellController
             WakeupStatusChanged(changed.SessionId);
             _ = ConfirmChatAsync(changed.SessionId);
             foreach (var window in windows.Values) window.HostStatusChanged(changed.SessionId);
-            if (changed.Notify is "done" or "waiting") Notify(changed.SessionId, changed.Notify);
+            NoticeStatusChanged(changed);
             if (TurnEnd.Ended(before, changed)) _ = SyncModelAsync(changed.SessionId);
             RefreshTray();
         });
@@ -307,6 +303,9 @@ sealed partial class ShellController
             foreach (var listed in await services.ListSessionsAsync())
             {
                 HostStatus[listed.SessionId] = listed;
+                TurnFailureChanged(listed, null, fromList: true);
+                // What was announced meanwhile is not shown late, but a thread that went on meanwhile is not done.
+                NoticeStatusChanged(listed with { Notify = null });
                 BackgroundStatusChanged(listed.SessionId);
                 WakeupStatusChanged(listed.SessionId);
             }
@@ -315,6 +314,7 @@ sealed partial class ShellController
         {
             SetStatus(Status + $" (sessions: {e.Message})");
         }
+        await FollowRunningAsync(services);
     }
 
     /// <summary>overview.configure as the primary client (an observer only reads what the primary configured): the
@@ -341,7 +341,11 @@ sealed partial class ShellController
         if (Fixture is not null || !Writable) return;
         bool HostRuns(string id) => HostSessions.TryGetValue(id, out var hosted) && hosted.ExitCode is null && RunStatus(id) != "ended";
         var (resume, ended) = NewSession.AtStart(State.Sessions.Values, id => State.Windows.Any(w => LayoutActions.WindowHasSession(w, id)), HostRuns, Synthetic);
-        foreach (var id in ended) State.Sessions[id].Lifecycle = "ended";
+        foreach (var id in ended)
+        {
+            State.Sessions[id].Lifecycle = "ended";
+            ClientGone(id);
+        }
         if (ended.Count > 0) Save();
         foreach (var id in resume)
         {
@@ -550,6 +554,7 @@ sealed partial class ShellController
         if (HostSessions.Remove(sessionId, out var hosted)) EndInHost(sessionId, hosted);
         HostStatus.Remove(sessionId);
         record.Lifecycle = "ended";
+        ClientGone(sessionId);
         startErrors.Remove(sessionId);
         var index = State.Windows.FindIndex(w => w.Id == windowId);
         if (index >= 0) State.Windows[index] = LayoutActions.DropSession(State.Windows[index], sessionId);
@@ -667,6 +672,24 @@ sealed partial class ShellController
         foreach (var window in windows.Values) window.ShowChatViews(show);
     }
 
+    /// <summary>Whether the threads-at-work strip in the chat view is folded: holds for every thread and is kept.</summary>
+    public void SetChatThreadsFolded(bool folded)
+    {
+        State.Preferences.ChatThreadsFolded = folded;
+        SaveSoon();
+        foreach (var window in windows.Values) window.ShowChatThreadsFolded();
+    }
+
+    /// <summary>If another window already holds this session, brings that window forward and focuses its tile.</summary>
+    public bool FocusExistingWindow(string currentWindowId, string sessionId)
+    {
+        var owner = State.Windows.FirstOrDefault(w => w.Id != currentWindowId && LayoutActions.WindowHasSession(w, sessionId));
+        if (owner is null || !windows.TryGetValue(owner.Id, out var window)) return false;
+        window.BringForward();
+        window.FocusTile(sessionId);
+        return true;
+    }
+
     public void Saved()
     {
         Save();
@@ -725,30 +748,21 @@ sealed partial class ShellController
 
     // ---------- notifications ----------
 
-    /// <summary>notify: a session is done or needs the user. A toast unless the user looks at its tile; waiting where
-    /// nobody looks, its window's taskbar button flashes too.</summary>
-    void Notify(string sessionId, string kind)
-    {
-        if (Fixture is not null) return;
-        var owner = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId));
-        var attentive = owner is not null && windows.TryGetValue(owner.Id, out var shown) && shown.Attentive;
-        var disabled = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable(Notifications.DisableVariable));
-        var decision = Notifications.Decide(State, sessionId, kind, attentive, disabled);
-        if (decision.Flash && owner is not null) windows.GetValueOrDefault(owner.Id)?.Flash();
-        if (!decision.Toast)
-        {
-            System.Diagnostics.Trace.WriteLine($"notification skipped: {sessionId} {kind} ({decision.Skipped})");
-            return;
-        }
-        var record = State.Sessions[sessionId];
-        var (title, body) = Notifications.ToastText(kind, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd));
-        toasts?.Show(sessionId, title, body);
-    }
-
     /// <summary>focusFromNotification: the clicked toast's session comes up in its window; one in no window any more
     /// brings the windows up instead.</summary>
     void FocusFromNotification(string sessionId)
     {
+        if (sessionId == ProviderSignIn.SignInToastAction)
+        {
+            _ = ProxySignInAsync();
+            return;
+        }
+        if (sessionId == ProviderSignIn.ProxyStartToastAction)
+        {
+            _ = ProxyActionAsync("start");
+            return;
+        }
+        if (OpenPageFromToast(sessionId)) return;
         var owner = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId));
         if (owner is null || !windows.TryGetValue(owner.Id, out var window))
         {

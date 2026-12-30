@@ -35,6 +35,8 @@ sealed partial class ShellController
                 ["conversationId"] = string.IsNullOrEmpty(r.ClaudeSessionId) ? null : r.ClaudeSessionId,
                 ["pid"] = runs && r.Pid is { } pid ? JsonValue.Create((long)pid) : null,
                 ["status"] = runs ? StatusOf(r.Id) : "ended",
+                // The API error its last turn ended in, until its next turn.
+                ["turnError"] = TurnFailureOf(r.Id)?.ToJson(),
                 ["lifecycle"] = r.Lifecycle,
                 ["folder"] = r.Cwd,
                 ["hookFolder"] = Directory.Exists(agy) ? agy : null,
@@ -50,8 +52,14 @@ sealed partial class ShellController
                 ["runOf"] = r.RunOf,
             });
         }
-        var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["threads"] = list };
-        var body = list.ToJsonString();
+        // Providers whose sign-in is lost: request_worker and request_audit give them nothing.
+        var signedOut = new JsonArray();
+        var now = DateTimeOffset.Now;
+        if (signInHold.Holds(now)) signedOut.Add("openai");
+        if (claudeSignInHold.Holds(now)) signedOut.Add("claude");
+        if (geminiSignInHold.Holds(now)) signedOut.Add("gemini");
+        var body = signedOut.ToJsonString() + list.ToJsonString();
+        var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["signedOut"] = signedOut, ["threads"] = list };
         if (body == writtenMap) return;
         try
         {
@@ -66,46 +74,15 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>Removes the hook files (<c>&lt;id&gt;.json</c>, an agy thread's <c>&lt;id&gt;-agy</c> folder) and compaction
-    /// logs (reframe-host's thread_facts) of threads Reframe no longer has, untouched for an hour (a thread being created
-    /// is not caught).</summary>
-    static void PruneHooks(IReadOnlySet<string> known)
+    /// <summary>Removes the files of threads that are neither in the list, nor run in a host, nor are being started (<see cref="ThreadLeftovers"/>).</summary>
+    void PruneHooks()
     {
-        PruneThreadFiles(HooksDir, known);
-        PruneThreadFiles(ThreadFactsDir, known);
-    }
-
-    static void PruneThreadFiles(string folder, IReadOnlySet<string> known)
-    {
-        if (!Directory.Exists(folder)) return;
-        var before = DateTime.UtcNow.AddHours(-1);
-        var removed = 0;
-        try
+        var known = State.Sessions.Keys.Concat(HostSessions.Keys).Concat(startsPending).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        _ = System.Threading.Tasks.Task.Run(() =>
         {
-            foreach (var entry in Directory.EnumerateFileSystemEntries(folder))
-            {
-                var leaf = Path.GetFileName(entry);
-                var id = leaf.EndsWith(".json", StringComparison.OrdinalIgnoreCase) ? leaf[..^5] : leaf.EndsWith("-agy", StringComparison.Ordinal) ? leaf[..^4]
-                    : leaf.EndsWith("-skills.md", StringComparison.Ordinal) ? leaf[..^10] : null;
-                if (id is null || !Guid.TryParse(id, out _) || known.Contains(id)) continue;
-                try
-                {
-                    if (File.Exists(entry))
-                    {
-                        if (File.GetLastWriteTimeUtc(entry) > before) continue;
-                        File.Delete(entry);
-                    }
-                    else
-                    {
-                        if (Directory.GetLastWriteTimeUtc(entry) > before) continue;
-                        Directory.Delete(entry, recursive: true);
-                    }
-                    removed++;
-                }
-                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-            }
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        if (removed > 0) System.Diagnostics.Trace.WriteLine($"{Path.GetFileName(folder)}: removed {removed} of threads no longer in Reframe");
+            foreach (var folder in new[] { HooksDir, ThreadFactsDir })
+                if (ThreadLeftovers.Prune(folder, known, DateTime.UtcNow) is > 0 and var removed)
+                    System.Diagnostics.Trace.WriteLine($"{Path.GetFileName(folder)}: removed {removed} of threads no longer in Reframe");
+        });
     }
 }

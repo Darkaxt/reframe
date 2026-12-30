@@ -36,7 +36,8 @@ sealed partial class ShellController
     /// as ended. "archive" or "delete": then the window does as the list's Archive or Delete does, after the user confirms
     /// there unless the asker opened the thread (then no popup at all); delete is refused for any other thread unless the asker is the manager thread (preferences.managerThread). Several names
     /// are one request: they are closed in turn, the owned ones retired together in one quiet batch, and the asker is told
-    /// the outcome of all of them in one message.</summary>
+    /// the outcome of all of them in one message, with the reason for each that stayed; what the user is asked about follows in a
+    /// second one.</summary>
     async Task CloseThreadAsync(JsonObject hook)
     {
         var askerId = (string?)hook["sessionId"];
@@ -78,16 +79,18 @@ sealed partial class ShellController
             }
             done.Add(name);
         }
-        if (action is "archive" or "delete" && State.Windows.FirstOrDefault() is { } home && windows.GetValueOrDefault(home.Id) is { } shown)
+        async Task Tell(string message)
         {
-            // One batch for the threads it opened (no popup), one for the rest (the user confirms once).
-            if (owned.Count > 0) shown.RetireThreads(owned, action, confirmed: true);
-            if (asking.Count > 0) shown.RetireThreads(asking, action, confirmed: false);
+            TaskLog($"close: {askerId}: {message}");
+            if (message.Length > 0 && Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: {message}]");
         }
-        var verb = action switch { "archive" => "archiving", "delete" => "deleting", _ => "ended" };
-        var message = done.Count == 0 ? "" : action == "end" ? $"ended {done.Count} thread(s)" : $"ended {done.Count} thread(s); {verb} them now";
+        var message = done.Count == 0 ? "" : $"ended {done.Count} thread(s)";
+        var shown = State.Windows.FirstOrDefault() is { } home ? windows.GetValueOrDefault(home.Id) : null;
+        // One batch for the threads it opened (no popup), then one for the rest (the user confirms once).
+        if (shown is not null && owned.Count > 0) message += "; " + ChatHistory.CloseOutcome(action, await shown.RetireThreadsAsync(owned, action, confirmed: true));
+        if (shown is not null && asking.Count > 0) message += $"; the user is asked now whether to {action} {asking.Count} of them, and you are told the outcome";
         if (problems.Count > 0) message += (message.Length > 0 ? "; " : "") + "could not close " + string.Join(", ", problems);
-        TaskLog($"close: {askerId}: {message}");
-        if (message.Length > 0 && Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: {message}]");
+        await Tell(message);
+        if (shown is not null && asking.Count > 0) await Tell(ChatHistory.CloseOutcome(action, await shown.RetireThreadsAsync(asking, action, confirmed: false)));
     }
 }

@@ -151,18 +151,38 @@ fn quota_ranking_and_fallbacks() {
         "{why}"
     );
 
-    // A fraction of a percent is still something, and a window without a figure says nothing: neither spends OpenAI.
+    // One percent is still something, less is used up, and a window without a figure says nothing.
     let mut q_fraction = q_both_used.clone();
-    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 0.1, now + 2.0 * h)]);
+    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 1.0, now + 2.0 * h)]);
     let (p, why) = choose_provider(&q_fraction, &none_working, now).unwrap();
-    assert_eq!((p, why.as_str()), ("claude", "Claude: under 1% left, resets in 2 h"));
+    assert_eq!((p, why.as_str()), ("claude", "Claude: 1% left, resets in 2 h"));
+    q_fraction["providers"][1]["windows"] = json!([win("claude", 10080.0, 0.7, now + 2.0 * h)]);
+    assert_eq!(choose_provider(&q_fraction, &none_working, now).unwrap().0, "openai");
+    let left_out_now = |q: &Value| left_out(q, now).unwrap_or_default();
+    let both = "Left out: Gemini (used up, resets in 5 h), Claude (used up, resets in 2 h).";
+    assert_eq!(left_out_now(&q_fraction), both);
+
+    // A provider's own refusal counts against a reading that says otherwise.
+    let mut q_refused = q_few.clone();
+    q_refused["providers"][0]["refused"] = json!({ "at": now, "until": now + 2_100.0 });
+    assert_eq!(choose_provider(&q_refused, &none_working, now).unwrap().0, "claude");
+    assert_eq!(
+        left_out_now(&q_refused),
+        "Left out: Gemini (refused for its limit, resets in 35 m)."
+    );
+    q_refused["providers"][1]["refused"] = json!({ "at": now, "until": null });
+    let err = choose_provider(&q_refused, &none_working, now).unwrap_err();
+    assert!(err.contains("Gemini and Claude are used up"), "{err}");
+    let each = "Gemini (refused for its limit, resets in 35 m), Claude (refused for its limit, no reset time known), OpenAI (no \
+                current quota reading).";
+    assert!(err.contains(each), "{err}");
     let mut q_no_figure = q_both_used.clone();
     q_no_figure["providers"][1]["windows"][0]
         .as_object_mut()
         .unwrap()
         .remove("remainingPercent");
     let err = choose_provider(&q_no_figure, &none_working, now).unwrap_err();
-    assert!(err.contains("Claude has no current quota reading"), "{err}");
+    assert!(err.contains("Claude (no current quota reading)"), "{err}");
 
     // 6. All three used up -> error naming the first reset.
     let q_all_used = make_quota(
@@ -242,6 +262,41 @@ fn quota_ranking_and_fallbacks() {
     // 9. Spread over running workers: Gemini ranks higher, but has 1 working worker -> picks Claude.
     let one_gemini = |p: &str| if p == "gemini" { 1 } else { 0 };
     assert_eq!(choose_provider(&q, &one_gemini, now).unwrap().0, "claude");
+}
+
+#[test]
+fn a_refusal_is_known_without_any_figure() {
+    let (now, d) = (1_000_000.0, 86_400.0);
+    let none_working = |_: &str| 0usize;
+    let refused_only = |id: &str, minutes: f64| {
+        let mut provider = prov(id, "unavailable", vec![]);
+        provider["refused"] = json!({ "at": now, "until": now + minutes * 60.0 });
+        Some(provider)
+    };
+    let with_openai = |openai| make_quota(refused_only("antigravity", 35.0), refused_only("claude", 90.0), openai);
+    let weekly = Some(prov(
+        "codex",
+        "available",
+        vec![win("codex", 10080.0, 72.0, now + 4.0 * d)],
+    ));
+    assert_eq!(
+        choose_provider(&with_openai(weekly), &none_working, now).unwrap().0,
+        "openai"
+    );
+    let err = choose_provider(&with_openai(refused_only("codex", 120.0)), &none_working, now).unwrap_err();
+    for part in [
+        "first reset: Gemini in 35 m",
+        "Claude (refused for its limit, resets in",
+        "OpenAI (refused for its limit, resets in 2 h)",
+    ] {
+        assert!(err.contains(part), "{part}: {err}");
+    }
+    let one = make_quota(refused_only("antigravity", 35.0), None, None);
+    let err = choose_provider(&one, &none_working, now).unwrap_err();
+    assert!(
+        err.contains("Gemini (refused for its limit, resets in 35 m), Claude (no current quota reading)"),
+        "{err}"
+    );
 }
 
 #[test]

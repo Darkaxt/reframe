@@ -16,16 +16,16 @@ public sealed partial class ChatDrafts
         var records = new List<Record>();
         foreach (var said in Yours(items))
             if (said.Uuid is { } key && Time(said.Timestamp) is { } at)
-                records.Add(new Record(key, at, said.Images.Count == 0 ? said.Text : string.Join('\n', said.Text.Split('\n').Where(l => l != "[image]")), said.Images.Count));
+                records.Add(new Record(key, at, said.UserText, said.Images.Count));
         return records;
     }
 
-    static DateTimeOffset? Time(string? timestamp) =>
+    internal static DateTimeOffset? Time(string? timestamp) =>
         DateTimeOffset.TryParse(timestamp, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var at) ? at : null;
 
     /// <summary>The messages of a conversation that you wrote.</summary>
     public static IEnumerable<UserMessageItem> Yours(IEnumerable<ChatItem> items) =>
-        items.OfType<UserMessageItem>().Where(u => TranscriptIndex.IsMine(u.Text) && ClientCommand.Parse(u.Text) is null or { Kind: ClientCommand.What.Typed });
+        items.OfType<UserMessageItem>().Where(u => TranscriptIndex.IsMine(u) && ClientCommand.Parse(u.UserText) is null or { Kind: ClientCommand.What.Typed });
 
     /// <summary>Confirms the waiting messages the conversation's records show, each record at most one: the oldest record with the
     /// text and a time not before the send is the oldest waiting message's. What the client has in its queue since the send waits on.</summary>
@@ -40,7 +40,7 @@ public sealed partial class ChatDrafts
         {
             if (open.Count == 0) break;
             if (draft.Claimed.Exists(c => c.Key == record.Key && c.Conversation == conversation)) continue;
-            if (open.Find(w => NotBefore(record.At, w.At) && Same(w.Text, record.Text, record.Pictures)) is not { } waiting) continue;
+            if (open.Find(w => NotBefore(record.At, w.At) && Same(w, record.Text, record.Pictures)) is not { } waiting) continue;
             open.Remove(waiting);
             draft.Waiting.Remove(waiting);
             draft.Claimed.Add(new ClaimedRecord(record.Key, conversation, record.At));
@@ -54,7 +54,7 @@ public sealed partial class ChatDrafts
         // While one is still written, its Enter is not in: an equal one in the queue is an older one.
         foreach (var waiting in open.Where(w => w.State != WaitingState.Writing))
         {
-            var at = held.FindIndex(q => NotBefore(q.At, waiting.At) && Same(waiting.Text, q.Text));
+            var at = held.FindIndex(q => NotBefore(q.At, waiting.At) && Same(waiting, q.Text));
             if (at >= 0) held.RemoveAt(at);
             // Not there any more, and no record yet: it is on its way, or was taken out of the queue.
             if (at >= 0 == (waiting.State == WaitingState.Queued) || at < 0 && waiting.State != WaitingState.Queued) continue;
@@ -85,13 +85,19 @@ public sealed partial class ChatDrafts
     /// paste it goes in as.</summary>
     public static string Sendable(string text) => text.Replace("\u001b", "").Trim();
 
+    /// <summary><see cref="Same(string, string, int)"/> for a message with its images: they went in before the text, so the record
+    /// begins with a mark for each.</summary>
+    public static bool Same(WaitingMessage sent, string recorded, int pictures = 0) =>
+        sent.Images.Count == 0 || sent.Typed is not null ? Same(sent.Typed ?? sent.Text, recorded, pictures)
+        : ImageMarks.After(recorded, sent.Images.Count) is { } words && Same(sent.Text, words, pictures - sent.Images.Count);
+
     /// <summary>Whether a record is the message that was sent. Only what the client is known to change may differ: line ends, tabs
     /// (it makes four blanks of one), the blanks around a command, and a picture's path, which can be a mark there.</summary>
     public static bool Same(string sent, string recorded, int pictures = 0)
     {
         var (a, b) = (Plain(sent), Plain(recorded));
         if (a == b) return true;
-        if (pictures == 0 && !b.Contains("[Image", StringComparison.OrdinalIgnoreCase)) return false;
+        if (pictures <= 0 && !b.Contains("[Image", StringComparison.OrdinalIgnoreCase)) return false;
         var paths = PicturePath().Matches(a);
         if (paths.Count == 0) return false;
         var (from, at) = (0, 0);
@@ -120,5 +126,5 @@ public sealed partial class ChatDrafts
     }
 
     static string Plain(string text) =>
-        Command().Replace((ClientCommand.Parse(text)?.Text ?? text).Replace("\u001b", "").Replace("\r\n", "\n").Replace('\r', '\n').Replace("\t", "    ").Trim(), "$1$2 ");
+        Command().Replace((ClientCommand.Parse(text)?.Text ?? PastedText.Plain(text)).Replace("\u001b", "").Replace("\r\n", "\n").Replace('\r', '\n').Replace("\t", "    ").Trim(), "$1$2 ");
 }

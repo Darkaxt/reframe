@@ -35,6 +35,8 @@ sealed class FakeHost : IAsyncDisposable
 
     /// <summary>The version of its <c>overview</c> service (0: none), and its answer to <c>overview.capture</c> (null: none comes).</summary>
     public int Overview { get; set; }
+    /// <summary>The version of its <c>cleanup</c> service (0: none).</summary>
+    public int Cleanup { get; set; }
     public JsonObject? Captured { get; set; } = new() { ["saved"] = true };
 
     /// <summary>How long a capture takes (then they run side by side), and the most that ran at once.</summary>
@@ -127,6 +129,7 @@ sealed class FakeHost : IAsyncDisposable
                     if (observers) services["observer"] = 1;
                     if (launch) services["launch"] = 2;
                     if (Overview > 0) services["overview"] = Overview;
+                    if (Cleanup > 0) services["cleanup"] = Cleanup;
                     await SendAsync(pipe, new JsonObject
                     {
                         ["type"] = "welcome", ["protocol"] = 1, ["version"] = "test", ["pid"] = Environment.ProcessId,
@@ -188,6 +191,7 @@ sealed class FakeHost : IAsyncDisposable
                         ["revision"] = revisions ? 5 : null,
                     }),
                     "overview.capture" when Overview >= 2 => Ok(id, Captured!.DeepClone()),
+                    "cleanup.files" => Ok(id, new JsonObject { ["drops"] = 2, ["hooks"] = 0 }),
                     "transcripts.title" => Ok(id, JsonValue.Create("A title")),
                     "state.read" => Ok(id, new JsonObject
                     {

@@ -120,7 +120,7 @@ fn preserves_an_outside_edit_landed_between_get_and_patch() {
     let args: Args = serde_json::from_value(json!({"next":"Implement"})).unwrap();
     let body = issue
         .write_body(&gh, "op", &Default::default(), |old, _| {
-            args.update_body(old, &Default::default(), false, &Default::default())
+            args.update_body(old, &Default::default(), false, &Default::default(), None)
         })
         .unwrap();
     assert!(body.contains("Outside text"));
@@ -145,6 +145,11 @@ fn refuses_leaks_active_conflicts_and_unmet_criteria_before_writing() {
             &serde_json::from_value(input).unwrap(),
             &Pending {
                 id: "op".into(),
+                criteria: Some(vec![ObservedCriterion {
+                    id: "R1".into(),
+                    text: "R1 Demonstrate the result".into(),
+                    ticked: false,
+                }]),
                 ..Default::default()
             },
             &Default::default(),
@@ -166,6 +171,12 @@ fn retry_does_not_duplicate_a_comment_whose_reply_was_lost() {
     let mut entry = Record::default();
     let pending = Pending {
         id: "op".into(),
+        captions: BTreeMap::from([("R1".into(), "R1 Demonstrate the result".into())]),
+        criteria: Some(vec![ObservedCriterion {
+            id: "R1".into(),
+            text: "R1 Demonstrate the result".into(),
+            ticked: false,
+        }]),
         ..Default::default()
     };
     assert!(matches!(
@@ -207,6 +218,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
         ..Default::default()
     };
     validate_and_queue(
+        Path::new(""),
         &mut entry,
         &issue,
         Args {
@@ -217,6 +229,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
     )
     .unwrap();
     validate_and_queue(
+        Path::new(""),
         &mut entry,
         &issue,
         serde_json::from_value(json!({"decision":{"text":"Keep it","reason":"Evidence"}})).unwrap(),
@@ -224,6 +237,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
     )
     .unwrap();
     validate_and_queue(
+        Path::new(""),
         &mut entry,
         &issue,
         Args {
@@ -361,6 +375,7 @@ fn queued_refusal_survives_a_success_and_is_shown_once_on_an_update() {
         ..Default::default()
     });
     validate_and_queue(
+        &profile.0,
         &mut entry,
         &Issue::parse(ISSUE).unwrap(),
         Args {

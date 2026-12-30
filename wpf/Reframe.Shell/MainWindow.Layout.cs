@@ -41,6 +41,7 @@ sealed class TileView
     public required Button Tasks { get; init; }
     /// <summary>"N waiting · let in": Reframe's messages held while the prompt seems to hold the user's text.</summary>
     public required Button Held { get; init; }
+    public required SignInButton SignIn { get; init; }
     public TerminalControl? Control { get; init; }
     public HostTerminalConnection? Terminal { get; init; }
     public TerminalBehaviour? Behaviour { get; init; }
@@ -336,7 +337,7 @@ public partial class MainWindow
         if (shell.ConnectionOf(sessionId) is { IsOpen: true } host && hostSessions.ContainsKey(sessionId) && shell.ErrorOf(sessionId) is null)
         {
             control = new TerminalControl { AutoResize = true };
-            terminal = new HostTerminalConnection(host.CreateView(sessionId), control, shell.TerminalFitted);
+            terminal = new HostTerminalConnection(host.CreateView(sessionId), control, shell.TerminalFitted, shell.PromptOnScreen(sessionId));
             behaviour = new TerminalBehaviour(control, terminal, fontSize.Size, () => WslOf(sessionId), ShowNotice);
             var connected = false;
             var c = control;
@@ -384,6 +385,10 @@ public partial class MainWindow
         AutomationProperties.SetName(tasksButton, "Scheduled tasks");
         tasksButton.Click += (_, _) => TasksDialog.OpenFor(this, shell, sessionId, tasksButton);
         header.AddButton(tasksButton);
+        var signInButton = new SignInButton(provider);
+        signInButton.Click += (_, _) => shell.ActOnSignIn(provider);
+        signInButton.Update(shell.SignInStateOf(provider));
+        header.AddButton(signInButton);
         var meters = new UsageMeters();
         header.AddExtra(meters.Element, whole: true);
         // .tile-cwd: cut off at the start, read left to right.
@@ -440,7 +445,7 @@ public partial class MainWindow
         var view = new TileView
         {
             SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
-            ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, Control = control, Terminal = terminal, Behaviour = behaviour,
+            ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, SignIn = signInButton, Control = control, Terminal = terminal, Behaviour = behaviour,
             SetChat = setChat, Chat = chat, Model = model, Client = client, Stage = stage,
         };
         ShowBackground(background, dot, sessionId);

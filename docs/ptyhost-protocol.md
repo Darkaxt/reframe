@@ -37,7 +37,9 @@ it copies the host first to a versioned folder, `REFRAME_PTYHOST_ROOT` (the mana
 `D:\Tools\Reframe\ptyhost`) or `<userData>/ptyhost/runtimes`:
 
 - Node: `<version>-<hash12>` with reframe's executable as `reframe-ptyhost.exe`, its libraries and `app.asar`.
-- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll` and `OpenConsole.exe`.
+- Rust: `<version>-rust-<hash12>` with `reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` and `page-gate\rundll32.exe`. The WPF
+  shell names it `shell-rust-<hash12>`, the hash of the first three: the page gate is optional, and a copy gets the one
+  shipped now whenever it is used, also while its host runs.
 
 Copies whose host executable can be deleted (no host runs from them) are removed when a host is started.
 
@@ -173,23 +175,30 @@ own entry found by its session id once and then by its process id, while that pr
   is not ready in 1.5 seconds or the client is gone, it is an ordinary `Stop`. The time of the reminder is `ms`
   in `stages/reminded/<thread id>.json`, which only the host writes; reframe judges by it whether a report sent before
   was the thread's report.
-- **Background work** (version 2): at a `Stop`, the host looks at claude's own Windows process (the spawn's process
+- **Background work** (version 2): at a `Stop`, work in the client's list (`running` below) counts, and else the host looks at claude's own Windows process (the spawn's process
   for `claudeHome`, the registry entry's with `launched`; never in WSL, nor before a launched claude's entry was
   found) for *tool shells*: direct children named `bash.exe`, `sh.exe`, `pwsh.exe`, `powershell.exe` or `cmd.exe`
   (any case), at least 5 s old (status line and hook commands are younger) and not older than claude. With any, the
   session is `idle` with `background: true`, and nothing is announced: Claude Code starts a turn of its own when that
-  work ends. Only such sessions are looked at again, every 20 s (`REFRAME_PTYHOST_BACKGROUND_MS` in the host's
-  environment, for tests); once none is left (still idle), `background` goes and `done` is announced. Any other status
+  work ends. It is looked at again when its list changes and every 20 s (`REFRAME_PTYHOST_BACKGROUND_MS`, for tests): an
+  agent or tool call counts while listed, a shell or monitor while its process is there; once none is left (still idle),
+  `background` goes and `done` is announced. A registry `shell` is `idle` with `background`. Any other status
   (`UserPromptSubmit`, a registry `busy` or `waiting`, a `Notification`, the exit) ends the wait; a registry `idle`
-  does not. Each look is one toolhelp snapshot of the system's processes (CreateToolhelp32Snapshot; koffi in the Node
-  host) and the creation time of claude's children: a few milliseconds. The registry is read once a second (one
+  does not. Each look is one toolhelp snapshot of the system's processes and the creation time of
+  claude's children: a few milliseconds. The registry is read once a second (one
   read per session at a time, off the host's task): an entry under the process id older than the process (its
   `procStart` differs, or without one, its `startedAt` is more than 2 s before the spawn) is ignored; a registry
-  `status` that changed is taken (in WSL, which has no hooks, `waiting` announces `waiting`, and `idle` after
+  `status` whose `statusUpdatedAt` is later than the last hook that told the status is taken, also when it reads the same
+  as before (an older client gives no time: there only a change is taken): it alone tells that the client went on with a
+  message queued during the turn, or stopped without a hook (in WSL, which has no hooks, `waiting` announces `waiting`, and `idle` after
   `busy` announces `done`); otherwise a `starting` session becomes the entry's status or `idle`. The exit makes it
   `ended`, and nothing changes it after that. How an exit counts (ended, or failed to start), who ended a session,
   and whether an announcement is shown are reframe's.
-- Event `sessions.status { sessionId, instance, status, registry?, notify?, claudeSessionId?, revision }`, told when
+- **A turn that ends in an API error**: `StopFailure` (Claude Code) and agy's `Stop` with an `error` make the session `idle`
+  with `turnError { text, signIn, at }` until its next turn; `signIn` when the provider's sign-in is lost. While the
+  client tries again by itself no hook comes. A `StopFailure` with an `agent_id` is an inner agent's and changes nothing.
+  Claude Code does not wait for this hook: a registry `busy` up to a second before it is a queued message's turn.
+- Event `sessions.status { sessionId, instance, status, registry?, notify?, claudeSessionId?, background?, turnError?, revision }`, told when
   the status, the entry, Claude Code's session id, `background` or an announcement changed: `status` is `starting`, `idle`, `busy`, `waiting` or `ended` (never a new value: a reframe before .28 shows a session with background work as plain `idle`, without the `done`, which it gets when the work ends);
   `background: true` (version 2) only while idle with background work; `registry` the entry as
   last read, as `parseRegistryEntry` gives it (`{ pid, sessionId, cwd?, name?, nameSource?, status?, startedAt?,
@@ -239,7 +248,7 @@ relative one where an absolute one is asked for.
 
 | Method | Result |
 | --- | --- |
-| `cleanup.files { drops, hooks, sessionIds, now? }` | `{ drops, hooks }`: how many were removed, as `cleanUp` removes them. In `drops` (reframe's `<temp>/reframe-drops`) each entry directly in it whose modification time is more than 7 days before `now` (ms, default the host's clock) is removed (a folder with what it holds; a link itself, never what it points to); in `hooks` (`<userData>/hooks`) each entry whose name ends in `.json` and whose name without it is not in `sessionIds`. Nothing else, nothing deeper; an entry that cannot go now goes next time. A folder that is not there is nothing to clean. |
+| `cleanup.files { drops, keepMs?, hooks?, sessionIds?, now? }` (version 2) | `{ drops, hooks }`: how many were removed. In `drops` (reframe's `<temp>/reframe-drops`) each entry directly in it whose modification time is more than `keepMs` (default 7 days, all that version 1 knows) before `now` (ms, default the host's clock) is removed (a folder with what it holds; a link itself, never what it points to). With `hooks` (`<userData>/hooks`; needed in version 1, then with `sessionIds`) also each entry there whose name ends in `.json` and whose name without it is not in `sessionIds`. Nothing else, nothing deeper; an entry that cannot go now goes next time. A folder that is not there is nothing to clean. The shell asks soon after its start and once a day, with 30 days and without `hooks`, and only a host of version 2: first it marks the drops that an unsent message needs as used now. The files of threads that are neither in its list nor running nor starting it removes itself, every hour. |
 | `cleanup.orphans { claudeHome, sessions: [{ pid, claudeSessionId }], hosted: [pid] }` | `{ killed: [pid] }` (sorted): `SessionManager.cleanupOrphans` without reframe's own running sessions (the caller leaves those out). A session's process is killed (`taskkill /PID <pid> /T /F`, hidden) only when it runs, is not in `hosted` (sessions a host runs), and `<claudeHome>/sessions/<pid>.json` names that very process (its `pid`) with that `sessionId` and, if it has a `procStart`, the process's creation time matches; its entry is removed after it once it is gone. WSL sessions' claudes are not looked at here (`wsl.stopClaude`). |
 | `wsl.list { share?, command? }` | The distributions there are (`wsl.exe -l -q`, UTF-16 or UTF-8), `[]` without WSL. |
 | `wsl.running { share?, command? }` | Those that run now (`-l --running -q`), without `docker-desktop*`; asking starts none. Asked afresh each time (reframe's own keeps an answer 3 s). A distribution not running (and not found with claude) is probed again next time. |
@@ -357,14 +366,35 @@ and `scan`, and `processes` (how many) for `leftover`. It is told to the primary
 was killed) as `event: "cleared", data: { id }`. A reframe that attaches asks `monitor.warnings` for those raised
 before.
 
+**`commits` (version 1).** The commits threads made (docs/manager-work-spec.md), from `<profile>/commits.jsonl`. Observers may ask.
+
+| Method | Result |
+| --- | --- |
+| `commits.share {}` | `{ managers: [{ id, own: { product, tests }, others: { product, tests } }] }`: per manager (`id` is its thread) the changed lines, added plus deleted, of product code and of tests committed in the last 7 days by itself (`own`) and by its workers and service threads (`others`). Copies (cherry-pick, rebase), squash merges and commits that are not known count for nobody. A manager without any is left out. `io` when the record cannot be read. |
+
+**`running` (version 1).** What each thread keeps running beside its conversation, as its client tells it (docs/chat-threads-spec.md, part B). Observers may ask and are told.
+
+| Method | Result |
+| --- | --- |
+| `running.list {}` | `{ sessions: [{ sessionId, work: [{ id, kind, description, command, since, until, output }] }] }`, the oldest work first. `kind`: `shell`, `monitor`, `agent` or `other`; `since` and `until` (when a monitor or timer ends by itself) in ms since 1970; all but `id`, `kind` and `since` may be null. An empty `work` says that nothing runs; a session that is missing told nothing yet. |
+
+Event `running.changed { sessionId, work }`: that session's list is another one.
+
 ## Hooks
 
 `POST /hook/<encodeURIComponent(sessionId)>/<event>` with `X-Reframe-Token: <hooks.token>`, where `event` is
-`UserPromptSubmit`, `Stop`, `Notification`, `PreCompact`, `StatusLine` or (the Rust host) `OpenThread`; the body is Claude Code's JSON (at most 1 MiB). The
+`UserPromptSubmit`, `Stop`, `StopFailure`, `Notification`, `PreCompact`, `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `StatusLine` or (the Rust host) `OpenThread` and `SalesPage`; the body is Claude Code's JSON (at most 1 MiB). The
 answer is `{}` with 200, 404 (not POST or not that path, or another event), 403 (token) or 400 (an id that does not
 decode). The hook goes to the attached reframe; without one, up to 200 (status lines and `OpenThread` excepted) are held for the next.
 `PreCompact` stays in the host: its answer is 200 with an empty body, as Claude Code would take a text for instructions to
-the summary, and it is neither passed on nor held.
+the summary, and it is neither passed on nor held. The tool events stay in the host too: a `PreToolUse` of the
+main conversation makes an `idle` session `busy`; `PostToolUse` and
+`PostToolUseFailure` tell it when a shell command of a thread is over (the record of commits below).
+`SalesPage { url, page }` tells of a page that sells something (`rust/reframe-services/src/pages.rs` lists them), which a
+client of the thread wanted to open in the user's browser: the page gate, `page-gate\rundll32.exe` first in the PATH of a
+Windows thread, did not open it. The spawn plan names the gate's file (`<session id>-pages.txt`: the hook's address and
+the token) in `REFRAME_PAGES`, and says what the environment is `without` that file (null: not set): when the caller cannot
+write it, the thread starts with that and no gate. The route of a thread reframe itself was started from is never passed on. A sales page the gate cannot tell of opens, with the reason in `host.log`. The shell shows each page of a thread once while its process runs, with a click that opens it.
 `OpenThread { name, prompt, provider, folder, model }` asks the attached shell to open a thread for the session that
 posted it: the WPF shell creates it as its New session dialog would (the provider's remembered choices, the opener's
 folder unless `folder` is given), places it in the window showing the opener and starts it with the prompt after a line

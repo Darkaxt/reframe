@@ -54,7 +54,7 @@ sealed partial class ChatView
 
     static Hyperlink WebLink(Inline words, string address) => LinkOf(words, address, () => Browse(address), [("Open", () => Browse(address)), ("Copy address", () => ToClipboard(address))]);
 
-    static void Browse(string address)
+    internal static void Browse(string address)
     {
         if (!Uri.TryCreate(address, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https" or "mailto")) return;
         try { Launch(new ProcessStartInfo(uri.AbsoluteUri) { UseShellExecute = true }); }
@@ -141,7 +141,8 @@ sealed partial class ChatView
     };
 
     /// <summary>A picture, read off the UI thread; a click enlarges it.</summary>
-    FrameworkElement Picture(Func<Stream> source, double height, string name)
+    /// <param name="failed">What stands there when it cannot be read, where the name is shown beside it.</param>
+    FrameworkElement Picture(Func<Stream> source, double height, string name, string? failed = null)
     {
         var image = new Image { MaxHeight = height, Stretch = Stretch.Uniform, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left };
         Button button = null!;
@@ -157,7 +158,7 @@ sealed partial class ChatView
             if (await Task.Run(() => Decode(source, (int)height * 2, 4_000_000)) is { } bitmap) image.Source = bitmap;
             else
             {
-                button.Content = Text($"{name}: the picture could not be read", wrap: true);
+                button.Content = Text(failed ?? $"{name}: the picture could not be read", wrap: true);
                 button.IsEnabled = false;
             }
         }

@@ -122,7 +122,7 @@ public sealed class StatusDot : FrameworkElement
     public static string Describe(string status) => status switch
     {
         "busy" => "Running",
-        "background" => "Waiting on a background command",
+        "background" => "Waiting for its background work",
         "scheduled" => "Waiting for a wake-up it scheduled",
         "waiting" => "Needs you",
         "idle" => "Ready for a prompt",

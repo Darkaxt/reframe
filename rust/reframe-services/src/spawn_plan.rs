@@ -48,7 +48,7 @@ impl PlanFs for RealFs {
     }
 }
 
-const HOOK_EVENTS: [&str; 4] = ["UserPromptSubmit", "Stop", "Notification", "PreCompact"];
+const HOOK_EVENTS: [&str; 5] = ["UserPromptSubmit", "Stop", "StopFailure", "Notification", "PreCompact"];
 const STATUS_LINE_EVENT: &str = "StatusLine";
 const HOOK_TOKEN_HEADER: &str = "X-Reframe-Token";
 const FRESH_NOTE: &str = "no transcript yet, starting fresh under the same id";
@@ -387,12 +387,16 @@ fn cmd_command_line(script: &str, args: &[String]) -> String {
 
 // ----- the environment and provider settings (env.ts, providers.ts): providers.rs -----
 
+mod page_gate;
 mod providers;
 pub use providers::proxy_runs;
 use providers::{claude_env, provider_env, provider_settings, thread_window, with_task_list};
 
 /// The tools whose calls the host's delete guard checks.
-pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Write|Edit";
+pub const DELETE_GUARD_MATCHER: &str = "Bash|PowerShell|Monitor|Write|Edit";
+/// The tools that run a shell command: the host is told when a call ends, for its record of commits (reframe-host's
+/// commits.rs).
+const SHELL_MATCHER: &str = "Bash|PowerShell|Monitor";
 
 /// settings.ts hookSettingsJson.
 fn hook_settings_json(
@@ -453,6 +457,16 @@ fn hook_settings_json(
         "headers": { HOOK_TOKEN_HEADER: token },
     }] }));
     hooks.insert("PreToolUse".into(), Value::Array(pre));
+    for event in ["PostToolUse", "PostToolUseFailure"] {
+        hooks.insert(
+            event.into(),
+            json!([{ "matcher": SHELL_MATCHER, "hooks": [{
+                "type": "http",
+                "url": format!("http://127.0.0.1:{port}/hook/{id}/{event}"),
+                "headers": { HOOK_TOKEN_HEADER: token },
+            }] }]),
+        );
+    }
     let mut out = Map::new();
     out.insert("hooks".into(), Value::Object(hooks));
     if let Some(line) = status_line {
@@ -811,9 +825,10 @@ fn agy_args(session: &Value, mode: &str, root: Option<&str>) -> Vec<String> {
     args
 }
 
-/// The agy tools whose calls the host's delete guard checks.
-pub const AGY_DELETE_GUARD_MATCHER: &str =
-    "run_command|delete_directory|write_to_file|replace_file_content|multi_replace_file_content|file_change";
+/// The agy tools whose calls the host's delete guard checks; reframe-host's agyhook.rs reads each of them. agy 1.6 has
+/// `write_file` and `edit_file`, older ones the four names after them.
+pub const AGY_DELETE_GUARD_MATCHER: &str = "run_command|delete_directory|write_file|edit_file|\
+    write_to_file|replace_file_content|multi_replace_file_content|file_change";
 
 /// The session's `.agents/hooks.json`: the hooks its status follows, run through the host's relay (agy runs a hook's
 /// command through cmd.exe in that folder, with the session's environment). `skip_permissions`: the PreToolUse relay
@@ -928,11 +943,12 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         session["used"] = json!(false);
         patch = Some(json!({ "claudeSessionId": id, "used": false }));
     }
-    let env = input
+    let mut env = input
         .get("env")
         .and_then(Value::as_object)
         .cloned()
         .ok_or("env must be an object")?;
+    page_gate::leave_parents(&mut env, nonempty(input, "statusLineRelay"));
     let claude_home = required(input, "claudeHome")?;
     let settings_dir = required(input, "settingsDir")?;
     let hooks = input
@@ -1011,13 +1027,23 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
         // agy's own auto-updater (agy takes "true", not "1") starts a copy of agy in a console of its own (a terminal window pops up on the
         // desktop at a thread's start); a thread's agy leaves updating to `agy update`.
         extra.insert("AGY_CLI_DISABLE_AUTO_UPDATE".into(), json!("true"));
+        let mut agy_env = claude_env(&env, &extra);
+        let place = (settings_dir, id.as_str());
+        files.extend(page_gate::add(
+            &mut agy_env,
+            relay,
+            place,
+            (port, token),
+            fs,
+            &mut warnings,
+        ));
         let mut plan = Map::new();
         plan.insert("ok".into(), json!(true));
         plan.insert("mode".into(), json!(mode));
         plan.insert("file".into(), json!(agy));
         plan.insert("args".into(), json!(agy_args(&session, mode, root.as_deref())));
         plan.insert("cwd".into(), json!(cwd));
-        plan.insert("env".into(), Value::Object(claude_env(&env, &extra)));
+        plan.insert("env".into(), Value::Object(agy_env));
         plan.insert("files".into(), Value::Array(files));
         plan.insert(
             "meta".into(),
@@ -1136,16 +1162,19 @@ pub fn spawn_plan(input: &Value, fs: &dyn PlanFs) -> Result<Value, String> {
     if claude.via_cmd.is_some() {
         meta.insert("launched".into(), json!({ "claudeSessionId": claude_session_id }));
     }
+    let mut claude_env = provider_env(claude_env(&env, &extra), provider);
+    let place = (settings_dir, id.as_str());
+    let gate = page_gate::add(&mut claude_env, relay, place, (port, token), fs, &mut warnings);
     let mut plan = Map::new();
     plan.insert("ok".into(), json!(true));
     plan.insert("mode".into(), json!(mode));
     plan.insert("file".into(), json!(claude.file));
     plan.insert("args".into(), args);
     plan.insert("cwd".into(), json!(cwd));
-    plan.insert(
-        "env".into(),
-        Value::Object(provider_env(claude_env(&env, &extra), provider)),
-    );
+    plan.insert("env".into(), Value::Object(claude_env));
+    if let Some(gate) = gate {
+        plan.insert("files".into(), json!([gate]));
+    }
     plan.insert("settings".into(), json!({ "file": file, "content": content }));
     plan.insert("meta".into(), Value::Object(meta));
     finish(plan, patch, warnings)

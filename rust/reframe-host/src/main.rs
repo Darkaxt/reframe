@@ -16,6 +16,7 @@ mod agyhook;
 mod audit;
 mod claude_quota;
 mod cli_request;
+mod commits;
 mod cron;
 mod deleteguard;
 mod files;
@@ -30,7 +31,10 @@ mod process;
 mod protocol;
 mod quota;
 mod quota_usage;
+mod refusal;
+mod running;
 mod services;
+mod sign_in;
 mod size_report;
 mod stage;
 mod statusline;
@@ -121,12 +125,30 @@ async fn run(files: Files, mut config: Config) -> i32 {
     let quota_file = files.quota_file();
     let profile = quota_file.parent().unwrap_or(&quota_file).to_path_buf();
     let quota = std::sync::Arc::new(hooks::QuotaNotes::new(quota_file));
+    let told = inputs.clone();
+    let (limits, log) = (profile.clone(), files.clone());
+    let running = running::Running::new(
+        attached.clone(),
+        move |list| {
+            let _ = told.send(Input::Running(list));
+        },
+        move |thread, refused| {
+            // Seldom, and it may wait for the file's lock.
+            let (limits, log, thread) = (limits.clone(), log.clone(), thread.to_owned());
+            std::thread::spawn(move || {
+                if let Err(error) = refusal::keep(&limits, &thread, &refused, reframe_services::usage::now()) {
+                    log.log("refusal not saved", json!({ "error": error }));
+                }
+            });
+        },
+    );
     config.hooks_port = match hooks::start(
         config.hooks_token.clone(),
         hook_tx,
         attached.clone(),
         Some(quota),
         profile,
+        running.clone(),
     )
     .await
     {
@@ -151,7 +173,9 @@ async fn run(files: Files, mut config: Config) -> i32 {
         }
     };
     let (pipe, version, port) = (config.pipe.clone(), config.version.clone(), config.hooks_port);
-    let mut host = Host::new(config, files, inputs.clone()).with_attached_flag(attached);
+    let mut host = Host::new(config, files, inputs.clone())
+        .with_attached_flag(attached)
+        .with_running(running);
     host.write_descriptor();
     host.log(
         "host started",

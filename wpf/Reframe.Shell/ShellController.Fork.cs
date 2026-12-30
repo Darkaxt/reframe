@@ -35,7 +35,7 @@ sealed partial class ShellController
                 // From before the last compaction: those lines are in the history beside it, which can be large.
                 if (done is not { Speaks: true } && File.Exists(TranscriptHistory.FileOf(source))) done = Cut(() => TranscriptHistory.Open(source));
                 if (done is not { Speaks: true }) File.Delete(made);
-                return (done, before && done is not null ? TranscriptFork.Again(done.Message, p => Drops.Save("picture" + p.Ending, Convert.FromBase64String(p.Data!))) : ("", []));
+                return (done, before && done is not null ? TranscriptFork.Again(done.Message, p => Drops.SaveOnce("picture" + p.Ending, Convert.FromBase64String(p.Data!))) : ("", []));
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or FormatException)
@@ -47,7 +47,7 @@ sealed partial class ShellController
             return null;
         }
         // Before the first message there is nothing to resume: a new thread, with that message in its box.
-        var fresh = cut is { Speaks: false } && mine.Length > 0;
+        var fresh = cut is { Speaks: false } && (mine.Length > 0 || files.Count > 0);
         if (cut is null || !cut.Speaks && !fresh)
         {
             SetStatus(Status + " (fork: nothing to continue from there)");
@@ -69,11 +69,7 @@ sealed partial class ShellController
             },
         };
         State.Sessions[copy.Id] = copy;
-        if (mine.Length > 0)
-        {
-            Drafts.Put(copy.Id, mine, mine: true);
-            Drafts.Added(copy.Id, files);
-        }
+        if (mine.Length > 0 || files.Count > 0) Drafts.Put(copy.Id, mine, mine: true, images: files);
         window.PlaceSession(copy.Id, null);
         Saved();
         Log($"fork: {sessionId} at {uuid} ({(before ? "before" : "after")}) -> {copy.Id}");

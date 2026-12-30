@@ -16,6 +16,7 @@ sealed partial class ShellController
     void SetPaused(string sessionId, bool paused, string why, bool continued = false)
     {
         maybeSentAt.Remove(sessionId);
+        maybeSentTurns.Remove(sessionId);
         if (!continued) DropContinue(sessionId, why);
         if (!State.Sessions.TryGetValue(sessionId, out var record) || (record.PausedAt is not null) == paused) return;
         record.PausedAt = paused ? DateTimeOffset.Now.ToUnixTimeMilliseconds() : null;
@@ -76,12 +77,14 @@ sealed partial class ShellController
         {
             TakenOver(id, "the user sent a prompt in it");
             // One that asks something was answered, not prompted.
+            if (StatusOf(id) != "waiting") userTurns.Entered(id, DateTimeOffset.Now);
             if (Writable && StatusOf(id) != "waiting") SetPaused(id, false, "the user sent a prompt in it");
         });
         // A thread at work queues what it is sent, so its status tells nothing: the user is taken to steer it.
         InputGuard.MaybeSent += id => System.Windows.Application.Current?.Dispatcher.InvokeAsync(() =>
         {
             TakenOver(id, "the user pressed Enter in it after other keys");
+            if (StatusOf(id) != "waiting") userTurns.Entered(id, DateTimeOffset.Now);
             if (!Writable || !Paused(id)) return;
             var status = StatusOf(id);
             if (status == "busy") SetPaused(id, false, "the user sent a prompt in it");
@@ -90,17 +93,32 @@ sealed partial class ShellController
     }
 
     /// <summary>When the user pressed Enter in each paused thread that was not at work, after keys that do not tell whether
-    /// something was sent: a turn that starts within <see cref="MaybeSentTurn"/> is taken for theirs. Unlike for the text of a
-    /// prompt (<see cref="InputGuard"/>, where a wrong guess sends what the user did not) this only ends the pause.</summary>
+    /// something was sent: a turn that starts within <see cref="MaybeSentTurn"/> is theirs when its prompt is
+    /// (<see cref="PromptSubmitted"/>).</summary>
     readonly Dictionary<string, DateTimeOffset> maybeSentAt = [];
     static readonly TimeSpan MaybeSentTurn = TimeSpan.FromSeconds(10);
+
+    /// <summary>The paused threads where such a turn started, with the wake-up each waited on then: its prompt is still to come.</summary>
+    readonly Dictionary<string, Wakeup?> maybeSentTurns = [];
 
     void PauseStatusChanged(string sessionId)
     {
         var status = StatusOf(sessionId);
+        if (status == "busy" && IsGemini(sessionId) && userTurns.Worked(sessionId, DateTimeOffset.Now)) UserSent(sessionId);
         if (status == "waiting") maybeSentAt.Remove(sessionId);
-        if (status != "busy" || !maybeSentAt.Remove(sessionId, out var at) || !Writable) return;
-        if (DateTimeOffset.Now - at < MaybeSentTurn) SetPaused(sessionId, false, "the user sent a prompt in it");
+        if (status != "busy") maybeSentTurns.Remove(sessionId);
+        else if (maybeSentAt.Remove(sessionId, out var at) && DateTimeOffset.Now - at < MaybeSentTurn) maybeSentTurns[sessionId] = wakeups.GetValueOrDefault(sessionId);
+    }
+
+    /// <summary>The thread's client took a prompt (the host tells the busy status first): the user's own ends the pause, a job of the
+    /// thread's, its wake-up or a message of Reframe's does not.</summary>
+    void PromptSubmitted(string? sessionId, string? prompt)
+    {
+        if (sessionId is null) return;
+        ClientTook(sessionId, prompt);
+        if (userTurns.Submitted(sessionId, prompt, wakeups.GetValueOrDefault(sessionId), DateTimeOffset.Now)) UserSent(sessionId);
+        if ( !Writable || !maybeSentTurns.TryGetValue(sessionId, out var wake)) return;
+        if (SubmittedPrompt.IsUsers(prompt, wake, DateTimeOffset.Now)) SetPaused(sessionId, false, "the user sent a prompt in it");
     }
 
     /// <summary>The threads the message would go to: those of <paramref name="scope"/> (null: every session).</summary>
@@ -133,13 +151,30 @@ sealed partial class ShellController
             foreach (var target in targets) SetPaused(target.SessionId, true, "Pause");
         var typed = targets.Where(t => !t.Quiet).ToList();
         var given = await Task.WhenAll(typed.Select(target => BroadcastToAsync(kind, text, target)));
-        var waits = given.Count(g => g == Typed.Held);
+        var waits = given.Count(g => g is Typed.Held or Typed.Unsure);
         var result = Broadcast.Result(kind, given.Count(g => g == Typed.Yes), typed.Count, waits);
         System.Diagnostics.Trace.WriteLine($"broadcast: {result}{(kind == Broadcast.Pause ? $", {targets.Count - typed.Count} more only marked paused" : "")}");
         if (waits > 0) SetStatus($"{Status} ({result})");
     }
 
     async Task<Typed> BroadcastToAsync(string kind, string text, Broadcast.Target target)
+    {
+        var id = target.SessionId;
+        // It is kept from here on, as its prompt may have to be looked at first (#1018). Not the pause request, which is no use later.
+        var send = kind == Broadcast.Pause ? null : Direct(id, text, theirs: kind == Broadcast.Custom);
+        var typed = Runs(id) ? Typed.Held : Typed.No;
+        try
+        {
+            return typed = await BroadcastToAsync(kind, text, target, send);
+        }
+        finally
+        {
+            // Unless the typing has ended it.
+            EndDirect(send, typed);
+        }
+    }
+
+    async Task<Typed> BroadcastToAsync(string kind, string text, Broadcast.Target target, DirectSend? send)
     {
         var id = target.SessionId;
         // The user's own words: a scheduled run's thread is theirs from now on.
@@ -158,19 +193,21 @@ sealed partial class ShellController
         {
             if (hold is not null)
             {
-                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, writing: Mine,
-                    ready: () => !Quitting && Broadcast.Takes(StatusOf(id)) && (kind != Broadcast.Pause || Paused(id)));
-                if (typed != Typed.Held) return typed;
+                // A pause request that may not have arrived is no use later either. Anything else that has to wait is in the thread's queue by now.
+                var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, pauses: kind == Broadcast.Pause, theirs: kind == Broadcast.Custom,
+                    writing: _ => Mine(), ready: () => Broadcast.Takes(StatusOf(id)), wanted: () => kind != Broadcast.Pause || Paused(id), send: send);
+                if (typed == Typed.Held) Mine();
+                return typed;
             }
         }
         if (kind == Broadcast.Pause)
         {
-            if (hold is null && target.Interrupt && Paused(id) && StatusOf(id) == "busy") await InterruptAsync(id);
+            if (target.Interrupt && Paused(id) && StatusOf(id) == "busy") await InterruptAsync(id);
             return Typed.Held;
         }
-        if (!Runs(id) || !State.Sessions.TryGetValue(id, out var record)) return Typed.No;
+        if (!Runs(id) || !State.Sessions.ContainsKey(id)) return Typed.No;
         Mine();
-        QueueNotice(record, text, why == InputGuard.Blocked.Unsent ? "a broadcast; the user is writing in its thread" : "a broadcast; its thread takes nothing now");
+        TaskLog($"broadcast: {id}: {(why == InputGuard.Blocked.Unsent ? "the user is writing in its thread" : "its thread takes nothing now")}");
         return Typed.Held;
     }
 
@@ -207,33 +244,29 @@ sealed partial class ShellController
         if (held.Count > 0) SaveHeld();
         var now = DateTimeOffset.Now;
         var first = pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order).DefaultIfEmpty(now).Min();
-        var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now);
+        var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now, theirs: true);
         run.Continues = true;
         _ = AdvanceAsync(run);
     }
 
     /// <summary>Reframe's own message for a thread, delivered as a wake-up is (in its queue by <paramref name="order"/>,
     /// default now; kept over a restart; held if the thread has ended), instead of typed in now.</summary>
-    PendingRun QueueNotice(SessionRecord record, string text, string why, DateTimeOffset? order = null)
+    PendingRun QueueNotice(SessionRecord record, string text, string why, DateTimeOffset? order = null, bool theirs = false)
     {
         var name = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
         var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
         var at = order?.ToUnixTimeMilliseconds() ?? now;
-        var run = WakeRun(new HeldMessage(record.Id, name, "", "Reframe", text, at, KeptSince: now), resume: false);
+        var run = WakeRun(new HeldMessage(record.Id, name, "", "Reframe", text, at, KeptSince: now, Theirs: theirs), resume: false);
         TaskLog($"{run.Task.Id}: {why}: a notice of {text.Length} characters for {record.Id} waits in its queue");
         return run;
     }
 
-    /// <summary>Whether a queued message for a paused thread is held back (<see cref="TypeInAsync"/>): null to type it.</summary>
-    Typed? HeldBack(string sessionId, string text, bool requeue)
-    {
-        if (!State.Sessions.TryGetValue(sessionId, out var record) || record.PausedAt is null) return null;
-        // A new Gemini thread's starting message: its handshake finishes; its first prompt then waits in its queue.
-        if (text == Starting && firstPrompts.ContainsKey(sessionId)) return null;
-        // A goal would send it back to work: not given now (SyncGoals gives it once the thread continues).
-        if (text.StartsWith("/goal", StringComparison.Ordinal)) return Typed.No;
-        if (text.StartsWith('/')) return null;
-        if (requeue) QueueNotice(record, text, "paused");
-        return Typed.Held;
-    }
+    /// <summary>What becomes of a text that its thread's pause holds back (<see cref="TypeInAsync"/>): null to type it. A goal is not given now (SyncGoals
+    /// gives it once the thread continues), anything else waits.</summary>
+    Typed? HeldBack(string sessionId, string text, bool exempt) =>
+        !PauseHolds(sessionId, text, exempt) ? null : new SentText(text).IsCommand ? Typed.No : Typed.Held;
+
+    /// <summary><see cref="SendCheck.HeldByPause"/>, as the thread is now.</summary>
+    bool PauseHolds(string sessionId, string text, bool exempt = false) =>
+        SendCheck.HeldByPause(new SentText(text), Paused(sessionId), exempt, starts: firstPrompts.ContainsKey(sessionId));
 }

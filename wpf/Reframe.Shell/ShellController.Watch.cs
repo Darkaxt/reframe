@@ -148,15 +148,21 @@ sealed partial class ShellController
             SetWatchResult(task, baseline ? $"baseline: {items.Count} items{note}" : $"checked: {items.Count} items, none new{note}");
             return;
         }
-        if (pendingRuns.TryGetValue(task.Id, out var waiting) && waiting.WatchItems is { } pending)
+        if (pendingRuns.TryGetValue(task.Id, out var waiting) && waiting.WatchItems is not null)
         {
-            waiting.WatchItems = Watches.Merge(pending, added);
+            waiting.Found(added);
             SetWatchResult(task, $"{added.Count} new merged into the wake waiting for its thread{note}");
             return;
         }
+        WakeWatch(task, added);
+    }
+
+    /// <summary>A watch's run with what it found.</summary>
+    void WakeWatch(ScheduledTask task, List<string> items)
+    {
         var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
         ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { Runs = runs.Runs + 1 });
-        var run = new PendingRun(task, DateTimeOffset.Now) { WatchItems = added };
+        var run = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
         pendingRuns[task.Id] = run;
         TasksChanged?.Invoke();
         _ = AdvanceAsync(run);

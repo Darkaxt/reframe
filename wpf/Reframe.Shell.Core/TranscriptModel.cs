@@ -29,6 +29,11 @@ public sealed class UserMessageItem : ChatItem
 {
     public override TranscriptItemKind Kind => TranscriptItemKind.UserMessage;
     public string Text { get; init; } = "";
+    /// <summary>Only the text blocks of the message (without synthetic "[image]" placeholders inserted for picture
+    /// blocks). Null when constructed directly in tests, in which case <see cref="UserText"/> falls back to <see cref="Text"/>.</summary>
+    public string? Words { get; init; }
+    /// <summary>The user's own text without synthetic picture placeholders (#945).</summary>
+    public string UserText => Words ?? Text;
     /// <summary>Its pictures, in their order.</summary>
     public IReadOnlyList<ChatPicture> Images { get; init; } = [];
     /// <summary>It was sent while the session worked, and went into the running turn.</summary>
@@ -355,8 +360,8 @@ public sealed class TranscriptModel
     void ParseAttachment(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)
     {
         if (!root.TryGetProperty("attachment", out var held) || Str(held, "type") != "queued_command" || !held.TryGetProperty("prompt", out var prompt)) return;
-        var (text, images) = UserContent(prompt);
-        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts ?? Str(held, "timestamp"), Text = text, Images = images, MidTurn = true });
+        var (text, words, images) = UserContent(prompt);
+        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts ?? Str(held, "timestamp"), Text = text, Words = words, Images = images, MidTurn = true });
     }
 
     void ParseUser(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)
@@ -365,7 +370,7 @@ public sealed class TranscriptModel
         if (content.ValueKind == JsonValueKind.String)
         {
             var s = content.GetString();
-            if (!string.IsNullOrWhiteSpace(s)) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = s });
+            if (!string.IsNullOrWhiteSpace(s)) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = s, Words = s });
             return;
         }
         if (content.ValueKind != JsonValueKind.Array)
@@ -376,17 +381,23 @@ public sealed class TranscriptModel
 
         foreach (var block in content.EnumerateArray())
             if (Str(block, "type") == "tool_result") AttachResult(block);
-        var (text, images) = UserContent(content);
-        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = text, Images = images });
+        var (text, words, images) = UserContent(content);
+        if (text.Length > 0) produced.Add(new UserMessageItem { Uuid = uuid, Timestamp = ts, Text = text, Words = words, Images = images });
     }
 
-    /// <summary>A message's text, with "[image]" in the place of each picture, and the pictures.</summary>
-    static (string Text, List<ChatPicture> Images) UserContent(JsonElement content)
+    /// <summary>A message's text (with "[image]" in the place of each picture), its text-only blocks (<c>Words</c>,
+    /// without synthetic placeholders), and the pictures.</summary>
+    static (string Text, string Words, List<ChatPicture> Images) UserContent(JsonElement content)
     {
         var text = new StringBuilder();
+        var words = new StringBuilder();
         var images = new List<ChatPicture>();
-        if (content.ValueKind == JsonValueKind.String) return (content.GetString() ?? "", images);
-        if (content.ValueKind != JsonValueKind.Array) return ("", images);
+        if (content.ValueKind == JsonValueKind.String)
+        {
+            var s = content.GetString() ?? "";
+            return (s, s, images);
+        }
+        if (content.ValueKind != JsonValueKind.Array) return ("", "", images);
         foreach (var block in content.EnumerateArray())
         {
             switch (Str(block, "type"))
@@ -404,6 +415,8 @@ public sealed class TranscriptModel
                     {
                         if (text.Length > 0) text.Append('\n');
                         text.Append(t);
+                        if (words.Length > 0) words.Append('\n');
+                        words.Append(t);
                     }
                     break;
                 case "image":
@@ -413,7 +426,7 @@ public sealed class TranscriptModel
                     break;
             }
         }
-        return (text.ToString(), images);
+        return (text.ToString(), words.ToString(), images);
     }
 
     void ParseAssistant(JsonElement root, string? uuid, string? ts, List<ChatItem> produced)

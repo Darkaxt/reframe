@@ -65,17 +65,17 @@ sealed class ProxyPanel : Border
         Visibility = Visibility.Collapsed;
     }
 
-    public void Show(ProxyState state, string? where, DateTimeOffset? checkedAt, bool controllable = false, string? busy = null, bool? signedIn = null)
+    public void Show(ProxyState state, string? where, DateTimeOffset? checkedAt, ProviderSignInState signInState, bool controllable = false, string? busy = null)
     {
         Visibility = state == ProxyState.Unknown ? Visibility.Collapsed : Visibility.Visible;
         up = state == ProxyState.Up;
         // Up but signed out of ChatGPT: every request of the ChatGPT threads fails, so it shows as a fault.
-        var signedOut = up && signedIn == false;
+        var signedOut = signInState.Kind is SignInKind.SignedOut or SignInKind.WaitingForBrowser;
         dot.Background = B(up && !signedOut ? "okBrush" : "dangerBrush");
-        text.Text = busy ?? (signedOut ? "ChatGPT signed out" : up ? "Proxy online" : "Proxy offline");
+        text.Text = busy ?? (signInState.Kind == SignInKind.WaitingForBrowser ? "Signing in…" : signedOut ? "ChatGPT signed out" : up ? "Proxy online" : "Proxy offline");
         text.Foreground = (up && !signedOut) || busy is not null ? B("mutedBrush") : B("dangerBrush");
         signIn.Visibility = signedOut && controllable ? Visibility.Visible : Visibility.Collapsed;
-        signIn.IsEnabled = busy is null;
+        signIn.IsEnabled = signInState.CanClick;
         var show = controllable ? Visibility.Visible : Visibility.Collapsed;
         restart.Visibility = up ? show : Visibility.Collapsed;
         stopStart.Visibility = show;

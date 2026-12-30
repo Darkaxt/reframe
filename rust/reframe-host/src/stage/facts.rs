@@ -16,6 +16,10 @@ fn git(dir: &Path, args: &[&str], timeout_ms: u64) -> Option<String> {
     (!result.is_empty()).then_some(result)
 }
 
+fn git_ok(dir: &Path, args: &[&str], timeout_ms: u64) -> bool {
+    cli_request::run("git", args, Some(dir), Duration::from_millis(timeout_ms), None).is_ok()
+}
+
 pub(super) fn origin(dir: &Path) -> Option<String> {
     if dir.as_os_str().is_empty() {
         return None;
@@ -151,20 +155,41 @@ pub(super) fn recover_baseline(entry: &mut Record, repo: &str) {
     }
 }
 
-pub(super) fn capture(entry: &Record, repo: &str, pending: &mut Pending) {
+pub(super) fn capture(entry: &Record, profile: &Path, repo: &str, pending: &mut Pending) {
     if origin(&entry.checkout).is_some_and(|origin| origin.eq_ignore_ascii_case(repo)) {
-        pending.branch = git(&entry.checkout, &["symbolic-ref", "--short", "-q", "HEAD"], 500).unwrap_or_default();
-        pending.commit = git(&entry.checkout, &["rev-parse", "HEAD"], 500)
-            .filter(|oid| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit()))
-            .unwrap_or_default();
-        // If the checkout changed under us, do not attach the commit to an unverified branch.
-        if !pending.branch.is_empty() {
-            let branch = format!("refs/heads/{}", pending.branch);
-            if git(&entry.checkout, &["rev-parse", "--verify", &branch], 500).as_deref()
-                != Some(pending.commit.as_str())
-            {
-                pending.branch.clear();
-            }
+        capture_with(pending, |args| git(&entry.checkout, args, 500));
+        if !pending.commit.is_empty() {
+            pending.audit = crate::audit::stage_verdict(profile, &entry.checkout)
+                .filter(|verdict| {
+                    let head = verdict.rsplit(' ').next().unwrap_or_default();
+                    let commit = format!("{head}^{{commit}}");
+                    !head.is_empty()
+                        && head.bytes().all(|b| b.is_ascii_hexdigit())
+                        && git(&entry.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some_and(|audited| {
+                            git_ok(
+                                &entry.checkout,
+                                &["merge-base", "--is-ancestor", &audited, &pending.commit],
+                                500,
+                            )
+                        })
+                })
+                .unwrap_or_default();
+        }
+    }
+}
+
+pub(super) fn capture_with(pending: &mut Pending, mut run_git: impl FnMut(&[&str]) -> Option<String>) {
+    let valid_oid = |oid: &String| matches!(oid.len(), 40 | 64) && oid.bytes().all(|b| b.is_ascii_hexdigit());
+    let branch = run_git(&["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+    let commit = run_git(&["rev-parse", "HEAD"]).filter(valid_oid).unwrap_or_default();
+    // Re-read symbolic HEAD after the commit so branch and commit are one consistent observation:
+    // if HEAD switched (even to another branch at the same commit), do not attach the commit to either.
+    let branch_after = run_git(&["symbolic-ref", "--short", "-q", "HEAD"]).unwrap_or_default();
+    let commit_after = run_git(&["rev-parse", "HEAD"]).filter(valid_oid).unwrap_or_default();
+    if !commit.is_empty() && commit == commit_after {
+        pending.commit = commit;
+        if !branch.is_empty() && branch == branch_after {
+            pending.branch = branch;
         }
     }
 }
@@ -192,18 +217,7 @@ pub(super) fn collect(
     facts.insert("Branch".into(), branch);
     facts.insert("Commit".into(), commit);
     facts.insert("CI".into(), ci_value);
-    let audit = origin(&entry.checkout)
-        .filter(|o| o.eq_ignore_ascii_case(issue.repo))
-        .and_then(|_| crate::audit::stage_verdict(profile, &entry.checkout))
-        // The folder may have held another repository when that audit ran.
-        .filter(|verdict| {
-            let head = verdict.rsplit(' ').next().unwrap_or_default();
-            let commit = format!("{head}^{{commit}}");
-            head.bytes().all(|b| b.is_ascii_hexdigit())
-                && git(&entry.checkout, &["rev-parse", "--verify", "-q", &commit], 500).is_some()
-        })
-        .unwrap_or_default();
-    facts.insert("Audit".into(), audit);
+    facts.insert("Audit".into(), pending.audit.clone());
     let task = crate::tasks::stage_task(&profile.join("tasks"), thread, &entry.issue, &entry.url).unwrap_or_default();
     facts.insert("Scheduled task".into(), task);
     facts

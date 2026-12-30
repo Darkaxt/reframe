@@ -13,7 +13,7 @@ assembles `reframe-<version>-win-portable\` and its zip from CI's artifacts (it 
 | ---------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
 | `reframe.exe`                                              | the shell's apphost, renamed (the managed scripts and deploy look for `reframe.exe`)     |
 | `Reframe.Shell.dll`, runtime, WPF, `Microsoft.Terminal.*`  | the self-contained publish (no .NET install needed) with the patched terminal control    |
-| `reframe-host\reframe-host.exe`, `conpty.dll`, `OpenConsole.exe` | the Rust host; the shell starts it from a versioned copy under `REFRAME_PTYHOST_ROOT` |
+| `reframe-host\reframe-host.exe`, `conpty.dll`, `OpenConsole.exe`, `page-gate\rundll32.exe` | the Rust host and the page gate of its threads; the shell starts it from a versioned copy under `REFRAME_PTYHOST_ROOT` |
 | `history_backend.py`                                       | the history jobs' backend (the shell looks beside itself first)                          |
 | `resources\maintenance\windows\stop-managed.ps1`, `release-files.ps1` | as before: the deploy runs the candidate's stop script from here               |
 | `LICENSE`                                                  |                                                                                          |

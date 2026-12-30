@@ -1,5 +1,5 @@
 //! What reframe leaves on disk and cleans up after a while (the `cleanup` service's `files`), as src/main/cleanup.ts
-//! cleans it: files dropped or pasted into sessions (one folder each under the drops folder) older than a week, and
+//! cleans it: files dropped or pasted into sessions (one folder each under the drops folder) unused for a while, and
 //! the hook settings files (`<session id>.json`) of sessions reframe no longer has. Nothing else is removed: only
 //! entries directly in those two folders, and in the hooks folder only names ending in `.json`.
 
@@ -8,7 +8,7 @@ use std::fs;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
-/// How long a dropped file stays (DROPS_KEEP_MS).
+/// How long a dropped file stays when the request does not say (DROPS_KEEP_MS).
 pub const DROPS_KEEP_MS: f64 = 7.0 * 24.0 * 60.0 * 60_000.0;
 
 /// olderThan: the entries older than `max_age_ms`.
@@ -71,12 +71,18 @@ fn remove(path: &Path) -> bool {
     outcome.is_ok() || fs::symlink_metadata(path).is_err()
 }
 
-/// cleanUp: removes old drops and stray hook files; how many of each. One that cannot go now (in use) goes next time.
-pub fn clean_up(drops: &Path, hooks: &Path, session_ids: &HashSet<String>, now: f64) -> (usize, usize) {
-    let old = older_than(&entries(drops), now, DROPS_KEEP_MS);
-    let stray = stray_hook_files(&names(hooks), session_ids);
-    let removed = |dir: &Path, names: Vec<String>| names.iter().filter(|name| remove(&dir.join(name))).count();
-    (removed(drops, old), removed(hooks, stray))
+/// cleanUp's drops: removes those older than `keep_ms`; how many. One that cannot go now (in use) goes next time.
+pub fn clean_drops(drops: &Path, keep_ms: f64, now: f64) -> usize {
+    removed(drops, &older_than(&entries(drops), now, keep_ms))
+}
+
+/// cleanUp's stray hook files: how many were removed.
+pub fn clean_hooks(hooks: &Path, session_ids: &HashSet<String>) -> usize {
+    removed(hooks, &stray_hook_files(&names(hooks), session_ids))
+}
+
+fn removed(dir: &Path, names: &[String]) -> usize {
+    names.iter().filter(|name| remove(&dir.join(name))).count()
 }
 
 #[cfg(test)]
@@ -116,7 +122,9 @@ mod tests {
         let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs_f64() * 1000.0;
         let ids = HashSet::from(["kept".to_owned()]);
         let (drops, hooks) = (dir.path().join("drops"), dir.path().join("hooks"));
-        assert_eq!(clean_up(&drops, &hooks, &ids, now), (1, 1));
+        assert_eq!(clean_drops(&drops, 30.0 * 24.0 * 60.0 * 60_000.0, now), 0);
+        assert_eq!(clean_drops(&drops, DROPS_KEEP_MS, now), 1);
+        assert_eq!(clean_hooks(&hooks, &ids), 1);
         let mut left = names(&drops);
         left.sort();
         assert_eq!(left, ["new"]);
@@ -124,7 +132,7 @@ mod tests {
         left.sort();
         assert_eq!(left, ["kept.json", "notes.txt"]);
         let none = dir.path().join("none");
-        assert_eq!(clean_up(&none, &none, &HashSet::new(), now), (0, 0));
+        assert_eq!(clean_drops(&none, 1.0, now) + clean_hooks(&none, &HashSet::new()), 0);
     }
 
     #[cfg(windows)]

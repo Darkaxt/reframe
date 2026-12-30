@@ -41,7 +41,9 @@ sealed partial class ShellController
     /// <summary>What each client executable is, for the tile header (by path).</summary>
     readonly Dictionary<string, (string Text, string Tooltip)> clientLabels = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Wake-ups of moved threads, delivered by Reframe at their time (the old client took them with it).</summary>
-    readonly Dictionary<string, Wakeup> carriedWakeups = [];
+    Dictionary<string, Wakeup> carriedWakeups => carried ??= CarriedWakeups.Load(CarriedFile);
+    Dictionary<string, Wakeup>? carried;
+    static string CarriedFile => Path.Combine(App.ProfileDir, CarriedWakeups.FileName);
     readonly HashSet<string> deliveringWakeups = [];
     bool clientGcDue;
     bool clientGcRunning;
@@ -112,6 +114,7 @@ sealed partial class ShellController
         TickClaudeGptDeploys(now);
         if (!ReadAdoption()) return;
         var outdated = 0;
+        clientWaitsForPrompt.Clear();
         foreach (var (id, record) in State.Sessions)
         {
             if (clientMoving.Contains(id) || !Runs(id) || OutdatedClient(id, record) is not { } target)
@@ -122,6 +125,7 @@ sealed partial class ShellController
             }
             outdated++;
             var waits = ClientMoveWaitsFor(id, record, now);
+            if (waits is not null && ClientMoveWaitsFor(id, record, now, promptAside: true) is null) clientWaitsForPrompt.Add(id);
             // What holds the move back, logged when it changes: "busy", "background", "user typing", ...
             if (clientWaits.GetValueOrDefault(id) != (waits ?? "idle"))
             {
@@ -192,9 +196,13 @@ sealed partial class ShellController
         return !ignoreTried && clientMovedTo.GetValueOrDefault(id) is { } tried && string.Equals(tried, target, StringComparison.OrdinalIgnoreCase) ? null : target;
     }
 
+    /// <summary>The threads whose move to a new client waits only for a prompt that holds something or is not known: its screen decides
+    /// (<see cref="CheckHeldPrompts"/>).</summary>
+    readonly HashSet<string> clientWaitsForPrompt = [];
+
     /// <summary>What keeps restarting the thread from going unnoticed now (see the class summary); null when nothing.</summary>
-    string? ClientMoveWaitsFor(string id, SessionRecord record, DateTimeOffset now) =>
-        InUse(id, record) is { } use ? use
+    string? ClientMoveWaitsFor(string id, SessionRecord record, DateTimeOffset now, bool promptAside = false) =>
+        InUse(id, record, promptAside) is { } use ? use
         : WakeupOf(id) is { } wake && wake.At - now < ClientMoveBeforeWake ? "its wake-up is due"
         : InputGuard.LastUserKey(id) is { } key && now - key < ClientMoveAfterKeys
             || chatSentAt.TryGetValue(id, out var chat) && now - chat < ClientMoveAfterKeys ? "the user writes in it"
@@ -219,6 +227,8 @@ sealed partial class ShellController
         if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is not { } window) return false;
         var wake = WakeupOf(id);
         clientMoving.Add(id);
+        var earlier = CarriedWakeups.Replacing(carriedWakeups, id, wake);
+        var again = false;
         try
         {
             HostSessions.Remove(id);
@@ -235,12 +245,9 @@ sealed partial class ShellController
                 Trace.WriteLine($"{log}: {id} did not start again on {onto}: {startErrors.GetValueOrDefault(id) ?? "unknown"}");
                 return false;
             }
+            again = true;
             Trace.WriteLine($"{log}: {id} runs on {onto}");
-            if (wake is not null)
-            {
-                carriedWakeups[id] = wake;
-                Trace.WriteLine($"{log}: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
-            }
+            if (wake is not null) Trace.WriteLine($"{log}: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
             return true;
         }
         catch (Exception e)
@@ -250,6 +257,7 @@ sealed partial class ShellController
         }
         finally
         {
+            CarriedWakeups.Replaced(carriedWakeups, id, wake, earlier, again, Quitting);
             clientMoving.Remove(id);
             SessionChanged(id);
         }
@@ -266,7 +274,7 @@ sealed partial class ShellController
     /// <summary>Resumes a thread whose client was ended, and waits for its new process: that the host was asked for one is not it.</summary>
     async Task<bool> StartedAgainAsync(string id, string windowId)
     {
-        var wait = spawnWaits[id] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = AwaitSpawn(id);
         try
         {
             await StartOrTakeOverAsync(id, "resume", windowId);
@@ -286,6 +294,8 @@ sealed partial class ShellController
     {
         foreach (var (id, wake) in carriedWakeups.ToList())
         {
+            // Its client is being replaced: neither given nor dropped before that has ended.
+            if (clientMoving.Contains(id)) continue;
             if (!State.Sessions.TryGetValue(id, out var record))
             {
                 carriedWakeups.Remove(id);
@@ -301,6 +311,8 @@ sealed partial class ShellController
         try
         {
             var last = await System.Threading.Tasks.Task.Run(() => FindTranscript(claudeSessionId) is { } file ? Wakeups.LastEntryAt(file) : null);
+            // Kept for the next start with the others, or until its client is replaced.
+            if (Quitting || clientMoving.Contains(id) || carriedWakeups.GetValueOrDefault(id) != wake) return;
             carriedWakeups.Remove(id);
             if (last is { } at && at >= wake.At - TimeSpan.FromSeconds(5))
             {

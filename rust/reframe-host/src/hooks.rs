@@ -7,23 +7,29 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+pub use reframe_services::hook_post::decode_uri_component;
+use reframe_services::pages::SALES_PAGE_EVENT;
 use reframe_services::usage;
+use reframe_sessions::STOP_FAILURE;
 
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc::UnboundedSender;
 
+use crate::commits::{Commits, POST_EVENTS};
 use crate::cron;
 use crate::deleteguard;
 use crate::protocol::same_token;
+use crate::running::Running;
 
 /// Events with a hook (HOOK_EVENTS in settings.ts) and the status line's own.
 /// SessionStart: agy's (relayed by `reframe-host --agy-hook`, agyhook.rs), naming its conversation.
 /// PreCompact: why a Claude or ChatGPT thread is about to be compacted (thread_facts.rs).
-pub const HOOK_EVENTS: [&str; 5] = [
+pub const HOOK_EVENTS: [&str; 6] = [
     "UserPromptSubmit",
     "Stop",
+    STOP_FAILURE,
     "Notification",
     "SessionStart",
     PRE_COMPACT_EVENT,
@@ -32,11 +38,12 @@ const PRE_COMPACT_EVENT: &str = "PreCompact";
 pub const STATUS_LINE_EVENT: &str = "StatusLine";
 /// A session's thread tools asking reframe to open another thread (threads.rs).
 pub const OPEN_THREAD_EVENT: &str = "OpenThread";
-/// Claude Code's PreToolUse hook: CronCreate's (cron.rs), and Bash/PowerShell/Write/Edit's (deleteguard.rs).
+/// Claude Code's PreToolUse hook: CronCreate's (cron.rs), and that of the shell, Write and Edit (deleteguard.rs, commits.rs).
 pub const PRE_TOOL_USE_EVENT: &str = "PreToolUse";
 /// A cron job blocked in a thread that is not its own, for reframe to deliver to its own (cron.rs): not a route.
 pub const HAND_OFF_EVENT: &str = "HandOff";
-/// A Stop answered with the stage reminder (stage/reminder.rs): the turn goes on, so it is no Stop for reframe. Not a route.
+/// A Stop answered with the stage reminder (stage/reminder.rs) or a note (commits.rs): the turn goes on, so it is no Stop for
+/// reframe. Not a route.
 pub const STAGE_REMINDER_EVENT: &str = "StageReminder";
 const TOKEN_HEADER: &str = "x-reframe-token";
 const MAX_BODY: usize = 1024 * 1024;
@@ -48,6 +55,10 @@ pub struct HookMessage {
     pub session_id: String,
     pub event: String,
     pub payload: Value,
+    /// Its number among those handed to running.rs.
+    pub heard: u64,
+    /// When it came (ms since 1970), before it was answered.
+    pub at_ms: i64,
 }
 
 impl HookMessage {
@@ -121,6 +132,19 @@ pub async fn start(
     attached: Arc<AtomicBool>,
     quota: Option<Arc<QuotaNotes>>,
     profile: PathBuf,
+    running: Running,
+) -> std::io::Result<u16> {
+    let commits = Arc::new(Commits::new(profile.clone(), running));
+    start_with(token, sink, attached, quota, profile, commits).await
+}
+
+pub(crate) async fn start_with(
+    token: String,
+    sink: UnboundedSender<HookMessage>,
+    attached: Arc<AtomicBool>,
+    quota: Option<Arc<QuotaNotes>>,
+    profile: PathBuf,
+    commits: Arc<Commits>,
 ) -> std::io::Result<u16> {
     let recall = Arc::new(crate::stage::Recall::new(profile.clone()));
     let facts = Arc::new(crate::thread_facts::ThreadFacts::new(profile.clone()));
@@ -132,9 +156,11 @@ pub async fn start(
                 continue;
             };
             let (token, sink, attached, quota) = (token.clone(), sink.clone(), attached.clone(), quota.clone());
-            let (recall, facts, profile) = (recall.clone(), facts.clone(), profile.clone());
+            let (recall, facts, commits, profile) = (recall.clone(), facts.clone(), commits.clone(), profile.clone());
             tokio::spawn(async move {
-                if let Some(message) = serve(stream, &token, &attached, quota.as_deref(), &recall, &facts).await {
+                if let Some(message) =
+                    serve(stream, &token, &attached, quota.as_deref(), &recall, &facts, &commits).await
+                {
                     if message.event == "Stop" {
                         // The reply is already on the wire. GitHub never gates a client hook.
                         tokio::task::spawn_blocking(move || crate::stage::flush(&profile));
@@ -155,6 +181,7 @@ async fn serve(
     quota: Option<&QuotaNotes>,
     recall: &Arc<crate::stage::Recall>,
     facts: &Arc<crate::thread_facts::ThreadFacts>,
+    commits: &Commits,
 ) -> Option<HookMessage> {
     let mut buffer = Vec::new();
     let head_end = loop {
@@ -210,28 +237,19 @@ async fn serve(
         Ok(value @ (Value::Object(_) | Value::Array(_))) => value,
         _ => Value::Object(Map::new()),
     };
-    if event == "Stop" && recall.may_remind(&session_id) {
-        let until = Instant::now() + REMINDER_DEADLINE;
-        let (asked, sid, pl) = (Arc::clone(recall), session_id.clone(), payload.clone());
-        let decided = tokio::task::spawn_blocking(move || asked.remind(&sid, &pl, until));
-        // Late, failed or for a client that is gone: an ordinary stop.
-        let answer = tokio::time::timeout_at(until.into(), decided).await;
-        if let Ok(Ok(Some(answer))) = answer {
-            if !hung_up(&stream).await && reply_with(&mut stream, 200, &answer.to_string()).await {
-                return Some(HookMessage {
-                    session_id,
-                    event: STAGE_REMINDER_EVENT.into(),
-                    payload,
-                });
-            }
-        } else {
-            reply(&mut stream, 200).await;
-        }
-        return Some(HookMessage {
+    let (mut heard, at_ms) = (0, crate::tasks::now_ms());
+    if event != PRE_TOOL_USE_EVENT {
+        heard = commits.saw(&session_id, &event, &payload);
+    }
+    if event == "Stop" && (recall.may_remind(&session_id) || commits.has_note(&session_id)) {
+        let message = HookMessage {
             session_id,
             event,
             payload,
-        });
+            heard,
+            at_ms,
+        };
+        return Some(stop(&mut stream, recall, commits, message).await);
     }
     if event == PRE_COMPACT_EVENT {
         facts.compacting(&session_id, &payload);
@@ -243,16 +261,27 @@ async fn serve(
     if event == PRE_TOOL_USE_EVENT {
         if let Some(answer) = deleteguard::check(&session_id, &payload) {
             reply_with(&mut stream, 200, &answer.to_string()).await;
-            return None;
+            return tool_call(session_id, &payload, at_ms);
         }
         recall.note_command(&session_id, &payload);
+        commits.saw(&session_id, &event, &payload);
+    }
+    if POST_EVENTS.contains(&event.as_str()) {
+        let answer = commits
+            .give(&session_id, &event, &payload, None)
+            .unwrap_or_else(|| json!({}));
+        reply_with(&mut stream, 200, &answer.to_string()).await;
+        return None;
     }
     // A cron job: tagged with its thread, or blocked in another thread and handed to its own (held for reframe
     // while none is attached, as hooks are).
     match cron::answer(&session_id, &event, &payload) {
         Some(cron::Answer::Reply(answer)) => {
+            let answer = commits
+                .give(&session_id, &event, &payload, Some(answer))
+                .unwrap_or_default();
             reply_with(&mut stream, 200, &answer.to_string()).await;
-            None
+            tool_call(session_id, &payload, at_ms)
         }
         Some(cron::Answer::HandOff { reply, to }) => {
             reply_with(&mut stream, 200, &reply.to_string()).await;
@@ -264,10 +293,15 @@ async fn serve(
                 session_id,
                 event: HAND_OFF_EVENT.into(),
                 payload: json!({ "to": to }),
+                heard,
+                at_ms,
             })
         }
         None => {
-            let answer = given_to_model(facts, recall, quota, &session_id, &event, &payload).await;
+            let mut answer = given_to_model(facts, recall, quota, &session_id, &event, &payload).await;
+            if event == "UserPromptSubmit" {
+                answer = commits.give(&session_id, &event, &payload, answer);
+            }
             match answer {
                 Some(answer) => {
                     reply_with(&mut stream, 200, &answer.to_string()).await;
@@ -281,9 +315,52 @@ async fn serve(
                 session_id,
                 event,
                 payload,
+                heard,
+                at_ms,
             })
         }
     }
+}
+
+/// An answered tool call as the status event it still is: it shows that the thread works, also when no prompt told of the turn
+/// (a Stop hook of the user's kept it going). Without the call itself, which may be long; none for a helper's.
+fn tool_call(session_id: String, payload: &Value, at_ms: i64) -> Option<HookMessage> {
+    let main = payload["agent_id"].as_str().is_none_or(str::is_empty);
+    main.then(|| HookMessage {
+        session_id,
+        event: PRE_TOOL_USE_EVENT.into(),
+        payload: json!({ "session_id": payload["session_id"] }),
+        heard: 0,
+        at_ms,
+    })
+}
+
+/// Answers a Stop that may have the thread go on: with the stage reminder, or with the note on commits.
+async fn stop(
+    stream: &mut TcpStream,
+    recall: &Arc<crate::stage::Recall>,
+    commits: &Commits,
+    mut message: HookMessage,
+) -> HookMessage {
+    let until = Instant::now() + REMINDER_DEADLINE;
+    let (asked, id, payload) = (Arc::clone(recall), message.session_id.clone(), message.payload.clone());
+    let decided = tokio::task::spawn_blocking(move || asked.remind(&id, &payload, until));
+    // Late, failed or for a client that is gone: an ordinary stop.
+    let answer = tokio::time::timeout_at(until.into(), decided).await;
+    let mut answer = answer.ok().and_then(Result::ok).flatten();
+    let gone = hung_up(stream).await;
+    if !gone {
+        answer = commits.give(&message.session_id, &message.event, &message.payload, answer);
+    }
+    match answer {
+        Some(answer) => {
+            if !gone && reply_with(stream, 200, &answer.to_string()).await {
+                message.event = STAGE_REMINDER_EVENT.into();
+            }
+        }
+        None => reply(stream, 200).await,
+    }
+    message
 }
 
 /// What a hook's answer gives the model: the stage, the thread's facts and skills, a move, the quota.
@@ -465,8 +542,10 @@ pub fn route(head: &Head, token: &str) -> Route {
     }
     if event != STATUS_LINE_EVENT
         && event != OPEN_THREAD_EVENT
+        && event != SALES_PAGE_EVENT
         && event != PRE_TOOL_USE_EVENT
         && !HOOK_EVENTS.contains(&event)
+        && !POST_EVENTS.contains(&event)
     {
         return Route::Status(404);
     }
@@ -477,24 +556,6 @@ pub fn route(head: &Head, token: &str) -> Route {
         },
         None => Route::Status(400),
     }
-}
-
-/// JavaScript's decodeURIComponent: %XX escapes to UTF-8; None where it would throw.
-pub fn decode_uri_component(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            let hex = text.get(i + 1..i + 3)?;
-            out.push(u8::from_str_radix(hex, 16).ok()?);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out).ok()
 }
 
 #[cfg(test)]
@@ -561,6 +622,11 @@ mod tests {
             Route::Status(403)
         );
         assert_eq!(route(&head("POST", "/hook/s/Other", Some(t)), t), Route::Status(404));
+        assert!(matches!(
+            route(&head("POST", "/hook/s/SalesPage", Some(t)), t),
+            Route::Hook { .. }
+        ));
+        assert_eq!(route(&head("POST", "/hook/s/SalesPage", None), t), Route::Status(403));
         assert_eq!(
             route(&head("POST", "/hook/%E0%A4%A/Stop", Some(t)), t),
             Route::Status(400)
@@ -592,9 +658,16 @@ mod tests {
     async fn serves_hooks_over_http() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let attached = Arc::new(AtomicBool::new(false));
-        let port = start("tok".into(), tx, attached.clone(), None, PathBuf::from("unused"))
-            .await
-            .unwrap();
+        let port = start(
+            "tok".into(),
+            tx,
+            attached.clone(),
+            None,
+            PathBuf::from("unused"),
+            crate::running::tests::nothing_told(),
+        )
+        .await
+        .unwrap();
         let send = |request: String| async move {
             let mut stream = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
             stream.write_all(request.as_bytes()).await.unwrap();
@@ -642,6 +715,7 @@ mod tests {
         let answer = send(post("s1", "PreToolUse", create)).await;
         assert!(answer.contains(r#"\nCheck""#), "{answer}");
         assert!(answer.contains(r#""durable":true"#), "{answer}");
+        assert_eq!(rx.recv().await.unwrap().event, PRE_TOOL_USE_EVENT);
         let fired = json!({ "prompt": format!("{}s1]\nCheck", cron::TAG_START) }).to_string();
         let answer = send(post("s2", "UserPromptSubmit", &fired)).await;
         assert!(answer.contains(r#""decision":"block""#), "{answer}");

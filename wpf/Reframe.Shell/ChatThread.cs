@@ -35,13 +35,23 @@ sealed class ChatThread
     public Func<(string? Model, string? Effort)> Launch { get; init; } = () => (null, null);
     /// <summary>Gives it another model or effort; why not, when it cannot.</summary>
     public Func<string?, string?, string?> ChooseModel { get; init; } = (_, _) => null;
-    /// <summary>Sends the text; what becomes of it is told by the drafts. False when it is not even tried.</summary>
-    public Func<string, bool> Send { get; init; } = _ => false;
+    /// <summary>Sends the text and its images; what becomes of it is told by the drafts. False when it is not even tried.</summary>
+    public Func<string, IReadOnlyList<string>, bool> Send { get; init; } = (_, _) => false;
     public Action Interrupt { get; init; } = () => { };
     public Action ShowTerminal { get; init; } = () => { };
     public Action<string, bool> Fork { get; init; } = (_, _) => { };
     public Func<bool> WrapCode { get; init; } = () => true;
     public Func<ChatWidth> Width { get; init; } = () => ChatWidth.Comfortable;
+    /// <summary>Descendant threads currently at work, in display order.</summary>
+    public Func<IReadOnlyList<WorkingThread>> WorkingThreads { get; init; } = () => [];
+    /// <summary>What this thread itself keeps running (shells, monitors, helper agents).</summary>
+    public Func<IReadOnlyList<RunningWork>> RunningWork { get; init; } = () => [];
+    /// <summary>Shows a thread as a click in the sidebar does (in this window or the one that already has it).</summary>
+    public Action<string> ShowThread { get; init; } = _ => { };
+    public Func<bool> ThreadsFolded { get; init; } = () => false;
+    public Action<bool> SetThreadsFolded { get; init; } = _ => { };
+    public Func<ProviderSignInState?> SignInState { get; init; } = () => null;
+    public Action SignInAct { get; init; } = () => { };
 
     public bool Gemini => Provider() == "gemini";
 }

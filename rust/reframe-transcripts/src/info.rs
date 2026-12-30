@@ -83,9 +83,10 @@ fn summarize(entries: &[Map<String, Value>]) -> Option<(Option<String>, Option<S
         .iter()
         .filter(|e| is_type(e, "user"))
         .filter_map(|e| e.get("message")?.as_object()?.get("content")?.as_str())
+        .map(|c| crate::pasted::plain(c))
         .find(|c| !c.starts_with('<') && !js::trim(c).is_empty())
-        .map(str::to_string);
-    let last_prompt = last("last-prompt", "lastPrompt");
+        .map(|c| c.into_owned());
+    let last_prompt = last("last-prompt", "lastPrompt").map(|p| crate::pasted::plain(&p).into_owned());
     if first_prompt.is_none() && last_prompt.is_none() {
         return None;
     }
@@ -133,6 +134,17 @@ mod tests {
         );
         let file = dir.write("c.jsonl", user("<only a command>", "C:\\x"));
         assert_eq!(read_transcript_info(&file).unwrap(), None);
+        let file = dir.write(
+            "d.jsonl",
+            user(
+                "<pasted_content id=\"d8d8\">\nwrapped first prompt\n</pasted_content id=\"d8d8\">",
+                "C:\\x",
+            ),
+        );
+        assert_eq!(
+            read_transcript_info(&file).unwrap(),
+            Some((Some("C:\\x".into()), Some("wrapped first prompt".into())))
+        );
     }
 
     #[test]

@@ -204,21 +204,58 @@ sealed partial class ChatView
             if (injected.Body.Length == 0) return Line("↩ " + injected.Title);
             return Injected(column, user, injected);
         }
-        var command = ClientCommand.Parse(user.Text);
-        // A picture's mark stands for the picture shown with it.
-        var text = command?.Text ?? string.Join("\n", user.Text.Split('\n').Where(l => l != "[image]" && !(user.Images.Count > 0 && l.Trim() is var mark && mark.StartsWith("[Image #", StringComparison.Ordinal) && mark.IndexOf(']') == mark.Length - 1))).Trim();
+        var command = ClientCommand.Parse(user.UserText);
+        var text = command?.Text ?? ImageMarks.StripMarks(user.UserText, user.Images.Count);
         var inner = new StackPanel();
         foreach (var picture in user.Images) inner.Children.Add(PictureOf(picture, 260, "Picture in your message"));
+        var plain = command is not null ? text : PastedText.Plain(text);
         if (text.Length > 0)
         {
-            var body = command is not null ? Long(text, MostInput, "textBrush") : Hugging(text);
-            AutomationProperties.SetName(body, Said("You", user.Timestamp));
-            inner.Children.Add(body);
-            if (text.Length > 420 || text.Count(c => c == '\n') > 5) inner.Children.Add(ShowMore(body, "more:" + user.Key));
+            var pieces = command is not null ? [new PastedPiece(text, false)] : PastedText.Split(text);
+            var hasPasted = pieces.Any(p => p.IsPasted);
+            if (!hasPasted)
+            {
+                var body = command is not null ? Long(text, MostInput, "textBrush") : Hugging(text);
+                AutomationProperties.SetName(body, Said("You", user.Timestamp));
+                inner.Children.Add(body);
+                if (text.Length > 420 || text.Count(c => c == '\n') > 5) inner.Children.Add(ShowMore(body, "more:" + user.Key));
+            }
+            else
+            {
+                for (var i = 0; i < pieces.Count; i++)
+                {
+                    var piece = pieces[i];
+                    if (piece.IsPasted)
+                    {
+                        inner.Children.Add(PastedCard(user.Key, i, piece.Text));
+                        continue;
+                    }
+                    var words = piece.Text.Trim('\r', '\n');
+                    if (words.Length == 0) continue;
+                    var body = Hugging(words);
+                    AutomationProperties.SetName(body, Said("You", user.Timestamp));
+                    inner.Children.Add(body);
+                    if (words.Length > 420 || words.Count(c => c == '\n') > 5) inner.Children.Add(ShowMore(body, $"more:{user.Key}:{i}"));
+                }
+            }
         }
         column.Children.Add(Bubble(inner));
-        column.Children.Add(Actions(column, user.Timestamp, user.Uuid, () => text, true));
+        column.Children.Add(Actions(column, user.Timestamp, user.Uuid, () => plain, true));
         return column;
+    }
+
+    Border PastedCard(string userKey, int index, string content)
+    {
+        var lines = PastedText.LineCount(content);
+        var title = lines == 1 ? "Pasted text · 1 line" : $"Pasted text · {lines:N0} lines";
+        var preview = Start(content);
+        var row = new FoldRow(this, $"pasted:{userKey}:{index}", () => Framed(Long(content, MostInput, "textBrush")), "\uE77F");
+        row.Label(preview.Length > 0 ? $"{title} · {preview}" : title);
+        return new Border
+        {
+            Background = B("surfaceBrush"), BorderBrush = B("borderBrush"), BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(10, 4, 10, 4), Margin = new Thickness(0, 4, 0, 4), Child = row,
+        };
     }
 
     static Border Bubble(UIElement child) => new()
@@ -254,8 +291,10 @@ sealed partial class ChatView
     /// it under it.</summary>
     FrameworkElement Injected(StackPanel column, UserMessageItem user, InjectedMessage message)
     {
-        const string TaskPrefix = "Scheduled task: ", From = "Message from ";
+        const string TaskPrefix = "Scheduled task: ", JobPrefix = "Scheduled job: ", From = "Message from ";
         var (head, by) = message.Title.StartsWith(TaskPrefix, StringComparison.Ordinal) ? (message.Title[TaskPrefix.Length..], "Sent by scheduled task")
+            : message.Title.StartsWith(JobPrefix, StringComparison.Ordinal) ? (message.Title[JobPrefix.Length..], "Sent by a scheduled job")
+            : message.Title == "Scheduled job" ? (message.Title, "Sent by a scheduled job")
             : message.Title.StartsWith(From, StringComparison.Ordinal) ? (message.Title, "Sent by " + message.Title[From.Length..])
             : (message.Title, "");
         column.Children.Add(Bubble(Fold("injected:" + user.Key, head, () => new Border { Margin = new Thickness(0, 4, 0, 2), Child = Markdown(message.Body) })));

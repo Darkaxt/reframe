@@ -31,7 +31,8 @@ sealed partial class ShellController
     {
         var (id, now) = (record.Id, DateTimeOffset.Now);
         if (!Runs(id) || Synthetic.Contains(id) || clientMoving.Contains(id) || !HostSessions.ContainsKey(id)) return null;
-        if (InUse(id, record) is not null || StillExpects(id, record))
+        // A prompt that holds something, or is not known, keeps the thread only once its screen says so (LookAsync).
+        if (InUse(id, record, promptAside: PromptOnScreen(id)) is not null || StillExpects(id, record))
         {
             idleClock.Used(id, now);
             return null;
@@ -62,6 +63,17 @@ sealed partial class ShellController
             if (used is { } at) idleClock.Start(id, at, now);
             else idleClock.Used(id, now);
             if (IdleTooLong(record) is not { } minutes) return;
+            if (InputGuard.HasUnsent(id))
+            {
+                // Text, or a screen that does not tell: it stays, and is looked at again after as long once more.
+                if (!await InputGuard.FreeIfEmptyAsync(id, PromptIsEmptyAsync, PromptSettled))
+                {
+                    idleClock.Used(id, DateTimeOffset.Now);
+                    return;
+                }
+                TaskLog($"{id}: its prompt is empty on screen");
+                if (Quitting || HostSessions.GetValueOrDefault(id)?.Instance != hosted.Instance || IdleTooLong(record) is null) return;
+            }
             TaskLog($"ending {id}: idle for {minutes} min");
             // Kept in the state: a reload shows its card again instead of starting it.
             record.IdleEndedAt = Now();
@@ -81,13 +93,14 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>Why the thread's client must be left alone now; null when it is idle and nobody uses it.</summary>
-    string? InUse(string id, SessionRecord record) =>
+    /// <summary>Why the thread's client must be left alone now; null when it is idle and nobody uses it. <paramref name="promptAside"/>:
+    /// whatever its prompt holds, which the caller looks at itself.</summary>
+    string? InUse(string id, SessionRecord record, bool promptAside = false) =>
         StatusOf(id) is var status && status != "idle" ? status
         : startsPending.Contains(id) || AwaitsFirstPrompt(id) ? "starting"
-        : InputGuard.UserOwns(id) || Drafts.Holds(id) ? "the user writes in it"
+        : InputGuard.UserOwns(id) && !(promptAside && InputGuard.HasUnsent(id)) || Drafts.Holds(id) ? "the user writes in it"
         // Being typed in right now (a goal, a model change, a broadcast), or waiting for its turn to be.
-        : InputGuard.Held(id) || !InputGuard.Free(id) || JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
+        : InputGuard.Queued(id) || JustTypedInto(id) || submitWaits.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id) ? "a message is going in"
         : HistoryBusy.Contains(record.ClaudeSessionId) ? "its history is being moved"
         : windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
         : null;

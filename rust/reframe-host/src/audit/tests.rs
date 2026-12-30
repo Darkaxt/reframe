@@ -10,6 +10,10 @@ fn temp() -> PathBuf {
     dir
 }
 
+fn unread() -> Result<Value, String> {
+    Err("not read here".into())
+}
+
 fn window(minutes: f64, remaining: f64, resets: f64) -> Value {
     json!({ "status": "current", "windowMinutes": minutes, "remainingPercent": remaining, "resetsAt": resets })
 }
@@ -67,7 +71,7 @@ fn seats_follow_the_floors() {
         now,
     );
     assert!(!at_33h.eligible, "{at_33h:?}");
-    // A used-up window always blocks, even within 32 hours of a reset; a fraction left does not.
+    // A used-up window always blocks, even within 32 hours of a reset; so does less than one percent, not one.
     let used_up_31h = quota::seat_status(
         Some(&json!({ "state": "available",
             "windows": [window(300.0, 0.0, now + 1800.0), window(10080.0, 4.0, now + 31.0 * 3600.0)] })),
@@ -75,12 +79,11 @@ fn seats_follow_the_floors() {
         now,
     );
     assert!(!used_up_31h.eligible, "{used_up_31h:?}");
-    let fraction_31h = quota::seat_status(
-        Some(&json!({ "state": "available", "windows": [window(10080.0, 0.2, now + 31.0 * 3600.0)] })),
-        "codex",
-        now,
-    );
-    assert!(fraction_31h.eligible, "{fraction_31h:?}");
+    let left_31h = |percent: f64| {
+        let windows = json!({ "state": "available", "windows": [window(10080.0, percent, now + 31.0 * 3600.0)] });
+        quota::seat_status(Some(&windows), "codex", now).eligible
+    };
+    assert_eq!((left_31h(1.0), left_31h(0.7)), (true, false));
     let monthly = quota::seat_status(
         Some(&json!({ "state": "available",
             "windows": [window(10080.0, 99.0, far), window(43200.0, 5.0, 990_000.0)] })),
@@ -123,6 +126,11 @@ fn seats_follow_the_floors() {
     assert_eq!(quota::choose_seat(&[short_spent, low.clone()]), Some(0));
     assert!(!quota::seat_status(Some(&json!({ "state": "stale", "windows": [] })), "codex", 100.0).eligible);
     assert!(!quota::seat_status(None, "codex", 100.0).eligible);
+    // A refusal is known without the weekly window, with its reset.
+    let refused = json!({ "state": "unavailable", "windows": [], "refused": { "at": 90.0, "until": 7_300.0 } });
+    let refused = quota::seat_status(Some(&refused), "codex", 100.0);
+    assert_eq!((refused.eligible, refused.eligible_at), (false, Some(7_300.0)));
+    assert_eq!(refused.note, "refused for its limit, resets in 2 h");
     assert_eq!(utc_stamp(1_797_382_800.0), "20261216T010000Z");
     assert_eq!(
         parse_verdict("VERDICT: AUTHORIZE at 183d359889923630976c3198aa5e4d9704ac1911 for reframe-1."),
@@ -268,14 +276,25 @@ fn launches_wakes_defers_and_records_verdicts() {
         status["report"].as_str().unwrap().ends_with("Criteria: ..."),
         "{status}"
     );
-    let again: Value =
-        serde_json::from_str(&super::status(&dir, "Reframe", "m1", true, std::time::Duration::ZERO, &|| false, 2600).0)
-            .unwrap();
+    let again: Value = serde_json::from_str(
+        &super::status(
+            &dir,
+            "Reframe",
+            "m1",
+            Some(std::time::Duration::ZERO),
+            &|| false,
+            &mut unread,
+            2600,
+        )
+        .0,
+    )
+    .unwrap();
     assert_eq!(again["new"], false);
     assert!(again["note"].as_str().unwrap().contains("still runs"), "{again}");
     assert!(again["report"].is_string());
     note_verdict(&auditor, "VERDICT: BLOCK at abcdef0 for reframe-1000\nA1 blocker", 2700);
-    let (text, receipt) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| false, 2800).unwrap();
+    let (text, receipt) =
+        wait_status(&manager, &json!({ "project": "Reframe" }), &|| false, &mut unread, 2800).unwrap();
     let next: Value = serde_json::from_str(&text).unwrap();
     assert_eq!(
         (next["new"].as_bool(), next["verdict"]["verdict"].as_str()),
@@ -283,10 +302,10 @@ fn launches_wakes_defers_and_records_verdicts() {
     );
     assert!(next["report"].as_str().unwrap().ends_with("A1 blocker"));
     // Not read until the caller wrote the answer and its receipt: a cancelled wait leaves it new.
-    let (text, _) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| true, 2850).unwrap();
+    let (text, _) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| true, &mut unread, 2850).unwrap();
     assert_eq!(serde_json::from_str::<Value>(&text).unwrap()["new"], true);
     mark_read(&manager, &receipt.unwrap()).unwrap();
-    let (text, receipt) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| true, 2860).unwrap();
+    let (text, receipt) = wait_status(&manager, &json!({ "project": "Reframe" }), &|| true, &mut unread, 2860).unwrap();
     assert_eq!(
         (serde_json::from_str::<Value>(&text).unwrap()["new"].as_bool(), receipt),
         (Some(false), None)
@@ -516,4 +535,72 @@ fn a_brief_names_the_auditors_skill_and_repeats_its_rules_only_without_it() {
     assert!(!named.contains("is a blocker"));
     let whole = intent("Make it so.", "none", "", None);
     assert!(whole.contains("is a blocker") && whole.contains("Make it so."));
+}
+
+// #867
+#[test]
+fn the_brief_of_every_audit_tells_who_committed_what() {
+    let dir = temp();
+    let repo = dir.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    let git = |args: &[&str]| -> String {
+        let out = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.invalid"])
+            .args(args)
+            .current_dir(&repo)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "git {args:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "base"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "work"]);
+    let head = git(&["rev-parse", "HEAD"]);
+    // The thread that made it is gone from the list since.
+    let now = crate::tasks::now_ms() / 1_000;
+    let entry = json!({ "time": now, "commit": head, "operation": "commit", "lines": { "product": [12, 3] },
+        "threads": [{ "thread": "w9", "name": "Gone", "role": "worker", "manager": "m1" }] });
+    std::fs::write(dir.join("commits.jsonl"), format!("{entry}\n")).unwrap();
+    let list = |more: Value| {
+        let manager = json!({ "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null });
+        std::fs::write(dir.join("threads.json"), json!([manager, more]).to_string()).unwrap();
+    };
+    list(json!({ "id": "x", "name": "Other", "provider": "claude", "openedBy": "m1" }));
+    let brief = dir.join("brief.md");
+    std::fs::write(&brief, "Audit it.").unwrap();
+    let manager = Tasks {
+        dir: dir.join("tasks"),
+        session_id: "m1".into(),
+    };
+    let args = json!({ "project": "Reframe", "head": head, "base": base, "brief_file": brief, "repo_dir": repo,
+        "request": "own fix", "reference": "None." });
+    let models = ["gpt-6.3-astra".to_string()];
+    let mut posts: Vec<Value> = Vec::new();
+    let mut ask = |left: f64, now: i64| {
+        let mut post = |b: &[u8]| {
+            posts.push(serde_json::from_slice(b).unwrap());
+            true
+        };
+        let mut read = || Ok(quota((50.0, left), (50.0, 10.0)));
+        request(&manager, &args, Some(&models), &mut read, &mut post, now).unwrap()
+    };
+    assert!(ask(20.0, 1_000).starts_with("defer"));
+    assert!(ask(20.0, 2_000).starts_with("pending"));
+    // The deferred audit runs: a launch; then one for the auditor that is there.
+    assert!(ask(75.0, 3_000).starts_with("launch"));
+    list(
+        json!({ "id": "a1", "name": "Reframe Auditor", "provider": "openai", "model": "gpt-6.3-astra", "effort": "high",
+        "openedBy": "m1", "status": "ended" }),
+    );
+    assert!(ask(75.0, 4_000).starts_with("wake"));
+    let row = format!("| {} | Gone (worker) | commit | +12 -3 | 0 |", &head[..10]);
+    for (key, post) in [("prompt", posts.len() - 2), ("message", posts.len() - 1)] {
+        let text = posts[post][key].as_str().unwrap();
+        assert!(text.contains(&row), "{text}");
+        assert!(text.find("ize report").unwrap() < text.find("Who committed what").unwrap());
+        assert!(text.contains("- Not known: 0 of 1 commits."), "{text}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -20,9 +20,12 @@ use serde_json::{json, Value};
 use crate::audit::{self, field};
 use crate::tasks::{self, Tasks};
 
+pub(crate) use self::format::format_number;
 use self::format::{FactsInput, CLAUDE_HOOK_TEXT_LIMIT, FACTS_NOTE_LIMIT, POINTERS_LIMIT};
 use self::role::ThreadIdentity;
+pub(crate) use self::role::{resolve as resolve_role, Role};
 use self::skills::{AttachedStatus, SkillDoc, SkillRoots};
+pub(crate) use self::store::{exclusive, replace};
 use self::transcript::{ClaudeSnapshot, Seed, SkillCopy, SEED_READ_LIMIT, TAIL_READ_LIMIT};
 
 /// Number of parallel `SessionStart` management-skill hook slots configured in `spawn_plan.rs`.
@@ -603,7 +606,7 @@ fn resolve_transcript_path(identity: &ThreadIdentity, log: &store::ThreadLog) ->
 pub(crate) fn tool() -> Value {
     json!({
         "name": "thread_facts",
-        "description": "Return this thread's role, recent compactions, start size after compaction and attached-skill status for the last hours (default 24). Pass name to inspect a thread listed under you (a manager may inspect any thread below it).",
+        "description": "Return this thread's role, recent compactions, start size after compaction and attached skills for the last hours (default 24); a manager's own commits. Pass name to inspect a thread listed under you (a manager may inspect any thread below it).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -710,5 +713,10 @@ fn call_at(
     if let Some(snapshot) = &snapshot {
         scene.note_opened(snapshot);
     }
-    Ok(scene.facts(&log, snapshot.as_ref(), false, hours, now_ms, local_offset))
+    let mut text = scene.facts(&log, snapshot.as_ref(), false, hours, now_ms, local_offset);
+    if identity.role == Role::Manager {
+        text.push('\n');
+        text.push_str(&crate::commits::line(profile, &target_id, now_ms / 1_000));
+    }
+    Ok(text)
 }

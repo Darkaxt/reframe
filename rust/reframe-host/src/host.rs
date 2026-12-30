@@ -12,23 +12,23 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::claude_quota::ClaudeQuota;
 use crate::files::Files;
-use crate::hooks::{HookMessage, OPEN_THREAD_EVENT, STATUS_LINE_EVENT};
+use crate::hooks::{HookMessage, OPEN_THREAD_EVENT, PRE_TOOL_USE_EVENT, STATUS_LINE_EVENT};
 use crate::mirror::Mirror;
 use crate::monitor::{self, Monitor};
 use crate::process::{self, Process, ProcessEvent};
 use crate::protocol::{
     check_hello, encode, HelloCheck, Request, SpawnRequest, ViewMessage, HOST_KIND, PROTOCOL_VERSION,
 };
+use crate::running::Running;
 use crate::services::{self, Services};
 use crate::transcripts::{self, SvcError, Transcripts, WatchEvent};
 use crate::warnings::{self, Found};
 use reframe_conpty::Pty;
 use reframe_sessions::registry::Entry;
-use reframe_sessions::{
-    client_server, filetime_ms, has_tool_shells, update_json, Lookup, Read, Status, Tracker, Update,
-    BACKGROUND_RECHECK_MS,
-};
+use reframe_sessions::{update_json, Lookup, Read, Status, Tracker, Update};
 use reframe_transcripts::Changes;
+
+mod background;
 
 /// The session status service (docs/ptyhost-protocol.md, "Services").
 const SESSIONS: &str = "sessions";
@@ -53,43 +53,14 @@ const OBSERVER_METHODS: &[&str] = &[
     "overview.timeline",
     "overview.status",
     "overview.usage",
+    "commits.share",
+    "running.list",
 ];
 
 fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0.0, |d| d.as_millis() as f64)
-}
-
-/// Whether claude (process `pid`) has tool shells running (reframe_sessions::has_tool_shells): one toolhelp
-/// snapshot of the system's processes and the creation time of claude's children, a few milliseconds.
-fn tool_shells(pid: u32) -> bool {
-    let parent = reframe_conpty::process_start(pid)
-        .and_then(|s| s.parse().ok())
-        .map(filetime_ms);
-    let children = reframe_conpty::child_processes(pid);
-    // A language server the client keeps (reframe_sessions::client_server) is not work the thread left running.
-    has_tool_shells(
-        children
-            .iter()
-            .filter(|c| {
-                !(c.exe.eq_ignore_ascii_case("cmd.exe")
-                    && reframe_conpty::command_line(c.pid).is_some_and(|line| client_server(&line)))
-            })
-            .map(|c| (c.exe.as_str(), c.start.map(filetime_ms))),
-        parent,
-        now_ms(),
-    )
-}
-
-/// How often sessions idle with background work are looked at again: REFRAME_PTYHOST_BACKGROUND_MS (for tests),
-/// else BACKGROUND_RECHECK_MS.
-fn background_recheck() -> Duration {
-    let ms = std::env::var("REFRAME_PTYHOST_BACKGROUND_MS")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(BACKGROUND_RECHECK_MS);
-    Duration::from_millis(ms)
 }
 
 /// Without a reframe and a running session for this long, the host goes.
@@ -114,6 +85,8 @@ pub enum Input {
     },
     Process(ProcessEvent),
     Hook(HookMessage),
+    /// What a thread keeps running is something else now (running.rs).
+    Running(Value),
     Tick,
     /// A service request's work finished (see transcripts.rs).
     SvcDone {
@@ -172,6 +145,8 @@ struct Session {
     hook_claude_id: Option<String>,
     /// Its status, for the `sessions` service (none for a session reframe follows itself).
     tracker: Option<Tracker>,
+    /// Its last Stop hook that listed the thread's own work (running.rs), 0 before one.
+    heard: u64,
     /// Its registry entry is being read; no second read starts meanwhile.
     reading: bool,
 }
@@ -336,6 +311,11 @@ impl Host {
         self
     }
 
+    pub fn with_running(mut self, running: Running) -> Self {
+        self.services.running = Some(running);
+        self
+    }
+
     pub fn new(config: Config, files: Files, inputs: UnboundedSender<Input>) -> Self {
         let quota_file = files.quota_file();
         Self {
@@ -357,7 +337,7 @@ impl Host {
             flush_scheduled: false,
             status_revision: 0,
             background_checked: Instant::now(),
-            background_every: background_recheck(),
+            background_every: background::every(),
             warnings_checked: Instant::now(),
             checking: false,
             registry_readers: RegistryReaders::default(),
@@ -400,6 +380,7 @@ impl Host {
             Input::Process(ProcessEvent::Data { serial, data }) => self.output(serial, &data),
             Input::Process(ProcessEvent::Exited { serial, code }) => self.exited(serial, code),
             Input::Hook(message) => self.hook(message),
+            Input::Running(data) => self.work_changed(&data),
             Input::Tick => return self.tick(Instant::now()),
             Input::SvcDone { conn, id, outcome } => self.svc_answer(conn, id, outcome),
             Input::Watch(event) => self.watched(event),
@@ -845,6 +826,7 @@ impl Host {
                 return;
             }
         };
+        self.runs_from(&session_id, &request.env);
         let pid = process.pid();
         let mut tracker = Lookup::from_meta(request.meta.as_ref())
             .map(|lookup| Tracker::new(lookup, pid, now_ms(), reframe_conpty::process_start(pid)));
@@ -863,6 +845,7 @@ impl Host {
             meta: request.meta,
             hook_claude_id: None,
             tracker,
+            heard: 0,
             reading: false,
         });
         self.write_descriptor();
@@ -933,6 +916,7 @@ impl Host {
             session.views.clone(),
             session.conversation_id(),
         );
+        self.runs_nothing(&id);
         for key in views {
             self.send_view(key, json!({ "type": "exit", "exitCode": code }));
         }
@@ -1044,6 +1028,7 @@ impl Host {
             return;
         };
         let session = self.sessions.remove(index);
+        self.runs_nothing(session_id);
         for &(conn, view_id) in &session.views {
             self.send_to(conn, &json!({ "type": "view-closed", "viewId": view_id }));
             self.views.remove(&(conn, view_id));
@@ -1077,14 +1062,14 @@ impl Host {
                 if let Some(id) = claude_id {
                     s.hook_claude_id = Some(id.to_string());
                 }
-                let tracker = s.tracker.as_mut()?;
-                Some((
-                    s.serial,
-                    tracker.hook_with(&message.event, &message.payload, tool_shells)?,
-                ))
+                Some((s.serial, background::hook(s, &message)?))
             });
         if let Some((serial, update)) = tracked {
             self.status_changed(serial, update);
+        }
+        // Of a tool call only the status is told: one a call, it would push the others out of what is held.
+        if message.event == PRE_TOOL_USE_EVENT {
+            return;
         }
         if self.client.is_some() {
             self.send(json!({ "type": "hook", "message": message.to_json() }));
@@ -1166,29 +1151,6 @@ impl Host {
         };
         session.reading = false;
         if let Some(update) = session.tracker.as_mut().and_then(|t| t.registry(entry, found)) {
-            self.status_changed(serial, update);
-        }
-    }
-
-    /// Looks again at the sessions idle with background work (only those): one whose tool shells are all gone is
-    /// done.
-    fn recheck_background(&mut self, now: Instant) {
-        if now.duration_since(self.background_checked) < self.background_every {
-            return;
-        }
-        self.background_checked = now;
-        let mut updates = Vec::new();
-        for session in &mut self.sessions {
-            let Some(tracker) = session.tracker.as_mut() else {
-                continue;
-            };
-            if let Some(pid) = tracker.background_pid() {
-                if let Some(update) = tracker.recheck(tool_shells(pid)) {
-                    updates.push((session.serial, update));
-                }
-            }
-        }
-        for (serial, update) in updates {
             self.status_changed(serial, update);
         }
     }

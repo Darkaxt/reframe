@@ -14,8 +14,10 @@ pub struct Entry {
     pub name: Option<String>,
     /// Whether the user named the session ('user'), or Claude did ('auto', 'derived').
     pub name_source: Option<String>,
-    /// idle, busy or waiting.
+    /// idle, busy, waiting or shell (idle, with a shell of the thread still running).
     pub status: Option<String>,
+    /// Since when (ms since 1970); older clients do not say.
+    pub status_at: Option<f64>,
     /// When the process started (ms since 1970).
     pub started_at: Option<f64>,
     /// The process's start as the system tells it (on Windows its creation time).
@@ -41,7 +43,8 @@ impl Entry {
         text("cwd", &self.cwd);
         text("name", &self.name);
         text("nameSource", &self.name_source);
-        text("status", &self.status);
+        // Reframe knows the three; `background` in the status tells it of a shell.
+        text("status", &self.status.clone().filter(|status| status != "shell"));
         if let Some(at) = self.started_at {
             v.insert("startedAt".into(), number(at));
         }
@@ -73,7 +76,8 @@ pub fn parse_entry(value: &Value) -> Option<Entry> {
         cwd: text("cwd"),
         name: text("name").filter(|s| !s.is_empty()),
         name_source: text("nameSource"),
-        status: text("status").filter(|s| matches!(s.as_str(), "idle" | "busy" | "waiting")),
+        status: text("status").filter(|s| matches!(s.as_str(), "idle" | "busy" | "waiting" | "shell")),
+        status_at: v.get("statusUpdatedAt").and_then(Value::as_f64),
         started_at: v.get("startedAt").and_then(Value::as_f64),
         proc_start: text("procStart").filter(|s| !s.is_empty()),
     })

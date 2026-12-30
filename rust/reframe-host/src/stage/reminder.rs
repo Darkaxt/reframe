@@ -134,16 +134,7 @@ impl Recall {
                 }
             }
         }
-        // agy tells why a turn ended: one that was cancelled, failed or cut off is left alone.
-        let cut_off = payload["termination"].as_str().is_some_and(|why| {
-            let why = why.to_ascii_lowercase();
-            ["cancel", "error", "max_"].iter().any(|part| why.contains(part))
-        });
-        if payload["stop_hook_active"] == true
-            || payload["background"] == true
-            || !payload["error"].is_null()
-            || cut_off
-        {
+        if !crate::commits::ended_itself(payload) {
             return None;
         }
         let dir = record::dir(&self.profile);
@@ -447,9 +438,16 @@ mod tests {
         let (profile, repo, _) = updated(&gh);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let attached = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let port = crate::hooks::start("tok".into(), tx, attached, None, profile.0.clone())
-            .await
-            .unwrap();
+        let port = crate::hooks::start(
+            "tok".into(),
+            tx,
+            attached,
+            None,
+            profile.0.clone(),
+            crate::running::tests::nothing_told(),
+        )
+        .await
+        .unwrap();
         let send = |event: &'static str, body: Value| async move {
             let body = body.to_string();
             let mut stream = tokio::net::TcpStream::connect(("127.0.0.1", port)).await.unwrap();
@@ -469,6 +467,7 @@ mod tests {
 
         // Answered, never passed on.
         post("PreToolUse", ran("git commit -m next")).await;
+        assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
         commit(&repo, &[]);
         drop(send("Stop", json!({})).await);
         let passed_on = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();
@@ -476,6 +475,7 @@ mod tests {
 
         handle(&profile.0, "first", &json!({"next":"Later"}), &gh).unwrap();
         post("PreToolUse", ran("git commit -m next")).await;
+        assert_eq!(rx.recv().await.unwrap().event, "PreToolUse");
         commit(&repo, &[]);
         assert!(post("Stop", json!({})).await.contains("update_stage"));
         let passed_on = tokio::time::timeout(wait, rx.recv()).await.unwrap().unwrap();

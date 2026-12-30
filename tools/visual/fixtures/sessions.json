@@ -7,7 +7,12 @@
       "name": "checkout-fix",
       "project": "webshop",
       "status": "idle",
-      "usedSecondsAgo": 40
+      "turnError": { "text": "API Error: 500 Internal server error. This is a server-side issue, usually temporary." },
+      "usedSecondsAgo": 40,
+      "work": [
+        { "kind": "shell", "command": "WATCHDOG_ID=1a2b3c4d true; cd /c/projects/webshop && sh -c 'npm run e2e'", "minutesAgo": 14 },
+        { "kind": "monitor", "description": "Errors in the server log", "command": "tail -f server.log", "minutesAgo": 3, "minutesLeft": 27 }
+      ]
     },
     {
       "id": "vs-rate-limiter",

@@ -335,10 +335,11 @@ public static class SpawnPlans
     public sealed record Hooks(int Port, string Token);
 
     /// <summary>A spawnPlan answer: ok with the spawn, or the error the tile shows. Files: what the session needs written
-    /// before it starts besides the settings file (a Gemini thread's hooks and thread tools).</summary>
+    /// before it starts besides the settings file (a Gemini thread's hooks and thread tools, the page gate's file). One the
+    /// session can do without says what the environment is <c>Without</c> it (<see cref="SpawnFiles"/>).</summary>
     public sealed record Plan(bool Ok, string? Error, string Mode, string File, JsonNode? Args, string Cwd, JsonObject Env,
         string? SettingsFile, string? SettingsContent, JsonObject Meta, IReadOnlyList<string> Warnings,
-        IReadOnlyList<(string File, string Content)> Files);
+        IReadOnlyList<(string File, string Content, JsonObject? Without)> Files);
 
     public static JsonObject Input(SessionRecord record, string mode, string? freshClaudeSessionId, IReadOnlyDictionary<string, string> env,
         string claudeHome, string settingsDir, Hooks hooks, string? claudeBin, string? adoption, bool captureStatusLine, JsonObject? wsl, bool? browser = null, string? fallbackModel = null)
@@ -395,7 +396,7 @@ public static class SpawnPlans
         if ((bool?)o["ok"] != true)
             return new Plan(false, (string?)o["error"] ?? "spawnFailed", "", "", null, "", [], null, null, [], warnings, []);
         var files = (o["files"] as JsonArray ?? []).OfType<JsonObject>()
-            .Select(f => ((string?)f["file"] ?? "", (string?)f["content"] ?? "")).Where(f => f.Item1 != "").ToList();
+            .Select(f => ((string?)f["file"] ?? "", (string?)f["content"] ?? "", f["without"]?.DeepClone() as JsonObject)).Where(f => f.Item1 != "").ToList();
         return new Plan(true, null, (string?)o["mode"] ?? "new", (string?)o["file"] ?? "", o["args"]?.DeepClone(), (string?)o["cwd"] ?? "",
             o["env"]?.DeepClone() as JsonObject ?? [], (string?)o["settings"]?["file"], (string?)o["settings"]?["content"],
             o["meta"]?.DeepClone() as JsonObject ?? [], warnings, files);

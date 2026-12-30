@@ -15,6 +15,11 @@ public partial class MainWindow
         foreach (var tile in tiles.Values) tile.SetChat?.Invoke(show);
     }
 
+    public void ShowChatThreadsFolded()
+    {
+        foreach (var tile in tiles.Values) tile.Chat?.Invoke()?.ThreadsChanged();
+    }
+
     (Action<bool> Show, Func<ChatView?> Chat, Button Toggle) ChatOf(string sessionId, TerminalControl control, HostTerminalConnection terminal, FrameworkElement terminalHost, Grid content)
     {
         ChatView? chat = null;
@@ -93,7 +98,7 @@ public partial class MainWindow
             Model = () => shell.ChatModelOf(sessionId),
             Launch = () => (Record()?.Launch.Model, Record()?.Launch.Effort),
             ChooseModel = (model, effort) => shell.ChooseModel(sessionId, model, effort),
-            Send = text => shell.SendChat(sessionId, text),
+            Send = (text, images) => shell.SendChat(sessionId, text, images),
             Interrupt = () => terminal.WriteInput("\u001b"),
             ShowTerminal = showTerminal,
             Fork = async (uuid, before) =>
@@ -102,6 +107,19 @@ public partial class MainWindow
             },
             WrapCode = () => state.Preferences.WrapCode,
             Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
+            WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.StatusOf, shell.BackgroundWorkOf),
+            RunningWork = () => shell.RunningWorkOf(sessionId),
+            ShowThread = id =>
+            {
+                if (!shell.FocusExistingWindow(WindowId, id)) ShowSession(id);
+            },
+            ThreadsFolded = () => state.Preferences.ChatThreadsFolded,
+            SetThreadsFolded = shell.SetChatThreadsFolded,
+            SignInState = () => ProviderSignIn.ProviderOf(Record()) is { } p ? shell.SignInStateOf(p) : null,
+            SignInAct = () =>
+            {
+                if (ProviderSignIn.ProviderOf(Record()) is { } p) shell.ActOnSignIn(p);
+            },
         };
     }
 }
