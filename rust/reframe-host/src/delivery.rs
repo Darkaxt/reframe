@@ -156,7 +156,7 @@ fn full_name(
 /// The threads listed under `owner`.
 fn mine<'a>(threads: &'a [Value], owner: &'a str) -> impl Iterator<Item = &'a Value> {
     let parent = |thread: &'a Value| thread.get("parent").unwrap_or(&thread["openedBy"]).as_str();
-    threads.iter().filter(move |thread| parent(*thread) == Some(owner))
+    threads.iter().filter(move |thread| parent(thread) == Some(owner))
 }
 
 /// The delivery a thread works for: the one it was given to last, else the one it was opened for.
