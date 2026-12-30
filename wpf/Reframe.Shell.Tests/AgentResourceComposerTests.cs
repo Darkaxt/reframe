@@ -233,4 +233,143 @@ public class AgentResourceComposerTests
         Assert.Contains("Read file_path=mcp-result:critical", combined);
         Assert.Contains("fixture:item-39", combined);
     }
+
+    [Fact]
+    public void ApplyResourceSuggestionsReply_cancelled_none_releases_matching_wait_without_reviving_ui()
+    {
+        var released = 0;
+        var reply = new JsonObject
+        {
+            ["state"] = "none",
+            ["text"] = "No MCP resources prepared.",
+        };
+
+        var result = ShellController.ApplyResourceSuggestionsReply(
+            reply,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 3,
+            cancelled: true,
+            releaseMatchingNone: () => released++);
+
+        Assert.Null(result);
+        Assert.Equal(1, released);
+    }
+
+    [Fact]
+    public void ApplyResourceSuggestionsReply_uncancelled_none_releases_and_returns_parsed_reply()
+    {
+        var released = 0;
+        var reply = new JsonObject
+        {
+            ["state"] = "none",
+            ["text"] = "No MCP resources prepared.",
+        };
+
+        var result = ShellController.ApplyResourceSuggestionsReply(
+            reply,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 3,
+            cancelled: false,
+            releaseMatchingNone: () => released++);
+
+        Assert.NotNull(result);
+        Assert.Equal("none", result!.State);
+        Assert.Equal(5, result.Instance);
+        Assert.Equal(3, result.ListGeneration);
+        Assert.Equal(1, released);
+    }
+
+    [Fact]
+    public void ApplyResourceSuggestionsReply_stale_generation_or_changed_context_never_releases_newer_lease()
+    {
+        var released = 0;
+        var noneReply = new JsonObject { ["state"] = "none" };
+
+        // Newer lease bumped generation while the old request was in flight.
+        Assert.Null(ShellController.ApplyResourceSuggestionsReply(
+            noneReply,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 4,
+            cancelled: true,
+            releaseMatchingNone: () => released++));
+        Assert.Null(ShellController.ApplyResourceSuggestionsReply(
+            noneReply,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 4,
+            cancelled: false,
+            releaseMatchingNone: () => released++));
+
+        // Different connection, closed connection, or replaced host instance.
+        Assert.Null(ShellController.ApplyResourceSuggestionsReply(
+            noneReply,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: false,
+            currentGeneration: 3,
+            cancelled: true,
+            releaseMatchingNone: () => released++));
+
+        Assert.Equal(0, released);
+    }
+
+    [Fact]
+    public void ApplyResourceSuggestionsReply_cancelled_ready_does_not_release_or_revive_ui()
+    {
+        var released = 0;
+        var readyReply = new JsonObject
+        {
+            ["state"] = "ready",
+            ["resources"] = 1,
+            ["servers"] = 1,
+        };
+
+        var result = ShellController.ApplyResourceSuggestionsReply(
+            readyReply,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 3,
+            cancelled: true,
+            releaseMatchingNone: () => released++);
+
+        Assert.Null(result);
+        Assert.Equal(0, released);
+    }
+
+    [Fact]
+    public void ApplyResourceSuggestionsReply_missing_state_defaulting_to_none_does_not_release()
+    {
+        var released = 0;
+        var missingState = new JsonObject { ["text"] = "malformed reply" };
+
+        var cancelledResult = ShellController.ApplyResourceSuggestionsReply(
+            missingState,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 3,
+            cancelled: true,
+            releaseMatchingNone: () => released++);
+        var uncancelledResult = ShellController.ApplyResourceSuggestionsReply(
+            missingState,
+            instance: 5,
+            requestGeneration: 3,
+            sameContext: true,
+            currentGeneration: 3,
+            cancelled: false,
+            releaseMatchingNone: () => released++);
+
+        Assert.Null(cancelledResult);
+        Assert.NotNull(uncancelledResult);
+        Assert.Equal("none", uncancelledResult!.State);
+        Assert.Equal(0, released);
+    }
 }

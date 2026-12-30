@@ -128,6 +128,7 @@ sealed partial class ShellController
             || !record.Launch.UseRustAgent)
             return null;
 
+        var requestGeneration = agentResourceGenerations.GetValueOrDefault(sessionId);
         var request = new JsonObject
         {
             ["sessionId"] = record.Id,
@@ -140,21 +141,47 @@ sealed partial class ShellController
         try
         {
             var raw = await connection.CallAsync("agent", "resourceSuggestions", request);
-            if (cancellationToken.IsCancellationRequested
-                || !ReferenceEquals(connection, Connection)
-                || !connection.IsOpen
-                || HostSessions.GetValueOrDefault(sessionId)?.Instance != host.Instance)
-                return null;
-            if (raw is not JsonObject obj) return null;
-            var gen = agentResourceGenerations.GetValueOrDefault(sessionId);
-            var parsed = ParseResourceSuggestions(obj, host.Instance, gen);
-            if (parsed.State == "none") ReleasePreparedWait(sessionId, host.Instance);
-            return parsed;
+            var sameContext = ReferenceEquals(connection, Connection)
+                && connection.IsOpen
+                && HostSessions.GetValueOrDefault(sessionId)?.Instance == host.Instance
+                && State.Sessions.TryGetValue(sessionId, out var currentRecord)
+                && currentRecord.Launch.UseRustAgent;
+            var currentGeneration = agentResourceGenerations.GetValueOrDefault(sessionId);
+            return ApplyResourceSuggestionsReply(
+                raw,
+                host.Instance,
+                requestGeneration,
+                sameContext,
+                currentGeneration,
+                cancellationToken.IsCancellationRequested || Quitting,
+                () =>
+                {
+                    agentResourceDiscards[sessionId] = agentResourceDiscards.GetValueOrDefault(sessionId) + 1;
+                    resourcePreparedNotices.Remove(sessionId);
+                    ReleasePreparedWait(sessionId, host.Instance);
+                });
         }
         catch (Exception e) when (e is IOException or HostServiceException or OperationCanceledException)
         {
             return null;
         }
+    }
+
+    internal static AgentResourceSuggestionsResult? ApplyResourceSuggestionsReply(
+        JsonNode? raw,
+        int instance,
+        long requestGeneration,
+        bool sameContext,
+        long currentGeneration,
+        bool cancelled,
+        Action releaseMatchingNone)
+    {
+        if (!sameContext || currentGeneration != requestGeneration) return null;
+        if (raw is not JsonObject obj) return null;
+        var explicitNone = string.Equals((string?)obj["state"], "none", StringComparison.Ordinal);
+        var parsed = ParseResourceSuggestions(obj, instance, requestGeneration);
+        if (explicitNone) releaseMatchingNone();
+        return cancelled ? null : parsed;
     }
 
     public static AgentResourceSuggestionsResult ParseResourceSuggestions(JsonObject obj, int instance = 0, long listGeneration = 0)
