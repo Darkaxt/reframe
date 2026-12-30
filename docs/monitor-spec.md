@@ -40,6 +40,7 @@ target is one more thing a watch can run. The sign and the text are those of the
 - **M9 Checked in the installed program** with a run that passes, one that fails, and a restart of Reframe in between.
 - **M10 The sign.** The clock takes the place of the green tick, by shape and not by colour alone, in the sidebar, tile, strip of collapsed threads, a collapsed group and the chat view, for a wait, a one-time task of its own due
   within two hours, and a wake-up it set. Before it go a question, an error, work in progress and a pause. The tick is back only when nothing is waited for.
+  A thread that has ended keeps the square of an ended one; the clock at the right of its row and the line under it say that it waits.
 
 **Ruling:** two hours for a one-time task. A look later today or tomorrow is a plan, and the thread is free meanwhile; the looks that went wrong were 8 to 22 minutes ahead. If it is wrong, a thread shows a tick although it looks again in three hours.
 
