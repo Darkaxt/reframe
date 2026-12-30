@@ -214,7 +214,7 @@ sealed partial class ShellController
         foreach (var task in tasks.Where(t => t is { Active: true, IsWait: false } && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)).ToList())
             try
             {
-                var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
+                var runs = ScheduledTasks.History(TasksDir, task.Id);
                 if (task.IsWatch)
                 {
                     if (!watchesRunning.Contains(task.Id) && Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(TasksDir, task.Id), task)) is { } watchDue && watchDue <= now)
@@ -665,10 +665,9 @@ sealed partial class ShellController
             WaitFinished(run, delivered, result);
             return;
         }
-        var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
         // A run that was not delivered does not use up one of the task's runs (COUNT); its time stays taken, so it is not
         // tried again at once.
-        ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with
+        ChangeRuns(task, runs => runs with
         {
             LastResult = result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds(), Runs = delivered ? runs.Runs : Math.Max(0, runs.Runs - 1),
         });

@@ -196,7 +196,7 @@ sealed partial class ShellController
             EndWait(task, Result);
             return;
         }
-        ScheduledTasks.WriteRuns(TasksDir, task.Id, ScheduledTasks.ReadRuns(TasksDir, task.Id) with { LastResult = Result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds() });
+        ChangeRuns(task, runs => runs with { LastResult = Result, LastResultAt = DateTimeOffset.Now.ToUnixTimeMilliseconds() });
         TasksChanged?.Invoke();
         WakeForLater(run);
     }

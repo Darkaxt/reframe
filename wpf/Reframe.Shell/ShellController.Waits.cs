@@ -23,7 +23,8 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<string, TargetLooks> looks = [];
-    /// <summary>Results that could not be given (the thread did not start): how often it was tried, and when it is again. They are kept with their task.</summary>
+    /// <summary>Results that could not be given (the thread did not start), or perhaps not be read at the start: how often it was tried, and when it is
+    /// again. They are kept with their task.</summary>
     readonly Dictionary<WaitKey, (int Tries, DateTimeOffset Next)> undelivered = [];
     /// <summary>Waits that are over while their file could not be deleted yet: not looked at again, so that nothing is told twice. One that was set up
     /// again since is another one (#1098).</summary>
@@ -62,7 +63,17 @@ sealed partial class ShellController
         foreach (var (key, kept) in undelivered.ToList())
         {
             if (kept.Next > now || pendingRuns.ContainsKey(key.Id)) continue;
-            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || Watches.ReadState(TasksDir, key.Id) is not { Pending: { Count: > 0 } result } state || state.PendingFor != key.Revision)
+            WatchState? state;
+            try
+            {
+                state = Watches.ReadState(TasksDir, key.Id);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                TaskLog($"{key.Id}: its result cannot be read, tried again at the next tick: {e.Message}");
+                continue;
+            }
+            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || state is not { Pending: { Count: > 0 } result } || (state.PendingFor ?? key.Revision) != key.Revision)
                 undelivered.Remove(key);
             else WakeWatch(task, result);
         }
@@ -79,12 +90,13 @@ sealed partial class ShellController
     bool Looked(ScheduledTask task) =>
         task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(WaitKey.Of(task));
 
-    /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known.</summary>
+    /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known. One not tried yet
+    /// is not: whether there is one could not be read at the start (#1118).</summary>
     bool Obsolete(PendingRun run)
     {
         if (run.Wait is not { } wait) return false;
         if (ScheduledTasks.Read(TasksDir, wait.Id) is not { } task) return !File.Exists(Path.Combine(TasksDir, wait.Id, ScheduledTasks.FileName));
-        return task.UpdatedAt != wait.Revision || run.About is not null && (pendingRuns.ContainsKey(wait.Id) || undelivered.ContainsKey(wait));
+        return task.UpdatedAt != wait.Revision || run.About is not null && (pendingRuns.ContainsKey(wait.Id) || undelivered.GetValueOrDefault(wait).Tries > 0);
     }
 
     /// <summary>Drops what is of no use any more (<see cref="Obsolete"/>) for <paramref name="run"/>'s thread; true when that was one of them.</summary>

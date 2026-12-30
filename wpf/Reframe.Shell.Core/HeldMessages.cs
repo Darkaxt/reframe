@@ -65,7 +65,8 @@ public static class HeldMessages
     {
         try
         {
-            return JsonSerializer.Deserialize<List<HeldMessage>>(File.ReadAllText(file))?.Where(m => m is { TargetId: not null, Text: not null }).ToList() ?? [];
+            if (SharedFile.ReadText(file) is not { } text) return [];
+            return JsonSerializer.Deserialize<List<HeldMessage>>(text)?.Where(m => m is { TargetId: not null, Text: not null }).ToList() ?? [];
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
         {
@@ -79,7 +80,7 @@ public static class HeldMessages
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(messages));
-        File.Move(temp, file, overwrite: true);
+        SharedFile.Replace(temp, file);
     }
 
     /// <summary>What may still stand in a thread's prompt, as it is kept for the next start beside the messages (#1024).</summary>

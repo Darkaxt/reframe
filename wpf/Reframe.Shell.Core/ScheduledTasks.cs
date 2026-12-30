@@ -211,8 +211,7 @@ public static partial class ScheduledTasks
         failed = false;
         try
         {
-            var file = Path.Combine(folder, FileName);
-            return File.Exists(file) && ParseToml(File.ReadAllText(file)) is { } fields ? FromFields(fields) : null;
+            return SharedFile.ReadText(Path.Combine(folder, FileName)) is { } text && ParseToml(text) is { } fields ? FromFields(fields) : null;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
@@ -257,22 +256,14 @@ public static partial class ScheduledTasks
         Directory.CreateDirectory(folder);
         var temp = Path.Combine(folder, FileName + ".tmp");
         File.WriteAllText(temp, WriteToml(fields), new UTF8Encoding(false));
-        File.Move(temp, Path.Combine(folder, FileName), true);
+        SharedFile.Replace(temp, Path.Combine(folder, FileName));
     }
 
     /// <summary>The task as it is on the disk now, for whoever changes or deletes it under the lock; null only when its file is not there. One that
     /// cannot be read is an <see cref="IOException"/>.</summary>
     static ScheduledTask? Current(string dir, string id)
     {
-        string text;
-        try
-        {
-            text = File.ReadAllText(Path.Combine(dir, id, FileName));
-        }
-        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return null;
-        }
+        if (SharedFile.ReadText(Path.Combine(dir, id, FileName)) is not { } text) return null;
         return ParseToml(text) is { } fields && FromFields(fields) is { } task ? task : throw new IOException($"the file of the task {id} cannot be read");
     }
 
@@ -291,7 +282,7 @@ public static partial class ScheduledTasks
     {
         using var held = TasksLock.Hold(dir);
         AsSeen(dir, task);
-        var runs = ReadRuns(dir, task.Id);
+        var runs = History(dir, task.Id);
         WriteRuns(dir, task.Id, runs with { LastRunAt = now, Runs = runs.Runs + (task.IsWatch ? 0 : 1) });
         return runs;
     }
@@ -387,19 +378,33 @@ public static partial class ScheduledTasks
     public static bool ValidId(string id) =>
         id.Length is > 0 and <= 80 && id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_');
 
+    /// <summary>The task's history to show; one that cannot be read is shown as none.</summary>
     public static TaskRuns ReadRuns(string dir, string id)
     {
         try
         {
-            var file = Path.Combine(dir, id, RunsFile);
-            if (!File.Exists(file)) return new TaskRuns(null, 0, null, null);
-            using var doc = JsonDocument.Parse(File.ReadAllText(file));
+            return History(dir, id);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            return new TaskRuns(null, 0, null, null);
+        }
+    }
+
+    /// <summary>The task's history to decide by, or to write back changed: one that cannot be read is an <see cref="IOException"/> or an
+    /// <see cref="UnauthorizedAccessException"/>, as a task that has run would count as one that never did (#1105).</summary>
+    public static TaskRuns History(string dir, string id)
+    {
+        try
+        {
+            if (SharedFile.ReadText(Path.Combine(dir, id, RunsFile)) is not { } text) return new TaskRuns(null, 0, null, null);
+            using var doc = JsonDocument.Parse(text);
             var r = doc.RootElement;
             long? Long(string k) => r.TryGetProperty(k, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) ? n : null;
             return new TaskRuns(Long("lastRunAt"), (int)(Long("runs") ?? 0),
                 r.TryGetProperty("lastResult", out var res) && res.ValueKind == JsonValueKind.String ? res.GetString() : null, Long("lastResultAt"));
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
             return new TaskRuns(null, 0, null, null);
         }
@@ -416,7 +421,7 @@ public static partial class ScheduledTasks
         {
             lastRunAt = runs.LastRunAt, runs = runs.Runs, lastResult = runs.LastResult, lastResultAt = runs.LastResultAt,
         }));
-        File.Move(temp, file, true);
+        SharedFile.Replace(temp, file);
     }
 
     // ---------- when ----------
