@@ -533,7 +533,7 @@ fn a_request_waits_for_the_one_before_it() {
     // The shell was stopped before it came to it: after a minute it holds nothing up, and nothing has changed.
     let owner = (profile.0.clone(), "m1".to_owned());
     let before = Instant::now().checked_sub(HOLD).unwrap();
-    pending().get_mut(&owner).unwrap().1 = before;
+    pending().get_mut(&owner).unwrap().at = before;
     assert!(next(&profile).0.contains("A is open"));
     assert!(!message(json!({})).1);
     assert_eq!(profile.book("m1"), ["A"]);
@@ -547,10 +547,10 @@ fn a_request_that_could_not_be_recorded_holds_nothing_up() {
     profile.threads(json!([
         { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "A" },
     ]));
-    // The shell's part: DeliveriesTests.cs.
+    // What the shell does then, with a handle of its own that it closes (DeliveriesTests.cs); false when no event is there.
     let fail = |posted: &Value| {
         let id = posted["deliveryRecord"]["request"].as_str().unwrap();
-        reframe_conpty::event::create(&format!("Local\\reframe-delivery-{id}")).unwrap()
+        reframe_conpty::event::signal(&event_name(id))
     };
     let change = || {
         let asked = worker_for(&profile, json!({ "delivers": "B", "previous": "released: 1" }));
@@ -560,26 +560,56 @@ fn a_request_that_could_not_be_recorded_holds_nothing_up() {
 
     let (_, error, posted) = change();
     assert!(!error);
-    let _first = fail(&posted[0]);
+    assert!(fail(&posted[0]));
     let (text, error, _) = message();
     assert!(!error && text.contains(NOT_WRITTEN), "{text}");
+    assert!(!fail(&posted[0]));
     // Told once, and judged by the record as it is.
     assert!(!message().0.contains(NOT_WRITTEN));
     assert_eq!(profile.book("m1"), ["A"]);
 
-    // A newer request is waited for as ever, though the first one's failure is still known.
+    // A newer request is waited for as ever.
     let (_, error, posted) = change();
     assert!(!error);
     let (text, error, _) = message();
     assert!(error && text.contains("Ask again in a moment"), "{text}");
     // It fails too: a request that is then refused says so as well.
-    let _second = fail(&posted[0]);
+    assert!(fail(&posted[0]));
     let asked = worker_for(&profile, json!({ "delivers": "C" }));
     let (text, error, _) = profile.call("m1", "request_worker", asked);
     assert!(
         error && text.contains("A is open") && text.contains(NOT_WRITTEN),
         "{text}"
     );
+}
+
+/// The event goes with its request, also when nothing failed (#1047).
+#[test]
+fn no_event_is_left_of_a_request_that_was_settled_or_not_taken() {
+    let profile = Profile::new("no-event");
+    let there = |posted: &Value| {
+        let id = posted["deliveryRecord"]["request"].as_str().unwrap();
+        reframe_conpty::event::signal(&event_name(id))
+    };
+    let (_, error, posted) =
+        profile.call_unsettled("m1", "request_worker", worker_for(&profile, json!({ "delivers": "A" })));
+    assert!(!error);
+    profile.settle(&posted[0], true);
+    let (text, error, _) = profile.call("m1", "request_worker", worker_for(&profile, json!({ "delivers": "A" })));
+    assert!(!error && !text.contains(NOT_WRITTEN), "{text}");
+    assert!(!there(&posted[0]));
+
+    let asked = worker_for(&profile, json!({ "delivers": "B", "previous": "released: 1" }));
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "request_worker", "arguments": asked } });
+    let mut refused = Value::Null;
+    let answer = crate::threads::answer(&message, Some(&profile.tasks("m1")), &mut |body| {
+        refused = serde_json::from_slice(body).unwrap();
+        // It is there while the shell gets the request.
+        assert!(there(&refused));
+        false
+    });
+    assert_eq!(answer.unwrap()["result"]["isError"], true);
+    assert!(!there(&refused));
 }
 
 /// A record that can be read and not added to (#1032).

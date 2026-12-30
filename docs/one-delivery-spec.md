@@ -51,7 +51,8 @@ Two apps that get the same change but are released separately are two deliveries
 - **D10** Workers opened before this version have no delivery. They work on, and messages to them pass, without the wait of D3. They open none.
 - **D11** A record that cannot be read or written refuses nothing: the request goes on and its answer says that the delivery was not recorded.
   Whether it can be written is looked at before a request is refused by it. If writing it fails after that, the thread that asked is told, and
-  the host too, by a named event of Windows that needs no disk: its next request is judged by the record as it is, with a warning.
+  the host too, by a named event of Windows that needs no disk: the host makes it before it sends the request and keeps it until that is
+  settled, the shell signals it. The next request is then judged by the record as it is, with a warning.
   One damaged line does not lose the others.
 - **D12** The text above every worker's brief also says: "Fix only what the task names. Report any other fault you find with file, line and how
   it fails, and leave it alone." The owner, 30 December 2026: "workers shouldn't have the power to misslead the manager, all potential issues

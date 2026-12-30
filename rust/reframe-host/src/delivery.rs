@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use reframe_conpty::event::Event;
 use serde_json::{json, Value};
 
 mod book;
@@ -89,9 +90,16 @@ impl Checked {
         let id = request_id();
         request["deliveryRecord"] =
             json!({ "owner": self.owner, "at": self.now_ms, "request": id, "events": self.events });
+        // There before the shell can be done with the request.
+        let not_written = Event::create(&event_name(&id)).ok();
         let taken = post(request.to_string().as_bytes());
         if taken {
-            pending().insert((self.profile.clone(), self.owner.clone()), (id, Instant::now()));
+            let sent = Sent {
+                id,
+                at: Instant::now(),
+                not_written,
+            };
+            pending().insert((self.profile.clone(), self.owner.clone()), sent);
         }
         taken
     }
@@ -102,9 +110,20 @@ impl Checked {
     }
 }
 
-/// Each owner's last request that changes something (its id and when it was sent), until the record shows what became of
-/// it. A thread's tool server is one process, so it is all in here.
-type Pending = HashMap<(PathBuf, String), (String, Instant)>;
+/// A request that changes something, until the record shows what became of it.
+struct Sent {
+    id: String,
+    at: Instant,
+    /// Signalled by the shell when it is done with the request and could not write that down (Deliveries.Settle).
+    not_written: Option<Event>,
+}
+
+fn event_name(request: &str) -> String {
+    format!("Local\\reframe-delivery-{request}")
+}
+
+/// Each owner's last one. A thread's tool server is one process, so it is all in here.
+type Pending = HashMap<(PathBuf, String), Sent>;
 
 fn pending() -> MutexGuard<'static, Pending> {
     static PENDING: LazyLock<Mutex<Pending>> = LazyLock::new(Mutex::default);
@@ -116,11 +135,6 @@ const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 4_
 /// After this a request holds nothing up any more: Reframe was stopped before it carried it out, and nothing changed.
 const HOLD: Duration = Duration::from_secs(60);
 
-/// The shell is done with a request and could not write that down: it holds this event then (Deliveries.Settle).
-fn not_written(request: &str) -> bool {
-    reframe_conpty::event::exists(&format!("Local\\reframe-delivery-{request}"))
-}
-
 const NOT_WRITTEN: &str = "Reframe could not write down what became of your last request; this one was judged by the \
                            deliveries recorded before it.";
 
@@ -128,20 +142,23 @@ const NOT_WRITTEN: &str = "Reframe could not write down what became of your last
 /// when the shell could not record that request.
 fn settled_book(profile: &Path, owner: &str) -> Result<(std::io::Result<Book>, Option<&'static str>), String> {
     let owned = (profile.to_path_buf(), owner.to_owned());
-    let last = pending().get(&owned).cloned();
-    let last = last.filter(|(_, sent)| sent.elapsed() < HOLD);
     let begun = Instant::now();
     loop {
         let book = Book::open(profile, owner);
-        match (&last, &book) {
-            (Some((id, _)), Ok(known)) if !known.settled.contains(id) => {
-                if not_written(id) {
-                    pending().retain(|of, (last, _)| *of != owned || *last != *id);
-                    return Ok((book, Some(NOT_WRITTEN)));
-                }
-            }
-            _ => return Ok((book, None)),
+        let mut pending = pending();
+        let (Some(last), Ok(known)) = (pending.get(&owned), &book) else {
+            return Ok((book, None));
+        };
+        let failed = last.not_written.as_ref().is_some_and(Event::is_signalled);
+        if known.settled.contains(&last.id) || last.at.elapsed() >= HOLD {
+            pending.remove(&owned);
+            return Ok((book, None));
         }
+        if failed {
+            pending.remove(&owned);
+            return Ok((book, Some(NOT_WRITTEN)));
+        }
+        drop(pending);
         if begun.elapsed() >= PATIENCE {
             return Err("Reframe is still carrying out your last request, which changes your deliveries. Ask again in a moment.".into());
         }

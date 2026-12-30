@@ -56,7 +56,7 @@ public static class Deliveries
 
     /// <summary>Records what became of a request that changes deliveries (<c>deliveryRecord</c>: <c>{ owner, at, request, events }</c>), as
     /// one line: its events once the thread is made or the message accepted, none when it was refused. Whether there was anything to record.
-    /// When it cannot be written, the host is told by <see cref="NotWritten"/> that the request is done with all the same.</summary>
+    /// When it cannot be written, the host is told by <see cref="TellNotWritten"/> that the request is done with all the same.</summary>
     public static bool Settle(JsonNode? payload, string owner, bool accepted, string profile)
     {
         if (RecordOf(payload) is not { } record || Text(record["owner"]) != owner) return false;
@@ -68,15 +68,19 @@ public static class Deliveries
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            NotWritten.Add(new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\reframe-delivery-{Text(record["request"])}"));
+            TellNotWritten(Text(record["request"]));
             throw;
         }
         return true;
     }
 
-    /// <summary>One named event for each request that is done and could not be recorded, held while the shell runs: the host sees it by the
-    /// request's id (delivery.rs) and waits for that request no longer. It needs no disk.</summary>
-    static readonly System.Collections.Concurrent.ConcurrentBag<EventWaitHandle> NotWritten = [];
+    /// <summary>Signals the named event that the host made for the request before it sent it (delivery.rs), so that it waits for it no longer.
+    /// It needs no disk. Without one (an older host, or it has ended) nobody waits for it.</summary>
+    static void TellNotWritten(string request)
+    {
+        if (!EventWaitHandle.TryOpenExisting($@"Local\reframe-delivery-{request}", out var notWritten)) return;
+        using (notWritten) notWritten.Set();
+    }
 
     static void Append(string line, string profile)
     {

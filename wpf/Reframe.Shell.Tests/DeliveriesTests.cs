@@ -68,23 +68,22 @@ public class DeliveriesTests
         using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             Assert.True(Deliveries.Settle(asked, "m1", true, profile));
         Assert.Equal("{\"own\n" + Accepted + "\n", File.ReadAllText(file));
-        // One that cannot be written says so, and the host sees by the request's id that it is done (#1047), accepted or refused.
+        // One that cannot be written says so, and signals the event that the host made for it (#1047), accepted or refused.
         var id = Guid.NewGuid().ToString("N");
-        static bool Told(string request)
-        {
-            var there = EventWaitHandle.TryOpenExisting($@"Local\reframe-delivery-{request}", out var handle);
-            handle?.Dispose();
-            return there;
-        }
-        Assert.True(Deliveries.Settle(Request(id + "-0", Events), "m1", true, profile));
+        EventWaitHandle Made(string request) => new(false, EventResetMode.ManualReset, $@"Local\reframe-delivery-{id}-{request}");
+        using var accepted = Made("accepted");
+        using var refused = Made("refused");
+        using var written = Made("written");
+        Assert.True(Deliveries.Settle(Request(id + "-written", Events), "m1", true, profile));
         File.SetAttributes(file, FileAttributes.ReadOnly);
-        foreach (var accepted in new[] { true, false })
-            Assert.Throws<UnauthorizedAccessException>(() => Deliveries.Settle(Request($"{id}-{accepted}", Events), "m1", accepted, profile));
+        Assert.Throws<UnauthorizedAccessException>(() => Deliveries.Settle(Request(id + "-accepted", Events), "m1", true, profile));
+        // Without an event (an older host) it is the same error.
+        Assert.Throws<UnauthorizedAccessException>(() => Deliveries.Settle(Request(id + "-none", Events), "m1", true, profile));
         File.SetAttributes(file, FileAttributes.Normal);
         // Another program holds it: the other way for it to fail.
         using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
-            Assert.Throws<IOException>(() => Deliveries.Settle(Request(id + "-held", Events), "m1", true, profile));
-        Assert.Equal((true, true, true, false), (Told($"{id}-{true}"), Told($"{id}-{false}"), Told(id + "-held"), Told(id + "-0")));
+            Assert.Throws<IOException>(() => Deliveries.Settle(Request(id + "-refused", Events), "m1", false, profile));
+        Assert.Equal((true, true, false), (accepted.WaitOne(0), refused.WaitOne(0), written.WaitOne(0)));
         File.Delete(file);
         Directory.Delete(profile);
     }
