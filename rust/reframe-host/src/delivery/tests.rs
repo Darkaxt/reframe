@@ -260,13 +260,8 @@ fn the_user_can_ask_for_two_and_each_then_ends_by_name() {
     std::fs::copy(profile.0.join("deliveries.jsonl"), copy.0.join("deliveries.jsonl")).unwrap();
     let asked = json!({ "delivers": "o/r#3", "previous": "#1 released: 1" });
     let text = copy.ask("m1", asked, &mut no_answer).unwrap_err();
-    let retry: Vec<String> = text
-        .lines()
-        .filter(|line| line.starts_with("  o/r#"))
-        .map(|line| line.replace("<version or commit>", "2"))
-        .collect();
-    assert_eq!(retry, ["  o/r#1 released: 1", "  o/r#2 released: 2"], "{text}");
-    let asked = json!({ "delivers": "o/r#3", "previous": retry.join("\n") });
+    assert_eq!(advised(&text), "  o/r#1 released: 1\n  o/r#2 released: 2", "{text}");
+    let asked = json!({ "delivers": "o/r#3", "previous": advised(&text) });
     copy.ask("m1", asked, &mut never).unwrap();
     assert_eq!(copy.book("m1"), ["o/r#3"]);
     let asked = json!({ "delivers": "o/r#3", "previous": "#1 released: 1\no/r#2 parked: waits for a part" });
@@ -279,6 +274,59 @@ fn the_user_can_ask_for_two_and_each_then_ends_by_name() {
         (word.named.as_deref(), word.text.as_str()),
         (Some("App: two"), "released: 1.2")
     );
+}
+
+/// The lines for previous that a refusal gives, filled in.
+fn advised(text: &str) -> String {
+    let lines = text.lines().filter(|line| line.starts_with("  o/r#"));
+    let lines: Vec<String> = lines.map(|line| line.replace("<version or commit>", "2")).collect();
+    lines.join("\n")
+}
+
+/// Two are open and the issue of one is closed: what the refusal advises works as it stands (#1034).
+#[test]
+fn the_advice_works_when_one_of_two_issues_is_closed() {
+    let first_closed = |name: &str| {
+        if name == "o/r#1" {
+            is_closed(name)
+        } else {
+            still_open(name)
+        }
+    };
+    let start = || {
+        let profile = Profile::new("mixed");
+        profile.open("m1", "o/r#1");
+        let asked = json!({ "delivers": "o/r#2", "beside": "owner: both" });
+        profile.ask("m1", asked, &mut still_open).unwrap();
+        let asked = json!({ "delivers": "o/r#3" });
+        let text = profile.ask("m1", asked, &mut { first_closed }).unwrap_err();
+        assert!(!text.contains("o/r#1 is open"), "{text}");
+        assert_eq!(advised(&text), "  o/r#2 released: 2", "{text}");
+        assert_eq!(profile.book("m1").len(), 2);
+        (profile, json!({ "delivers": "o/r#3", "previous": advised(&text) }))
+    };
+    let (profile, retry) = start();
+    let checked = profile.ask("m1", retry, &mut { first_closed }).unwrap();
+    assert_eq!(
+        (checked.lines.len(), &checked.lines[0]["delivery"]),
+        (1, &json!("o/r#2"))
+    );
+    assert_eq!(profile.book("m1"), ["o/r#3"]);
+
+    // GitHub does not answer the second time: the closed one counts as open, and the next advice names both.
+    let (profile, retry) = start();
+    let text = profile.ask("m1", retry, &mut no_answer).unwrap_err();
+    assert_eq!(advised(&text), "  o/r#1 released: 2\n  o/r#2 released: 2", "{text}");
+    let retry = json!({ "delivers": "o/r#3", "previous": advised(&text) });
+    profile.ask("m1", retry, &mut no_answer).unwrap();
+    assert_eq!(profile.book("m1"), ["o/r#3"]);
+
+    // A line without a name is about the one that remains.
+    let (profile, _) = start();
+    let asked = json!({ "delivers": "o/r#3", "previous": "parked: waits" });
+    let checked = profile.ask("m1", asked, &mut { first_closed }).unwrap();
+    assert_eq!(checked.lines[0]["delivery"], "o/r#2");
+    assert_eq!(profile.book("m1"), ["o/r#3"]);
 }
 
 #[test]

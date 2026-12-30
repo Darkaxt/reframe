@@ -30,7 +30,8 @@ Two apps that get the same change but are released separately are two deliveries
 - **D4** It ends when its issue is closed, which is looked up only when another one is asked for; or by the owner's word in that same
   request: `previous: "released: <version or commit>"` or `"parked: <reason>"`. One without a text after the colon is refused. With more than one
   delivery open (D5), `previous` takes one line for each, starting with its name: `"owner/repo#12 released: <version or commit>"`; a refusal
-  lists all that are still open and the lines to send. When GitHub
+  lists all that are still open and the lines to send, which name theirs whenever more than one was in the way. The lines with a name count
+  first, then the issues that are closed, then a line without a name if one delivery remains. A refusal records no closed issue either. When GitHub
   does not answer, the issue counts as open and the refusal says that it could not be read. No timer and no polling.
 - **D5** Two exceptions, `beside`:
   - `"owner: <his words>"`: both deliveries are open then.

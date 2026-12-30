@@ -1,8 +1,6 @@
 //! Whether an owner may hand out work for a delivery now: decided from its record, the request and the state of the
 //! issues in the way.
 
-use std::collections::HashMap;
-
 use serde_json::{json, Value};
 
 use super::book::{key, Book, Open};
@@ -104,16 +102,42 @@ pub(super) fn decide(
         book.open.iter().collect()
     };
     let mut pass = Pass::default();
-    let mut gone: Vec<String> = Vec::new();
-    let mut said_of: HashMap<String, &str> = HashMap::new();
+    // What previous ends: first the lines that name a delivery.
+    let mut ended: Vec<(&Open, &Word)> = Vec::new();
     for word in &words {
         let mut others = book.open.iter().filter(|open| key(&open.name) != wanted);
-        let ends = match &word.named {
-            Some(named) => others.find(|open| names(named, open)),
-            None if in_way.len() == 1 => Some(in_way[0]),
-            None => None,
-        };
-        let Some(ends) = ends.filter(|open| !gone.contains(&key(&open.name))) else {
+        let named = word
+            .named
+            .as_ref()
+            .and_then(|named| others.find(|open| names(named, open)));
+        if let Some(open) = named.filter(|open| !ended.iter().any(|(other, _)| other.name == open.name)) {
+            ended.push((open, word));
+        }
+    }
+    let rest = in_way
+        .iter()
+        .filter(|open| !ended.iter().any(|(other, _)| other.name == open.name));
+    let mut left: Vec<(&Open, Option<Result<Look, String>>)> = rest.map(|open| (*open, None)).collect();
+    // Then the issues that are closed; one without a name says enough of a single delivery.
+    let unnamed = words.iter().find(|word| word.named.is_none());
+    let mut closed: Vec<&Open> = Vec::new();
+    if left.len() != 1 || unnamed.is_none() {
+        left.retain_mut(|(open, look)| {
+            *look = issue_name(&open.name).map(|name| issue(&name));
+            let is_closed = matches!(look, Some(Ok(look)) if look.closed);
+            if is_closed {
+                closed.push(*open);
+            }
+            !is_closed
+        });
+    }
+    // Then the line without a name, when one delivery remains.
+    if let (Some(word), [(open, _)]) = (unnamed, left.as_slice()) {
+        ended.push((*open, word));
+        left.clear();
+    }
+    for word in &words {
+        let Some((ends, _)) = ended.iter().find(|(_, by)| std::ptr::eq(*by, word)) else {
             // As it was said, with the name it gave.
             let line = match &word.named {
                 Some(named) => format!("{named} {}", word.text),
@@ -125,40 +149,28 @@ pub(super) fn decide(
             pass.lines.push(unused(ask.delivers, &line));
             continue;
         };
-        gone.push(key(&ends.name));
-        said_of.insert(key(&ends.name), &word.text);
         pass.events
             .push(json!({ "event": "ended", "delivery": ends.name, "word": word.text }));
         pass.lines
             .push(json!({ "kind": "ended", "delivery": ends.name, "for": ask.delivers, "line": word.text }));
     }
-    let mut left: Vec<(&Open, Option<Result<Look, String>>)> = Vec::new();
-    for &open in &in_way {
-        let id = key(&open.name);
-        if gone.contains(&id) {
-            continue;
-        }
-        let look = issue_name(&open.name).map(|name| issue(&name));
-        if matches!(&look, Some(Ok(look)) if look.closed) {
-            pass.events
-                .push(json!({ "event": "ended", "delivery": open.name, "word": "its issue is closed" }));
-            gone.push(id);
-        } else {
-            left.push((open, look));
-        }
+    for open in &closed {
+        pass.events
+            .push(json!({ "event": "ended", "delivery": open.name, "word": "its issue is closed" }));
     }
     if beside.is_none() && !left.is_empty() {
         // All that is still open, also what previous would have ended: a refused request ends nothing.
         let still: Vec<Still> = in_way
             .iter()
             .filter_map(|&open| {
-                let said = said_of.get(&key(&open.name)).copied();
+                let by = ended.iter().find(|(other, _)| other.name == open.name);
+                let said = by.map(|(_, word)| word.text.as_str());
                 let at = left.iter().position(|(other, _)| other.name == open.name);
                 let look = at.and_then(|at| left[at].1.as_ref());
                 (said.is_some() || at.is_some()).then_some(Still { open, said, look })
             })
             .collect();
-        let mut text = refusal(ask.delivers, is_open, &still, workers, now_ms);
+        let mut text = refusal(ask.delivers, is_open, in_way.len() > 1, &still, workers, now_ms);
         if !words.is_empty() {
             text.push_str("\nNothing of this request's previous was recorded.");
         }
@@ -179,10 +191,12 @@ pub(super) fn decide(
             pass.lines.push(unused(ask.delivers, &line));
         } else {
             let kind = if line.starts_with("repair") { "repair" } else { "owner" };
-            let others = book.open.iter().map(|open| key(&open.name));
-            let over: Vec<String> = others
-                .filter(|id| kind == "repair" && *id != wanted && !gone.contains(id))
-                .collect();
+            let gone = |open: &Open| {
+                let mut all = ended.iter().map(|(open, _)| *open).chain(closed.iter().copied());
+                all.any(|other| other.name == open.name)
+            };
+            let others = book.open.iter().filter(|open| kind == "repair" && !gone(open));
+            let over: Vec<String> = others.map(|open| key(&open.name)).filter(|id| *id != wanted).collect();
             let names: Vec<&str> = left.iter().map(|(open, _)| open.name.as_str()).collect();
             pass.events.push(
                 json!({ "event": "exception", "delivery": ask.delivers, "kind": kind, "over": over, "word": line }),
@@ -235,7 +249,16 @@ struct Still<'a> {
     look: Option<&'a Result<Look, String>>,
 }
 
-fn refusal(delivers: &str, waits: bool, left: &[Still<'_>], workers: &dyn Fn(&str) -> String, now_ms: i64) -> String {
+/// `several`: more than one was in the way, also when only one is left. The next request looks at all of them again, so
+/// the lines to send name theirs.
+fn refusal(
+    delivers: &str,
+    waits: bool,
+    several: bool,
+    left: &[Still<'_>],
+    workers: &dyn Fn(&str) -> String,
+    now_ms: i64,
+) -> String {
     let mut text = if waits {
         format!("A repair goes first; until it has ended there is no new work for {delivers}.")
     } else {
@@ -256,7 +279,7 @@ fn refusal(delivers: &str, waits: bool, left: &[Still<'_>], workers: &dyn Fn(&st
     }
     let names: Vec<String> = left.iter().map(|still| format!("\"{}\"", still.open.name)).collect();
     let names = names.join(" or ");
-    let ended = if left.len() == 1 {
+    let ended = if !several {
         "If it has ended, ask again with previous: \"released: <version or commit>\" or \"parked: <reason>\"; the user \
          is shown it."
             .to_owned()
@@ -266,8 +289,9 @@ fn refusal(delivers: &str, waits: bool, left: &[Still<'_>], workers: &dyn Fn(&st
             format!("\n  {} {said}", still.open.name)
         };
         format!(
-            "If all of them have ended, ask again with these lines in previous (\"parked: <reason>\" for one that is put \
-             aside); the user is shown them:{}",
+            "If {} ended, ask again with this in previous (\"parked: <reason>\" for one that is put aside); the user is \
+             shown it:{}",
+            if left.len() == 1 { "it has" } else { "all of them have" },
             left.iter().map(line).collect::<String>()
         )
     };
