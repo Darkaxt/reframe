@@ -408,7 +408,11 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     assert_eq!(posts[0]["why"], "Gemini: 95% left, resets in 19 h");
     let prompt = posts[0]["prompt"].as_str().unwrap();
     assert!(
-        prompt.contains("Workers open nothing") && prompt.contains("Do the bounded task."),
+        prompt.contains("Workers open nothing")
+            && prompt.contains(
+                "Fix only what the task names. Report any other fault you find with file, line and how it fails, and leave it alone."
+            )
+            && prompt.contains("Do the bounded task."),
         "{prompt}"
     );
 

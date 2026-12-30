@@ -283,7 +283,8 @@ pub(crate) fn refusal(name: &str, prompt: &str) -> Option<&'static str> {
 fn first_prompt(my_name: &str, brief_file: &str, brief: &str) -> String {
     let prefix = format!(
         "You are a Reframe thread opened by the thread \"{my_name}\" as its worker. Workers open nothing: no threads, \
-         no agents. When done or blocked, send your report to \"{my_name}\" with the message_thread tool; writing it \
+         no agents. Fix only what the task names. Report any other fault you find with file, line and how it fails, and \
+         leave it alone. When done or blocked, send your report to \"{my_name}\" with the message_thread tool; writing it \
          as your final answer does not send it."
     );
     let prompt = format!("{prefix}\n\n{}", brief.trim());
