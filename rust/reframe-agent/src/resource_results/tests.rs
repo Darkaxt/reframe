@@ -20,6 +20,7 @@ use std::{
 
 const TOOL: &str = "mcp__docs__fetch";
 const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const GIF_B: &str = "R0lGODlhAQABAIAAAP8AAP8A/yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 static LIVE: AtomicBool = AtomicBool::new(false);
 
 fn live() -> Watch<'static> {
@@ -486,10 +487,11 @@ fn many_short_blocks_stay_inline_in_order_with_their_roles() {
     let raw = value(&json!({"messages":messages}).to_string());
     let reply = PromptReply::parse("docs", &raw, live()).unwrap();
     let result = prompt(&s, &reply, &mut budget()).ok().unwrap();
-    assert_eq!(result.content.len(), 1_001);
-    assert_eq!(result.content[999]["content"][0]["text"], "t999\nt1000");
+    assert_eq!(result.content.len(), 1_002);
+    assert_eq!(result.content[999]["content"][0]["text"], "t999");
+    assert_eq!(result.content[1_000]["content"][0]["text"], "t1000");
     let last = json!({"role":"assistant","content":[{"type":"text","text":"reply"}]});
-    assert_eq!(result.content[1_000], last);
+    assert_eq!(result.content[1_001], last);
 }
 
 #[test]
@@ -560,31 +562,274 @@ fn many_saved_blobs_bound_display_and_meta_with_durable_read_access() {
 }
 
 #[test]
-fn prompt_coalescing_at_max_blocks_preserves_image_roles_and_indices() {
+fn prompt_past_max_blocks_keeps_separate_ordered_user_images_and_assistant_inline_and_persisted() {
     let base = tempfile::tempdir().unwrap();
     let s = session(base.path());
-    let mut messages: Vec<_> = (0..1_000)
+
+    // Inline case (> 1,000 messages, <= 50,000 UTF-16 units).
+    let mut inline_messages: Vec<_> = (0..1_000)
         .map(|n| json!({"role":"user","content":{"type":"text","text":format!("u{n}")}}))
         .collect();
-    messages.push(json!({"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
-    messages.push(json!({"role":"assistant","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
-    let raw = value(&json!({"messages":messages}).to_string());
+    inline_messages.push(json!({"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
+    inline_messages.push(json!({"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF_B}}));
+    inline_messages.push(json!({"role":"assistant","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
+    let raw = value(&json!({"messages":inline_messages}).to_string());
     let reply = PromptReply::parse("docs", &raw, live()).unwrap();
-    let result = prompt(&s, &reply, &mut budget()).ok().unwrap();
-    assert_eq!(result.content.len(), 1_001);
-    assert_eq!(result.content[999]["role"], "user");
-    assert_eq!(result.content[1_000]["role"], "assistant");
+    let mut result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    assert!(result.hook.get("saved").is_none());
+    assert_eq!(result.content.len(), 1_003);
+    assert_eq!(result.content[999]["content"][0]["text"], "u999");
+    assert_eq!(result.content[1_000]["role"], "user");
+    assert_eq!(result.content[1_001]["role"], "user");
+    assert_eq!(result.content[1_002]["role"], "assistant");
     assert_eq!(
         result.image_placements,
         [
             ImagePlacement {
-                index: 999,
+                index: 1_000,
                 role: Some("user")
             },
             ImagePlacement {
-                index: 1_000,
+                index: 1_001,
+                role: Some("user")
+            },
+            ImagePlacement {
+                index: 1_002,
                 role: Some("assistant")
             },
         ]
     );
+    let messages = result.take_prompt_messages();
+    assert_eq!(messages.len(), 1_003);
+    assert_eq!(messages[1_000]["content"][1]["source"]["data"], GIF);
+    assert_eq!(messages[1_001]["content"][1]["source"]["data"], GIF_B);
+    assert_eq!(messages[1_002]["content"][1]["source"]["data"], GIF);
+
+    // Persisted case (> 1,000 messages and > 50,000 UTF-16 units).
+    let pad = "p".repeat(54);
+    let mut persisted_messages: Vec<_> = (0..1_000)
+        .map(|n| json!({"role":"user","content":{"type":"text","text":format!("u{n:04}:{pad}")}}))
+        .collect();
+    persisted_messages.push(json!({"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
+    persisted_messages.push(json!({"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF_B}}));
+    persisted_messages.push(json!({"role":"assistant","content":{"type":"image","mimeType":"image/gif","data":GIF}}));
+    let raw = value(&json!({"messages":persisted_messages}).to_string());
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let mut result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    assert!(result.hook.get("saved").is_some());
+    assert_eq!(result.content.len(), 4);
+    assert_eq!(
+        result.image_placements,
+        [
+            ImagePlacement {
+                index: 1,
+                role: Some("user")
+            },
+            ImagePlacement {
+                index: 2,
+                role: Some("user")
+            },
+            ImagePlacement {
+                index: 3,
+                role: Some("assistant")
+            },
+        ]
+    );
+    let messages = result.take_prompt_messages();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "user", "user", "assistant"]);
+    let head = messages[0]["content"][0]["text"].as_str().unwrap();
+    assert!(head.contains("<persisted-output>"));
+    assert_eq!(messages[0]["content"].as_array().unwrap().len(), 1);
+    assert!(messages[1]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Prompt message 1001 (user) shortened"));
+    assert_eq!(messages[1]["content"][1]["source"]["data"], GIF);
+    assert!(messages[2]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Prompt message 1002 (user) shortened"));
+    assert_eq!(messages[2]["content"][1]["source"]["data"], GIF_B);
+    assert!(messages[3]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Prompt message 1003 (assistant) shortened"));
+    assert_eq!(messages[3]["content"][1]["source"]["data"], GIF);
+
+    let saved: Value = serde_json::from_str(&pages(&s, token(head))).unwrap();
+    let saved = saved.as_array().unwrap();
+    assert_eq!(saved.len(), 1_003);
+    assert_eq!(saved[1_000]["role"], "user");
+    assert_eq!(saved[1_001]["role"], "user");
+    assert_eq!(saved[1_002]["role"], "assistant");
+}
+
+#[test]
+fn persisted_prompt_projection_preserves_intervening_assistant_and_distinct_images() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let long = "a".repeat(60_000) + "tail";
+    let raw = value(
+        &json!({"messages":[
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}},
+            {"role":"assistant","content":{"type":"text","text":long}},
+            {"role":"user","content":{"type":"resource","resource":{"uri":"x:img-b","mimeType":"image/gif","blob":GIF_B}}}
+        ]})
+        .to_string(),
+    );
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let mut result = prompt(&s, &reply, &mut budget()).ok().unwrap();
+    assert_eq!(
+        result.image_placements,
+        [
+            ImagePlacement {
+                index: 0,
+                role: Some("user")
+            },
+            ImagePlacement {
+                index: 2,
+                role: Some("user")
+            },
+        ]
+    );
+    for shown in [
+        json!(&result.content).to_string(),
+        result.hook.to_string(),
+        result.display.clone(),
+    ] {
+        assert!(!shown.contains(GIF) && !shown.contains(GIF_B));
+    }
+    let messages = result.take_prompt_messages();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    let head = messages[0]["content"][0]["text"].as_str().unwrap();
+    assert!(head.contains("<persisted-output>"));
+    assert_eq!(messages[0]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(messages[0]["content"][1]["source"]["data"], GIF);
+    let middle = messages[1]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(messages[1]["content"].as_array().unwrap().len(), 1);
+    assert!(middle.contains("Prompt message 2 (assistant) omitted") && !middle.contains("<persisted-output>"));
+    let tail_msg = messages[2]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(messages[2]["content"].as_array().unwrap().len(), 2);
+    assert!(tail_msg.contains("Prompt message 3 (user) shortened") && !tail_msg.contains("<persisted-output>"));
+    assert_eq!(messages[2]["content"][1]["source"]["data"], GIF_B);
+
+    let saved: Value = serde_json::from_str(&pages(&s, token(head))).unwrap();
+    assert_eq!(saved.as_array().unwrap().len(), 3);
+    assert_eq!(saved[0]["role"], "user");
+    assert_eq!(saved[1]["role"], "assistant");
+    assert_eq!(saved[1]["content"][0]["text"], long);
+    assert_eq!(saved[2]["role"], "user");
+    let text_a = saved[0]["content"][0]["text"].as_str().unwrap();
+    let text_b = saved[2]["content"][0]["text"].as_str().unwrap();
+    assert!(text_b.contains("x:img-b"));
+    assert_eq!(open(&s, token(text_a)).unwrap()[0]["source"]["data"], GIF);
+    assert_eq!(open(&s, token(text_b)).unwrap()[0]["source"]["data"], GIF_B);
+}
+
+#[test]
+fn persisted_prompt_projection_keeps_same_role_images_separate_and_preserves_mixed_gaps() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    let raw = value(
+        &json!({"messages":[
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}},
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF_B}},
+            {"role":"assistant","content":{"type":"text","text":"b".repeat(60_000)}}
+        ]})
+        .to_string(),
+    );
+    let reply = PromptReply::parse("docs", &raw, live()).unwrap();
+    let messages = prompt(&s, &reply, &mut budget()).ok().unwrap().take_prompt_messages();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "user", "assistant"]);
+    assert_eq!(messages[0]["content"][1]["source"]["data"], GIF);
+    assert_eq!(messages[1]["content"][1]["source"]["data"], GIF_B);
+    assert_eq!(messages[2]["content"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["content"][0]["text"].as_str().unwrap().contains("<persisted-output>"))
+            .count(),
+        1
+    );
+
+    let mixed_gap = value(
+        &json!({"messages":[
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}},
+            {"role":"user","content":{"type":"text","text":"u".repeat(20_000)}},
+            {"role":"assistant","content":{"type":"text","text":"a".repeat(20_000)}},
+            {"role":"user","content":{"type":"text","text":"v".repeat(20_000)}},
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF_B}}
+        ]})
+        .to_string(),
+    );
+    let reply = PromptReply::parse("docs", &mixed_gap, live()).unwrap();
+    let messages = prompt(&s, &reply, &mut budget()).ok().unwrap().take_prompt_messages();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "user", "assistant", "user", "user"]);
+    assert_eq!(messages[0]["content"][1]["source"]["data"], GIF);
+    assert_eq!(messages[4]["content"][1]["source"]["data"], GIF_B);
+    assert_eq!(
+        messages
+            .iter()
+            .filter(|m| m["content"][0]["text"].as_str().unwrap().contains("<persisted-output>"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn prompt_save_failure_preserves_inline_and_projected_image_boundaries() {
+    let base = tempfile::tempdir().unwrap();
+    let s = session(base.path());
+    // Empty server name fails resource_store binding, exercising both save-failure paths.
+    let mid = "x".repeat(60_000);
+    let raw_mid = value(
+        &json!({"messages":[
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}},
+            {"role":"assistant","content":{"type":"text","text":mid}},
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF_B}}
+        ]})
+        .to_string(),
+    );
+    let mut inline = prompt(&s, &PromptReply::parse("", &raw_mid, live()).unwrap(), &mut budget())
+        .ok()
+        .unwrap();
+    assert!(!inline.is_error && inline.hook.get("saved").is_none());
+    let messages = inline.take_prompt_messages();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert_eq!(messages[0]["content"][1]["source"]["data"], GIF);
+    assert_eq!(messages[1]["content"][0]["text"], mid);
+    assert_eq!(messages[2]["content"][1]["source"]["data"], GIF_B);
+
+    let huge = "x".repeat(110_000);
+    let raw_huge = value(
+        &json!({"messages":[
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF}},
+            {"role":"assistant","content":{"type":"text","text":huge}},
+            {"role":"user","content":{"type":"image","mimeType":"image/gif","data":GIF_B}}
+        ]})
+        .to_string(),
+    );
+    let mut failed = prompt(&s, &PromptReply::parse("", &raw_huge, live()).unwrap(), &mut budget())
+        .ok()
+        .unwrap();
+    assert!(failed.is_error && failed.hook["isError"] == true && failed.hook.get("saved").is_none());
+    let messages = failed.take_prompt_messages();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    assert!(messages[0]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("could not be saved"));
+    assert_eq!(messages[0]["content"][1]["source"]["data"], GIF);
+    assert_eq!(messages[1]["content"].as_array().unwrap().len(), 1);
+    assert!(messages[1]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Prompt message 2 (assistant) omitted"));
+    assert_eq!(messages[2]["content"][1]["source"]["data"], GIF_B);
 }

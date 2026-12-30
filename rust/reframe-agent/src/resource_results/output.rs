@@ -17,8 +17,8 @@ use std::{
 const INLINE: u64 = 50_000;
 /// Still returned inline when saving failed. Larger results then fail openly.
 const UNSAVED: u64 = 100_000;
-/// Further texts of the same role continue the last block on a new line, so a request never has thousands of blocks.
-/// Only a change of role still starts a message. Empty texts write nothing, so there are never more than characters.
+/// Further blocks of an ordinary tool reply continue the last block on a new line, so a request never has thousands
+/// of tool blocks. Prompt messages are never coalesced so each source message keeps its own index.
 const MAX_BLOCKS: usize = 1_000;
 const PREVIEW: usize = 2_000;
 /// Size of the readable start as a JSON string.
@@ -198,11 +198,15 @@ impl BlockWriter {
         self.role
     }
 
+    pub(super) fn is_fresh(&self) -> bool {
+        self.fresh
+    }
+
     fn start(&mut self) -> Result<(), String> {
         if self.count > 0 {
             self.head.push("\n");
         }
-        if self.count >= MAX_BLOCKS && self.role == self.last {
+        if self.role.is_none() && self.count >= MAX_BLOCKS {
             return put(&mut self.spool, "\\n");
         }
         if let Some(role) = self.role {
@@ -265,12 +269,147 @@ impl BlockWriter {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Gap {
+    start: usize,
+    end: usize,
+    first_role: &'static str,
+    last_role: &'static str,
+    has_user: bool,
+    has_assistant: bool,
+}
+
+impl Gap {
+    fn single(index: usize, role: &'static str) -> Self {
+        Self {
+            start: index,
+            end: index,
+            first_role: role,
+            last_role: role,
+            has_user: role == "user",
+            has_assistant: role == "assistant",
+        }
+    }
+
+    fn extend(&mut self, index: usize, role: &'static str) {
+        self.end = index;
+        self.last_role = role;
+        if role == "user" {
+            self.has_user = true;
+        } else {
+            self.has_assistant = true;
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum PromptSlot {
+    Gap(Gap),
+    Image { index: usize, role: &'static str },
+}
+
+/// Bounded source-indexed structure of a prompt, storing only retained-image anchors and
+/// compressed summaries of intervening non-image gaps (at most `2 * images + 1` entries).
+#[derive(Default)]
+pub(super) struct PromptProjection {
+    slots: Vec<PromptSlot>,
+}
+
+impl PromptProjection {
+    pub(super) fn record(&mut self, index: usize, role: &'static str, has_image: bool) {
+        if has_image {
+            self.slots.push(PromptSlot::Image { index, role });
+            return;
+        }
+        match self.slots.last_mut() {
+            Some(PromptSlot::Gap(gap)) => gap.extend(index, role),
+            _ => self.slots.push(PromptSlot::Gap(Gap::single(index, role))),
+        }
+    }
+
+    /// Projects a persisted or unsaved-error prompt without moving any retained image across
+    /// source message or role boundaries. Places `notice` (saved reference + bounded preview, or
+    /// error note) once without duplicating it, and remaps `placements` to projected indices.
+    fn project(&self, notice: String, saved_token: Option<&str>, placements: &mut [ImagePlacement]) -> Vec<Value> {
+        if placements.is_empty() {
+            return vec![json!({"role":"user","content":[text_block(notice)]})];
+        }
+        let mut messages = Vec::new();
+        let mut notice = Some(notice);
+        let mut index_map: Vec<(usize, usize)> = Vec::with_capacity(placements.len());
+        let reference = match saved_token {
+            Some(token) => format!("full prompt in saved output (Read file_path={token})"),
+            None => "full prompt could not be saved (see error notice above)".to_owned(),
+        };
+        for slot in &self.slots {
+            match *slot {
+                PromptSlot::Gap(gap) => {
+                    if !(gap.has_user && gap.has_assistant) {
+                        let text = notice.take().unwrap_or_else(|| {
+                            let label = if gap.start == gap.end {
+                                format!("Prompt message {} ({})", gap.start + 1, gap.first_role)
+                            } else {
+                                format!("Prompt messages {}–{} ({})", gap.start + 1, gap.end + 1, gap.first_role)
+                            };
+                            format!("[{label} omitted from shortened projection; {reference}]")
+                        });
+                        messages.push(json!({"role":gap.first_role,"content":[text_block(text)]}));
+                    } else {
+                        let roles: Vec<&'static str> = if gap.first_role != gap.last_role {
+                            vec![gap.first_role, gap.last_role]
+                        } else {
+                            let other = if gap.first_role == "user" { "assistant" } else { "user" };
+                            vec![gap.first_role, other, gap.last_role]
+                        };
+                        for (pos, &role) in roles.iter().enumerate() {
+                            let text = notice.take().unwrap_or_else(|| {
+                                let part = match (roles.len(), pos) {
+                                    (_, 0) => "starting",
+                                    (len, p) if p + 1 == len => "ending",
+                                    _ => "including",
+                                };
+                                format!(
+                                    "[Prompt messages {}–{} ({part} {role}, mixed roles) omitted from shortened projection; {reference}]",
+                                    gap.start + 1,
+                                    gap.end + 1
+                                )
+                            });
+                            messages.push(json!({"role":role,"content":[text_block(text)]}));
+                        }
+                    }
+                }
+                PromptSlot::Image { index, role } => {
+                    let projected_index = messages.len();
+                    index_map.push((index, projected_index));
+                    let text = notice.take().unwrap_or_else(|| {
+                        format!(
+                            "[Prompt message {} ({role}) shortened; retained image attached in this message; {reference}]",
+                            index + 1
+                        )
+                    });
+                    messages.push(json!({"role":role,"content":[text_block(text)]}));
+                }
+            }
+        }
+        if let Some(leftover) = notice {
+            messages.push(json!({"role":"user","content":[text_block(leftover)]}));
+        }
+        for placement in placements.iter_mut() {
+            if let Some(&(_, projected_index)) = index_map.iter().find(|&&(src, _)| src == placement.index) {
+                placement.index = projected_index;
+            }
+        }
+        messages
+    }
+}
+
 /// Everything known about one result before it is decided where its text goes.
 pub(super) struct Draft<'a> {
     pub(super) body: Body<'a>,
     pub(super) head: Head,
     pub(super) images: Vec<Value>,
     pub(super) image_placements: Vec<ImagePlacement>,
+    pub(super) prompt_projection: PromptProjection,
     pub(super) saved_blobs: Vec<SavedBlob>,
     /// Display-only operation and requested target header (e.g. `ReadMcpResourceTool docs fixture:a`).
     pub(super) header: Option<String>,
@@ -292,6 +431,7 @@ impl<'a> Draft<'a> {
             head,
             images: Vec::new(),
             image_placements: Vec::new(),
+            prompt_projection: PromptProjection::default(),
             saved_blobs: Vec::new(),
             header: None,
             empty_note: None,
@@ -303,10 +443,9 @@ impl<'a> Draft<'a> {
     }
 
     /// `helper` and `servers` govern who may read a saved result back.
-    pub(super) fn settle(self, session: &Session, helper: &str, servers: &[String]) -> Result<Converted, String> {
+    pub(super) fn settle(mut self, session: &Session, helper: &str, servers: &[String]) -> Result<Converted, String> {
         active(&session.cancel)?;
         let mut is_error = self.is_error;
-        let mut replaced = false;
         let mut saved_token: Option<String> = None;
         // Filled at the end, when it is known how much room is left.
         let mut hook = json!({"text":"","shortened":true});
@@ -346,16 +485,16 @@ impl<'a> Draft<'a> {
                     meta["saved"] = saved_json;
                     meta["saved"]["path"] = json!(shown_path);
                     saved_token = Some(saved.token.clone());
-                    replaced = true;
                     let (preview, _) = prefix((self.body.open)(), PREVIEW)?;
-                    self.instead(format!(
+                    let notice = format!(
                         "<persisted-output>\nOutput too large ({size}). Complete output saved to: {path}\n\
                          To read all of it, use Read with file_path={} and continue at the byte offset each page \
                          names.\nPreview (first {} of {} bytes):\n{preview}\n...\n</persisted-output>",
                         saved.token,
                         preview.len(),
                         saved.bytes
-                    ))
+                    );
+                    self.replace(notice, saved_token.as_deref())
                 }
                 Err(error) => {
                     active(&session.cancel)?;
@@ -363,7 +502,6 @@ impl<'a> Draft<'a> {
                         self.body.content()?
                     } else {
                         is_error = true;
-                        replaced = true;
                         let note = format!(
                             "The operation finished, but its result ({} characters) is too large to show and could \
                              not be saved: {}. Do not repeat side effects; request a smaller part.",
@@ -373,7 +511,7 @@ impl<'a> Draft<'a> {
                         hook["error"] = json!(note);
                         meta["error"] = json!(note);
                         notes.push(note.clone());
-                        self.instead(note)
+                        self.replace(note, None)
                     }
                 }
             }
@@ -474,7 +612,6 @@ impl<'a> Draft<'a> {
             content,
             images: self.images,
             image_placements: self.image_placements,
-            replaced,
             is_error,
             hook,
             display,
@@ -482,16 +619,19 @@ impl<'a> Draft<'a> {
         })
     }
 
-    /// Content that stands for the result. What is missing from an incomplete one is always named in full.
-    fn instead(&self, text: String) -> Vec<Value> {
+    /// Content that stands for the result. Prompts keep a bounded source-indexed projection with
+    /// intervening role markers so retained images stay in their original message and role.
+    fn replace(&mut self, text: String, saved_token: Option<&str>) -> Vec<Value> {
+        if self.messages {
+            return self
+                .prompt_projection
+                .project(text, saved_token, &mut self.image_placements);
+        }
         let mut blocks = Vec::new();
         if let Some(coverage) = &self.coverage {
             blocks.push(text_block(coverage.to_string()));
         }
         blocks.push(text_block(text));
-        if self.messages {
-            return vec![json!({"role":"user","content":blocks})];
-        }
         blocks
     }
 }

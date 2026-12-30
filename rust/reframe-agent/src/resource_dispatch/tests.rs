@@ -2,6 +2,7 @@
 use super::*;
 
 const GIF: &str = "R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const GIF_B: &str = "R0lGODlhAQABAIAAAP8AAP8A/yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 /// A tool that fails with an image, one with a large text before its image, and a prompt that starts with an image.
 const MIXED: &str = r#"
 $out = [Console]::Out
@@ -18,6 +19,7 @@ while ($null -ne ($line = [Console]::ReadLine())) {
         }
         'prompts/get' {
             if ($rpc.params.name -eq 'overflow') { '{"messages":[{"role":"user","content":{"type":"text","text":"' + ('x' * 60000) + '"}},{"role":"assistant","content":' + $image + '}]}' }
+            elseif ($rpc.params.name -eq 'split-overflow') { '{"messages":[{"role":"user","content":' + $image + '},{"role":"assistant","content":{"type":"text","text":"' + ('x' * 60000) + 'tail"}},{"role":"user","content":{"type":"resource","resource":{"uri":"x:img-b","mimeType":"image/gif","blob":"R0lGODlhAQABAIAAAP8AAP8A/yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"}}}]}' }
             else { '{"messages":[{"role":"user","content":' + $image + '},{"role":"assistant","content":{"type":"text","text":"prompt words"}}]}' }
         }
         default { exit 3 }
@@ -465,7 +467,46 @@ fn persisted_overflow_prompt_preserves_assistant_image_role_without_fabricating_
         .unwrap()
         .contains("<persisted-output>"));
     assert_eq!(messages[0]["content"].as_array().unwrap().len(), 1);
-    assert_eq!(messages[1]["content"][0]["source"]["data"], GIF);
+    assert_eq!(messages[1]["content"].as_array().unwrap().len(), 2);
+    assert!(messages[1]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("Prompt message 2 (assistant) shortened"));
+    assert_eq!(messages[1]["content"][1]["source"]["data"], GIF);
+}
+
+#[test]
+fn persisted_prompt_with_intervening_assistant_keeps_distinct_images_in_order_and_saved_access() {
+    let dir = tempfile::tempdir().unwrap();
+    let policy = json!({"deny":["ToolSearch"]});
+    let mut session = open(dir.path(), json!({"mix":pwsh(MIXED.into())}), json!({}), policy);
+    let mut ui = Client::new();
+    let result = session
+        .invoke_prompt("mix", "split-overflow", &BTreeMap::new(), &mut ui)
+        .unwrap();
+    let messages = result["messages"].as_array().unwrap();
+    let roles: Vec<_> = messages.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(roles, ["user", "assistant", "user"]);
+    let head = messages[0]["content"][0]["text"].as_str().unwrap();
+    assert!(head.contains("<persisted-output>"));
+    assert_eq!(messages[0]["content"].as_array().unwrap().len(), 2);
+    assert_eq!(messages[0]["content"][1]["source"]["data"], GIF);
+    let middle = messages[1]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(messages[1]["content"].as_array().unwrap().len(), 1);
+    assert!(middle.contains("Prompt message 2 (assistant) omitted") && !middle.contains("<persisted-output>"));
+    let second_user = messages[2]["content"][0]["text"].as_str().unwrap();
+    assert_eq!(messages[2]["content"].as_array().unwrap().len(), 2);
+    assert!(!second_user.contains("<persisted-output>"));
+    assert_eq!(messages[2]["content"][1]["source"]["data"], GIF_B);
+    let display = result["display"].as_str().unwrap();
+    assert!(!display.contains(GIF) && !display.contains(GIF_B));
+
+    let token = &head[head.find("mcp-result:").unwrap()..][..47];
+    let tail = json!({"file_path":format!("{token}#byte=60000")});
+    let page = batch(&mut session, "Read", tail, &mut ui, false);
+    assert_eq!(page[0]["is_error"], false);
+    let body = page[0]["content"].as_str().unwrap();
+    assert!(body.contains("tail") && body.contains("x:img-b"), "{body}");
 }
 
 #[test]

@@ -32,7 +32,7 @@ mod legacy;
 mod output;
 mod text;
 use blocks::{Converter, ImagePlacement, Origin, SavedBlob};
-use output::{brief, put, storage, truncate_utf8, BlockWriter, Body, Draft, Head};
+use output::{brief, put, storage, truncate_utf8, BlockWriter, Body, Draft, Head, PromptProjection};
 #[cfg(test)]
 mod tests;
 
@@ -54,12 +54,10 @@ pub(crate) struct Converted {
     /// these are messages with `role` and `content` instead.
     pub(crate) content: Vec<Value>,
     /// Image blocks in the order in which the text refers to them. Append them to `content` for
-    /// `Attachments::collect_read`, or for a prompt attach each using `image_placements[i]`.
+    /// `Attachments::collect_read`, or for a prompt assemble via `take_prompt_messages`.
     pub(crate) images: Vec<Value>,
-    /// Source message/block index and original role for each image in `images`.
+    /// Exact message/block index in `content` and original role for each image in `images`.
     pub(crate) image_placements: Vec<ImagePlacement>,
-    /// True when the original blocks/messages were replaced by a persisted-output or unsaved-error notice.
-    pub(crate) replaced: bool,
     pub(crate) is_error: bool,
     /// For `tool_response`: `text`, `shortened`, `isError` and, where they apply, `saved`, `images` (types only),
     /// `error` (a result that could be neither saved nor shown), `incomplete`, `failedServers` and
@@ -80,6 +78,28 @@ impl Converted {
         } else {
             part.to_owned()
         }
+    }
+
+    /// Assembles prompt messages with retained images attached at their exact source/projected message index and role.
+    /// Every permitted prompt caller uses this one shared rule so shortening never moves an image across message or
+    /// role boundaries.
+    pub(crate) fn take_prompt_messages(&mut self) -> Vec<Value> {
+        let mut messages = std::mem::take(&mut self.content);
+        let placements = std::mem::take(&mut self.image_placements);
+        let images = std::mem::take(&mut self.images);
+        for (placement, image) in placements.into_iter().zip(images) {
+            let role = placement.role.unwrap_or("user");
+            if let Some(blocks) = messages
+                .get_mut(placement.index)
+                .filter(|message| message["role"] == role)
+                .and_then(|message| message["content"].as_array_mut())
+            {
+                blocks.push(image);
+            } else {
+                messages.push(json!({"role": role, "content": [image]}));
+            }
+        }
+        messages
     }
 }
 
@@ -120,6 +140,7 @@ pub(crate) fn tool(
             out: BlockWriter::new(reply.blocks(watch).take(2).count() > 1),
             images: Vec::new(),
             image_placements: Vec::new(),
+            projection: PromptProjection::default(),
             saved_blobs: Vec::new(),
         };
         for block in reply.blocks(watch) {
@@ -148,6 +169,7 @@ pub(crate) fn prompt(session: &Session, reply: &PromptReply, budget: &mut ImageB
         out: BlockWriter::new(true),
         images: Vec::new(),
         image_placements: Vec::new(),
+        projection: PromptProjection::default(),
         saved_blobs: Vec::new(),
     };
     for message in reply.messages(watch(session)) {
@@ -171,6 +193,7 @@ pub(crate) fn prompt(session: &Session, reply: &PromptReply, budget: &mut ImageB
     };
     draft.images = converter.images;
     draft.image_placements = converter.image_placements;
+    draft.prompt_projection = converter.projection;
     draft.saved_blobs = converter.saved_blobs;
     draft.messages = true;
     draft.settle(session, READ, slice::from_ref(&reply.server))

@@ -271,28 +271,8 @@ impl Session {
             .same_connections(generation)
             .and_then(|()| self.run_prompt(&qualified, server, name, arguments))
             .map(outcome);
-        let done = self.settle(payload, result)?;
-        let mut messages = done.content;
-        for (placement, image) in done.image_placements.into_iter().zip(done.images) {
-            let role = placement.role.unwrap_or("user");
-            let inline_match = !done.replaced
-                && messages
-                    .get(placement.index)
-                    .is_some_and(|message| message["role"] == role);
-            if inline_match {
-                if let Some(blocks) = messages[placement.index]["content"].as_array_mut() {
-                    blocks.push(image);
-                }
-            } else if let Some(blocks) = messages
-                .last_mut()
-                .filter(|message| message["role"] == role)
-                .and_then(|message| message["content"].as_array_mut())
-            {
-                blocks.push(image);
-            } else {
-                messages.push(json!({"role": role, "content": [image]}));
-            }
-        }
+        let mut done = self.settle(payload, result)?;
+        let messages = done.take_prompt_messages();
         Ok(json!({"messages":messages,"isError":done.is_error,"display":done.display}))
     }
 

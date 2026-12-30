@@ -1,6 +1,6 @@
 //! The one ordered transformation of content blocks, shared by tools and prompts. OpenClaude 2fb88b8
 //! src/services/mcp/client.ts transformResultContent and persistBlobToTextBlock.
-use super::output::BlockWriter;
+use super::output::{BlockWriter, PromptProjection};
 use super::text::{active, displayable, identifier, sanitize, size};
 use super::ImageBudget;
 use crate::{
@@ -131,6 +131,7 @@ pub(super) struct Converter<'a> {
     pub(super) out: BlockWriter,
     pub(super) images: Vec<Value>,
     pub(super) image_placements: Vec<ImagePlacement>,
+    pub(super) projection: PromptProjection,
     pub(super) saved_blobs: Vec<SavedBlob>,
 }
 
@@ -139,6 +140,7 @@ impl Converter<'_> {
     /// only follow all text of a result.
     pub(super) fn block(&mut self, role: Option<&'static str>, block: &Block) -> Result<(), String> {
         let server = self.origin.server;
+        let images_before = self.images.len();
         self.out.begin(role);
         match block {
             Block::Text(text) => self.clean(text)?,
@@ -176,6 +178,12 @@ impl Converter<'_> {
                     self.label(description)?;
                     self.out.text(")")?;
                 }
+            }
+        }
+        if let Some(role) = role {
+            if !self.out.is_fresh() {
+                self.projection
+                    .record(self.out.current_index(), role, self.images.len() > images_before);
             }
         }
         Ok(())
