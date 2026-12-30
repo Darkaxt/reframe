@@ -343,6 +343,10 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
         dir: dir.join("tasks"),
         session_id: "w_self".into(),
     };
+    // Their delivery is open: no shell is here to record it with the first of them.
+    let open =
+        json!({ "owner": "m1", "at": now_ms, "request": "0", "events": [{ "event": "opened", "delivery": "1.0" }] });
+    std::fs::write(dir.join("deliveries.jsonl"), format!("{open}\n")).unwrap();
     let mut pending = Vec::new();
     let mut posts: Vec<Value> = Vec::new();
 
