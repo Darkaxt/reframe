@@ -10,6 +10,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
+mod instructions;
+pub use instructions::INSTRUCTIONS;
+mod reserve;
+pub mod wait;
+
 pub const FILE: &str = "automation.toml";
 const MAX_PROMPT: usize = 19_000;
 const NOTIFY: [&str; 3] = ["important", "all", "failed_runs_only"];
@@ -246,27 +251,6 @@ pub fn rule_problem(rule: &str) -> Option<String> {
     }
 }
 
-/// A folder name for a task called `name`, not taken yet in `dir`.
-fn new_id(dir: &Path, name: &str) -> String {
-    let mut slug = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c);
-        } else if !slug.ends_with('-') && !slug.is_empty() {
-            slug.push('-');
-        }
-        if slug.len() >= 60 {
-            break;
-        }
-    }
-    let slug = slug.trim_end_matches('-');
-    let slug = if slug.is_empty() { "task" } else { slug };
-    (1..)
-        .map(|n| if n == 1 { slug.to_owned() } else { format!("{slug}-{n}") })
-        .find(|id| !dir.join(id).exists())
-        .unwrap_or_default()
-}
-
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -276,14 +260,6 @@ pub(crate) fn now_ms() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_millis() as i64)
         .unwrap_or(0)
-}
-
-fn save(dir: &Path, fields: &Fields) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let file = dir.join(FILE);
-    let temp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&temp, write(fields))?;
-    std::fs::rename(&temp, &file)
 }
 
 fn load(dir: &Path) -> Option<Fields> {
@@ -317,14 +293,14 @@ pub(crate) fn stage_task(dir: &Path, owner: &str, issue: &str, url: &str) -> Opt
     })
 }
 
-/// The tools: `schedule_task`, `list_tasks`, `update_task`, `delete_task`.
+/// The tools: `schedule_task`, `list_tasks`, `update_task`, `delete_task`, `monitor`.
 pub struct Tasks {
     pub dir: PathBuf,
     /// The reframe session that calls them (the target of the tasks it saves).
     pub session_id: String,
 }
 
-pub const NAMES: [&str; 4] = ["schedule_task", "list_tasks", "update_task", "delete_task"];
+pub const NAMES: [&str; 5] = ["schedule_task", "list_tasks", "update_task", "delete_task", "monitor"];
 
 pub fn tools() -> Vec<Value> {
     let rule = "When it runs: an RFC 5545 recurrence rule in local time, e.g. FREQ=DAILY;BYHOUR=9;BYMINUTE=0, \
@@ -368,7 +344,7 @@ pub fn tools() -> Vec<Value> {
             "description": "Schedule a task for this thread, as the user asks for one (\"check X every Monday\", \"remind me \
                 tomorrow at 9\"): at each run Reframe types the prompt into this thread, resuming it first if it has ended, \
                 or (new_chat) starts a new thread with it in this thread's folder. Runs missed while Reframe was closed run \
-                once when it opens again.",
+                once when it opens again. To learn when a GitHub run, checks or a gate job has ended, use monitor: do not guess a time.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -418,19 +394,9 @@ pub fn tools() -> Vec<Value> {
             "description": "Delete a scheduled task (by id, from list_tasks) once it is no longer needed.",
             "inputSchema": { "type": "object", "properties": { "id": { "type": "string" } }, "required": ["id"] },
         }),
+        wait::tool(),
     ]
 }
-
-/// The short guide the server gives the threads with its tools (MCP `instructions`).
-pub const INSTRUCTIONS: &str = "Reframe runs scheduled tasks for its threads, like Codex automations. When the user asks \
-    for something to happen later or repeatedly, save it with schedule_task instead of waiting or looping: Reframe types \
-    the prompt into this thread at each run (resuming the thread if it has ended) and keeps the schedule while the thread \
-    is closed. Write the prompt so it stands on its own, does the same thing each time, stays quiet when nothing \
-    changed, and says when to tell the user. A message starting with \"[Reframe scheduled task: ...]\" is such a run: do \
-    it, then go back to what you were doing. To wake on a change (a new release, issue, commit or file) instead of on \
-    every run, give the task a watch_source or watch: Reframe runs the check and keeps its state, so never write a \
-    monitoring loop, poller or Monitor for it. update_task turns an existing task into a watch, or back, in place. \
-    Pause or delete tasks that are no longer needed (list_tasks, update_task, delete_task).";
 
 impl Tasks {
     /// Whether this thread has an active task called `name` with runs left (its COUNT not used up in runs.json).
@@ -470,6 +436,7 @@ impl Tasks {
         };
         unknown_arguments(tool, arguments)?;
         match tool {
+            "monitor" => wait::call(self, arguments),
             "schedule_task" => {
                 let watch = watch_of(arguments)?;
                 let source = source_of(arguments)?;
@@ -501,12 +468,9 @@ impl Tasks {
                 if !new_chat && (model.is_some_and(|m| !m.is_empty()) || effort.is_some_and(|e| !e.is_empty())) {
                     return Err(NOT_NEW_CHAT.into());
                 }
-                std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-                let id = new_id(&self.dir, name);
                 let now = now_ms();
                 let mut fields = Fields::new();
                 fields.insert("version".into(), Field::Int(1));
-                fields.insert("id".into(), Field::Text(id.clone()));
                 fields.insert(
                     "kind".into(),
                     Field::Text(if new_chat { "new_chat" } else { "heartbeat" }.into()),
@@ -534,7 +498,7 @@ impl Tasks {
                 if let Some(effort) = effort.filter(|e| !e.is_empty()) {
                     fields.insert("effort".into(), Field::Text(effort.into()));
                 }
-                save(&self.dir.join(&id), &fields).map_err(|e| e.to_string())?;
+                let id = reserve::save_new(&self.dir, name, fields).map_err(|e| e.to_string())?;
                 Ok(format!(
                     "Scheduled \"{name}\" (id {id}, {rule}). Reframe shows it under Tasks in the top bar; it runs while \
                      Reframe is open, and a run missed while it was closed runs once when it opens."
@@ -557,13 +521,7 @@ impl Tasks {
                         if let Some(argv) = f.get("watch").and_then(Field::list).filter(|l| !l.is_empty()) {
                             task["watch"] = json!(argv);
                         }
-                        if !get("watch_source").is_empty() {
-                            task["watch_source"] = json!(get("watch_source"));
-                        }
-                        if !get("watch_baseline").is_empty() {
-                            task["watch_baseline"] = json!(get("watch_baseline"));
-                        }
-                        for key in ["model", "effort"] {
+                        for key in ["watch_source", "watch_baseline", "model", "effort", "wait_for"] {
                             if !get(key).is_empty() {
                                 task[key] = json!(get(key));
                             }
@@ -583,6 +541,7 @@ impl Tasks {
                     return Err("Give the task's id (list_tasks shows it).".into());
                 };
                 let dir = self.dir.join(id);
+                let _held = reserve::hold(&self.dir).map_err(|e| e.to_string())?;
                 let Some(mut fields) = load(&dir) else {
                     return Err(format!("There is no task {id}."));
                 };
@@ -594,6 +553,9 @@ impl Tasks {
                 if tool == "delete_task" {
                     std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
                     return Ok(format!("Deleted the task {id}."));
+                }
+                if fields.contains_key("wait_for") {
+                    return Err(wait::NOT_CHANGED.into());
                 }
                 if let Some(name) = text("name") {
                     fields.insert("name".into(), Field::Text(name.into()));
@@ -695,7 +657,7 @@ impl Tasks {
                     return Err("A task without a watch needs a prompt.".into());
                 }
                 fields.insert("updated_at".into(), Field::Int(now_ms()));
-                save(&dir, &fields).map_err(|e| e.to_string())?;
+                reserve::save(&dir, &fields).map_err(|e| e.to_string())?;
                 Ok(format!("Updated the task {id}."))
             }
             _ => Err("Unknown tool.".into()),

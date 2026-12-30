@@ -29,9 +29,10 @@ public sealed record MenuSpec(string Type, string Label = "", bool Enabled = tru
 /// <param name="Record">The session's record, for an entry of reframe's (null: a found or running chat).</param>
 /// <param name="Hideable">Not a session of reframe's that still runs or is open (it must be ended first).</param>
 /// <param name="Wsl">The chat lives in WSL (a found one with a distro, or a record whose folder is in WSL).</param>
+/// <param name="Waits">It set up a wait (the tool monitor), which can be ended.</param>
 /// <param name="Inactive">No reframe session of it runs and no history operation is going on.</param>
 public sealed record ChatMenuContext(ListItemKind Kind, SessionRecord? Record, string ChatKey, bool Pinned, bool Hideable,
-    bool Wsl, bool Inactive, bool BatchRunning = false, bool Manager = false);
+    bool Wsl, bool Inactive, bool BatchRunning = false, bool Manager = false, bool Waits = false);
 
 /// <summary>The context menus of src/main/menus.ts and app.ts (English texts of src/shared/i18n.ts), as specs.</summary>
 public static class ContextMenus
@@ -44,6 +45,7 @@ public static class ContextMenus
         if (c.Kind == ListItemKind.App && c.Record is null) return [];
         List<MenuSpec> pin =
         [
+            .. c.Waits ? new[] { MenuSpec.Separator, new MenuSpec("normal", "Stop waiting", Action: "stopWaiting") } : [],
             MenuSpec.Separator,
             new("normal", c.Pinned ? "Unpin chat" : "Pin chat", Action: "pin"),
             new("normal", c.Hideable ? "Hide from Reframe…" : "Hide from Reframe (end chat first)", c.Hideable, Action: "hide"),

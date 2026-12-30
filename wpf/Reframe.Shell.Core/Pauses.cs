@@ -41,7 +41,7 @@ public static class Pauses
     }
 
     /// <summary>The time, with the day when it was not today.</summary>
-    static string At(DateTimeOffset time, DateTimeOffset now) =>
+    internal static string At(DateTimeOffset time, DateTimeOffset now) =>
         time.LocalDateTime.ToString(time.LocalDateTime.Date == now.LocalDateTime.Date ? "HH:mm" : "d MMM HH:mm", CultureInfo.InvariantCulture);
 
     /// <summary>The top bar's counts, or null when there is nothing to say.</summary>
@@ -78,6 +78,5 @@ public static class Pauses
     }
 
     /// <summary>When it was paused, as threads.json tells it.</summary>
-    public static string? Iso(double? pausedAt) =>
-        pausedAt is { } at ? DateTimeOffset.FromUnixTimeMilliseconds((long)at).ToLocalTime().ToString("yyyy-MM-ddTHH:mm:sszzz", CultureInfo.InvariantCulture) : null;
+    public static string? Iso(double? pausedAt) => pausedAt is { } at ? Waits.Iso(DateTimeOffset.FromUnixTimeMilliseconds((long)at)) : null;
 }

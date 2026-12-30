@@ -26,6 +26,13 @@ public sealed record ScheduledTask(
     public bool IsWatch => Watch is not null || WatchSource is not null;
     /// <summary><c>watch_baseline = "none"</c>: the first run reports every item as new instead of recording them silently.</summary>
     public bool WatchBaselineNone => Fields.TryGetValue("watch_baseline", out var v) && v is "none";
+    /// <summary>What the thread waits for (<see cref="Waits"/>, the thread tools' <c>monitor</c>): looked at once a minute until it ends, then told once.</summary>
+    public string? WaitFor => Fields.TryGetValue("wait_for", out var v) && v is string { Length: > 0 } s ? s : null;
+    public bool IsWait => WaitFor is not null;
+    /// <summary>The same in words, as the host made it of what it saw.</summary>
+    public string WaitWhat => Fields.TryGetValue("wait_what", out var v) && v is string { Length: > 0 } s ? s : WaitFor ?? "";
+    /// <summary>Minutes after which the thread is told that it still runs.</summary>
+    public long TellAfter => Fields.TryGetValue("tell_after", out var v) && v is long and > 0 and var n ? n : 60;
     /// <summary>A new_chat task's model for its runs' threads (<c>model</c>), or null for the task thread's own.</summary>
     public string? Model => NewChat && Fields.TryGetValue("model", out var v) && v is string s && s.Trim() is { Length: > 0 } m && !m.Any(char.IsWhiteSpace) ? m : null;
     /// <summary>A new_chat task's effort for its runs' threads (<c>effort</c>, one of <see cref="NewSession.EffortLevels"/>), or null.</summary>
@@ -172,7 +179,7 @@ public static partial class ScheduledTasks
     {
         string S(string key) => f.TryGetValue(key, out var v) && v is string s ? s : "";
         long L(string key) => f.TryGetValue(key, out var v) && v is long n ? n : 0;
-        var watches = (f.TryGetValue("watch", out var w) && w is IReadOnlyList<string> { Count: > 0 }) || S("watch_source").Length > 0;
+        var watches = (f.TryGetValue("watch", out var w) && w is IReadOnlyList<string> { Count: > 0 }) || S("watch_source").Length > 0 || S("wait_for").Length > 0;
         if (S("id") is not { Length: > 0 } id || (S("prompt").Length == 0 && !watches) || S("rrule").Length == 0) return null;
         return new ScheduledTask(id, S("kind") is { Length: > 0 } k ? k : "heartbeat", S("name") is { Length: > 0 } n ? n : id, S("prompt"),
             S("status") is { Length: > 0 } st ? st : "ACTIVE", S("rrule"), S("target_thread_id"),
@@ -210,6 +217,35 @@ public static partial class ScheduledTasks
     /// <summary>Saves a task's fields (written beside, then moved over the old file).</summary>
     public static void Save(string dir, IReadOnlyDictionary<string, object> fields)
     {
+        using var held = TasksLock.Hold(dir);
+        Write(dir, fields);
+    }
+
+    /// <summary>Makes a task with <see cref="NewTask"/>, under an id that is free, and returns its fields.</summary>
+    public static Dictionary<string, object> Create(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now)
+    {
+        using var held = TasksLock.Hold(dir);
+        var fields = NewTask(dir, threadId, chosen, now);
+        Write(dir, fields);
+        return fields;
+    }
+
+    /// <summary>Brings a Codex task over (<see cref="Imported"/>) and returns its id. Its schedule goes on from now: what Codex missed does not run
+    /// here at once.</summary>
+    public static string Import(string dir, CodexCandidate candidate, long now)
+    {
+        using var held = TasksLock.Hold(dir);
+        var taken = Directory.Exists(dir) ? Directory.EnumerateDirectories(dir).Select(d => Path.GetFileName(d)) : [];
+        var fields = Imported(candidate, taken.ToHashSet(StringComparer.OrdinalIgnoreCase), now);
+        Write(dir, fields);
+        var id = (string)fields["id"];
+        WriteRuns(dir, id, new TaskRuns(now, 0, "imported from Codex", null));
+        return id;
+    }
+
+    /// <summary>Under the lock.</summary>
+    static void Write(string dir, IReadOnlyDictionary<string, object> fields)
+    {
         var folder = Path.Combine(dir, (string)fields["id"]);
         Directory.CreateDirectory(folder);
         var temp = Path.Combine(folder, FileName + ".tmp");
@@ -217,21 +253,65 @@ public static partial class ScheduledTasks
         File.Move(temp, Path.Combine(folder, FileName), true);
     }
 
-    /// <summary>The task changed: some fields replaced and updated_at now.</summary>
+    /// <summary>The task as it is on the disk now, for whoever changes or deletes it under the lock; null only when its file is not there. One that
+    /// cannot be read is an <see cref="IOException"/>.</summary>
+    static ScheduledTask? Current(string dir, string id)
+    {
+        string text;
+        try
+        {
+            text = File.ReadAllText(Path.Combine(dir, id, FileName));
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        return ParseToml(text) is { } fields && FromFields(fields) is { } task ? task : throw new IOException($"the file of the task {id} cannot be read");
+    }
+
+    /// <summary>The task as its file holds it, which must still be the one that <paramref name="seen"/> was read from: an <see cref="IOException"/>
+    /// when it was changed or deleted since, or another one has its id (#1089).</summary>
+    static ScheduledTask AsSeen(string dir, ScheduledTask seen) =>
+        Current(dir, seen.Id) is { } now && now.TargetThreadId == seen.TargetThreadId && now.IsWait == seen.IsWait && now.CreatedAt == seen.CreatedAt && now.UpdatedAt == seen.UpdatedAt
+            ? now : throw new IOException("the task was changed or deleted meanwhile");
+
+    /// <summary>An <see cref="IOException"/> when the task is not as it was read any more.</summary>
+    public static void Check(string dir, ScheduledTask task) => AsSeen(dir, task);
+
+    /// <summary>The task changed: some fields replaced, and updated_at now. Only when it is still as it was read.</summary>
     public static void Update(string dir, ScheduledTask task, IReadOnlyDictionary<string, object> changes, long now)
     {
-        var fields = new Dictionary<string, object>(task.Fields);
+        using var held = TasksLock.Hold(dir);
+        var fields = new Dictionary<string, object>(AsSeen(dir, task).Fields);
         // An empty list or text for watch or watch_source removes it.
         foreach (var (k, v) in changes)
             if (k is "watch" or "watch_source" or "model" or "effort" && v is IReadOnlyList<string> { Count: 0 } or string { Length: 0 }) fields.Remove(k);
             else fields[k] = v;
         fields["updated_at"] = now;
-        Save(dir, fields);
+        Write(dir, fields);
     }
 
-    public static void Delete(string dir, string id)
+    /// <summary>Deletes the task, only when it is still as it was read.</summary>
+    public static void Delete(string dir, ScheduledTask task)
     {
-        if (!ValidId(id)) return;
+        if (!ValidId(task.Id)) throw new IOException($"\"{task.Id}\" is not the id of a task");
+        using var held = TasksLock.Hold(dir);
+        AsSeen(dir, task);
+        Remove(dir, task.Id);
+    }
+
+    /// <summary>Deletes a wait as it was set up then: one that was set up again stays, and so does one whose file cannot be read, which is an
+    /// <see cref="IOException"/>.</summary>
+    public static void Delete(string dir, WaitKey wait)
+    {
+        if (!ValidId(wait.Id)) return;
+        using var held = TasksLock.Hold(dir);
+        if (Current(dir, wait.Id) is not { } now || now.UpdatedAt == wait.Revision) Remove(dir, wait.Id);
+    }
+
+    /// <summary>Under the lock.</summary>
+    static void Remove(string dir, string id)
+    {
         var folder = Path.Combine(dir, id);
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
     }

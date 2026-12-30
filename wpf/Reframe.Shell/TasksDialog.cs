@@ -29,7 +29,7 @@ sealed class TasksDialog : Window
     static Style S(string key) => (Style)Application.Current.FindResource(key);
     static Brush B(string key) => (Brush)Application.Current.FindResource(key);
 
-    TasksDialog(Window owner, ShellController shell, string? threadId = null, string? taskId = null)
+    TasksDialog(Window? owner, ShellController shell, string? threadId = null, string? taskId = null)
     {
         if (taskId is not null) prompts.Add(taskId);
         this.shell = shell;
@@ -98,6 +98,22 @@ sealed class TasksDialog : Window
         Refresh();
     }
 
+    /// <summary>Diagnostics: the list as a picture, without a window.</summary>
+    internal static void Capture(ShellController shell, string dir, string state)
+    {
+        var dialog = new TasksDialog(null, shell);
+        var content = (FrameworkElement)dialog.Content;
+        dialog.Content = null;
+        var frame = new Border { Width = 720, Background = dialog.Background, Child = content };
+        System.Windows.Documents.TextElement.SetForeground(frame, dialog.Foreground);
+        System.Windows.Documents.TextElement.SetFontFamily(frame, dialog.FontFamily);
+        frame.Measure(new Size(720, 600));
+        frame.Arrange(new Rect(frame.DesiredSize));
+        frame.UpdateLayout();
+        DiagCapture.SaveElement(frame, dir, state);
+        dialog.Close();
+    }
+
     public static void Open(Window owner, ShellController shell) => new TasksDialog(owner, shell).ShowDialog();
 
     /// <summary>The floating panel of one thread's tasks, below <paramref name="anchor"/> (a clock), or over the window
@@ -135,14 +151,14 @@ sealed class TasksDialog : Window
                 Text = threadId is null ? "No scheduled tasks yet. Ask a thread to do something on a schedule."
                     : "This thread has no scheduled tasks. Make one here, move one of another thread's here, or ask the thread.",
             });
-        moveHere.IsEnabled = shell.ScheduledTasksList.Any(t => t.TargetThreadId != threadId);
+        moveHere.IsEnabled = shell.ScheduledTasksList.Any(t => t.TargetThreadId != threadId && !t.IsWait);
         foreach (var task in tasks) list.Children.Add(Row(task));
         if (threadId is null) import.IsEnabled = shell.CodexTasks().Count > 0;
     }
 
     /// <summary>When it runs next, as the scheduler takes it: a watch whose source fails waits longer.</summary>
     internal static DateTimeOffset? NextOf(ScheduledTask task, TaskRuns runs) =>
-        !task.Active ? null
+        !task.Active || task.IsWait ? null
         : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
         : ScheduledTasks.NextDue(task, runs);
 
@@ -150,7 +166,7 @@ sealed class TasksDialog : Window
     {
         var runs = ScheduledTasks.ReadRuns(ShellController.TasksDir, task.Id);
         var next = NextOf(task, runs);
-        var when = shell.IsRunPending(task.Id) ? (task.IsWatch ? "new items waiting for its thread" : "run waiting for its thread")
+        var when = task.IsWait ? Waits.Listed(task, shell.IsRunPending(task.Id), DateTimeOffset.Now) : shell.IsRunPending(task.Id) ? (task.IsWatch ? "new items waiting for its thread" : "run waiting for its thread")
             : !task.Active ? "paused"
             : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs";
         var info = new StackPanel();
@@ -167,7 +183,7 @@ sealed class TasksDialog : Window
         info.Children.Add(new TextBlock
         {
             Style = S("Text12"), Foreground = B("mutedBrush"), TextWrapping = TextWrapping.Wrap,
-            Text = $"{ThreadName(task.TargetThreadId)}{(task.NewChat ? " (new thread each run)" : "")} · {ScheduledTasks.Describe(task.RRule)} · {when}",
+            Text = $"{ThreadName(task.TargetThreadId)}{(task.NewChat ? " (new thread each run)" : "")} · {(task.IsWait ? "" : ScheduledTasks.Describe(task.RRule) + " · ")}{when}",
         });
         if (runs.LastResult is { } last)
             info.Children.Add(new TextBlock
@@ -192,8 +208,12 @@ sealed class TasksDialog : Window
         };
         showPrompt.ToolTip = Tip(task.Prompt);
         ToolTipService.SetShowDuration(showPrompt, 20000);
-        info.Children.Add(showPrompt);
-        info.Children.Add(prompt);
+        // A wait has one only when the thread said what it does with the result.
+        if (task.Prompt.Length > 0)
+        {
+            info.Children.Add(showPrompt);
+            info.Children.Add(prompt);
+        }
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         Button Action(string text, Action click)
@@ -204,15 +224,19 @@ sealed class TasksDialog : Window
             actions.Children.Add(b);
             return b;
         }
-        Action(task.IsWatch ? "Check now" : "Run now", () => shell.RunTaskNow(task)).IsEnabled = task.IsWatch || !shell.IsRunPending(task.Id);
-        Action(task.Active ? "Pause" : "Resume", () => shell.SetTaskStatus(task, !task.Active));
-        Action("Edit", () => Edit(task));
-        Button? move = null;
-        move = Action("Move…", () => MoveMenu(task, move!));
-        Action("Delete", () =>
+        if (task.IsWait) Action("Stop waiting", () => shell.StopWaits([task]));
+        else
         {
-            if (Asking(() => CloseWindowDialog.Confirm(this, null, $"Delete the scheduled task \"{task.Name}\"?", task.Prompt, "Delete"))) shell.DeleteTask(task);
-        });
+            Action(task.IsWatch ? "Check now" : "Run now", () => shell.RunTaskNow(task)).IsEnabled = task.IsWatch || !shell.IsRunPending(task.Id);
+            Action(task.Active ? "Pause" : "Resume", () => shell.SetTaskStatus(task, !task.Active));
+            Action("Edit", () => Edit(task));
+            Button? move = null;
+            move = Action("Move…", () => MoveMenu(task, move!));
+            Action("Delete", () =>
+            {
+                if (Asking(() => CloseWindowDialog.Confirm(this, null, $"Delete the scheduled task \"{task.Name}\"?", task.Prompt, "Delete"))) shell.DeleteTask(task);
+            });
+        }
 
         var row = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(actions, Dock.Right);
@@ -238,7 +262,7 @@ sealed class TasksDialog : Window
 
     void MoveMenu(ScheduledTask task, FrameworkElement target)
     {
-        var menu = ShellMenus.Build(ThreadItems(task.TargetThreadId), _ => true, id => shell.MoveTask(task, id));
+        var menu = ShellMenus.Build(ThreadItems(task.TargetThreadId), _ => true, id => shell.MoveTasks([task], id));
         menu.PlacementTarget = target;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
@@ -248,13 +272,11 @@ sealed class TasksDialog : Window
     void MoveHere()
     {
         if (threadId is not { } here) return;
-        var items = shell.ScheduledTasksList.Where(t => t.TargetThreadId != here)
-            .Select(t => new MenuSpec("normal", $"{t.Name}  ·  {ThreadName(t.TargetThreadId)}".Replace("_", "__"), Action: t.Id)).ToList();
-        if (items.Count == 0) return;
-        var menu = ShellMenus.Build(items, _ => true, id =>
-        {
-            if (shell.ScheduledTasksList.FirstOrDefault(t => t.Id == id) is { } task) shell.MoveTask(task, here);
-        });
+        var others = shell.ScheduledTasksList.Where(t => t.TargetThreadId != here && !t.IsWait).ToList();
+        if (others.Count == 0) return;
+        // The task as the menu shows it, by its place there: another one can have its id once the menu is clicked.
+        var items = others.Select((t, n) => new MenuSpec("normal", $"{t.Name}  ·  {ThreadName(t.TargetThreadId)}".Replace("_", "__"), Action: $"{n}"));
+        var menu = ShellMenus.Build(items, _ => true, n => shell.MoveTasks([others[int.Parse(n)]], here));
         menu.PlacementTarget = moveHere;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
         menu.IsOpen = true;

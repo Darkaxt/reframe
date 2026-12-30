@@ -12,6 +12,8 @@ sealed partial class SessionSidebar
     public Func<ChatRow, string?>? BackgroundText { get; set; }
     /// <summary>What is shown of the thread's pause, or null.</summary>
     public Func<ChatRow, PauseDisplay?>? Pause { get; set; }
+    /// <summary>What the thread waits for ("Waiting for …, since 14:05"), or null.</summary>
+    public Func<ChatRow, string?>? Waits { get; set; }
 
     /// <summary>Without a text the line keeps its place, so that no row gets higher or lower and the list stays where it is.</summary>
     void ShowState(ChatRow chat, ListBoxItem item, TextBlock line, StatusDot mark)
@@ -19,11 +21,12 @@ sealed partial class SessionSidebar
         var pause = Pause?.Invoke(chat);
         var text = BackgroundText?.Invoke(chat);
         mark.Paused = pause?.Icon == true;
-        var name = pause is null ? chat.Label : $"{chat.Label}, {pause.Text}";
+        List<string> told = [.. new[] { pause?.Text, Waits?.Invoke(chat) }.OfType<string>()];
+        var name = string.Join(", ", told.Prepend(chat.Label));
         if (AutomationProperties.GetName(item) != name)
         {
             AutomationProperties.SetName(item, name);
-            item.ToolTip = pause is null ? chat.Tooltip : $"{pause.Text}\n{chat.Tooltip}";
+            item.ToolTip = string.Join("\n", told.Append(chat.Tooltip));
             line.Foreground = B(pause is null ? "mutedBrush" : "textBrush");
         }
         line.Text = text ?? "";

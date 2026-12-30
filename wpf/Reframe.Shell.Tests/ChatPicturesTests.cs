@@ -138,13 +138,17 @@ public class ChatPicturesTests
             var stage = new ThreadStage(42, "Folder ledger on the Disk page", "https://github.com/Acme/Alpha/issues/42", StagePhase.Active,
                 [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], "Measure the added folders through the index", null, null, null, DateTimeOffset.UtcNow);
             ThreadStage? now = stage;
+            static ScheduledTask Of(string id, string name, string status = "ACTIVE", string watch = "") => ScheduledTasks.FromFields(new Dictionary<string, object>
+            {
+                ["id"] = id, ["name"] = name, ["prompt"] = "Look.", ["status"] = status, ["rrule"] = "FREQ=DAILY", ["watch_source"] = watch,
+            })!;
             var thread = new ChatThread
             {
                 Id = "thread", Drafts = WpfThread.Drafts(), Conversation = () => "conversation", Provider = () => "anthropic", Title = () => "Reader", Status = () => "busy",
                 Model = () => new("Opus 5.6 · medium"), Folder = () => @"C:\work", Stage = () => now,
-                Scheduled = () => [new("t1", "Watch the new release", "Every 30 minutes", "next Mon 28 Dec 05:30", true, true, false), new("t2", "Morning report", "Every day at 09:00", "paused", false, false, false),
-                    new("t3", "Evening report", "Every day at 19:00", "a run waits for this thread", true, false, true)],
-                OpenTask = (id, _) => done.Add("open " + id), RunTask = id => done.Add("run " + id), PauseTask = id => done.Add("pause " + id),
+                Scheduled = () => [new(Of("t1", "Watch the new release", watch: "github-releases:o/r"), "Every 30 minutes", "next Mon 28 Dec 05:30", false),
+                    new(Of("t2", "Morning report", "PAUSED"), "Every day at 09:00", "paused", false), new(Of("t3", "Evening report"), "Every day at 19:00", "a run waits for this thread", true)],
+                OpenTask = (id, _) => done.Add("open " + id), RunTask = task => done.Add("run " + task.Id), PauseTask = task => done.Add("pause " + task.Id),
             };
             var (view, window) = WpfThread.Chat(file.File, width: 1100, height: 900, thread: thread);
             using (window)

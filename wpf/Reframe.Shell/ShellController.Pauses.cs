@@ -20,8 +20,9 @@ sealed partial class ShellController
             : Pauses.Of(StatusOf(sessionId), record.PausedAt, record.PausedAt is not null && ContinueWaits(sessionId),
                 resumedAt.TryGetValue(sessionId, out var at) ? at : null, DateTimeOffset.Now);
 
-    /// <summary>Its pause after the status that another thread is told of it: " (Paused since 04:13)", or nothing.</summary>
-    string PauseNote(string sessionId) => PauseOf(sessionId) is { } pause ? $" ({pause.Text})" : "";
+    /// <summary>Its pause and what it waits for, after the status that another thread is told of it: " (Paused since 04:13)", or nothing.</summary>
+    string PauseNote(string sessionId) =>
+        string.Join(", ", new[] { PauseOf(sessionId)?.Text, WaitOf(sessionId)?.Line(DateTimeOffset.Now) }.OfType<string>()) is { Length: > 0 } note ? $" ({note})" : "";
 
     /// <summary>Threads of one name, for the thread that has to say which it means: "[1a2b3c] (claude, running (Paused since 04:13)), ...".</summary>
     internal string Candidates(IEnumerable<SessionRecord> threads) =>

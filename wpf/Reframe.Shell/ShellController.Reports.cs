@@ -202,7 +202,7 @@ sealed partial class ShellController
         }
     }
 
-    async Task PassLastTurnAsync(string childId, int stop, bool restored)
+    internal async Task PassLastTurnAsync(string childId, int stop, bool restored)
     {
         if (!restored)
         {
@@ -213,6 +213,8 @@ sealed partial class ShellController
         if (!State.Sessions.TryGetValue(childId, out var child) || child.ReportWaits is not { } waits) return;
         // Refused for its limit: not done. It goes on after the reset, and that work's stop decides.
         if (GoesOnLater(childId)) return;
+        // It waits for a run, a job or its own next look, and goes on by itself (ShellController.Waits): the stop after that decides.
+        if (WaitOf(childId) is not null) return;
         var now = DateTimeOffset.Now;
         var due = waits.Where(w => w.Started == true).ToList();
         if (due.Count == 0) return;

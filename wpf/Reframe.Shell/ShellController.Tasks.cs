@@ -146,55 +146,16 @@ sealed partial class ShellController
         taskTimer.Start();
     }
 
-    /// <summary>The tasks' runs that were typed in when the shell last stopped, and are not known to have arrived: their tasks' runs again before
-    /// anything is scheduled, so that none is taken beside them (#972).</summary>
-    void RestoreUnsureRuns()
-    {
-        if (!Held.Exists(m => m.Run is not null)) return;
-        while (Held.Find(m => m.Run is not null) is { } message)
-        {
-            Held.Remove(message);
-            var run = WakeRun(message, resume: message.Wake);
-            if (!run.Gone) TaskLog($"{run.Task.Id}: its run typed in before the restart is looked for");
-        }
-        SaveHeld();
-    }
-
-    /// <summary>The watch wakes that had not reached their thread when the shell last stopped: queued again as the
-    /// watch's own runs (in its thread, or a new one with its model).</summary>
-    void RestoreWatchWakes()
-    {
-        foreach (var task in tasks)
-        {
-            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state) continue;
-            var waiting = pendingRuns.GetValueOrDefault(task.Id);
-            if (waiting is { WatchItems: null }) continue;
-            try
-            {
-                Watches.WriteState(TasksDir, task.Id, state with { Pending = null });
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
-                TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
-                continue;
-            }
-            // Behind the one that is looked for.
-            if (waiting is not null) waiting.Found(items);
-            else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
-            TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
-        }
-    }
-
     public void ReloadTasks()
     {
         tasks = ScheduledTasks.Load(TasksDir);
-        // Deleted or handed over by a thread's tool: as DeleteTask and MoveTask do it.
-        foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName)))).ToList())
+        // Deleted or handed over by a thread's tool: as DeleteTask and MoveTasks do it.
+        foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) || Obsolete(r)).ToList())
         {
             DropRun(run.Task.Id);
             TaskLog($"{run.Task.Id}: deleted or moved; its waiting run is dropped");
         }
+        SyncWaits();
         TasksChanged?.Invoke();
     }
 
@@ -218,7 +179,7 @@ sealed partial class ShellController
         var now = DateTimeOffset.Now;
         // A watch polls even while its last wake waits for its thread: new items merge into that wake.
         // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
-        foreach (var task in tasks.Where(t => t.Active && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)))
+        foreach (var task in tasks.Where(t => t is { Active: true, IsWait: false } && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)))
         {
             var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
             if (task.IsWatch)
@@ -230,6 +191,7 @@ sealed partial class ShellController
             if (ScheduledTasks.NextDue(task, runs) is not { } due || due > now) continue;
             Take(task, runs, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
         }
+        TickWaits(now);
         DeliverHeld(now);
         TickCleanup(now);
         TickClientUpdates(now);
@@ -244,6 +206,7 @@ sealed partial class ShellController
         SyncNames();
         SyncGoals();
         SyncModelChanges();
+        SyncWaits();
         WriteThreadMap();
         if (now - prunedHooksAt > TimeSpan.FromHours(1))
         {
@@ -357,7 +320,7 @@ sealed partial class ShellController
 
     /// <summary>A pending run typing <paramref name="message"/> into its thread; without <paramref name="resume"/> it
     /// is held again if the thread has ended by then.</summary>
-    PendingRun WakeRun(HeldMessage message, bool resume)
+    internal PendingRun WakeRun(HeldMessage message, bool resume)
     {
         // Its task's run, for one that is: the tasks may not be read yet.
         var run = PendingRun.Of(message, resume, message.Run is null ? [] : tasks.Count > 0 ? tasks : ScheduledTasks.Load(TasksDir), DateTimeOffset.Now, LegacyReportOf(message));
@@ -395,7 +358,7 @@ sealed partial class ShellController
 
     /// <summary>At each tick: the held messages of threads that run now (and those kept with wake, whatever their thread)
     /// become their wake-ups; those held longer than LongMessages.KeepFor are dropped, their senders told.</summary>
-    void DeliverHeld(DateTimeOffset now)
+    internal void DeliverHeld(DateTimeOffset now)
     {
         if (Held.Count == 0) return;
         var changed = false;
@@ -480,24 +443,11 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>Run now (the Tasks dialog): taken at once, the schedule going on from now.</summary>
-    public void RunTaskNow(ScheduledTask task)
-    {
-        if (task.IsWatch)
-        {
-            if (!watchesRunning.Contains(task.Id)) PollWatch(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now);
-            return;
-        }
-        if (pendingRuns.ContainsKey(task.Id)) return;
-        Take(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now, "run now");
-        if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
-    }
-
     async Task AdvanceAsync(PendingRun run)
     {
         // A caller holding a run across a wait (another thread's message to its sender first) may find it given or
         // replaced meanwhile: only the run still waiting under its id, and not being given, goes on.
-        if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run) return;
+        if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run || DropObsolete(run)) return;
         // Set again below only while the user holds the thread's prompt (a pause or a busy thread holds it otherwise).
         var waitedForUser = run.WaitedForUser;
         run.WaitedForUser = false;
@@ -572,7 +522,7 @@ sealed partial class ShellController
                     await DeliverBatchAsync(run, task, record);
                 }
                 // Continue waits as long as the pause does (given up, it would leave the thread paused).
-                else if (!run.Continues && DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
+                else if (!run.Continues && !task.IsWait && DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
                 else if ((AwaitsFirstPrompt(record.Id) ? "waiting for its first prompt" : StatusOf(record.Id)) is var status && status != run.WaitedFor)
                 {
                     TaskLog($"{task.Id}: waits: its thread is {status}");
@@ -672,7 +622,7 @@ sealed partial class ShellController
         _ => false,
     };
 
-    void Finish(PendingRun run, bool delivered, string result)
+    internal void Finish(PendingRun run, bool delivered, string result)
     {
         var task = run.Task;
         // No longer the task's run (kept for the next start, moved or deleted meanwhile): nothing is accounted.
@@ -693,6 +643,11 @@ sealed partial class ShellController
                 _ = TypeIntoAsync(asker, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]");
             return;
         }
+        if (task.IsWait)
+        {
+            WaitFinished(run, delivered, result);
+            return;
+        }
         var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
         // A run that was not delivered does not use up one of the task's runs (COUNT); its time stays taken, so it is not
         // tried again at once.
@@ -704,6 +659,7 @@ sealed partial class ShellController
         // The prompt may have made it busy before this (the hook comes while the delivery finishes): that counts as seen.
         if (delivered && !task.NewChat)
             taskActive[task.TargetThreadId] = new TaskActivity(DateTimeOffset.Now) { SeenBusy = StatusOf(task.TargetThreadId) is "busy" or "background" };
+        SyncWaits();
         TasksChanged?.Invoke();
         var tell = delivered ? task.NotificationPolicy == "all" : true;
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);
@@ -812,58 +768,19 @@ sealed partial class ShellController
         return HeldBack(sessionId, text, exempt);
     }
 
-    // ---------- the tasks dialog's changes ----------
-
-    public void SetTaskStatus(ScheduledTask task, bool active) => ChangeTask(task, new Dictionary<string, object> { ["status"] = active ? "ACTIVE" : "PAUSED" });
-
-    public void ChangeTask(ScheduledTask task, IReadOnlyDictionary<string, object> changes)
-    {
-        try
-        {
-            ScheduledTasks.Update(TasksDir, task, changes, DateTimeOffset.Now.ToUnixTimeMilliseconds());
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"{task.Id}: not saved: {e.Message}");
-        }
-        ReloadTasks();
-    }
-
-    /// <summary>Hands a task to another thread: it runs there from now on.</summary>
-    public void MoveTask(ScheduledTask task, string threadId)
-    {
-        if (task.TargetThreadId == threadId) return;
-        DropRun(task.Id);
-        TaskLog($"{task.Id}: moved from {task.TargetThreadId} to {threadId}");
-        ChangeTask(task, new Dictionary<string, object> { ["target_thread_id"] = threadId });
-    }
+    // ---------- the tasks dialog's new tasks (changes: ShellController.TaskActions.cs) ----------
 
     /// <summary>A task made in the tasks panel of a thread (as a thread's schedule_task makes one).</summary>
     public void CreateTask(string threadId, IReadOnlyDictionary<string, object> chosen)
     {
         try
         {
-            var fields = ScheduledTasks.NewTask(TasksDir, threadId, chosen, DateTimeOffset.Now.ToUnixTimeMilliseconds());
-            ScheduledTasks.Save(TasksDir, fields);
+            var fields = ScheduledTasks.Create(TasksDir, threadId, chosen, DateTimeOffset.Now.ToUnixTimeMilliseconds());
             TaskLog($"{fields["id"]}: made for {threadId} in the tasks panel");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             TaskLog($"new task not saved: {e.Message}");
-        }
-        ReloadTasks();
-    }
-
-    public void DeleteTask(ScheduledTask task)
-    {
-        DropRun(task.Id);
-        try
-        {
-            ScheduledTasks.Delete(TasksDir, task.Id);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"{task.Id}: not deleted: {e.Message}");
         }
         ReloadTasks();
     }
@@ -891,17 +808,12 @@ sealed partial class ShellController
 
     public void ImportCodexTasks(IEnumerable<ScheduledTasks.CodexCandidate> chosen)
     {
-        var taken = tasks.Select(t => t.Id).ToHashSet();
         foreach (var candidate in chosen)
         {
-            var fields = ScheduledTasks.Imported(candidate, taken, DateTimeOffset.Now.ToUnixTimeMilliseconds());
-            taken.Add((string)fields["id"]);
             try
             {
-                ScheduledTasks.Save(TasksDir, fields);
-                // The schedule goes on from now: what Codex missed does not run here at once.
-                ScheduledTasks.WriteRuns(TasksDir, (string)fields["id"], new TaskRuns(DateTimeOffset.Now.ToUnixTimeMilliseconds(), 0, "imported from Codex", null));
-                TaskLog($"imported codex task {candidate.Task.Id} as {fields["id"]} for {candidate.SessionId}");
+                var id = ScheduledTasks.Import(TasksDir, candidate, DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                TaskLog($"imported codex task {candidate.Task.Id} as {id} for {candidate.SessionId}");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {

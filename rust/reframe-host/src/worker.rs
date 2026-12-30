@@ -343,11 +343,18 @@ pub fn request(
         .filter(|t| {
             field(t, "role") == "worker"
                 && t.get("parent").unwrap_or(&t["openedBy"]).as_str() == Some(tasks.session_id.as_str())
-                && !matches!(field(t, "status"), "idle" | "ended" | "error" | "done")
+                // One that waits for a run or a job goes on by itself.
+                && (!matches!(field(t, "status"), "idle" | "ended" | "error" | "done") || t["waitsFor"].is_object())
         })
         .collect();
     if working.len() >= MAX_WORKING_WORKERS {
-        let listed: Vec<String> = working.iter().map(|w| format!("\"{}\"", field(w, "name"))).collect();
+        let listed: Vec<String> = working
+            .iter()
+            .map(|w| match w["waitsFor"]["text"].as_str() {
+                Some(what) => format!("\"{}\" (waits for {what})", field(w, "name")),
+                None => format!("\"{}\"", field(w, "name")),
+            })
+            .collect();
         return Err(format!(
             "At most {MAX_WORKING_WORKERS} workers may work at the same time; already working: {}. Wait for one to \
              finish.",

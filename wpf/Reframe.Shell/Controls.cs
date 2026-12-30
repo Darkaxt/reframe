@@ -129,7 +129,7 @@ public sealed class StatusDot : FrameworkElement
     {
         "busy" => "Running",
         "background" => "Waiting for its background work",
-        "scheduled" => "Waiting for a wake-up it scheduled",
+        "scheduled" => "Waiting, goes on by itself",
         "waiting" => "Needs you",
         "idle" => "Ready for a prompt",
         "starting" => "Starting",

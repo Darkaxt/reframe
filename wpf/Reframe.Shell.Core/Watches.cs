@@ -10,7 +10,7 @@ namespace Reframe.Shell.Core;
 /// with the command that failed (<see cref="Failing"/>): a changed command does not inherit its back-off.</summary>
 /// <param name="Pending">The new items of a wake that had not reached its thread when the shell stopped: it is given again
 /// at the next start.</param>
-public sealed record WatchState(string Command, Dictionary<string, string> Items, int Failures, string? Failing = null, List<string>? Pending = null);
+public sealed record WatchState(string Command, Dictionary<string, string> Items, int Failures, string? Failing = null, List<string>? Pending = null, long? PendingFor = null);
 
 /// <summary>
 /// Command watches: a scheduled task with <c>watch</c> (an argv) or <c>watch_source</c> (<see cref="WatchSources"/>)
@@ -150,7 +150,8 @@ public static class Watches
                 r.TryGetProperty("failures", out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var n) ? n : 0,
                 r.TryGetProperty("failing", out var g) && g.ValueKind == JsonValueKind.String ? g.GetString() : null,
                 r.TryGetProperty("pending", out var w) && w.ValueKind == JsonValueKind.Array
-                    ? w.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!).ToList() : null);
+                    ? w.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!).ToList() : null,
+                r.TryGetProperty("pending_for", out var u) && u.ValueKind == JsonValueKind.Number && u.TryGetInt64(out var at) ? at : null);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
         {
@@ -164,7 +165,7 @@ public static class Watches
         var folder = Path.Combine(dir, id);
         if (!Directory.Exists(folder)) return;
         var temp = Path.Combine(folder, StateFile + ".tmp");
-        File.WriteAllText(temp, JsonSerializer.Serialize(new { command = state.Command, items = state.Items, failures = state.Failures, failing = state.Failing, pending = state.Pending }), new UTF8Encoding(false));
+        File.WriteAllText(temp, JsonSerializer.Serialize(new { command = state.Command, items = state.Items, failures = state.Failures, failing = state.Failing, pending = state.Pending, pending_for = state.PendingFor }), new UTF8Encoding(false));
         File.Move(temp, Path.Combine(folder, StateFile), true);
     }
 

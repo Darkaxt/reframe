@@ -245,7 +245,13 @@ fn workers_of(id: &str, threads: &[Value], owner: &str, book: &Book) -> String {
     let listed: Vec<String> = own
         .map(|thread| {
             let paused = if thread["paused"].is_string() { ", paused" } else { "" };
-            format!("\"{}\" ({}{paused})", field(thread, "name"), field(thread, "status"))
+            let waits = thread["waitsFor"]["text"].as_str();
+            let waits = waits.map_or(String::new(), |what| format!(", waits for {what}"));
+            format!(
+                "\"{}\" ({}{paused}{waits})",
+                field(thread, "name"),
+                field(thread, "status")
+            )
         })
         .collect();
     if listed.is_empty() {

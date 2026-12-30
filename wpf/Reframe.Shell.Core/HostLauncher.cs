@@ -63,9 +63,14 @@ public sealed class HostLauncher(string sourceDir, string version)
         return Files.All(f => File.Exists(Path.Combine(dir, f))) ? Path.GetFullPath(dir) : null;
     }
 
+    static string RootOf(string hostDir) => Environment.GetEnvironmentVariable("REFRAME_PTYHOST_ROOT") is { Length: > 0 } r ? r : Path.Combine(hostDir, "runtimes");
+
+    /// <summary>This build's host program, from the copy hosts run from: one that runs never keeps an update from replacing the shipped one.</summary>
+    public string Program(string hostDir) => Path.Combine(EnsureCopy(SourceDir, RootOf(hostDir)), Exe);
+
     public async Task<HostDescriptor> StartAsync(string hostDir, string token, CancellationToken cancel = default)
     {
-        var root = Environment.GetEnvironmentVariable("REFRAME_PTYHOST_ROOT") is { Length: > 0 } r ? r : Path.Combine(hostDir, "runtimes");
+        var root = RootOf(hostDir);
         var copy = EnsureCopy(SourceDir, root);
         _ = Task.Run(() => PruneCopies(root, Path.GetFileName(copy)));
         var env = new SortedDictionary<string, string>(StringComparer.OrdinalIgnoreCase);

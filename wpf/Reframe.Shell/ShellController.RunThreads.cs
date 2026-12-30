@@ -22,8 +22,8 @@ sealed partial class ShellController
         Save();
     }
 
-    /// <summary>It runs, starts, or is about to be resumed for a message.</summary>
-    bool AtWork(string id) => Runs(id) || startsPending.Contains(id) || taskActive.ContainsKey(id) || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id);
+    /// <summary>It runs, starts, waits for work that resumes it, or is about to be resumed for a message.</summary>
+    bool AtWork(string id) => Runs(id) || startsPending.Contains(id) || taskActive.ContainsKey(id) || WaitOf(id) is not null || pendingRuns.Values.Any(r => r.Task.TargetThreadId == id);
 
     /// <summary>Why a run's thread that has ended stays, for now or for good; null when it can go. Asked again just before it is
     /// deleted: whatever the user did meanwhile counts.</summary>

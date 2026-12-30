@@ -303,6 +303,10 @@ fn lists_the_threads_from_the_map_beside_the_tasks() {
         .unwrap()
         .contains(r#""Doodle Jump","paused":"2026-12-30T04:13:00+02:00""#));
     assert!(list_tool()["description"].as_str().unwrap().contains("paused (since"));
+    assert!(list_tool()["description"]
+        .as_str()
+        .unwrap()
+        .contains("waitsFor (the work"));
     assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
     std::fs::remove_dir_all(&root).unwrap();
 }
@@ -427,7 +431,7 @@ fn has_the_task_tools_with_a_tasks_folder() {
     assert_eq!(bare["result"]["instructions"], MESSAGING);
     let list = answer(&rpc("tools/list", json!({})), Some(&tasks), &mut never).unwrap();
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 19);
+    assert_eq!(tools.len(), 20);
     let facts = tools.iter().find(|tool| tool["name"] == "thread_facts").unwrap();
     assert!(facts["description"].as_str().unwrap().chars().count() <= 400);
     let stage = tools.iter().find(|tool| tool["name"] == "update_stage").unwrap();

@@ -19,16 +19,24 @@ sealed partial class ShellController
         StatusOf(sessionId) == "background" && backgroundWork.TryGetValue(sessionId, out var work) ? work : null;
 
     /// <summary>The tile's and row's text for a background thread ("Background: python x.py · 14 min") and its full
-    /// label, or null; first of all the error its last turn ended in.</summary>
+    /// label, or null; first of all the error its last turn ended in, then what it waits for, beside work of its own that goes on.</summary>
     public (string Text, string Label)? BackgroundTextOf(string sessionId)
     {
-        if (TurnFailureOf(sessionId) is { } failed) return (failed.Line, failed.Line);
+        var waits = AtPrompt(StatusOf(sessionId)) || StatusOf(sessionId) == "ended" ? WaitOf(sessionId)?.Line(DateTimeOffset.Now) : null;
+        if (TurnFailureOf(sessionId) is { } failed) return waits is null ? (failed.Line, failed.Line) : ($"{failed.Line} · {waits}", $"{failed.Line}\n{waits}");
+        var work = RunsBehind(sessionId);
+        if (waits is not null) return work is { } own ? ($"{waits} · {own.Text}", $"{waits}\n{own.Label}") : (waits, waits);
         // A thread waiting on the wake-up it scheduled (ShellController.Wakeups) shows when it wakes.
         if (WakeupOf(sessionId) is { } wake)
         {
             var text = Wakeups.Text(wake, DateTimeOffset.Now);
             return (text, text);
         }
+        return work;
+    }
+
+    (string Text, string Label)? RunsBehind(string sessionId)
+    {
         if (StatusOf(sessionId) != "background") return null;
         if (ToldRunning(sessionId) is { Count: > 0 } told)
             return (BackgroundWork.Text(RunningWork.Label(told), told[0].Since.UtcDateTime, DateTime.UtcNow), string.Join("\n", told.Select(w => w.Name)));

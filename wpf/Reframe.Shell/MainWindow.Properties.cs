@@ -38,7 +38,8 @@ public partial class MainWindow
             if (launch.AddDirs is { Count: > 0 } dirs) rows.Add(("Added folders", string.Join("\n", dirs)));
             rows.Add(("Created", When(record.CreatedAt)));
             rows.Add(("Last active", When(record.LastActiveAt)));
-            rows.Add(("State", (Runs(record.Id) ? $"running ({StatusOf(record.Id)})" : record.Lifecycle) + (shell.PauseOf(record.Id) is { } pause ? $"\n{pause.Text}" : "")));
+            rows.Add(("State", (Runs(record.Id) ? $"running ({StatusOf(record.Id)})" : record.Lifecycle) + (shell.PauseOf(record.Id) is { } pause ? $"\n{pause.Text}" : "")
+                + (shell.WaitOf(record.Id) is { } wait ? $"\n{wait.Line(DateTimeOffset.Now)}" : "")));
         }
         else if (chat is not null && chat.Chat.LastActiveAt > 0) rows.Add(("Last active", When(chat.Chat.LastActiveAt)));
         if (sessionId is not null && Runs(sessionId) && shell.HostSessions.GetValueOrDefault(sessionId) is { } hosted)

@@ -37,6 +37,8 @@ sealed partial class ShellController
                 ["status"] = runs ? StatusOf(r.Id) : "ended",
                 // Since when the user's Pause holds it: what others send it waits until Continue.
                 ["paused"] = Pauses.Iso(r.PausedAt),
+                // What it waits for (monitor, or a one-time task of its own that is due soon): it goes on by itself then.
+                ["waitsFor"] = WaitOf(r.Id) is { } wait ? new JsonObject { ["text"] = wait.What, ["since"] = Waits.Iso(wait.Since) } : null,
                 // The API error its last turn ended in, until its next turn.
                 ["turnError"] = TurnFailureOf(r.Id)?.ToJson(),
                 ["lifecycle"] = r.Lifecycle,
