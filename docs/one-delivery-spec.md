@@ -44,6 +44,7 @@ Two apps that get the same change but are released separately are two deliveries
 - **D9** Service threads are owners like managers, each for itself: a manager's open delivery does not limit its service threads, nor theirs it.
 - **D10** Workers opened before this version have no delivery. They work on, and messages to them pass. They open none.
 - **D11** A record that cannot be read or written refuses nothing: the request goes on and its answer says that the delivery was not recorded.
+  Whether it can be written is looked at before a request is refused by it.
   One damaged line does not lose the others.
 - **D12** The text above every worker's brief also says: "Fix only what the task names. Report any other fault you find with file, line and how
   it fails, and leave it alone." The owner, 30 December 2026: "workers shouldn't have the power to misslead the manager, all potential issues

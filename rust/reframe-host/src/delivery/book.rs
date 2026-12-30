@@ -35,8 +35,15 @@ pub(super) struct Book {
 }
 
 impl Book {
+    /// The record to decide by: one that cannot be added to is an error too, as nothing may be refused by it.
+    pub fn open(profile: &Path, owner: &str) -> std::io::Result<Self> {
+        let book = Self::read(profile, owner)?;
+        writable(profile)?;
+        Ok(book)
+    }
+
     /// A missing record is an empty one.
-    pub fn read(profile: &Path, owner: &str) -> std::io::Result<Self> {
+    fn read(profile: &Path, owner: &str) -> std::io::Result<Self> {
         let bytes = match std::fs::read(profile.join(FILE)) {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             other => other?,
@@ -112,17 +119,21 @@ impl Book {
     }
 }
 
+fn writable(profile: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .append(true)
+        .open(profile.join(FILE))
+}
+
 /// Adds the events in one write (an appending write is not split by another host's), on a line of their own also after
 /// a line that was cut off.
 pub(super) fn append(profile: &Path, events: &[Value]) -> std::io::Result<()> {
     if events.is_empty() {
         return Ok(());
     }
-    let mut file = std::fs::OpenOptions::new()
-        .create(true)
-        .read(true)
-        .append(true)
-        .open(profile.join(FILE))?;
+    let mut file = writable(profile)?;
     let mut text = String::new();
     if file.seek(SeekFrom::End(0))? > 0 {
         let mut last = [0u8];

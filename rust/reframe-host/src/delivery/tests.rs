@@ -55,7 +55,7 @@ impl Profile {
     }
 
     fn book(&self, owner: &str) -> Vec<String> {
-        let book = Book::read(&self.0, owner).unwrap();
+        let book = Book::open(&self.0, owner).unwrap();
         book.open.iter().map(|open| open.name.clone()).collect()
     }
 
@@ -306,6 +306,41 @@ fn a_damaged_or_missing_record_locks_nobody_out() {
         ..Checked::default()
     };
     assert!(unwritten.record(NOW).contains("The delivery was not recorded"));
+}
+
+/// A record that can be read and not added to (#1032).
+#[test]
+fn a_record_that_cannot_be_added_to_refuses_nothing() {
+    let profile = Profile::new("readonly");
+    let brief = profile.0.join("brief.md");
+    std::fs::write(&brief, "Do it.").unwrap();
+    profile.open("m1", "1.0");
+    let asked = json!({ "delivers": "2.0", "previous": "parked: waits" });
+    profile.ask("m1", asked, &mut never).unwrap();
+    profile.threads(json!([
+        { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "1.0" },
+    ]));
+    let worker = json!({ "name": "B", "brief_file": brief.to_str().unwrap(), "provider": "claude", "reason": "owner", "delivers": "3.0" });
+    let message = json!({ "name": "First", "message": "Go on" });
+    // Healthy, both are refused.
+    assert!(profile.call("m1", "request_worker", worker.clone()).1);
+    assert!(profile.call("m1", "message_thread", message.clone()).1);
+
+    let file = profile.0.join("deliveries.jsonl");
+    let healthy = std::fs::metadata(&file).unwrap().permissions();
+    let mut readonly = healthy.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&file, readonly).unwrap();
+    let opened = profile.call("m1", "request_worker", worker);
+    let sent = profile.call("m1", "message_thread", message);
+    std::fs::set_permissions(&file, healthy).unwrap();
+    assert!(
+        !opened.1 && opened.0.contains("The delivery was not recorded"),
+        "{}",
+        opened.0
+    );
+    assert!(!sent.1 && sent.0.contains("delivery was not checked"), "{}", sent.0);
+    assert_eq!(profile.book("m1"), ["2.0"]);
 }
 
 #[test]

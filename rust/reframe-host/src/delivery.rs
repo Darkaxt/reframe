@@ -224,7 +224,7 @@ fn check(
             }
             checked.delivers = Some(name);
             checked.notes.push(format!(
-                "The delivery was not recorded: the record of deliveries could not be read ({e})."
+                "The delivery was not recorded: the record of deliveries cannot be read or written ({e})."
             ));
             return Ok(checked);
         }
@@ -302,7 +302,7 @@ fn opening(
     issue: ReadIssue<'_>,
 ) -> Result<Checked, String> {
     let folder = text(arguments, "folder").unwrap_or(field(me, "folder"));
-    let book = Book::read(caller.profile, caller.owner);
+    let book = Book::open(caller.profile, caller.owner);
     let readable = book.is_ok();
     let mut checked = check(caller, book, arguments, given, folder, issue)?;
     if let (true, Some(delivers)) = (readable, &checked.delivers) {
@@ -368,6 +368,17 @@ pub(crate) fn open_thread(
     match opening(&caller, me.unwrap_or(&Value::Null), name, arguments, given, &mut look) {
         Ok(checked) => go_on(&checked, caller.now_ms, post, open),
         Err(text) => refused(&text),
+    }
+}
+
+/// A message to a worker while the record cannot be used: it goes on, and the answer says so.
+fn unchecked(book: &std::io::Result<Book>) -> Checked {
+    let why = book.as_ref().err().map(ToString::to_string).unwrap_or_default();
+    Checked {
+        notes: vec![format!(
+            "The worker's delivery was not checked: the record of deliveries cannot be read or written ({why})."
+        )],
+        ..Checked::default()
     }
 }
 
@@ -466,7 +477,7 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
     if workers.is_empty() {
         return as_before("they are for a message to your own worker");
     }
-    let book = Book::read(profile, owner);
+    let book = Book::open(profile, owner);
     let empty = Book::default();
     let known = book.as_ref().unwrap_or(&empty);
     // One opened before there were deliveries has none, and works on.
@@ -496,6 +507,7 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
             match workers.iter().find(waits) {
                 Some((_, name)) => name.clone(),
                 None if given => workers[0].1.clone(),
+                None if book.is_err() => return Ok(unchecked(&book)),
                 None => return Ok(Checked::default()),
             }
         }
