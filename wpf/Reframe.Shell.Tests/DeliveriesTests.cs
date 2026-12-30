@@ -20,6 +20,11 @@ public class DeliveriesTests
         // Several lines of one request are one notification.
         var both = Deliveries.Notice(Asked("""[{ "kind": "ended", "delivery": "A", "for": "C", "line": "parked: waits" }, { "kind": "owner", "delivery": "C", "for": "B", "line": "owner: go" }]"""), "Docs");
         Assert.Equal(("Deliveries changed: Docs", "A has ended; work for C goes on.\nparked: waits\nC is open beside B.\nowner: go"), both);
+        // What was said without effect is shown as that, and does not name the change.
+        const string Unused = """{ "kind": "unused", "delivery": "", "for": "o/r#2", "line": "repair: 1.0 does not start" }""";
+        Assert.Equal(("No delivery changed: Docs", "Said for o/r#2, and not used:\nrepair: 1.0 does not start"), Deliveries.Notice(Asked($"[{Unused}]"), "Docs"));
+        var mixed = Deliveries.Notice(Asked($$"""[{ "kind": "ended", "delivery": "A", "for": "o/r#2", "line": "released: 1" }, {{Unused}}]"""), "Docs");
+        Assert.Equal(("Delivery ended: Docs", "A has ended; work for o/r#2 goes on.\nreleased: 1\nSaid for o/r#2, and not used:\nrepair: 1.0 does not start"), mixed);
         // The record could not be read.
         var unknown = Deliveries.Notice(Asked("""[{ "kind": "ended", "delivery": "", "for": "C", "line": "released: 2" }]"""), "Docs");
         Assert.Equal("C begins; the one before it is not known.\nreleased: 2", unknown!.Value.Body);

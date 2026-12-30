@@ -34,7 +34,7 @@ Two apps that get the same change but are released separately are two deliveries
   - `"repair: <the released version and what is broken in it>"`: the repair goes first. Until it has ended, new work for the older
     delivery is refused as in D2; the workers that it has go on.
 - **D6** The user is shown every line of `previous` and `beside`, once, as a notification that names the thread and both deliveries, and the
-  thread's click target is that thread. The worker's row says what it delivers, beside why its provider was chosen.
+  thread's click target is that thread. A line that turned out not to be needed is shown as not used. The worker's row says what it delivers, beside why its provider was chosen.
 - **D7** `open_thread` with reason `service` needs `delivers` and is checked the same way. With reason `owner` it is optional, and checked when given.
   A reviewer hands over no implementation: no check, `delivers` is not taken.
 - **D8** `message_thread` to a worker of the sender: a worker belongs to the delivery it was opened for. Once that has ended, or while a repair goes

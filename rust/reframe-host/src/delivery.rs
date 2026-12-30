@@ -251,6 +251,17 @@ fn check(
     }
 }
 
+/// The lines of a request whose words on deliveries do not count: the user is still shown them.
+fn not_used(arguments: &Value) -> Vec<Value> {
+    let delivers = text(arguments, "delivers").unwrap_or("");
+    let said = [text(arguments, "previous"), text(arguments, "beside")];
+    let lines = said.into_iter().flatten().flat_map(str::lines).map(str::trim);
+    lines
+        .filter(|line| !line.is_empty())
+        .map(|line| decide::unused(delivers, line))
+        .collect()
+}
+
 const NEEDED: &str = "Give delivers: the delivery this work is part of (a stage, a bug fix or a release), as \
                       owner/repo#number, #number, or a short release name where there is no GitHub repository.";
 
@@ -272,7 +283,10 @@ pub(crate) fn worker(
     };
     // A reviewer's workers help its review; one the user moved to the top level is a manager.
     if field(me, "role") == "reviewer" && !is_manager(me) {
-        return Ok(Checked::default());
+        return Ok(Checked {
+            lines: not_used(arguments),
+            ..Checked::default()
+        });
     }
     let given = text(arguments, "delivers").ok_or(NEEDED)?;
     opening(&caller, me, name, arguments, given, &mut look)
@@ -432,6 +446,7 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
         let note = format!("delivers, previous and beside were not used: {why}.");
         Ok(Checked {
             notes: if given { vec![note] } else { Vec::new() },
+            lines: not_used(arguments),
             ..Checked::default()
         })
     };

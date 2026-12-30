@@ -7,6 +7,7 @@ namespace Reframe.Shell.Core;
 public static class Deliveries
 {
     const string ToastPrefix = "delivery:";
+    const string NotUsed = "No delivery changed";
 
     public static string RowLine(string? delivers) => string.IsNullOrWhiteSpace(delivers) ? "" : $"Delivers: {delivers.Trim()}";
 
@@ -17,7 +18,10 @@ public static class Deliveries
         if (payload is not JsonObject o || o["deliveryLines"] is not JsonArray lines) return null;
         var told = lines.OfType<JsonObject>().Select(Told).Where(t => t.Body != "").ToList();
         if (told.Count == 0) return null;
-        return ($"{(told.Count == 1 ? told[0].Title : "Deliveries changed")}: {thread}", string.Join("\n", told.Select(t => t.Body)));
+        // What changed gives the title, not what was said without effect.
+        var changes = told.Where(t => t.Title != NotUsed).Select(t => t.Title).ToList();
+        var title = changes.Count == 0 ? NotUsed : changes.Count == 1 ? changes[0] : "Deliveries changed";
+        return ($"{title}: {thread}", string.Join("\n", told.Select(t => t.Body)));
     }
 
     static (string Title, string Body) Told(JsonObject line)
@@ -26,6 +30,7 @@ public static class Deliveries
         if (said == "") return ("", "");
         if (said.Length > 300) said = said[..300] + "…";
         var (delivery, other) = (Text(line["delivery"]), Text(line["for"]));
+        if (Text(line["kind"]) == "unused") return (NotUsed, $"Said{(other == "" ? "" : $" for {other}")}, and not used:\n{said}");
         // The record could not be read: which one was open is not known.
         if (delivery == "") return ("Next delivery", $"{other} begins; the one before it is not known.\n{said}");
         return Text(line["kind"]) switch

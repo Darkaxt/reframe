@@ -171,17 +171,28 @@ fn it_ends_with_its_issue_or_by_the_owners_word() {
         [json!({ "kind": "ended", "delivery": "o/r#1", "for": "o/r#2", "line": "released: 1.4.0" })]
     );
     assert_eq!(profile.book("m1"), ["o/r#2"]);
-    // A closed issue ends it without a word, and the user is told nothing.
+    // A closed issue ends it without a word, and there is nothing to tell the user.
     let checked = profile
         .ask("m1", json!({ "delivers": "o/r#3" }), &mut is_closed)
         .unwrap();
     assert!(checked.lines.is_empty());
     assert_eq!(profile.book("m1"), ["o/r#3"]);
-    // Nothing is in the way: a word that ends nothing is told, not refused.
+    // Nothing is in the way: a word that ends nothing is told as that, not refused.
     let asked = json!({ "delivers": "o/r#3", "previous": "parked: later", "beside": "owner: go" });
     let checked = profile.ask("m1", asked, &mut never).unwrap();
     assert_eq!(checked.notes.len(), 2, "{:?}", checked.notes);
-    assert!(checked.lines.is_empty() && checked.notes[0].contains("ended nothing"));
+    assert!(checked.notes[0].contains("ended nothing"));
+    let unused = |line: &str| json!({ "kind": "unused", "delivery": "", "for": "o/r#3", "line": line });
+    assert_eq!(checked.lines, [unused("parked: later"), unused("owner: go")]);
+    // Its issue was closed just before the exception was asked for (#1036), with one word that counts and one that does not.
+    let asked = json!({ "delivers": "o/r#4", "beside": "repair: 1.0 does not start" });
+    let checked = profile.ask("m1", asked, &mut is_closed).unwrap();
+    assert_eq!((checked.lines.len(), &checked.lines[0]["kind"]), (1, &json!("unused")));
+    let asked = json!({ "delivers": "o/r#5", "previous": "released: 4\no/r#8 parked: gone" });
+    let checked = profile.ask("m1", asked, &mut never).unwrap();
+    let kinds: Vec<&Value> = checked.lines.iter().map(|line| &line["kind"]).collect();
+    assert_eq!(kinds, ["ended", "unused"]);
+    assert_eq!(profile.book("m1"), ["o/r#5"]);
 }
 
 #[test]
@@ -410,6 +421,12 @@ fn a_message_gives_a_worker_no_work_for_a_delivery_that_has_ended() {
     }
     // A closing word, a worker from before, anyone else, and another thread's answer pass.
     passes("message_thread", "First", json!({ "expect_report": false }));
+    let posted = passes(
+        "message_thread",
+        "First",
+        json!({ "expect_report": false, "previous": "released: 7" }),
+    );
+    assert_eq!(posted["deliveryLines"][0]["kind"], "unused");
     passes("message_thread", "Before", json!({}));
     passes("message_thread", "Other", json!({}));
     let (text, _, _) = send("message_thread", "Before", json!({ "delivers": "3.0" }));

@@ -81,6 +81,11 @@ fn exception(beside: Option<&str>) -> Result<Option<String>, String> {
     }
 }
 
+/// What was said for a delivery (empty: not known) and changed nothing: the user is shown it as that.
+pub(super) fn unused(delivers: &str, line: &str) -> Value {
+    json!({ "kind": "unused", "delivery": "", "for": delivers, "line": line })
+}
+
 /// Whether `named` (also `#12` alone) is this delivery.
 fn names(named: &str, open: &Open) -> bool {
     let (named, id) = (key(named), key(&open.name));
@@ -124,6 +129,7 @@ pub(super) fn decide(
                 "previous (\"{}\") ended nothing: it names no other delivery that is open.",
                 word.text
             ));
+            pass.lines.push(unused(ask.delivers, &word.text));
             continue;
         };
         gone.push(key(&ends.name));
@@ -177,6 +183,7 @@ pub(super) fn decide(
         if left.is_empty() {
             pass.notes
                 .push("beside was not needed: no other delivery was in the way.".into());
+            pass.lines.push(unused(ask.delivers, &line));
         } else {
             let kind = if line.starts_with("repair") { "repair" } else { "owner" };
             let others = book.open.iter().map(|open| key(&open.name));
