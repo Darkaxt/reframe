@@ -1,16 +1,16 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "282f4a7e2a8ba4cb12909e95379f30b4a1672136",
-  "scope": "repair of watches, waits and scheduled tasks: their files are read and replaced with patience",
+  "sourceBase": "d6e52fdf16698d493406233dc9e6d8b35d1bedc5",
+  "scope": "Messages between threads: the sender is told after two minutes that its message waits and why; the log notes the screen; right words for a thread that ended",
   "inputHashes": [
     {
       "file": "docs/ptyhost-protocol.md",
       "sha256": "3fb9520383fd89137fee2afe3af1b0a741f362a7472586783d772940fe86a7da"
     },
     {
-      "file": "docs/releases/v0.11.0.270.md",
-      "sha256": "b0596d224d7c1930700d3f2761409bdc2c6abeebc5775c3e1e6c48ec07077fa5"
+      "file": "docs/releases/v0.11.0.271.md",
+      "sha256": "698bd2bc2737cfa9163bd8cdd6e5a0d829d2c9d46905ad7eef4be660ae2d9580"
     },
     {
       "file": "docs/wpf-cutover.md",
@@ -18,55 +18,59 @@
     },
     {
       "file": "package.json",
-      "sha256": "85f18c155f79bd51440430a75c76acbd6c5323aa1f2521863b74562fd44e55b3"
+      "sha256": "d65262ba95620e30d6f17acc384490857197c1e5fa1da3acb1c8cbfaece7a966"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ClientScreen.Log.cs",
+      "sha256": "047dc0662a2ec23d7db1f68fb6d2c3bf1593c4bc4076ee4e99781feb35a2d3b9"
+    },
+    {
+      "file": "wpf/Reframe.Shell.Core/ClientScreen.cs",
+      "sha256": "c22c15f8b44b92479feefc98b6efacca8de07da65babc21619c21baa09242afc"
     },
     {
       "file": "wpf/Reframe.Shell.Core/HeldMessages.cs",
-      "sha256": "1d711667968af42f33ed8fe371fb3507e5ac2577aaca4fbc18085454165c47ba"
+      "sha256": "6a081a8e925a7a4f5ccfed0d7d61d37cc7133e0c05f24359d1b80e62c2fccc87"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/ScheduledTasks.cs",
-      "sha256": "6192cbdb00937bf753f09aaa1dccae73b0bbf1097e5fc0ce804968179293df7b"
+      "file": "wpf/Reframe.Shell.Core/MessageWaits.cs",
+      "sha256": "717a71b03728778bcd0ceb6ee959744326046a7827c4a173178e1d6e86776bec"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/SharedFile.cs",
-      "sha256": "21257d32874db6434ae304e178c64f736f492eba3b9b006cb1fc9d9a2c91d03e"
+      "file": "wpf/Reframe.Shell.Core/PendingRun.cs",
+      "sha256": "bb2829dbb06945363ceb224636a1160df347bc49e707ed3455a916505dd50f7d"
     },
     {
-      "file": "wpf/Reframe.Shell.Core/Watches.cs",
-      "sha256": "b8fcef845038b59f8fec6230b90118c75d426f9ad56dd37231dd12b0b4b0d587"
+      "file": "wpf/Reframe.Shell.Core/PromptTyper.cs",
+      "sha256": "1c1fc60b74e46975dd9e2553b9acb2480347a7ade7b4a88742902a5270c161c7"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/SharedFileTests.cs",
-      "sha256": "9565366ae3c49a827ec785a387c4c4239de397a058d2447fa95a0b1648efdb50"
+      "file": "wpf/Reframe.Shell.Core/SendCheck.cs",
+      "sha256": "60baa6ae344ee4840f4813c66abb594603cfc25d80f13436697e3cf58f682aa0"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/WaitsTests.State.cs",
-      "sha256": "a163e2a660a50f197c8f9646f47d54baafcae8251e762a2b67495c8f32e7e5d6"
+      "file": "wpf/Reframe.Shell.Tests/MessageWaitsTests.cs",
+      "sha256": "b9344558f42191b6be9f4f79ba145a25e1f70252833f2f75066de5b34144945c"
     },
     {
-      "file": "wpf/Reframe.Shell.Tests/WaitsTests.cs",
-      "sha256": "3b1b23f6e245c4b3a1fe24c9d7bb199745162180c154847cfecc401bb75aad40"
+      "file": "wpf/Reframe.Shell.Tests/PromptTyperTests.Log.cs",
+      "sha256": "f833ef5cf7f2789c26dc4b43088276b20096f4e083185f4072de4afc95b64d0f"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.Chat.cs",
+      "sha256": "169e4aa9cb5d005ae282b121e9d6c8bab4ffa8fee28aceaf876d64bdccbbba7b"
+    },
+    {
+      "file": "wpf/Reframe.Shell/ShellController.PromptCheck.cs",
+      "sha256": "aae46d4b0ac7972578a238c3d9bf199384ed93de94fd4a9819fb6135a4dcd056"
     },
     {
       "file": "wpf/Reframe.Shell/ShellController.Tasks.cs",
-      "sha256": "93f003839dd4694e4023adde723627ace4c9adfe7f81606e672f6cc505a8ecd2"
+      "sha256": "0ad1b265f42252cbd06914ac4c8bec786d2ba92486154946c9af31bad3c5ee0b"
     },
     {
-      "file": "wpf/Reframe.Shell/ShellController.Unsure.cs",
-      "sha256": "84c21ed532d468f789d71e13241e1f7ab2846fdc47e2c5a955688c930fd08c73"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Waits.cs",
-      "sha256": "5feb82ca5e79cdceb7b619a854c5c180e0e7843d7c7e237f8127ffe8ba0df2af"
-    },
-    {
-      "file": "wpf/Reframe.Shell/ShellController.Watch.cs",
-      "sha256": "4c60740a274b626d4f9218086c8d4da75d0a5041375815905fa0b86ec82bbd97"
-    },
-    {
-      "file": "wpf/Reframe.Shell/TasksDialog.cs",
-      "sha256": "cde35ebe2acbe8baf5b47955af9054168f3cb1c79162569599cf49aabae63aa4"
+      "file": "wpf/Reframe.Shell/ShellController.Waiting.cs",
+      "sha256": "6d1752578e49c9b0c3e3a6b8e2d7fc02c5e113254295290ea18dccd728d65562"
     }
   ],
   "checksNotYetRun": [
