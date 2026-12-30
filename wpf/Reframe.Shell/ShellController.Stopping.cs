@@ -28,9 +28,6 @@ sealed partial class ShellController
         stopKept = true;
         var kept = 0;
         KeepCarriedWakeups();
-        // A wait's result that is only in memory between two tries is a run again, and kept as one.
-        foreach (var (key, (_, _, unsaved)) in undelivered)
-            if (unsaved is not null && !pendingRuns.ContainsKey(key.Id) && tasks.Find(t => WaitKey.Of(t) == key) is { } task) QueueWake(task, unsaved);
         foreach (var run in pendingRuns.Values.ToList())
             if (KeepSafely(run)) kept++;
         foreach (var message in directSends.Stop(AsKept))
@@ -89,25 +86,23 @@ sealed partial class ShellController
             return false;
         }
         var next = run.AtStop;
-        var unsaved = next is PendingRun.Stop.Given or PendingRun.Stop.LookedFor && run.Later is { } later && !TryKeepItems(run.Task, later) ? run.Later : null;
+        if (next is PendingRun.Stop.Given or PendingRun.Stop.LookedFor && run.Later is { } later) KeepItems(run.Task, later);
         switch (next)
         {
             case PendingRun.Stop.Given:
-                if (unsaved is not null) HoldItems(run, unsaved);
                 if (run.Committed) Finish(run, true, ChildHandoff.Stopped);
-                return unsaved is not null;
+                return false;
             // Whatever it is, it was typed in: only looked for, as the run it is.
             case PendingRun.Stop.LookedFor:
                 run.Unsure = AsKept(target, run.Unsure);
                 goto case PendingRun.Stop.Message;
             // A Continue stays one: its thread stays paused, and it goes in first at the next start.
             case PendingRun.Stop.Message:
-                Held.Add(turnErrors.Keep(run.Keep(DateTimeOffset.Now, unsaved), DateTimeOffset.Now));
+                Held.Add(turnErrors.Keep(run.Keep(DateTimeOffset.Now), DateTimeOffset.Now));
                 break;
             // Given again at the next start, as the watch's own run.
             case PendingRun.Stop.Items:
-                var items = run.Later is { } more ? Watches.Merge(run.WatchItems!, more) : run.WatchItems!;
-                if (!TryKeepItems(run.Task, items)) HoldItems(run, items);
+                KeepItems(run.Task, run.Later is { } more ? Watches.Merge(run.WatchItems!, more) : run.WatchItems!);
                 break;
             case PendingRun.Stop.DueAgain:
                 ScheduledTasks.WriteRuns(TasksDir, run.Task.Id, run.Before!);
@@ -125,26 +120,6 @@ sealed partial class ShellController
         long? revision = task.IsWait ? task.UpdatedAt : null;
         Watches.WriteState(TasksDir, task.Id, state with { Pending = Watches.Merge(state.PendingFor == revision ? state.Pending ?? [] : [], items), PendingFor = revision });
     }
-
-    /// <summary><see cref="KeepItems"/>; false when the watch's file cannot be read or written now, which stays as it is then.</summary>
-    static bool TryKeepItems(ScheduledTask task, List<string> items)
-    {
-        try
-        {
-            KeepItems(task, items);
-            return true;
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"{task.Id}: what it found cannot be saved with it now: {e.Message}");
-            return false;
-        }
-    }
-
-    /// <summary>At a stop there is no later try: items that cannot be saved with their watch are held with the messages, as its run
-    /// (<see cref="RestoreUnsureRuns"/> queues it again).</summary>
-    void HoldItems(PendingRun run, List<string> items) =>
-        Held.Add(new PendingRun(run.Task, DateTimeOffset.Now) { Order = run.Order, WatchItems = items }.Keep(DateTimeOffset.Now));
 
     /// <summary><see cref="KeepForNextStart"/>; a file that cannot be written leaves the run as it is and the stop goes on.</summary>
     bool KeepSafely(PendingRun run)

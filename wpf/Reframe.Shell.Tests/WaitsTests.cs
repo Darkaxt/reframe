@@ -6,7 +6,7 @@ namespace Reframe.Shell.Tests;
 
 /// <summary>Threads that wait for a GitHub run, checks or a gate job (docs/monitor-spec.md): what they are told, once, and what is shown meanwhile.</summary>
 [Collection("theme")]
-public partial class WaitsTests : IDisposable
+public class WaitsTests : IDisposable
 {
     const string Target = "github-run:o/r#7", What = "the GitHub run \"CI\" of o/r";
     const string Passed = "The GitHub run \"CI\" of o/r passed after 12 min: https://github.com/o/r/actions/runs/7";
