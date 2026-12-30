@@ -116,21 +116,50 @@ const PATIENCE: Duration = Duration::from_millis(if cfg!(test) { 400 } else { 4_
 /// After this a request holds nothing up any more: Reframe was stopped before it carried it out, and nothing changed.
 const HOLD: Duration = Duration::from_secs(60);
 
-/// The owner's record, once the shell has settled its last request: what it asks next depends on that.
-fn settled_book(profile: &Path, owner: &str) -> Result<std::io::Result<Book>, String> {
-    let last = pending().get(&(profile.to_path_buf(), owner.to_owned())).cloned();
+/// The shell is done with a request and could not write that down: it holds this event then (Deliveries.Settle).
+fn not_written(request: &str) -> bool {
+    reframe_conpty::event::exists(&format!("Local\\reframe-delivery-{request}"))
+}
+
+const NOT_WRITTEN: &str = "Reframe could not write down what became of your last request; this one was judged by the \
+                           deliveries recorded before it.";
+
+/// The owner's record, once the shell has settled its last request: what it asks next depends on that. With a warning
+/// when the shell could not record that request.
+fn settled_book(profile: &Path, owner: &str) -> Result<(std::io::Result<Book>, Option<&'static str>), String> {
+    let owned = (profile.to_path_buf(), owner.to_owned());
+    let last = pending().get(&owned).cloned();
     let last = last.filter(|(_, sent)| sent.elapsed() < HOLD);
     let begun = Instant::now();
     loop {
         let book = Book::open(profile, owner);
         match (&last, &book) {
-            (Some((id, _)), Ok(known)) if !known.settled.contains(id) => {}
-            _ => return Ok(book),
+            (Some((id, _)), Ok(known)) if !known.settled.contains(id) => {
+                if not_written(id) {
+                    pending().retain(|of, (last, _)| *of != owned || *last != *id);
+                    return Ok((book, Some(NOT_WRITTEN)));
+                }
+            }
+            _ => return Ok((book, None)),
         }
         if begun.elapsed() >= PATIENCE {
             return Err("Reframe is still carrying out your last request, which changes your deliveries. Ask again in a moment.".into());
         }
         std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// The result of a check with the warning beside it, whether it passes or not.
+fn warned(result: Result<Checked, String>, warning: Option<&str>) -> Result<Checked, String> {
+    let Some(warning) = warning else {
+        return result;
+    };
+    match result {
+        Ok(mut checked) => {
+            checked.notes.push(warning.into());
+            Ok(checked)
+        }
+        Err(text) => Err(format!("{text}\n{warning}")),
     }
 }
 
@@ -319,8 +348,8 @@ fn opening(
     issue: ReadIssue<'_>,
 ) -> Result<Checked, String> {
     let folder = text(arguments, "folder").unwrap_or(field(me, "folder"));
-    let book = settled_book(caller.profile, caller.owner)?;
-    check(caller, book, arguments, given, folder, issue)
+    let (book, warning) = settled_book(caller.profile, caller.owner)?;
+    warned(check(caller, book, arguments, given, folder, issue), warning)
 }
 
 fn refused(text: &str) -> Value {
@@ -461,28 +490,36 @@ pub(crate) fn message(
     }
 }
 
+/// Whether the message says something of deliveries.
+fn says(arguments: &Value) -> bool {
+    FIELDS.iter().any(|name| text(arguments, name).is_some())
+}
+
+/// A message that no delivery is looked at for: it passes, and what it says of them is not used.
+fn as_before(arguments: &Value, why: &str) -> Result<Checked, String> {
+    let note = format!("delivers, previous and beside were not used: {why}.");
+    Ok(Checked {
+        notes: if says(arguments) { vec![note] } else { Vec::new() },
+        lines: not_used(arguments),
+        ..Checked::default()
+    })
+}
+
+const FROM_BEFORE: &str = "this worker was opened before there were deliveries";
+
 fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue<'_>) -> Result<Checked, String> {
     let profile = tasks.dir.parent().unwrap_or(&tasks.dir);
     let owner = tasks.session_id.as_str();
-    let given = FIELDS.iter().any(|name| text(arguments, name).is_some());
-    let as_before = |why: &str| {
-        let note = format!("delivers, previous and beside were not used: {why}.");
-        Ok(Checked {
-            notes: if given { vec![note] } else { Vec::new() },
-            lines: not_used(arguments),
-            ..Checked::default()
-        })
-    };
     if arguments["expect_report"] == false {
-        return as_before("a message that needs no answer hands no work out");
+        return as_before(arguments, "a message that needs no answer hands no work out");
     }
     let Ok(threads) = read_threads(profile) else {
-        return as_before("Reframe's thread list could not be read");
+        return as_before(arguments, "Reframe's thread list could not be read");
     };
     let mut workers = reached(&threads, owner, arguments);
     workers.retain(|thread| field(thread, "role") == "worker" && mine(&threads, owner).any(|own| own == *thread));
     if workers.is_empty() {
-        return as_before("they are for a message to your own worker");
+        return as_before(arguments, "they are for a message to your own worker");
     }
     // One opened before there were deliveries has none, and works on. No change on its way gives it one (it is left out
     // below), so a message to only such ones waits for nothing.
@@ -490,16 +527,34 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
     let now = Book::open(profile, owner);
     let known = now.as_ref().unwrap_or(&empty);
     if workers.iter().all(|thread| delivery_of(thread, known).is_none()) {
-        return as_before("this worker was opened before there were deliveries");
+        return as_before(arguments, FROM_BEFORE);
     }
-    let book = settled_book(profile, owner).map_err(|text| format!("Not sent. {text}"))?;
+    let (book, warning) = settled_book(profile, owner).map_err(|text| format!("Not sent. {text}"))?;
+    let caller = Caller {
+        profile,
+        owner,
+        threads: &threads,
+        now_ms,
+    };
+    warned(for_workers(&caller, workers, book, arguments, issue), warning)
+}
+
+/// The check of a message to these workers of the caller.
+fn for_workers(
+    caller: &Caller<'_>,
+    workers: Vec<&Value>,
+    book: std::io::Result<Book>,
+    arguments: &Value,
+    issue: ReadIssue<'_>,
+) -> Result<Checked, String> {
+    let empty = Book::default();
     let known = book.as_ref().unwrap_or(&empty);
     let workers: Vec<(&Value, String)> = workers
         .into_iter()
         .filter_map(|thread| Some((thread, delivery_of(thread, known)?.to_owned())))
         .collect();
     let Some((first, _)) = workers.first() else {
-        return as_before("this worker was opened before there were deliveries");
+        return as_before(arguments, FROM_BEFORE);
     };
     let folder = field(first, "folder");
     let delivers = match text(arguments, "delivers") {
@@ -519,7 +574,7 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
             let waits = |(_, name): &&(&Value, String)| !known.repairs_before(&key(name)).is_empty();
             match workers.iter().find(waits) {
                 Some((_, name)) => name.clone(),
-                None if given => workers[0].1.clone(),
+                None if says(arguments) => workers[0].1.clone(),
                 None if book.is_err() => return Ok(unchecked(&book)),
                 None => return Ok(Checked::default()),
             }
@@ -529,14 +584,8 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
         .iter()
         .map(|(thread, name)| (field(thread, "id").into(), key(name)))
         .collect();
-    let caller = Caller {
-        profile,
-        owner,
-        threads: &threads,
-        now_ms,
-    };
     let readable = book.is_ok();
-    let mut checked = check(&caller, book, arguments, &delivers, folder, issue)
+    let mut checked = check(caller, book, arguments, &delivers, folder, issue)
         .map_err(|text| format!("Not sent. {text}\nA closing word goes with expect_report: false."))?;
     let name = checked.delivers.clone().unwrap_or_default();
     if readable {

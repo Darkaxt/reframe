@@ -539,6 +539,49 @@ fn a_request_waits_for_the_one_before_it() {
     assert_eq!(profile.book("m1"), ["A"]);
 }
 
+/// The shell was done with a request and could not write that down, while the record can still be opened (#1047).
+#[test]
+fn a_request_that_could_not_be_recorded_holds_nothing_up() {
+    let profile = Profile::new("not-written");
+    profile.open("m1", "A");
+    profile.threads(json!([
+        { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "A" },
+    ]));
+    // The shell's part: DeliveriesTests.cs.
+    let fail = |posted: &Value| {
+        let id = posted["deliveryRecord"]["request"].as_str().unwrap();
+        reframe_conpty::event::create(&format!("Local\\reframe-delivery-{id}")).unwrap()
+    };
+    let change = || {
+        let asked = worker_for(&profile, json!({ "delivers": "B", "previous": "released: 1" }));
+        profile.call_unsettled("m1", "request_worker", asked)
+    };
+    let message = || profile.call("m1", "message_thread", json!({ "name": "First", "message": "Go on" }));
+
+    let (_, error, posted) = change();
+    assert!(!error);
+    let _first = fail(&posted[0]);
+    let (text, error, _) = message();
+    assert!(!error && text.contains(NOT_WRITTEN), "{text}");
+    // Told once, and judged by the record as it is.
+    assert!(!message().0.contains(NOT_WRITTEN));
+    assert_eq!(profile.book("m1"), ["A"]);
+
+    // A newer request is waited for as ever, though the first one's failure is still known.
+    let (_, error, posted) = change();
+    assert!(!error);
+    let (text, error, _) = message();
+    assert!(error && text.contains("Ask again in a moment"), "{text}");
+    // It fails too: a request that is then refused says so as well.
+    let _second = fail(&posted[0]);
+    let asked = worker_for(&profile, json!({ "delivers": "C" }));
+    let (text, error, _) = profile.call("m1", "request_worker", asked);
+    assert!(
+        error && text.contains("A is open") && text.contains(NOT_WRITTEN),
+        "{text}"
+    );
+}
+
 /// A record that can be read and not added to (#1032).
 #[test]
 fn a_record_that_cannot_be_added_to_refuses_nothing() {

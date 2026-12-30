@@ -68,10 +68,23 @@ public class DeliveriesTests
         using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             Assert.True(Deliveries.Settle(asked, "m1", true, profile));
         Assert.Equal("{\"own\n" + Accepted + "\n", File.ReadAllText(file));
-        // One that cannot be written says so.
+        // One that cannot be written says so, and the host sees by the request's id that it is done (#1047), accepted or refused.
+        var id = Guid.NewGuid().ToString("N");
+        static bool Told(string request)
+        {
+            var there = EventWaitHandle.TryOpenExisting($@"Local\reframe-delivery-{request}", out var handle);
+            handle?.Dispose();
+            return there;
+        }
+        Assert.True(Deliveries.Settle(Request(id + "-0", Events), "m1", true, profile));
         File.SetAttributes(file, FileAttributes.ReadOnly);
-        Assert.Throws<UnauthorizedAccessException>(() => Deliveries.Settle(asked, "m1", true, profile));
+        foreach (var accepted in new[] { true, false })
+            Assert.Throws<UnauthorizedAccessException>(() => Deliveries.Settle(Request($"{id}-{accepted}", Events), "m1", accepted, profile));
         File.SetAttributes(file, FileAttributes.Normal);
+        // Another program holds it: the other way for it to fail.
+        using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            Assert.Throws<IOException>(() => Deliveries.Settle(Request(id + "-held", Events), "m1", true, profile));
+        Assert.Equal((true, true, true, false), (Told($"{id}-{true}"), Told($"{id}-{false}"), Told(id + "-held"), Told(id + "-0")));
         File.Delete(file);
         Directory.Delete(profile);
     }

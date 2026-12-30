@@ -55,12 +55,31 @@ public static class Deliveries
     public const string RecordFile = "deliveries.jsonl";
 
     /// <summary>Records what became of a request that changes deliveries (<c>deliveryRecord</c>: <c>{ owner, at, request, events }</c>), as
-    /// one line: its events once the thread is made or the message accepted, none when it was refused. Whether there was anything to record.</summary>
+    /// one line: its events once the thread is made or the message accepted, none when it was refused. Whether there was anything to record.
+    /// When it cannot be written, the host is told by <see cref="NotWritten"/> that the request is done with all the same.</summary>
     public static bool Settle(JsonNode? payload, string owner, bool accepted, string profile)
     {
         if (RecordOf(payload) is not { } record || Text(record["owner"]) != owner) return false;
         var line = record.DeepClone();
         if (!accepted) line["events"] = new JsonArray();
+        try
+        {
+            Append(line.ToJsonString(), profile);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            NotWritten.Add(new EventWaitHandle(false, EventResetMode.ManualReset, $@"Local\reframe-delivery-{Text(record["request"])}"));
+            throw;
+        }
+        return true;
+    }
+
+    /// <summary>One named event for each request that is done and could not be recorded, held while the shell runs: the host sees it by the
+    /// request's id (delivery.rs) and waits for that request no longer. It needs no disk.</summary>
+    static readonly System.Collections.Concurrent.ConcurrentBag<EventWaitHandle> NotWritten = [];
+
+    static void Append(string line, string profile)
+    {
         // The host opens it now and then to see whether it can be written.
         using var file = new FileStream(Path.Combine(profile, RecordFile), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite | FileShare.Delete);
         var cutOff = false;
@@ -70,8 +89,7 @@ public static class Deliveries
             cutOff = file.ReadByte() != '\n';
         }
         file.Seek(0, SeekOrigin.End);
-        file.Write(System.Text.Encoding.UTF8.GetBytes($"{(cutOff ? "\n" : "")}{line.ToJsonString()}\n"));
-        return true;
+        file.Write(System.Text.Encoding.UTF8.GetBytes($"{(cutOff ? "\n" : "")}{line}\n"));
     }
 
     /// <summary>A notification of its own: the thread's next one (done, waiting) does not replace it.</summary>

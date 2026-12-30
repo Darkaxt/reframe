@@ -27,6 +27,7 @@ Two apps that get the same change but are released separately are two deliveries
   before the thread is made, or whose message reaches no thread, neither opens nor ends one; a start that is not confirmed does. Nothing is
   recorded before the request is accepted. The next request of the same thread waits a few seconds for that; if it is still open then, the
   answer is to ask again in a moment. After a minute it holds nothing up: Reframe was stopped, and nothing has changed.
+  Nor does one that Reframe was done with and could not record (D11).
 - **D4** It ends when its issue is closed, which is looked up only when another one is asked for; or by the owner's word in that same
   request: `previous: "released: <version or commit>"` or `"parked: <reason>"`. One without a text after the colon is refused. With more than one
   delivery open (D5), `previous` takes one line for each, starting with its name: `"owner/repo#12 released: <version or commit>"`; a refusal
@@ -49,7 +50,8 @@ Two apps that get the same change but are released separately are two deliveries
 - **D9** Service threads are owners like managers, each for itself: a manager's open delivery does not limit its service threads, nor theirs it.
 - **D10** Workers opened before this version have no delivery. They work on, and messages to them pass, without the wait of D3. They open none.
 - **D11** A record that cannot be read or written refuses nothing: the request goes on and its answer says that the delivery was not recorded.
-  Whether it can be written is looked at before a request is refused by it. If writing it fails after that, the thread that asked is told.
+  Whether it can be written is looked at before a request is refused by it. If writing it fails after that, the thread that asked is told, and
+  the host too, by a named event of Windows that needs no disk: its next request is judged by the record as it is, with a warning.
   One damaged line does not lose the others.
 - **D12** The text above every worker's brief also says: "Fix only what the task names. Report any other fault you find with file, line and how
   it fails, and leave it alone." The owner, 30 December 2026: "workers shouldn't have the power to misslead the manager, all potential issues
