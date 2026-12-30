@@ -20,6 +20,24 @@ public static class CarriedWakeups
         }
     }
 
+    /// <summary>The wake-up is Reframe's from before its thread's client is ended, so that a stop at any moment of the replacement keeps it (#1027).</summary>
+    /// <returns>One carried for the thread already, for <see cref="Replaced"/>.</returns>
+    public static Wakeup? Replacing(IDictionary<string, Wakeup> all, string id, Wakeup? wake)
+    {
+        all.TryGetValue(id, out var earlier);
+        if (wake is not null) all[id] = wake;
+        return earlier;
+    }
+
+    /// <summary>The replacement ended. The wake-up stays when the thread runs again, and when Reframe stops, whose next start finds out; else it is as it
+    /// was before. A newer one is left alone.</summary>
+    public static void Replaced(IDictionary<string, Wakeup> all, string id, Wakeup? wake, Wakeup? earlier, bool runs, bool stops)
+    {
+        if (wake is null || runs || stops || !all.TryGetValue(id, out var now) || now != wake) return;
+        if (earlier is null) all.Remove(id);
+        else all[id] = earlier;
+    }
+
     public static void Save(string file, IReadOnlyDictionary<string, Wakeup> wakeups)
     {
         if (wakeups.Count == 0)

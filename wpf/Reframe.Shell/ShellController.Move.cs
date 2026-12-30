@@ -62,6 +62,8 @@ sealed partial class ShellController
         }
         var wake = WakeupOf(id);
         if (running) clientMoving.Add(id);
+        var earlier = running ? CarriedWakeups.Replacing(carriedWakeups, id, wake) : null;
+        var again = false;
         try
         {
             if (running && HostSessions.TryGetValue(id, out var hosted))
@@ -97,12 +99,10 @@ sealed partial class ShellController
                 Save();
                 Trace.WriteLine($"move: {id} moved from {from} to {folder}");
             }
-            var again = false;
             if (running && window is not null)
             {
                 target.Lifecycle = "open";
                 again = await StartedAgainAsync(id, window.Id);
-                if (again && wake is not null) carriedWakeups[id] = wake;
             }
             SessionChanged(id);
             if (failure is not null) return $"not moved: {failure}; it {(!running ? "stays" : again ? "runs" : "did not start again, and Resume starts it")} where it was";
@@ -112,6 +112,8 @@ sealed partial class ShellController
         }
         finally
         {
+            // Also where its client did not exit: it goes on there with its own wake-up.
+            if (running) CarriedWakeups.Replaced(carriedWakeups, id, wake, earlier, again, Quitting);
             clientMoving.Remove(id);
             SessionChanged(id);
         }

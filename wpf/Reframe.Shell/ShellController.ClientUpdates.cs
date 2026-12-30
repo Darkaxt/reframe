@@ -227,6 +227,8 @@ sealed partial class ShellController
         if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is not { } window) return false;
         var wake = WakeupOf(id);
         clientMoving.Add(id);
+        var earlier = CarriedWakeups.Replacing(carriedWakeups, id, wake);
+        var again = false;
         try
         {
             HostSessions.Remove(id);
@@ -243,12 +245,9 @@ sealed partial class ShellController
                 Trace.WriteLine($"{log}: {id} did not start again on {onto}: {startErrors.GetValueOrDefault(id) ?? "unknown"}");
                 return false;
             }
+            again = true;
             Trace.WriteLine($"{log}: {id} runs on {onto}");
-            if (wake is not null)
-            {
-                carriedWakeups[id] = wake;
-                Trace.WriteLine($"{log}: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
-            }
+            if (wake is not null) Trace.WriteLine($"{log}: {id}: its wake-up at {wake.At.ToLocalTime():HH:mm:ss} carried over; Reframe delivers it");
             return true;
         }
         catch (Exception e)
@@ -258,6 +257,7 @@ sealed partial class ShellController
         }
         finally
         {
+            CarriedWakeups.Replaced(carriedWakeups, id, wake, earlier, again, Quitting);
             clientMoving.Remove(id);
             SessionChanged(id);
         }
@@ -294,6 +294,8 @@ sealed partial class ShellController
     {
         foreach (var (id, wake) in carriedWakeups.ToList())
         {
+            // Its client is being replaced: neither given nor dropped before that has ended.
+            if (clientMoving.Contains(id)) continue;
             if (!State.Sessions.TryGetValue(id, out var record))
             {
                 carriedWakeups.Remove(id);
@@ -309,8 +311,8 @@ sealed partial class ShellController
         try
         {
             var last = await System.Threading.Tasks.Task.Run(() => FindTranscript(claudeSessionId) is { } file ? Wakeups.LastEntryAt(file) : null);
-            // Kept for the next start with the others.
-            if (Quitting) return;
+            // Kept for the next start with the others, or until its client is replaced.
+            if (Quitting || clientMoving.Contains(id) || carriedWakeups.GetValueOrDefault(id) != wake) return;
             carriedWakeups.Remove(id);
             if (last is { } at && at >= wake.At - TimeSpan.FromSeconds(5))
             {

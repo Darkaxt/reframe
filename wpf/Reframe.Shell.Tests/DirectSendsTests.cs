@@ -110,6 +110,55 @@ public class DirectSendsTests
         }
     }
 
+    /// <summary>Reframe stops at any moment after a thread's old client was told to end, and nothing was carried for it before (#1027).</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void A_stop_while_a_client_is_replaced_keeps_its_wake_up(bool runs)
+    {
+        var folder = Directory.CreateTempSubdirectory("reframe-wakeups-").FullName;
+        try
+        {
+            var file = Path.Combine(folder, CarriedWakeups.FileName);
+            var wake = new Wakeup(Now, "a build", "Look at the build.");
+            var all = CarriedWakeups.Load(file);
+            Assert.Empty(all);
+            var earlier = CarriedWakeups.Replacing(all, "a", wake);
+            // The stop comes before the new client is known to run; the replacement ends after that, however it does.
+            CarriedWakeups.Save(file, all);
+            Assert.Equal(wake, Assert.Single(CarriedWakeups.Load(file)).Value);
+            CarriedWakeups.Replaced(all, "a", wake, earlier, runs, stops: true);
+            CarriedWakeups.Save(file, all);
+            Assert.Equal(wake, Assert.Single(CarriedWakeups.Load(file)).Value);
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
+    [Fact]
+    public void A_replacement_that_failed_leaves_what_was_carried_before()
+    {
+        Wakeup wake = new(Now, null, "Look."), older = new(Now.AddHours(-1), null, "Earlier."), newer = new(Now.AddHours(1), null, "Later.");
+        Dictionary<string, Wakeup> After(Wakeup? before, Wakeup? its, bool runs, Wakeup? meanwhile = null)
+        {
+            var all = new Dictionary<string, Wakeup>();
+            if (before is not null) all["a"] = before;
+            var earlier = CarriedWakeups.Replacing(all, "a", its);
+            if (meanwhile is not null) all["a"] = meanwhile;
+            CarriedWakeups.Replaced(all, "a", its, earlier, runs, stops: false);
+            return all;
+        }
+        Assert.Empty(After(null, wake, runs: false));
+        Assert.Equal(wake, After(null, wake, runs: true)["a"]);
+        Assert.Equal(older, After(older, wake, runs: false)["a"]);
+        Assert.Equal(wake, After(older, wake, runs: true)["a"]);
+        // It had none of its own, or a newer one came meanwhile.
+        Assert.Equal(older, After(older, null, runs: false)["a"]);
+        Assert.Equal(newer, After(null, wake, runs: false, meanwhile: newer)["a"]);
+    }
+
     /// <summary>The user's keys are not known to the next start: they end the record as it is kept.</summary>
     [Fact]
     public void A_stop_asks_what_of_the_record_still_holds()
