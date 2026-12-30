@@ -205,11 +205,25 @@ fn the_user_can_ask_for_two_and_each_then_ends_by_name() {
         let asked = json!({ "delivers": "o/r#3", "previous": previous });
         let text = profile.ask("m1", asked, &mut still_open).unwrap_err();
         assert!(
-            text.contains("a line for each") || text.contains("o/r#2 is open"),
+            text.contains("o/r#1 is open") && text.contains("o/r#2 is open"),
             "{text}"
         );
         assert_eq!(profile.book("m1").len(), 2);
     }
+    // The retry a refusal gives after a partial previous works as it stands, also while GitHub does not answer (#1034).
+    let copy = Profile::new("two-retry");
+    std::fs::copy(profile.0.join("deliveries.jsonl"), copy.0.join("deliveries.jsonl")).unwrap();
+    let asked = json!({ "delivers": "o/r#3", "previous": "#1 released: 1" });
+    let text = copy.ask("m1", asked, &mut no_answer).unwrap_err();
+    let retry: Vec<String> = text
+        .lines()
+        .filter(|line| line.starts_with("  o/r#"))
+        .map(|line| line.replace("<version or commit>", "2"))
+        .collect();
+    assert_eq!(retry, ["  o/r#1 released: 1", "  o/r#2 released: 2"], "{text}");
+    let asked = json!({ "delivers": "o/r#3", "previous": retry.join("\n") });
+    copy.ask("m1", asked, &mut never).unwrap();
+    assert_eq!(copy.book("m1"), ["o/r#3"]);
     let asked = json!({ "delivers": "o/r#3", "previous": "#1 released: 1\no/r#2 parked: waits for a part" });
     let checked = profile.ask("m1", asked, &mut never).unwrap();
     assert_eq!(checked.lines.len(), 2);

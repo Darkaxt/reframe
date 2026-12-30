@@ -1,6 +1,8 @@
 //! Whether an owner may hand out work for a delivery now: decided from its record, the request and the state of the
 //! issues in the way.
 
+use std::collections::HashMap;
+
 use serde_json::{json, Value};
 
 use super::book::{key, Book, Open};
@@ -109,6 +111,7 @@ pub(super) fn decide(
     };
     let mut pass = Pass::default();
     let mut gone: Vec<String> = Vec::new();
+    let mut said_of: HashMap<String, &str> = HashMap::new();
     for word in &words {
         let mut others = book.open.iter().filter(|open| key(&open.name) != wanted);
         let ends = match &word.named {
@@ -124,6 +127,7 @@ pub(super) fn decide(
             continue;
         };
         gone.push(key(&ends.name));
+        said_of.insert(key(&ends.name), &word.text);
         pass.events
             .push(json!({ "event": "ended", "delivery": ends.name, "word": word.text }));
         pass.lines
@@ -131,7 +135,7 @@ pub(super) fn decide(
     }
     let mut closed = Vec::new();
     let mut left: Vec<(&Open, Option<Result<Look, String>>)> = Vec::new();
-    for open in in_way {
+    for &open in &in_way {
         let id = key(&open.name);
         if gone.contains(&id) {
             continue;
@@ -145,9 +149,19 @@ pub(super) fn decide(
         }
     }
     if beside.is_none() && !left.is_empty() {
-        let mut text = refusal(ask.delivers, is_open, &left, workers, now_ms);
+        // All that is still open, also what previous would have ended: a refused request ends nothing.
+        let still: Vec<Still> = in_way
+            .iter()
+            .filter_map(|&open| {
+                let said = said_of.get(&key(&open.name)).copied();
+                let at = left.iter().position(|(other, _)| other.name == open.name);
+                let look = at.and_then(|at| left[at].1.as_ref());
+                (said.is_some() || at.is_some()).then_some(Still { open, said, look })
+            })
+            .collect();
+        let mut text = refusal(ask.delivers, is_open, &still, workers, now_ms);
         if !words.is_empty() {
-            text.push_str("\nNothing of previous was recorded: it has to end all that is named above, in one request.");
+            text.push_str("\nNothing of this request's previous was recorded.");
         }
         return Err(Refused { events: closed, text });
     }
@@ -214,19 +228,20 @@ fn criteria(left: &[String]) -> String {
     format!(" Left in its issue:{}{more}", shown.collect::<String>())
 }
 
-fn refusal(
-    delivers: &str,
-    waits: bool,
-    left: &[(&Open, Option<Result<Look, String>>)],
-    workers: &dyn Fn(&str) -> String,
-    now_ms: i64,
-) -> String {
+/// A delivery that is still open after a refusal: what previous said of it, and its issue where it was read.
+struct Still<'a> {
+    open: &'a Open,
+    said: Option<&'a str>,
+    look: Option<&'a Result<Look, String>>,
+}
+
+fn refusal(delivers: &str, waits: bool, left: &[Still<'_>], workers: &dyn Fn(&str) -> String, now_ms: i64) -> String {
     let mut text = if waits {
         format!("A repair goes first; until it has ended there is no new work for {delivers}.")
     } else {
         format!("One delivery at a time: {delivers} waits until your open one has ended.")
     };
-    for (open, look) in left {
+    for Still { open, look, .. } in left {
         text.push_str(&format!(
             "\n{} is open since {}. {}",
             open.name,
@@ -239,17 +254,26 @@ fn refusal(
             None => {}
         }
     }
-    let first = &left[0].0.name;
+    let names: Vec<String> = left.iter().map(|still| format!("\"{}\"", still.open.name)).collect();
+    let names = names.join(" or ");
     let ended = if left.len() == 1 {
-        "previous: \"released: <version or commit>\" or \"parked: <reason>\"".to_owned()
+        "If it has ended, ask again with previous: \"released: <version or commit>\" or \"parked: <reason>\"; the user \
+         is shown it."
+            .to_owned()
     } else {
+        let line = |still: &Still<'_>| {
+            let said = still.said.unwrap_or("released: <version or commit>");
+            format!("\n  {} {said}", still.open.name)
+        };
         format!(
-            "previous with a line for each: \"{first} released: <version or commit>\" or \"{first} parked: <reason>\""
+            "If all of them have ended, ask again with these lines in previous (\"parked: <reason>\" for one that is put \
+             aside); the user is shown them:{}",
+            left.iter().map(line).collect::<String>()
         )
     };
     text.push_str(&format!(
         "\nIf this work is a part of it (a part, a test, an audit fix, also one with an issue of its own), ask again with \
-         delivers: \"{first}\".\nIf it has ended, ask again with {ended}; the user is shown it.\nOnly if the user asked \
+         delivers: {names}.\n{ended}\nOnly if the user asked \
          for both: beside: \"owner: <his words>\". If something already released is broken: beside: \"repair: <the \
          version and what is broken in it>\"."
     ));
