@@ -560,7 +560,7 @@ pub(super) fn clip_columns(text: &str, max_cols: usize) -> String {
                     width = width.saturating_sub(char_display_width(last));
                 }
             }
-            if width + 1 <= max_cols {
+            if width < max_cols {
                 out.push('…');
             }
             return out;

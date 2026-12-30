@@ -102,18 +102,11 @@ fn tab_inserts_and_escape_dismisses_without_cancelling() {
 #[test]
 fn stale_or_disconnected_selection_is_rejected_on_insert() {
     let mut editor = Editor::default();
-    let mut state = "ready";
-    let mut query_fn = |_: &str| {
-        if state == "ready" {
-            ready_response(sample_items())
-        } else {
-            json!({"kind":"mcp_prepared","state":"changed","items":[],"text":"The prepared MCP resource list changed. /mcp prepare lists it again."})
-        }
-    };
-    type_str(&mut editor, "@doc", &mut query_fn);
+    let mut ready = |_: &str| ready_response(sample_items());
+    let mut changed = |_: &str| json!({"kind":"mcp_prepared","state":"changed","items":[],"text":"The prepared MCP resource list changed. /mcp prepare lists it again."});
+    type_str(&mut editor, "@doc", &mut ready);
     assert!(editor.menu.is_some());
-    state = "changed";
-    assert_eq!(editor.handle_key(Key::Enter, &mut query_fn), Action::Continue);
+    assert_eq!(editor.handle_key(Key::Enter, &mut changed), Action::Continue);
     assert_eq!(editor.buf, "@doc");
     assert!(editor.notice.as_deref().unwrap_or_default().contains("changed"));
 }
