@@ -961,7 +961,7 @@ fn list_tool() -> Value {
         "name": "list_threads",
         "description": "The threads Reframe has, as JSON: for each its name (as Reframe shows it), id (also its client's \
             REFRAME_SESSION environment variable), provider and model, conversationId (the Claude session or agy \
-            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), turnError (the error its last turn ended in), folder, and for a Gemini \
+            conversation), effort (null: the provider's default), pid of its client while it runs, status (idle, busy, waiting, ended), turnError (the error its last turn ended in), paused (since when the user has it paused, or null), folder, and for a Gemini \
             thread its hookFolder (where its agy runs). Read from the file Reframe keeps, threads.json in its profile, \
             which tools outside Reframe can read too. message_thread, read_thread and close_thread also take an id or \
             conversationId as the name.",

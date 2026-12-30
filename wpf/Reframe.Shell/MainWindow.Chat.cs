@@ -108,6 +108,9 @@ public partial class MainWindow
             WrapCode = () => state.Preferences.WrapCode,
             Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
             WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.StatusOf, shell.BackgroundWorkOf),
+            PausedBelow = () => Core.WorkingThreads.PausedBelow(sessionId, state.Sessions),
+            Pause = () => shell.PauseOf(sessionId),
+            Continue = () => shell.ContinueThread(sessionId),
             RunningWork = () => shell.RunningWorkOf(sessionId),
             ShowThread = id =>
             {

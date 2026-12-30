@@ -239,6 +239,7 @@ sealed partial class ShellController
         // left unsent stay theirs.
         RestoreUnsentDrafts();
         HoldBrokenSends();
+        SchedulePauses();
         // The wake-ups they wait on: the host's statuses came before their records were known.
         foreach (var id in HostStatus.Keys.ToList()) WakeupStatusChanged(id);
         await ConfigureOverviewAsync(services, connection);

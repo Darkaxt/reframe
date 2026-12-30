@@ -5,7 +5,7 @@ using System.Windows.Media;
 namespace Reframe.Shell;
 
 /// <summary>A tile's header (.tile-header: 30px, 0 4px padding, 6px gaps). Where space is short its parts get theirs in this
-/// order: the buttons, the stage's state, count and a piece of its name, the thread's title, and only then the notice, the
+/// order: the buttons and the pause, the stage's state, count and a piece of its name, the thread's title, and only then the notice, the
 /// meters, the client, the model, the background work and the folder.</summary>
 public sealed class TileHeader : DockPanel
 {
@@ -22,6 +22,8 @@ public sealed class TileHeader : DockPanel
 
     public StatusDot Dot { get; }
     public TextBlock Title { get; }
+    /// <summary>What is shown of the thread's pause, before the buttons: it has its place as they have.</summary>
+    public TextBlock Pause { get; }
     public StageMark Stage { get; }
 
     public TileHeader(string provider, string title, string status, StageMark stage)
@@ -43,6 +45,8 @@ public sealed class TileHeader : DockPanel
             Foreground = B(provider switch { "anthropic" => "providerAnthropicBrush", "gemini" => "providerGeminiBrush", _ => "providerChatgptBrush" }),
         }, 6);
         Left(Title, 6);
+        Pause = new TextBlock { Style = S("Text12"), Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        Left(Pause, 8);
         buttons = Children.Count;
         Left(stage, 6);
         extras = Children.Count;
@@ -105,10 +109,11 @@ public sealed class TileHeader : DockPanel
             var title = constraint.Width * 0.4;
             var staged = Stage.Visibility == Visibility.Visible;
             grip.Visibility = staged && constraint.Width < GripFrom ? Visibility.Collapsed : Visibility.Visible;
-            if (staged)
+            Pause.MaxWidth = Math.Max(72, constraint.Width * 0.3);
+            if (staged) Stage.FitTo(constraint.Width);
+            if (staged || Pause.Visibility == Visibility.Visible)
             {
-                Stage.FitTo(constraint.Width);
-                var rest = constraint.Width - Title.Margin.Left - Stage.Needs();
+                var rest = constraint.Width - Title.Margin.Left - (staged ? Stage.Needs() : 0);
                 for (var n = 0; n < buttons; n++)
                 {
                     if (Children[n] == Title) continue;

@@ -35,6 +35,8 @@ sealed partial class ShellController
                 ["conversationId"] = string.IsNullOrEmpty(r.ClaudeSessionId) ? null : r.ClaudeSessionId,
                 ["pid"] = runs && r.Pid is { } pid ? JsonValue.Create((long)pid) : null,
                 ["status"] = runs ? StatusOf(r.Id) : "ended",
+                // Since when the user's Pause holds it: what others send it waits until Continue.
+                ["paused"] = Pauses.Iso(r.PausedAt),
                 // The API error its last turn ended in, until its next turn.
                 ["turnError"] = TurnFailureOf(r.Id)?.ToJson(),
                 ["lifecycle"] = r.Lifecycle,

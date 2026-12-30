@@ -22,6 +22,7 @@ sealed partial class MainWindow
         panel.Children.Add(new Border { Width = 1, Height = 16, Background = B("borderBrush"), Margin = new Thickness(4, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
         panel.Children.Add(GlyphButton("E769", "Pause threads", "Pause the running threads: those at work are asked to reach a safe pause point, and messages and task runs for them wait until Continue", () => _ = SendBroadcastAsync(Broadcast.Pause)));
         panel.Children.Add(GlyphButton("E768", "Continue threads", "Tell the paused threads to continue; the messages and task runs that waited for them follow", () => _ = SendBroadcastAsync(Broadcast.Continue)));
+        panel.Children.Add(pauseCount);
         panel.Children.Add(GlyphButton("E74D", "Clean up old files", "Ask running threads to delete their old and superseded files first", () => _ = SendBroadcastAsync(Broadcast.Cleanup)));
         panel.Children.Add(GlyphButton("E724", "Message threads", "Send a message of your own to running threads", () => _ = SendBroadcastAsync(Broadcast.Custom)));
         var scope = new Button { Style = S("ToolbarIcon"), Width = double.NaN, Padding = new Thickness(6, 0, 6, 0), Margin = new Thickness(2, 0, 0, 0) };

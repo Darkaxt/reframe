@@ -51,6 +51,36 @@ public static class WorkingThreads
         Func<string, string> statusOf,
         Func<string, (string Label, DateTime Since)?>? backgroundOf = null)
     {
+        var result = new List<WorkingThread>();
+        foreach (var (id, parentName) in Below(rootId, sessions))
+        {
+            var record = sessions[id];
+            var status = statusOf(id);
+            if (!IsAtWork(status, record.PausedAt)) continue;
+            var bg = status == "background" ? backgroundOf?.Invoke(id) : null;
+            result.Add(new WorkingThread(
+                id,
+                StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd),
+                parentName,
+                status,
+                record.Launch.Provider,
+                record.LastActiveAt,
+                record.ClaudeSessionId,
+                bg?.Label,
+                bg?.Since));
+        }
+        return result
+            .OrderBy(t => t.Status == "waiting" ? 0 : 1)
+            .ToList();
+    }
+
+    /// <summary>How many of the threads below <paramref name="rootId"/> are paused: those <see cref="Select"/> leaves out for it.</summary>
+    public static int PausedBelow(string rootId, IReadOnlyDictionary<string, SessionRecord> sessions) =>
+        sessions.Values.Any(s => s.PausedAt is not null) ? Below(rootId, sessions).Count(t => sessions[t.Id].PausedAt is not null) : 0;
+
+    /// <summary>The threads below <paramref name="rootId"/> in the order shown, each with the name of the one it is under when that is not the root.</summary>
+    static List<(string Id, string? ParentName)> Below(string rootId, IReadOnlyDictionary<string, SessionRecord> sessions)
+    {
         if (!sessions.ContainsKey(rootId)) return [];
         var parents = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var (id, record) in sessions)
@@ -72,27 +102,12 @@ public static class WorkingThreads
                 var cmp = sessions[b].LastActiveAt.CompareTo(sessions[a].LastActiveAt);
                 return cmp != 0 ? cmp : string.CompareOrdinal(a, b);
             });
-        var result = new List<WorkingThread>();
+        var result = new List<(string, string?)>();
         var visited = new HashSet<string>(StringComparer.Ordinal) { rootId };
         void Visit(string id, string? parentName)
         {
-            var record = sessions[id];
-            var label = StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd);
-            var status = statusOf(id);
-            if (IsAtWork(status, record.PausedAt))
-            {
-                var bg = status == "background" ? backgroundOf?.Invoke(id) : null;
-                result.Add(new WorkingThread(
-                    id,
-                    label,
-                    parentName,
-                    status,
-                    record.Launch.Provider,
-                    record.LastActiveAt,
-                    record.ClaudeSessionId,
-                    bg?.Label,
-                    bg?.Since));
-            }
+            result.Add((id, parentName));
+            var label = StateValues.SessionLabel(sessions[id].Name, sessions[id].ClaudeName, sessions[id].Cwd);
             if (children.TryGetValue(id, out var kids))
                 foreach (var childId in kids)
                     if (visited.Add(childId)) Visit(childId, label);
@@ -100,9 +115,7 @@ public static class WorkingThreads
         if (children.TryGetValue(rootId, out var direct))
             foreach (var childId in direct)
                 if (visited.Add(childId)) Visit(childId, null);
-        return result
-            .OrderBy(t => t.Status == "waiting" ? 0 : 1)
-            .ToList();
+        return result;
     }
 
     public static (IReadOnlyList<WorkingThread> Shown, int Hidden) Visible(IReadOnlyList<WorkingThread> threads, bool showAll)
@@ -156,7 +169,8 @@ public static class WorkingThreads
         _ => "Running",
     };
 
-    public static string Summary(IReadOnlyList<WorkingThread> threads, IReadOnlyList<RunningWork>? running = null)
+    /// <param name="paused">How many threads below it are paused, and so not among <paramref name="threads"/>.</param>
+    public static string Summary(IReadOnlyList<WorkingThread> threads, IReadOnlyList<RunningWork>? running = null, int paused = 0)
     {
         var parts = new List<string>();
         if (threads.Count > 0)
@@ -176,7 +190,8 @@ public static class WorkingThreads
             if (agents > 0) parts.Add(agents == 1 ? "1 agent" : $"{agents} agents");
             if (other > 0) parts.Add(other == 1 ? "1 task" : $"{other} tasks");
         }
-        return string.Join(", ", parts);
+        var atWork = string.Join(", ", parts);
+        return paused == 0 ? atWork : atWork.Length == 0 ? $"{paused} paused" : $"{atWork} · {paused} paused";
     }
 
     public static string AccessibleName(RunningWork work, string? duration, string? until)

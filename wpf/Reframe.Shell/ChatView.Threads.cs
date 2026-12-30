@@ -115,8 +115,9 @@ sealed partial class ChatView
     {
         var list = thread.WorkingThreads();
         var running = thread.RunningWork();
+        var paused = thread.PausedBelow();
         TrimCaches(list, running);
-        if (list.Count == 0 && running.Count == 0)
+        if (list.Count == 0 && running.Count == 0 && paused == 0)
         {
             workingThreads.Visibility = Visibility.Collapsed;
             workingThreads.Child = null;
@@ -132,7 +133,7 @@ sealed partial class ChatView
             ? ((IReadOnlyList<WorkingThread>)[], (IReadOnlyList<RunningWork>)[], 0)
             : WorkingThreads.VisibleCombined(list, running, threadsExpanded);
         var now = DateTimeOffset.Now;
-        var summary = WorkingThreads.Summary(list, running);
+        var summary = WorkingThreads.Summary(list, running, paused);
         // Times and live output text are updated in place so ticking clocks and growing logs never rebuild the strip.
         var sigParts = new List<string> { folded ? "1" : "0", threadsExpanded ? "1" : "0", summary };
         foreach (var item in shownThreads)

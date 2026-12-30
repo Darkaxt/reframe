@@ -393,18 +393,6 @@ sealed partial class ShellController
         TaskLog($"wake: held for ended {message.TargetId} from {message.AskerId}");
     }
 
-    void SaveHeld()
-    {
-        try
-        {
-            HeldMessages.Save(HeldFile, Held);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"held messages not saved: {e.Message}");
-        }
-    }
-
     /// <summary>At each tick: the held messages of threads that run now (and those kept with wake, whatever their thread)
     /// become their wake-ups; those held longer than LongMessages.KeepFor are dropped, their senders told.</summary>
     void DeliverHeld(DateTimeOffset now)
@@ -694,6 +682,8 @@ sealed partial class ShellController
             return;
         }
         pendingRuns.Remove(task.Id);
+        // A Continue that could not be typed in leaves its thread paused.
+        if (run.Continues) PauseChanged(task.TargetThreadId);
         if (run.Wake is not null)
         {
             TaskLog($"{task.Id}: {result}");

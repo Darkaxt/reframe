@@ -172,6 +172,7 @@ sealed partial class ShellController
         const string Result = "typed in, but it is not known whether it arrived";
         var task = run.Task;
         pendingRuns.Remove(task.Id);
+        if (run.Continues) PauseChanged(task.TargetThreadId);
         TaskLog($"{task.Id}: {Result}");
         toasts?.Show(task.TargetThreadId, $"Did it arrive? {task.Name}", "A message was typed in, but the thread did not show that it took it. Look in its conversation.");
         if (run.AskerId is { Length: > 0 } asker && Runs(asker)) _ = TypeIntoAsync(asker, UnsureDelivery.NotKnown(task.Name));

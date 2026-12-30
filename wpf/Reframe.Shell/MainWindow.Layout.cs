@@ -26,6 +26,8 @@ sealed class TileView
     public required TextBlock Label { get; init; }
     /// <summary>What a background thread runs ("Background: python x.py · 14 min"), after the title; hidden otherwise.</summary>
     public required TextBlock Background { get; init; }
+    /// <summary>"⏸ Paused since 04:13", after the title; hidden otherwise.</summary>
+    public required TextBlock Pause { get; init; }
     public required TextBlock Cwd { get; init; }
     /// <summary>The model and reasoning effort after the title (a pill holding a TextBlock); hidden when unknown.</summary>
     public required Border Model { get; init; }
@@ -444,11 +446,12 @@ public partial class MainWindow
         Panel.SetZIndex(ring, 1);
         var view = new TileView
         {
-            SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Cwd = cwdText,
+            SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Pause = header.Pause, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, SignIn = signInButton, Control = control, Terminal = terminal, Behaviour = behaviour,
             SetChat = setChat, Chat = chat, Model = model, Client = client, Stage = stage,
         };
         ShowBackground(background, dot, sessionId);
+        ShowPause(view);
         ShowModel(model, sessionId);
         ShowClient(client, sessionId);
         // Files (and images from a browser) dropped on the tile are typed in as their paths, as in reframe.
@@ -566,10 +569,10 @@ public partial class MainWindow
         {
             view.Dot.Status = StatusOf(sessionId);
             ShowBackground(view.Background, view.Dot, sessionId);
+            ShowPause(view);
             view.Chat?.Invoke()?.StatusChanged();
         }
-        foreach (var dot in dockItems.Children.OfType<FrameworkElement>().Where(d => d.Tag as string == sessionId))
-            if (dot is Border { Child: StackPanel panel } && panel.Children[0] is StatusDot s) s.Status = StatusOf(sessionId);
+        UpdateDockItems(sessionId);
     }
 
     /// <summary>The session's model and effort in its tile header: what it reported last, else its launch choice.</summary>
@@ -783,7 +786,6 @@ public partial class MainWindow
     /// puts them back where they were.</summary>
     void UpdateDockStrip(WindowState win)
     {
-        string[] urgency = ["waiting", "error", "busy", "starting", "background", "scheduled", "idle", "ended"];
         var entries = win.ActiveProject is { } project
             ? win.Dock.Where(e => LayoutActions.DockSessions(e).Any(id =>
                 state.Sessions.GetValueOrDefault(id)?.Cwd is { } cwd && Workspaces.WorkspaceKey(cwd) == project)).ToList()
@@ -794,21 +796,18 @@ public partial class MainWindow
             Border item;
             if (entry is DockGroup g)
             {
-                var statuses = Layout.Leaves(g.Node).Select(StatusOf).ToList();
-                var status = urgency.FirstOrDefault(statuses.Contains) ?? "ended";
                 var color = new SolidColorBrush((Color)ColorConverter.ConvertFromString(g.Node.Color));
-                item = DockItem($"Show group {g.Node.Name} again ({statuses.Count})", status, g.Node.Name, statuses.Count, color);
-                item.Tag = g.Node.Id;
+                item = DockItem(g.Node.Name, Layout.Leaves(g.Node).Count, color);
                 item.MouseLeftButtonUp += (_, _) => Act(new LayoutAction.GroupExpand(g.Node.Id));
             }
             else
             {
                 var id = ((DockTile)entry).SessionId;
-                var label = LabelOf(id);
-                item = DockItem($"Show {label} again", StatusOf(id), label, null, null);
-                item.Tag = id;
+                item = DockItem(LabelOf(id), null, null);
                 item.MouseLeftButtonUp += (_, _) => Act(new LayoutAction.TileExpand(id));
             }
+            item.Tag = entry;
+            ShowDockItem(item);
             dockItems.Children.Add(item);
         }
         dockStrip.Visibility = dockItems.Children.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -816,10 +815,10 @@ public partial class MainWindow
 
     /// <summary>.dock-item: 8px 0 padding, border, surface-2, radius 6; the status dot and the label written bottom to
     /// top, 6px apart; a group's in its colour with a 3px left edge and its count.</summary>
-    Border DockItem(string tooltip, string status, string label, int? count, Brush? groupColor)
+    Border DockItem(string label, int? count, Brush? groupColor)
     {
         var panel = new StackPanel();
-        panel.Children.Add(new StatusDot { Status = status, HorizontalAlignment = HorizontalAlignment.Center });
+        panel.Children.Add(new StatusDot { HorizontalAlignment = HorizontalAlignment.Center });
         panel.Children.Add(new Unbounded
         {
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -835,9 +834,8 @@ public partial class MainWindow
         {
             Margin = new Thickness(0, 0, 0, 4), Padding = new Thickness(0, 8, 0, 8), CornerRadius = new CornerRadius(6),
             BorderBrush = groupColor ?? B("borderBrush"), BorderThickness = groupColor is null ? new Thickness(1) : new Thickness(3, 1, 1, 1),
-            Background = B("surface-2Brush"), Child = panel, Cursor = Cursors.Hand, ToolTip = tooltip,
+            Background = B("surface-2Brush"), Child = panel, Cursor = Cursors.Hand,
         };
-        AutomationProperties.SetName(item, tooltip);
         if (groupColor is null)
         {
             item.MouseEnter += (_, _) => item.BorderBrush = B("border-strongBrush");

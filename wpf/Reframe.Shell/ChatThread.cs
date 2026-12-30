@@ -44,6 +44,12 @@ sealed class ChatThread
     public Func<ChatWidth> Width { get; init; } = () => ChatWidth.Comfortable;
     /// <summary>Descendant threads currently at work, in display order.</summary>
     public Func<IReadOnlyList<WorkingThread>> WorkingThreads { get; init; } = () => [];
+    /// <summary>How many of the threads below it are paused.</summary>
+    public Func<int> PausedBelow { get; init; } = () => 0;
+    /// <summary>What is shown of its own pause.</summary>
+    public Func<PauseDisplay?> Pause { get; init; } = () => null;
+    /// <summary>Does for it what the top bar's Continue does. False when nothing can be sent now.</summary>
+    public Func<bool> Continue { get; init; } = () => false;
     /// <summary>What this thread itself keeps running (shells, monitors, helper agents).</summary>
     public Func<IReadOnlyList<RunningWork>> RunningWork { get; init; } = () => [];
     /// <summary>Shows a thread as a click in the sidebar does (in this window or the one that already has it).</summary>
