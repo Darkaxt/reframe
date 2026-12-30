@@ -28,7 +28,8 @@ One pure function in the core gives a thread's pause display from what is record
   task runs for it wait until it continues. What you send yourself continues it.", and a button "Continue" that does for this thread what the top bar's
   button does. The strip of threads at work says how many of the threads below are paused (`· 3 paused`), as they drop out of it.
 - **P3 Top bar.** Beside the Pause and Continue buttons, only while there is something to say: `31 paused`, `31 paused · 4 still at work` while some are pausing,
-  `12 of 31 continued` while Continue is being typed in, `31 continued` for 2 minutes after the last. The tooltip lists the names by state. It counts all threads, whatever
+  `12 of 31 continued` while Continue is being typed in, `31 continued` for 2 minutes after the last. The tooltip lists the names by state. Where the whole text
+  has no room it is a sign and the number, the whole text in the tooltip. It counts all threads, whatever
   "All" or "This" says, and in every window. It is worked out from the threads' states, so it is right after a restart too; only the counts of a Continue in progress are lost by one.
 - **P4 Every end of a pause** changes all places at once: Continue, the user's own prompt (no "Resumed" then, as he sees his own prompt), a new Pause while Continue waits (back to
   Paused), an ended thread (it stays paused until Continue, and shows it), a restart of Reframe.
@@ -46,7 +47,8 @@ One pure function in the core gives a thread's pause display from what is record
 | Chat view: card, strip of threads at work | P2 |
 | Top bar of every window | P3 |
 | `list_threads`, `threads.json` | P5 |
-| Overview and Stages pages, tray menu, thread pickers | wherever they show a thread's status today, the same icon or word; the implementer lists each with what was done |
+| Properties of a thread | its state names the pause too |
+| Overview and Stages pages, tray menu, thread pickers | Not applicable: they show names or counts, no thread's status |
 | Notifications | Not applicable: he pressed the button himself, and every thread at once would flood him |
 | Message and Clean up buttons | Not applicable: they change no state |
 
@@ -54,7 +56,7 @@ One pure function in the core gives a thread's pause display from what is record
 
 - The function: each state, the day in the text, the 2 minutes, and which one wins; the counts of the top bar.
 - The shell: each end of a pause in P4 changes what is shown.
-- CI's pictures of a row, tile, chat card and top bar in every state, in the light and the dark theme, looked at before the audit.
+- CI's pictures of a row, tile, chat card and top bar in every state, looked at before the audit (Reframe has one theme, the dark one).
 - In the installed version: one Pause and one Continue of a disposable thread with the scope "This".
 
 **Review focus:** a state that stays shown after the pause has ended; a paused thread that asks something; Continue that waits for a long time; the row's height and the sidebar's
