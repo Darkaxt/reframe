@@ -342,7 +342,7 @@ public class PausesTests
             WpfThread.Yield();
             root.UpdateLayout();
         }
-        /// The text shown, or "marks" when the buttons say it.
+        // The text shown, or "marks" when the buttons say it.
         string Form()
         {
             var counts = shell.PauseCounts()!;

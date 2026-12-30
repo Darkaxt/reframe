@@ -696,7 +696,7 @@ fn wake(arguments: &Value, resume: bool, post: &mut dyn FnMut(&[u8]) -> bool) ->
     text_result(
         false,
         &format!(
-            "Reframe was asked to give the thread \"{name}\" your message. A running thread gets it now; {} If no \
+            "Reframe was asked to give the thread \"{name}\" your message. A running thread gets it now (a paused one when it continues); {} If no \
              thread has that name, a message tells you; if several have it, those you work with get it, else all of them, unless provider says \
              which.",
             if resume {
