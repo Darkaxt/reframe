@@ -264,4 +264,43 @@ public class ScheduledTasksTests
             if (Directory.Exists(dir)) Directory.Delete(dir, true);
         }
     }
+
+    [Fact]
+    public void Changes_the_folder_only_while_nobody_else_does()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"reframe-tasks-{Guid.NewGuid():N}");
+        var dir = Path.Combine(root, "tasks");
+        try
+        {
+            Dictionary<string, object> Chosen(string prompt) => new() { ["name"] = "Report", ["prompt"] = prompt, ["rrule"] = "FREQ=DAILY" };
+            var theirs = ScheduledTasks.NewTask(dir, "s2", Chosen("Theirs."), 1);
+            var codex = new ScheduledTasks.CodexCandidate(ScheduledTasks.FromFields(theirs)!, "x", "s3");
+            // A host is between its choice of an id and its save: the shell waits, and takes the next one.
+            var held = TasksLock.Hold(dir);
+            var made = Task.Run(() => (string)ScheduledTasks.Create(dir, "s1", Chosen("Mine."), 2)["id"]);
+            Directory.CreateDirectory(Path.Combine(dir, "report"));
+            File.WriteAllText(Path.Combine(dir, "report", ScheduledTasks.FileName), ScheduledTasks.WriteToml(theirs));
+            held.Dispose();
+            Assert.Equal("report-2", made.GetAwaiter().GetResult());
+            Assert.Equal("report-3", ScheduledTasks.Import(dir, codex, 3));
+            var task = ScheduledTasks.Read(dir, "report")!;
+            Assert.Equal("Theirs.", task.Prompt);
+            // While it stays taken nothing is written or deleted.
+            using (TasksLock.Hold(dir))
+                foreach (var change in new Action[]
+                {
+                    () => ScheduledTasks.Create(dir, "s1", Chosen("More."), 4),
+                    () => ScheduledTasks.Import(dir, codex, 4),
+                    () => ScheduledTasks.Update(dir, task, new Dictionary<string, object> { ["status"] = "PAUSED" }, 4),
+                    () => ScheduledTasks.Delete(dir, "report"),
+                })
+                    Assert.ThrowsAny<IOException>(change);
+            Assert.Equal(["report", "report-2", "report-3"], ScheduledTasks.Load(dir).Select(t => t.Id).Order());
+            Assert.True(ScheduledTasks.Read(dir, "report")!.Active);
+        }
+        finally
+        {
+            if (Directory.Exists(root)) Directory.Delete(root, true);
+        }
+    }
 }

@@ -184,14 +184,14 @@ sealed partial class ShellController
         undelivered.Remove(WaitKey.Of(task));
         try
         {
-            if (ScheduledTasks.Read(TasksDir, task.Id) is not { } now || now.UpdatedAt == task.UpdatedAt) ScheduledTasks.Delete(TasksDir, task.Id);
+            ScheduledTasks.Delete(TasksDir, WaitKey.Of(task));
             over.Remove(task.Id);
             TaskLog($"{task.Id}: the wait is over: {why}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            over[task.Id] = task;
-            TaskLog($"{task.Id}: the wait is over ({why}), not deleted yet: {e.Message}");
+            // Tried again at each tick, and told once.
+            if (over.TryAdd(task.Id, task)) TaskLog($"{task.Id}: the wait is over ({why}), not deleted yet: {e.Message}");
         }
         ReloadTasks();
     }

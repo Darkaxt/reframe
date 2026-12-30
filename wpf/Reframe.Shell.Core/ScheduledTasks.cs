@@ -217,6 +217,35 @@ public static partial class ScheduledTasks
     /// <summary>Saves a task's fields (written beside, then moved over the old file).</summary>
     public static void Save(string dir, IReadOnlyDictionary<string, object> fields)
     {
+        using var held = TasksLock.Hold(dir);
+        Write(dir, fields);
+    }
+
+    /// <summary>Makes a task with <see cref="NewTask"/>, under an id that is free, and returns its fields.</summary>
+    public static Dictionary<string, object> Create(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now)
+    {
+        using var held = TasksLock.Hold(dir);
+        var fields = NewTask(dir, threadId, chosen, now);
+        Write(dir, fields);
+        return fields;
+    }
+
+    /// <summary>Brings a Codex task over (<see cref="Imported"/>) and returns its id. Its schedule goes on from now: what Codex missed does not run
+    /// here at once.</summary>
+    public static string Import(string dir, CodexCandidate candidate, long now)
+    {
+        using var held = TasksLock.Hold(dir);
+        var taken = Directory.Exists(dir) ? Directory.EnumerateDirectories(dir).Select(d => Path.GetFileName(d)) : [];
+        var fields = Imported(candidate, taken.ToHashSet(StringComparer.OrdinalIgnoreCase), now);
+        Write(dir, fields);
+        var id = (string)fields["id"];
+        WriteRuns(dir, id, new TaskRuns(now, 0, "imported from Codex", null));
+        return id;
+    }
+
+    /// <summary>Under the lock.</summary>
+    static void Write(string dir, IReadOnlyDictionary<string, object> fields)
+    {
         var folder = Path.Combine(dir, (string)fields["id"]);
         Directory.CreateDirectory(folder);
         var temp = Path.Combine(folder, FileName + ".tmp");
@@ -224,21 +253,54 @@ public static partial class ScheduledTasks
         File.Move(temp, Path.Combine(folder, FileName), true);
     }
 
-    /// <summary>The task changed: some fields replaced and updated_at now.</summary>
+    /// <summary>The task as it is on the disk now, for whoever changes or deletes it under the lock; null only when its file is not there. One that
+    /// cannot be read is an <see cref="IOException"/>.</summary>
+    static ScheduledTask? Current(string dir, string id)
+    {
+        string text;
+        try
+        {
+            text = File.ReadAllText(Path.Combine(dir, id, FileName));
+        }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException)
+        {
+            return null;
+        }
+        return ParseToml(text) is { } fields && FromFields(fields) is { } task ? task : throw new IOException($"the file of the task {id} cannot be read");
+    }
+
+    /// <summary>The task changed: some fields replaced, of what its file holds by now, and updated_at now.</summary>
     public static void Update(string dir, ScheduledTask task, IReadOnlyDictionary<string, object> changes, long now)
     {
-        var fields = new Dictionary<string, object>(task.Fields);
+        using var held = TasksLock.Hold(dir);
+        var fields = new Dictionary<string, object>((Current(dir, task.Id) ?? throw new IOException("the task was deleted meanwhile")).Fields);
         // An empty list or text for watch or watch_source removes it.
         foreach (var (k, v) in changes)
             if (k is "watch" or "watch_source" or "model" or "effort" && v is IReadOnlyList<string> { Count: 0 } or string { Length: 0 }) fields.Remove(k);
             else fields[k] = v;
         fields["updated_at"] = now;
-        Save(dir, fields);
+        Write(dir, fields);
     }
 
     public static void Delete(string dir, string id)
     {
         if (!ValidId(id)) return;
+        using var held = TasksLock.Hold(dir);
+        Remove(dir, id);
+    }
+
+    /// <summary>Deletes a wait as it was set up then: one that was set up again stays, and so does one whose file cannot be read, which is an
+    /// <see cref="IOException"/>.</summary>
+    public static void Delete(string dir, WaitKey wait)
+    {
+        if (!ValidId(wait.Id)) return;
+        using var held = TasksLock.Hold(dir);
+        if (Current(dir, wait.Id) is not { } now || now.UpdatedAt == wait.Revision) Remove(dir, wait.Id);
+    }
+
+    /// <summary>Under the lock.</summary>
+    static void Remove(string dir, string id)
+    {
         var folder = Path.Combine(dir, id);
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
     }

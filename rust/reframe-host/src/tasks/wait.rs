@@ -7,8 +7,7 @@ use std::path::PathBuf;
 
 use serde_json::{json, Value};
 
-use super::reserve::save_new;
-use super::{check_prompt, load, now_ms, save, Field, Fields, Tasks};
+use super::{check_prompt, load, now_ms, reserve, Field, Fields, Tasks};
 
 mod look;
 use look::{look, Look, Problem, State};
@@ -188,8 +187,7 @@ fn call_with(tasks: &Tasks, arguments: &Value, run: look::Run<'_>) -> Result<Str
     })?;
     if seen.state == State::Ended {
         // An earlier wait of this thread for it would tell the same again; the shell drops what it has queued for it.
-        let left = own(tasks, &target.to_string()).and_then(|(folder, _)| std::fs::remove_dir_all(folder).err());
-        let left = left.map_or(String::new(), |e| {
+        let left = drop_own(tasks, &target.to_string()).err().map_or(String::new(), |e| {
             format!("\nYour earlier wait for it could not be deleted ({e}), so you may be told this once more.")
         });
         return Ok(format!(
@@ -215,11 +213,21 @@ fn own(tasks: &Tasks, target: &str) -> Option<(PathBuf, Fields)> {
     })
 }
 
+/// Deletes it, as it is once nobody else changes the tasks: its folder may be another task's by then.
+fn drop_own(tasks: &Tasks, target: &str) -> std::io::Result<()> {
+    if own(tasks, target).is_none() {
+        return Ok(());
+    }
+    let _held = reserve::hold(&tasks.dir)?;
+    own(tasks, target).map_or(Ok(()), |(folder, _)| std::fs::remove_dir_all(folder))
+}
+
 /// Saves the wait. One of this thread for the same target is changed, not doubled. Its id with `updated_at` tells the
 /// shell which setting up a result belongs to (WaitKey), so that time is always a later one.
 fn keep(tasks: &Tasks, target: &Target, seen: &Look, then: &str, tell_after: i64) -> std::io::Result<String> {
     let target = target.to_string();
     let name = format!("Waiting for {}", seen.what);
+    let _held = reserve::hold(&tasks.dir)?;
     let had = own(tasks, &target);
     let now = match had.as_ref().and_then(|(_, fields)| fields.get("updated_at")) {
         Some(Field::Int(before)) => now_ms().max(before + 1),
@@ -249,9 +257,9 @@ fn keep(tasks: &Tasks, target: &Target, seen: &Look, then: &str, tell_after: i64
     fields.insert("tell_after".into(), Field::Int(tell_after));
     fields.insert("updated_at".into(), Field::Int(now));
     let Some(folder) = folder else {
-        return save_new(&tasks.dir, &name, fields);
+        return reserve::add(&tasks.dir, &name, fields);
     };
-    save(&folder, &fields)?;
+    reserve::save(&folder, &fields)?;
     Ok(fields.get("id").and_then(Field::text).unwrap_or_default().to_owned())
 }
 

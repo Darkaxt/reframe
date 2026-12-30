@@ -262,14 +262,6 @@ pub(crate) fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
-fn save(dir: &Path, fields: &Fields) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let file = dir.join(FILE);
-    let temp = dir.join(format!("{FILE}.tmp"));
-    std::fs::write(&temp, write(fields))?;
-    std::fs::rename(&temp, &file)
-}
-
 fn load(dir: &Path) -> Option<Fields> {
     parse(&std::fs::read_to_string(dir.join(FILE)).ok()?)
 }
@@ -549,6 +541,7 @@ impl Tasks {
                     return Err("Give the task's id (list_tasks shows it).".into());
                 };
                 let dir = self.dir.join(id);
+                let _held = reserve::hold(&self.dir).map_err(|e| e.to_string())?;
                 let Some(mut fields) = load(&dir) else {
                     return Err(format!("There is no task {id}."));
                 };
@@ -664,7 +657,7 @@ impl Tasks {
                     return Err("A task without a watch needs a prompt.".into());
                 }
                 fields.insert("updated_at".into(), Field::Int(now_ms()));
-                save(&dir, &fields).map_err(|e| e.to_string())?;
+                reserve::save(&dir, &fields).map_err(|e| e.to_string())?;
                 Ok(format!("Updated the task {id}."))
             }
             _ => Err("Unknown tool.".into()),

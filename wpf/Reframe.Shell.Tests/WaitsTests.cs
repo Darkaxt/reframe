@@ -365,6 +365,53 @@ public class WaitsTests : IDisposable
     });
 
     [Fact]
+    public void AWaitSetUpAgainWhileItsEndIsBeingDeletedStays() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"));
+        var again = Fields("w", "a", "Merge it.");
+        again["updated_at"] = Now.AddSeconds(30).ToUnixTimeMilliseconds();
+        var shell = Shell(() => Ended);
+        shell.TickWaits(Now);
+        var run = Assert.Single(shell.RunsFor("a"));
+        // A host changes the wait: it has the lock before the shell wants to delete it, and saves before it lets go.
+        var held = TasksLock.Hold(ShellController.TasksDir);
+        var host = Task.Run(() =>
+        {
+            File.WriteAllText(Path.Combine(ShellController.TasksDir, "w", ScheduledTasks.FileName), ScheduledTasks.WriteToml(again));
+            held.Dispose();
+        });
+        shell.Finish(run, true, "delivered");
+        host.Wait();
+        shell.TickWaits(Now.AddSeconds(20));
+        Assert.Equal("Merge it.", ScheduledTasks.Read(ShellController.TasksDir, "w")!.Prompt);
+    });
+
+    [Fact]
+    public void AWaitThatCannotBeDeletedYetIsNotToldAgain() => WpfThread.Run(() =>
+    {
+        var file = Path.Combine(ShellController.TasksDir, "w", ScheduledTasks.FileName);
+        foreach (var taken in new[] { true, false })
+        {
+            Save(Fields("w", "a"));
+            var shell = Shell(() => Ended);
+            shell.TickWaits(Now);
+            var run = Assert.Single(shell.RunsFor("a"));
+            // The lock stays taken, or the file cannot be read: neither lets it be deleted.
+            var saved = File.ReadAllText(file);
+            var held = taken ? TasksLock.Hold(ShellController.TasksDir) : null;
+            if (!taken) File.WriteAllText(file, "no task");
+            shell.Finish(run, true, "delivered");
+            Assert.Equal(taken ? saved : "no task", File.ReadAllText(file));
+            Assert.Null(shell.WaitOf("a"));
+            held?.Dispose();
+            File.WriteAllText(file, saved);
+            shell.TickWaits(Now.AddMinutes(5));
+            Assert.False(Kept("w"));
+            Assert.Empty(shell.RunsFor("a"));
+        }
+    });
+
+    [Fact]
     public void ANoteThatItGoesOnIsDroppedWithItsWait() => WpfThread.Run(() =>
     {
         const string Other = "from another thread";

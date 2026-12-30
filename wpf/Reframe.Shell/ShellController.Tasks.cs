@@ -815,8 +815,7 @@ sealed partial class ShellController
     {
         try
         {
-            var fields = ScheduledTasks.NewTask(TasksDir, threadId, chosen, DateTimeOffset.Now.ToUnixTimeMilliseconds());
-            ScheduledTasks.Save(TasksDir, fields);
+            var fields = ScheduledTasks.Create(TasksDir, threadId, chosen, DateTimeOffset.Now.ToUnixTimeMilliseconds());
             TaskLog($"{fields["id"]}: made for {threadId} in the tasks panel");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
@@ -863,17 +862,12 @@ sealed partial class ShellController
 
     public void ImportCodexTasks(IEnumerable<ScheduledTasks.CodexCandidate> chosen)
     {
-        var taken = tasks.Select(t => t.Id).ToHashSet();
         foreach (var candidate in chosen)
         {
-            var fields = ScheduledTasks.Imported(candidate, taken, DateTimeOffset.Now.ToUnixTimeMilliseconds());
-            taken.Add((string)fields["id"]);
             try
             {
-                ScheduledTasks.Save(TasksDir, fields);
-                // The schedule goes on from now: what Codex missed does not run here at once.
-                ScheduledTasks.WriteRuns(TasksDir, (string)fields["id"], new TaskRuns(DateTimeOffset.Now.ToUnixTimeMilliseconds(), 0, "imported from Codex", null));
-                TaskLog($"imported codex task {candidate.Task.Id} as {fields["id"]} for {candidate.SessionId}");
+                var id = ScheduledTasks.Import(TasksDir, candidate, DateTimeOffset.Now.ToUnixTimeMilliseconds());
+                TaskLog($"imported codex task {candidate.Task.Id} as {id} for {candidate.SessionId}");
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
