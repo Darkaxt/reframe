@@ -68,7 +68,7 @@ sealed partial class ShellController
         {
             runThreadsDeleted[id] = DateTimeOffset.Now;
             runThreadsKept.Remove(id);
-            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id, endedBy: "reframe");
+            if (State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, id)) is { } window) EndSession(window.Id, id);
             TaskLog($"deleting {id}: its scheduled run is over");
             if (State.Sessions.TryGetValue(id, out var run) && run.Launch.Provider != "gemini" && WslPaths.Parse(run.Cwd, WslShare) is null) folders[id] = run.Cwd;
         }

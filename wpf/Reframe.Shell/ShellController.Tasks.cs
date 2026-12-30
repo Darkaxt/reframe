@@ -389,7 +389,7 @@ sealed partial class ShellController
                 _ = TypeIntoAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
         }
         var runs = new List<PendingRun>();
-        foreach (var targetId in Held.Where(m => m.Wake || m.Continues || m.UnsureSince is not null || m.EndedBy is not null || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
+        foreach (var targetId in Held.Where(m => m.Wake || m.Continues || m.UnsureSince is not null || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
             foreach (var message in HeldMessages.TakeFor(Held, targetId))
             {
                 changed = true;
@@ -495,7 +495,6 @@ sealed partial class ShellController
                 if (run.Unsure is { } unsure) await SettleAsync(record, unsure);
                 return;
             }
-            if (CameBack(run)) return;
             // Paused from the top bar: it waits, not resumed nor typed into, until Continue (no time limit meanwhile).
             // Continue itself goes on, and takes what waited with it.
             if (record.PausedAt is not null && !run.Continues)
@@ -562,7 +561,7 @@ sealed partial class ShellController
             }
             if (run.ResumedAt is { } resumed)
             {
-                if (DateTimeOffset.Now - resumed > ResumeLimit) Finish(run, false, "its thread did not start again");
+                if (DateTimeOffset.Now - resumed > ResumeLimit) Finish(run, false, "its thread ended, or did not start");
                 return;
             }
             // Ended: resumed (in the window that has it, else placed in the first, without taking the focus).

@@ -6,13 +6,18 @@ namespace Reframe.Shell.Tests;
 /// <summary>What the log gets of a screen that is not the prompt (#1120): only rows that cannot be the user's.</summary>
 public partial class PromptTyperTests
 {
-    static List<string> Logged(string screen, bool gemini = false) => ClientScreen.LogRows(screen, 50, ClientScreen.Of(screen, 50, gemini));
+    const string Header = "another screen stands below its prompt";
+
+    static List<string> Logged(string screen, bool gemini = false) => ClientScreen.LogLines(screen, 50, ClientScreen.Of(screen, 50, gemini));
+
+    /// <summary>What the log gets of these rows below a prompt.</summary>
+    static List<string> LoggedBelow(params string[] rows) => Logged($"Done.\r\n{Wide}\r\n❯ my secret\r\n{Wide}\r\n{string.Join("\r\n", rows)}");
 
     [Fact]
-    public async Task Another_screen_comes_with_its_rows()
+    public async Task Another_screen_comes_with_what_the_log_gets()
     {
         var no = await new Client { Dialog = true }.Typer.ReadyAsync(new SentText("Go on."));
-        Assert.Equal(["Do you want to proceed?"], no!.Screen);
+        Assert.Equal(["no prompt was found; 3 rows are shown"], no!.Screen);
         // Its prompt, which is not free, is no other screen.
         Assert.Null((await new Client { Prompt = "mine" }.Typer.ReadyAsync(new SentText("Go on.")))!.Screen);
     }
@@ -20,48 +25,36 @@ public partial class PromptTyperTests
     [Fact]
     public void Below_a_prompt_the_log_gets_what_stands_there_and_not_the_prompt()
     {
+        Assert.Equal([Header, "| Update now?", "|   No"], LoggedBelow("Update now?", "", "  No"));
         var rows = Logged(Gemini("my secret", "Update now?\r\n> Yes\r\n  No\r\n"), gemini: true);
-        Assert.Equal(["Update now?", "> Yes", "  No"], rows.Take(3));
+        Assert.Equal([Header, "| Update now?", "| > Yes", "|   No"], rows.Take(4));
         Assert.DoesNotContain(rows, r => r.Contains("secret") || r.Contains("starting"));
         // What was taken for the prompt can be none: another one under it.
         Assert.DoesNotContain(Logged(Gemini("", $"Update now?\r\n> Yes\r\n{Wide}\r\n> my secret\r\n"), gemini: true), r => r.Contains("secret"));
     }
 
-    /// <summary>The lower rule covered, also in shell mode and with a blank line; the upper one out of view; the rows above both not shown.</summary>
+    /// <summary>No rule; the lower one covered; the upper one out of view.</summary>
     [Theory]
-    [InlineData("❯ first\r\n\r\n  private second paragraph\r\n\r\nUpdate now?")]
-    [InlineData("! private command\r\nUpdate now?")]
-    [InlineData("  > private\r\nUpdate now?")]
-    [InlineData("│ > private │\r\nUpdate now?")]
-    public void Without_a_whole_prompt_nothing_from_its_first_row_on_is_logged(string prompt)
-    {
-        Assert.Equal(["Done."], Logged($"Done.\r\n{prompt}"));
-        Assert.Empty(Logged($"Done.\r\n{Wide}\r\n{prompt}"));
-    }
+    [InlineData("Done.\r\n❯ private\r\nUpdate now?", 3)]
+    [InlineData("Done.\r\n─────\r\n❯ private\r\n\r\nUpdate now?", 4)]
+    [InlineData("  private\r\n─────\r\n  Opus", 3)]
+    public void Without_a_whole_prompt_no_row_is_logged(string screen, int rows) =>
+        Assert.Equal([$"no prompt was found; {rows} rows are shown"], Logged(screen.Replace("─────", Wide)));
 
     [Fact]
-    public void The_end_of_a_tall_prompt_is_not_logged()
+    public void Rows_with_an_address_or_a_long_run_go_with_those_beside_them()
     {
-        Assert.Equal(["  Opus"], Logged($"  private\r\n  end of it\r\n{Wide}\r\n  Opus"));
-        Assert.Empty(Logged($"{new string('─', 20)} ↑ 9 more\r\n  private\r\nUpdate now?"));
-    }
-
-    [Fact]
-    public void Rows_with_an_address_or_a_long_value_go_with_those_beside_them()
-    {
-        // Each broken over two rows (#1142).
-        Assert.Equal(["One", "Six"], Logged("One\r\nTwo\r\nsample@exam\r\nple.invalid\r\nSix"));
-        Assert.Equal(["One", "Six"], Logged("One\r\nTwo\r\nabcd1234efgh5678\r\nijkl\r\nSix"));
-        Assert.Equal(["One", "Six"], Logged("One\r\nTwo\r\nabcdEFGHijklMNOP\r\nijkl\r\nSix"));
-        Assert.Equal(["Authentication required.", "Next"], Logged("Authentication required.\r\nNext"));
+        // Broken over two rows (#1142); a long word is no exception.
+        foreach (var (row, next) in new[] { ("a@b", "c.invalid"), ("abcd1234efgh", "ijkl"), ("abcdefghijkl", "mnop") })
+            Assert.Equal([Header, "| One", "| Six"], LoggedBelow("One", "Two", row, next, "Six"));
     }
 
     [Fact]
     public void The_log_gets_eight_short_rows_once()
     {
-        var rows = Enumerable.Range(1, 40).Select(n => $"line {n}").ToList();
-        Assert.Equal(rows.TakeLast(8), Logged(string.Join("\r\n", rows)));
-        Assert.Equal(60, Assert.Single(Logged(string.Concat(Enumerable.Repeat("word ", 40)))).Length);
+        var rows = Enumerable.Range(1, 20).Select(n => $"line {n}").ToArray();
+        Assert.Equal(rows.Take(8).Select(r => "| " + r).Prepend(Header), LoggedBelow(rows));
+        Assert.Equal(62, LoggedBelow(string.Concat(Enumerable.Repeat("word ", 40)))[1].Length);
         var log = new ScreenLog();
         Assert.True(log.IsNew("a", ["Update in 9 s?"]));
         Assert.False(log.IsNew("a", ["Update in 8 s?"]));

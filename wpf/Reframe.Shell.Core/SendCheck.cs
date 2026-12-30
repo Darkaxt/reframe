@@ -3,7 +3,7 @@ namespace Reframe.Shell.Core;
 /// <summary>Why nothing may go in now.</summary>
 /// <param name="Until">Its provider's limit is reached, and takes requests again then.</param>
 /// <param name="Unwanted">What was to be sent is not to be sent any more, or not now: nothing is wrong with the client.</param>
-/// <param name="Screen">Its client shows something else than its prompt, or what is not known: the rows of it for the log (<see cref="ClientScreen.LogRows"/>).</param>
+/// <param name="Screen">Its client shows something else than its prompt, or what is not known: what the log gets of it (<see cref="ClientScreen.LogLines"/>).</param>
 public sealed record NotNow(string Why, DateTimeOffset? Until = null, bool Unwanted = false, IReadOnlyList<string>? Screen = null);
 
 /// <summary>The one question right before each key that sends, a paste and every Enter: asked after the last look at the screen, with no wait between

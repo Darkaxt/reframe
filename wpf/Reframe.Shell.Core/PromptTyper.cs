@@ -89,7 +89,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         Stood = null;
         if (await look() is not var (data, rows)) return null;
         var now = ClientScreen.Of(data, rows, gemini, command);
-        if (now.At is Standing.Other or Standing.Unknown) Stood = ClientScreen.LogRows(data, rows, now);
+        if (now.At is Standing.Other or Standing.Unknown) Stood = ClientScreen.LogLines(data, rows, now);
         if (now.At == Standing.LimitMenu)
         {
             var resets = ClientScreen.ResetOn(data, rows, DateTimeOffset.Now);

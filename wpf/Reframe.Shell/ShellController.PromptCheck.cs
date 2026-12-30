@@ -6,8 +6,8 @@ namespace Reframe.Shell;
 /// stands at something else, or because its provider's limit is reached, waits in the thread's queue.</summary>
 sealed partial class ShellController
 {
-    /// <summary>The threads seen at something else than their free prompt: when last, why nothing went in, and whether their client shows another screen.</summary>
-    readonly Dictionary<string, (DateTimeOffset Seen, string Why, bool OtherScreen)> elsewhere = [];
+    /// <summary>The threads seen at something else than their free prompt: when last, why nothing went in, and whether the user was shown a notification.</summary>
+    readonly Dictionary<string, (DateTimeOffset Seen, string Why, bool Notified)> elsewhere = [];
     static readonly TimeSpan LookAgainAfter = TimeSpan.FromMinutes(1);
 
     /// <param name="unwanted">Why what it is for is not to be sent any more, or null (<see cref="SendCheck"/>).</param>
@@ -82,12 +82,13 @@ sealed partial class ShellController
     internal void StandsElsewhere(string sessionId, string text, NotNow no)
     {
         LogScreen(sessionId, no.Screen);
-        if (!elsewhere.ContainsKey(sessionId))
+        var known = elsewhere.TryGetValue(sessionId, out var at);
+        if (!known)
         {
             TaskLog($"typing into {sessionId} waits: {no.Why}");
             if (text != Starting) toasts?.Show(sessionId, $"A message waits: {State.Sessions.GetValueOrDefault(sessionId)?.Name ?? "thread"}", $"It is not typed in, as {no.Why}. Look in its terminal.");
         }
-        elsewhere[sessionId] = (DateTimeOffset.Now, no.Why, no.Screen is not null);
+        elsewhere[sessionId] = (DateTimeOffset.Now, no.Why, known ? at.Notified : text != Starting);
     }
 
     /// <summary>Not typed in now: it waits (<see cref="TypeInAsync"/> queues it, or the caller has it), but for what is no use later.</summary>

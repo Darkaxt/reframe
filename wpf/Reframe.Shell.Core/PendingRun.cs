@@ -11,8 +11,6 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     public bool Told { get; set; }
     /// <summary>Since when something other than its thread's work holds it (<see cref="MessageWaits.NoticesDue"/>).</summary>
     public DateTimeOffset? HeldSince { get; set; }
-    /// <summary><see cref="HeldMessage.EndedBy"/>.</summary>
-    public string? EndedBy { get; set; }
     /// <summary>Its place in its thread's queue: when it was sent (a held message keeps its first time across a
     /// restart), the oldest going in first.</summary>
     public DateTimeOffset Order { get; init; } = since;
@@ -89,7 +87,7 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
         return new(task, now)
         {
             Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? reportOf,
-            Order = order, Continues = message.Continues, GoesOn = message.GoesOn, Theirs = message.Theirs, Unsure = message.Unsure(), Gone = message.Run is not null, About = message.About, Told = message.Told, EndedBy = message.EndedBy,
+            Order = order, Continues = message.Continues, GoesOn = message.GoesOn, Theirs = message.Theirs, Unsure = message.Unsure(), Gone = message.Run is not null, About = message.About, Told = message.Told,
         };
     }
 
@@ -104,7 +102,7 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>As it is kept for the next start.</summary>
     public HeldMessage Keep(DateTimeOffset now) =>
         new HeldMessage(Task.TargetThreadId, Task.Name, AskerId ?? "", "", Text, Order.ToUnixTimeMilliseconds(), Wake: HoldIfEnded is null, KeptSince: now.ToUnixTimeMilliseconds(),
-            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision, Task.CreatedAt) : null, About: About, Told: Told, EndedBy: EndedBy).With(Unsure);
+            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision, Task.CreatedAt) : null, About: About, Told: Told).With(Unsure);
 
     /// <summary>Whether its task was deleted or handed to another thread since. A task that cannot be read now is not deleted; one made at another
     /// time is another one with its id (a host of before 0.11.0.269 still gives a deleted task's id again). An edit leaves that time.</summary>

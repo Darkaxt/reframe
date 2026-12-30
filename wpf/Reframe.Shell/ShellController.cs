@@ -555,16 +555,13 @@ sealed partial class ShellController
     }
 
     /// <summary>endSession: the session is ended in the host, kept in the list as ended, and leaves its window.</summary>
-    /// <param name="endedBy">The thread that asked for it; "" for the user.</param>
-    public void EndSession(string windowId, string sessionId, bool closeIfEmpty = true, string endedBy = "")
+    public void EndSession(string windowId, string sessionId, bool closeIfEmpty = true)
     {
         if (!Writable || !State.Sessions.TryGetValue(sessionId, out var record)) return;
-        var ran = Runs(sessionId);
         if (HostSessions.Remove(sessionId, out var hosted)) EndInHost(sessionId, hosted);
         HostStatus.Remove(sessionId);
         record.Lifecycle = "ended";
         ClientGone(sessionId);
-        if (ran) EndedWhileWaiting(sessionId, endedBy);
         startErrors.Remove(sessionId);
         var index = State.Windows.FindIndex(w => w.Id == windowId);
         if (index >= 0) State.Windows[index] = LayoutActions.DropSession(State.Windows[index], sessionId);

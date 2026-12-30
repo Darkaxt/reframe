@@ -68,12 +68,7 @@ sealed partial class ShellController
             if (UnsureIn(record.Id) is null && !leftBehind.ContainsKey(record.Id) && batch[0].Unsure is { } unsure) leftBehind[record.Id] = unsure;
             return;
         }
-        if (typed != Typed.Yes)
-        {
-            foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
-            // Its thread was ended meanwhile: settled here, before it can be opened again or Reframe stops (#1136).
-            batch.RemoveAll(CameBack);
-        }
+        if (typed != Typed.Yes) foreach (var b in Enumerable.Reverse(batch)) DisarmReport(b);
         if (typed == Typed.Held)
         {
             // Nothing written: the runs stay in the queue as they are, for a later turn (a superseded Continue

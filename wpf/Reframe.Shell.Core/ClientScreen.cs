@@ -17,7 +17,7 @@ public static partial class ClientScreen
     /// <param name="Text">What stands in the prompt, without a suggestion; of a cropped one its shown rows.</param>
     /// <param name="HiddenCells">How many characters at most the rows above a cropped prompt's hold.</param>
     /// <param name="Stashed">A text of the user's was put away (Ctrl+S): it comes back in the prompt after the next one sent.</param>
-    /// <param name="Below">For another screen: the shown row behind the prompt that stands above it; 0 without one (<see cref="LogRows"/>).</param>
+    /// <param name="Below">For another screen: the shown row behind the prompt that stands above it; 0 without one (<see cref="LogLines"/>).</param>
     public readonly record struct Look(Standing At, string Text, int HiddenCells = 0, bool Stashed = false, int Below = 0);
 
     [GeneratedRegex(@"\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|submit|continue|choose)\b|\besc\s+(?:to\s+)?(?:close|cancel|exit|dismiss|go back)\b|↑/↓\s+navigate|[\[(]y/n[\])]|^\s*Keyboard:|^Antigravity CLI\s{2}", RegexOptions.IgnoreCase)]

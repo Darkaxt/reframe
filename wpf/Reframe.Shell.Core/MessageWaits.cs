@@ -11,9 +11,10 @@ public static class MessageWaits
     /// <summary>How long something holds a message before its sender is told.</summary>
     public static readonly TimeSpan NoticeAfter = TimeSpan.FromMinutes(2);
 
-    /// <summary>What a sender can do about a thread that stands at another screen: ended, the thread's waiting messages come back.</summary>
-    public const string FreeIt = "Reframe looks again every minute. To free the thread, look at it with read_thread; if nothing there needs an answer, end it with close_thread "
-        + "(action end). What you sent and still waits then comes back to you: send it again with wake: true, which resumes the thread's conversation. Nothing arrives twice that way.";
+    /// <summary>What happens with a thread whose client is not at its free prompt. Nobody is told to end it: what stands there may be the user's.</summary>
+    /// <param name="shown">Whether the user was shown a notification of it.</param>
+    public static string NotAtPrompt(bool shown) => $"Reframe looks again every minute, for up to 12 hours in all, and delivers once its prompt is free. The user {(shown ? "was shown a notification and " : "")}"
+        + "can look in the thread's terminal. Until then you can wait or give the work to another thread.";
 
     /// <summary>The messages whose senders are told now that they wait, by sender: once for each message, together for one sender.</summary>
     /// <param name="waiting">What waits for one thread.</param>
@@ -29,7 +30,7 @@ public static class MessageWaits
     public static string Notice(IReadOnlyList<PendingRun> messages, WaitReason reason, DateTimeOffset now)
     {
         var one = messages.Count == 1;
-        return $"[Reframe: at {Clock(now)} your {(one ? "message" : $"{messages.Count} messages")} to \"{messages[0].Task.Name}\" (sent {string.Join(", ", messages.Select(m => Clock(m.Order)))}) "
+        return $"[Reframe: at {Clock(now)} your {(one ? "message" : $"{messages.Count} messages")} to \"{messages[0].Task.Name}\" (thread ID {messages[0].Task.TargetThreadId}; sent {string.Join(", ", messages.Select(m => Clock(m.Order)))}) "
             + $"still {(one ? "waits" : "wait")}: {reason.Why}. {reason.Next} You need not answer this.]";
     }
 

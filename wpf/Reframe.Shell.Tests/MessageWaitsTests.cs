@@ -4,7 +4,7 @@ using Xunit;
 
 namespace Reframe.Shell.Tests;
 
-/// <summary>A message that waits: its sender hears of it once, and it comes back when its thread is ended (#1120).</summary>
+/// <summary>A message that waits: its sender hears of it once (#1120).</summary>
 [Collection("theme")]
 public class MessageWaitsTests : IDisposable
 {
@@ -48,8 +48,6 @@ public class MessageWaitsTests : IDisposable
 
     static string Told(ShellController shell) => Assert.Single(shell.RunsFor("sender")).Text;
 
-    // ---------- the sender's notice ----------
-
     [Fact]
     public void TwoMessagesBringOneNoticeAfterTwoMinutes() => WpfThread.Run(() =>
     {
@@ -60,7 +58,7 @@ public class MessageWaitsTests : IDisposable
         Assert.Empty(shell.RunsFor("sender"));
         Tick(shell, 2, 3, 60);
         var told = Told(shell);
-        Assert.Contains("your 2 messages to \"Asks\"", told);
+        Assert.Contains("your 2 messages to \"Asks\" (thread ID asks; sent ", told);
         Assert.Contains("the thread asks a question or for a permission", told);
         // The notice itself waits too: nobody is told of that, and no report is awaited for it.
         var notice = shell.RunsFor("sender")[0];
@@ -107,15 +105,14 @@ public class MessageWaitsTests : IDisposable
         Send(shell, "idle");
         shell.StandsElsewhere("idle", "Go on.", new NotNow("its client shows a menu", Screen: ["Update now?"]));
         Tick(shell, 0, 3);
-        Assert.Contains($"its client shows a menu. {MessageWaits.FreeIt}", Told(shell));
+        Assert.Contains($"its client shows a menu. {MessageWaits.NotAtPrompt(shown: true)}", Told(shell));
+        Assert.DoesNotContain("close_thread", Told(shell));
 
-        // A prompt that is not free: ending the thread would lose what stands there.
         shell = Shell();
         Send(shell, "idle");
         shell.StandsElsewhere("idle", "Go on.", new NotNow("its prompt holds a text of yours"));
         Tick(shell, 0, 3);
-        Assert.Contains("a text of the user's. Reframe looks again every minute, and delivers once its prompt is free.", Told(shell));
-        Assert.DoesNotContain("close_thread", Told(shell));
+        Assert.Contains("its prompt holds a text of the user's. Reframe looks again", Told(shell));
     });
 
     [Fact]
@@ -154,63 +151,5 @@ public class MessageWaitsTests : IDisposable
         shell.Fixture!.Statuses["sender"] = "waiting";
         Tick(shell, 6);
         Assert.Contains("your message to \"Asks\"", Told(shell));
-    });
-
-    // ---------- the thread that is ended ----------
-
-    [Theory]
-    [InlineData("", true, "the user ended the thread while it waited")]
-    [InlineData("", false, "the user ended the thread while it waited")]
-    [InlineData("busy", true, "the thread \"Busy\" ended the thread while it waited")]
-    [InlineData("sender", true, "you ended the thread while it waited")]
-    public void AMessageWhoseThreadIsEndedComesBackWithThat(string by, bool wake, string why) => WpfThread.Run(() =>
-    {
-        var shell = Shell();
-        Send(shell, "idle", wake: wake);
-        shell.EndSession("w", "idle", endedBy: by);
-        Assert.Empty(shell.RunsFor("idle"));
-        Assert.Contains($"\"Idle\" was not delivered: {why}.", Told(shell));
-        // Nothing is left for the thread's next start.
-        shell.DeliverHeld(Now);
-        Assert.Empty(shell.RunsFor("idle"));
-    });
-
-    [Fact]
-    public void WithItsSenderEndedTooItIsKeptForTheNextStart() => WpfThread.Run(() =>
-    {
-        var shell = Shell();
-        Send(shell, "idle");
-        shell.Fixture!.Statuses["sender"] = "ended";
-        shell.EndSession("w", "idle");
-        // It does not start the thread that was just ended.
-        shell.Fixture!.Statuses["idle"] = "ended";
-        shell.DeliverHeld(Now);
-        Assert.Empty(shell.RunsFor("idle"));
-        shell.Fixture!.Statuses["idle"] = "idle";
-        shell.DeliverHeld(Now);
-        Assert.Equal("Go on.", Assert.Single(shell.RunsFor("idle")).Text);
-    });
-
-    /// <summary>The close came while the message was being typed in (#1136). The fixture's thread runs all the time: as if it was opened again at once.</summary>
-    [Theory]
-    [InlineData(false)]
-    [InlineData(true)]
-    public void ACloseDuringTheTypingIsNotForgotten(bool restarted) => WpfThread.Run(() =>
-    {
-        var shell = Shell();
-        var run = Send(shell, "idle");
-        run.Busy = true;
-        shell.EndSession("w", "idle");
-        Assert.Same(run, Assert.Single(shell.RunsFor("idle")));
-        Assert.Empty(shell.RunsFor("sender"));
-        if (restarted)
-        {
-            shell.KeepPendingMessages();
-            shell = Shell();
-            shell.DeliverHeld(Now);
-        }
-        else Assert.True(shell.CameBack(run));
-        Assert.Empty(shell.RunsFor("idle"));
-        Assert.Contains("the user ended the thread while it waited", Told(shell));
     });
 }
