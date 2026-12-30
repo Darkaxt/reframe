@@ -131,14 +131,15 @@ sealed partial class ShellController
             ReloadTasks();
         };
         ReloadTasks();
-        RestoreUnsureRuns();
-        RestoreWatchWakes();
+        ReadyToGive();
         // The first look comes after the sessions resumed at start had a moment to come up.
         taskTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(20) };
         taskTimer.Tick += (_, _) =>
         {
             TickTasks();
             ExpireTaskActivity();
+            // A thread that something may be kept for is not ended or deleted.
+            if (KeptPending) return;
             EndIdle();
             CloseEnded();
             DeleteFinishedRuns();
@@ -177,17 +178,15 @@ sealed partial class ShellController
     {
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false }) return;
         var now = DateTimeOffset.Now;
-        StartDue(now);
-        TickWaits(now);
-        DeliverHeld(now);
-        TickCleanup(now);
-        TickClientUpdates(now);
-        TickImages(now);
-        TickPromptHistory(now);
-        // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
-        foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
-            if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
-        TickWaiting(now);
+        if (TickGiving(now))
+        {
+            TickCleanup(now);
+            TickClientUpdates(now);
+            TickImages(now);
+            TickPromptHistory(now);
+            AdvanceWaiting();
+            TickWaiting(now);
+        }
         ShowHeldForUser();
         CheckHeldPrompts(now);
         AdoptRenames(now);
@@ -201,6 +200,23 @@ sealed partial class ShellController
             prunedHooksAt = now;
             if (Writable) PruneHooks();
         }
+    }
+
+    /// <summary>Queues what is due, found or kept, once the kept messages are read (<see cref="ReadyToGive"/>).</summary>
+    internal bool TickGiving(DateTimeOffset now)
+    {
+        if (!ReadyToGive()) return false;
+        StartDue(now);
+        TickWaits(now);
+        DeliverHeld(now);
+        return true;
+    }
+
+    /// <summary>Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.</summary>
+    internal void AdvanceWaiting()
+    {
+        foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
+            if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
     }
 
     /// <summary>Starts the tasks and watches that are due. One that was changed or deleted since it was read, or cannot be written now, is left for
@@ -292,7 +308,7 @@ sealed partial class ShellController
             var why = $"no thread{(provider is null ? "" : $" on {provider}")} is named \"{name}\"";
             TaskLog($"wake: {askerId}: {why}");
             DeliveryRefused(hook);
-            if (Runs(askerId)) await TypeIntoAsync(askerId, $"[Reframe: your message was not delivered: {why}]");
+            await TellSenderAsync(askerId, $"[Reframe: your message was not delivered: {why}]");
             return;
         }
         DeliveryAccepted(hook);
@@ -354,8 +370,10 @@ sealed partial class ShellController
         // its queue first, so a new one does not pass them.
         if (!Quitting && Runs(message.TargetId) && Held.Any(m => m.TargetId == message.TargetId))
         {
-            foreach (var earlier in HeldMessages.TakeFor(Held, message.TargetId)) WakeRun(earlier, resume: earlier.Wake);
-            SaveHeld();
+            var rest = Held.ToList();
+            var earlier = HeldMessages.TakeFor(rest, message.TargetId);
+            if (KeepOnly(rest))
+                foreach (var kept in earlier) WakeRun(kept, resume: kept.Wake);
         }
         // The shell stops: the queue was already kept for the next start (KeepPendingMessages), so this one is too.
         if (Quitting)
@@ -365,41 +383,6 @@ sealed partial class ShellController
         }
         pendingRuns[run.Task.Id] = run;
         return run;
-    }
-
-    void Hold(HeldMessage message)
-    {
-        Held.Add(message);
-        SaveHeld();
-        TaskLog($"wake: held for ended {message.TargetId} from {message.AskerId}");
-    }
-
-    /// <summary>At each tick: the held messages of threads that run now (and those kept with wake, whatever their thread)
-    /// become their wake-ups; those held longer than LongMessages.KeepFor are dropped, their senders told.</summary>
-    internal void DeliverHeld(DateTimeOffset now)
-    {
-        if (Held.Count == 0) return;
-        var changed = false;
-        // A paused thread's messages wait for Continue, however long: they do not expire meanwhile.
-        foreach (var message in HeldMessages.TakeExpired(Held, now, m => Paused(m.TargetId)))
-        {
-            changed = true;
-            TaskLog($"wake: held message for {message.TargetId} expired");
-            if (Runs(message.AskerId))
-                _ = TypeIntoAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: it was kept {LongMessages.KeepFor.TotalDays:0} days and \"{message.TargetName}\" did not start.]");
-        }
-        var runs = new List<PendingRun>();
-        foreach (var targetId in Held.Where(m => m.Wake || m.Continues || m.UnsureSince is not null || Runs(m.TargetId)).Select(m => m.TargetId).Distinct().ToList())
-            foreach (var message in HeldMessages.TakeFor(Held, targetId))
-            {
-                changed = true;
-                var run = WakeRun(message, resume: message.Wake);
-                TaskLog($"wake: held message delivered to {targetId} ({run.Task.Id})");
-                runs.Add(run);
-            }
-        if (changed) SaveHeld();
-        // All in the queue first, so the first to go in takes the others with it, oldest first.
-        foreach (var run in runs) _ = AdvanceAsync(run);
     }
 
     /// <summary>A Claude Code cron job of one thread fired in another (Claude Code keeps durable jobs per folder), and
@@ -480,6 +463,7 @@ sealed partial class ShellController
             if (KeepSafely(run)) SaveHeld();
             return;
         }
+        if (KeptBefore(run)) return;
         run.Busy = true;
         try
         {
@@ -654,8 +638,9 @@ sealed partial class ShellController
             TaskLog($"{task.Id}: {result}");
             if (!delivered) toasts?.Show(task.TargetThreadId, $"Could not wake: {task.Name}", result);
             // The sender is told too, so it can send again instead of waiting for an answer that cannot come.
-            if (!delivered && run.AskerId is { } asker && Runs(asker))
-                _ = TypeIntoAsync(asker, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]");
+            if (!delivered)
+                _ = TellSenderAsync(run.AskerId, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]",
+                    later: run is { ReportOf: null, Sender: not null });
             return;
         }
         if (task.IsWait)

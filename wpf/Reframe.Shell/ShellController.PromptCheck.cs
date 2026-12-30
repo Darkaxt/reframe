@@ -162,7 +162,7 @@ sealed partial class ShellController
             run.Superseded = true;
             if (!run.Busy) pendingRuns.Remove(run.Task.Id);
         }
-        if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId && !(m.HeldAt > at?.ToUnixTimeMilliseconds())) > 0) SaveHeld();
+        DropHeld(HeldMessage.Dropped(sessionId, continues: false, at ?? DateTimeOffset.MaxValue));
     }
 
     readonly UserTurns userTurns = new();

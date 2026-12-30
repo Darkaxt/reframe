@@ -31,16 +31,18 @@ sealed partial class ShellController
 
     /// <summary>The tasks' runs that were typed in when the shell last stopped, and are not known to have arrived: their tasks' runs again before
     /// anything is scheduled, so that none is taken beside them (#972).</summary>
-    void RestoreUnsureRuns()
+    /// <returns>False when they cannot be taken from the file yet.</returns>
+    internal bool RestoreUnsureRuns()
     {
-        if (!Held.Exists(m => m.Run is not null)) return;
-        while (Held.Find(m => m.Run is not null) is { } message)
+        var runs = Held.Where(m => m.Run is not null).ToList();
+        if (runs.Count == 0) return true;
+        if (!KeepOnly([.. Held.Where(m => m.Run is null)])) return false;
+        foreach (var message in runs)
         {
-            Held.Remove(message);
             var run = WakeRun(message, resume: message.Wake);
             if (!run.Gone) TaskLog($"{run.Task.Id}: its run typed in before the restart is looked for");
         }
-        SaveHeld();
+        return true;
     }
 
     /// <summary>A task's waiting run ends with its task, or with its place in this thread: nothing of it is given or accounted any more.</summary>
@@ -189,7 +191,7 @@ sealed partial class ShellController
         if (run.Continues) PauseChanged(task.TargetThreadId);
         TaskLog($"{task.Id}: {Result}");
         toasts?.Show(task.TargetThreadId, $"Did it arrive? {task.Name}", "A message was typed in, but the thread did not show that it took it. Look in its conversation.");
-        if (run.AskerId is { Length: > 0 } asker && Runs(asker)) _ = TypeIntoAsync(asker, UnsureDelivery.NotKnown(task.Name));
+        _ = TellSenderAsync(run.AskerId, UnsureDelivery.NotKnown(task.Name), later: run is { ReportOf: null, Sender: not null });
         if (run.Wake is not null) return;
         if (task.IsWait)
         {

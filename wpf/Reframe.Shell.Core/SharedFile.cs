@@ -9,7 +9,8 @@ public static class SharedFile
 
     /// <summary>The file's text; null only when the system says that it, or its folder, is not there. Any other <see cref="IOException"/> or
     /// <see cref="UnauthorizedAccessException"/> is tried again for up to half a second, and then thrown.</summary>
-    public static string? ReadText(string file)
+    /// <param name="patient">False: one attempt, for who comes back later.</param>
+    public static string? ReadText(string file, bool patient = true)
     {
         try
         {
@@ -17,7 +18,7 @@ public static class SharedFile
             {
                 using var reader = new StreamReader(new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete));
                 return reader.ReadToEnd();
-            });
+            }, patient);
         }
         catch (Exception e) when (IsMissing(e))
         {
@@ -27,13 +28,13 @@ public static class SharedFile
 
     /// <summary>Moves the finished <paramref name="temp"/> over the file, as patiently: whoever reads it without sharing its deletion blocks that
     /// (#1116).</summary>
-    public static void Replace(string temp, string file) => Patiently(() =>
+    public static void Replace(string temp, string file, bool patient = true) => Patiently(() =>
     {
         File.Move(temp, file, true);
         return true;
-    });
+    }, patient);
 
-    static T Patiently<T>(Func<T> act)
+    static T Patiently<T>(Func<T> act, bool patient)
     {
         var since = Stopwatch.StartNew();
         while (true)
@@ -41,7 +42,7 @@ public static class SharedFile
             {
                 return act();
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException && !IsMissing(e) && since.Elapsed < Patience)
+            catch (Exception e) when (patient && e is IOException or UnauthorizedAccessException && !IsMissing(e) && since.Elapsed < Patience)
             {
                 Thread.Sleep(Pause);
             }

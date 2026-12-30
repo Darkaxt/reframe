@@ -55,6 +55,8 @@ sealed partial class ShellController
         nextDropsCleanup = DateTime.UtcNow.AddHours(1);
         try
         {
+            // What is kept can need them.
+            if (KeptPending) return;
             var unsent = new List<string>
             {
                 Drafts.Everything(),

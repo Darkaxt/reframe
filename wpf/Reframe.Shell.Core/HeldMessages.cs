@@ -30,12 +30,20 @@ namespace Reframe.Shell.Core;
 /// <param name="CleanUp">No message: only the record of a text without an Enter that may still stand in the prompt, and goes before the next one
 /// (<see cref="HeldMessages.TakeCleanUps"/>).</param>
 /// <param name="Told">Its sender was told that it waits.</param>
+/// <param name="Drops">No message: the thread's Continue, or else its word to go on, was dropped while the files of before were not read; it goes for those in them.</param>
 public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false,
     long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false, bool UnsureBegun = false,
-    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false, WaitKey? About = null, bool Told = false)
+    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false, WaitKey? About = null, bool Told = false, bool Drops = false)
 {
     /// <summary>What is not known of it, or null.</summary>
     public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn, UnsureBegun) : null;
+
+    /// <summary>A record of what is dropped: the thread's Continue, or its word to go on of up to <paramref name="at"/>.</summary>
+    public static HeldMessage Dropped(string targetId, bool continues, DateTimeOffset at) =>
+        new(targetId, "", "", "Reframe", "", at.ToUnixTimeMilliseconds(), Continues: continues, GoesOn: !continues, Drops: true);
+
+    /// <summary>Whether this record drops the message.</summary>
+    public bool Covers(HeldMessage message) => message.TargetId == TargetId && (Continues ? message.Continues : message.GoesOn && message.HeldAt <= HeldAt);
 
     /// <summary>The message as it is kept while it is not known whether it arrived; null: that is over.</summary>
     public HeldMessage With(UnsureDelivery? unsure) => this with
@@ -59,29 +67,41 @@ public sealed record HeldMessage(string TargetId, string TargetName, string Aske
 public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null, long? Revision = null, long? Created = null);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
-/// file is empty.</summary>
+/// file is empty, one that cannot be read just now is an error (#1115).</summary>
 public static class HeldMessages
 {
-    public static List<HeldMessage> Load(string file)
+    /// <param name="patient"><see cref="SharedFile.ReadText"/>.</param>
+    public static List<HeldMessage> Load(string file, bool patient = true)
     {
         try
         {
-            if (SharedFile.ReadText(file) is not { } text) return [];
+            if (SharedFile.ReadText(file, patient) is not { } text) return [];
             return JsonSerializer.Deserialize<List<HeldMessage>>(text)?.Where(m => m is { TargetId: not null, Text: not null }).ToList() ?? [];
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or NotSupportedException)
+        catch (Exception e) when (e is JsonException or NotSupportedException)
         {
             return [];
         }
     }
 
     /// <summary>Written to a temporary file that then replaces it.</summary>
-    public static void Save(string file, IReadOnlyList<HeldMessage> messages)
+    public static void Save(string file, IReadOnlyList<HeldMessage> messages, bool patient = true)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(file)!);
         var temp = file + ".tmp";
         File.WriteAllText(temp, JsonSerializer.Serialize(messages));
-        SharedFile.Replace(temp, file);
+        SharedFile.Replace(temp, file, patient);
+    }
+
+    /// <summary>What tells it from another message; when its 14 days began does not.</summary>
+    public static string Key(HeldMessage message) => JsonSerializer.Serialize(message with { KeptSince = null });
+
+    /// <summary>Puts what a later file holds behind <paramref name="messages"/>: what was dropped then goes, and a message that is in both counts once.</summary>
+    public static void Append(List<HeldMessage> messages, IReadOnlyList<HeldMessage> later)
+    {
+        messages.RemoveAll(m => later.Any(d => d.Drops && d.Covers(m)));
+        var known = messages.Select(Key).ToHashSet();
+        messages.AddRange(later.Where(m => !m.Drops && !known.Contains(Key(m))));
     }
 
     /// <summary>What may still stand in a thread's prompt, as it is kept for the next start beside the messages (#1024).</summary>

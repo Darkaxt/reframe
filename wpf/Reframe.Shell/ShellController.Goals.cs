@@ -43,7 +43,7 @@ sealed partial class ShellController
     /// <summary>Gives each running thread whose goal changed its /goal (or what clears it), once it can take it.</summary>
     void SyncGoals()
     {
-        if (Quitting || !Writable) return;
+        if (Quitting || !Writable || KeptPending) return;
         foreach (var record in State.Sessions.Values.ToList())
             // A paused thread's goal waits too: /goal can send it back to work.
             // A ChatGPT thread's waits for the proxy, as its messages do (a /goal typed in then fails and counts as given).

@@ -140,6 +140,8 @@ sealed partial class ShellController
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
         if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return NotWritten();
         if (HeldBack(sessionId, text, exempt) is { } early) return early;
+        // Before the kept messages are read only the user's own words go in; anything else waits in the queue.
+        if (requeue && !theirs && sent.NeedsProof && KeptPending && Runs(sessionId) && State.Sessions.ContainsKey(sessionId)) return Typed.Held;
         // Reframe's own note when the prompt is not free (the user writes in the thread, or another message is being
         // typed in, or may still stand there): it waits in the thread's queue (kept over a restart) instead of in memory here.
         if (queued && requeue && sent.NeedsProof && (!InputGuard.Free(sessionId) || UnsureIn(sessionId) is not null)
