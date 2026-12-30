@@ -277,7 +277,8 @@ public class ScheduledTasksTests
             // A host made one since.
             File.WriteAllText(last, $"{At + 34}");
             Assert.Equal("task-myafww0z", Made("★★", At));
-            Assert.EndsWith("-report-myafww10", Made(string.Concat(Enumerable.Repeat("Report ", 20)), At));
+            // A long name is cut at 60 characters.
+            Assert.EndsWith("-repo-myafww10",Made(string.Concat(Enumerable.Repeat("Report ", 20)), At));
         }
         finally
         {
