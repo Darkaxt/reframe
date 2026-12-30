@@ -7,7 +7,7 @@ namespace Reframe.Shell;
 sealed partial class ShellController
 {
     /// <summary>The threads seen at something else than their free prompt.</summary>
-    readonly Dictionary<string, Elsewhere> elsewhere = [];
+    readonly Dictionary<string, OffPrompt> elsewhere = [];
     readonly ScreenLog screensLogged = new();
     readonly HashSet<string> startingAnew = [];
 
@@ -35,7 +35,7 @@ sealed partial class ShellController
             if (text != Starting && !RunsWaitingFor(sessionId).Exists(r => r.Marks.HasFlag(WaitMarks.Restarted)))
                 toasts?.Show(sessionId, $"A message waits: {State.Sessions.GetValueOrDefault(sessionId)?.Name ?? "thread"}", $"It is not typed in, as {no.Why}. Look in its terminal.");
         }
-        elsewhere[sessionId] = Elsewhere.After(elsewhere.GetValueOrDefault(sessionId), no, now);
+        elsewhere[sessionId] = OffPrompt.After(elsewhere.GetValueOrDefault(sessionId), no, now);
     }
 
     List<PendingRun> RunsWaitingFor(string sessionId) =>

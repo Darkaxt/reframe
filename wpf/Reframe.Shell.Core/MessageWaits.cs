@@ -15,10 +15,10 @@ public sealed record WaitReason(string Why, string Next);
 /// <param name="Screen">What its client shows when that is another screen or one that is not known; null when its prompt is not free, or could not be read.</param>
 /// <param name="Since">Since when it is that.</param>
 /// <param name="UserTold">The user was told that it needs a look.</param>
-public sealed record Elsewhere(DateTimeOffset Seen, string Why, ClientScreen.Stand? Screen, DateTimeOffset Since, bool UserTold = false)
+public sealed record OffPrompt(DateTimeOffset Seen, string Why, ClientScreen.Stand? Screen, DateTimeOffset Since, bool UserTold = false)
 {
     /// <summary>It after one more look.</summary>
-    public static Elsewhere After(Elsewhere? before, NotNow no, DateTimeOffset now) =>
+    public static OffPrompt After(OffPrompt? before, NotNow no, DateTimeOffset now) =>
         before is { } was && (was.Screen is null) == (no.Screen is null) ? was with { Seen = now, Why = no.Why, Screen = no.Screen } : new(now, no.Why, no.Screen, now);
 }
 
@@ -46,12 +46,12 @@ public static class MessageWaits
     /// uses it is for the caller to see.</summary>
     /// <param name="holdsText">Its prompt holds a text of the user's.</param>
     /// <param name="lastUser">When the user last typed or sent something there, as far as is known.</param>
-    public static bool RestartDue(IEnumerable<PendingRun> waiting, Elsewhere at, bool holdsText, DateTimeOffset? lastUser, DateTimeOffset now) =>
+    public static bool RestartDue(IEnumerable<PendingRun> waiting, OffPrompt at, bool holdsText, DateTimeOffset? lastUser, DateTimeOffset now) =>
         at.Screen is { } && !holdsText && now - at.Since >= RestartAfter && !(now - lastUser < RestartAfter)
         && waiting.Any(r => !r.Marks.HasFlag(WaitMarks.Restarted) && now - r.WaitingSince >= RestartAfter);
 
     /// <summary>The messages whose thread was started anew for them and stands at another screen again.</summary>
-    public static List<PendingRun> LooksDue(IEnumerable<PendingRun> waiting, Elsewhere at, DateTimeOffset now) =>
+    public static List<PendingRun> LooksDue(IEnumerable<PendingRun> waiting, OffPrompt at, DateTimeOffset now) =>
         at.Screen is null || now - at.Since < NoticeAfter ? [] : [.. waiting.Where(r => r.Marks.HasFlag(WaitMarks.Restarted) && !r.Marks.HasFlag(WaitMarks.NeedsLook))];
 
     public static string Notice(IReadOnlyList<PendingRun> messages, WaitReason reason, DateTimeOffset now) =>

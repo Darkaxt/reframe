@@ -67,7 +67,8 @@ public class MessageWaitsTests : IDisposable
         Assert.Contains("the thread asks a question or for a permission", told);
         // The notice itself waits too: nobody is told of that, and no report is awaited for it.
         var notice = shell.RunsFor("sender")[0];
-        Assert.Equal((null, null), (notice.Sender, notice.Awaits));
+        Assert.Null(notice.Sender);
+        Assert.Null(notice.Awaits);
         // One that came later has its own.
         Send(shell, "asks", "Last.");
         Tick(shell, 61, 64);
@@ -274,16 +275,16 @@ public class MessageWaitsTests : IDisposable
     public void TheUserAndTheMessageHaveTenMinutesEach()
     {
         var run = new PendingRun(new ScheduledTask("w", "heartbeat", "Worker", "x", "ACTIVE", "", "t", "important", 0, 0, new Dictionary<string, object>()), Now);
-        var at = new Elsewhere(Now, "its client shows a menu", Menu, Now);
+        var at = new OffPrompt(Now, "its client shows a menu", Menu, Now);
         bool Due(double minutes, double? user = null) => MessageWaits.RestartDue([run], at, false, user is { } u ? Now.AddMinutes(u) : null, Now.AddMinutes(minutes));
         Assert.Equal((false, true), (Due(9), Due(10)));
         Assert.Equal((false, true), (Due(14, user: 5), Due(15, user: 5)));
         run.WaitingSince = Now.AddMinutes(20);
         Assert.Equal((false, true), (Due(29), Due(30)));
         // It is another screen since then only.
-        var later = Elsewhere.After(at with { Screen = null }, new NotNow("a menu", Screen: Menu), Now.AddMinutes(25));
+        var later = OffPrompt.After(at with { Screen = null }, new NotNow("a menu", Screen: Menu), Now.AddMinutes(25));
         Assert.Equal(Now.AddMinutes(25), later.Since);
-        Assert.Equal(later.Since, Elsewhere.After(later, new NotNow("a menu", Screen: Menu), Now.AddMinutes(26)).Since);
+        Assert.Equal(later.Since, OffPrompt.After(later, new NotNow("a menu", Screen: Menu), Now.AddMinutes(26)).Since);
     }
 
     // ---------- the thread that is ended ----------
