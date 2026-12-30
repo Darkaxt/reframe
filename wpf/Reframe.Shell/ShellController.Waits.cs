@@ -23,8 +23,9 @@ sealed partial class ShellController
     }
 
     readonly Dictionary<string, TargetLooks> looks = [];
-    /// <summary>Results that could not be given (the thread did not start): how often it was tried, and when it is again. They are kept with their task.</summary>
-    readonly Dictionary<WaitKey, (int Tries, DateTimeOffset Next)> undelivered = [];
+    /// <summary>Results that could not be given (the thread did not start): how often it was tried, and when it is again. They are kept with their task,
+    /// or here while its file cannot be read or written (Unsaved).</summary>
+    readonly Dictionary<WaitKey, (int Tries, DateTimeOffset Next, List<string>? Unsaved)> undelivered = [];
     /// <summary>Waits that are over while their file could not be deleted yet: not looked at again, so that nothing is told twice. One that was set up
     /// again since is another one (#1098).</summary>
     readonly Dictionary<WaitKey, ScheduledTask> over = [];
@@ -62,9 +63,18 @@ sealed partial class ShellController
         foreach (var (key, kept) in undelivered.ToList())
         {
             if (kept.Next > now || pendingRuns.ContainsKey(key.Id)) continue;
-            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || Watches.ReadState(TasksDir, key.Id) is not { Pending: { Count: > 0 } result } state || state.PendingFor != key.Revision)
-                undelivered.Remove(key);
-            else WakeWatch(task, result);
+            try
+            {
+                var result = kept.Unsaved ?? (Watches.ReadState(TasksDir, key.Id) is { Pending: { Count: > 0 } saved } state && state.PendingFor == key.Revision ? saved : null);
+                if (result is null || tasks.Find(t => WaitKey.Of(t) == key) is not { } task) undelivered.Remove(key);
+                else WakeWatch(task, result);
+                troubled.Remove(key.Id);
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Tried again at the next tick.
+                TroubleLog(key.Id, $"its result cannot be given again now: {e.Message}");
+            }
         }
         var targets = tasks.Where(Looked).GroupBy(t => t.WaitFor!).Select(g => g.Key).ToHashSet();
         foreach (var target in looks.Where(l => !l.Value.Running && !targets.Contains(l.Key)).Select(l => l.Key).ToList()) looks.Remove(target);
@@ -75,9 +85,9 @@ sealed partial class ShellController
         }
     }
 
-    /// <summary>It still waits: its result is neither found nor told.</summary>
+    /// <summary>It still waits: its result is neither found nor told, nor may it be in a file that could not be read yet.</summary>
     bool Looked(ScheduledTask task) =>
-        task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(WaitKey.Of(task));
+        task is { IsWait: true, Active: true } && !unclaimed.Contains(task.Id) && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(WaitKey.Of(task));
 
     /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known.</summary>
     bool Obsolete(PendingRun run)
@@ -108,13 +118,21 @@ sealed partial class ShellController
             seen.Failures = answer.State == WaitState.Failed ? seen.Failures + 1 : 0;
             if (answer.State != WaitState.Going) TaskLog($"wait {target}: {answer.State}{(answer.State == WaitState.Failed ? $" ({seen.Failures} in a row)" : "")}");
             foreach (var known in tasks.Where(t => t.WaitFor == target && Looked(t)).ToList())
-                // As it is now. One set up since the look began (a run that was started again) is not told what was before it.
-                if (ScheduledTasks.Read(TasksDir, known.Id) is { } task && task.WaitFor == target && task.UpdatedAt <= now.ToUnixTimeMilliseconds())
-                    Seen(task, answer, seen.Failures, now);
+                try
+                {
+                    // As it is now. One set up since the look began (a run that was started again) is not told what was before it.
+                    if (ScheduledTasks.Read(TasksDir, known.Id) is { } task && task.WaitFor == target && task.UpdatedAt <= now.ToUnixTimeMilliseconds())
+                        Seen(task, answer, seen.Failures, now);
+                    troubled.Remove(known.Id);
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    // Told at a later look; the others that wait for it are told now.
+                    TroubleLog(known.Id, $"what its look found is not told yet: {e.Message}");
+                }
         }
         catch (Exception e)
         {
-            // A file that could not be written: looked at again.
             TaskLog($"wait {target}: {e.GetType().Name}: {e.Message}");
         }
         finally
@@ -173,8 +191,8 @@ sealed partial class ShellController
             return;
         }
         TaskLog($"{task.Id}: {result}; its result is given again");
-        undelivered[WaitKey.Of(task)] = (tries, DateTimeOffset.Now + Watches.Backoff(Waits.Every, tries));
-        KeepItems(task, run.WatchItems ?? []);
+        var items = run.WatchItems ?? [];
+        undelivered[WaitKey.Of(task)] = (tries, DateTimeOffset.Now + Watches.Backoff(Waits.Every, tries), TryKeepItems(task, items) ? null : items);
         TasksChanged?.Invoke();
     }
 

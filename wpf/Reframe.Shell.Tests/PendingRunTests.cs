@@ -152,6 +152,22 @@ public class PendingRunTests
         Assert.Contains("3 three", run.Text);
     }
 
+    /// <summary>At a stop the watch's own file could not be read (#1108).</summary>
+    [Fact]
+    public void Items_that_cannot_be_saved_with_their_watch_are_kept_with_the_messages()
+    {
+        // A wake that opens a new thread, too.
+        var child = Task(kind: "new_chat");
+        var run = PendingRun.Of(Reload(new PendingRun(child, Now) { WatchItems = ["1 one"] }.Keep(Now)), true, [child], Now);
+        Assert.False(run.Gone);
+        Assert.Equal((PendingRun.Stop.Items, "1 one"), (run.AtStop, Assert.Single(run.WatchItems!)));
+        // Found while the wake was looked for: with it, and not in its text.
+        run = new PendingRun(Task(), Now) { WatchItems = ["1 one"], Unsure = new UnsureDelivery(new SentText("1 one"), Now, 7) };
+        run = PendingRun.Of(Reload(run.Keep(Now, ["2 two"])), true, [Task()], Now);
+        Assert.Equal(["2 two"], run.Later!);
+        Assert.DoesNotContain("2 two", run.Text);
+    }
+
     [Fact]
     public void A_limit_seen_after_the_users_message_counts_when_that_is_found_out_late()
     {

@@ -30,15 +30,15 @@ sealed partial class ShellController
     }
 
     /// <summary>The tasks' runs that were typed in when the shell last stopped, and are not known to have arrived: their tasks' runs again before
-    /// anything is scheduled, so that none is taken beside them (#972).</summary>
-    void RestoreUnsureRuns()
+    /// anything is scheduled, so that none is taken beside them (#972). And the watches' wakes that could not be saved with their watch then.</summary>
+    internal void RestoreUnsureRuns()
     {
         if (!Held.Exists(m => m.Run is not null)) return;
         while (Held.Find(m => m.Run is not null) is { } message)
         {
             Held.Remove(message);
             var run = WakeRun(message, resume: message.Wake);
-            if (!run.Gone) TaskLog($"{run.Task.Id}: its run typed in before the restart is looked for");
+            if (!run.Gone) TaskLog($"{run.Task.Id}: its run {(run.Unsure is null ? "of before the restart waits for its thread again" : "typed in before the restart is looked for")}");
         }
         SaveHeld();
     }

@@ -208,6 +208,7 @@ sealed partial class ShellController
     {
         // A file that can be read again raises no event (#1102).
         if (tasksUnread) ReloadTasks();
+        ClaimKeptWakes();
         var skipped = false;
         // A watch polls even while its last wake waits for its thread: new items merge into that wake.
         // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
@@ -221,10 +222,11 @@ sealed partial class ShellController
                         PollWatch(task, now);
                 }
                 else if (ScheduledTasks.NextDue(task, runs) is { } due && due <= now) Take(task, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
+                troubled.Remove(task.Id);
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                TaskLog($"{task.Id}: due, not started: {e.Message}");
+                TroubleLog(task.Id, $"not looked at or not started, tried again at each tick: {e.Message}");
                 skipped = true;
             }
         // The next tick has them as they are now, also when the folder's watcher missed the change.

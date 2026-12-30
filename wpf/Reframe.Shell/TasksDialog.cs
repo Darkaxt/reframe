@@ -159,8 +159,21 @@ sealed class TasksDialog : Window
     /// <summary>When it runs next, as the scheduler takes it: a watch whose source fails waits longer.</summary>
     internal static DateTimeOffset? NextOf(ScheduledTask task, TaskRuns runs) =>
         !task.Active || task.IsWait ? null
-        : task.IsWatch ? Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task))
+        : task.IsWatch ? Watches.NextDue(task, runs, FailuresOf(task))
         : ScheduledTasks.NextDue(task, runs);
+
+    /// <summary>None while the watch's state cannot be read: its time is shown without the longer wait then.</summary>
+    static int FailuresOf(ScheduledTask task)
+    {
+        try
+        {
+            return Watches.FailuresOf(Watches.ReadState(ShellController.TasksDir, task.Id), task);
+        }
+        catch (Exception e) when (e is System.IO.IOException or UnauthorizedAccessException)
+        {
+            return 0;
+        }
+    }
 
     UIElement Row(ScheduledTask task)
     {

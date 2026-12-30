@@ -134,6 +134,8 @@ public static class Watches
 
     // ---------- the state file ----------
 
+    /// <summary>The state; null when there is none, or its file holds none. One that cannot be read just now is an <see cref="IOException"/> or an
+    /// <see cref="UnauthorizedAccessException"/>: whoever would write or drop something for want of a state leaves it as it is and tries again (#1108).</summary>
     public static WatchState? ReadState(string dir, string id)
     {
         try
@@ -153,7 +155,7 @@ public static class Watches
                     ? w.EnumerateArray().Where(l => l.ValueKind == JsonValueKind.String).Select(l => l.GetString()!).ToList() : null,
                 r.TryGetProperty("pending_for", out var u) && u.ValueKind == JsonValueKind.Number && u.TryGetInt64(out var at) ? at : null);
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException)
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException or JsonException or InvalidOperationException)
         {
             return null;
         }

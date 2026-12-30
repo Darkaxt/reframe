@@ -76,7 +76,7 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     {
         var order = DateTimeOffset.FromUnixTimeMilliseconds(message.HeldAt);
         if (message.Run is { } kept && message.TaskIn(tasks) is { } its)
-            return new(its, now) { Order = order, Before = kept.Before, WatchItems = kept.WatchItems, Captured = message.Text, Unsure = message.Unsure() };
+            return new(its, now) { Order = order, Before = kept.Before, WatchItems = kept.WatchItems, Later = kept.Later, Captured = message.Text, Unsure = message.Unsure() };
         var task = new ScheduledTask($"wake-{Guid.NewGuid():N}", "heartbeat", message.TargetName, message.Text, "ACTIVE", "", message.TargetId, "important", 0, 0, new Dictionary<string, object>());
         return new(task, now)
         {
@@ -94,9 +94,10 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
         : WatchItems is not null ? Stop.Items : Before is not null ? Stop.DueAgain : Stop.Given;
 
     /// <summary>As it is kept for the next start.</summary>
-    public HeldMessage Keep(DateTimeOffset now) =>
+    /// <param name="later"><see cref="Later"/>, when it could not be saved with its watch.</param>
+    public HeldMessage Keep(DateTimeOffset now, List<string>? later = null) =>
         new HeldMessage(Task.TargetThreadId, Task.Name, AskerId ?? "", "", Text, Order.ToUnixTimeMilliseconds(), Wake: HoldIfEnded is null, KeptSince: now.ToUnixTimeMilliseconds(),
-            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision, Task.CreatedAt) : null, About: About).With(Unsure);
+            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision, Task.CreatedAt, later) : null, About: About).With(Unsure);
 
     /// <summary>Whether its task was deleted or handed to another thread since. A task that cannot be read now is not deleted; one made at another
     /// time is another one with its id (a host of before 0.11.0.269 still gives a deleted task's id again). An edit leaves that time.</summary>

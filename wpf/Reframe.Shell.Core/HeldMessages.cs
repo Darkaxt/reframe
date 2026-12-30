@@ -25,7 +25,8 @@ namespace Reframe.Shell.Core;
 /// <param name="UnsureOwn"><see cref="UnsureDelivery.Own"/>; not when an older file does not say.</param>
 /// <param name="UnsureBegun"><see cref="UnsureDelivery.Begun"/>.</param>
 /// <param name="Theirs">The user's own words (a broadcast of theirs, Continue): they make an older word to go on obsolete once they are taken.</param>
-/// <param name="Run">The task's run that it is, for one that was typed in and is not known to have arrived.</param>
+/// <param name="Run">The task's run that it is, for one that was typed in and is not known to have arrived, or whose items could not be saved with
+/// its watch.</param>
 /// <param name="About">The wait that a note of Reframe's own tells of (it still runs, it cannot be looked at).</param>
 /// <param name="CleanUp">No message: only the record of a text without an Enter that may still stand in the prompt, and goes before the next one
 /// (<see cref="HeldMessages.TakeCleanUps"/>).</param>
@@ -44,9 +45,9 @@ public sealed record HeldMessage(string TargetId, string TargetName, string Aske
     };
 
     /// <summary>The task it is a run of; null when that was deleted (another one can have its id), its runs go to another thread now, or it is a wait
-    /// that was set up again.</summary>
+    /// that was set up again. What was typed into a thread is not a run of a task that opens a new one each time.</summary>
     public ScheduledTask? TaskIn(IEnumerable<ScheduledTask> tasks) =>
-        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !t.NewChat && (run.Revision ?? t.UpdatedAt) == t.UpdatedAt
+        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !(t.NewChat && UnsureSince is not null) && (run.Revision ?? t.UpdatedAt) == t.UpdatedAt
             && (run.Created ?? t.CreatedAt) == t.CreatedAt) : null;
 }
 
@@ -55,7 +56,8 @@ public sealed record HeldMessage(string TargetId, string TargetName, string Aske
 /// <param name="WatchItems">The items a watch's wake brings.</param>
 /// <param name="Revision">For a wait's result: <see cref="WaitKey.Revision"/>.</param>
 /// <param name="Created">When its task was made, which tells it from another one with its id; not in a file of before 0.11.0.269.</param>
-public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null, long? Revision = null, long? Created = null);
+/// <param name="Later"><see cref="PendingRun.Later"/>, when it could not be saved with its watch.</param>
+public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null, long? Revision = null, long? Created = null, List<string>? Later = null);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

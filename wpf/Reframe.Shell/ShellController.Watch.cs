@@ -223,31 +223,56 @@ sealed partial class ShellController
     /// watch's own runs (in its thread, or a new one with its model); a wait's result as well.</summary>
     internal void RestoreWatchWakes()
     {
-        foreach (var task in tasks)
+        foreach (var task in tasks) ClaimWake(task);
+    }
+
+    /// <summary>The watches whose file could not be read or written at the start: a wake kept in it is claimed at a later tick (#1108).</summary>
+    readonly HashSet<string> unclaimed = [];
+
+    void ClaimKeptWakes()
+    {
+        if (unclaimed.Count == 0) return;
+        foreach (var task in tasks.Where(t => unclaimed.Contains(t.Id)).ToList()) ClaimWake(task);
+    }
+
+    void ClaimWake(ScheduledTask task)
+    {
+        var waiting = pendingRuns.GetValueOrDefault(task.Id);
+        WatchState? state;
+        try
         {
-            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state) continue;
-            var waiting = pendingRuns.GetValueOrDefault(task.Id);
-            if (waiting is { WatchItems: null }) continue;
-            try
+            state = Watches.ReadState(TasksDir, task.Id);
+            if (state is { Pending.Count: > 0 })
             {
+                if (waiting is { WatchItems: null }) return;
                 Watches.WriteState(TasksDir, task.Id, state with { Pending = null, PendingFor = null });
             }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
-                TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
-                continue;
-            }
-            if (task.IsWait && (state.PendingFor ?? task.UpdatedAt) != task.UpdatedAt)
-            {
-                TaskLog($"{task.Id}: set up again since; the result of before is dropped");
-                continue;
-            }
-            // Behind the one that is looked for.
-            if (waiting is not null) waiting.Found(items);
-            else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
-            TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
         }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            // Not claimed: it stays kept (the watch's checks keep it too).
+            if (unclaimed.Add(task.Id)) TaskLog($"watch {task.Id}: a wake kept at the last stop cannot be claimed now ({e.Message}); tried again at each tick");
+            return;
+        }
+        unclaimed.Remove(task.Id);
+        if (state is not { Pending: { Count: > 0 } items }) return;
+        if (task.IsWait && (state.PendingFor ?? task.UpdatedAt) != task.UpdatedAt)
+        {
+            TaskLog($"{task.Id}: set up again since; the result of before is dropped");
+            return;
+        }
+        // Behind the one that is looked for.
+        if (waiting is not null) waiting.Found(items);
+        else QueueWake(task, items);
+        TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
+    }
+
+    /// <summary>The tasks that could not be gone on with at the last try, for want of a file: the log tells it once, not at each tick.</summary>
+    readonly HashSet<string> troubled = [];
+
+    void TroubleLog(string taskId, string message)
+    {
+        if (troubled.Add(taskId)) TaskLog($"{taskId}: {message}");
     }
 
     /// <summary>Runs the argv (no shell, no window) and reads its output, at most 64 KiB of it (the rest is read and
