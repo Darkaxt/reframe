@@ -372,4 +372,180 @@ public class AgentResourceComposerTests
         Assert.Equal("none", uncancelledResult!.State);
         Assert.Equal(0, released);
     }
+
+    const string Thread = "thread";
+    const int Instance = 5;
+    const string PreparedDetails = "Prepared for your next message: 2 MCP resources of 1 servers. Type @ to choose one."
+        + " Incomplete, failed servers: bad (timeout).";
+
+    static ShellController OpenShell()
+    {
+        var shell = new ShellController();
+        shell.HostSessions[Thread] = new Core.HostSession(Thread, Instance, 0, null, null, null);
+        return shell;
+    }
+
+    // As the host sends it: the event carries counts only, its details come as the answer of the turn.
+    static void ReportPrepared(ShellController shell) => shell.HandleAgentResourceEvent(Thread, Instance,
+        new JsonObject { ["kind"] = "mcp_prepared", ["state"] = "ready", ["resources"] = 2, ["servers"] = 1 });
+
+    static void Done(ShellController shell, string? local, bool prepared) => shell.HandleAgentDonePreview(Thread, Instance,
+        new JsonObject { ["kind"] = "done", ["error"] = null, ["local"] = local, ["prepared"] = prepared });
+
+    static void Prepare(ShellController shell, string details = PreparedDetails)
+    {
+        ReportPrepared(shell);
+        Done(shell, details, prepared: true);
+    }
+
+    static long Generation(ShellController shell) => long.Parse(shell.AgentResourceSnapshot(Thread).Split('|')[1]);
+
+    static void DismissedNone(ShellController shell, long requestGeneration) =>
+        Assert.Null(ShellController.ApplyResourceSuggestionsReply(
+            new JsonObject { ["kind"] = "mcp_prepared", ["state"] = "none", ["text"] = "Settings or instructions changed." },
+            Instance, requestGeneration, sameContext: true, Generation(shell), cancelled: true,
+            () => shell.ReleaseMatchingPreparation(Thread, Instance)));
+
+    [Fact]
+    public void AgentPreview_dismissed_none_clears_all_of_the_preparation_and_keeps_other_results()
+    {
+        var shell = OpenShell();
+        Prepare(shell);
+        shell.HandleAgentResourceEvent(Thread, Instance,
+            new JsonObject { ["kind"] = "resource_result", ["header"] = "Read docs a.txt", ["body"] = "contents" });
+        var shown = shell.AgentPreview(Thread);
+        Assert.Contains("MCP resources prepared", shown);
+        Assert.Contains(PreparedDetails, shown);
+
+        DismissedNone(shell, Generation(shell));
+
+        Assert.Equal("Read docs a.txt: contents", shell.AgentPreview(Thread).Trim());
+    }
+
+    [Fact]
+    public void AgentPreview_other_local_output_while_prepared_is_shown_and_outlives_the_preparation()
+    {
+        var shell = OpenShell();
+        Prepare(shell);
+        shell.BeginAgentResourceTurn(Thread, "/mcp help");
+        Done(shell, "Usage: /mcp status", prepared: true);
+        var shown = shell.AgentPreview(Thread);
+        Assert.Contains("Usage: /mcp status", shown);
+        Assert.Contains(PreparedDetails, shown);
+
+        DismissedNone(shell, Generation(shell));
+
+        Assert.Equal("Usage: /mcp status", shell.AgentPreview(Thread).Trim());
+    }
+
+    const string ServerRows = "MCP startup: ready\ndocs: connected; resources loaded (2)";
+
+    static void Status(ShellController shell, string command = "/mcp status")
+    {
+        shell.BeginAgentResourceTurn(Thread, command);
+        Done(shell, PreparedDetails + "\n" + ServerRows, prepared: true);
+    }
+
+    [Theory]
+    [InlineData("/mcp")]
+    [InlineData(" /mcp  status\n")]
+    public void AgentPreview_status_belongs_to_the_held_preparation_and_goes_with_it(string command)
+    {
+        var shell = OpenShell();
+        Prepare(shell);
+        Status(shell, command);
+        var shown = shell.AgentPreview(Thread);
+        Assert.Contains(ServerRows, shown);
+        Assert.Equal(2, shown.Split("Prepared for your next message").Length); // Promised once.
+
+        // Other output after it replaces neither, and stays when both go.
+        shell.BeginAgentResourceTurn(Thread, "/mcp help");
+        Done(shell, "Usage: /mcp status", prepared: true);
+        Assert.Contains(ServerRows, shell.AgentPreview(Thread));
+
+        DismissedNone(shell, Generation(shell));
+
+        Assert.Equal("Usage: /mcp status", shell.AgentPreview(Thread).Trim());
+    }
+
+    [Fact]
+    public void AgentPreview_newer_preparation_replaces_an_older_status_and_survives_its_none()
+    {
+        var shell = OpenShell();
+        Prepare(shell);
+        Status(shell);
+        var older = Generation(shell);
+        shell.BeginAgentResourceTurn(Thread, "/mcp prepare");
+        Prepare(shell, "newer details");
+
+        DismissedNone(shell, older);
+
+        var shown = shell.AgentPreview(Thread);
+        Assert.Contains("newer details", shown);
+        Assert.DoesNotContain(ServerRows, shown);
+    }
+
+    [Fact]
+    public void AgentPreview_status_without_a_preparation_is_ordinary_output()
+    {
+        var shell = OpenShell();
+        shell.BeginAgentResourceTurn(Thread, "/mcp status");
+        Done(shell, "No MCP servers", prepared: false);
+
+        Assert.Equal("No MCP servers", shell.AgentPreview(Thread).Trim());
+    }
+
+    [Theory]
+    [InlineData("/mcp help")]
+    [InlineData("/mcp status docs")]
+    [InlineData("/mcp STATUS")]
+    [InlineData("/mcpx")]
+    [InlineData("say /mcp status")]
+    public void IsResourceStatusCommand_rejects_what_the_host_does_not_read_as_status(string text) =>
+        Assert.False(ShellController.IsResourceStatusCommand(text));
+
+    [Fact]
+    public void AgentPreview_stale_none_keeps_a_newer_preparation()
+    {
+        var shell = OpenShell();
+        Prepare(shell, "older details");
+        var older = Generation(shell);
+        Prepare(shell, "newer details");
+
+        DismissedNone(shell, older);
+
+        var shown = shell.AgentPreview(Thread);
+        Assert.Contains("MCP resources prepared", shown);
+        Assert.Contains("newer details", shown);
+        Assert.DoesNotContain("older details", shown);
+    }
+
+    [Theory]
+    [InlineData(true)] // A matching none came before the end of the turn.
+    [InlineData(false)] // The host released it itself.
+    public void AgentPreview_preparation_released_before_its_turn_ended_is_not_called_prepared(bool byNone)
+    {
+        var shell = OpenShell();
+        ReportPrepared(shell);
+        if (byNone) DismissedNone(shell, Generation(shell));
+        Done(shell, PreparedDetails, prepared: byNone);
+
+        var shown = shell.AgentPreview(Thread);
+        Assert.DoesNotContain("Prepared for your next message", shown);
+        Assert.DoesNotContain("MCP resources prepared", shown);
+        Assert.Contains("released", shown);
+    }
+
+    [Fact]
+    public void AgentPreview_preparation_ends_with_its_turn_or_host_instance()
+    {
+        var shell = OpenShell();
+        Prepare(shell);
+        Done(shell, null, prepared: false);
+        Assert.Equal("", shell.AgentPreview(Thread).Trim());
+
+        Prepare(shell);
+        shell.HostSessions.Remove(Thread);
+        Assert.Equal("", shell.AgentPreview(Thread).Trim());
+    }
 }

@@ -257,6 +257,7 @@ sealed partial class ShellController
         // Reserve turn and busy status before await for both interactive and unattended submits so no second submission
         // can race in and replace BeginAgentTurn, and a fast `done` event before the RPC reply is never overwritten.
         var turn = BeginAgentTurn(id, host.Instance, submission);
+        BeginAgentResourceTurn(id, text);
         var admission = interactive ? null : agentDelivery.Begin(id, host.Instance);
         AgentStatus(record, host.Instance, "busy");
         var discards = agentResourceDiscards.GetValueOrDefault(id);
@@ -530,10 +531,7 @@ sealed partial class ShellController
                 FinishAgentTurn(id, instance);
                 CloseInterview(id, instance);
                 taskWaits.Remove(id);
-                if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
-                else if ((string?)data["local"] is { } local) agentPreviews[id] = local;
-                else agentPreviews.Remove(id);
-                HandleAgentDonePrepared(id, instance, data);
+                HandleAgentDonePreview(id, instance, data);
                 AgentStatus(record, instance, "idle");
                 if (languageOffers.Remove((id, instance), out var finished)) { finished.Close(); finished.Done.TrySetResult(); }
                 Notify(id, "done");

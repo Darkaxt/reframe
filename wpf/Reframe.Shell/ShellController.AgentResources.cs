@@ -50,7 +50,17 @@ sealed partial class ShellController
 
     const int MaxStoredResourceResultMetas = 64;
 
-    readonly Dictionary<string, string> resourcePreparedNotices = [];
+    /// <summary>All that is shown of one preparation. A newer one replaces it whole and every release drops it whole, so no
+    /// part can outlive the preparation. <paramref name="Details"/> is the answer of the `/mcp prepare` turn or of the last
+    /// `/mcp status` since, which repeats it with the state of the servers.</summary>
+    sealed record PreparedNotice(int Instance, string Summary, string Details = "");
+
+    const string PreparationReleased = "The MCP preparation was released before it could be used. /mcp prepare";
+
+    readonly Dictionary<string, PreparedNotice> resourcePreparedNotices = [];
+    // Threads whose running turn answers with the state of a preparation: it reported one, or it is /mcp status while one
+    // is held. The answers of all other turns are ordinary local output.
+    readonly HashSet<string> preparationTurns = [];
     readonly Dictionary<string, string> resourceAttachmentNotices = [];
     readonly Dictionary<string, string> resourceResultNotices = [];
     readonly Dictionary<string, ResourceResultHistory> resourceResultHistory = [];
@@ -91,9 +101,21 @@ sealed partial class ShellController
             foreach (var key in agentPreparedWaiting.Keys.Where(k => k.Id == sessionId).ToArray())
                 agentPreparedWaiting.Remove(key);
         resourcePreparedNotices.Remove(sessionId);
+        preparationTurns.Remove(sessionId);
         resourceAttachmentNotices.Remove(sessionId);
         resourceResultNotices.Remove(sessionId);
         resourceResultHistory.Remove(sessionId);
+    }
+
+    /// <summary>As the host's `/mcp` parser reads it.</summary>
+    internal static bool IsResourceStatusCommand(string text) =>
+        text.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries) is ["/mcp"] or ["/mcp", "status"];
+
+    /// <summary>For each submitted turn, before anything can answer it. Between turns a notice means a held preparation.</summary>
+    internal void BeginAgentResourceTurn(string sessionId, string text)
+    {
+        if (IsResourceStatusCommand(text) && resourcePreparedNotices.ContainsKey(sessionId)) preparationTurns.Add(sessionId);
+        else preparationTurns.Remove(sessionId);
     }
 
     void ReleasePreparedWait(string sessionId, int instance)
@@ -105,11 +127,24 @@ sealed partial class ShellController
         if (!Quitting) _ = System.Windows.Application.Current?.Dispatcher.InvokeAsync(TickTasks);
     }
 
+    /// <summary>The host answered a current suggestion request with an explicit none.</summary>
+    internal void ReleaseMatchingPreparation(string sessionId, int instance)
+    {
+        agentResourceDiscards[sessionId] = agentResourceDiscards.GetValueOrDefault(sessionId) + 1;
+        resourcePreparedNotices.Remove(sessionId);
+        ReleasePreparedWait(sessionId, instance);
+    }
+
     internal string FormatAgentResourcePreview(string sessionId)
     {
-        var parts = new List<string>(3);
-        if (resourcePreparedNotices.TryGetValue(sessionId, out var prepared) && !string.IsNullOrWhiteSpace(prepared))
-            parts.Add(prepared);
+        var parts = new List<string>(4);
+        // A preparation ends with its host instance, also when the thread merely exited.
+        if (resourcePreparedNotices.TryGetValue(sessionId, out var prepared)
+            && HostSessions.GetValueOrDefault(sessionId)?.Instance == prepared.Instance)
+        {
+            if (!string.IsNullOrWhiteSpace(prepared.Summary)) parts.Add(prepared.Summary);
+            if (!string.IsNullOrWhiteSpace(prepared.Details)) parts.Add(prepared.Details);
+        }
         if (resourceAttachmentNotices.TryGetValue(sessionId, out var attached) && !string.IsNullOrWhiteSpace(attached))
             parts.Add(attached);
         if (resourceResultNotices.TryGetValue(sessionId, out var result) && !string.IsNullOrWhiteSpace(result))
@@ -154,12 +189,7 @@ sealed partial class ShellController
                 sameContext,
                 currentGeneration,
                 cancellationToken.IsCancellationRequested || Quitting,
-                () =>
-                {
-                    agentResourceDiscards[sessionId] = agentResourceDiscards.GetValueOrDefault(sessionId) + 1;
-                    resourcePreparedNotices.Remove(sessionId);
-                    ReleasePreparedWait(sessionId, host.Instance);
-                });
+                () => ReleaseMatchingPreparation(sessionId, host.Instance));
         }
         catch (Exception e) when (e is IOException or HostServiceException or OperationCanceledException)
         {
@@ -223,13 +253,15 @@ sealed partial class ShellController
                 if (state == "none")
                 {
                     var text = FormatPreparedNotice(data);
+                    preparationTurns.Remove(id);
                     if (string.IsNullOrWhiteSpace(text)) resourcePreparedNotices.Remove(id);
-                    else resourcePreparedNotices[id] = text;
+                    else resourcePreparedNotices[id] = new PreparedNotice(instance, text);
                     ReleasePreparedWait(id, instance);
                 }
                 else
                 {
-                    resourcePreparedNotices[id] = FormatPreparedNotice(data);
+                    preparationTurns.Add(id);
+                    resourcePreparedNotices[id] = new PreparedNotice(instance, FormatPreparedNotice(data));
                 }
                 return true;
 
@@ -270,9 +302,26 @@ sealed partial class ShellController
         }
     }
 
-    internal void HandleAgentDonePrepared(string id, int instance, JsonObject data)
+    /// <summary>Shows how a turn ended. An answer about the preparation goes to its notice, all other text to the ordinary
+    /// local output.</summary>
+    internal void HandleAgentDonePreview(string id, int instance, JsonObject data)
     {
         var prepared = (bool?)data["prepared"] == true;
+        var aboutPreparation = preparationTurns.Remove(id);
+        var local = (string?)data["local"];
+        if ((string?)data["error"] is { } error) agentPreviews[id] = "Agent stopped: " + error;
+        else if (aboutPreparation && local is not null)
+        {
+            if (prepared && resourcePreparedNotices.TryGetValue(id, out var notice))
+            {
+                resourcePreparedNotices[id] = notice with { Details = local };
+                agentPreviews.Remove(id);
+            }
+            // Released before the end of the turn: the answer could still call it prepared.
+            else agentPreviews[id] = PreparationReleased;
+        }
+        else if (local is not null) agentPreviews[id] = local;
+        else agentPreviews.Remove(id);
         if (!prepared)
         {
             BumpResourceGeneration(id);
