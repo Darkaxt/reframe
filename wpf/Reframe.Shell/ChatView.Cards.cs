@@ -31,6 +31,7 @@ sealed partial class ChatView
         var list = new List<RowList.Row>();
         if (thread.Status() == "waiting") list.Add(new("waiting", null, WaitingCard));
         if (thread.Pause() is { State: not PauseState.Resumed } pause) list.Add(new("pause", pause.Text, () => PauseCard(pause)));
+        if (thread.Wait() is { } wait && thread.Status() is "idle" or "background" or "ended") list.Add(new("wait", (wait.Line(DateTimeOffset.Now), wait.Monitors), () => WaitCard(wait)));
         if (thread.Drafts.Unsaved(thread.Id))
             list.Add(new("unsaved", null, () => Card("\uE7BA", "warnBrush", "What you write here is not saved yet", "It could not be written to the disk. Reframe keeps trying; until then it is lost when Reframe closes.", null)));
         if (Failure() is { } failed && !dismissed.Contains(EventOf(failed.Key))) list.Add(new("error:" + failed.Key, failed.Text, () => ErrorCard(failed)));
@@ -99,6 +100,11 @@ sealed partial class ChatView
         {
             if (!thread.Continue()) Tell("Not continued: Reframe is not connected to its sessions, or the thread goes on already.");
         }, brush: "textBrush"));
+
+    Border WaitCard(WaitDisplay wait) => wait.Monitors
+        ? Card("\uE121", "mutedBrush", wait.Line(DateTimeOffset.Now), "Reframe looks once a minute and tells the thread how it ended. To stop waiting leaves the work itself alone.", null,
+            Word("Stop waiting", thread.StopWaiting, brush: "textBrush"))
+        : Card("\uE121", "mutedBrush", wait.Line(DateTimeOffset.Now), "It goes on by itself then.", null);
 
     Border ErrorCard(AssistantTextItem item)
     {

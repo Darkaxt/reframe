@@ -26,6 +26,13 @@ public sealed record ScheduledTask(
     public bool IsWatch => Watch is not null || WatchSource is not null;
     /// <summary><c>watch_baseline = "none"</c>: the first run reports every item as new instead of recording them silently.</summary>
     public bool WatchBaselineNone => Fields.TryGetValue("watch_baseline", out var v) && v is "none";
+    /// <summary>What the thread waits for (<see cref="Waits"/>, the thread tools' <c>monitor</c>): looked at once a minute until it ends, then told once.</summary>
+    public string? WaitFor => Fields.TryGetValue("wait_for", out var v) && v is string { Length: > 0 } s ? s : null;
+    public bool IsWait => WaitFor is not null;
+    /// <summary>The same in words, as the host made it of what it saw.</summary>
+    public string WaitWhat => Fields.TryGetValue("wait_what", out var v) && v is string { Length: > 0 } s ? s : WaitFor ?? "";
+    /// <summary>Minutes after which the thread is told that it still runs.</summary>
+    public long TellAfter => Fields.TryGetValue("tell_after", out var v) && v is long and > 0 and var n ? n : 60;
     /// <summary>A new_chat task's model for its runs' threads (<c>model</c>), or null for the task thread's own.</summary>
     public string? Model => NewChat && Fields.TryGetValue("model", out var v) && v is string s && s.Trim() is { Length: > 0 } m && !m.Any(char.IsWhiteSpace) ? m : null;
     /// <summary>A new_chat task's effort for its runs' threads (<c>effort</c>, one of <see cref="NewSession.EffortLevels"/>), or null.</summary>
@@ -172,7 +179,7 @@ public static partial class ScheduledTasks
     {
         string S(string key) => f.TryGetValue(key, out var v) && v is string s ? s : "";
         long L(string key) => f.TryGetValue(key, out var v) && v is long n ? n : 0;
-        var watches = (f.TryGetValue("watch", out var w) && w is IReadOnlyList<string> { Count: > 0 }) || S("watch_source").Length > 0;
+        var watches = (f.TryGetValue("watch", out var w) && w is IReadOnlyList<string> { Count: > 0 }) || S("watch_source").Length > 0 || S("wait_for").Length > 0;
         if (S("id") is not { Length: > 0 } id || (S("prompt").Length == 0 && !watches) || S("rrule").Length == 0) return null;
         return new ScheduledTask(id, S("kind") is { Length: > 0 } k ? k : "heartbeat", S("name") is { Length: > 0 } n ? n : id, S("prompt"),
             S("status") is { Length: > 0 } st ? st : "ACTIVE", S("rrule"), S("target_thread_id"),

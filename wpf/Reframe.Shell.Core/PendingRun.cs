@@ -61,8 +61,8 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>A kept run whose task was deleted, or handed to another thread, before it came back: nothing is done for it.</summary>
     public bool Gone { get; private init; }
 
-    /// <summary>What it types in: a wake-up's text, a watch's new items, else the task's prompt.</summary>
-    public string Text => Wake ?? Captured ?? (WatchItems is { } items ? Watches.WakeText(Task, items) : ScheduledTasks.RunText(Task));
+    /// <summary>What it types in: a wake-up's text, a watch's new items, a wait's result, else the task's prompt.</summary>
+    public string Text => Wake ?? Captured ?? (WatchItems is { } items ? Task.IsWait ? Waits.ResultText(Task, items) : Watches.WakeText(Task, items) : ScheduledTasks.RunText(Task));
 
     /// <summary>A kept message as a run again. One that was a task's run is that run again: it holds the task's place, and what becomes of it is
     /// the task's result (#972).</summary>

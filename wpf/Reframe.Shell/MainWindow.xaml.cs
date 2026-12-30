@@ -201,6 +201,7 @@ public partial class MainWindow : Window
         sidebar.TaskRunning = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.TaskRunningOn(id);
         sidebar.BackgroundText = RowText;
         sidebar.Pause = PauseOfRow;
+        sidebar.Waits = WaitOfRow;
         sidebar.Bell = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } ? shell.BellOf(id) : null;
         sidebar.Unsent = chat => chat.Ref is { Kind: ListItemKind.App, SessionId: { } id } && shell.Drafts.Marked(id);
         sidebar.BellClicked += chat =>
@@ -673,7 +674,8 @@ public partial class MainWindow : Window
         var inactive = ended && !wsl && item.Kind != ListItemKind.Running
             && !shell.HistoryBusy.Contains(record?.ClaudeSessionId ?? item.ClaudeSessionId ?? "");
         return new ChatMenuContext(item.Kind, record, key, ShellActions.IsPinned(state, key), ended, wsl, inactive, shell.ChatBatchRunning,
-            record is not null && state.Preferences.ManagerThread == record.Id);
+            record is not null && state.Preferences.ManagerThread == record.Id,
+            record is not null && shell.WaitOf(record.Id) is { Monitors: true });
     }
 
     List<MenuSpec> ListMenuOf(ChatRow chat) =>
@@ -689,7 +691,7 @@ public partial class MainWindow : Window
 
     /// <summary>The actions the shell does so far; the others (a new window's group: windows) show disabled.</summary>
     bool Supported(string action) =>
-        action is "open" or "properties" || (Writable && (action is "takeOver" or "rename" or "pin" or "manager" or "tasks" or "hide" or "newGroup" or "removeFromGroup" or "group"
+        action is "open" or "properties" || (Writable && (action is "takeOver" or "rename" or "pin" or "manager" or "tasks" or "stopWaiting" or "hide" or "newGroup" or "removeFromGroup" or "group"
             or "changeModel" or "archive" or "delete"
             || action.StartsWith("addToGroup:", StringComparison.Ordinal) || action.StartsWith("provider:", StringComparison.Ordinal)
             || action.StartsWith("permission:", StringComparison.Ordinal)));
@@ -751,6 +753,9 @@ public partial class MainWindow : Window
                 break;
             case "tasks" when sessionId is not null && state.Sessions.ContainsKey(sessionId):
                 TasksDialog.OpenFor(this, shell, sessionId, null);
+                break;
+            case "stopWaiting" when sessionId is not null:
+                shell.StopWaits(sessionId);
                 break;
             case var p when p.StartsWith("permission:", StringComparison.Ordinal) && sessionId is not null:
                 if (ShellActions.SetPermissionMode(state, sessionId, p["permission:".Length..])) Saved();
@@ -825,6 +830,7 @@ public partial class MainWindow : Window
                     DiagCapture.Save(popup, root, dir, "collapsed");
                     if (dockStrip.IsVisible) DiagCapture.Save(popup, dockStrip, dir, "dock-strip");
                     await CaptureDockPausesAsync(popup, dir);
+                    await CaptureDockWaitsAsync(popup, dir);
                     // Ctrl+Shift+Z in docs-refresh, then Ctrl+Shift+G: a single window showing it.
                     focused = "vt-docs-refresh";
                     ToggleZoom("vt-docs-refresh");
@@ -864,6 +870,7 @@ public partial class MainWindow : Window
                     await SaveMenusAsync(dir);
                     await CaptureStageMarksAsync(popup, dir);
                     await CapturePausesAsync(popup, dir);
+                    await CaptureWaitsAsync(popup, dir);
                     await CaptureDiskAsync(popup, dir);
                     await QuotaPanel.CaptureAsync(dir);
                     await CaptureFullscreenAsync(popup, dir);

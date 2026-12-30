@@ -364,7 +364,13 @@ sealed partial class ShellController
         await AttachAsync();
         // The thread tools read threads.json: this version's, before a window shows or a thread resumes. The first tasks
         // tick comes 20 s later, and until then they would go by what the previous run (or version) left.
-        if (Fixture is null) WriteThreadMap();
+        if (Fixture is null)
+        {
+            // The tasks with it: what a thread waits for is in there, and no thread that waits is told to have stopped below.
+            tasks = ScheduledTasks.Load(TasksDir);
+            SyncWaits();
+            WriteThreadMap();
+        }
         WriteLedgerRoots();
         if (State.Windows.Count == 0) State.Windows.Add(WindowState.Empty(Guid.NewGuid().ToString()));
         var restored = LayoutActions.WindowsToRestore(State.Windows);

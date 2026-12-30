@@ -160,32 +160,6 @@ sealed partial class ShellController
         SaveHeld();
     }
 
-    /// <summary>The watch wakes that had not reached their thread when the shell last stopped: queued again as the
-    /// watch's own runs (in its thread, or a new one with its model).</summary>
-    void RestoreWatchWakes()
-    {
-        foreach (var task in tasks)
-        {
-            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state) continue;
-            var waiting = pendingRuns.GetValueOrDefault(task.Id);
-            if (waiting is { WatchItems: null }) continue;
-            try
-            {
-                Watches.WriteState(TasksDir, task.Id, state with { Pending = null });
-            }
-            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-            {
-                // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
-                TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
-                continue;
-            }
-            // Behind the one that is looked for.
-            if (waiting is not null) waiting.Found(items);
-            else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
-            TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
-        }
-    }
-
     public void ReloadTasks()
     {
         tasks = ScheduledTasks.Load(TasksDir);
@@ -195,6 +169,7 @@ sealed partial class ShellController
             DropRun(run.Task.Id);
             TaskLog($"{run.Task.Id}: deleted or moved; its waiting run is dropped");
         }
+        SyncWaits();
         TasksChanged?.Invoke();
     }
 
@@ -218,7 +193,7 @@ sealed partial class ShellController
         var now = DateTimeOffset.Now;
         // A watch polls even while its last wake waits for its thread: new items merge into that wake.
         // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
-        foreach (var task in tasks.Where(t => t.Active && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)))
+        foreach (var task in tasks.Where(t => t is { Active: true, IsWait: false } && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)))
         {
             var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
             if (task.IsWatch)
@@ -230,6 +205,7 @@ sealed partial class ShellController
             if (ScheduledTasks.NextDue(task, runs) is not { } due || due > now) continue;
             Take(task, runs, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
         }
+        TickWaits(now);
         DeliverHeld(now);
         TickCleanup(now);
         TickClientUpdates(now);
@@ -244,6 +220,7 @@ sealed partial class ShellController
         SyncNames();
         SyncGoals();
         SyncModelChanges();
+        SyncWaits();
         WriteThreadMap();
         if (now - prunedHooksAt > TimeSpan.FromHours(1))
         {
@@ -488,7 +465,7 @@ sealed partial class ShellController
             if (!watchesRunning.Contains(task.Id)) PollWatch(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now);
             return;
         }
-        if (pendingRuns.ContainsKey(task.Id)) return;
+        if (task.IsWait || pendingRuns.ContainsKey(task.Id)) return;
         Take(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now, "run now");
         if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
     }
@@ -572,7 +549,7 @@ sealed partial class ShellController
                     await DeliverBatchAsync(run, task, record);
                 }
                 // Continue waits as long as the pause does (given up, it would leave the thread paused).
-                else if (!run.Continues && DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
+                else if (!run.Continues && !task.IsWait && DateTimeOffset.Now - run.WaitingSince > TaskWaitLimit) Finish(run, false, "its thread stayed busy for 12 hours");
                 else if ((AwaitsFirstPrompt(record.Id) ? "waiting for its first prompt" : StatusOf(record.Id)) is var status && status != run.WaitedFor)
                 {
                     TaskLog($"{task.Id}: waits: its thread is {status}");
@@ -672,7 +649,7 @@ sealed partial class ShellController
         _ => false,
     };
 
-    void Finish(PendingRun run, bool delivered, string result)
+    internal void Finish(PendingRun run, bool delivered, string result)
     {
         var task = run.Task;
         // No longer the task's run (kept for the next start, moved or deleted meanwhile): nothing is accounted.
@@ -693,6 +670,11 @@ sealed partial class ShellController
                 _ = TypeIntoAsync(asker, $"[Reframe: your message to \"{task.Name}\" was not delivered: {result}. Send it again with message_thread if it is still needed.]");
             return;
         }
+        if (task.IsWait)
+        {
+            WaitFinished(run, delivered, result);
+            return;
+        }
         var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
         // A run that was not delivered does not use up one of the task's runs (COUNT); its time stays taken, so it is not
         // tried again at once.
@@ -704,6 +686,7 @@ sealed partial class ShellController
         // The prompt may have made it busy before this (the hook comes while the delivery finishes): that counts as seen.
         if (delivered && !task.NewChat)
             taskActive[task.TargetThreadId] = new TaskActivity(DateTimeOffset.Now) { SeenBusy = StatusOf(task.TargetThreadId) is "busy" or "background" };
+        SyncWaits();
         TasksChanged?.Invoke();
         var tell = delivered ? task.NotificationPolicy == "all" : true;
         if (tell) toasts?.Show(task.TargetThreadId, delivered ? $"Scheduled task: {task.Name}" : $"Scheduled task not run: {task.Name}", result);

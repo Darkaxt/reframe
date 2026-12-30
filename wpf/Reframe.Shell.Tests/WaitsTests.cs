@@ -1,0 +1,392 @@
+using System.IO;
+using Reframe.Shell.Core;
+using Xunit;
+
+namespace Reframe.Shell.Tests;
+
+/// <summary>Threads that wait for a GitHub run, checks or a gate job (docs/monitor-spec.md): what they are told, once, and what is shown meanwhile.</summary>
+[Collection("theme")]
+public class WaitsTests : IDisposable
+{
+    const string Target = "github-run:o/r#7", What = "the GitHub run \"CI\" of o/r";
+    const string Passed = "The GitHub run \"CI\" of o/r passed after 12 min: https://github.com/o/r/actions/runs/7";
+    static readonly DateTimeOffset Now = DateTimeOffset.Now;
+    static readonly WaitAnswer Going = new(WaitState.Going, ""), Ended = new(WaitState.Ended, Passed), Failed = new(WaitState.Failed, "gh said \"no\"");
+
+    public WaitsTests() => Clear();
+    public void Dispose() => Clear();
+
+    static void Clear()
+    {
+        if (Directory.Exists(ShellController.TasksDir)) Directory.Delete(ShellController.TasksDir, true);
+        File.Delete(Path.Combine(ShellController.MessagesDir, "held.json"));
+    }
+
+    static Dictionary<string, object> Fields(string id, string thread, string then = "", int minutesAgo = 10, string rrule = "FREQ=MINUTELY;INTERVAL=5")
+    {
+        var at = Now.AddMinutes(-minutesAgo).ToUnixTimeMilliseconds();
+        return new()
+        {
+            ["id"] = id, ["name"] = $"Waiting for {What}", ["prompt"] = then, ["rrule"] = rrule, ["target_thread_id"] = thread, ["created_at"] = at, ["updated_at"] = at,
+            ["wait_for"] = Target, ["wait_what"] = What, ["tell_after"] = 60L,
+        };
+    }
+
+    static ScheduledTask Wait(string id, string thread, string then = "", int minutesAgo = 10) => ScheduledTasks.FromFields(Fields(id, thread, then, minutesAgo))!;
+
+    /// <summary>A task that runs once more, in so many minutes.</summary>
+    static ScheduledTask Once(string thread, int minutes, string count = ";COUNT=1") => new("once", "heartbeat", "Look at\nit", "Look.", "ACTIVE",
+        $"FREQ=DAILY;BYHOUR={Now.AddMinutes(minutes).LocalDateTime.Hour};BYMINUTE={Now.AddMinutes(minutes).LocalDateTime.Minute}{count}", thread, "important",
+        Now.ToUnixTimeMilliseconds(), Now.ToUnixTimeMilliseconds(), new Dictionary<string, object>());
+
+    /// <summary>A shell with the threads a and a2 (they ask something, so that what is for them waits), b (ended, opened by a) and c (ready).</summary>
+    static ShellController Shell(Func<WaitAnswer>? look = null)
+    {
+        var fixture = VisualFixture.Parse("""
+            { "sessions": [
+              { "id": "a", "claudeSessionId": "ca", "name": "A", "project": "p", "status": "waiting" },
+              { "id": "a2", "claudeSessionId": "ca2", "name": "A2", "project": "p", "status": "waiting" },
+              { "id": "b", "claudeSessionId": "cb", "name": "B", "project": "p", "ended": true },
+              { "id": "c", "claudeSessionId": "cc", "name": "C", "project": "p", "status": "idle" } ] }
+            """, @"C:\home", Now.ToUnixTimeMilliseconds());
+        fixture.State.Sessions["b"].OpenedBy = "a";
+        fixture.State.Windows.Clear();
+        var shell = new ShellController { Fixture = fixture, State = fixture.State };
+        shell.WaitLook = _ => Task.FromResult(look?.Invoke() ?? Going);
+        shell.ReloadTasks();
+        return shell;
+    }
+
+    static void Save(params Dictionary<string, object>[] waits)
+    {
+        foreach (var fields in waits) ScheduledTasks.Save(ShellController.TasksDir, fields);
+    }
+
+    static bool Kept(string id) => File.Exists(Path.Combine(ShellController.TasksDir, id, ScheduledTasks.FileName));
+
+    // ---------- the pure parts ----------
+
+    [Fact]
+    public void ReadsWhatALookFound()
+    {
+        Assert.Equal(new(WaitState.Ended, "It \"passed\""), WaitAnswer.Of("""{"state":"ended","text":"It \"passed\""}"""));
+        Assert.Equal(Going, WaitAnswer.Of("""{"state":"going","text":""}"""));
+        Assert.Equal(WaitState.Gone, WaitAnswer.Of("""{"state":"gone","text":"x"}""").State);
+        foreach (var bad in new[] { "", "{}", "[]", "no", """{"state":3,"text":"x"}""", """{"state":"new","text":"x"}""" }) Assert.Equal(WaitState.Failed, WaitAnswer.Of(bad).State);
+    }
+
+    [Fact]
+    public void TheResultComesWithWhatTheThreadWantedToDo()
+    {
+        Assert.Equal($"[Reframe: your wait for {What} is over (w)]\n{Passed}", Waits.ResultText(Wait("w", "a"), [Passed]));
+        Assert.Equal($"[Reframe: your wait for {What} is over (w)]\n{Passed}\n\nMerge it.", new PendingRun(Wait("w", "a", "Merge it."), Now) { WatchItems = [Passed] }.Text);
+    }
+
+    [Fact]
+    public void SaysSinceWhenItWaits()
+    {
+        var at = new DateTimeOffset(new DateTime(2026, 12, 30, 14, 5, 0, DateTimeKind.Local));
+        var shown = new WaitDisplay(What, at, true);
+        Assert.Equal($"Waiting for {What}, since 14:05", shown.Line(at.AddHours(1)));
+        Assert.Equal($"Waiting for {What}, since 30 Dec 14:05", shown.Line(at.AddDays(1)));
+        Assert.Equal($"{What} and 1 more", Waits.Of([Wait("w", "a"), Wait("v", "a", minutesAgo: 20)], [], Now)!.What);
+        var once = Waits.Of([], [(Once("a", 30), at)], at)!;
+        Assert.Equal("Waiting for its task \"Look at it\" at 14:05", once.Line(at));
+        Assert.False(once.Monitors);
+    }
+
+    [Fact]
+    public void OnlyAOneTimeTaskOfTheNextTwoHoursIsAWait()
+    {
+        Assert.True(Waits.IsOneTime(Once("a", 30), Now.AddHours(2), Now));
+        // Due already, and not taken yet.
+        Assert.True(Waits.IsOneTime(Once("a", 30), Now.AddMinutes(-1), Now));
+        Assert.False(Waits.IsOneTime(Once("a", 30), Now.AddMinutes(121), Now));
+        Assert.False(Waits.IsOneTime(Once("a", 30), null, Now));
+        Assert.False(Waits.IsOneTime(Once("a", 30, ""), Now.AddMinutes(30), Now));
+        Assert.False(Waits.IsOneTime(Once("a", 30) with { Status = "PAUSED" }, Now.AddMinutes(30), Now));
+        Assert.False(Waits.IsOneTime(Once("a", 30) with { Kind = "new_chat" }, Now.AddMinutes(30), Now));
+    }
+
+    // ---------- the shell ----------
+
+    [Fact]
+    public void OneLookTellsEveryThreadThatWaitsOnce() => WpfThread.Run(() =>
+    {
+        Save(Fields("w1", "a", "Merge it."), Fields("w2", "a2"));
+        var (looked, answer) = (0, Going);
+        var shell = Shell(() =>
+        {
+            looked++;
+            return answer;
+        });
+        shell.TickWaits(Now);
+        shell.TickWaits(Now.AddSeconds(20));
+        Assert.Equal(1, looked);
+        Assert.Empty(shell.RunsFor("a"));
+        answer = Ended;
+        shell.TickWaits(Now.AddSeconds(60));
+        Assert.Equal(2, looked);
+        var run = Assert.Single(shell.RunsFor("a"));
+        Assert.Equal($"[Reframe: your wait for {What} is over (w1)]\n{Passed}\n\nMerge it.", run.Text);
+        Assert.Single(shell.RunsFor("a2"));
+        // It waits to be given: nothing looks again, and the thread still waits.
+        shell.TickWaits(Now.AddHours(1));
+        Assert.Equal(2, looked);
+        Assert.NotNull(shell.WaitOf("a"));
+        shell.Finish(run, true, "delivered");
+        Assert.Equal((false, true), (Kept("w1"), Kept("w2")));
+        Assert.Null(shell.WaitOf("a"));
+        shell.TickWaits(Now.AddHours(2));
+        Assert.Equal(2, looked);
+        Assert.Empty(shell.RunsFor("a"));
+    });
+
+    [Fact]
+    public void LooksThatFailAreToldOnceAndTheWaitGoesOn() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"));
+        var answer = Failed;
+        var shell = Shell(() => answer);
+        for (var n = 1; n < Waits.FailuresTold; n++) shell.TickWaits(Now.AddHours(5 * n));
+        Assert.Empty(shell.RunsFor("a"));
+        shell.TickWaits(Now.AddHours(30));
+        shell.TickWaits(Now.AddHours(35));
+        var told = Assert.Single(shell.RunsFor("a"));
+        Assert.Equal(Waits.FailingText(Wait("w", "a"), Failed.Text), told.Text);
+        // Also not after a restart.
+        shell = Shell(() => answer);
+        for (var n = 1; n < 8; n++) shell.TickWaits(Now.AddHours(40 + 5 * n));
+        Assert.Empty(shell.RunsFor("a"));
+        answer = Ended;
+        shell.TickWaits(Now.AddHours(90));
+        Assert.Contains(Passed, Assert.Single(shell.RunsFor("a")).Text);
+    });
+
+    [Fact]
+    public void AFailedLookIsMadeLater() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"));
+        var looked = 0;
+        var shell = Shell(() =>
+        {
+            looked++;
+            return Failed;
+        });
+        shell.TickWaits(Now);
+        shell.TickWaits(Now.AddSeconds(119));
+        Assert.Equal(1, looked);
+        shell.TickWaits(Now.AddSeconds(120));
+        Assert.Equal(2, looked);
+    });
+
+    [Fact]
+    public void ALongWaitIsToldOnce() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a", minutesAgo: 10));
+        var shell = Shell();
+        shell.TickWaits(Now.AddMinutes(49));
+        Assert.Empty(shell.RunsFor("a"));
+        shell.TickWaits(Now.AddMinutes(51));
+        shell.TickWaits(Now.AddMinutes(60));
+        Assert.Equal(Waits.LongText(Wait("w", "a")), Assert.Single(shell.RunsFor("a")).Text);
+        Assert.True(Kept("w"));
+    });
+
+    [Fact]
+    public void ATargetThatIsGoneEndsTheWait() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"));
+        var shell = Shell(() => new(WaitState.Gone, "GitHub does not have a run 7 in o/r, or this login may not read it."));
+        shell.TickWaits(Now);
+        var run = Assert.Single(shell.RunsFor("a"));
+        Assert.Contains("How it ended is not known. GitHub does not have a run 7", run.Text);
+        shell.Finish(run, true, "delivered");
+        Assert.False(Kept("w"));
+    });
+
+    [Fact]
+    public void ARestartLooksAtOnceAndGivesAResultOnce() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"));
+        var looked = 0;
+        Shell().TickWaits(Now);
+        var shell = Shell(() =>
+        {
+            looked++;
+            return Ended;
+        });
+        shell.RestoreWatchWakes();
+        shell.TickWaits(Now.AddSeconds(1));
+        Assert.Equal(1, looked);
+        var text = Assert.Single(shell.RunsFor("a")).Text;
+        // Stopped before it was given.
+        shell.KeepPendingMessages();
+        Assert.Empty(shell.RunsFor("a"));
+        shell = Shell(() =>
+        {
+            looked++;
+            return Ended;
+        });
+        shell.RestoreWatchWakes();
+        shell.TickWaits(Now.AddMinutes(5));
+        Assert.Equal(1, looked);
+        var again = Assert.Single(shell.RunsFor("a"));
+        Assert.Equal(text, again.Text);
+        shell.Finish(again, true, "delivered");
+        // And after it was given.
+        shell = Shell(() => Ended);
+        shell.RestoreWatchWakes();
+        shell.TickWaits(Now.AddMinutes(10));
+        Assert.Empty(shell.RunsFor("a"));
+    });
+
+    [Fact]
+    public void APausedThreadGetsTheResultAfterContinue() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "c", minutesAgo: 100));
+        var answer = Going;
+        var shell = Shell(() => answer);
+        shell.SetPaused("c", true, "Pause");
+        shell.TickWaits(Now);
+        // Not told that it takes long: it would be old by the time it is read.
+        Assert.Empty(shell.RunsFor("c"));
+        answer = Ended;
+        shell.TickWaits(Now.AddMinutes(1));
+        Assert.Equal("paused", Assert.Single(shell.RunsFor("c")).WaitedFor);
+        Assert.True(Kept("w"));
+    });
+
+    [Fact]
+    public void AResultThatCannotBeGivenIsTriedAgainAndThenEnds() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "b"));
+        var looked = 0;
+        // Its thread has ended, and there is no window to resume it in.
+        var shell = Shell(() =>
+        {
+            looked++;
+            return Ended;
+        });
+        for (var n = 0; n < 4; n++)
+        {
+            shell.TickWaits(Now.AddHours(n * 5));
+            Assert.True(Kept("w"));
+            Assert.Equal([Passed], Watches.ReadState(ShellController.TasksDir, "w")!.Pending!);
+        }
+        shell.TickWaits(Now.AddHours(20));
+        Assert.False(Kept("w"));
+        Assert.Equal(1, looked);
+        Assert.Null(shell.WaitOf("b"));
+    });
+
+    [Fact]
+    public void ADeletedWaitOrThreadLeavesNothing() => WpfThread.Run(() =>
+    {
+        Save(Fields("w1", "a"), Fields("w2", "a2"));
+        var shell = Shell(() => Ended);
+        shell.TickWaits(Now);
+        shell.StopWaits("a");
+        Assert.False(Kept("w1"));
+        Assert.Empty(shell.RunsFor("a"));
+        Assert.Null(shell.WaitOf("a"));
+        shell.State.Sessions.Remove("a2");
+        shell.TickWaits(Now.AddSeconds(20));
+        Assert.False(Kept("w2"));
+        Assert.Empty(shell.RunsFor("a2"));
+    });
+
+    [Fact]
+    public void ARunStartedAgainIsWaitedForAnew() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"));
+        var answer = Ended;
+        var shell = Shell(() => answer);
+        shell.TickWaits(Now);
+        var run = Assert.Single(shell.RunsFor("a"));
+        // The thread has set up the same wait again before Reframe noted that it took the result.
+        var again = Fields("w", "a");
+        again["updated_at"] = Now.AddSeconds(30).ToUnixTimeMilliseconds();
+        Save(again);
+        shell.Finish(run, true, "delivered");
+        Assert.True(Kept("w"));
+        // A look begun before that is about the run as it was.
+        shell.TickWaits(Now.AddSeconds(20));
+        Assert.Empty(shell.RunsFor("a"));
+        shell.TickWaits(Now.AddMinutes(5));
+        Assert.Single(shell.RunsFor("a"));
+    });
+
+    [Fact]
+    public void TheClockTakesThePlaceOfTheTickOnly() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        Assert.Equal("idle", shell.DisplayStatusOf("c"));
+        shell.SetCapturedTasks([Wait("w", "c"), Wait("v", "a"), Wait("u", "b")]);
+        Assert.Equal(("scheduled", "waiting", "ended"), (shell.DisplayStatusOf("c"), shell.DisplayStatusOf("a"), shell.DisplayStatusOf("b")));
+        Assert.StartsWith($"Waiting for {What}, since ", shell.BackgroundTextOf("c")!.Value.Text);
+        Assert.StartsWith($"Waiting for {What}, since ", shell.BackgroundTextOf("b")!.Value.Text);
+        Assert.Null(shell.WakeupOf("c"));
+        shell.Fixture!.Statuses["c"] = "busy";
+        Assert.Equal("busy", shell.DisplayStatusOf("c"));
+        Assert.Null(shell.BackgroundTextOf("c"));
+        shell.Fixture.Statuses["c"] = "idle";
+        // It says so wherever its status is told, beside a pause too.
+        shell.SetPaused("c", true, "Pause");
+        Assert.Matches(@"\(Paused since [^,]+, Waiting for the GitHub run", shell.StateOf(shell.State.Sessions["c"]));
+        shell.SetPaused("c", false, "the user sent a prompt in it");
+        shell.SetCapturedTasks([]);
+        Assert.Equal("idle", shell.DisplayStatusOf("c"));
+        shell.SetCapturedTasks([Once("c", 30)]);
+        Assert.Equal("scheduled", shell.DisplayStatusOf("c"));
+        shell.SetCapturedTasks([Once("c", 180)]);
+        Assert.Equal("idle", shell.DisplayStatusOf("c"));
+    });
+
+    [Fact]
+    public void TheOpenerIsToldOfAStopOnlyWhenNothingIsWaitedFor() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        var record = shell.State.Sessions["b"];
+        void Stop()
+        {
+            var passing = shell.PassLastTurnAsync("b", 0, restored: true);
+            WpfThread.Until(() => passing.IsCompleted);
+        }
+        foreach (var task in new[] { Wait("w", "b"), Once("b", 30) })
+        {
+            record.ReportWaits = [new ReportWait { Started = true, StoppedAt = Now.ToUnixTimeMilliseconds() }];
+            shell.SetCapturedTasks([task]);
+            Stop();
+            Assert.Single(record.ReportWaits!);
+            Assert.Empty(shell.RunsFor("a"));
+        }
+        shell.SetCapturedTasks([]);
+        Stop();
+        Assert.Null(record.ReportWaits);
+        Assert.Contains("stopped without sending you a report", Assert.Single(shell.RunsFor("a")).Text);
+    });
+
+    // ---------- where it is shown ----------
+
+    [Fact]
+    public void TheMenuEndsAWait()
+    {
+        var record = Shell().State.Sessions["c"];
+        List<MenuSpec> Menu(bool waits) => ContextMenus.ChatActions(new ChatMenuContext(ListItemKind.App, record, "k", false, true, false, true, Waits: waits));
+        Assert.Contains(Menu(true), item => item is { Label: "Stop waiting", Action: "stopWaiting" });
+        Assert.DoesNotContain(Menu(false), item => item.Action == "stopWaiting");
+    }
+
+    [Fact]
+    public void TheStripOfThreadsAtWorkHasTheOneThatWaits() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        shell.State.Sessions["c"].OpenedBy = "a";
+        List<WorkingThread> Strip() => WorkingThreads.Select("a", shell.State.Sessions, shell.WorkStatusOf, shell.WorkOf);
+        Assert.Empty(Strip());
+        shell.SetCapturedTasks([Wait("w", "c")]);
+        var row = Assert.Single(Strip());
+        Assert.Equal(("c", "Waiting", $"for {What}"), (row.Id, WorkingThreads.StatusWord(row.Status), row.BackgroundLabel));
+    });
+}

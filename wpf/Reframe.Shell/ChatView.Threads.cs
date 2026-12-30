@@ -203,7 +203,7 @@ sealed partial class ChatView
 
     (string? Action, string? Duration) ResolveThreadAction(WorkingThread item, DateTimeOffset now)
     {
-        if (item.Status == "background")
+        if (item.Status is "background" or "scheduled")
         {
             var dur = item.BackgroundSince is { } since && now - new DateTimeOffset(since, TimeSpan.Zero) is { Ticks: > 0 } took ? Span(took) : null;
             return (item.BackgroundLabel, dur);
@@ -576,7 +576,7 @@ sealed partial class ChatView
         if (readingThreads) return;
         var nowUtc = DateTime.UtcNow;
         if (nowUtc - lastThreadReadUtc < ThreadReadInterval) return;
-        var targets = shown.Where(t => t.Status != "background" && !string.IsNullOrEmpty(t.ConversationId)).ToList();
+        var targets = shown.Where(t => t.Status is not ("background" or "scheduled") && !string.IsNullOrEmpty(t.ConversationId)).ToList();
         if (targets.Count == 0) return;
 
         readingThreads = true;

@@ -442,7 +442,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
         { "id": "m1", "name": "Reframe", "provider": "claude", "openedBy": null, "status": "busy" },
         { "id": "w_self", "name": "ChildWorker", "provider": "claude", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "busy" },
         { "id": "w2", "name": "W2", "provider": "gemini", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "background" },
-        { "id": "w3", "name": "W3", "provider": "gemini", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "starting" },
+        { "id": "w3", "name": "W3", "provider": "gemini", "openedBy": "m1", "parent": "m1", "role": "worker", "status": "idle", "waitsFor": { "text": "the GitHub run \"CI\" of o/r", "since": "2026-12-30T14:05:00+02:00" } },
     ]));
     let err4 = request(
         &manager,
@@ -455,7 +455,7 @@ fn request_worker_enforces_limits_effort_reasons_and_spread() {
     )
     .unwrap_err();
     assert!(
-        err4.contains("ChildWorker") && err4.contains("W2") && err4.contains("W3"),
+        err4.contains("ChildWorker") && err4.contains("W2") && err4.contains("\"W3\" (waits for the GitHub run"),
         "{err4}"
     );
 

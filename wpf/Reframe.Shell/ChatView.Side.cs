@@ -100,7 +100,7 @@ sealed partial class ChatView
         return new(work.Name, string.Join(" · ", parts), work.Command ?? work.Name, _ => OpenRunningItem(work.Id));
     }
 
-    SideRow TaskRow(ChatTask task) => new(task.Name, $"{(task.Watch ? "Watch · " : "")}{task.Schedule} · {task.Next}", "Click to see, change or delete it", at => thread.OpenTask(task.Id, at),
+    SideRow TaskRow(ChatTask task) => task.Wait ? new(task.Name, task.Next, "Click to see or stop it", at => thread.OpenTask(task.Id, at), [("Stop waiting", () => thread.StopWait(task.Id))]) : new(task.Name, $"{(task.Watch ? "Watch · " : "")}{task.Schedule} · {task.Next}", "Click to see, change or delete it", at => thread.OpenTask(task.Id, at),
         // A run that waits is not asked for again; a watch may look at any time.
         [.. task.Waiting && !task.Watch ? Array.Empty<(string, Action)>() : [(task.Watch ? "Check now" : "Run now", () => thread.RunTask(task.Id))],
             (task.Active ? "Pause" : "Resume", () => thread.PauseTask(task.Id))]);

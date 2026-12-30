@@ -168,6 +168,32 @@ sealed partial class ShellController
         _ = AdvanceAsync(run);
     }
 
+    /// <summary>The watch wakes that had not reached their thread when the shell last stopped: queued again as the
+    /// watch's own runs (in its thread, or a new one with its model); a wait's result as well.</summary>
+    internal void RestoreWatchWakes()
+    {
+        foreach (var task in tasks)
+        {
+            if (Watches.ReadState(TasksDir, task.Id) is not { Pending: { Count: > 0 } items } state) continue;
+            var waiting = pendingRuns.GetValueOrDefault(task.Id);
+            if (waiting is { WatchItems: null }) continue;
+            try
+            {
+                Watches.WriteState(TasksDir, task.Id, state with { Pending = null });
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
+                TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
+                continue;
+            }
+            // Behind the one that is looked for.
+            if (waiting is not null) waiting.Found(items);
+            else pendingRuns[task.Id] = new PendingRun(task, DateTimeOffset.Now) { WatchItems = items };
+            TaskLog($"watch {task.Id}: the wake kept at the last stop ({items.Count} items) waits for its thread again");
+        }
+    }
+
     void SetWatchResult(ScheduledTask task, string result)
     {
         var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);

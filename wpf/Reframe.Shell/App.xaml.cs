@@ -21,6 +21,8 @@ public partial class App : Application
     /// <summary>Starts the profile's Rust host when none runs (from <c>--host-dir</c>, REFRAME_RUST_HOST_DIR or
     /// <c>reframe-host</c> beside the shell); null when there is none to start, and in diagnostics (which only attach).</summary>
     public static HostStarter? Starter { get; private set; }
+    /// <summary>The path of this build's host program, or null without one.</summary>
+    public static Func<string>? HostProgram { get; private set; }
     public static Func<int, bool>? IsCurrentHost { get; private set; }
     /// <summary>Started by the system (<c>--autostart</c>, the login entry Settings writes): the windows stay in the tray,
     /// as reframe's startedBySystem().</summary>
@@ -215,6 +217,7 @@ public partial class App : Application
             {
                 var launcher = new HostLauncher(source, $"shell-{typeof(App).Assembly.GetName().Version}");
                 Starter = launcher.StartAsync;
+                HostProgram = () => launcher.Program(HostFiles.HostDir(ProfileDir));
                 IsCurrentHost = launcher.RunsCurrentBuild;
             }
             KeepEntryPoints();

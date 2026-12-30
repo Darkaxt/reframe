@@ -18,9 +18,10 @@ public static class WorkingThreads
 {
     public const int MaxVisible = 4;
 
-    /// <summary>At work: starting, working, needs you, background work running. Ready, ended, scheduled, error and paused are not.</summary>
+    /// <summary>At work: starting, working, needs you, background work running, or waiting for work that lets it go on by itself ("scheduled", which is
+    /// given here for that only and not for a wake-up). Ready, ended, error and paused are not.</summary>
     public static bool IsAtWork(string status, double? pausedAt) =>
-        pausedAt is null && status is "starting" or "busy" or "waiting" or "background";
+        pausedAt is null && status is "starting" or "busy" or "waiting" or "background" or "scheduled";
 
     public static string StatusWord(string status) => status switch
     {
@@ -28,6 +29,7 @@ public static class WorkingThreads
         "busy" => "Working",
         "starting" => "Starting",
         "background" => "Background",
+        "scheduled" => "Waiting",
         _ => SidebarView.StatusLabels.GetValueOrDefault(status, status),
     };
 
@@ -57,7 +59,7 @@ public static class WorkingThreads
             var record = sessions[id];
             var status = statusOf(id);
             if (!IsAtWork(status, record.PausedAt)) continue;
-            var bg = status == "background" ? backgroundOf?.Invoke(id) : null;
+            var bg = status is "background" or "scheduled" ? backgroundOf?.Invoke(id) : null;
             result.Add(new WorkingThread(
                 id,
                 StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd),

@@ -37,12 +37,13 @@ public partial class MainWindow
 
     PauseDisplay? PauseOfRow(ChatRow chat) => ThreadOf(chat) is { } id ? shell.PauseOf(id) : null;
 
-    /// <summary>A row's third line: its pause, with the error of its last turn beside it; else its background work, wake-up or error.</summary>
+    /// <summary>A row's third line: its pause, with the error of its last turn and what it waits for beside it; else its background work, wake-up or error.</summary>
     string? RowText(ChatRow chat)
     {
         if (ThreadOf(chat) is not { } id) return null;
-        if (shell.PauseOf(id) is { } pause) return shell.TurnFailureOf(id) is { } failed ? $"{pause.Line} · {failed.Line}" : pause.Line;
-        return chat.Status is "background" or "scheduled" or "idle" ? shell.BackgroundTextOf(id)?.Text : null;
+        if (shell.PauseOf(id) is { } pause)
+            return string.Join(" · ", new[] { pause.Line, shell.TurnFailureOf(id)?.Line, WaitOfRow(chat) }.OfType<string>());
+        return chat.Status is "background" or "scheduled" or "idle" ? shell.BackgroundTextOf(id)?.Text : chat.Status == "ended" ? WaitOfRow(chat) : null;
     }
 
     /// <summary>The pause in the tile's header, beside whatever else it says. After <see cref="ShowBackground"/>, whose tooltip it replaces.</summary>
@@ -51,7 +52,8 @@ public partial class MainWindow
         var pause = shell.PauseOf(view.SessionId);
         view.Dot.Paused = pause?.Icon == true;
         view.Header.ShowPause(pause?.Line, pause?.Text);
-        if (pause is not null) view.Dot.Detail = pause.Text;
+        if (pause is not null)
+            view.Dot.Detail = shell.WaitOf(view.SessionId) is { } wait ? $"{pause.Text}\n{wait.Line(DateTimeOffset.Now)}" : pause.Text;
     }
 
     // ---------- the strip of collapsed threads ----------
@@ -68,16 +70,18 @@ public partial class MainWindow
         var pauses = ids.Select(shell.PauseOf).OfType<PauseDisplay>().ToList();
         dot.Status = Urgency.FirstOrDefault(statuses.Contains) ?? "ended";
         dot.Paused = dot.Status is "scheduled" or "idle" or "ended" && pauses.Exists(p => p.Icon);
+        var waits = ids.Select(id => shell.WaitOf(id)?.Line(DateTimeOffset.Now)).OfType<string>().ToList();
         string text;
         if (entry is DockGroup group)
         {
             var paused = pauses.Count(p => p.State != PauseState.Resumed);
-            text = $"Show group {group.Node.Name} again ({ids.Count})" + (paused > 0 ? $"\n{paused} paused" : "");
+            text = $"Show group {group.Node.Name} again ({ids.Count})" + (paused > 0 ? $"\n{paused} paused" : "") + (waits.Count > 0 ? $"\n{waits.Count} waiting for work that lets them go on" : "");
         }
         else
         {
-            text = $"Show {LabelOf(ids[0])} again" + (pauses.Count > 0 ? "\n" + pauses[0].Text : "");
-            dot.Detail = pauses.Count > 0 ? pauses[0].Text : null;
+            var told = string.Join("\n", pauses.Select(p => p.Text).Concat(waits));
+            text = $"Show {LabelOf(ids[0])} again" + (told.Length > 0 ? "\n" + told : "");
+            dot.Detail = told.Length > 0 ? told : null;
         }
         item.ToolTip = text;
         AutomationProperties.SetName(item, text.Replace("\n", ", "));

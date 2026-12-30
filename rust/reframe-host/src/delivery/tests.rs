@@ -139,6 +139,7 @@ fn another_delivery_waits_and_a_part_of_the_open_one_passes() {
     profile.threads(json!([
         { "id": "w1", "name": "W1", "parent": "m1", "role": "worker", "status": "idle", "delivers": "o/r#1" },
         { "id": "w3", "name": "W3", "parent": "m1", "role": "worker", "status": "idle", "delivers": "o/r#1", "paused": "2026-12-30T04:13:00+02:00" },
+        { "id": "w4", "name": "W4", "parent": "m1", "role": "worker", "status": "idle", "delivers": "o/r#1", "waitsFor": { "text": "the GitHub run \"CI\" of o/r", "since": "2026-12-30T14:05:00+02:00" } },
         { "id": "w2", "name": "W2", "parent": "s1", "role": "worker", "status": "busy", "delivers": "o/r#1" },
     ]));
     let text = profile
@@ -147,7 +148,7 @@ fn another_delivery_waits_and_a_part_of_the_open_one_passes() {
     for part in [
         "o/r#2 waits",
         "o/r#1 is open since 2026-12-30",
-        "Its workers: \"W1\" (idle), \"W3\" (idle, paused).",
+        "Its workers: \"W1\" (idle), \"W3\" (idle, paused), \"W4\" (idle, waits for the GitHub run \"CI\" of o/r).",
         "- AC1 It works",
         "an audit fix, also one with an issue of its own",
         "delivers: \"o/r#1\"",

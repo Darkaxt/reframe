@@ -91,6 +91,7 @@ public partial class MainWindow
             },
             Scheduled = () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
             {
+                if (t.IsWait) return new ChatTask(t.Id, t.Name, "", Waits.Listed(t, shell.IsRunPending(t.Id), DateTimeOffset.Now), true, false, false, Wait: true);
                 var next = TasksDialog.NextOf(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id));
                 var waiting = shell.IsRunPending(t.Id);
                 return new ChatTask(t.Id, t.Name, ScheduledTasks.Describe(t.RRule),
@@ -105,6 +106,12 @@ public partial class MainWindow
             {
                 if (TaskOf(id) is { } task) shell.SetTaskStatus(task, !task.Active);
             },
+            StopWait = id =>
+            {
+                if (TaskOf(id) is { } task) shell.DeleteTask(task);
+            },
+            Wait = () => shell.WaitOf(sessionId),
+            StopWaiting = () => shell.StopWaits(sessionId),
             Stage = () => tiles.GetValueOrDefault(sessionId)?.Stage.Current,
             Model = () => shell.ChatModelOf(sessionId),
             Launch = () => (Record()?.Launch.Model, Record()?.Launch.Effort),
@@ -118,7 +125,7 @@ public partial class MainWindow
             },
             WrapCode = () => state.Preferences.WrapCode,
             Width = () => ChatWidths.Parse(state.Preferences.ChatWidth),
-            WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.StatusOf, shell.BackgroundWorkOf),
+            WorkingThreads = () => Core.WorkingThreads.Select(sessionId, state.Sessions, shell.WorkStatusOf, shell.WorkOf),
             PausedBelow = () => Core.WorkingThreads.PausedBelow(sessionId, state.Sessions),
             Pause = () => shell.PauseOf(sessionId),
             Continue = () => shell.ContinueThread(sessionId),

@@ -105,10 +105,10 @@ sealed partial class ShellController
         : windows.Values.Any(w => w.IsIn(id)) ? "the user is in its tile"
         : null;
 
-    /// <summary>Idle, but something is still to come that only a running thread gets: its wake-up, the Continue after a
+    /// <summary>Idle, but something is still to come that only a running thread gets: its wake-up, the end of what it waits for, the Continue after a
     /// pause, or the report of a thread at work (one that ended is given it only when it next starts).</summary>
     bool StillExpects(string id, SessionRecord record) =>
-        WakeupOf(id) is not null || carriedWakeups.ContainsKey(id) || record.PausedAt is not null
+        WakeupOf(id) is not null || WaitOf(id) is not null || carriedWakeups.ContainsKey(id) || record.PausedAt is not null
         || State.Sessions.Values.Any(child => child.ReportWaits is { Count: > 0 } waits && child.Id != id && Runs(child.Id)
             && waits.Any(w => (w.To ?? SidebarDrop.ShownParent(child, State.Sessions)) == id));
 

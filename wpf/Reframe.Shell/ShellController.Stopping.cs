@@ -23,7 +23,7 @@ sealed partial class ShellController
 
     /// <summary>Whatever waits for its thread, each by its one owner: the queue's runs (<see cref="PendingRun.AtStop"/>), what is typed in directly
     /// (<see cref="DirectSends"/>), and the first prompts whose turn has not come. The chat keeps its own (<see cref="ChatDrafts"/>).</summary>
-    void KeepPendingMessages()
+    internal void KeepPendingMessages()
     {
         stopKept = true;
         var kept = 0;

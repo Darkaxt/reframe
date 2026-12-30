@@ -5,7 +5,8 @@ namespace Reframe.Shell;
 
 /// <summary>A scheduled task of the thread, as the column at the right shows it.</summary>
 /// <param name="Waiting">A run of it waits for the thread.</param>
-sealed record ChatTask(string Id, string Name, string Schedule, string Next, bool Active, bool Watch, bool Waiting);
+/// <param name="Wait">The thread waits for work that ends by itself (monitor): it can be stopped, not run or paused.</param>
+sealed record ChatTask(string Id, string Name, string Schedule, string Next, bool Active, bool Watch, bool Waiting, bool Wait = false);
 
 /// <summary>What a chat view knows of its thread and can ask of it. The thread's record may change under it (a model, a
 /// name, for Gemini the conversation), so each is asked for when needed.</summary>
@@ -27,6 +28,11 @@ sealed class ChatThread
     public Action<string> RunTask { get; init; } = _ => { };
     /// <summary>Pauses the task, or resumes a paused one.</summary>
     public Action<string> PauseTask { get; init; } = _ => { };
+    /// <summary>Ends one wait.</summary>
+    public Action<string> StopWait { get; init; } = _ => { };
+    /// <summary>What the thread waits for, and the end of all its waits.</summary>
+    public Func<WaitDisplay?> Wait { get; init; } = () => null;
+    public Action StopWaiting { get; init; } = () => { };
     /// <summary>The GitHub stage it works on, as its record last saw the issue.</summary>
     public Func<ThreadStage?> Stage { get; init; } = () => null;
     /// <summary>The model and effort in use, and the ones it changes to while its client does not show them.</summary>

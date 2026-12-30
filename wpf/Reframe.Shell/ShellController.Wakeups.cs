@@ -12,15 +12,16 @@ sealed partial class ShellController
     readonly Dictionary<string, Wakeup> wakeups = [];
     DispatcherTimer? wakeupTimer;
 
-    /// <summary>The status to show: "scheduled" for a thread at its prompt with a wake-up ahead, else <see cref="StatusOf"/>.</summary>
+    /// <summary>The status to show: "scheduled" for a thread at its prompt with a wake-up ahead or a wait (<see cref="WaitOf"/>), else <see cref="StatusOf"/>.</summary>
     public string DisplayStatusOf(string sessionId)
     {
         var status = StatusOf(sessionId);
-        return AtPrompt(status) && wakeups.TryGetValue(sessionId, out var wake) && wake.At > DateTimeOffset.Now ? "scheduled" : status;
+        return AtPrompt(status) && (WaitOf(sessionId) is not null || Ahead(sessionId) is not null) ? "scheduled" : status;
     }
 
-    public Wakeup? WakeupOf(string sessionId) =>
-        DisplayStatusOf(sessionId) == "scheduled" ? wakeups[sessionId] : null;
+    public Wakeup? WakeupOf(string sessionId) => AtPrompt(StatusOf(sessionId)) ? Ahead(sessionId) : null;
+
+    Wakeup? Ahead(string sessionId) => wakeups.TryGetValue(sessionId, out var wake) && wake.At > DateTimeOffset.Now ? wake : null;
 
     /// <summary>Its turn is over, also when work of its own goes on.</summary>
     static bool AtPrompt(string status) => status is "idle" or "background";
