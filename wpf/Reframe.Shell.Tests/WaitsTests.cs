@@ -429,20 +429,6 @@ public class WaitsTests : IDisposable
     });
 
     [Fact]
-    public void AWatchThatEndsItsLookLateLeavesTheRunOfTheTaskThatHasItsId() => WpfThread.Run(() =>
-    {
-        var watch = Ordinary("t", "a");
-        watch["watch_source"] = "github-releases:o/r";
-        Save(Ordinary("t", "a"));
-        var shell = Shell();
-        shell.RunTaskNow(shell.ScheduledTasksList.Single());
-        var run = Assert.Single(shell.RunsFor("a"));
-        shell.WatchSucceeded(ScheduledTasks.FromFields(watch)!, [new("v2", "v2 new")], truncated: false, newOnly: false, baselineNone: true);
-        Assert.Same(run, Assert.Single(shell.RunsFor("a")));
-        Assert.Null(run.WatchItems);
-    });
-
-    [Fact]
     public void ANoteThatItGoesOnIsDroppedWithItsWait() => WpfThread.Run(() =>
     {
         const string Other = "from another thread";

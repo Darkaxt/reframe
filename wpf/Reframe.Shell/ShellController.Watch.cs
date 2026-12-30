@@ -123,15 +123,8 @@ sealed partial class ShellController
         TaskLog($"watch {task.Id}: {why}, failure {failures}");
     }
 
-    internal void WatchSucceeded(ScheduledTask task, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
+    void WatchSucceeded(ScheduledTask task, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
     {
-        // While the command ran, its id became another task's, or the task was changed: a run that is no watch's keeps its place (#1092). Nothing is
-        // noted as seen, so a watch finds it again at its next look.
-        if (pendingRuns.GetValueOrDefault(task.Id) is { Task.IsWatch: false })
-        {
-            TaskLog($"watch {task.Id}: not taken in: the run of a task that is no watch waits under its id");
-            return;
-        }
         var state = Watches.ReadState(TasksDir, task.Id);
         var command = Watches.CommandKey(task);
         // A first run, or one after the command changed (or after only source errors), is a baseline: it wakes
