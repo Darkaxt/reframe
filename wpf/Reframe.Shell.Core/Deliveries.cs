@@ -1,0 +1,53 @@
+using System.Text.Json.Nodes;
+
+namespace Reframe.Shell.Core;
+
+/// <summary>One delivery at a time (docs/one-delivery-spec.md): what the thread tools send with a request that the host
+/// checked (reframe-host's delivery.rs), and how the user reads it.</summary>
+public static class Deliveries
+{
+    const string ToastPrefix = "delivery:";
+
+    public static string RowLine(string? delivers) => string.IsNullOrWhiteSpace(delivers) ? "" : $"Delivers: {delivers.Trim()}";
+
+    /// <summary>The notification of what <paramref name="thread"/> said of its deliveries in this request
+    /// (<c>deliveryLines</c>: <c>{ kind, delivery, for, line }</c>), or null when it said nothing.</summary>
+    public static (string Title, string Body)? Notice(JsonNode? payload, string thread)
+    {
+        if (payload is not JsonObject o || o["deliveryLines"] is not JsonArray lines) return null;
+        var told = lines.OfType<JsonObject>().Select(Told).Where(t => t.Body != "").ToList();
+        if (told.Count == 0) return null;
+        return ($"{(told.Count == 1 ? told[0].Title : "Deliveries changed")}: {thread}", string.Join("\n", told.Select(t => t.Body)));
+    }
+
+    static (string Title, string Body) Told(JsonObject line)
+    {
+        var said = Text(line["line"]);
+        if (said == "") return ("", "");
+        if (said.Length > 300) said = said[..300] + "…";
+        var (delivery, other) = (Text(line["delivery"]), Text(line["for"]));
+        // The record could not be read: which one was open is not known.
+        if (delivery == "") return ("Next delivery", $"{other} begins; the one before it is not known.\n{said}");
+        return Text(line["kind"]) switch
+        {
+            "repair" => ("Repair goes first", $"{delivery} goes before {other}.\n{said}"),
+            "owner" => ("Second delivery", $"{delivery} is open beside {other}.\n{said}"),
+            _ => ("Delivery ended", $"{delivery} has ended; work for {other} goes on.\n{said}"),
+        };
+    }
+
+    /// <summary>The ids of the workers that a message gives to another delivery (<c>deliveryOf</c>), and that delivery.</summary>
+    public static (IReadOnlyList<string> Workers, string Delivers) Moved(JsonNode? payload) =>
+        payload is JsonObject o && o["deliveryOf"] is JsonArray ids && Text(o["delivers"]) is { Length: > 0 } delivers
+            ? ([.. ids.Select(Text).Where(id => id != "")], delivers)
+            : ([], "");
+
+    /// <summary>A notification of its own: the thread's next one (done, waiting) does not replace it.</summary>
+    public static string ToastId(string sessionId, long at) => $"{ToastPrefix}{at}:{sessionId}";
+
+    /// <summary>The thread a clicked notification is about.</summary>
+    public static string ThreadOfToast(string id) =>
+        id.StartsWith(ToastPrefix, StringComparison.Ordinal) && id.IndexOf(':', ToastPrefix.Length) is > 0 and var end ? id[(end + 1)..] : id;
+
+    static string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text.Trim() : "";
+}

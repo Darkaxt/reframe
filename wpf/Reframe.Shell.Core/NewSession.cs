@@ -25,7 +25,9 @@ public sealed record NewSessionRequest(
     /// <summary>Why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
     string? Why = null,
     /// <summary>The new_chat task it is one run of (<see cref="SessionRecord.RunOf"/>), or null.</summary>
-    string? RunOf = null);
+    string? RunOf = null,
+    /// <summary>The delivery its work is part of (<see cref="SessionRecord.Delivers"/>), or null.</summary>
+    string? Delivers = null);
 
 /// <summary>The dialog's starting values for a provider (defaultsFor).</summary>
 public sealed record DialogDefaults(string? Model, string? Effort, string? PermissionMode, IReadOnlyList<string> AddDirs);
@@ -139,6 +141,7 @@ public static partial class NewSession
             RunAt = request.RunOf is null ? null : now,
             Role = request.Role is { } role && StateValues.ThreadRoles.Contains(role) ? role : null,
             Why = string.IsNullOrWhiteSpace(request.Why) ? null : request.Why.Trim(),
+            Delivers = request.Delivers,
             Launch = new LaunchOptions
             {
                 Provider = StateValues.Providers.Contains(request.Provider) ? request.Provider : "chatgpt",
@@ -260,7 +263,7 @@ public static partial class NewSession
         var why = Text("why");
         return new NewSessionRequest(Text("folder") ?? opener.Cwd, provider, name, Model: model ?? defaults.Model,
             Effort: effort ?? defaults.Effort, PermissionMode: defaults.PermissionMode, InitialPrompt: $"{by}\n{prompt}", OpenedBy: opener.Id,
-            Follows: follows, Role: role, Why: why);
+            Follows: follows, Role: role, Why: why, Delivers: Text("delivers"));
     }
 
     /// <summary>The longest name the thread tools give a new thread (reframe-host's worker.rs refuses a longer one).</summary>

@@ -41,6 +41,8 @@ public sealed record ListItem
     public string? SidebarParent { get; init; }
     /// <summary>App: why this thread's provider was chosen (e.g. "Gemini: 95% left, resets in 19 h"), or null.</summary>
     public string? Why { get; init; }
+    /// <summary>App: the delivery a worker works for (e.g. "owner/repo#12"), or null.</summary>
+    public string? Delivers { get; init; }
     /// <summary>Running: its process id.</summary>
     public int Pid { get; init; }
     /// <summary>Running: its name in Claude Code's registry.</summary>

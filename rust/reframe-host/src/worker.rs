@@ -334,6 +334,9 @@ pub fn request(
         return Err("A worker thread cannot open workers.".into());
     }
 
+    // One delivery at a time: refused before the quota is read and before anything is opened.
+    let delivery = crate::delivery::worker(tasks, &threads, me, name, arguments, now_ms)?;
+
     let working: Vec<&Value> = threads
         .iter()
         .filter(|t| {
@@ -387,7 +390,9 @@ pub fn request(
         "reasoning_effort": effort,
         "goal": goal,
     });
-    let result = threads::open(&open_args, catalog, Some("worker"), Some(&why), post);
+    let result = threads::open(&open_args, catalog, Some("worker"), Some(&why), &mut |body| {
+        delivery.send(body, post)
+    });
     let reply = result
         .pointer("/content/0/text")
         .and_then(Value::as_str)
@@ -401,6 +406,7 @@ pub fn request(
         provider: provider.to_string(),
         at_ms: now_ms,
     });
+    let reply = reply + &delivery.record(now_ms);
     Ok(match left_out {
         Some(left_out) => format!("{reply}\n{left_out}"),
         None => reply,

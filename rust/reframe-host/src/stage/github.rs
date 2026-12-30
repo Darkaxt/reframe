@@ -28,13 +28,22 @@ pub(super) trait Gh {
 pub(super) struct Cli;
 impl Gh for Cli {
     fn request(&self, args: &[&str], checkout: Option<&Path>, input: Option<&Value>) -> Result<Value, Error> {
-        let input = input.map(|value| value.to_string().into_bytes());
-        let bytes = cli_request::run("gh", args, checkout, Duration::from_secs(12), input)?;
-        if bytes.is_empty() {
-            return Ok(Value::Null);
-        }
-        serde_json::from_slice(&bytes).map_err(|_| Error::Refused("GitHub CLI returned invalid JSON".into()))
+        cli(args, checkout, input, Duration::from_secs(12))
     }
+}
+
+pub(super) fn cli(
+    args: &[&str],
+    checkout: Option<&Path>,
+    input: Option<&Value>,
+    timeout: Duration,
+) -> Result<Value, Error> {
+    let input = input.map(|value| value.to_string().into_bytes());
+    let bytes = cli_request::run("gh", args, checkout, timeout, input)?;
+    if bytes.is_empty() {
+        return Ok(Value::Null);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| Error::Refused("GitHub CLI returned invalid JSON".into()))
 }
 
 #[derive(Clone, Debug)]

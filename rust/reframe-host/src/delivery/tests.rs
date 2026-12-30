@@ -1,0 +1,438 @@
+use super::decide::words;
+use super::*;
+
+/// A profile with these threads: the manager m1 and the service thread s1 are owners.
+struct Profile(PathBuf);
+
+impl Profile {
+    fn new(tag: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("reframe-delivery-{tag}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(dir.join("tasks")).unwrap();
+        let profile = Self(dir);
+        profile.threads(json!([]));
+        profile
+    }
+
+    fn threads(&self, workers: Value) {
+        let mut threads = vec![
+            json!({ "id": "m1", "name": "Lead", "provider": "claude", "parent": null, "status": "busy" }),
+            json!({ "id": "s1", "name": "Service", "provider": "claude", "parent": "m1", "role": "service", "status": "busy" }),
+            json!({ "id": "r1", "name": "Review", "provider": "claude", "parent": "m1", "role": "reviewer", "status": "busy" }),
+        ];
+        threads.extend(workers.as_array().unwrap().iter().cloned());
+        std::fs::write(self.0.join("threads.json"), json!({ "threads": threads }).to_string()).unwrap();
+    }
+
+    fn tasks(&self, owner: &str) -> Tasks {
+        Tasks {
+            dir: self.0.join("tasks"),
+            session_id: owner.into(),
+        }
+    }
+
+    /// A worker is asked for, and opened when that is let pass.
+    fn ask(&self, owner: &str, arguments: Value, issue: ReadIssue<'_>) -> Result<Checked, String> {
+        let threads = read_threads(&self.0).unwrap();
+        let caller = Caller {
+            profile: &self.0,
+            owner,
+            threads: &threads,
+            now_ms: NOW,
+        };
+        let me = threads.iter().find(|t| field(t, "id") == owner).unwrap();
+        let given = arguments["delivers"].as_str().unwrap();
+        let checked = opening(&caller, me, "W", &arguments, given, issue)?;
+        checked.record(NOW);
+        Ok(checked)
+    }
+
+    fn open(&self, owner: &str, delivers: &str) {
+        self.ask(owner, json!({ "delivers": delivers }), &mut never).unwrap();
+    }
+
+    fn book(&self, owner: &str) -> Vec<String> {
+        let book = Book::read(&self.0, owner).unwrap();
+        book.open.iter().map(|open| open.name.clone()).collect()
+    }
+
+    /// A tool's call through JSON-RPC: its answer, whether it is an error, and what the shell got.
+    fn call(&self, owner: &str, tool: &str, arguments: Value) -> (String, bool, Vec<Value>) {
+        let mut posted = Vec::new();
+        let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": tool, "arguments": arguments } });
+        let answer = crate::threads::answer(&message, Some(&self.tasks(owner)), &mut |body| {
+            posted.push(serde_json::from_slice(body).unwrap());
+            true
+        })
+        .unwrap();
+        let result = &answer["result"];
+        let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+        (text, result["isError"] == true, posted)
+    }
+}
+
+impl Drop for Profile {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+const NOW: i64 = 1_798_600_000_000;
+
+fn never(name: &str) -> Result<Look, String> {
+    panic!("{name} must not be looked up")
+}
+
+fn still_open(_: &str) -> Result<Look, String> {
+    Ok(Look {
+        closed: false,
+        left: vec!["AC1 It works".into()],
+    })
+}
+
+fn is_closed(_: &str) -> Result<Look, String> {
+    Ok(Look {
+        closed: true,
+        left: Vec::new(),
+    })
+}
+
+fn no_answer(_: &str) -> Result<Look, String> {
+    Err("GitHub did not answer".into())
+}
+
+#[test]
+fn another_delivery_waits_and_a_part_of_the_open_one_passes() {
+    let profile = Profile::new("one");
+    profile.open("m1", "o/r#1");
+    profile.threads(json!([
+        { "id": "w1", "name": "W1", "parent": "m1", "role": "worker", "status": "idle", "delivers": "o/r#1" },
+        { "id": "w2", "name": "W2", "parent": "s1", "role": "worker", "status": "busy", "delivers": "o/r#1" },
+    ]));
+    let text = profile
+        .ask("m1", json!({ "delivers": "o/r#2" }), &mut still_open)
+        .unwrap_err();
+    for part in [
+        "o/r#2 waits",
+        "o/r#1 is open since 2026-12-30",
+        "\"W1\" (idle); 1 more deleted",
+        "- AC1 It works",
+        "an audit fix, also one with an issue of its own",
+        "delivers: \"o/r#1\"",
+        "previous: \"released: <version or commit>\"",
+        "beside: \"owner: ",
+        "\"repair: ",
+    ] {
+        assert!(text.contains(part), "{part}: {text}");
+    }
+    assert!(!text.contains("W2"), "{text}");
+    // Written in another way it is the same one; a record read anew each time, as after a restart.
+    for same in ["O/R#1", "https://github.com/o/r/issues/1", " o/r#01 "] {
+        let checked = profile.ask("m1", json!({ "delivers": same }), &mut never).unwrap();
+        assert_eq!(checked.delivers.as_deref(), Some("o/r#1"));
+        assert!(checked.notes.is_empty());
+    }
+    // It is open without any worker left too, and another owner has its own.
+    profile.threads(json!([]));
+    assert!(profile
+        .ask("m1", json!({ "delivers": "o/r#2" }), &mut still_open)
+        .is_err());
+    profile.open("s1", "o/r#2");
+    assert_eq!(
+        (profile.book("m1"), profile.book("s1")),
+        (vec!["o/r#1".into()], vec!["o/r#2".into()])
+    );
+}
+
+#[test]
+fn it_ends_with_its_issue_or_by_the_owners_word() {
+    let profile = Profile::new("ends");
+    profile.open("m1", "o/r#1");
+    let text = profile
+        .ask("m1", json!({ "delivers": "o/r#2" }), &mut no_answer)
+        .unwrap_err();
+    assert!(
+        text.contains("could not be read (GitHub did not answer), so it counts as open"),
+        "{text}"
+    );
+    for wrong in ["released:", "parked:  ", "done", "o/r#1 released:"] {
+        let asked = json!({ "delivers": "o/r#2", "previous": wrong });
+        let text = profile.ask("m1", asked, &mut never).unwrap_err();
+        assert!(text.contains("released: <version or commit>"), "{text}");
+    }
+    // The word is enough while GitHub does not answer.
+    let asked = json!({ "delivers": "o/r#2", "previous": "Released: 1.4.0" });
+    let checked = profile.ask("m1", asked, &mut never).unwrap();
+    assert_eq!(
+        checked.lines,
+        [json!({ "kind": "ended", "delivery": "o/r#1", "for": "o/r#2", "line": "released: 1.4.0" })]
+    );
+    assert_eq!(profile.book("m1"), ["o/r#2"]);
+    // A closed issue ends it without a word, and the user is told nothing.
+    let checked = profile
+        .ask("m1", json!({ "delivers": "o/r#3" }), &mut is_closed)
+        .unwrap();
+    assert!(checked.lines.is_empty());
+    assert_eq!(profile.book("m1"), ["o/r#3"]);
+    // Nothing is in the way: a word that ends nothing is told, not refused.
+    let asked = json!({ "delivers": "o/r#3", "previous": "parked: later", "beside": "owner: go" });
+    let checked = profile.ask("m1", asked, &mut never).unwrap();
+    assert_eq!(checked.notes.len(), 1, "{:?}", checked.notes);
+    assert!(checked.lines.is_empty() && checked.notes[0].contains("ended nothing"));
+}
+
+#[test]
+fn the_user_can_ask_for_two_and_each_then_ends_by_name() {
+    let profile = Profile::new("two");
+    profile.open("m1", "o/r#1");
+    let text = profile
+        .ask("m1", json!({ "delivers": "o/r#2", "beside": "owner:" }), &mut never)
+        .unwrap_err();
+    assert!(text.contains("beside is"), "{text}");
+    let asked = json!({ "delivers": "o/r#2", "beside": "owner: do both now" });
+    let checked = profile.ask("m1", asked, &mut still_open).unwrap();
+    assert_eq!(
+        checked.lines,
+        [json!({ "kind": "owner", "delivery": "o/r#2", "for": "o/r#1", "line": "owner: do both now" })]
+    );
+    profile.open("m1", "o/r#1");
+    profile.open("m1", "o/r#2");
+    // One word does not say which of the two it ends, and nothing of it is kept.
+    for previous in ["released: 1", "#1 released: 1"] {
+        let asked = json!({ "delivers": "o/r#3", "previous": previous });
+        let text = profile.ask("m1", asked, &mut still_open).unwrap_err();
+        assert!(
+            text.contains("a line for each") || text.contains("o/r#2 is open"),
+            "{text}"
+        );
+        assert_eq!(profile.book("m1").len(), 2);
+    }
+    let asked = json!({ "delivers": "o/r#3", "previous": "#1 released: 1\no/r#2 parked: waits for a part" });
+    let checked = profile.ask("m1", asked, &mut never).unwrap();
+    assert_eq!(checked.lines.len(), 2);
+    assert_eq!(profile.book("m1"), ["o/r#3"]);
+    let parsed = words(Some("App: two released: 1.2")).unwrap();
+    let word = &parsed[0];
+    assert_eq!(
+        (word.named.as_deref(), word.text.as_str()),
+        (Some("App: two"), "released: 1.2")
+    );
+}
+
+#[test]
+fn a_repair_goes_first_until_it_has_ended() {
+    let profile = Profile::new("repair");
+    profile.open("m1", "o/r#1");
+    let asked = json!({ "delivers": "o/r#9", "beside": "repair: 1.4.0 does not start" });
+    let checked = profile.ask("m1", asked, &mut no_answer).unwrap();
+    assert_eq!(checked.lines[0]["kind"], "repair");
+    profile.open("m1", "o/r#9");
+    let text = profile
+        .ask("m1", json!({ "delivers": "o/r#1" }), &mut still_open)
+        .unwrap_err();
+    assert!(
+        text.contains("A repair goes first") && text.contains("o/r#9 is open") && !text.contains("\no/r#1 is open"),
+        "{text}"
+    );
+    // The user's word lets the older one go on beside it.
+    let other = Profile::new("repair-owner");
+    std::fs::copy(profile.0.join("deliveries.jsonl"), other.0.join("deliveries.jsonl")).unwrap();
+    let asked = json!({ "delivers": "o/r#1", "beside": "owner: both" });
+    other.ask("m1", asked, &mut still_open).unwrap();
+    other.open("m1", "o/r#1");
+    // Else its end does, by word or by its issue.
+    profile
+        .ask(
+            "m1",
+            json!({ "delivers": "o/r#1", "previous": "released: 1.4.1" }),
+            &mut never,
+        )
+        .unwrap();
+    assert_eq!(profile.book("m1"), ["o/r#1"]);
+}
+
+#[test]
+fn a_damaged_or_missing_record_locks_nobody_out() {
+    let profile = Profile::new("damaged");
+    profile.open("m1", "o/r#1");
+    let file = profile.0.join("deliveries.jsonl");
+    // A line cut off in the middle, and one that is no text, lose only themselves.
+    let mut bytes = std::fs::read(&file).unwrap();
+    bytes.extend(b"{\"event\":\"opened\",\xff\n[1]\n{\"event\":\"ended\",\"own");
+    std::fs::write(&file, bytes).unwrap();
+    assert_eq!(profile.book("m1"), ["o/r#1"]);
+    let asked = json!({ "delivers": "o/r#2", "previous": "parked: waits" });
+    profile.ask("m1", asked, &mut never).unwrap();
+    assert_eq!(profile.book("m1"), ["o/r#2"]);
+
+    // One that cannot be read or written (here: a folder) refuses nothing, and the answer and the user are told.
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let asked = json!({ "delivers": "o/r#3", "previous": "released: 2" });
+    let checked = profile.ask("m1", asked, &mut never).unwrap();
+    assert_eq!(checked.lines[0]["line"], "released: 2");
+    assert!(checked.record(NOW).contains("The delivery was not recorded"));
+    let unwritten = Checked {
+        profile: profile.0.clone(),
+        events: vec![json!({ "event": "opened", "delivery": "x" })],
+        ..Checked::default()
+    };
+    assert!(unwritten.record(NOW).contains("The delivery was not recorded"));
+}
+
+#[test]
+fn a_name_is_an_issue_where_there_is_a_repository() {
+    let book = Book::default();
+    let some = |_: &Path| Some("Own/Repo".to_owned());
+    let none = |_: &Path| None;
+    let full = |given: &str| full_name(given, "", &book, &some);
+    assert_eq!(full("#12").as_deref(), Ok("Own/Repo#12"));
+    assert_eq!(full("12").as_deref(), Ok("Own/Repo#12"));
+    assert_eq!(full("a/b#3").as_deref(), Ok("a/b#3"));
+    assert!(full("Version 3").unwrap_err().contains("Own/Repo#number"));
+    assert_eq!(full_name("Version  3", "", &book, &none).as_deref(), Ok("Version 3"));
+    assert!(full_name("#12", "", &book, &none)
+        .unwrap_err()
+        .contains("owner/repo#12"));
+    for wrong in ["repo#12", "a/b#x", "a\nb", &"n".repeat(101)] {
+        assert!(full_name(wrong, "", &book, &none).is_err(), "{wrong}");
+    }
+}
+
+#[test]
+fn the_tools_check_what_hands_work_out() {
+    let profile = Profile::new("tools");
+    let brief = profile.0.join("brief.md");
+    std::fs::write(&brief, "Do it.").unwrap();
+    // A named provider reads no quota.
+    let worker = |name: &str, more: Value| {
+        let mut arguments =
+            json!({ "name": name, "brief_file": brief.to_str().unwrap(), "provider": "claude", "reason": "owner" });
+        for (key, value) in more.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        arguments
+    };
+    let (text, error, posted) = profile.call("m1", "request_worker", worker("A", json!({})));
+    assert!(error && posted.is_empty() && text.contains("Give delivers"), "{text}");
+    let (text, error, posted) = profile.call("m1", "request_worker", worker("A", json!({ "delivers": "1.0" })));
+    assert!(!error && text.contains("Your delivery 1.0 is open now"), "{text}");
+    assert_eq!(posted[0]["delivers"], "1.0");
+    let (text, error, posted) = profile.call("m1", "request_worker", worker("B", json!({ "delivers": "2.0" })));
+    assert!(error && posted.is_empty() && text.contains("1.0 is open"), "{text}");
+    let (_, error, _) = profile.call("m1", "request_worker", worker("Fix", json!({ "delivers": "1.0" })));
+    assert!(!error);
+    // A request Reframe did not take opens nothing and ends nothing.
+    let asked = worker("B", json!({ "delivers": "2.0", "previous": "released: 1.0" }));
+    let message = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": { "name": "request_worker", "arguments": asked } });
+    let answer = crate::threads::answer(&message, Some(&profile.tasks("m1")), &mut |_| false).unwrap();
+    assert_eq!(answer["result"]["isError"], true);
+    assert_eq!(profile.book("m1"), ["1.0"]);
+
+    let thread = |reason: &str, more: Value| {
+        let mut arguments = json!({ "name": "T", "prompt": "p", "provider": "claude", "reason": reason });
+        for (key, value) in more.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        profile.call("m1", "open_thread", arguments)
+    };
+    assert!(thread("service", json!({})).0.contains("Give delivers"));
+    assert!(thread("service", json!({ "delivers": "2.0" }))
+        .0
+        .contains("1.0 is open"));
+    assert!(!thread("service", json!({ "delivers": "1.0" })).1);
+    assert!(!thread("owner", json!({})).1);
+    assert!(thread("owner", json!({ "delivers": "2.0" })).1);
+    assert!(!thread("reviewer", json!({})).1);
+    assert!(thread("reviewer", json!({ "delivers": "1.0" })).1);
+    // A reviewer's own workers help its review.
+    let (_, error, posted) = profile.call("r1", "request_worker", worker("Count", json!({})));
+    assert!(!error && posted[0].get("delivers").is_none());
+
+    let asked = worker("B", json!({ "delivers": "2.0", "previous": "released: 1.0" }));
+    let (_, error, posted) = profile.call("m1", "request_worker", asked);
+    assert!(!error);
+    assert_eq!(posted[0]["deliveryLines"][0]["line"], "released: 1.0");
+    assert_eq!(profile.book("m1"), ["2.0"]);
+}
+
+#[test]
+fn a_message_gives_a_worker_no_work_for_a_delivery_that_has_ended() {
+    let profile = Profile::new("message");
+    profile.open("m1", "1.0");
+    let worker = |id: &str, name: &str, delivers: Value| json!({ "id": id, "name": name, "parent": "m1", "role": "worker", "status": "idle", "delivers": delivers });
+    profile.threads(json!([
+        worker("w1", "First", json!("1.0")),
+        worker("w0", "Before", Value::Null),
+        { "id": "x1", "name": "Other", "parent": null, "status": "idle", "delivers": "0.9" },
+    ]));
+    let send = |tool: &str, name: &str, more: Value| {
+        let mut arguments = json!({ "name": name, "message": "Go on" });
+        for (key, value) in more.as_object().unwrap() {
+            arguments[key] = value.clone();
+        }
+        profile.call("m1", tool, arguments)
+    };
+    let passes = |tool: &str, name: &str, more: Value| {
+        let (text, error, posted) = send(tool, name, more);
+        assert!(!error && posted.len() == 1, "{text}");
+        posted[0].clone()
+    };
+    passes("message_thread", "first", json!({}));
+    assert!(send("message_thread", "First", json!({ "delivers": "2.0" })).1);
+    let asked = json!({ "delivers": "2.0", "previous": "parked: waits" });
+    profile.ask("m1", asked, &mut never).unwrap();
+
+    for tool in ["message_thread", "wake_thread"] {
+        let (text, error, posted) = send(tool, "First", json!({}));
+        assert!(error && posted.is_empty(), "{text}");
+        assert!(
+            text.contains("1.0, which has ended (parked: waits)") && text.contains("expect_report: false"),
+            "{text}"
+        );
+    }
+    // A closing word, a worker from before, anyone else, and another thread's answer pass.
+    passes("message_thread", "First", json!({ "expect_report": false }));
+    passes("message_thread", "Before", json!({}));
+    passes("message_thread", "Other", json!({}));
+    let (text, _, _) = send("message_thread", "Before", json!({ "delivers": "3.0" }));
+    assert!(text.contains("were not used"), "{text}");
+    assert_eq!(profile.book("m1"), ["2.0"]);
+    // Given to the open one, it belongs to that from then on.
+    let posted = passes("message_thread", "First", json!({ "delivers": "2.0" }));
+    assert_eq!(
+        (&posted["delivers"], &posted["deliveryOf"]),
+        (&json!("2.0"), &json!(["w1"]))
+    );
+    passes("message_thread", "First", json!({}));
+
+    // While a repair goes first it waits, unless it is given to the repair.
+    let asked = json!({ "delivers": "1.0.1", "beside": "repair: 1.0 does not start" });
+    profile.ask("m1", asked, &mut never).unwrap();
+    let (text, error, _) = send("message_thread", "First", json!({}));
+    assert!(error && text.contains("A repair goes first"), "{text}");
+    passes("message_thread", "First", json!({ "delivers": "1.0.1" }));
+    passes("message_thread", "First", json!({}));
+}
+
+#[test]
+fn the_tools_say_what_they_take() {
+    let mut tools = vec![
+        json!({ "name": "request_worker", "inputSchema": { "properties": {}, "required": ["name"] } }),
+        json!({ "name": "wake_thread", "inputSchema": { "properties": {}, "required": ["name"] } }),
+        json!({ "name": "read_thread", "inputSchema": { "properties": {}, "required": ["name"] } }),
+    ];
+    add_fields(&mut tools);
+    assert_eq!(tools[0]["inputSchema"]["required"], json!(["name", "delivers"]));
+    assert_eq!(tools[1]["inputSchema"]["required"], json!(["name"]));
+    for (tool, count) in tools.iter().zip([3, 3, 0]) {
+        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+        assert_eq!(properties.len(), count);
+        for property in properties.values() {
+            assert!(property["description"].as_str().unwrap().chars().count() <= 300);
+        }
+    }
+}

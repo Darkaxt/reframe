@@ -25,7 +25,8 @@ Two apps that get the same change but are released separately are two deliveries
   on: name the open delivery when this is a part of it; end it; or an exception of D5.
 - **D3** It stays open when its workers stop, end or are deleted, and over a restart of Reframe or of the host.
 - **D4** It ends when its issue is closed, which is looked up only when another one is asked for; or by the owner's word in that same
-  request: `previous: "released: <version or commit>"` or `"parked: <reason>"`. One without a text after the colon is refused. When GitHub
+  request: `previous: "released: <version or commit>"` or `"parked: <reason>"`. One without a text after the colon is refused. With more than one
+  delivery open (D5), `previous` takes one line for each, starting with its name: `"owner/repo#12 released: <version or commit>"`. When GitHub
   does not answer, the issue counts as open and the refusal says that it could not be read. No timer and no polling.
 - **D5** Two exceptions, `beside`:
   - `"owner: <his words>"`: both deliveries are open then.
@@ -49,7 +50,7 @@ Two apps that get the same change but are released separately are two deliveries
 | Place | |
 |---|---|
 | `request_worker`, `open_thread`, `message_thread` of Claude, ChatGPT and Gemini threads | D1 to D8; one tool server for all of them (`threads.rs`) |
-| `wake_thread` | Not applicable: it gives no task; the text that waits was checked when it was sent |
+| `wake_thread` | D8: it is `message_thread` with `wake: true` and carries a message |
 | Broadcasts, the message box and the terminal, New session | Not applicable: the user himself |
 | Scheduled tasks, `new_chat` runs included | Not applicable: a plan that the user or the thread set up; the run is no worker and can open none |
 | The clients' own inner agents | Not applicable: they do short lookups by the delegation standard, and Reframe does not open them |

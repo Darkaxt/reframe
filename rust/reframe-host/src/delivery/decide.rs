@@ -1,0 +1,257 @@
+//! Whether an owner may hand out work for a delivery now: decided from its record, the request and the state of the
+//! issues in the way.
+
+use serde_json::{json, Value};
+
+use super::book::{key, Book, Open};
+use crate::stage::{issue_name, Look};
+
+/// What a request says of deliveries. `delivers` is the delivery's full name.
+pub(super) struct Ask<'a> {
+    pub delivers: &'a str,
+    pub previous: Option<&'a str>,
+    pub beside: Option<&'a str>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub(super) struct Pass {
+    /// For the record, without owner and time.
+    pub events: Vec<Value>,
+    /// What the user is shown.
+    pub lines: Vec<Value>,
+    /// For the answer.
+    pub notes: Vec<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub(super) struct Refused {
+    /// The deliveries found ended on the way: that holds for a refused request too.
+    pub events: Vec<Value>,
+    pub text: String,
+}
+
+const PREVIOUS: &str = "previous is \"released: <version or commit>\" or \"parked: <reason>\", with a text after the \
+                        colon";
+const BESIDE: &str =
+    "beside is \"owner: <the user's words>\" or \"repair: <the released version and what is broken in \
+                      it>\", with a text after the colon";
+
+/// One line of `previous`: the delivery it names, if any, and what is said of it.
+#[derive(Debug, PartialEq)]
+pub(super) struct Word {
+    pub named: Option<String>,
+    pub text: String,
+}
+
+/// `kind: text` with a text.
+fn said(line: &str, kinds: [&str; 2]) -> Option<String> {
+    let (kind, text) = line.split_once(':')?;
+    let (kind, text) = (kind.trim().to_ascii_lowercase(), text.trim());
+    (kinds.contains(&kind.as_str()) && !text.is_empty()).then(|| format!("{kind}: {text}"))
+}
+
+pub(super) fn words(previous: Option<&str>) -> Result<Vec<Word>, String> {
+    let lines = previous.unwrap_or("").lines().map(str::trim);
+    lines
+        .filter(|line| !line.is_empty())
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            // "<name> released: ...": the word begins after the name.
+            let at = [" released:", " parked:"].iter().filter_map(|w| lower.find(w)).min();
+            let (named, rest) = match at {
+                Some(at) if said(line, ["released", "parked"]).is_none() => (Some(line[..at].trim()), &line[at..]),
+                _ => (None, line),
+            };
+            let text = said(rest, ["released", "parked"]).ok_or(PREVIOUS)?;
+            Ok(Word {
+                named: named.map(str::to_owned),
+                text,
+            })
+        })
+        .collect()
+}
+
+fn exception(beside: Option<&str>) -> Result<Option<String>, String> {
+    match beside.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        None => Ok(None),
+        Some(text) if text.is_empty() => Ok(None),
+        Some(text) => said(&text, ["owner", "repair"]).map(Some).ok_or_else(|| BESIDE.into()),
+    }
+}
+
+/// Whether `named` (also `#12` alone) is this delivery.
+fn names(named: &str, open: &Open) -> bool {
+    let (named, id) = (key(named), key(&open.name));
+    named == id || (named.starts_with('#') && id.ends_with(&named))
+}
+
+/// `workers` tells of a delivery (its key) which workers it has; `issue` reads an issue, and is asked only for one that
+/// is in the way.
+pub(super) fn decide(
+    book: &Book,
+    ask: &Ask<'_>,
+    workers: &dyn Fn(&str) -> String,
+    issue: &mut dyn FnMut(&str) -> Result<Look, String>,
+    now_ms: i64,
+) -> Result<Pass, Refused> {
+    let wrong = |text: String| Refused {
+        events: Vec::new(),
+        text,
+    };
+    let words = words(ask.previous).map_err(wrong)?;
+    let beside = exception(ask.beside).map_err(wrong)?;
+    let wanted = key(ask.delivers);
+    let is_open = book.find(&wanted).is_some();
+    let in_way: Vec<&Open> = if is_open {
+        book.repairs_before(&wanted)
+    } else {
+        book.open.iter().collect()
+    };
+    let mut pass = Pass::default();
+    let mut gone: Vec<String> = Vec::new();
+    for word in &words {
+        let mut others = book.open.iter().filter(|open| key(&open.name) != wanted);
+        let ends = match &word.named {
+            Some(named) => others.find(|open| names(named, open)),
+            None if in_way.len() == 1 => Some(in_way[0]),
+            None => None,
+        };
+        let Some(ends) = ends.filter(|open| !gone.contains(&key(&open.name))) else {
+            pass.notes.push(format!(
+                "previous (\"{}\") ended nothing: it names no other delivery that is open.",
+                word.text
+            ));
+            continue;
+        };
+        gone.push(key(&ends.name));
+        pass.events
+            .push(json!({ "event": "ended", "delivery": ends.name, "word": word.text }));
+        pass.lines
+            .push(json!({ "kind": "ended", "delivery": ends.name, "for": ask.delivers, "line": word.text }));
+    }
+    let mut closed = Vec::new();
+    let mut left: Vec<(&Open, Option<Result<Look, String>>)> = Vec::new();
+    for open in in_way {
+        let id = key(&open.name);
+        if gone.contains(&id) {
+            continue;
+        }
+        let look = issue_name(&open.name).map(|name| issue(&name));
+        if matches!(&look, Some(Ok(look)) if look.closed) {
+            closed.push(json!({ "event": "ended", "delivery": open.name, "word": "its issue is closed" }));
+            gone.push(id);
+        } else {
+            left.push((open, look));
+        }
+    }
+    if beside.is_none() && !left.is_empty() {
+        let mut text = refusal(ask.delivers, is_open, &left, workers, now_ms);
+        if !words.is_empty() {
+            text.push_str("\nNothing of previous was recorded: it has to end all that is named above, in one request.");
+        }
+        return Err(Refused { events: closed, text });
+    }
+    pass.events.extend(closed);
+    if !is_open {
+        pass.events.push(json!({ "event": "opened", "delivery": ask.delivers }));
+        pass.notes.push(format!(
+            "Your delivery {} is open now; another one waits until it has ended.",
+            ask.delivers
+        ));
+    }
+    if let Some(line) = beside {
+        if left.is_empty() {
+            pass.notes
+                .push("beside was not needed: no other delivery was in the way.".into());
+        } else {
+            let kind = if line.starts_with("repair") { "repair" } else { "owner" };
+            let others = book.open.iter().map(|open| key(&open.name));
+            let over: Vec<String> = others
+                .filter(|id| kind == "repair" && *id != wanted && !gone.contains(id))
+                .collect();
+            let names: Vec<&str> = left.iter().map(|(open, _)| open.name.as_str()).collect();
+            pass.events.push(
+                json!({ "event": "exception", "delivery": ask.delivers, "kind": kind, "over": over, "word": line }),
+            );
+            pass.lines
+                .push(json!({ "kind": kind, "delivery": ask.delivers, "for": names.join(", "), "line": line }));
+        }
+    }
+    Ok(pass)
+}
+
+/// "2026-12-30 01:12 UTC (3 h ago)".
+fn since(at_ms: i64, now_ms: i64) -> String {
+    let stamp = crate::audit::utc_stamp(at_ms as f64 / 1000.0);
+    format!(
+        "{}-{}-{} {}:{} UTC ({} ago)",
+        &stamp[..4],
+        &stamp[4..6],
+        &stamp[6..8],
+        &stamp[9..11],
+        &stamp[11..13],
+        crate::quota::format_duration((now_ms - at_ms) as f64 / 1000.0)
+    )
+}
+
+const SHOWN_CRITERIA: usize = 10;
+
+fn criteria(left: &[String]) -> String {
+    if left.is_empty() {
+        return " Its issue has no unticked criterion.".into();
+    }
+    let shown = left.iter().take(SHOWN_CRITERIA).map(|caption| {
+        let short: String = caption.chars().take(120).collect();
+        let more = if short.len() < caption.len() { "…" } else { "" };
+        format!("\n  - {short}{more}")
+    });
+    let more = left.len().saturating_sub(SHOWN_CRITERIA);
+    let more = if more > 0 {
+        format!("\n  - and {more} more")
+    } else {
+        String::new()
+    };
+    format!(" Left in its issue:{}{more}", shown.collect::<String>())
+}
+
+fn refusal(
+    delivers: &str,
+    waits: bool,
+    left: &[(&Open, Option<Result<Look, String>>)],
+    workers: &dyn Fn(&str) -> String,
+    now_ms: i64,
+) -> String {
+    let mut text = if waits {
+        format!("A repair goes first; until it has ended there is no new work for {delivers}.")
+    } else {
+        format!("One delivery at a time: {delivers} waits until your open one has ended.")
+    };
+    for (open, look) in left {
+        text.push_str(&format!(
+            "\n{} is open since {}. {}",
+            open.name,
+            since(open.since, now_ms),
+            workers(&key(&open.name))
+        ));
+        match look {
+            Some(Ok(look)) => text.push_str(&criteria(&look.left)),
+            Some(Err(why)) => text.push_str(&format!(" Its issue could not be read ({why}), so it counts as open.")),
+            None => {}
+        }
+    }
+    let first = &left[0].0.name;
+    let ended = if left.len() == 1 {
+        "previous: \"released: <version or commit>\" or \"parked: <reason>\"".to_owned()
+    } else {
+        format!(
+            "previous with a line for each: \"{first} released: <version or commit>\" or \"{first} parked: <reason>\""
+        )
+    };
+    text.push_str(&format!(
+        "\nIf this work is a part of it (a part, a test, an audit fix, also one with an issue of its own), ask again with \
+         delivers: \"{first}\".\nIf it has ended, ask again with {ended}; the user is shown it.\nOnly if the user asked \
+         for both: beside: \"owner: <his words>\". If something already released is broken: beside: \"repair: <the \
+         version and what is broken in it>\"."
+    ));
+    text
+}

@@ -48,6 +48,7 @@ sealed partial class ShellController
                 ["named"] = !string.IsNullOrWhiteSpace(r.Name) || !string.IsNullOrWhiteSpace(r.ClaudeName),
                 ["role"] = r.Role,
                 ["why"] = r.Why,
+                ["delivers"] = r.Delivers,
                 // The new_chat task it is one run of.
                 ["runOf"] = r.RunOf,
             });
