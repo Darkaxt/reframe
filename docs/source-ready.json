@@ -1,7 +1,7 @@
 {
   "schema": "reframe.source-ready.v1",
   "status": "source_ready_for_validation",
-  "sourceBase": "d9be3eed5de12c6c0736f1899512abe3c1a8fe50",
+  "sourceBase": "5707f26200bafca8cf88636fc259b4b8d513ffd9",
   "scope": "Threads at work in the chat view, images as images, blocked upgrade pages, sign-in and error notices, reliable delivery of messages, plain version numbers",
   "inputHashes": [
     {
@@ -10,7 +10,7 @@
     },
     {
       "file": "docs/releases/v0.11.0.265.md",
-      "sha256": "affd8464835e41acd28a76efd268d26f486cb194d89ae9c322c2518084e0c82c"
+      "sha256": "b6aa9c73941499044658d010e769fcf3381f1bb0aba4b3afd7f6ec1275efaf38"
     },
     {
       "file": "docs/wpf-cutover.md",
