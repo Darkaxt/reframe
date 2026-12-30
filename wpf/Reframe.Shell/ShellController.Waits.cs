@@ -25,8 +25,9 @@ sealed partial class ShellController
     readonly Dictionary<string, TargetLooks> looks = [];
     /// <summary>Results that could not be given (the thread did not start): how often it was tried, and when it is again. They are kept with their task.</summary>
     readonly Dictionary<WaitKey, (int Tries, DateTimeOffset Next)> undelivered = [];
-    /// <summary>Waits that are over while their file could not be deleted yet: not looked at again, so that nothing is told twice.</summary>
-    readonly Dictionary<string, ScheduledTask> over = [];
+    /// <summary>Waits that are over while their file could not be deleted yet: not looked at again, so that nothing is told twice. One that was set up
+    /// again since is another one (#1098).</summary>
+    readonly Dictionary<WaitKey, ScheduledTask> over = [];
     string? hostProgram;
 
     /// <summary>One look at a target; the tests give their own answers.</summary>
@@ -54,7 +55,7 @@ sealed partial class ShellController
     /// <summary>At each tick. The looks go on while a thread is paused (the gates list an ended job for an hour only): the result waits for Continue.</summary>
     internal void TickWaits(DateTimeOffset now)
     {
-        foreach (var task in tasks.Where(t => t.IsWait && !over.ContainsKey(t.Id)).ToList())
+        foreach (var task in tasks.Where(t => t.IsWait && !over.ContainsKey(WaitKey.Of(t))).ToList())
             // Its thread was deleted or archived.
             if (State.Sessions.Count > 0 && !State.Sessions.ContainsKey(task.TargetThreadId)) EndWait(task, "its thread is not in Reframe any more");
         foreach (var task in over.Values.ToList()) EndWait(task, "deleted now");
@@ -76,7 +77,7 @@ sealed partial class ShellController
 
     /// <summary>It still waits: its result is neither found nor told.</summary>
     bool Looked(ScheduledTask task) =>
-        task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(task.Id);
+        task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(WaitKey.Of(task));
 
     /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known.</summary>
     bool Obsolete(PendingRun run)
@@ -186,13 +187,13 @@ sealed partial class ShellController
         try
         {
             ScheduledTasks.Delete(TasksDir, WaitKey.Of(task));
-            over.Remove(task.Id);
+            over.Remove(WaitKey.Of(task));
             TaskLog($"{task.Id}: the wait is over: {why}");
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             // Tried again at each tick, and told once.
-            if (over.TryAdd(task.Id, task)) TaskLog($"{task.Id}: the wait is over ({why}), not deleted yet: {e.Message}");
+            if (over.TryAdd(WaitKey.Of(task), task)) TaskLog($"{task.Id}: the wait is over ({why}), not deleted yet: {e.Message}");
         }
         ReloadTasks();
     }
@@ -233,7 +234,7 @@ sealed partial class ShellController
         var now = DateTimeOffset.Now;
         var found = new Dictionary<string, WaitDisplay>();
         foreach (var own in tasks.Where(t => t.Active && State.Sessions.ContainsKey(t.TargetThreadId)).GroupBy(t => t.TargetThreadId))
-            if (Waits.Of(own.Where(t => t.IsWait && !over.ContainsKey(t.Id)), own.Select(t => (Task: t, At: OneTimeAt(t, now))).Where(t => t.At is not null).Select(t => (t.Task, t.At!.Value)), now) is { } wait)
+            if (Waits.Of(own.Where(t => t.IsWait && !over.ContainsKey(WaitKey.Of(t))), own.Select(t => (Task: t, At: OneTimeAt(t, now))).Where(t => t.At is not null).Select(t => (t.Task, t.At!.Value)), now) is { } wait)
                 found[own.Key] = wait;
         var before = waiting;
         waiting = found;

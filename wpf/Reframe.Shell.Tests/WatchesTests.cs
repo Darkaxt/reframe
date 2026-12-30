@@ -42,7 +42,7 @@ public class WatchesTests
             var fields = ScheduledTasks.NewTask(dir, "t1", new Dictionary<string, object>
             {
                 ["name"] = "Requests", ["prompt"] = "Look.", ["rrule"] = "FREQ=HOURLY", ["watch"] = new List<string> { "bash", "w.sh" }, ["watch_source"] = "",
-            }, 1000);
+            }, 1000, 1000);
             Assert.False(fields.ContainsKey("watch_source"));
             ScheduledTasks.Save(dir, fields);
             var task = ScheduledTasks.Load(dir).Single();

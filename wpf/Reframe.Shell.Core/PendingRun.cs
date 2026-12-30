@@ -96,11 +96,12 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>As it is kept for the next start.</summary>
     public HeldMessage Keep(DateTimeOffset now) =>
         new HeldMessage(Task.TargetThreadId, Task.Name, AskerId ?? "", "", Text, Order.ToUnixTimeMilliseconds(), Wake: HoldIfEnded is null, KeptSince: now.ToUnixTimeMilliseconds(),
-            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision) : null, About: About).With(Unsure);
+            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision, Task.CreatedAt) : null, About: About).With(Unsure);
 
-    /// <summary>Whether its task was deleted or handed to another thread since. A task that cannot be read now is not deleted.</summary>
+    /// <summary>Whether its task was deleted or handed to another thread since. A task that cannot be read now is not deleted; one made at another
+    /// time is another one with its id (a host of before 0.11.0.269 still gives a deleted task's id again). An edit leaves that time.</summary>
     public bool Orphaned(IEnumerable<ScheduledTask> tasks, Func<string, bool> exists) =>
-        Wake is null && (tasks.FirstOrDefault(t => t.Id == Task.Id) is { } its ? its.TargetThreadId != Task.TargetThreadId : !exists(Task.Id));
+        Wake is null && (tasks.FirstOrDefault(t => t.Id == Task.Id) is { } its ? its.TargetThreadId != Task.TargetThreadId || its.CreatedAt != Task.CreatedAt : !exists(Task.Id));
 
     /// <summary>Whether it is still to be given: the run that waits under its id, not dropped, and of a task that is there for its thread. Whoever
     /// types it in asks this and not the run as it was when it began (#972).</summary>

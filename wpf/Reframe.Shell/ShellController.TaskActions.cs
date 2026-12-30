@@ -8,6 +8,9 @@ namespace Reframe.Shell;
 /// the file was changed (#1090).</summary>
 sealed partial class ShellController
 {
+    /// <summary>A task could not be read at the last <see cref="ReloadTasks"/> and is not in the list: they are read again at each tick until all were.</summary>
+    bool tasksUnread;
+
     /// <summary>An action that was not carried out, as the toast tells it (title, text); for the tests.</summary>
     internal Action<string, string>? ActionRefused { get; set; }
 
@@ -46,15 +49,14 @@ sealed partial class ShellController
     /// <summary>Run now, or a watch's Check now: taken at once, the schedule going on from now.</summary>
     public void RunTaskNow(ScheduledTask chosen) => Act(chosen.IsWatch ? "Not checked" : "Not run", [chosen], task =>
     {
-        ScheduledTasks.Check(TasksDir, task);
-        if (task.IsWatch)
+        // Nothing to start, but the user is told when it is another task by now.
+        if (task.IsWait || (task.IsWatch ? watchesRunning.Contains(task.Id) : pendingRuns.ContainsKey(task.Id))) ScheduledTasks.Check(TasksDir, task);
+        else if (task.IsWatch) PollWatch(task, DateTimeOffset.Now);
+        else
         {
-            if (!watchesRunning.Contains(task.Id)) PollWatch(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now);
-            return;
+            Take(task, DateTimeOffset.Now, "run now");
+            if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
         }
-        if (task.IsWait || pendingRuns.ContainsKey(task.Id)) return;
-        Take(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now, "run now");
-        if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
     });
 
     public void SetTaskStatus(ScheduledTask task, bool active) =>

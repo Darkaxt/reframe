@@ -468,7 +468,6 @@ impl Tasks {
                 if !new_chat && (model.is_some_and(|m| !m.is_empty()) || effort.is_some_and(|e| !e.is_empty())) {
                     return Err(NOT_NEW_CHAT.into());
                 }
-                let now = now_ms();
                 let mut fields = Fields::new();
                 fields.insert("version".into(), Field::Int(1));
                 fields.insert(
@@ -481,8 +480,6 @@ impl Tasks {
                 fields.insert("rrule".into(), Field::Text(rule.into()));
                 fields.insert("target_thread_id".into(), Field::Text(self.session_id.clone()));
                 fields.insert("notification_policy".into(), Field::Text(notify.into()));
-                fields.insert("created_at".into(), Field::Int(now));
-                fields.insert("updated_at".into(), Field::Int(now));
                 if let Some(argv) = watch {
                     fields.insert("watch".into(), Field::List(argv));
                 }
@@ -926,13 +923,14 @@ mod tests {
             dir: temp().with_extension("watch"),
             session_id: "s1".into(),
         };
-        tasks
+        let made = tasks
             .call(
                 "schedule_task",
                 &json!({ "name": "Requests", "rrule": "FREQ=MINUTELY;INTERVAL=15", "watch": ["bash", "watch.sh"] }),
             )
             .unwrap();
-        let fields = load(&tasks.dir.join("requests")).unwrap();
+        let id = reserve::id_in(&made);
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert_eq!(fields["watch"], Field::List(vec!["bash".into(), "watch.sh".into()]));
         assert_eq!(fields["prompt"], Field::Text(String::new()));
         let listed = tasks.call("list_tasks", &json!({})).unwrap();
@@ -949,31 +947,26 @@ mod tests {
             .call("schedule_task", &json!({ "name": "x", "rrule": "FREQ=DAILY" }))
             .is_err());
         // Clearing the watch of a task without a prompt is refused; with a prompt it works.
-        assert!(tasks
-            .call("update_task", &json!({ "id": "requests", "watch": [] }))
-            .is_err());
+        assert!(tasks.call("update_task", &json!({ "id": id, "watch": [] })).is_err());
         tasks
-            .call(
-                "update_task",
-                &json!({ "id": "requests", "prompt": "Look", "watch": [] }),
-            )
+            .call("update_task", &json!({ "id": id, "prompt": "Look", "watch": [] }))
             .unwrap();
-        assert!(!load(&tasks.dir.join("requests")).unwrap().contains_key("watch"));
+        assert!(!load(&tasks.dir.join(id)).unwrap().contains_key("watch"));
         tasks
-            .call("update_task", &json!({ "id": "requests", "watch": ["py", "-3"] }))
+            .call("update_task", &json!({ "id": id, "watch": ["py", "-3"] }))
             .unwrap();
         assert_eq!(
-            load(&tasks.dir.join("requests")).unwrap()["watch"],
+            load(&tasks.dir.join(id)).unwrap()["watch"],
             Field::List(vec!["py".into(), "-3".into()])
         );
         // A source replaces the command.
         tasks
             .call(
                 "update_task",
-                &json!({ "id": "requests", "watch_source": "github-issues:o/r?new=only" }),
+                &json!({ "id": id, "watch_source": "github-issues:o/r?new=only" }),
             )
             .unwrap();
-        let fields = load(&tasks.dir.join("requests")).unwrap();
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert!(!fields.contains_key("watch"));
         assert_eq!(fields["watch_source"], Field::Text("github-issues:o/r?new=only".into()));
         assert!(tasks
@@ -1093,18 +1086,19 @@ mod tests {
                 &json!({ "name": "Check mirror, weekly!", "prompt": "Check it", "rrule": "FREQ=DAILY;BYHOUR=9" }),
             )
             .unwrap();
-        assert!(made.contains("check-mirror-weekly"), "{made}");
-        tasks
+        let id = reserve::id_in(&made);
+        assert!(id.starts_with("check-mirror-weekly-"), "{made}");
+        let chat = tasks
             .call(
                 "schedule_task",
                 &json!({ "name": "Check mirror weekly", "prompt": "x", "rrule": "FREQ=DAILY", "new_chat": true }),
             )
             .unwrap();
-        let fields = load(&tasks.dir.join("check-mirror-weekly")).unwrap();
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert_eq!(fields["target_thread_id"], Field::Text("s1".into()));
         assert_eq!(fields["kind"], Field::Text("heartbeat".into()));
         assert_eq!(
-            load(&tasks.dir.join("check-mirror-weekly-2")).unwrap()["kind"],
+            load(&tasks.dir.join(reserve::id_in(&chat))).unwrap()["kind"],
             Field::Text("new_chat".into())
         );
         let other = Tasks {
@@ -1114,38 +1108,25 @@ mod tests {
         assert_eq!(other.call("list_tasks", &json!({})).unwrap(), "No scheduled tasks.");
         let all: Value = serde_json::from_str(&other.call("list_tasks", &json!({ "all": true })).unwrap()).unwrap();
         assert_eq!(all.as_array().unwrap().len(), 2);
-        let refused = other
-            .call("delete_task", &json!({ "id": "check-mirror-weekly" }))
-            .unwrap_err();
+        let refused = other.call("delete_task", &json!({ "id": id })).unwrap_err();
         assert!(refused.contains("another thread"), "{refused}");
         assert!(other
-            .call(
-                "update_task",
-                &json!({ "id": "check-mirror-weekly", "status": "PAUSED" })
-            )
+            .call("update_task", &json!({ "id": id, "status": "PAUSED" }))
             .is_err());
-        assert!(tasks.dir.join("check-mirror-weekly").exists());
+        assert!(tasks.dir.join(id).exists());
         tasks
-            .call(
-                "update_task",
-                &json!({ "id": "check-mirror-weekly", "status": "PAUSED" }),
-            )
+            .call("update_task", &json!({ "id": id, "status": "PAUSED" }))
             .unwrap();
         assert_eq!(
-            load(&tasks.dir.join("check-mirror-weekly")).unwrap()["status"],
+            load(&tasks.dir.join(id)).unwrap()["status"],
             Field::Text("PAUSED".into())
         );
         assert!(tasks
-            .call(
-                "update_task",
-                &json!({ "id": "check-mirror-weekly", "rrule": "FREQ=YEARLY" })
-            )
+            .call("update_task", &json!({ "id": id, "rrule": "FREQ=YEARLY" }))
             .is_err());
         assert!(tasks.call("update_task", &json!({ "id": "../x" })).is_err());
-        tasks
-            .call("delete_task", &json!({ "id": "check-mirror-weekly" }))
-            .unwrap();
-        assert!(!tasks.dir.join("check-mirror-weekly").exists());
+        tasks.call("delete_task", &json!({ "id": id })).unwrap();
+        assert!(!tasks.dir.join(id).exists());
         assert!(tasks
             .call(
                 "schedule_task",
@@ -1161,13 +1142,14 @@ mod tests {
             dir: temp().with_extension("child"),
             session_id: "s1".into(),
         };
-        tasks
+        let made = tasks
             .call(
                 "schedule_task",
                 &json!({ "name": "Routine", "prompt": "p", "rrule": "FREQ=DAILY", "new_chat": true, "model": " sonnet ", "effort": "low" }),
             )
             .unwrap();
-        let fields = load(&tasks.dir.join("routine")).unwrap();
+        let id = reserve::id_in(&made);
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert_eq!(fields["model"], Field::Text("sonnet".into()));
         assert_eq!(fields["effort"], Field::Text("low".into()));
         let listed = tasks.call("list_tasks", &json!({})).unwrap();
@@ -1194,28 +1176,25 @@ mod tests {
             )
             .is_err());
         tasks
-            .call("update_task", &json!({ "id": "routine", "model": "", "effort": "max" }))
+            .call("update_task", &json!({ "id": id, "model": "", "effort": "max" }))
             .unwrap();
-        let fields = load(&tasks.dir.join("routine")).unwrap();
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert!(!fields.contains_key("model"));
         assert_eq!(fields["effort"], Field::Text("max".into()));
         tasks
-            .call("update_task", &json!({ "id": "routine", "new_chat": false }))
+            .call("update_task", &json!({ "id": id, "new_chat": false }))
             .unwrap();
-        let fields = load(&tasks.dir.join("routine")).unwrap();
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert_eq!(fields["kind"], Field::Text("heartbeat".into()));
         assert!(!fields.contains_key("effort"));
         assert!(tasks
-            .call("update_task", &json!({ "id": "routine", "model": "sonnet" }))
+            .call("update_task", &json!({ "id": id, "model": "sonnet" }))
             .unwrap_err()
             .contains("new_chat"));
         tasks
-            .call(
-                "update_task",
-                &json!({ "id": "routine", "new_chat": true, "model": "haiku" }),
-            )
+            .call("update_task", &json!({ "id": id, "new_chat": true, "model": "haiku" }))
             .unwrap();
-        let fields = load(&tasks.dir.join("routine")).unwrap();
+        let fields = load(&tasks.dir.join(id)).unwrap();
         assert_eq!(fields["kind"], Field::Text("new_chat".into()));
         assert_eq!(fields["model"], Field::Text("haiku".into()));
         let _ = std::fs::remove_dir_all(&tasks.dir);

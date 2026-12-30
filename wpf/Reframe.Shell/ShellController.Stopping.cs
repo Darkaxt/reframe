@@ -79,7 +79,8 @@ sealed partial class ShellController
     bool KeepForNextStart(PendingRun run)
     {
         var target = run.Task.TargetThreadId;
-        if (Obsolete(run))
+        // Nothing is written back to another task that has its id by now.
+        if (Obsolete(run) || run.Wake is null && ScheduledTasks.Read(TasksDir, run.Task.Id) is { } now && now.CreatedAt != run.Task.CreatedAt)
         {
             DropRun(run.Task.Id);
             return false;

@@ -8,8 +8,8 @@ public class PendingRunTests
 {
     static readonly DateTimeOffset Now = new(2026, 12, 29, 20, 0, 0, TimeSpan.Zero);
 
-    static ScheduledTask Task(string id = "nightly", string target = "a", string prompt = "Look at the builds.", string kind = "heartbeat") =>
-        new(id, kind, "Nightly", prompt, "ACTIVE", "FREQ=DAILY", target, "important", 0, 0, new Dictionary<string, object>());
+    static ScheduledTask Task(string id = "nightly", string target = "a", string prompt = "Look at the builds.", string kind = "heartbeat", long made = 0) =>
+        new(id, kind, "Nightly", prompt, "ACTIVE", "FREQ=DAILY", target, "important", made, made, new Dictionary<string, object>());
 
     static HeldMessage Message(string text, int minutes, bool goesOn = false, bool theirs = false) =>
         new("a", "Worker", "", "Reframe", text, Now.AddMinutes(minutes).ToUnixTimeMilliseconds(), GoesOn: goesOn, Theirs: theirs);
@@ -70,10 +70,14 @@ public class PendingRunTests
     public void A_run_whose_task_was_deleted_or_moved_is_not_given()
     {
         var kept = new PendingRun(Task(), Now) { Unsure = new UnsureDelivery(new SentText("Look."), Now, 7) }.Keep(Now);
-        foreach (var tasks in new ScheduledTask[][] { [], [Task("other")], [Task(target: "b")], [Task(kind: "new_chat")] }) Assert.True(PendingRun.Of(kept, true, tasks, Now).Gone);
+        foreach (var tasks in new ScheduledTask[][] { [], [Task("other")], [Task(target: "b")], [Task(kind: "new_chat")], [Task(made: 7)] }) Assert.True(PendingRun.Of(Reload(kept), true, tasks, Now).Gone);
+        // One of before 0.11.0.269 does not say when its task was made.
+        Assert.False(PendingRun.Of(kept with { Run = kept.Run! with { Created = null } }, true, [Task(made: 7)], Now).Gone);
         // While Reframe runs: a tool of a thread deletes or moves it. One that cannot be read now is there still.
         var run = new PendingRun(Task(), Now);
-        Assert.False(run.Orphaned([Task()], _ => true));
+        Assert.False(run.Orphaned([Task(prompt: "Something new.")], _ => true));
+        // Deleted, and another one made with its id by a host of before 0.11.0.269.
+        Assert.True(run.Orphaned([Task(made: 7)], _ => true));
         Assert.False(run.Orphaned([], _ => true));
         Assert.True(run.Orphaned([], _ => false));
         Assert.True(run.Orphaned([Task(target: "b")], _ => true));

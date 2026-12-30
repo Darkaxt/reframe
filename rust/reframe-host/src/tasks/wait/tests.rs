@@ -269,6 +269,10 @@ fn a_name_from_github_stays_a_name() {
 #[test]
 fn sets_up_one_wait_for_a_target() {
     let tasks = temp("keep");
+    // The clock was set back by an hour: the number in its id is ahead, its times are not (#1107).
+    let last = tasks.dir.with_extension("lock");
+    let ahead = now_ms() + 3_600_000;
+    std::fs::write(&last, ahead.to_string()).unwrap();
     let mut going = |_: &str, _: &[&str]| bytes(&a_run("queued", None));
     let reply = call_with(&tasks, &json!({ "for": RUN, "then": " merge\u{1b} it " }), &mut going).unwrap();
     assert!(
@@ -283,6 +287,9 @@ fn sets_up_one_wait_for_a_target() {
     );
     assert_eq!(get("wait_what"), "the GitHub run \"CI\" of o/r");
     assert_eq!(fields["tell_after"], Field::Int(60));
+    assert_eq!(std::fs::read_to_string(&last).unwrap(), (ahead + 1).to_string());
+    assert_eq!(fields["created_at"], fields["updated_at"]);
+    assert!(matches!(fields["updated_at"], Field::Int(at) if at < ahead));
     // The same target again, in another spelling, changes it; the shell tells it from the one before by its time.
     call_with(
         &tasks,
