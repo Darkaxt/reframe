@@ -26,11 +26,12 @@ namespace Reframe.Shell.Core;
 /// <param name="UnsureBegun"><see cref="UnsureDelivery.Begun"/>.</param>
 /// <param name="Theirs">The user's own words (a broadcast of theirs, Continue): they make an older word to go on obsolete once they are taken.</param>
 /// <param name="Run">The task's run that it is, for one that was typed in and is not known to have arrived.</param>
+/// <param name="About">The wait that a note of Reframe's own tells of (it still runs, it cannot be looked at).</param>
 /// <param name="CleanUp">No message: only the record of a text without an Enter that may still stand in the prompt, and goes before the next one
 /// (<see cref="HeldMessages.TakeCleanUps"/>).</param>
 public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false,
     long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false, bool UnsureBegun = false,
-    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false)
+    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false, WaitKey? About = null)
 {
     /// <summary>What is not known of it, or null.</summary>
     public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn, UnsureBegun) : null;
@@ -42,15 +43,16 @@ public sealed record HeldMessage(string TargetId, string TargetName, string Aske
         UnsureOwn = unsure?.Own ?? false, UnsureBegun = unsure?.Begun ?? false,
     };
 
-    /// <summary>The task it is a run of; null when that was deleted, or its runs go to another thread now.</summary>
+    /// <summary>The task it is a run of; null when that was deleted, its runs go to another thread now, or it is a wait that was set up again.</summary>
     public ScheduledTask? TaskIn(IEnumerable<ScheduledTask> tasks) =>
-        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !t.NewChat) : null;
+        Run is { } run ? tasks.FirstOrDefault(t => t.Id == run.TaskId && t.TargetThreadId == TargetId && !t.NewChat && (run.Revision ?? t.UpdatedAt) == t.UpdatedAt) : null;
 }
 
 /// <summary>Which run of which task a kept message is.</summary>
 /// <param name="Before">The task's runs before it was taken.</param>
 /// <param name="WatchItems">The items a watch's wake brings.</param>
-public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null);
+/// <param name="Revision">For a wait's result: <see cref="WaitKey.Revision"/>.</param>
+public sealed record TaskRun(string TaskId, TaskRuns? Before = null, List<string>? WatchItems = null, long? Revision = null);
 
 /// <summary>The held messages, kept in one JSON file (the profile's <c>messages/held.json</c>); a missing or corrupt
 /// file is empty.</summary>

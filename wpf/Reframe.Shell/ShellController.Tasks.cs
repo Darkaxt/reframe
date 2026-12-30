@@ -146,25 +146,11 @@ sealed partial class ShellController
         taskTimer.Start();
     }
 
-    /// <summary>The tasks' runs that were typed in when the shell last stopped, and are not known to have arrived: their tasks' runs again before
-    /// anything is scheduled, so that none is taken beside them (#972).</summary>
-    void RestoreUnsureRuns()
-    {
-        if (!Held.Exists(m => m.Run is not null)) return;
-        while (Held.Find(m => m.Run is not null) is { } message)
-        {
-            Held.Remove(message);
-            var run = WakeRun(message, resume: message.Wake);
-            if (!run.Gone) TaskLog($"{run.Task.Id}: its run typed in before the restart is looked for");
-        }
-        SaveHeld();
-    }
-
     public void ReloadTasks()
     {
         tasks = ScheduledTasks.Load(TasksDir);
         // Deleted or handed over by a thread's tool: as DeleteTask and MoveTask do it.
-        foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName)))).ToList())
+        foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) || Obsolete(r)).ToList())
         {
             DropRun(run.Task.Id);
             TaskLog($"{run.Task.Id}: deleted or moved; its waiting run is dropped");
@@ -334,7 +320,7 @@ sealed partial class ShellController
 
     /// <summary>A pending run typing <paramref name="message"/> into its thread; without <paramref name="resume"/> it
     /// is held again if the thread has ended by then.</summary>
-    PendingRun WakeRun(HeldMessage message, bool resume)
+    internal PendingRun WakeRun(HeldMessage message, bool resume)
     {
         // Its task's run, for one that is: the tasks may not be read yet.
         var run = PendingRun.Of(message, resume, message.Run is null ? [] : tasks.Count > 0 ? tasks : ScheduledTasks.Load(TasksDir), DateTimeOffset.Now, LegacyReportOf(message));
@@ -372,7 +358,7 @@ sealed partial class ShellController
 
     /// <summary>At each tick: the held messages of threads that run now (and those kept with wake, whatever their thread)
     /// become their wake-ups; those held longer than LongMessages.KeepFor are dropped, their senders told.</summary>
-    void DeliverHeld(DateTimeOffset now)
+    internal void DeliverHeld(DateTimeOffset now)
     {
         if (Held.Count == 0) return;
         var changed = false;
@@ -474,7 +460,7 @@ sealed partial class ShellController
     {
         // A caller holding a run across a wait (another thread's message to its sender first) may find it given or
         // replaced meanwhile: only the run still waiting under its id, and not being given, goes on.
-        if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run) return;
+        if (run.Busy || !pendingRuns.TryGetValue(run.Task.Id, out var current) || current != run || DropObsolete(run)) return;
         // Set again below only while the user holds the thread's prompt (a pause or a busy thread holds it otherwise).
         var waitedForUser = run.WaitedForUser;
         run.WaitedForUser = false;
@@ -812,10 +798,13 @@ sealed partial class ShellController
         ReloadTasks();
     }
 
+    /// <summary>The thread's tasks that another thread can take over. A wait is not one: it tells the thread that set it up.</summary>
+    public List<ScheduledTask> MovableTasks(string sessionId) => [.. tasks.Where(t => t.TargetThreadId == sessionId && !t.IsWait)];
+
     /// <summary>Hands a task to another thread: it runs there from now on.</summary>
     public void MoveTask(ScheduledTask task, string threadId)
     {
-        if (task.TargetThreadId == threadId) return;
+        if (task.IsWait || task.TargetThreadId == threadId) return;
         DropRun(task.Id);
         TaskLog($"{task.Id}: moved from {task.TargetThreadId} to {threadId}");
         ChangeTask(task, new Dictionary<string, object> { ["target_thread_id"] = threadId });

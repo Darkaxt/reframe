@@ -61,6 +61,11 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>A kept run whose task was deleted, or handed to another thread, before it came back: nothing is done for it.</summary>
     public bool Gone { get; private init; }
 
+    /// <summary><see cref="HeldMessage.About"/>.</summary>
+    public WaitKey? About { get; init; }
+    /// <summary>The wait whose result it is, or that it tells of: it is of no use without that one.</summary>
+    public WaitKey? Wait => About ?? (Wake is null && Task.IsWait ? WaitKey.Of(Task) : null);
+
     /// <summary>What it types in: a wake-up's text, a watch's new items, a wait's result, else the task's prompt.</summary>
     public string Text => Wake ?? Captured ?? (WatchItems is { } items ? Task.IsWait ? Waits.ResultText(Task, items) : Watches.WakeText(Task, items) : ScheduledTasks.RunText(Task));
 
@@ -76,7 +81,7 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
         return new(task, now)
         {
             Wake = message.Text, AskerId = message.AskerId, HoldIfEnded = resume ? null : message, Awaits = message.Awaits, ReportOf = message.ReportOf ?? reportOf,
-            Order = order, Continues = message.Continues, GoesOn = message.GoesOn, Theirs = message.Theirs, Unsure = message.Unsure(), Gone = message.Run is not null,
+            Order = order, Continues = message.Continues, GoesOn = message.GoesOn, Theirs = message.Theirs, Unsure = message.Unsure(), Gone = message.Run is not null, About = message.About,
         };
     }
 
@@ -91,7 +96,7 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>As it is kept for the next start.</summary>
     public HeldMessage Keep(DateTimeOffset now) =>
         new HeldMessage(Task.TargetThreadId, Task.Name, AskerId ?? "", "", Text, Order.ToUnixTimeMilliseconds(), Wake: HoldIfEnded is null, KeptSince: now.ToUnixTimeMilliseconds(),
-            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems) : null).With(Unsure);
+            Continues: Continues, Awaits: Awaits, ReportOf: ReportOf, GoesOn: GoesOn, Theirs: Theirs, Run: Wake is null ? new TaskRun(Task.Id, Before, WatchItems, Wait?.Revision) : null, About: About).With(Unsure);
 
     /// <summary>Whether its task was deleted or handed to another thread since. A task that cannot be read now is not deleted.</summary>
     public bool Orphaned(IEnumerable<ScheduledTask> tasks, Func<string, bool> exists) =>

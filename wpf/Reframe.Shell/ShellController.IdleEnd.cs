@@ -106,10 +106,10 @@ sealed partial class ShellController
         : null;
 
     /// <summary>Idle, but something is still to come that only a running thread gets: its wake-up, the end of what it waits for, the Continue after a
-    /// pause, or the report of a thread at work (one that ended is given it only when it next starts).</summary>
-    bool StillExpects(string id, SessionRecord record) =>
+    /// pause, or the report of a thread that is at work or goes on by itself (a thread that ended is given it only when it next starts).</summary>
+    internal bool StillExpects(string id, SessionRecord record) =>
         WakeupOf(id) is not null || WaitOf(id) is not null || carriedWakeups.ContainsKey(id) || record.PausedAt is not null
-        || State.Sessions.Values.Any(child => child.ReportWaits is { Count: > 0 } waits && child.Id != id && Runs(child.Id)
+        || State.Sessions.Values.Any(child => child.ReportWaits is { Count: > 0 } waits && child.Id != id && (Runs(child.Id) || WaitOf(child.Id) is not null)
             && waits.Any(w => (w.To ?? SidebarDrop.ShownParent(child, State.Sessions)) == id));
 
     /// <summary>When the thread was last at work as its transcript tells (its last write, or the start of its client when

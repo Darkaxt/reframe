@@ -333,8 +333,9 @@ sealed partial class ShellController
     /// <summary>The workers being opened (id, opener): they count as working before their records are there.</summary>
     readonly Dictionary<string, string> startingWorkers = new(StringComparer.Ordinal);
 
-    /// <summary>It runs and has work: not stopped, or what it was given has not reached it yet.</summary>
-    bool Works(SessionRecord record) => Runs(record.Id)
+    /// <summary>It has work: it runs and has not stopped, what it was given has not reached it yet, or it waits for work that lets it go on by itself
+    /// (also when it has ended).</summary>
+    internal bool Works(SessionRecord record) => WaitOf(record.Id) is not null || Runs(record.Id)
         && (!Stopped(StatusOf(record.Id)) || InStartingTurn(record.Id) || record.ReportWaits?.Any(w => w.To is null && w.Started != true) == true);
 
     async Task OpenThreadAsync(JsonObject hook, SessionRecord opener, NewSessionRequest request, string? sessionId = null)

@@ -255,11 +255,12 @@ enum Of<'a> {
 }
 
 const CONTEXTS: &str = "statusCheckRollup{contexts(first:100,after:$after){pageInfo{hasNextPage endCursor} nodes{__typename \
-    ... on CheckRun{databaseId name status conclusion startedAt completedAt checkSuite{status workflowRun{event workflow{name}}}} \
+    ... on CheckRun{databaseId name status conclusion startedAt completedAt checkSuite{id status workflowRun{event workflow{name}}}} \
     ... on StatusContext{context state createdAt}}}}";
 
 struct Check {
-    /// A check that was repeated is there twice: its name with its workflow and event tells which are the same.
+    /// Its check suite and name. A check that was repeated is there twice in one suite; those of another app, workflow or
+    /// run have a suite of their own.
     key: String,
     name: String,
     job: Option<u64>,
@@ -274,7 +275,7 @@ fn check(node: &Value) -> Check {
     if node["__typename"] == "StatusContext" {
         let (state, name) = (lower("state"), node["context"].as_str().unwrap_or_default());
         return Check {
-            key: name.to_owned(),
+            key: format!("status\n{name}"),
             name: name.to_owned(),
             job: None,
             over: !matches!(state.as_str(), "pending" | "expected"),
@@ -286,7 +287,7 @@ fn check(node: &Value) -> Check {
     let (suite, name) = (&node["checkSuite"], node["name"].as_str().unwrap_or_default());
     let workflow = &suite["workflowRun"];
     Check {
-        key: format!("{name}\n{}\n{}", workflow["workflow"]["name"], workflow["event"]),
+        key: format!("{}\n{name}", suite["id"]),
         name: name.to_owned(),
         job: node["databaseId"].as_u64().filter(|_| !workflow.is_null()),
         // A workflow makes the check of a job only once the jobs before it have ended.
@@ -297,7 +298,7 @@ fn check(node: &Value) -> Check {
     }
 }
 
-/// Every check of the commit, each once: the latest of its key.
+/// Every check of the commit, each once: of its key the one that is not over, else the latest.
 fn all_checks(repo: &str, what: &str, of: &Of<'_>, run: Run<'_>) -> Result<Vec<Check>, Problem> {
     let (owner, repo_name) = repo.split_once('/').unwrap_or_default();
     let (given, query) = match of {
@@ -346,7 +347,7 @@ fn all_checks(repo: &str, what: &str, of: &Of<'_>, run: Run<'_>) -> Result<Vec<C
         let contexts = &commit["statusCheckRollup"]["contexts"];
         for found in contexts["nodes"].as_array().into_iter().flatten().map(check) {
             match checks.iter_mut().find(|had| had.key == found.key) {
-                Some(had) if found.from >= had.from => *had = found,
+                Some(had) if (!found.over, found.from) >= (!had.over, had.from) => *had = found,
                 Some(_) => {}
                 None => checks.push(found),
             }

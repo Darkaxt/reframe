@@ -3,9 +3,12 @@
 //! here, so what cannot be waited for is refused at once; the shell makes the later ones through
 //! `reframe-host --wait-look <target>`, and so both read an answer the same way.
 
+use std::path::PathBuf;
+
 use serde_json::{json, Value};
 
-use super::{check_prompt, load, new_id, now_ms, save, Field, Fields, Tasks};
+use super::reserve::save_new;
+use super::{check_prompt, load, now_ms, save, Field, Fields, Tasks};
 
 mod look;
 use look::{look, Look, Problem, State};
@@ -58,6 +61,7 @@ impl std::fmt::Display for Target {
     }
 }
 
+/// In lower case: GitHub does not tell the spellings apart, and one target is one wait and one look.
 fn repository(text: &str) -> Option<String> {
     let ok = |part: &str| {
         !part.is_empty()
@@ -67,7 +71,7 @@ fn repository(text: &str) -> Option<String> {
                 .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
     };
     let (owner, name) = text.split_once('/')?;
-    (ok(owner) && ok(name)).then(|| text.to_owned())
+    (ok(owner) && ok(name)).then(|| text.to_ascii_lowercase())
 }
 
 fn number(text: &str) -> Option<u64> {
@@ -183,7 +187,15 @@ fn call_with(tasks: &Tasks, arguments: &Value, run: look::Run<'_>) -> Result<Str
         }
     })?;
     if seen.state == State::Ended {
-        return Ok(format!("It has already ended, so nothing was set up.\n{}", seen.text));
+        // An earlier wait of this thread for it would tell the same again; the shell drops what it has queued for it.
+        let left = own(tasks, &target.to_string()).and_then(|(folder, _)| std::fs::remove_dir_all(folder).err());
+        let left = left.map_or(String::new(), |e| {
+            format!("\nYour earlier wait for it could not be deleted ({e}), so you may be told this once more.")
+        });
+        return Ok(format!(
+            "It has already ended, so nothing was set up.\n{}{left}",
+            seen.text
+        ));
     }
     let id = keep(tasks, &target, &seen, &then, tell_after).map_err(|e| e.to_string())?;
     Ok(format!(
@@ -193,43 +205,54 @@ fn call_with(tasks: &Tasks, arguments: &Value, run: look::Run<'_>) -> Result<Str
     ))
 }
 
-/// Saves the wait. One of this thread for the same target is changed, not doubled.
+/// The wait this thread has for the target already, with its folder.
+fn own(tasks: &Tasks, target: &str) -> Option<(PathBuf, Fields)> {
+    std::fs::read_dir(&tasks.dir).ok()?.flatten().find_map(|entry| {
+        let fields = load(&entry.path())?;
+        let is = |key: &str, value: &str| fields.get(key).and_then(Field::text) == Some(value);
+        let its = is("wait_for", target) && is("target_thread_id", &tasks.session_id) && is("status", "ACTIVE");
+        its.then(|| (entry.path(), fields))
+    })
+}
+
+/// Saves the wait. One of this thread for the same target is changed, not doubled. Its id with `updated_at` tells the
+/// shell which setting up a result belongs to (WaitKey), so that time is always a later one.
 fn keep(tasks: &Tasks, target: &Target, seen: &Look, then: &str, tell_after: i64) -> std::io::Result<String> {
     let target = target.to_string();
-    let get = |fields: &Fields, key: &str| fields.get(key).and_then(Field::text).unwrap_or_default().to_owned();
-    std::fs::create_dir_all(&tasks.dir)?;
-    let had = std::fs::read_dir(&tasks.dir)?.flatten().find_map(|entry| {
-        load(&entry.path()).filter(|f| {
-            get(f, "wait_for") == target
-                && get(f, "target_thread_id") == tasks.session_id
-                && get(f, "status") == "ACTIVE"
-        })
-    });
     let name = format!("Waiting for {}", seen.what);
-    let now = now_ms();
-    let mut fields = had.unwrap_or_else(|| {
-        let text = |text: &str| Field::Text(text.to_owned());
-        Fields::from([
-            ("version".into(), Field::Int(1)),
-            ("id".into(), Field::Text(new_id(&tasks.dir, &name))),
-            ("kind".into(), text("heartbeat")),
-            ("status".into(), text("ACTIVE")),
-            // Every task has a rule. When a wait is looked at is not by it, but once a minute (ShellController.Waits.cs).
-            ("rrule".into(), text("FREQ=MINUTELY;INTERVAL=5")),
-            ("target_thread_id".into(), text(&tasks.session_id)),
-            ("notification_policy".into(), text("important")),
-            ("created_at".into(), Field::Int(now)),
-            ("wait_for".into(), Field::Text(target)),
-        ])
-    });
-    fields.insert("name".into(), Field::Text(name));
+    let had = own(tasks, &target);
+    let now = match had.as_ref().and_then(|(_, fields)| fields.get("updated_at")) {
+        Some(Field::Int(before)) => now_ms().max(before + 1),
+        _ => now_ms(),
+    };
+    let (folder, mut fields) = had.map_or_else(
+        || {
+            let text = |text: &str| Field::Text(text.to_owned());
+            let fields = Fields::from([
+                ("version".into(), Field::Int(1)),
+                ("kind".into(), text("heartbeat")),
+                ("status".into(), text("ACTIVE")),
+                // Every task has a rule. When a wait is looked at is not by it, but once a minute (ShellController.Waits.cs).
+                ("rrule".into(), text("FREQ=MINUTELY;INTERVAL=5")),
+                ("target_thread_id".into(), text(&tasks.session_id)),
+                ("notification_policy".into(), text("important")),
+                ("created_at".into(), Field::Int(now)),
+                ("wait_for".into(), Field::Text(target)),
+            ]);
+            (None, fields)
+        },
+        |(folder, fields)| (Some(folder), fields),
+    );
+    fields.insert("name".into(), Field::Text(name.clone()));
     fields.insert("prompt".into(), Field::Text(then.to_owned()));
     fields.insert("wait_what".into(), Field::Text(seen.what.clone()));
     fields.insert("tell_after".into(), Field::Int(tell_after));
     fields.insert("updated_at".into(), Field::Int(now));
-    let id = get(&fields, "id");
-    save(&tasks.dir.join(&id), &fields)?;
-    Ok(id)
+    let Some(folder) = folder else {
+        return save_new(&tasks.dir, &name, fields);
+    };
+    save(&folder, &fields)?;
+    Ok(fields.get("id").and_then(Field::text).unwrap_or_default().to_owned())
 }
 
 /// `reframe-host --wait-look <target>`: one look for the shell, as a line of JSON.

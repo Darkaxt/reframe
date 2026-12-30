@@ -79,6 +79,11 @@ sealed partial class ShellController
     bool KeepForNextStart(PendingRun run)
     {
         var target = run.Task.TargetThreadId;
+        if (Obsolete(run))
+        {
+            DropRun(run.Task.Id);
+            return false;
+        }
         var next = run.AtStop;
         if (next is PendingRun.Stop.Given or PendingRun.Stop.LookedFor && run.Later is { } later) KeepItems(run.Task, later);
         switch (next)
@@ -106,11 +111,13 @@ sealed partial class ShellController
         return true;
     }
 
-    /// <summary>Keeps a watch's items with it, behind any kept earlier and not claimed yet (merged, the later line winning).</summary>
+    /// <summary>Keeps a watch's items with it, behind any kept earlier and not claimed yet (merged, the later line winning). A wait's
+    /// result is kept for the wait as it was set up then (<see cref="WaitKey"/>).</summary>
     static void KeepItems(ScheduledTask task, List<string> items)
     {
         var state = Watches.ReadState(TasksDir, task.Id) ?? new WatchState(Watches.CommandKey(task), new Dictionary<string, string>(), 0);
-        Watches.WriteState(TasksDir, task.Id, state with { Pending = Watches.Merge(state.Pending ?? [], items) });
+        long? revision = task.IsWait ? task.UpdatedAt : null;
+        Watches.WriteState(TasksDir, task.Id, state with { Pending = Watches.Merge(state.PendingFor == revision ? state.Pending ?? [] : [], items), PendingFor = revision });
     }
 
     /// <summary><see cref="KeepForNextStart"/>; a file that cannot be written leaves the run as it is and the stop goes on.</summary>

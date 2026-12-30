@@ -52,7 +52,7 @@ sealed partial class MainWindow
     /// or stay where they are.</summary>
     void OfferTasksToFork(string from, string fork)
     {
-        var owned = shell.ScheduledTasksList.Where(t => t.TargetThreadId == from).ToList();
+        var owned = shell.MovableTasks(from);
         if (owned.Count == 0) return;
         var names = string.Join(Environment.NewLine, owned.Select(t => "• " + t.Name));
         var question = owned.Count == 1 ? "Move its scheduled task to the fork?" : $"Move its {owned.Count} scheduled tasks to the fork?";

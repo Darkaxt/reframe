@@ -29,6 +29,20 @@ sealed partial class ShellController
         return null;
     }
 
+    /// <summary>The tasks' runs that were typed in when the shell last stopped, and are not known to have arrived: their tasks' runs again before
+    /// anything is scheduled, so that none is taken beside them (#972).</summary>
+    void RestoreUnsureRuns()
+    {
+        if (!Held.Exists(m => m.Run is not null)) return;
+        while (Held.Find(m => m.Run is not null) is { } message)
+        {
+            Held.Remove(message);
+            var run = WakeRun(message, resume: message.Wake);
+            if (!run.Gone) TaskLog($"{run.Task.Id}: its run typed in before the restart is looked for");
+        }
+        SaveHeld();
+    }
+
     /// <summary>A task's waiting run ends with its task, or with its place in this thread: nothing of it is given or accounted any more.</summary>
     void DropRun(string taskId)
     {
@@ -40,7 +54,7 @@ sealed partial class ShellController
 
     /// <summary>Whether the run is still to be given, as it, its task and its thread are now (<see cref="PendingRun.IsLive"/>).</summary>
     bool StillWanted(PendingRun run) =>
-        run.IsLive(pendingRuns, id => ScheduledTasks.Read(TasksDir, id), id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) && !StaleReport(run);
+        run.IsLive(pendingRuns, id => ScheduledTasks.Read(TasksDir, id), id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) && !StaleReport(run) && !Obsolete(run);
 
     /// <summary>Takes just this run out of the queue: its task can have another one by now.</summary>
     void Forget(PendingRun run)

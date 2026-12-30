@@ -49,7 +49,7 @@ fn a_run(status: &str, conclusion: Option<&str>) -> Value {
 fn a_check(name: &str, status: &str, conclusion: Option<&str>, started: &str) -> Value {
     json!({ "__typename": "CheckRun", "databaseId": 5, "name": name, "status": status, "conclusion": conclusion,
         "startedAt": started, "completedAt": "2026-12-30T12:10:00Z",
-        "checkSuite": { "status": status, "workflowRun": { "event": "push", "workflow": { "name": "CI" } } } })
+        "checkSuite": { "id": "S1", "status": status, "workflowRun": { "event": "push", "workflow": { "name": "CI" } } } })
 }
 
 fn pull(nodes: Value) -> Value {
@@ -64,7 +64,8 @@ fn reads_every_form_of_a_target() {
     for (given, target) in [
         ("github-run:o/r.x#7", "github-run:o/r.x#7"),
         (" https://github.com/o/r/actions/runs/7/job/9?pr=3 ", RUN),
-        ("github-checks:o/r#12", "github-checks:o/r#12"),
+        ("https://github.com/O/R/actions/runs/7", RUN),
+        ("github-checks:O/r#12", "github-checks:o/r#12"),
         ("https://github.com/o/r/pull/12/files#top", "github-checks:o/r#12"),
         ("github-checks:o/r@ABCDEF1", "github-checks:o/r@abcdef1"),
         (&format!("gate:{ticket}"), &format!("gate:{ticket}")),
@@ -171,6 +172,19 @@ fn checks_have_ended_when_every_one_has() {
     let text = seen(target, &pull(json!([again, failed]))).unwrap().text;
     assert!(text.contains("none of the 1 failed"), "{text}");
 
+    // A check of the same name in another suite is another one, whichever of them is the later.
+    let mut other = passed.clone();
+    other["checkSuite"]["id"] = json!("S2");
+    other["startedAt"] = json!(late);
+    let running = a_check("rust", "IN_PROGRESS", None, early);
+    assert_eq!(state(json!([running, other])), State::Going);
+    let text = seen(target, &pull(json!([other, failed]))).unwrap().text;
+    assert!(text.contains("1 of 2 did not pass"), "{text}");
+    // Within one suite, one that is queued again (without a start yet) is not hidden by the one before it.
+    let mut queued = a_check("rust", "QUEUED", None, early);
+    queued["startedAt"] = Value::Null;
+    assert_eq!(state(json!([queued, passed])), State::Going);
+
     let (_, look_at) = look(&parse(target).unwrap(), &mut |_, args| {
         bytes(&if args[1] == "graphql" {
             pull(json!([passed, a_check("wpf", "COMPLETED", Some("FAILURE"), early)]))
@@ -269,10 +283,20 @@ fn sets_up_one_wait_for_a_target() {
     );
     assert_eq!(get("wait_what"), "the GitHub run \"CI\" of o/r");
     assert_eq!(fields["tell_after"], Field::Int(60));
-    // The same target again changes it.
-    call_with(&tasks, &json!({ "for": RUN, "tell_after": 5 }), &mut going).unwrap();
+    // The same target again, in another spelling, changes it; the shell tells it from the one before by its time.
+    call_with(
+        &tasks,
+        &json!({ "for": "github-run:O/R#7", "tell_after": 5 }),
+        &mut going,
+    )
+    .unwrap();
     let all = saved(&tasks);
     assert_eq!((all.len(), &all[0].1["tell_after"]), (1, &Field::Int(5)));
+    let set = |fields: &Fields| match fields["updated_at"] {
+        Field::Int(at) => at,
+        _ => 0,
+    };
+    assert!(set(&all[0].1) > set(&fields));
     // Another thread has its own.
     let other = Tasks {
         dir: tasks.dir.clone(),
@@ -313,6 +337,61 @@ fn nothing_is_set_up_for_what_ended_or_cannot_be_read() {
         assert!(err.contains(word), "{err}");
     }
     assert!(!tasks.dir.exists());
+}
+
+#[test]
+fn what_is_told_at_once_is_not_waited_for_any_more() {
+    let tasks = temp("inline");
+    let other = Tasks {
+        dir: tasks.dir.clone(),
+        session_id: "s2".into(),
+    };
+    let mut going = |_: &str, _: &[&str]| bytes(&a_run("queued", None));
+    for thread in [&tasks, &other] {
+        call_with(thread, &json!({ "for": RUN, "then": "old" }), &mut going).unwrap();
+    }
+    // What cannot be looked at leaves the wait alone.
+    call_with(&tasks, &json!({ "for": RUN }), &mut |_, _| {
+        refused("gh: Not Found (HTTP 404)")
+    })
+    .unwrap_err();
+    assert_eq!(saved(&tasks).len(), 2);
+    let told = call_with(&tasks, &json!({ "for": RUN, "then": "new" }), &mut |_, _| {
+        bytes(&a_run("completed", Some("success")))
+    })
+    .unwrap();
+    assert!(told.contains("already ended"), "{told}");
+    let left = saved(&tasks);
+    assert_eq!(
+        (left.len(), &left[0].1["target_thread_id"]),
+        (1, &Field::Text("s2".into()))
+    );
+    let _ = std::fs::remove_dir_all(&tasks.dir);
+}
+
+#[test]
+fn waits_set_up_at_the_same_time_are_all_kept() {
+    let tasks = temp("together");
+    let start = std::sync::Barrier::new(8);
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let (dir, start) = (tasks.dir.clone(), &start);
+            scope.spawn(move || {
+                let session_id = format!("s{n}");
+                start.wait();
+                call_with(&Tasks { dir, session_id }, &json!({ "for": RUN }), &mut |_, _| {
+                    bytes(&a_run("queued", None))
+                })
+                .unwrap();
+            });
+        }
+    });
+    let threads: std::collections::BTreeSet<_> = saved(&tasks)
+        .iter()
+        .map(|(_, fields)| fields["target_thread_id"].text().unwrap().to_owned())
+        .collect();
+    assert_eq!(threads.len(), 8);
+    let _ = std::fs::remove_dir_all(&tasks.dir);
 }
 
 #[test]

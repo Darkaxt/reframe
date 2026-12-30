@@ -18,10 +18,9 @@ public static class WorkingThreads
 {
     public const int MaxVisible = 4;
 
-    /// <summary>At work: starting, working, needs you, background work running, or waiting for work that lets it go on by itself ("scheduled", which is
-    /// given here for that only and not for a wake-up). Ready, ended, error and paused are not.</summary>
-    public static bool IsAtWork(string status, double? pausedAt) =>
-        pausedAt is null && status is "starting" or "busy" or "waiting" or "background" or "scheduled";
+    /// <summary>At work: starting, working, needs you, or background work running. Ready, ended and error are not. A thread that waits for work that
+    /// lets it go on by itself is listed with them too, whatever its sign: the shell tells that (<see cref="Select"/>'s atWork).</summary>
+    public static bool IsAtWork(string status) => status is "starting" or "busy" or "waiting" or "background";
 
     public static string StatusWord(string status) => status switch
     {
@@ -46,20 +45,23 @@ public static class WorkingThreads
 
     /// <summary>Finds all threads listed under <paramref name="rootId"/> in the sidebar's tree (at any depth) that are at work.
     /// Uses <see cref="SessionRecord.SidebarParent"/> when set (empty string means top-level), else <see cref="SessionRecord.OpenedBy"/>,
-    /// with the same cycle guard as <see cref="SidebarChats.Build"/>. Needs-you comes first, then sidebar order (newest first).</summary>
+    /// with the same cycle guard as <see cref="SidebarChats.Build"/>. Needs-you comes first, then sidebar order (newest first). Paused ones are left out.</summary>
+    /// <param name="statusOf">The status shown, as the thread's row and tile show it.</param>
+    /// <param name="atWork">Whether the thread is among them; by its status without it.</param>
     public static List<WorkingThread> Select(
         string rootId,
         IReadOnlyDictionary<string, SessionRecord> sessions,
         Func<string, string> statusOf,
-        Func<string, (string Label, DateTime Since)?>? backgroundOf = null)
+        Func<string, (string Label, DateTime Since)?>? backgroundOf = null,
+        Func<string, bool>? atWork = null)
     {
         var result = new List<WorkingThread>();
         foreach (var (id, parentName) in Below(rootId, sessions))
         {
             var record = sessions[id];
             var status = statusOf(id);
-            if (!IsAtWork(status, record.PausedAt)) continue;
-            var bg = status is "background" or "scheduled" ? backgroundOf?.Invoke(id) : null;
+            if (record.PausedAt is not null || !(atWork?.Invoke(id) ?? IsAtWork(status))) continue;
+            var bg = status is "background" or "scheduled" or "ended" ? backgroundOf?.Invoke(id) : null;
             result.Add(new WorkingThread(
                 id,
                 StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd),

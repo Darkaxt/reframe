@@ -24,7 +24,7 @@ sealed partial class ShellController
 
     readonly Dictionary<string, TargetLooks> looks = [];
     /// <summary>Results that could not be given (the thread did not start): how often it was tried, and when it is again. They are kept with their task.</summary>
-    readonly Dictionary<string, (int Tries, DateTimeOffset Next)> undelivered = [];
+    readonly Dictionary<WaitKey, (int Tries, DateTimeOffset Next)> undelivered = [];
     /// <summary>Waits that are over while their file could not be deleted yet: not looked at again, so that nothing is told twice.</summary>
     readonly Dictionary<string, ScheduledTask> over = [];
     string? hostProgram;
@@ -58,10 +58,11 @@ sealed partial class ShellController
             // Its thread was deleted or archived.
             if (State.Sessions.Count > 0 && !State.Sessions.ContainsKey(task.TargetThreadId)) EndWait(task, "its thread is not in Reframe any more");
         foreach (var task in over.Values.ToList()) EndWait(task, "deleted now");
-        foreach (var (id, kept) in undelivered.ToList())
+        foreach (var (key, kept) in undelivered.ToList())
         {
-            if (kept.Next > now || pendingRuns.ContainsKey(id)) continue;
-            if (tasks.Find(t => t.Id == id) is not { } task || Watches.ReadState(TasksDir, id) is not { Pending: { Count: > 0 } result }) undelivered.Remove(id);
+            if (kept.Next > now || pendingRuns.ContainsKey(key.Id)) continue;
+            if (tasks.Find(t => WaitKey.Of(t) == key) is not { } task || Watches.ReadState(TasksDir, key.Id) is not { Pending: { Count: > 0 } result } state || state.PendingFor != key.Revision)
+                undelivered.Remove(key);
             else WakeWatch(task, result);
         }
         var targets = tasks.Where(Looked).GroupBy(t => t.WaitFor!).Select(g => g.Key).ToHashSet();
@@ -75,7 +76,26 @@ sealed partial class ShellController
 
     /// <summary>It still waits: its result is neither found nor told.</summary>
     bool Looked(ScheduledTask task) =>
-        task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(task.Id) && !over.ContainsKey(task.Id);
+        task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(task.Id);
+
+    /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known.</summary>
+    bool Obsolete(PendingRun run)
+    {
+        if (run.Wait is not { } wait) return false;
+        if (ScheduledTasks.Read(TasksDir, wait.Id) is not { } task) return !File.Exists(Path.Combine(TasksDir, wait.Id, ScheduledTasks.FileName));
+        return task.UpdatedAt != wait.Revision || run.About is not null && (pendingRuns.ContainsKey(wait.Id) || undelivered.ContainsKey(wait));
+    }
+
+    /// <summary>Drops what is of no use any more (<see cref="Obsolete"/>) for <paramref name="run"/>'s thread; true when that was one of them.</summary>
+    bool DropObsolete(PendingRun run)
+    {
+        foreach (var old in pendingRuns.Values.Where(r => r.Task.TargetThreadId == run.Task.TargetThreadId && (r == run || !r.Busy) && Obsolete(r)).ToList())
+        {
+            DropRun(old.Task.Id);
+            TaskLog($"{old.Task.Id}: dropped: the wait {old.Wait!.Id} is over, or was set up again");
+        }
+        return !pendingRuns.ContainsKey(run.Task.Id);
+    }
 
     async Task LookForAsync(string target, TargetLooks seen, DateTimeOffset now)
     {
@@ -126,7 +146,7 @@ sealed partial class ShellController
         if (state.Items.GetValueOrDefault(what) == mark) return;
         state.Items[what] = mark;
         Watches.WriteState(TasksDir, task.Id, state);
-        _ = AdvanceAsync(WakeRun(new HeldMessage(task.TargetThreadId, task.Name, "", "Reframe", text, now.ToUnixTimeMilliseconds()), resume: true));
+        _ = AdvanceAsync(WakeRun(new HeldMessage(task.TargetThreadId, task.Name, "", "Reframe", text, now.ToUnixTimeMilliseconds(), About: WaitKey.Of(task)), resume: true));
     }
 
     /// <summary>Its result was typed in, or could not be (<see cref="Finish"/>).</summary>
@@ -139,7 +159,12 @@ sealed partial class ShellController
             EndWait(task, result);
             return;
         }
-        var tries = undelivered.GetValueOrDefault(task.Id).Tries + 1;
+        if (Obsolete(run))
+        {
+            ReloadTasks();
+            return;
+        }
+        var tries = undelivered.GetValueOrDefault(WaitKey.Of(task)).Tries + 1;
         if (!State.Sessions.ContainsKey(task.TargetThreadId) || tries >= WaitDeliveries)
         {
             toasts?.Show(task.TargetThreadId, $"Not told to its thread: {task.WaitWhat}", $"{result}. {string.Join(' ', run.WatchItems ?? [])}");
@@ -147,7 +172,7 @@ sealed partial class ShellController
             return;
         }
         TaskLog($"{task.Id}: {result}; its result is given again");
-        undelivered[task.Id] = (tries, DateTimeOffset.Now + Watches.Backoff(Waits.Every, tries));
+        undelivered[WaitKey.Of(task)] = (tries, DateTimeOffset.Now + Watches.Backoff(Waits.Every, tries));
         KeepItems(task, run.WatchItems ?? []);
         TasksChanged?.Invoke();
     }
@@ -156,11 +181,10 @@ sealed partial class ShellController
     void EndWait(ScheduledTask task, string why)
     {
         DropRun(task.Id);
-        undelivered.Remove(task.Id);
+        undelivered.Remove(WaitKey.Of(task));
         try
         {
-            if (ScheduledTasks.Read(TasksDir, task.Id) is { } now && now.UpdatedAt != task.UpdatedAt) File.Delete(Path.Combine(TasksDir, task.Id, Watches.StateFile));
-            else ScheduledTasks.Delete(TasksDir, task.Id);
+            if (ScheduledTasks.Read(TasksDir, task.Id) is not { } now || now.UpdatedAt == task.UpdatedAt) ScheduledTasks.Delete(TasksDir, task.Id);
             over.Remove(task.Id);
             TaskLog($"{task.Id}: the wait is over: {why}");
         }
@@ -186,13 +210,20 @@ sealed partial class ShellController
     /// <summary>What the thread waits for: a wait it set up, or a one-time task of its own that is due soon. It goes on by itself then.</summary>
     public WaitDisplay? WaitOf(string sessionId) => waiting.GetValueOrDefault(sessionId);
 
-    /// <summary>Its status in the chat view's strip of threads at work: one that waits goes on by itself, so it is among them.</summary>
-    public string WorkStatusOf(string sessionId) =>
-        StatusOf(sessionId) is var status && status is "idle" or "ended" && WaitOf(sessionId) is not null ? "scheduled" : status;
+    /// <summary>Whether the chat view's strip of threads at work has it: one that waits goes on by itself, so it is among them, also when it has ended.
+    /// Its sign there is that of its row and tile (<see cref="DisplayStatusOf"/>).</summary>
+    public bool ListedAtWork(string sessionId) =>
+        StatusOf(sessionId) is var status && (WorkingThreads.IsAtWork(status) || status is "idle" or "ended" && WaitOf(sessionId) is not null);
 
-    /// <summary>What the strip says it does: its background work, or what it waits for.</summary>
-    public (string Label, DateTime Since)? WorkOf(string sessionId) =>
-        WorkStatusOf(sessionId) == "scheduled" && WaitOf(sessionId) is { } wait ? ($"for {wait.What}", wait.Since.UtcDateTime) : BackgroundWorkOf(sessionId);
+    /// <summary>What the strip says it does, after the word for its status: what it waits for or when it wakes, and its background work.</summary>
+    public (string Label, DateTime Since)? WorkOf(string sessionId)
+    {
+        var work = BackgroundWorkOf(sessionId);
+        if (StatusOf(sessionId) == "background" && ToldRunning(sessionId) is { Count: > 0 } told) work = (RunningWork.Label(told), told[0].Since.UtcDateTime);
+        var beside = work is { } own ? $" · {own.Label}" : "";
+        if (WaitOf(sessionId) is { } wait) return ($"{(StatusOf(sessionId) == "ended" ? "waiting for" : "for")} {wait.What}{beside}", wait.Since.UtcDateTime);
+        return WakeupOf(sessionId) is { } wake && work is { } goesOn ? (Wakeups.Text(wake, DateTimeOffset.Now) + beside, goesOn.Since) : work;
+    }
 
     /// <summary>A capture's or a test's tasks: nothing is saved nor run.</summary>
     internal void SetCapturedTasks(IEnumerable<ScheduledTask> captured)

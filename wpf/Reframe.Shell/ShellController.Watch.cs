@@ -179,12 +179,17 @@ sealed partial class ShellController
             if (waiting is { WatchItems: null }) continue;
             try
             {
-                Watches.WriteState(TasksDir, task.Id, state with { Pending = null });
+                Watches.WriteState(TasksDir, task.Id, state with { Pending = null, PendingFor = null });
             }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 // Not claimed: it stays kept (the watch's checks keep it too) and is given at a later start, once only.
                 TaskLog($"watch {task.Id}: the wake kept at the last stop could not be claimed ({e.Message}); it waits for the next start");
+                continue;
+            }
+            if (task.IsWait && (state.PendingFor ?? task.UpdatedAt) != task.UpdatedAt)
+            {
+                TaskLog($"{task.Id}: set up again since; the result of before is dropped");
                 continue;
             }
             // Behind the one that is looked for.

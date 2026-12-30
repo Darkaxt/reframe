@@ -12,6 +12,7 @@ use serde_json::{json, Value};
 
 mod instructions;
 pub use instructions::INSTRUCTIONS;
+mod reserve;
 pub mod wait;
 
 pub const FILE: &str = "automation.toml";
@@ -250,27 +251,6 @@ pub fn rule_problem(rule: &str) -> Option<String> {
     }
 }
 
-/// A folder name for a task called `name`, not taken yet in `dir`.
-fn new_id(dir: &Path, name: &str) -> String {
-    let mut slug = String::new();
-    for c in name.to_lowercase().chars() {
-        if c.is_ascii_alphanumeric() {
-            slug.push(c);
-        } else if !slug.ends_with('-') && !slug.is_empty() {
-            slug.push('-');
-        }
-        if slug.len() >= 60 {
-            break;
-        }
-    }
-    let slug = slug.trim_end_matches('-');
-    let slug = if slug.is_empty() { "task" } else { slug };
-    (1..)
-        .map(|n| if n == 1 { slug.to_owned() } else { format!("{slug}-{n}") })
-        .find(|id| !dir.join(id).exists())
-        .unwrap_or_default()
-}
-
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 80 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -496,12 +476,9 @@ impl Tasks {
                 if !new_chat && (model.is_some_and(|m| !m.is_empty()) || effort.is_some_and(|e| !e.is_empty())) {
                     return Err(NOT_NEW_CHAT.into());
                 }
-                std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
-                let id = new_id(&self.dir, name);
                 let now = now_ms();
                 let mut fields = Fields::new();
                 fields.insert("version".into(), Field::Int(1));
-                fields.insert("id".into(), Field::Text(id.clone()));
                 fields.insert(
                     "kind".into(),
                     Field::Text(if new_chat { "new_chat" } else { "heartbeat" }.into()),
@@ -529,7 +506,7 @@ impl Tasks {
                 if let Some(effort) = effort.filter(|e| !e.is_empty()) {
                     fields.insert("effort".into(), Field::Text(effort.into()));
                 }
-                save(&self.dir.join(&id), &fields).map_err(|e| e.to_string())?;
+                let id = reserve::save_new(&self.dir, name, fields).map_err(|e| e.to_string())?;
                 Ok(format!(
                     "Scheduled \"{name}\" (id {id}, {rule}). Reframe shows it under Tasks in the top bar; it runs while \
                      Reframe is open, and a run missed while it was closed runs once when it opens."

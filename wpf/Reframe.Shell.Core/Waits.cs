@@ -31,6 +31,13 @@ public sealed record WaitAnswer(WaitState State, string Text)
     }
 }
 
+/// <summary>One setting up of a wait: its task and that task's <c>updated_at</c>, which grows each time the thread sets up the same wait again.
+/// Whatever is queued or kept for a wait carries it, and is not given once the task is gone or was set up again.</summary>
+public sealed record WaitKey(string Id, long Revision)
+{
+    public static WaitKey Of(ScheduledTask task) => new(task.Id, task.UpdatedAt);
+}
+
 /// <summary>What is shown of what a thread waits for.</summary>
 /// <param name="What"><c>the GitHub run "CI" of owner/repo</c>, as it follows "waits for".</param>
 /// <param name="Monitors">It set up a wait with the tool <c>monitor</c>, which can be stopped. Otherwise it is a one-time task of its own.</param>
