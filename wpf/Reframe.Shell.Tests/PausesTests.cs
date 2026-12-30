@@ -190,12 +190,13 @@ public class PausesTests
         var inView = rows.First(r => Y(r) >= 0);
         var was = Y(inView);
         var name = AutomationProperties.GetName(inView);
+        var height = sidebar.Scroll.ExtentHeight;
 
         pause = Pauses.Of("idle", Ms(DateTimeOffset.Now), false, null, DateTimeOffset.Now);
         sidebar.UpdateBackground();
         sidebar.UpdateLayout();
         Assert.Equal(rows, WpfThread.All<ListBoxItem>(sidebar));
-        Assert.InRange(Y(inView), was - 1, was + 1);
+        Assert.Equal((was, height), (Y(inView), sidebar.Scroll.ExtentHeight));
         Assert.Equal($"{name}, {pause!.Text}", AutomationProperties.GetName(inView));
         Assert.Contains(WpfThread.All<TextBlock>(inView), t => t.IsVisible && t.Text == pause.Line && (string)t.ToolTip == pause.Line);
         var dot = WpfThread.All<StatusDot>(inView).Single();
@@ -205,7 +206,7 @@ public class PausesTests
         pause = null;
         sidebar.UpdateBackground();
         sidebar.UpdateLayout();
-        Assert.InRange(Y(inView), was - 1, was + 1);
+        Assert.Equal((was, height), (Y(inView), sidebar.Scroll.ExtentHeight));
         Assert.Equal(name, AutomationProperties.GetName(inView));
         Assert.False(dot.Paused);
         Assert.Equal(StatusDot.Describe("idle"), dot.ToolTip);

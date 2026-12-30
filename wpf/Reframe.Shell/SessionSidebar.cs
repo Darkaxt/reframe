@@ -707,8 +707,8 @@ sealed partial class SessionSidebar : Border
         var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         text.Children.Add(titleLine);
         text.Children.Add(new TextBlock { Text = chat.Meta, Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis });
-        // Always there (collapsed without a text), so that it can change without building the row again (ShowState).
-        var line = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis, Visibility = Visibility.Collapsed };
+        // Always there (empty without a text), so that it can change without building the row again (ShowState).
+        var line = new TextBlock { Style = S("Text12"), Foreground = B("mutedBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
         text.Children.Add(line);
         Grid.SetColumn(text, 4);
         grid.Children.Add(text);
