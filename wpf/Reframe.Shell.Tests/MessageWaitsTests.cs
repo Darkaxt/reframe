@@ -15,6 +15,7 @@ public class MessageWaitsTests : IDisposable
     public void Dispose() => Clear();
     static void Clear()
     {
+        Directory.CreateDirectory(ShellController.MessagesDir);
         File.Delete(Path.Combine(ShellController.MessagesDir, "held.json"));
         foreach (var id in new[] { "busy", "idle", "asks" }) InputGuard.Forget(id);
     }
