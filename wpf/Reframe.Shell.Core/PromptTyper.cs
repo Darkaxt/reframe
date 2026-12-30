@@ -51,6 +51,9 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <summary>Why the text got no key any more, when that is why it was not sent.</summary>
     public NotNow? Refused { get; private set; }
 
+    /// <summary>What the client showed at the last look, for the log, when that was something else than its prompt.</summary>
+    public IReadOnlyList<string>? Stood { get; private set; }
+
     void Note(UnsureDelivery now)
     {
         if (Sent is not { } was || was == now) return;
@@ -83,8 +86,10 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
 
     async Task<ClientScreen.Look?> LookAsync(string? command = null)
     {
+        Stood = null;
         if (await look() is not var (data, rows)) return null;
         var now = ClientScreen.Of(data, rows, gemini, command);
+        if (now.At is Standing.Other or Standing.Unknown) Stood = ClientScreen.LogLines(data, rows, now);
         if (now.At == Standing.LimitMenu)
         {
             var resets = ClientScreen.ResetOn(data, rows, DateTimeOffset.Now);
@@ -112,7 +117,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         if (left is not null) Adopt(left);
         var why = await AtPromptAsync(images, left is not null);
         if (check.Ask(next) is { } no) return no;
-        if (why is not null) return new(why);
+        if (why is not null) return new(why, Screen: Stood);
         ready = images;
         return null;
     }

@@ -17,7 +17,8 @@ public static partial class ClientScreen
     /// <param name="Text">What stands in the prompt, without a suggestion; of a cropped one its shown rows.</param>
     /// <param name="HiddenCells">How many characters at most the rows above a cropped prompt's hold.</param>
     /// <param name="Stashed">A text of the user's was put away (Ctrl+S): it comes back in the prompt after the next one sent.</param>
-    public readonly record struct Look(Standing At, string Text, int HiddenCells = 0, bool Stashed = false);
+    /// <param name="Below">For another screen: the shown row behind the prompt that stands above it; 0 without one (<see cref="LogLines"/>).</param>
+    public readonly record struct Look(Standing At, string Text, int HiddenCells = 0, bool Stashed = false, int Below = 0);
 
     [GeneratedRegex(@"\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|submit|continue|choose)\b|\besc\s+(?:to\s+)?(?:close|cancel|exit|dismiss|go back)\b|↑/↓\s+navigate|[\[(]y/n[\])]|^\s*Keyboard:|^Antigravity CLI\s{2}", RegexOptions.IgnoreCase)]
     private static partial Regex Menu();
@@ -50,7 +51,7 @@ public static partial class ClientScreen
             var below = lines.Skip(end + 1).Where(l => !PromptScreen.IsRule(l)).Select(Plain).Where(l => l.Trim().Length > 0 && l.TrimStart()[0] is not ('●' or '○')).ToList();
             if (gemini && below.Exists(l => GeminiLimit().IsMatch(l)) && below.Exists(l => Closes().IsMatch(l))) return new(Standing.LimitMenu, "");
             // Claude Code indents all it writes below its prompt.
-            if (!gemini && below.Exists(l => !char.IsWhiteSpace(l[0])) || below.Exists(TakesKeys) && !(command is not null && Completion(below, command))) return new(Standing.Other, "");
+            if (!gemini && below.Exists(l => !char.IsWhiteSpace(l[0])) || below.Exists(TakesKeys) && !(command is not null && Completion(below, command))) return new(Standing.Other, "", Below: end + 1);
             var inside = lines.GetRange(top + 1, end - top - 1);
             if (mark.Success)
             {

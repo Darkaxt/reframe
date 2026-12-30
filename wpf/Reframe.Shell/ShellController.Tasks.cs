@@ -187,6 +187,7 @@ sealed partial class ShellController
         // Oldest first: the first run to reach a thread that can take a message takes the others waiting with it.
         foreach (var run in pendingRuns.Values.Where(r => !r.Busy).OrderBy(r => r.Order).ToList())
             if (!run.Busy && pendingRuns.ContainsKey(run.Task.Id)) _ = AdvanceAsync(run);
+        TickWaiting(now);
         ShowHeldForUser();
         CheckHeldPrompts(now);
         AdoptRenames(now);
@@ -509,10 +510,7 @@ sealed partial class ShellController
             // waits without the busy thread's time limit until its provider can take requests again.
             if (SignInBlocks(record))
             {
-                var why = (record.Launch.Provider ?? "chatgpt") == "gemini"
-                    ? "Gemini is not signed in"
-                    : proxy.State == Core.ProxyState.Up ? "ChatGPT is not signed in" : "the proxy does not answer";
-                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {why}");
+                if (run.WaitedFor != "proxy") TaskLog($"{task.Id}: waits: {SignInWhy(record)}");
                 run.WaitedFor = "proxy";
                 run.WaitingSince = DateTimeOffset.Now;
                 if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
@@ -558,12 +556,12 @@ sealed partial class ShellController
             {
                 pendingRuns.Remove(task.Id);
                 // Its 14 days start again: it waited in the queue (perhaps paused) meanwhile.
-                Hold((again with { KeptSince = DateTimeOffset.Now.ToUnixTimeMilliseconds() }).With(null));
+                Hold((again with { KeptSince = DateTimeOffset.Now.ToUnixTimeMilliseconds(), Told = run.Told }).With(null));
                 return;
             }
             if (run.ResumedAt is { } resumed)
             {
-                if (DateTimeOffset.Now - resumed > ResumeLimit) Finish(run, false, "its thread did not start again");
+                if (DateTimeOffset.Now - resumed > ResumeLimit) Finish(run, false, "its thread ended, or did not start");
                 return;
             }
             // Ended: resumed (in the window that has it, else placed in the first, without taking the focus).
