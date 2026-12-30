@@ -51,7 +51,7 @@ sealed partial class ShellController
                 source = WatchSources.Parse(text, out var problem);
                 if (source is null)
                 {
-                    WatchFailed(look,$"source error: {problem}");
+                    WatchFailed(look, $"source error: {problem}");
                     return;
                 }
                 argv = WatchSources.Argv(source);
@@ -60,7 +60,7 @@ sealed partial class ShellController
             var outcome = await Task.Run(() => RunWatchCommandAsync(argv, look.Folder));
             if (outcome.TimedOut)
             {
-                WatchFailed(look,"source error: timed out after 60 s");
+                WatchFailed(look, "source error: timed out after 60 s");
                 return;
             }
             if (outcome.Exit != 0)
@@ -68,7 +68,7 @@ sealed partial class ShellController
                 var why = source is not null ? WatchSources.GhProblem(outcome.Exit, outcome.Error)
                     : outcome.Exit is null ? $"did not start: {Short(outcome.Error)}"
                     : $"exit {outcome.Exit}{(outcome.Error.Trim().Length > 0 ? ": " + Short(outcome.Error) : "")}";
-                WatchFailed(look,$"source error: {why}");
+                WatchFailed(look, $"source error: {why}");
                 return;
             }
             var output = outcome.Output;
@@ -86,15 +86,15 @@ sealed partial class ShellController
                 }
                 catch (JsonException)
                 {
-                    WatchFailed(look,"source error: gh: unreadable output");
+                    WatchFailed(look, "source error: gh: unreadable output");
                     return;
                 }
             }
-            WatchSucceeded(look,Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true);
+            WatchSucceeded(look, Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true);
         }
         catch (Exception e)
         {
-            WatchFailed(look,$"source error: {e.GetType().Name}");
+            WatchFailed(look, $"source error: {e.GetType().Name}");
         }
         finally
         {
