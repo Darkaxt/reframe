@@ -56,7 +56,7 @@ sealed partial class ChatView
             .Where(s => s.Length > 0).Distinct().ToList();
         var signature = string.Join('\u0001', stage?.Title, stage?.Word, stage?.Count, stage?.Next, stage?.WaitingFor) + '\u0002' + string.Join('\u0001', steps) + '\u0002'
             + string.Join('\u0001', running.Select(r => $"{r.Id}:{r.Kind}:{r.Name}:{r.Since.ToUnixTimeSeconds() / 10}:{r.Until?.ToUnixTimeSeconds() / 10}")) + '\u0002'
-            + string.Join('\u0001', tasks) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
+            + string.Join('\u0001', tasks.Select(t => t.Look)) + '\u0002' + string.Join('\u0001', changed) + '\u0002' + string.Join('\u0001', written)
             + '\u0002' + string.Join('\u0001', agents.Select(a => a.Id + a.Summary + (a.IsPending ? "…" : a.IsError ? "!" : "✓"))) + '\u0002' + string.Join('\u0001', sources) + '\u0002' + string.Join(',', sideAll);
         if (signature == sideSignature) return;
         sideSignature = signature;
@@ -100,10 +100,17 @@ sealed partial class ChatView
         return new(work.Name, string.Join(" · ", parts), work.Command ?? work.Name, _ => OpenRunningItem(work.Id));
     }
 
-    SideRow TaskRow(ChatTask task) => task.Wait ? new(task.Name, task.Next, "Click to see or stop it", at => thread.OpenTask(task.Id, at), [("Stop waiting", () => thread.StopWait(task.Id))]) : new(task.Name, $"{(task.Watch ? "Watch · " : "")}{task.Schedule} · {task.Next}", "Click to see, change or delete it", at => thread.OpenTask(task.Id, at),
+    SideRow TaskRow(ChatTask shown)
+    {
+        var task = shown.Task;
+        void Open(FrameworkElement at) => thread.OpenTask(task.Id, at);
+        if (task.IsWait) return new(task.Name, shown.Next, "Click to see or stop it", Open, [("Stop waiting", () => thread.StopWaits([task]))]);
+        var menu = new List<(string, Action)>();
         // A run that waits is not asked for again; a watch may look at any time.
-        [.. task.Waiting && !task.Watch ? Array.Empty<(string, Action)>() : [(task.Watch ? "Check now" : "Run now", () => thread.RunTask(task.Id))],
-            (task.Active ? "Pause" : "Resume", () => thread.PauseTask(task.Id))]);
+        if (task.IsWatch || !shown.Waiting) menu.Add((task.IsWatch ? "Check now" : "Run now", () => thread.RunTask(task)));
+        menu.Add((task.Active ? "Pause" : "Resume", () => thread.PauseTask(task)));
+        return new(task.Name, $"{(task.IsWatch ? "Watch · " : "")}{shown.Schedule} · {shown.Next}", "Click to see, change or delete it", Open, menu);
+    }
 
     /// <summary>A file it touched or a page it read: opened as a link in a message is.</summary>
     SideRow FileRow(string target)

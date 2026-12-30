@@ -57,7 +57,7 @@ sealed partial class MainWindow
         var names = string.Join(Environment.NewLine, owned.Select(t => "• " + t.Name));
         var question = owned.Count == 1 ? "Move its scheduled task to the fork?" : $"Move its {owned.Count} scheduled tasks to the fork?";
         if (!CloseWindowDialog.Confirm(this, null, question, names + Environment.NewLine + Environment.NewLine + "They run in the thread they belong to; Move hands them to the fork. You can move them later from either thread's Scheduled tasks.", "Move")) return;
-        foreach (var task in owned) shell.MoveTask(task, fork);
+        shell.MoveTasks(owned, fork);
     }
 
     /// <summary>A tile header's clock: shown with the thread's task count while it has scheduled tasks.</summary>

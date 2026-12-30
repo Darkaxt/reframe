@@ -224,7 +224,7 @@ sealed class TasksDialog : Window
             actions.Children.Add(b);
             return b;
         }
-        if (task.IsWait) Action("Stop waiting", () => shell.DeleteTask(task));
+        if (task.IsWait) Action("Stop waiting", () => shell.StopWaits([task]));
         else
         {
             Action(task.IsWatch ? "Check now" : "Run now", () => shell.RunTaskNow(task)).IsEnabled = task.IsWatch || !shell.IsRunPending(task.Id);
@@ -262,7 +262,7 @@ sealed class TasksDialog : Window
 
     void MoveMenu(ScheduledTask task, FrameworkElement target)
     {
-        var menu = ShellMenus.Build(ThreadItems(task.TargetThreadId), _ => true, id => shell.MoveTask(task, id));
+        var menu = ShellMenus.Build(ThreadItems(task.TargetThreadId), _ => true, id => shell.MoveTasks([task], id));
         menu.PlacementTarget = target;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         menu.IsOpen = true;
@@ -272,13 +272,11 @@ sealed class TasksDialog : Window
     void MoveHere()
     {
         if (threadId is not { } here) return;
-        var items = shell.ScheduledTasksList.Where(t => t.TargetThreadId != here && !t.IsWait)
-            .Select(t => new MenuSpec("normal", $"{t.Name}  ·  {ThreadName(t.TargetThreadId)}".Replace("_", "__"), Action: t.Id)).ToList();
-        if (items.Count == 0) return;
-        var menu = ShellMenus.Build(items, _ => true, id =>
-        {
-            if (shell.ScheduledTasksList.FirstOrDefault(t => t.Id == id) is { } task) shell.MoveTask(task, here);
-        });
+        var others = shell.ScheduledTasksList.Where(t => t.TargetThreadId != here && !t.IsWait).ToList();
+        if (others.Count == 0) return;
+        // The task as the menu shows it, by its place there: another one can have its id once the menu is clicked.
+        var items = others.Select((t, n) => new MenuSpec("normal", $"{t.Name}  ·  {ThreadName(t.TargetThreadId)}".Replace("_", "__"), Action: $"{n}"));
+        var menu = ShellMenus.Build(items, _ => true, n => shell.MoveTasks([others[int.Parse(n)]], here));
         menu.PlacementTarget = moveHere;
         menu.Placement = System.Windows.Controls.Primitives.PlacementMode.Top;
         menu.IsOpen = true;

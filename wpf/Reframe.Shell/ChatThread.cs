@@ -3,10 +3,14 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>A scheduled task of the thread, as the column at the right shows it.</summary>
+/// <summary>A scheduled task of the thread, as the column at the right shows it. A wait (monitor) can be stopped, not run or paused.</summary>
+/// <param name="Task">As it was read: what the user chooses is done to this one.</param>
 /// <param name="Waiting">A run of it waits for the thread.</param>
-/// <param name="Wait">The thread waits for work that ends by itself (monitor): it can be stopped, not run or paused.</param>
-sealed record ChatTask(string Id, string Name, string Schedule, string Next, bool Active, bool Watch, bool Waiting, bool Wait = false);
+sealed record ChatTask(ScheduledTask Task, string Schedule, string Next, bool Waiting)
+{
+    /// <summary>What it shows and which task it is: the column is drawn again when that changes.</summary>
+    public string Look => $"{Task.Id}:{Task.UpdatedAt}:{Task.Name}:{Schedule}:{Next}:{Waiting}";
+}
 
 /// <summary>What a chat view knows of its thread and can ask of it. The thread's record may change under it (a model, a
 /// name, for Gemini the conversation), so each is asked for when needed.</summary>
@@ -25,14 +29,13 @@ sealed class ChatThread
     public Func<IReadOnlyList<ChatTask>> Scheduled { get; init; } = () => [];
     /// <summary>Opens the thread's scheduled tasks at this one, below the element.</summary>
     public Action<string, FrameworkElement> OpenTask { get; init; } = (_, _) => { };
-    public Action<string> RunTask { get; init; } = _ => { };
+    public Action<ScheduledTask> RunTask { get; init; } = _ => { };
     /// <summary>Pauses the task, or resumes a paused one.</summary>
-    public Action<string> PauseTask { get; init; } = _ => { };
-    /// <summary>Ends one wait.</summary>
-    public Action<string> StopWait { get; init; } = _ => { };
-    /// <summary>What the thread waits for, and the end of all its waits.</summary>
+    public Action<ScheduledTask> PauseTask { get; init; } = _ => { };
+    /// <summary>What the thread waits for, its waits, and the end of those that were shown.</summary>
     public Func<WaitDisplay?> Wait { get; init; } = () => null;
-    public Action StopWaiting { get; init; } = () => { };
+    public Func<IReadOnlyList<ScheduledTask>> Waits { get; init; } = () => [];
+    public Action<IReadOnlyList<ScheduledTask>> StopWaits { get; init; } = _ => { };
     /// <summary>The GitHub stage it works on, as its record last saw the issue.</summary>
     public Func<ThreadStage?> Stage { get; init; } = () => null;
     /// <summary>The model and effort in use, and the ones it changes to while its client does not show them.</summary>

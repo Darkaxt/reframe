@@ -269,11 +269,20 @@ public static partial class ScheduledTasks
         return ParseToml(text) is { } fields && FromFields(fields) is { } task ? task : throw new IOException($"the file of the task {id} cannot be read");
     }
 
-    /// <summary>The task changed: some fields replaced, of what its file holds by now, and updated_at now.</summary>
+    /// <summary>The task as its file holds it, which must still be the one that <paramref name="seen"/> was read from: an <see cref="IOException"/>
+    /// when it was changed or deleted since, or another one has its id (#1089).</summary>
+    static ScheduledTask AsSeen(string dir, ScheduledTask seen) =>
+        Current(dir, seen.Id) is { } now && now.TargetThreadId == seen.TargetThreadId && now.IsWait == seen.IsWait && now.CreatedAt == seen.CreatedAt && now.UpdatedAt == seen.UpdatedAt
+            ? now : throw new IOException("the task was changed or deleted meanwhile");
+
+    /// <summary>An <see cref="IOException"/> when the task is not as it was read any more.</summary>
+    public static void Check(string dir, ScheduledTask task) => AsSeen(dir, task);
+
+    /// <summary>The task changed: some fields replaced, and updated_at now. Only when it is still as it was read.</summary>
     public static void Update(string dir, ScheduledTask task, IReadOnlyDictionary<string, object> changes, long now)
     {
         using var held = TasksLock.Hold(dir);
-        var fields = new Dictionary<string, object>((Current(dir, task.Id) ?? throw new IOException("the task was deleted meanwhile")).Fields);
+        var fields = new Dictionary<string, object>(AsSeen(dir, task).Fields);
         // An empty list or text for watch or watch_source removes it.
         foreach (var (k, v) in changes)
             if (k is "watch" or "watch_source" or "model" or "effort" && v is IReadOnlyList<string> { Count: 0 } or string { Length: 0 }) fields.Remove(k);
@@ -282,11 +291,13 @@ public static partial class ScheduledTasks
         Write(dir, fields);
     }
 
-    public static void Delete(string dir, string id)
+    /// <summary>Deletes the task, only when it is still as it was read.</summary>
+    public static void Delete(string dir, ScheduledTask task)
     {
-        if (!ValidId(id)) return;
+        if (!ValidId(task.Id)) throw new IOException($"\"{task.Id}\" is not the id of a task");
         using var held = TasksLock.Hold(dir);
-        Remove(dir, id);
+        AsSeen(dir, task);
+        Remove(dir, task.Id);
     }
 
     /// <summary>Deletes a wait as it was set up then: one that was set up again stays, and so does one whose file cannot be read, which is an

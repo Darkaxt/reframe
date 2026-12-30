@@ -45,7 +45,12 @@ public class ScheduledTasksTests
             Assert.Equal(new TaskRuns(7, 1, null, null), ScheduledTasks.ReadRuns(dir, "daily"));
             File.WriteAllText(Path.Combine(dir, "daily", "runs.json"), """{"lastRunAt":"x","runs":[],"lastResultAt":true}""");
             Assert.Equal(new TaskRuns(null, 0, null, null), ScheduledTasks.ReadRuns(dir, "daily"));
-            ScheduledTasks.Delete(dir, "daily");
+            // It was paused since the task was read: neither changed nor deleted.
+            Assert.Throws<IOException>(() => ScheduledTasks.Delete(dir, task));
+            Assert.Throws<IOException>(() => ScheduledTasks.Update(dir, task, new Dictionary<string, object> { ["name"] = "Mine" }, 10));
+            var paused = Assert.Single(ScheduledTasks.Load(dir));
+            Assert.Equal("Daily", paused.Name);
+            ScheduledTasks.Delete(dir, paused);
             Assert.Empty(ScheduledTasks.Load(dir));
         }
         finally
@@ -292,7 +297,7 @@ public class ScheduledTasksTests
                     () => ScheduledTasks.Create(dir, "s1", Chosen("More."), 4),
                     () => ScheduledTasks.Import(dir, codex, 4),
                     () => ScheduledTasks.Update(dir, task, new Dictionary<string, object> { ["status"] = "PAUSED" }, 4),
-                    () => ScheduledTasks.Delete(dir, "report"),
+                    () => ScheduledTasks.Delete(dir, task),
                 })
                     Assert.ThrowsAny<IOException>(change);
             Assert.Equal(["report", "report-2", "report-3"], ScheduledTasks.Load(dir).Select(t => t.Id).Order());

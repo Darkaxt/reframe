@@ -696,8 +696,16 @@ public partial class MainWindow : Window
             || action.StartsWith("addToGroup:", StringComparison.Ordinal) || action.StartsWith("provider:", StringComparison.Ordinal)
             || action.StartsWith("permission:", StringComparison.Ordinal)));
 
-    ContextMenu BuildMenu(IEnumerable<MenuSpec> items, ChatRow? chat, string? sessionId) =>
-        ShellMenus.Build(items, Supported, action => Run(action, chat, sessionId));
+    ContextMenu BuildMenu(IEnumerable<MenuSpec> items, ChatRow? chat, string? sessionId)
+    {
+        // "Stop waiting" ends the waits there are now, and none set up while the menu is open.
+        List<ScheduledTask> waits = (sessionId ?? (chat is null ? null : ThreadOf(chat))) is { } id ? shell.WaitsFor(id) : [];
+        return ShellMenus.Build(items, Supported, action =>
+        {
+            if (action == "stopWaiting") shell.StopWaits(waits);
+            else Run(action, chat, sessionId);
+        });
+    }
 
     void ShowMenu(List<MenuSpec> items, FrameworkElement target, ChatRow? chat, string? sessionId = null)
     {
@@ -753,9 +761,6 @@ public partial class MainWindow : Window
                 break;
             case "tasks" when sessionId is not null && state.Sessions.ContainsKey(sessionId):
                 TasksDialog.OpenFor(this, shell, sessionId, null);
-                break;
-            case "stopWaiting" when sessionId is not null:
-                shell.StopWaits(sessionId);
                 break;
             case var p when p.StartsWith("permission:", StringComparison.Ordinal) && sessionId is not null:
                 if (ShellActions.SetPermissionMode(state, sessionId, p["permission:".Length..])) Saved();

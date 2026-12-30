@@ -294,7 +294,7 @@ public class WaitsTests : IDisposable
         Save(Fields("w1", "a"), Fields("w2", "a2"));
         var shell = Shell(() => Ended);
         shell.TickWaits(Now);
-        shell.StopWaits("a");
+        shell.StopWaits(shell.WaitsFor("a"));
         Assert.False(Kept("w1"));
         Assert.Empty(shell.RunsFor("a"));
         Assert.Null(shell.WaitOf("a"));
@@ -427,7 +427,7 @@ public class WaitsTests : IDisposable
             switch (end)
             {
                 case "stopped":
-                    shell.StopWaits("a");
+                    shell.StopWaits(shell.WaitsFor("a"));
                     break;
                 case "set again":
                     SetAgain("w", "a", Now.AddSeconds(5));
@@ -439,7 +439,7 @@ public class WaitsTests : IDisposable
                     break;
                 default:
                     shell.KeepPendingMessages();
-                    ScheduledTasks.Delete(ShellController.TasksDir, "w");
+                    ScheduledTasks.Delete(ShellController.TasksDir, ScheduledTasks.Read(ShellController.TasksDir, "w")!);
                     Assert.Equal(2, HeldMessages.Load(Path.Combine(ShellController.MessagesDir, "held.json")).Count);
                     shell = Shell();
                     shell.DeliverHeld(Now);
@@ -456,15 +456,84 @@ public class WaitsTests : IDisposable
     public void AWaitStaysWithTheThreadThatSetItUp() => WpfThread.Run(() =>
     {
         Save(Fields("w", "a"));
-        var task = Fields("t", "a", "Look.");
-        foreach (var key in new[] { "wait_for", "wait_what", "tell_after" }) task.Remove(key);
-        Save(task);
+        Save(Ordinary("t", "a"));
         var shell = Shell(() => Ended);
         shell.TickWaits(Now);
         Assert.Equal("t", Assert.Single(shell.MovableTasks("a")).Id);
-        shell.MoveTask(shell.ScheduledTasksList.Single(t => t.Id == "w"), "a2");
+        shell.MoveTasks(shell.WaitsFor("a"), "a2");
         Assert.Equal("a", ScheduledTasks.Read(ShellController.TasksDir, "w")!.TargetThreadId);
         Assert.Contains(Passed, Assert.Single(shell.RunsFor("a")).Text);
+    });
+
+    // ---------- what the user does to a task in the window ----------
+
+    /// <summary>A task that is no wait, and runs once.</summary>
+    static Dictionary<string, object> Ordinary(string id, string thread)
+    {
+        var task = Fields(id, thread, "Look.", rrule: "FREQ=MINUTELY;INTERVAL=5;COUNT=1");
+        foreach (var key in new[] { "wait_for", "wait_what", "tell_after" }) task.Remove(key);
+        return task;
+    }
+
+    [Fact]
+    public void AnActionOnATaskThatIsAnotherOneByNowChangesNothing() => WpfThread.Run(() =>
+    {
+        Save(Fields("w", "a"), Ordinary("t", "a"));
+        var shell = Shell(() => Ended);
+        var refused = new List<string>();
+        shell.ActionRefused = (title, _) => refused.Add(title);
+        // Shown, and chosen only once both ids belong to waits of another thread, with their results queued.
+        var (wait, task) = (shell.WaitsFor("a"), shell.MovableTasks("a").Single());
+        SetAgain("w", "a2", Now.AddMinutes(-5), "Merge it.");
+        SetAgain("t", "a2", Now.AddMinutes(-5), "Merge it.");
+        shell.ReloadTasks();
+        shell.TickWaits(Now);
+        var queued = shell.RunsFor("a2");
+        Assert.Equal(2, queued.Count);
+        shell.StopWaits(wait);
+        shell.MoveTasks([task], "c");
+        shell.ChangeTask(task, new Dictionary<string, object> { ["prompt"] = "Mine." });
+        shell.SetTaskStatus(task, false);
+        shell.RunTaskNow(task);
+        shell.DeleteTask(task);
+        Assert.Equal(["Not stopped", "Not moved", "Not changed", "Not paused", "Not run", "Not deleted"], refused.Select(r => r.Split(':')[0]));
+        foreach (var id in new[] { "w", "t" })
+            Assert.Equal(("a2", "Merge it.", true), ScheduledTasks.Read(ShellController.TasksDir, id) is { } now ? (now.TargetThreadId, now.Prompt, now.Active) : default);
+        Assert.Equal(queued, shell.RunsFor("a2"));
+        Assert.All(queued, run => Assert.False(run.Superseded));
+    });
+
+    [Fact]
+    public void ATaskThatCouldNotBeChangedKeepsItsQueuedRun() => WpfThread.Run(() =>
+    {
+        foreach (var move in new[] { false, true })
+        {
+            Clear();
+            Save(Ordinary("t", "a"));
+            var shell = Shell();
+            var refused = new List<string>();
+            shell.ActionRefused = (title, _) => refused.Add(title);
+            void Act()
+            {
+                var task = shell.ScheduledTasksList.Single();
+                if (move) shell.MoveTasks([task], "a2");
+                else shell.DeleteTask(task);
+            }
+            shell.RunTaskNow(shell.ScheduledTasksList.Single());
+            var run = Assert.Single(shell.RunsFor("a"));
+            using (TasksLock.Hold(ShellController.TasksDir)) Act();
+            Assert.Single(refused);
+            Assert.Same(run, Assert.Single(shell.RunsFor("a")));
+            Assert.False(run.Superseded);
+            shell.Finish(run, true, "delivered");
+            Assert.Equal("delivered", ScheduledTasks.ReadRuns(ShellController.TasksDir, "t").LastResult);
+            // Without the lock taken, the task goes and its queued run with it.
+            shell.RunTaskNow(shell.ScheduledTasksList.Single());
+            Act();
+            Assert.Single(refused);
+            Assert.Empty(shell.RunsFor("a"));
+            Assert.Equal(move ? "a2" : null, ScheduledTasks.Read(ShellController.TasksDir, "t")?.TargetThreadId);
+        }
     });
 
     [Fact]

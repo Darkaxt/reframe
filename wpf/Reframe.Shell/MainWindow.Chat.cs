@@ -74,7 +74,6 @@ public partial class MainWindow
     ChatThread ChatThreadOf(string sessionId, HostTerminalConnection terminal, Action showTerminal)
     {
         SessionRecord? Record() => state.Sessions.GetValueOrDefault(sessionId);
-        ScheduledTask? TaskOf(string id) => shell.ScheduledTasksList.FirstOrDefault(t => t.Id == id);
         return new ChatThread
         {
             Id = sessionId,
@@ -91,27 +90,18 @@ public partial class MainWindow
             },
             Scheduled = () => shell.ScheduledTasksList.Where(t => t.TargetThreadId == sessionId).Select(t =>
             {
-                if (t.IsWait) return new ChatTask(t.Id, t.Name, "", Waits.Listed(t, shell.IsRunPending(t.Id), DateTimeOffset.Now), true, false, false, Wait: true);
-                var next = TasksDialog.NextOf(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id));
                 var waiting = shell.IsRunPending(t.Id);
-                return new ChatTask(t.Id, t.Name, ScheduledTasks.Describe(t.RRule),
-                    waiting ? "a run waits for this thread" : !t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs", t.Active, t.IsWatch, waiting);
+                if (t.IsWait) return new ChatTask(t, "", Waits.Listed(t, waiting, DateTimeOffset.Now), false);
+                var next = TasksDialog.NextOf(t, ScheduledTasks.ReadRuns(ShellController.TasksDir, t.Id));
+                return new ChatTask(t, ScheduledTasks.Describe(t.RRule),
+                    waiting ? "a run waits for this thread" : !t.Active ? "paused" : next is { } n ? $"next {n.LocalDateTime:ddd d MMM HH:mm}" : "no more runs", waiting);
             }).ToList(),
             OpenTask = (task, below) => TasksDialog.OpenFor(this, shell, sessionId, below, task),
-            RunTask = id =>
-            {
-                if (TaskOf(id) is { } task) shell.RunTaskNow(task);
-            },
-            PauseTask = id =>
-            {
-                if (TaskOf(id) is { } task) shell.SetTaskStatus(task, !task.Active);
-            },
-            StopWait = id =>
-            {
-                if (TaskOf(id) is { } task) shell.DeleteTask(task);
-            },
+            RunTask = shell.RunTaskNow,
+            PauseTask = task => shell.SetTaskStatus(task, !task.Active),
             Wait = () => shell.WaitOf(sessionId),
-            StopWaiting = () => shell.StopWaits(sessionId),
+            Waits = () => shell.WaitsFor(sessionId),
+            StopWaits = shell.StopWaits,
             Stage = () => tiles.GetValueOrDefault(sessionId)?.Stage.Current,
             Model = () => shell.ChatModelOf(sessionId),
             Launch = () => (Record()?.Launch.Model, Record()?.Launch.Effort),

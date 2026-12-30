@@ -149,7 +149,7 @@ sealed partial class ShellController
     public void ReloadTasks()
     {
         tasks = ScheduledTasks.Load(TasksDir);
-        // Deleted or handed over by a thread's tool: as DeleteTask and MoveTask do it.
+        // Deleted or handed over by a thread's tool: as DeleteTask and MoveTasks do it.
         foreach (var run in pendingRuns.Values.Where(r => r.Orphaned(tasks, id => File.Exists(Path.Combine(TasksDir, id, ScheduledTasks.FileName))) || Obsolete(r)).ToList())
         {
             DropRun(run.Task.Id);
@@ -441,19 +441,6 @@ sealed partial class ShellController
         {
             TaskLog($"handoff: the job(s) of the deleted thread {ownerId} could not be removed from {file}: {e.Message}");
         }
-    }
-
-    /// <summary>Run now (the Tasks dialog): taken at once, the schedule going on from now.</summary>
-    public void RunTaskNow(ScheduledTask task)
-    {
-        if (task.IsWatch)
-        {
-            if (!watchesRunning.Contains(task.Id)) PollWatch(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now);
-            return;
-        }
-        if (task.IsWait || pendingRuns.ContainsKey(task.Id)) return;
-        Take(task, ScheduledTasks.ReadRuns(TasksDir, task.Id), DateTimeOffset.Now, "run now");
-        if (pendingRuns.TryGetValue(task.Id, out var run)) _ = AdvanceAsync(run);
     }
 
     async Task AdvanceAsync(PendingRun run)
@@ -781,34 +768,7 @@ sealed partial class ShellController
         return HeldBack(sessionId, text, exempt);
     }
 
-    // ---------- the tasks dialog's changes ----------
-
-    public void SetTaskStatus(ScheduledTask task, bool active) => ChangeTask(task, new Dictionary<string, object> { ["status"] = active ? "ACTIVE" : "PAUSED" });
-
-    public void ChangeTask(ScheduledTask task, IReadOnlyDictionary<string, object> changes)
-    {
-        try
-        {
-            ScheduledTasks.Update(TasksDir, task, changes, DateTimeOffset.Now.ToUnixTimeMilliseconds());
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"{task.Id}: not saved: {e.Message}");
-        }
-        ReloadTasks();
-    }
-
-    /// <summary>The thread's tasks that another thread can take over. A wait is not one: it tells the thread that set it up.</summary>
-    public List<ScheduledTask> MovableTasks(string sessionId) => [.. tasks.Where(t => t.TargetThreadId == sessionId && !t.IsWait)];
-
-    /// <summary>Hands a task to another thread: it runs there from now on.</summary>
-    public void MoveTask(ScheduledTask task, string threadId)
-    {
-        if (task.IsWait || task.TargetThreadId == threadId) return;
-        DropRun(task.Id);
-        TaskLog($"{task.Id}: moved from {task.TargetThreadId} to {threadId}");
-        ChangeTask(task, new Dictionary<string, object> { ["target_thread_id"] = threadId });
-    }
+    // ---------- the tasks dialog's new tasks (changes: ShellController.TaskActions.cs) ----------
 
     /// <summary>A task made in the tasks panel of a thread (as a thread's schedule_task makes one).</summary>
     public void CreateTask(string threadId, IReadOnlyDictionary<string, object> chosen)
@@ -821,20 +781,6 @@ sealed partial class ShellController
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             TaskLog($"new task not saved: {e.Message}");
-        }
-        ReloadTasks();
-    }
-
-    public void DeleteTask(ScheduledTask task)
-    {
-        DropRun(task.Id);
-        try
-        {
-            ScheduledTasks.Delete(TasksDir, task.Id);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"{task.Id}: not deleted: {e.Message}");
         }
         ReloadTasks();
     }

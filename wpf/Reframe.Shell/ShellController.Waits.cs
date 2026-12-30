@@ -196,12 +196,6 @@ sealed partial class ShellController
         ReloadTasks();
     }
 
-    /// <summary>"Stop waiting": the thread's waits are deleted. The work itself is left alone.</summary>
-    public void StopWaits(string sessionId)
-    {
-        foreach (var task in tasks.Where(t => t.IsWait && t.TargetThreadId == sessionId).ToList()) DeleteTask(task);
-    }
-
     // ---------- what a waiting thread shows ----------
 
     /// <summary>Session id → what it waits for, as the windows and the other threads were last told.</summary>
