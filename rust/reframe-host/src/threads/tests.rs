@@ -460,7 +460,8 @@ fn has_the_task_tools_with_a_tasks_folder() {
         answer(&call, Some(&tasks), &mut never).unwrap()["result"]["isError"],
         false
     );
-    assert!(dir.join("daily").join(tasks::FILE).exists());
+    let made = std::fs::read_dir(&dir).unwrap().next().unwrap().unwrap().path();
+    assert!(made.join(tasks::FILE).exists());
     assert_eq!(answer(&call, None, &mut never).unwrap()["result"]["isError"], true);
     let _ = std::fs::remove_dir_all(&dir);
 }

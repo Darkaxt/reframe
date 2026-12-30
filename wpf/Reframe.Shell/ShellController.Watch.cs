@@ -25,10 +25,11 @@ sealed partial class ShellController
     /// its error output (cut small).</summary>
     sealed record WatchOutcome(int? Exit, string Output, bool Truncated, string Error, bool TimedOut);
 
-    void PollWatch(ScheduledTask task, TaskRuns runs, DateTimeOffset now)
+    /// <summary>Starts a look once it is noted in the watch's folder; an <see cref="IOException"/> when that could not be done.</summary>
+    void PollWatch(ScheduledTask task, DateTimeOffset now)
     {
+        ScheduledTasks.Start(TasksDir, task, now.ToUnixTimeMilliseconds());
         watchesRunning.Add(task.Id);
-        ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { LastRunAt = now.ToUnixTimeMilliseconds() });
         var cwd = State.Sessions.TryGetValue(task.TargetThreadId, out var record) && Directory.Exists(record.Cwd) ? record.Cwd : null;
         _ = PollWatchAsync(task, cwd);
     }
@@ -83,7 +84,7 @@ sealed partial class ShellController
                     return;
                 }
             }
-            WatchSucceeded(task, Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true || task.WatchBaselineNone);
+            WatchSucceeded(task, Watches.ParseItems(output), outcome.Truncated, source?.NewOnly == true, source?.BaselineNone == true);
         }
         catch (Exception e)
         {
@@ -102,8 +103,18 @@ sealed partial class ShellController
         return flat.Length > 200 ? flat[..200] + "…" : flat;
     }
 
-    void WatchFailed(ScheduledTask task, string why)
+    /// <summary>The watch as it is now, for the answer of a command that was started for it as <paramref name="asked"/>; null when that answer is
+    /// of no use any more: the task is gone, no watch, or looks at something else (#1093).</summary>
+    ScheduledTask? Answered(ScheduledTask asked)
     {
+        if (ScheduledTasks.Read(TasksDir, asked.Id) is { IsWatch: true } now && Watches.CommandKey(now) == Watches.CommandKey(asked)) return now;
+        TaskLog($"watch {asked.Id}: changed or deleted while its command ran; the answer is dropped");
+        return null;
+    }
+
+    internal void WatchFailed(ScheduledTask asked, string why)
+    {
+        if (Answered(asked) is not { } task) return;
         var state = Watches.ReadState(TasksDir, task.Id);
         var failures = Watches.FailuresOf(state, task) + 1;
         var failing = Watches.CommandKey(task);
@@ -123,14 +134,22 @@ sealed partial class ShellController
         TaskLog($"watch {task.Id}: {why}, failure {failures}");
     }
 
-    void WatchSucceeded(ScheduledTask task, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
+    internal void WatchSucceeded(ScheduledTask asked, List<KeyValuePair<string, string>> items, bool truncated, bool newOnly, bool baselineNone)
     {
+        if (Answered(asked) is not { } task) return;
         var state = Watches.ReadState(TasksDir, task.Id);
         var command = Watches.CommandKey(task);
         // A first run, or one after the command changed (or after only source errors), is a baseline: it wakes
         // nothing, unless baseline=none (then all its items are new).
         var baseline = state is null || state.Command != command;
-        var added = Watches.NewItems(baseline ? null : state!.Items, items, newOnly, baselineNone);
+        var added = Watches.NewItems(baseline ? null : state!.Items, items, newOnly, baselineNone || task.WatchBaselineNone);
+        var waiting = pendingRuns.GetValueOrDefault(task.Id);
+        if (added.Count > 0 && waiting is { WatchItems: null })
+        {
+            // From before the task became a watch. Nothing is noted as seen, so the next look finds it again.
+            TaskLog($"watch {task.Id}: {added.Count} new, left for the next look: an earlier run of the task still waits for its thread");
+            return;
+        }
         try
         {
             // A wake kept at a stop and not claimed yet stays kept.
@@ -148,7 +167,7 @@ sealed partial class ShellController
             SetWatchResult(task, baseline ? $"baseline: {items.Count} items{note}" : $"checked: {items.Count} items, none new{note}");
             return;
         }
-        if (pendingRuns.TryGetValue(task.Id, out var waiting) && waiting.WatchItems is not null)
+        if (waiting is not null)
         {
             waiting.Found(added);
             SetWatchResult(task, $"{added.Count} new merged into the wake waiting for its thread{note}");

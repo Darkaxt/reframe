@@ -278,6 +278,17 @@ public static partial class ScheduledTasks
     /// <summary>An <see cref="IOException"/> when the task is not as it was read any more.</summary>
     public static void Check(string dir, ScheduledTask task) => AsSeen(dir, task);
 
+    /// <summary>Notes that the task runs now (a watch: that it is looked at; its runs are its wakes), only when it is still as it was read. Returns
+    /// its runs before.</summary>
+    public static TaskRuns Start(string dir, ScheduledTask task, long now)
+    {
+        using var held = TasksLock.Hold(dir);
+        AsSeen(dir, task);
+        var runs = ReadRuns(dir, task.Id);
+        WriteRuns(dir, task.Id, runs with { LastRunAt = now, Runs = runs.Runs + (task.IsWatch ? 0 : 1) });
+        return runs;
+    }
+
     /// <summary>The task changed: some fields replaced, and updated_at now. Only when it is still as it was read.</summary>
     public static void Update(string dir, ScheduledTask task, IReadOnlyDictionary<string, object> changes, long now)
     {
@@ -319,8 +330,9 @@ public static partial class ScheduledTasks
     /// <summary>The longest prompt a task takes (as the host's schedule_task).</summary>
     public const int MaxPrompt = 19_000;
 
-    /// <summary>A new task's id: its name as a slug (at most 60 characters), "-2", "-3"… when taken (as the host's).</summary>
-    public static string NewId(string dir, string name)
+    /// <summary>A new task's id: its name as a slug (at most 60 characters) and the time in milliseconds in base 36, so that no task gets the id of
+    /// one that was deleted; "-2", "-3"… behind it when taken (as the host's). Never longer than the 80 of <see cref="ValidId"/>.</summary>
+    static string NewId(string name, long now, Func<string, bool> taken)
     {
         var slug = new StringBuilder();
         foreach (var c in name.ToLowerInvariant())
@@ -331,10 +343,12 @@ public static partial class ScheduledTasks
         }
         var stem = slug.ToString().TrimEnd('-');
         if (stem.Length == 0) stem = "task";
+        var time = "";
+        for (var rest = now; rest > 0; rest /= 36) time = "0123456789abcdefghijklmnopqrstuvwxyz"[(int)(rest % 36)] + time;
         for (var n = 1; ; n++)
         {
-            var id = n == 1 ? stem : $"{stem}-{n}";
-            if (!Directory.Exists(Path.Combine(dir, id))) return id;
+            var id = n == 1 ? $"{stem}-{time}" : $"{stem}-{time}-{n}";
+            if (!taken(id)) return id;
         }
     }
 
@@ -351,7 +365,7 @@ public static partial class ScheduledTasks
     static Dictionary<string, object> NewTaskFields(string dir, string threadId, IReadOnlyDictionary<string, object> chosen, long now) => new()
     {
         ["version"] = 1L,
-        ["id"] = NewId(dir, (string)chosen["name"]),
+        ["id"] = NewId((string)chosen["name"], now, id => Directory.Exists(Path.Combine(dir, id))),
         ["kind"] = "heartbeat",
         ["name"] = chosen["name"],
         ["prompt"] = chosen["prompt"],
@@ -507,7 +521,7 @@ public static partial class ScheduledTasks
             .OfType<CodexCandidate>().ToList();
     }
 
-    /// <summary>The fields of a Codex task brought over to reframe's thread (a new id if its own is taken).</summary>
+    /// <summary>The fields of a Codex task brought over to reframe's thread, under a new id made from its own.</summary>
     public static Dictionary<string, object> Imported(CodexCandidate candidate, ISet<string> takenIds, long now)
     {
         var fields = new Dictionary<string, object>(candidate.Task.Fields)
@@ -516,9 +530,7 @@ public static partial class ScheduledTasks
             ["imported_from"] = "codex:" + candidate.Task.Id,
             ["updated_at"] = now,
         };
-        var id = candidate.Task.Id;
-        for (var n = 2; takenIds.Contains(id); n++) id = $"{candidate.Task.Id}-{n}";
-        fields["id"] = id;
+        fields["id"] = NewId(candidate.Task.Id, now, takenIds.Contains);
         if (!fields.ContainsKey("created_at")) fields["created_at"] = now;
         return fields;
     }

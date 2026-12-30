@@ -553,8 +553,111 @@ public class WaitsTests : IDisposable
         }
     });
 
+    /// <summary>The same as a watch. Its source is not one Reframe knows, so a look fails at once, without a command.</summary>
+    static Dictionary<string, object> Watch(string id, string thread, string source = "none:x")
+    {
+        var watch = Ordinary(id, thread);
+        watch["watch_source"] = source;
+        return watch;
+    }
+
     [Fact]
-    public void AWorkerThatWaitsTakesAPlace() => WpfThread.Run(() =>
+    public void ATaskChangedOrDeletedSinceItWasReadIsNotStarted() => WpfThread.Run(() =>
+    {
+        var runs = Path.Combine(ShellController.TasksDir, "t", ScheduledTasks.RunsFile);
+        foreach (var make in new[] { Ordinary, (string id, string thread) => Watch(id, thread) })
+            foreach (var changed in new[] { false, true })
+            {
+                Clear();
+                var fields = make("t", "a");
+                // Due since five minutes ago.
+                fields["rrule"] = "FREQ=MINUTELY;INTERVAL=5";
+                Save(fields);
+                var shell = Shell();
+                var refused = new List<string>();
+                shell.ActionRefused = (title, _) => refused.Add(title);
+                var seen = shell.ScheduledTasksList.Single();
+                if (changed)
+                {
+                    fields["updated_at"] = Now.ToUnixTimeMilliseconds();
+                    Save(fields);
+                }
+                else ScheduledTasks.Delete(ShellController.TasksDir, seen);
+                // The scheduler skips it without a word; the user is told.
+                shell.StartDue(Now);
+                Assert.Empty(refused);
+                shell.RunTaskNow(seen);
+                Assert.Single(refused);
+                Assert.False(File.Exists(runs));
+                Assert.Empty(shell.RunsFor("a"));
+                // The next tick has it as it is now.
+                shell.StartDue(Now);
+                Assert.Equal(changed, File.Exists(runs));
+            }
+        // A look that could not be noted has not begun: the watch can be checked again.
+        Clear();
+        Save(Watch("t", "a"));
+        var other = Shell();
+        var told = new List<string>();
+        other.ActionRefused = (title, _) => told.Add(title);
+        Directory.CreateDirectory(runs);
+        other.RunTaskNow(other.ScheduledTasksList.Single());
+        Assert.StartsWith("Not checked", Assert.Single(told));
+        Directory.Delete(runs);
+        other.RunTaskNow(other.ScheduledTasksList.Single());
+        Assert.Single(told);
+        Assert.StartsWith("source error", ScheduledTasks.ReadRuns(ShellController.TasksDir, "t").LastResult);
+    });
+
+    [Fact]
+    public void ALateAnswerCountsOnlyForTheSameSource() => WpfThread.Run(() =>
+    {
+        foreach (var (field, value) in new[] { ("watch_source", ""), ("watch_source", "github-tags:o/r"), ("prompt", "Look again.") })
+        {
+            Clear();
+            Save(Watch("t", "a", "github-releases:o/r"));
+            var shell = Shell();
+            var asked = shell.ScheduledTasksList.Single();
+            shell.ChangeTask(asked, new Dictionary<string, object> { [field] = value });
+            shell.WatchFailed(asked, "source error: x");
+            Assert.Equal(field == "prompt", Watches.ReadState(ShellController.TasksDir, "t") is not null);
+            shell.WatchSucceeded(asked, [new("v2", "v2 new")], truncated: false, newOnly: false, baselineNone: true);
+            if (field == "prompt")
+            {
+                Assert.Equal(value, Assert.Single(shell.RunsFor("a")).Task.Prompt);
+                continue;
+            }
+            Assert.Empty(shell.RunsFor("a"));
+            Assert.Null(Watches.ReadState(ShellController.TasksDir, "t"));
+            Assert.Equal(new TaskRuns(null, 0, null, null), ScheduledTasks.ReadRuns(ShellController.TasksDir, "t"));
+        }
+    });
+
+    [Fact]
+    public void ATaskEditedIntoAWatchKeepsItsQueuedRun() => WpfThread.Run(() =>
+    {
+        Save(Ordinary("t", "a"));
+        var shell = Shell();
+        shell.RunTaskNow(shell.ScheduledTasksList.Single());
+        var run = Assert.Single(shell.RunsFor("a"));
+        shell.ChangeTask(shell.ScheduledTasksList.Single(), new Dictionary<string, object> { ["watch_source"] = "github-releases:o/r" });
+        void Look(params string[] found) => shell.WatchSucceeded(shell.ScheduledTasksList.Single(),
+            [.. found.Select(v => new KeyValuePair<string, string>(v, $"{v} new"))], truncated: false, newOnly: false, baselineNone: false);
+        // The first look saves its baseline; one that would wake leaves what it found for the next.
+        foreach (var found in new string[][] { ["v1"], ["v1", "v2"] })
+        {
+            Look(found);
+            Assert.Same(run, Assert.Single(shell.RunsFor("a")));
+            Assert.Null(run.WatchItems);
+            Assert.Equal(["v1"], Watches.ReadState(ShellController.TasksDir, "t")!.Items.Keys);
+        }
+        shell.Finish(run, true, "delivered");
+        Look("v1", "v2");
+        Assert.Equal(["v2 new"], Assert.Single(shell.RunsFor("a")).WatchItems!);
+    });
+
+    [Fact]
+    public void AWorkerThatWaitsTakesAPlace()=> WpfThread.Run(() =>
     {
         var shell = Shell();
         shell.Fixture!.Statuses["a2"] = "busy";

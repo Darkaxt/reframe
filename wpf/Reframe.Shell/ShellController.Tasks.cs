@@ -177,20 +177,7 @@ sealed partial class ShellController
     {
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false }) return;
         var now = DateTimeOffset.Now;
-        // A watch polls even while its last wake waits for its thread: new items merge into that wake.
-        // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
-        foreach (var task in tasks.Where(t => t is { Active: true, IsWait: false } && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)))
-        {
-            var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
-            if (task.IsWatch)
-            {
-                if (!watchesRunning.Contains(task.Id) && Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(TasksDir, task.Id), task)) is { } watchDue && watchDue <= now)
-                    PollWatch(task, runs, now);
-                continue;
-            }
-            if (ScheduledTasks.NextDue(task, runs) is not { } due || due > now) continue;
-            Take(task, runs, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
-        }
+        StartDue(now);
         TickWaits(now);
         DeliverHeld(now);
         TickCleanup(now);
@@ -213,6 +200,33 @@ sealed partial class ShellController
             prunedHooksAt = now;
             if (Writable) PruneHooks();
         }
+    }
+
+    /// <summary>Starts the tasks and watches that are due. One that was changed or deleted since it was read, or cannot be written now, is left for
+    /// the next tick.</summary>
+    internal void StartDue(DateTimeOffset now)
+    {
+        var skipped = false;
+        // A watch polls even while its last wake waits for its thread: new items merge into that wake.
+        // A paused thread's tasks and watches wait: due, they run once it continues (a watch's new items are still new).
+        foreach (var task in tasks.Where(t => t is { Active: true, IsWait: false } && (t.IsWatch || !pendingRuns.ContainsKey(t.Id)) && !Paused(t.TargetThreadId)).ToList())
+            try
+            {
+                var runs = ScheduledTasks.ReadRuns(TasksDir, task.Id);
+                if (task.IsWatch)
+                {
+                    if (!watchesRunning.Contains(task.Id) && Watches.NextDue(task, runs, Watches.FailuresOf(Watches.ReadState(TasksDir, task.Id), task)) is { } watchDue && watchDue <= now)
+                        PollWatch(task, now);
+                }
+                else if (ScheduledTasks.NextDue(task, runs) is { } due && due <= now) Take(task, now, $"due {due:yyyy-MM-dd HH:mm:ss}");
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+            {
+                TaskLog($"{task.Id}: due, not started: {e.Message}");
+                skipped = true;
+            }
+        // The next tick has them as they are now, also when the folder's watcher missed the change.
+        if (skipped) ReloadTasks();
     }
 
     /// <summary>When each session's Claude exited while the shell ran (ms since the epoch); a session found ended
@@ -240,10 +254,11 @@ sealed partial class ShellController
             }
     }
 
-    void Take(ScheduledTask task, TaskRuns runs, DateTimeOffset now, string why)
+    /// <summary>Queues the task's run once it is noted in its folder; an <see cref="IOException"/> when that could not be done.</summary>
+    void Take(ScheduledTask task, DateTimeOffset now, string why)
     {
-        ScheduledTasks.WriteRuns(TasksDir, task.Id, runs with { LastRunAt = now.ToUnixTimeMilliseconds(), Runs = runs.Runs + 1 });
-        pendingRuns[task.Id] = new PendingRun(task, now) { Before = runs };
+        var before = ScheduledTasks.Start(TasksDir, task, now.ToUnixTimeMilliseconds());
+        pendingRuns[task.Id] = new PendingRun(task, now) { Before = before };
         TaskLog($"{task.Id}: run taken ({why})");
         TasksChanged?.Invoke();
     }

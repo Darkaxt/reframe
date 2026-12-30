@@ -6,7 +6,7 @@ use std::io::{ErrorKind, Result};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use super::{write, Field, Fields, FILE};
+use super::{now_ms, write, Field, Fields, FILE};
 
 const PATIENCE: Duration = Duration::from_secs(5);
 const AGAIN: Duration = Duration::from_millis(20);
@@ -55,7 +55,7 @@ pub(super) fn save(folder: &Path, fields: &Fields) -> Result<()> {
     std::fs::rename(&temp, folder.join(FILE))
 }
 
-/// The folder name for a task called `name`, before a number is added to it.
+/// What the id of a task called `name` begins with: at most 60 characters, so that an id stays under the 80 of `valid_id`.
 fn slug_of(name: &str) -> String {
     let mut slug = String::new();
     for c in name.to_lowercase().chars() {
@@ -74,7 +74,31 @@ fn slug_of(name: &str) -> String {
     }
 }
 
-/// Saves a new task under the first id that is free.
+fn base36(mut n: u64) -> String {
+    let mut digits = Vec::new();
+    while n > 0 {
+        digits.extend(char::from_digit((n % 36) as u32, 36));
+        n /= 36;
+    }
+    digits.iter().rev().collect()
+}
+
+/// Makes the folder of a new task called `name` and returns its id: the name, then the time `now` (milliseconds), so that
+/// no task gets the id of one that was deleted, and a number behind it when it is taken (as the shell's ScheduledTasks.cs).
+fn new_folder(dir: &Path, name: &str, now: i64) -> Result<String> {
+    let stem = format!("{}-{}", slug_of(name), base36(now.unsigned_abs()));
+    let mut n = 1;
+    loop {
+        let id = if n == 1 { stem.clone() } else { format!("{stem}-{n}") };
+        match std::fs::create_dir(dir.join(&id)) {
+            Ok(()) => return Ok(id),
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// Saves a new task under an id of its own.
 pub(super) fn save_new(dir: &Path, name: &str, fields: Fields) -> Result<String> {
     let _held = hold(dir)?;
     add(dir, name, fields)
@@ -83,16 +107,7 @@ pub(super) fn save_new(dir: &Path, name: &str, fields: Fields) -> Result<String>
 /// The same under the lock.
 pub(super) fn add(dir: &Path, name: &str, mut fields: Fields) -> Result<String> {
     std::fs::create_dir_all(dir)?;
-    let slug = slug_of(name);
-    let mut n = 1;
-    let id = loop {
-        let id = if n == 1 { slug.clone() } else { format!("{slug}-{n}") };
-        match std::fs::create_dir(dir.join(&id)) {
-            Ok(()) => break id,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => n += 1,
-            Err(e) => return Err(e),
-        }
-    };
+    let id = new_folder(dir, name, now_ms())?;
     fields.insert("id".into(), Field::Text(id.clone()));
     save_or_clear(&dir.join(&id), &fields)?;
     Ok(id)
@@ -106,11 +121,17 @@ fn save_or_clear(folder: &Path, fields: &Fields) -> Result<()> {
     })
 }
 
+/// The id in the answer of schedule_task.
+#[cfg(test)]
+pub(super) fn id_in(answer: &str) -> &str {
+    answer.split("(id ").nth(1).unwrap().split(',').next().unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
-    use super::super::{load, Tasks};
+    use super::super::{load, valid_id, Tasks};
     use super::*;
 
     fn temp(name: &str) -> Tasks {
@@ -143,9 +164,32 @@ mod tests {
             std::fs::write(temp_file(&folder), write(&named("first"))).unwrap();
             std::fs::rename(temp_file(&folder), folder.join(FILE)).unwrap();
             drop(held);
-            assert_eq!(made.join().unwrap().unwrap(), "report-2");
+            assert!(made.join().unwrap().unwrap().starts_with("report-"));
         });
         assert_eq!(load(&tasks.dir.join("report")), Some(named("first")));
+        clear(&tasks);
+    }
+
+    #[test]
+    fn a_new_task_never_gets_the_id_of_a_deleted_one() {
+        let tasks = temp("anew");
+        let name = "Watch the releases of a project, ".repeat(4);
+        let new = json!({ "name": name, "prompt": "Look", "rrule": "FREQ=DAILY" });
+        let mut ids = Vec::new();
+        for _ in 0..2 {
+            let made = tasks.call("schedule_task", &new).unwrap();
+            let id = id_in(&made).to_owned();
+            assert!(valid_id(&id) && load(&tasks.dir.join(&id)).is_some(), "{id}");
+            tasks.call("delete_task", &json!({ "id": id })).unwrap();
+            ids.push(id);
+            // The clock's next millisecond.
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert_ne!(ids[0], ids[1]);
+        // Two in one millisecond.
+        let at = 1_798_653_600_000;
+        assert_eq!(new_folder(&tasks.dir, "Report!", at).unwrap(), "report-myafww00");
+        assert_eq!(new_folder(&tasks.dir, "Report!", at).unwrap(), "report-myafww00-2");
         clear(&tasks);
     }
 
@@ -153,14 +197,16 @@ mod tests {
     fn nothing_changes_while_the_lock_stays_taken() {
         let tasks = temp("taken");
         let new = json!({ "name": "Report", "prompt": "Write it", "rrule": "FREQ=DAILY" });
-        tasks.call("schedule_task", &new).unwrap();
-        let before = load(&tasks.dir.join("report"));
+        let made = tasks.call("schedule_task", &new).unwrap();
+        let id = id_in(&made);
+        let before = load(&tasks.dir.join(id));
+        assert!(before.is_some());
         let held = hold(&tasks.dir).unwrap();
         std::thread::scope(|scope| {
             let calls = [
                 ("schedule_task", new.clone()),
-                ("update_task", json!({ "id": "report", "status": "PAUSED" })),
-                ("delete_task", json!({ "id": "report" })),
+                ("update_task", json!({ "id": id, "status": "PAUSED" })),
+                ("delete_task", json!({ "id": id })),
             ]
             .map(|(tool, arguments)| {
                 let tasks = &tasks;
@@ -170,10 +216,10 @@ mod tests {
                 assert!(call.join().unwrap().is_err());
             }
         });
-        assert_eq!(load(&tasks.dir.join("report")), before);
+        assert_eq!(load(&tasks.dir.join(id)), before);
         assert_eq!(std::fs::read_dir(&tasks.dir).unwrap().count(), 1);
         drop(held);
-        tasks.call("delete_task", &json!({ "id": "report" })).unwrap();
+        tasks.call("delete_task", &json!({ "id": id })).unwrap();
         clear(&tasks);
     }
 
