@@ -76,12 +76,10 @@ sealed partial class ShellController
         TellUndeleted(done, results);
         foreach (var id in done.Where(id => !State.Sessions.ContainsKey(id)))
         {
-            if (HeldMessages.TakeFor(Held, id) is { Count: > 0 } dropped)
+            if (HeldMessages.TakeFor(Held, id).Count is > 0 and var dropped)
             {
                 SaveHeld();
-                foreach (var message in dropped)
-                    _ = TellSenderAsync(message.AskerId, $"[Reframe: your message to \"{message.TargetName}\" was not delivered: its scheduled run is over, and the thread was deleted.]");
-                TaskLog($"wake: {dropped.Count} held message(s) for the finished run thread {id} dropped");
+                TaskLog($"wake: {dropped} held message(s) for the finished run thread {id} dropped");
             }
             // A durable cron job it made (a watchdog) would outlive it and fire in the folder's other threads.
             if (folders.TryGetValue(id, out var cwd) && File.Exists(Path.Combine(cwd, ".claude", "scheduled_tasks.json"))) RemoveOrphanCronJobs(cwd, id);

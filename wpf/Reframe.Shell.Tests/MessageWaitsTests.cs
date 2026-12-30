@@ -4,12 +4,11 @@ using Xunit;
 
 namespace Reframe.Shell.Tests;
 
-/// <summary>A message that waits: its sender hears of it once, its thread's client is started anew once, and it comes back with the reason (#1120).</summary>
+/// <summary>A message that waits: its sender hears of it once, and it comes back when its thread is ended (#1120).</summary>
 [Collection("theme")]
 public class MessageWaitsTests : IDisposable
 {
     static readonly DateTimeOffset Now = DateTimeOffset.Now;
-    static readonly ClientScreen.Stand Menu = new(["Update now?"], HoldsText: false);
 
     public MessageWaitsTests() => Clear();
     public void Dispose() => Clear();
@@ -46,9 +45,6 @@ public class MessageWaitsTests : IDisposable
     {
         foreach (var at in minutes) shell.TickWaiting(Now.AddMinutes(at));
     }
-
-    static void Stands(ShellController shell, double minutes, ClientScreen.Stand? screen, string why = "its client shows a menu") =>
-        shell.StandsElsewhere("idle", "Go on.", new NotNow(why, Screen: screen), Now.AddMinutes(minutes));
 
     static string Told(ShellController shell) => Assert.Single(shell.RunsFor("sender")).Text;
 
@@ -109,10 +105,17 @@ public class MessageWaitsTests : IDisposable
 
         shell = Shell();
         Send(shell, "idle");
-        Stands(shell, 0, Menu);
+        shell.StandsElsewhere("idle", "Go on.", new NotNow("its client shows a menu", Screen: ["Update now?"]));
         Tick(shell, 0, 3);
-        Assert.Contains("its client shows a menu. Reframe looks again every minute", Told(shell));
-        Assert.Contains("started anew once", Told(shell));
+        Assert.Contains($"its client shows a menu. {MessageWaits.FreeIt}", Told(shell));
+
+        // A prompt that is not free: ending the thread would lose what stands there.
+        shell = Shell();
+        Send(shell, "idle");
+        shell.StandsElsewhere("idle", "Go on.", new NotNow("its prompt holds a text of yours"));
+        Tick(shell, 0, 3);
+        Assert.Contains("a text of the user's. Reframe looks again every minute, and delivers once its prompt is free.", Told(shell));
+        Assert.DoesNotContain("close_thread", Told(shell));
     });
 
     [Fact]
@@ -135,183 +138,79 @@ public class MessageWaitsTests : IDisposable
         shell.KeepPendingMessages();
         shell = Shell();
         shell.DeliverHeld(Now);
-        Assert.Equal(WaitMarks.Told, Assert.Single(shell.RunsFor("asks")).Marks);
+        Assert.True(Assert.Single(shell.RunsFor("asks")).Told);
         Tick(shell, 5, 30);
         Assert.Empty(shell.RunsFor("sender"));
     });
 
-    // ---------- the sender that has ended ----------
-
     [Fact]
-    public void ASenderThatHasEndedHearsOfItAtItsNextStart() => WpfThread.Run(() =>
+    public void ASenderThatHasEndedIsToldOnceItRunsAgain() => WpfThread.Run(() =>
     {
         var shell = Shell();
         shell.Fixture!.Statuses["sender"] = "ended";
-        var failed = Send(shell, "busy");
         Send(shell, "asks");
         Tick(shell, 0, 5);
-        shell.Finish(failed, false, "no window to resume its thread in");
-        shell.DeliverHeld(Now);
         Assert.Empty(shell.RunsFor("sender"));
-        // Also when Reframe was restarted meanwhile.
-        shell.KeepPendingMessages();
-        shell = Shell();
-        shell.DeliverHeld(Now);
-        Assert.Contains("\"Busy\" was not delivered: no window to resume its thread in", Told(shell));
-        Tick(shell, 6, 9);
-        Assert.Contains("\"Asks\"", shell.RunsFor("sender")[1].Text);
+        shell.Fixture!.Statuses["sender"] = "waiting";
+        Tick(shell, 6);
+        Assert.Contains("your message to \"Asks\"", Told(shell));
     });
-
-    // ---------- the client started anew ----------
-
-    /// <summary>A shell whose threads' clients are started anew as told.</summary>
-    static (ShellController Shell, Func<int> Count) Restarts(bool? result = true)
-    {
-        var (shell, count) = (Shell(), 0);
-        shell.StartsAnew = _ =>
-        {
-            count++;
-            return Task.FromResult(result);
-        };
-        return (shell, () => count);
-    }
-
-    [Fact]
-    public void AnotherScreenHasTheClientStartedAnewOnceAndIsToldAfterThat() => WpfThread.Run(() =>
-    {
-        var (shell, count) = Restarts();
-        var run = Send(shell, "idle");
-        Stands(shell, 0, Menu);
-        Stands(shell, 9, Menu);
-        Tick(shell, 1, 9.9);
-        Assert.Equal(0, count());
-        Tick(shell, 10.1);
-        Assert.Equal(1, count());
-        Assert.Equal(WaitMarks.Restarted | WaitMarks.Told, run.Marks);
-        shell.Finish(shell.RunsFor("sender")[0], true, "delivered");
-        // The same screen is back.
-        Stands(shell, 12, Menu);
-        Tick(shell, 13);
-        Assert.Empty(shell.RunsFor("sender"));
-        Tick(shell, 14.1, 30, 300);
-        Assert.Equal(1, count());
-        Assert.Contains("\"Idle\" needs a look: its client was started anew", Told(shell));
-        // Nor after a restart of Reframe.
-        shell.Finish(shell.RunsFor("sender")[0], true, "delivered");
-        shell.KeepPendingMessages();
-        (shell, count) = Restarts();
-        shell.DeliverHeld(Now);
-        Stands(shell, 0, Menu);
-        Tick(shell, 1, 30, 60);
-        Assert.Equal(0, count());
-        Assert.Empty(shell.RunsFor("sender"));
-    });
-
-    [Fact]
-    public void ANoteWithoutASenderHasItStartedAnewToo() => WpfThread.Run(() =>
-    {
-        var (shell, count) = Restarts();
-        Send(shell, "idle", "[Reframe: a note.]", wake: false, from: "");
-        Stands(shell, 0, Menu);
-        Tick(shell, 11);
-        Assert.Equal(1, count());
-        Assert.Empty(shell.RunsFor("sender"));
-    });
-
-    [Fact]
-    public void AClientThatCannotBeStartedAnewIsToldAtOnce() => WpfThread.Run(() =>
-    {
-        var (shell, count) = Restarts(result: false);
-        Send(shell, "idle");
-        Stands(shell, 0, Menu);
-        Tick(shell, 11, 20, 40);
-        Assert.Equal(1, count());
-        Assert.Contains("could not be started anew", Told(shell));
-    });
-
-    [Fact]
-    public void APromptWithTheUsersTextIsNeverStartedAnew() => WpfThread.Run(() =>
-    {
-        // Seen on the screen; not another screen at all.
-        foreach (var screen in new[] { Menu with { HoldsText = true }, null })
-        {
-            var (shell, count) = Restarts();
-            Send(shell, "idle");
-            Stands(shell, 0, screen);
-            Tick(shell, 11, 700);
-            Assert.Equal(0, count());
-            Assert.DoesNotContain("started anew", Told(shell));
-        }
-        // Known from the keys.
-        var (typed, times) = Restarts();
-        Send(typed, "idle");
-        Stands(typed, 0, Menu);
-        InputGuard.NoteUser("idle", "my draft");
-        Tick(typed, 11, 700);
-        Assert.Equal(0, times());
-    });
-
-    [Fact]
-    public void AThreadInUseIsNotStartedAnew() => WpfThread.Run(() =>
-    {
-        var (shell, count) = Restarts();
-        Send(shell, "idle");
-        Stands(shell, 0, Menu);
-        // At work, asking, with work in the background, paused.
-        foreach (var status in new[] { "busy", "waiting", "background" })
-        {
-            shell.Fixture!.Statuses["idle"] = status;
-            Tick(shell, 11);
-        }
-        shell.Fixture!.Statuses["idle"] = "idle";
-        shell.SetPaused("idle", true, "Pause");
-        Tick(shell, 11);
-        Assert.Equal(0, count());
-        shell.SetPaused("idle", false, "Continue");
-        Tick(shell, 30);
-        Assert.Equal(1, count());
-    });
-
-    [Fact]
-    public void TheUserAndTheMessageHaveTenMinutesEach()
-    {
-        var run = new PendingRun(new ScheduledTask("w", "heartbeat", "Worker", "x", "ACTIVE", "", "t", "important", 0, 0, new Dictionary<string, object>()), Now);
-        var at = new OffPrompt(Now, "its client shows a menu", Menu, Now);
-        bool Due(double minutes, double? user = null) => MessageWaits.RestartDue([run], at, false, user is { } u ? Now.AddMinutes(u) : null, Now.AddMinutes(minutes));
-        Assert.Equal((false, true), (Due(9), Due(10)));
-        Assert.Equal((false, true), (Due(14, user: 5), Due(15, user: 5)));
-        run.WaitingSince = Now.AddMinutes(20);
-        Assert.Equal((false, true), (Due(29), Due(30)));
-        // It is another screen since then only.
-        var later = OffPrompt.After(at with { Screen = null }, new NotNow("a menu", Screen: Menu), Now.AddMinutes(25));
-        Assert.Equal(Now.AddMinutes(25), later.Since);
-        Assert.Equal(later.Since, OffPrompt.After(later, new NotNow("a menu", Screen: Menu), Now.AddMinutes(26)).Since);
-    }
 
     // ---------- the thread that is ended ----------
 
     [Theory]
-    [InlineData("", "the user ended the thread while it waited")]
-    [InlineData("busy", "the thread \"Busy\" ended the thread while it waited")]
-    public void AMessageWhoseThreadIsEndedComesBackWithThat(string by, string why) => WpfThread.Run(() =>
+    [InlineData("", true, "the user ended the thread while it waited")]
+    [InlineData("", false, "the user ended the thread while it waited")]
+    [InlineData("busy", true, "the thread \"Busy\" ended the thread while it waited")]
+    [InlineData("sender", true, "you ended the thread while it waited")]
+    public void AMessageWhoseThreadIsEndedComesBackWithThat(string by, bool wake, string why) => WpfThread.Run(() =>
     {
         var shell = Shell();
-        Send(shell, "idle").ResumedAt = Now.AddHours(-5);
+        Send(shell, "idle", wake: wake);
         shell.EndSession("w", "idle", endedBy: by);
         Assert.Empty(shell.RunsFor("idle"));
         Assert.Contains($"\"Idle\" was not delivered: {why}.", Told(shell));
+        // Nothing is left for the thread's next start.
+        shell.DeliverHeld(Now);
+        Assert.Empty(shell.RunsFor("idle"));
     });
 
     [Fact]
-    public void AMessageWithoutWakeIsKeptAndItsSenderKnows() => WpfThread.Run(() =>
+    public void WithItsSenderEndedTooItIsKeptForTheNextStart() => WpfThread.Run(() =>
     {
         var shell = Shell();
-        Send(shell, "idle", wake: false);
+        Send(shell, "idle");
+        shell.Fixture!.Statuses["sender"] = "ended";
         shell.EndSession("w", "idle");
+        // It does not start the thread that was just ended.
+        shell.Fixture!.Statuses["idle"] = "ended";
+        shell.DeliverHeld(Now);
         Assert.Empty(shell.RunsFor("idle"));
-        Assert.Contains("the user ended the thread \"Idle\" while your message waited. It is kept", Told(shell));
-        // The next start has it (the fixture's thread runs).
+        shell.Fixture!.Statuses["idle"] = "idle";
         shell.DeliverHeld(Now);
         Assert.Equal("Go on.", Assert.Single(shell.RunsFor("idle")).Text);
+    });
+
+    /// <summary>The close came while the message was being typed in (#1136). The fixture's thread runs all the time: as if it was opened again at once.</summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void ACloseDuringTheTypingIsNotForgotten(bool restarted) => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        var run = Send(shell, "idle");
+        run.Busy = true;
+        shell.EndSession("w", "idle");
+        Assert.Same(run, Assert.Single(shell.RunsFor("idle")));
+        Assert.Empty(shell.RunsFor("sender"));
+        if (restarted)
+        {
+            shell.KeepPendingMessages();
+            shell = Shell();
+            shell.DeliverHeld(Now);
+        }
+        else Assert.True(shell.CameBack(run));
+        Assert.Empty(shell.RunsFor("idle"));
+        Assert.Contains("the user ended the thread while it waited", Told(shell));
     });
 }

@@ -17,8 +17,8 @@ public static partial class ClientScreen
     /// <param name="Text">What stands in the prompt, without a suggestion; of a cropped one its shown rows.</param>
     /// <param name="HiddenCells">How many characters at most the rows above a cropped prompt's hold.</param>
     /// <param name="Stashed">A text of the user's was put away (Ctrl+S): it comes back in the prompt after the next one sent.</param>
-    /// <param name="Survey">The survey of Gemini's client stands beside the prompt: a paste dismisses it, an Enter could answer it.</param>
-    public readonly record struct Look(Standing At, string Text, int HiddenCells = 0, bool Stashed = false, bool Survey = false);
+    /// <param name="Below">For another screen: the shown row behind the prompt that stands above it; 0 without one (<see cref="LogRows"/>).</param>
+    public readonly record struct Look(Standing At, string Text, int HiddenCells = 0, bool Stashed = false, int Below = 0);
 
     [GeneratedRegex(@"\b(?:enter|return)\s+(?:to\s+)?(?:select|confirm|submit|continue|choose)\b|\besc\s+(?:to\s+)?(?:close|cancel|exit|dismiss|go back)\b|↑/↓\s+navigate|[\[(]y/n[\])]|^\s*Keyboard:|^Antigravity CLI\s{2}", RegexOptions.IgnoreCase)]
     private static partial Regex Menu();
@@ -38,37 +38,6 @@ public static partial class ClientScreen
     public static Look Of(string snapshot, int rows, bool gemini = false, string? command = null)
     {
         var lines = Shown(snapshot, rows);
-        if (PromptIn(lines, gemini) is var (top, end, mark))
-        {
-            var below = lines.Skip(end + 1).Where(l => !PromptScreen.IsRule(l)).Select(Plain).Where(l => l.Trim().Length > 0).ToList();
-            if (gemini && below.Exists(l => GeminiLimit().IsMatch(l)) && below.Exists(l => Closes().IsMatch(l))) return new(Standing.LimitMenu, "");
-            var survey = gemini && SurveyAbove(lines, top);
-            if (gemini && SurveyIn(below) is var (from, to))
-            {
-                survey = true;
-                below.RemoveRange(from, to - from);
-            }
-            below.RemoveAll(l => l.TrimStart()[0] is '●' or '○');
-            // Claude Code indents all it writes below its prompt.
-            if (!gemini && below.Exists(l => !char.IsWhiteSpace(l[0])) || below.Exists(TakesKeys) && !(command is not null && Completion(below, command))) return new(Standing.Other, "");
-            var inside = lines.GetRange(top + 1, end - top - 1);
-            if (mark.Success)
-            {
-                var written = Written(gemini ? inside[1..] : inside, gemini);
-                var beneath = Beneath().IsMatch(Plain(lines[end])) || Beneath().IsMatch(Plain(inside[^1]));
-                return new(Standing.Cropped, beneath ? "" : written, (int)Math.Min(1_000_000, long.Parse(mark.Groups[1].Value, CultureInfo.InvariantCulture) * PromptScreen.Cells(lines[end]).Count), Survey: survey);
-            }
-            return new(Standing.Prompt, (PromptScreen.Cells(lines[top + 1])[0].Char == '!' ? "!" : "") + Written(inside, gemini), Stashed: top > 0 && Plain(lines[top - 1]).Contains("draft stashed", StringComparison.Ordinal), Survey: survey);
-        }
-        // Claude Code's own menu after a limit takes the place of its prompt.
-        var all = lines.Select(Plain).ToList();
-        if (!gemini && all.Exists(l => l.Contains("Stop and wait for limit to reset", StringComparison.Ordinal)) && all.Exists(l => Closes().IsMatch(l))) return new(Standing.LimitMenu, "");
-        return new(all.Exists(TakesKeys) ? Standing.Other : Standing.Unknown, "");
-    }
-
-    /// <summary>The rules over and under the prompt, and the client's word that it shows only a part of it.</summary>
-    static (int Top, int End, Match Above)? PromptIn(List<string> lines, bool gemini)
-    {
         var rules = Enumerable.Range(0, lines.Count).Where(n => PromptScreen.IsRule(lines[n])).ToList();
         // Gemini's client also rules off the messages above, 60 wide: those are no prompt.
         if (gemini && lines.Exists(l => PromptScreen.Cells(l).Count > OldRule)) rules.RemoveAll(n => PromptScreen.Cells(lines[n]).Count <= OldRule);
@@ -79,9 +48,23 @@ public static partial class ClientScreen
             if (end == top + 1) continue;
             var (first, mark) = (PromptScreen.Cells(lines[top + 1]), Above().Match(Plain(lines[gemini ? top + 1 : top])));
             if (!(mark.Success && !gemini) && (first.Count == 0 || first[0].Char is not ('❯' or '>') && (gemini || first[0].Char != '!') || first.Count > 1 && !char.IsWhiteSpace(first[1].Char))) continue;
-            return (top, end, mark);
+            var below = lines.Skip(end + 1).Where(l => !PromptScreen.IsRule(l)).Select(Plain).Where(l => l.Trim().Length > 0 && l.TrimStart()[0] is not ('●' or '○')).ToList();
+            if (gemini && below.Exists(l => GeminiLimit().IsMatch(l)) && below.Exists(l => Closes().IsMatch(l))) return new(Standing.LimitMenu, "");
+            // Claude Code indents all it writes below its prompt.
+            if (!gemini && below.Exists(l => !char.IsWhiteSpace(l[0])) || below.Exists(TakesKeys) && !(command is not null && Completion(below, command))) return new(Standing.Other, "", Below: end + 1);
+            var inside = lines.GetRange(top + 1, end - top - 1);
+            if (mark.Success)
+            {
+                var written = Written(gemini ? inside[1..] : inside, gemini);
+                var beneath = Beneath().IsMatch(Plain(lines[end])) || Beneath().IsMatch(Plain(inside[^1]));
+                return new(Standing.Cropped, beneath ? "" : written, (int)Math.Min(1_000_000, long.Parse(mark.Groups[1].Value, CultureInfo.InvariantCulture) * PromptScreen.Cells(lines[end]).Count));
+            }
+            return new(Standing.Prompt, (first[0].Char == '!' ? "!" : "") + Written(inside, gemini), Stashed: top > 0 && Plain(lines[top - 1]).Contains("draft stashed", StringComparison.Ordinal));
         }
-        return null;
+        // Claude Code's own menu after a limit takes the place of its prompt.
+        var all = lines.Select(Plain).ToList();
+        if (!gemini && all.Exists(l => l.Contains("Stop and wait for limit to reset", StringComparison.Ordinal)) && all.Exists(l => Closes().IsMatch(l))) return new(Standing.LimitMenu, "");
+        return new(all.Exists(TakesKeys) ? Standing.Other : Standing.Unknown, "");
     }
 
     static bool TakesKeys(string line) => Menu().IsMatch(line) || Choice().IsMatch(line);

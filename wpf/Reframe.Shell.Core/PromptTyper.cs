@@ -51,8 +51,8 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <summary>Why the text got no key any more, when that is why it was not sent.</summary>
     public NotNow? Refused { get; private set; }
 
-    /// <summary>What the client showed at the last look, when that was something else than its prompt, or a question beside it.</summary>
-    public ClientScreen.Stand? Stood { get; private set; }
+    /// <summary>What the client showed at the last look, for the log, when that was something else than its prompt.</summary>
+    public IReadOnlyList<string>? Stood { get; private set; }
 
     void Note(UnsureDelivery now)
     {
@@ -89,7 +89,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         Stood = null;
         if (await look() is not var (data, rows)) return null;
         var now = ClientScreen.Of(data, rows, gemini, command);
-        if (now.Survey || now.At is Standing.Other or Standing.Unknown) Stood = ClientScreen.StandOf(data, rows, gemini);
+        if (now.At is Standing.Other or Standing.Unknown) Stood = ClientScreen.LogRows(data, rows, now);
         if (now.At == Standing.LimitMenu)
         {
             var resets = ClientScreen.ResetOn(data, rows, DateTimeOffset.Now);
@@ -190,8 +190,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     /// <summary>Whether the whole text that was pasted here stands in the prompt now, and nothing else: without the ownership of it no key follows.</summary>
     public async Task<bool> HoldsAsync(SentText text) => await LookAsync(text) is { } now && Stands(text, now);
 
-    // Beside a survey no Enter follows, which could answer it: the paste has to have dismissed it.
-    bool Stands(SentText text, ClientScreen.Look now) => !now.Survey && text.StandsIn(now) && Sent is { Own: true } sent && sent.Text == text;
+    bool Stands(SentText text, ClientScreen.Look now) => text.StandsIn(now) && Sent is { Own: true } sent && sent.Text == text;
 
     /// <summary>Waits until the text stands in the prompt; false when it does not, or the menu of a limit came up instead.</summary>
     public async Task<bool> SeenAsync(SentText text)

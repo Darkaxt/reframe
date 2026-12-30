@@ -29,10 +29,11 @@ namespace Reframe.Shell.Core;
 /// <param name="About">The wait that a note of Reframe's own tells of (it still runs, it cannot be looked at).</param>
 /// <param name="CleanUp">No message: only the record of a text without an Enter that may still stand in the prompt, and goes before the next one
 /// (<see cref="HeldMessages.TakeCleanUps"/>).</param>
-/// <param name="Marks">What was done for it while it waited: not done again after a restart of Reframe.</param>
+/// <param name="Told">Its sender was told that it waits.</param>
+/// <param name="EndedBy">Its thread was ended on purpose while it waited, by this thread or ("") by the user, and that is not settled yet: it goes back.</param>
 public sealed record HeldMessage(string TargetId, string TargetName, string AskerId, string AskerName, string Text, long HeldAt, bool Wake = false, long? KeptSince = null, bool Continues = false, string? Awaits = null, string? ReportOf = null, long? NotBefore = null, bool GoesOn = false,
     long? UnsureSince = null, string? UnsureText = null, int UnsureClient = 0, bool UnsureEntered = true, bool UnsureOwn = false, bool UnsureBegun = false,
-    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false, WaitKey? About = null, WaitMarks Marks = WaitMarks.None)
+    bool Theirs = false, TaskRun? Run = null, bool CleanUp = false, WaitKey? About = null, bool Told = false, string? EndedBy = null)
 {
     /// <summary>What is not known of it, or null.</summary>
     public UnsureDelivery? Unsure() => UnsureSince is { } since ? new(new SentText(UnsureText ?? Text), DateTimeOffset.FromUnixTimeMilliseconds(since), UnsureClient, UnsureEntered, UnsureOwn, UnsureBegun) : null;
