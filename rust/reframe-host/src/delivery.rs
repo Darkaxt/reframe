@@ -371,7 +371,7 @@ pub(crate) fn open_thread(
     }
 }
 
-/// The threads a message to `name` reaches, as the shell picks them (ThreadsNamed, SidebarDrop.Own, WakeThreadAsync).
+/// The threads a message to `name` reaches, as the shell picks them (ThreadNames.Find, SidebarDrop.Own, WakeThreadAsync).
 fn reached<'a>(threads: &'a [Value], owner: &str, arguments: &Value) -> Vec<&'a Value> {
     let wanted = text(arguments, "name").unwrap_or("").to_lowercase();
     let provider = text(arguments, "provider");
@@ -386,10 +386,15 @@ fn reached<'a>(threads: &'a [Value], owner: &str, arguments: &Value) -> Vec<&'a 
         })
     };
     let others = || threads.iter().filter(move |thread| field(thread, "id") != owner);
+    // A thread's own name wins over the folder's that one without a name is shown by (`named` false).
     let called = |name: &str| -> Vec<&'a Value> {
-        others()
-            .filter(|thread| field(thread, "name").trim().to_lowercase() == name)
-            .collect()
+        let shown = others().filter(|thread| field(thread, "name").trim().to_lowercase() == name);
+        let (own, folder): (Vec<_>, Vec<_>) = shown.partition(|thread| thread["named"] != false);
+        if own.is_empty() {
+            folder
+        } else {
+            own
+        }
     };
     let mut found: Vec<&Value> = others().filter(|thread| is(thread, &wanted, true)).collect();
     // "name [0e0e25]"

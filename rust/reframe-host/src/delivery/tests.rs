@@ -449,6 +449,44 @@ fn a_message_gives_a_worker_no_work_for_a_delivery_that_has_ended() {
     passes("message_thread", "First", json!({}));
 }
 
+/// The same threads as ThreadNamesTests.cs has for the shell (#1033).
+#[test]
+fn a_threads_own_name_wins_over_a_folders() {
+    let threads = [
+        json!({ "id": "aaaa1111", "name": "Docs", "named": true, "provider": "claude", "parent": "m1", "status": "ended" }),
+        json!({ "id": "bbbb2222", "name": "Docs", "named": false, "provider": "claude", "parent": "m1", "status": "idle" }),
+        json!({ "id": "cccc3333", "name": "shop", "named": false, "provider": "claude", "parent": "m1", "status": "idle" }),
+    ];
+    let ids = |name: &str| -> Vec<&str> {
+        let found = reached(&threads, "m1", &json!({ "name": name }));
+        found.into_iter().map(|thread| field(thread, "id")).collect()
+    };
+    assert_eq!(ids("docs"), ["aaaa1111"]);
+    assert_eq!(ids("Docs [aaaa]"), ["aaaa1111"]);
+    assert!(ids("Docs [bbbb]").is_empty());
+    assert_eq!(ids("bbbb2222"), ["bbbb2222"]);
+    assert_eq!(ids("Shop"), ["cccc3333"]);
+
+    // So the ended worker is checked, though a thread without a name runs in a folder called like it.
+    let profile = Profile::new("names");
+    profile.open("m1", "1.0");
+    profile
+        .ask(
+            "m1",
+            json!({ "delivers": "2.0", "previous": "parked: waits" }),
+            &mut never,
+        )
+        .unwrap();
+    profile.threads(json!([
+        { "id": "aaaa1111", "name": "Docs", "named": true, "parent": "m1", "role": "worker", "status": "ended", "delivers": "1.0" },
+        { "id": "bbbb2222", "name": "Docs", "named": false, "parent": "m1", "status": "idle" },
+    ]));
+    for tool in ["message_thread", "wake_thread"] {
+        let (text, error, _) = profile.call("m1", tool, json!({ "name": "Docs", "message": "Go on", "wake": true }));
+        assert!(error && text.contains("which has ended"), "{text}");
+    }
+}
+
 #[test]
 fn the_tools_say_what_they_take() {
     let mut tools = vec![

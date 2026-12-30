@@ -8,29 +8,8 @@ namespace Reframe.Shell;
 /// pile up.</summary>
 sealed partial class ShellController
 {
-    /// <summary>The threads other than the asker's that carry the name: a thread's own name (given here or by Claude)
-    /// wins over the folder name a nameless thread is shown by.</summary>
-    List<SessionRecord> ThreadsNamed(string askerId, string name)
-    {
-        var others = State.Sessions.Values.Where(r => r.Id != askerId).ToList();
-        // A thread's id or its conversation's (list_threads' id and conversationId) is that thread.
-        if (Guid.TryParse(name, out _) && others.Where(r => string.Equals(r.Id, name, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(r.ClaudeSessionId, name, StringComparison.OrdinalIgnoreCase)).ToList() is { Count: > 0 } byId)
-            return byId;
-        // "name [0e0e25]": the id suffix the thread list shows picks one of several threads of the same name.
-        var suffix = System.Text.RegularExpressions.Regex.Match(name, @"^(.*\S)\s*\[([0-9a-fA-F]{4,})\]$");
-        if (suffix.Success)
-        {
-            var prefix = suffix.Groups[2].Value;
-            var named = ThreadsNamed(askerId, suffix.Groups[1].Value).Where(r => r.Id.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
-                || r.ClaudeSessionId.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)).ToList();
-            if (named.Count > 0) return named;
-        }
-        var matches = others.Where(r => string.Equals((string.IsNullOrWhiteSpace(r.Name) ? r.ClaudeName : r.Name)?.Trim(), name, StringComparison.OrdinalIgnoreCase)).ToList();
-        if (matches.Count == 0)
-            matches = others.Where(r => string.Equals(StateValues.SessionLabel(r.Name, r.ClaudeName, r.Cwd).Trim(), name, StringComparison.OrdinalIgnoreCase)).ToList();
-        return matches;
-    }
+    /// <summary>The threads other than the asker's that carry the name (<see cref="ThreadNames.Find"/>).</summary>
+    List<SessionRecord> ThreadsNamed(string askerId, string name) => ThreadNames.Find(askerId, name, State.Sessions.Values);
 
     /// <summary>"end": each session ends in the host and leaves its window (as the tile's × does); the thread stays listed
     /// as ended. "archive" or "delete": then the window does as the list's Archive or Delete does, after the user confirms
