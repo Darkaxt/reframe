@@ -84,7 +84,7 @@ sealed partial class ShellController
         switch (next)
         {
             case PendingRun.Stop.Given:
-                if (run.Committed) Finish(run, true, "started a new thread");
+                if (run.Committed) Finish(run, true, ChildHandoff.Stopped);
                 return false;
             // Whatever it is, it was typed in: only looked for, as the run it is.
             case PendingRun.Stop.LookedFor:

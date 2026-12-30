@@ -274,7 +274,7 @@ sealed partial class ShellController
     /// <summary>Resumes a thread whose client was ended, and waits for its new process: that the host was asked for one is not it.</summary>
     async Task<bool> StartedAgainAsync(string id, string windowId)
     {
-        var wait = spawnWaits[id] = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var wait = AwaitSpawn(id);
         try
         {
             await StartOrTakeOverAsync(id, "resume", windowId);

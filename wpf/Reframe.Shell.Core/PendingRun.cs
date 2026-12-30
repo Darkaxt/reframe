@@ -107,7 +107,7 @@ public sealed class PendingRun(ScheduledTask task, DateTimeOffset since)
     /// <summary>The watch found more. What is being typed in, or was, does not hold it.</summary>
     public void Found(IReadOnlyList<string> items)
     {
-        if (Typing || Unsure is not null) Later = Watches.Merge(Later ?? [], items);
+        if (Typing || Committed || Unsure is not null) Later = Watches.Merge(Later ?? [], items);
         else
         {
             WatchItems = Watches.Merge(WatchItems ?? [], items);

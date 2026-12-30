@@ -76,6 +76,22 @@ public class HostReadingTests
         Assert.Equal(unchecked((int)0xC000013A), Assert.Single(connection.Welcome.Sessions).ExitCode);
     }
 
+    /// <summary>A start that the connection does not take is told, and closes it (#1025).</summary>
+    [Fact]
+    public async Task A_start_that_could_not_be_written_is_not_sent()
+    {
+        await using var pair = await Pair.OpenAsync();
+        await using var connection = await HandshakeAsync(pair, Welcome(null));
+        JsonObject Spawn() => new() { ["type"] = "spawn", ["sessionId"] = "s2", ["instance"] = 2 };
+        var sending = connection.SpawnAsync(Spawn());
+        Assert.Equal("s2", (string?)(await pair.ReceiveAsync())["sessionId"]);
+        Assert.True(await sending.WaitAsync(Wait));
+        await pair.Client.DisposeAsync();
+        Assert.False(await connection.SpawnAsync(Spawn()).WaitAsync(Wait));
+        Assert.False(connection.IsOpen);
+        Assert.False(await connection.SpawnAsync(Spawn()).WaitAsync(Wait));
+    }
+
     [Fact]
     public async Task An_unreadable_welcome_refuses_the_host_instead_of_failing_the_start()
     {

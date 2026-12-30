@@ -67,6 +67,7 @@ sealed partial class ShellController
         // (PendingRun.AtStop, #1013).
         run.Typing = true;
         var asked = default(ChildHandoff);
+        TaskCompletionSource<bool>? wait = null;
         string? error;
         try
         {
@@ -75,6 +76,7 @@ sealed partial class ShellController
                 asked = HandoffOf(run);
                 if (asked.Next != ChildHandoff.Step.Go) return false;
                 run.Committed = true;
+                wait = AwaitSpawn(made);
                 // A quit waits a little for it.
                 writesBeforeEnter++;
                 return true;
@@ -97,8 +99,16 @@ sealed partial class ShellController
         }
         // Not made, and kept for the next start.
         if (Quitting && !run.Committed) return;
-        Finish(run, error is null, error is null ? "started a new thread" : $"the new thread did not start: {error}");
+        if (wait is null || error is not (null or NotStartedError))
+        {
+            Finish(run, false, $"the new thread did not start: {error}");
+            return;
+        }
         // The new thread's run (its clock pulses until it is done).
         if (error is null && State.Sessions.ContainsKey(made)) taskActive[made] = new TaskActivity(DateTimeOffset.Now);
+        var (given, result) = ChildHandoff.Started(error is null, error is null ? await ProcessRunsAsync(made, wait) : false, Connection is { IsOpen: true });
+        if (!given) EndTaskActivity(made);
+        // Accounted by a stop of Reframe, or dropped with its task, meanwhile.
+        if (pendingRuns.GetValueOrDefault(task.Id) == run) Finish(run, given, result);
     }
 }

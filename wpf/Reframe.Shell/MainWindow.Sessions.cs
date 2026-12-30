@@ -24,6 +24,8 @@ public partial class MainWindow
         dialog.Create = async request =>
         {
             var result = await shell.CreateSessionAsync(WindowId, request, AskToCreateFolder);
+            // It is there, and its tile tells that it did not start: not made a second time.
+            if (result.Error == ShellController.NotStartedError) result = (null, null);
             // The new thread is the one the sidebar highlights (as a click on its row would), not the one clicked before.
             if (result.Error is null && state.Sessions.Values.MaxBy(r => r.CreatedAt) is { } created) sidebar.Select(ChatKeyOf(created.Id));
             return result;

@@ -118,8 +118,11 @@ public class PendingRunTests
             run.Found(["2 two"]);
             Assert.Equal(PendingRun.Stop.Given, run.AtStop);
             Assert.Equal(["2 two"], run.Later!);
+            // The host has not told yet whether it runs (#1025).
             run.Typing = false;
+            run.Found(["3 three"]);
             Assert.Equal(PendingRun.Stop.Given, run.AtStop);
+            Assert.Equal(["2 two", "3 three"], run.Later!);
         }
         // The others, as they were.
         Assert.Equal(PendingRun.Stop.Message, Waiting(Message("Hi", 0)).AtStop);

@@ -9,6 +9,24 @@ public class ChildHandoffTests
     static ChildHandoff.Step Ask(bool live = true, bool parent = true, bool stops = false, bool paused = false, string? signedOut = null, DateTimeOffset? limited = null) =>
         ChildHandoff.Ask(live, parent, stops, paused, signedOut, limited).Next;
 
+    /// <summary>The start could not be written, or the host could not start the process: not told as started (#1025).</summary>
+    [Theory]
+    [InlineData(false, null, false, false)]
+    [InlineData(false, false, false, false)]
+    [InlineData(true, false, true, false)]
+    [InlineData(true, true, true, true)]
+    // It ran, and the connection broke after that.
+    [InlineData(true, true, false, true)]
+    [InlineData(true, null, true, true)]
+    [InlineData(true, null, false, true)]
+    public void A_start_is_told_as_what_became_of_it(bool sent, bool? runs, bool open, bool given)
+    {
+        var told = ChildHandoff.Started(sent, runs, open);
+        Assert.Equal(given, told.Given);
+        Assert.Equal(given && (runs == true || open), told.Result == "started a new thread");
+        if (!sent) Assert.Equal("the connection to the host broke as its thread was started", told.Result);
+    }
+
     [Fact]
     public void It_starts_only_as_everything_is_at_that_moment()
     {
