@@ -48,8 +48,8 @@ One pure function in the core gives a thread's pause display from what is record
 | Chat view: card, strip of threads at work | P2 |
 | Top bar of every window | P3 |
 | `list_threads`, `threads.json` | P5 |
-| What another thread is told of a thread's status: `read_thread`, the notice that it stopped, several threads of one name, the workers in a refused delivery, the answer of `message_thread` | the pause stands beside the status |
-| Notices why a turn ended in an error, or why a thread was not moved | Not applicable: they tell a cause, not how the thread stands |
+| What another thread is told of a thread's status: `read_thread`, the notice that it stopped, the list of threads that share a name (message, close, goal, move, rename, model), the workers in a refused delivery, the answer of `message_thread` | the pause stands beside the status |
+| Notices why a turn ended in an error, or that a thread at work was not moved | Not applicable: they tell a cause, not how the thread stands |
 | Properties of a thread | its state names the pause too |
 | Overview and Stages pages, tray menu, thread pickers | Not applicable: they show names or counts, no thread's status |
 | Notifications | Not applicable: he pressed the button himself, and every thread at once would flood him |
@@ -58,7 +58,7 @@ One pure function in the core gives a thread's pause display from what is record
 ## Checked by
 
 - The function: each state, the day in the text, the 2 minutes, and which one wins; the counts of the top bar.
-- The shell: each end of a pause in P4 changes what is shown; the real header at 250, 400 and 640 and the real toolbar at 1280, 1240 and 640 keep every button free;
+- The shell: each end of a pause in P4 changes what is shown; the real header at every width from its buttons and the sign up to 460, and at 640, and the real toolbar at 1280, 1240 and 640 keep every button free;
   the timer stops with the last paused thread, also when it is archived.
 - CI's pictures of a row, tile, chat card and top bar in every state, looked at before the audit (Reframe has one theme, the dark one).
 - In the installed version: one Pause and one Continue of a disposable thread with the scope "This".
