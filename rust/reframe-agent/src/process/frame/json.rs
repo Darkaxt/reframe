@@ -332,7 +332,10 @@ impl<'a> Cursor<'a> {
         if depth >= DEPTH {
             return malformed();
         }
-        self.at += 1;
+        // Taken, not skipped: `Json::fields` starts here with a cursor that has not read anything yet.
+        if self.take()? != b'{' {
+            return malformed();
+        }
         self.space()?;
         if self.peek()? == Some(b'}') {
             self.at += 1;

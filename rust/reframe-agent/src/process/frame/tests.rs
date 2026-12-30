@@ -107,7 +107,8 @@ fn large_blob_is_decoded_from_one_private_file_that_goes_with_its_last_reader() 
     let ResourceContentBody::Blob(blob) = content.body else {
         panic!("expected a blob");
     };
-    drop((frame, reply));
+    // The address is a range of the same file, so it would keep it as well.
+    drop((frame, reply, content.uri));
     let (mut size, mut tail, mut buffer) = (0, Vec::new(), vec![0; CHUNK]);
     let mut reader = blob.reader();
     loop {
