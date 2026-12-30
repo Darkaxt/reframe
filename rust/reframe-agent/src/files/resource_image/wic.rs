@@ -2,10 +2,17 @@
 //! windows-sys has no COM interfaces, so the few methods used are called by their slot in the Windows SDK's
 //! wincodec.h (10.0.26100).
 use super::Bitmap;
-use crate::files::active;
+use crate::files::{active, io_error};
 use std::{
-    ffi::c_void, fs::File, io::Cursor, marker::PhantomData, os::windows::io::AsRawHandle, ptr::null, ptr::null_mut,
-    ptr::NonNull, sync::atomic::AtomicBool,
+    ffi::c_void,
+    fs::File,
+    io::{Cursor, Seek},
+    marker::PhantomData,
+    os::windows::io::AsRawHandle,
+    ptr::null,
+    ptr::null_mut,
+    ptr::NonNull,
+    sync::atomic::AtomicBool,
 };
 use windows_sys::core::{GUID, HRESULT};
 
@@ -131,13 +138,14 @@ impl Codec {
     }
 
     /// Reads headers only; no pixels are decoded until `Frame::read`.
-    pub(super) fn open<'a>(&'a self, file: &'a File, mime: &str) -> Result<Frame<'a>, String> {
+    pub(super) fn open<'a>(&'a self, mut file: &'a File, mime: &str) -> Result<Frame<'a>, String> {
         let expected = match mime {
             "image/png" => PNG,
             "image/jpeg" => JPEG,
             "image/gif" => GIF,
             _ => return Err(format!("Windows is not used to decode {mime}")),
         };
+        file.rewind().map_err(io_error)?;
         // SAFETY: IWICImagingFactory, IWICBitmapDecoder, IWICBitmapSource and IWICFormatConverter slots.
         // The result borrows the file, so its handle outlives the decoder.
         unsafe {

@@ -101,6 +101,7 @@ fn spool(mut source: impl Read, limit: u64, cancel: &AtomicBool) -> Result<(File
     if length == 0 {
         return Err("Image is empty".into());
     }
+    file.rewind().map_err(io_error)?;
     Ok((file, length))
 }
 
@@ -152,7 +153,10 @@ fn complete(file: &mut File, length: u64, mime: &str, head: &[u8]) -> Result<boo
     let truncated = || format!("Truncated {mime}");
     match mime {
         "image/png" => {
-            png_end(&mut *file, length).ok_or_else(truncated)?;
+            png_check(&mut *file, length).map_err(|err| match err {
+                PngError::Truncated => truncated(),
+                PngError::Corrupt => "Image codec rejected corrupt PNG chunk".into(),
+            })?;
             Ok(true)
         }
         "image/webp" => {
@@ -175,23 +179,82 @@ fn complete(file: &mut File, length: u64, mime: &str, head: &[u8]) -> Result<boo
     }
 }
 
-/// Length of a PNG through its IEND chunk, if every chunk before it is present.
+enum PngError {
+    Truncated,
+    Corrupt,
+}
+
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut c = i as u32;
+        let mut k = 0;
+        while k < 8 {
+            c = if c & 1 != 0 { 0xedb8_8320 ^ (c >> 1) } else { c >> 1 };
+            k += 1;
+        }
+        table[i] = c;
+        i += 1;
+    }
+    table
+};
+
+fn crc32_update(mut crc: u32, bytes: &[u8]) -> u32 {
+    for &byte in bytes {
+        crc = CRC32_TABLE[((crc ^ u32::from(byte)) & 0xff) as usize] ^ (crc >> 8);
+    }
+    crc
+}
+
+/// Length of a PNG through its IEND chunk, if every chunk before it is present and its CRC matches.
 fn png_end(source: impl Read + Seek, length: u64) -> Option<u64> {
+    png_check(source, length).ok()
+}
+
+/// Validates PNG chunk framing, CRC-32 checksums and presence of IDAT through IEND.
+fn png_check(source: impl Read + Seek, length: u64) -> Result<u64, PngError> {
     let mut source = BufReader::new(source);
-    source.seek(SeekFrom::Start(8)).ok()?;
-    let mut at = 8;
+    source.seek(SeekFrom::Start(8)).map_err(|_| PngError::Truncated)?;
+    let mut at = 8u64;
+    let mut has_idat = false;
+    let mut chunk_buf = [0u8; 8192];
     loop {
-        let mut header = [0; 8];
-        source.read_exact(&mut header).ok()?;
-        let body = u64::from(u32::from_be_bytes(header[..4].try_into().ok()?)) + 4;
-        at += 8 + body;
-        if at > length {
-            return None;
+        let mut header = [0u8; 8];
+        source.read_exact(&mut header).map_err(|_| PngError::Truncated)?;
+        let data_len = u32::from_be_bytes(header[..4].try_into().map_err(|_| PngError::Truncated)?);
+        let next = at
+            .checked_add(8)
+            .and_then(|n| n.checked_add(u64::from(data_len)))
+            .and_then(|n| n.checked_add(4))
+            .ok_or(PngError::Truncated)?;
+        if next > length {
+            return Err(PngError::Truncated);
         }
-        if &header[4..] == b"IEND" {
-            return Some(at);
+        let mut crc = crc32_update(0xffff_ffff, &header[4..]);
+        let mut remaining = data_len as usize;
+        while remaining > 0 {
+            let take = remaining.min(chunk_buf.len());
+            source
+                .read_exact(&mut chunk_buf[..take])
+                .map_err(|_| PngError::Truncated)?;
+            crc = crc32_update(crc, &chunk_buf[..take]);
+            remaining -= take;
         }
-        source.seek_relative(body as i64).ok()?;
+        let mut stored_crc = [0u8; 4];
+        source.read_exact(&mut stored_crc).map_err(|_| PngError::Truncated)?;
+        if !crc != u32::from_be_bytes(stored_crc) {
+            return Err(PngError::Corrupt);
+        }
+        at = next;
+        if &header[4..] == b"IDAT" {
+            has_idat = true;
+        } else if &header[4..] == b"IEND" {
+            if !has_idat {
+                return Err(PngError::Corrupt);
+            }
+            return Ok(at);
+        }
     }
 }
 
