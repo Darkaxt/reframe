@@ -105,6 +105,38 @@ public partial class WaitsTests
     });
 
     [Fact]
+    public void AKeptNoteThatAWaitGoesOnIsDroppedOnlyForAResult() => WpfThread.Run(() =>
+    {
+        foreach (var saved in new[] { false, true })
+        {
+            Clear();
+            Save(Fields("w", "a2", minutesAgo: 100));
+            var shell = Shell();
+            shell.TickWaits(Now);
+            shell.KeepPendingMessages();
+            var wait = ScheduledTasks.Read(ShellController.TasksDir, "w")!;
+            if (saved)
+                Watches.WriteState(ShellController.TasksDir, "w", Watches.ReadState(ShellController.TasksDir, "w")! with { Pending = [Passed], PendingFor = wait.UpdatedAt });
+            shell = Shell();
+            using (HoldState("w"))
+            {
+                shell.RestoreWatchWakes();
+                shell.TickWaits(Now);
+                shell.DeliverHeld(Now);
+                // Whether there is a result is not known yet (#1118).
+                Assert.Equal(Waits.LongText(wait), Assert.Single(shell.RunsFor("a2")).Text);
+            }
+            shell.TickWaits(Now);
+            var run = Assert.Single(shell.RunsFor("a2"));
+            Assert.Equal(saved ? Waits.ResultText(wait, [Passed]) : Waits.LongText(wait), run.Text);
+            shell.Finish(run, true, "delivered");
+            shell.TickWaits(Now.AddMinutes(2));
+            shell.DeliverHeld(Now);
+            Assert.Empty(shell.RunsFor("a2"));
+        }
+    });
+
+    [Fact]
     public void ALookThatCannotReadTheStateNotesNothing() => WpfThread.Run(() =>
     {
         Save(Watch("t", "a", "github-releases:o/r"));

@@ -90,12 +90,13 @@ sealed partial class ShellController
     bool Looked(ScheduledTask task) =>
         task is { IsWait: true, Active: true } && !pendingRuns.ContainsKey(task.Id) && !undelivered.ContainsKey(WaitKey.Of(task)) && !over.ContainsKey(WaitKey.Of(task));
 
-    /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known.</summary>
+    /// <summary>What is queued for a wait that is no more, or was set up again; or a note that it goes on, while its result is known. One not tried yet
+    /// is not: whether there is one could not be read at the start (#1118).</summary>
     bool Obsolete(PendingRun run)
     {
         if (run.Wait is not { } wait) return false;
         if (ScheduledTasks.Read(TasksDir, wait.Id) is not { } task) return !File.Exists(Path.Combine(TasksDir, wait.Id, ScheduledTasks.FileName));
-        return task.UpdatedAt != wait.Revision || run.About is not null && (pendingRuns.ContainsKey(wait.Id) || undelivered.ContainsKey(wait));
+        return task.UpdatedAt != wait.Revision || run.About is not null && (pendingRuns.ContainsKey(wait.Id) || undelivered.GetValueOrDefault(wait).Tries > 0);
     }
 
     /// <summary>Drops what is of no use any more (<see cref="Obsolete"/>) for <paramref name="run"/>'s thread; true when that was one of them.</summary>
