@@ -54,7 +54,7 @@ Two apps that get the same change but are released separately are two deliveries
 | Place | |
 |---|---|
 | `request_worker`, `open_thread`, `message_thread` of Claude, ChatGPT and Gemini threads | D1 to D8; one tool server for all of them (`threads.rs`) |
-| `wake_thread` | D8: it is `message_thread` with `wake: true` and carries a message |
+| `wake_thread` | D8: it is `message_thread` with `wake: true`, carries a message and takes the same parameters |
 | Broadcasts, the message box and the terminal, New session | Not applicable: the user himself |
 | Scheduled tasks, `new_chat` runs included | Not applicable: a plan that the user or the thread set up; the run is no worker and can open none |
 | The clients' own inner agents | Not applicable: they do short lookups by the delegation standard, and Reframe does not open them |

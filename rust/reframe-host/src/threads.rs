@@ -599,20 +599,17 @@ fn message_tool() -> Value {
     })
 }
 
+/// It takes what message_thread takes, but for `wake`.
 fn wake_tool() -> Value {
-    json!({
-        "name": "wake_thread",
-        "description": "The same as message_thread with wake: true (its older name): an ended thread is resumed to get \
-            the message.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {
-                "name": { "type": "string", "description": "The name of the thread to wake, as Reframe shows it." },
-                "message": { "type": "string", "description": "What it should do or know: stand-alone, as it does not know why you write." },
-            },
-            "required": ["name", "message"],
-        },
-    })
+    let mut tool = message_tool();
+    tool["name"] = json!("wake_thread");
+    tool["description"] = json!(
+        "The same as message_thread with wake: true (its older name): an ended thread is resumed to get the message."
+    );
+    if let Some(properties) = tool["inputSchema"]["properties"].as_object_mut() {
+        properties.remove("wake");
+    }
+    tool
 }
 
 fn read_tool() -> Value {

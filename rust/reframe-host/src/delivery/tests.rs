@@ -420,7 +420,18 @@ fn a_message_gives_a_worker_no_work_for_a_delivery_that_has_ended() {
         );
     }
     // A closing word, a worker from before, anyone else, and another thread's answer pass.
-    passes("message_thread", "First", json!({ "expect_report": false }));
+    let list = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
+    let list = crate::threads::answer(&list, Some(&profile.tasks("m1")), &mut |_| true).unwrap();
+    for tool in ["message_thread", "wake_thread"] {
+        // What the refusal recommends can be given (#1035), and leaves the worker where it was.
+        let tools = list["result"]["tools"].as_array().unwrap();
+        let schema = &tools.iter().find(|t| t["name"] == tool).unwrap()["inputSchema"];
+        assert_eq!(schema["properties"]["expect_report"]["type"], "boolean");
+        assert_eq!(schema["properties"].get("wake").is_some(), tool == "message_thread");
+        let posted = passes(tool, "First", json!({ "expect_report": false }));
+        assert!(posted["expect_report"] == false && posted.get("deliveryOf").is_none());
+    }
+    assert!(send("wake_thread", "First", json!({})).1);
     let posted = passes(
         "message_thread",
         "First",
