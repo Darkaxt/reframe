@@ -409,7 +409,7 @@ public class WaitsTests : IDisposable
     public void AWaitStaysWithTheThreadThatSetItUp() => WpfThread.Run(() =>
     {
         Save(Fields("w", "a"));
-        var task = Fields("t", "a");
+        var task = Fields("t", "a", "Look.");
         foreach (var key in new[] { "wait_for", "wait_what", "tell_after" }) task.Remove(key);
         Save(task);
         var shell = Shell(() => Ended);
