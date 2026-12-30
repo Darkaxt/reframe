@@ -155,9 +155,14 @@ public partial class MainWindow
             DiagCapture.Save(popup, root, dir, $"main-{name}");
             DiagCapture.Save(popup, toolbar, dir, $"topbar-{name}");
             toolbarLeft.Visibility = Visibility.Collapsed;
+            // Hidden, it tells no other size.
+            toolbarLeft.UpdateLayout();
+            ShowPauseCount();
             await DiagCapture.SettleAsync(Dispatcher, 200);
             DiagCapture.Save(popup, toolbar, dir, $"topbar-{name}-wide");
             toolbarLeft.Visibility = Visibility.Visible;
+            toolbarLeft.UpdateLayout();
+            ShowPauseCount();
             foreach (var id in all) await SaveRowAsync(popup, dir, $"sidebar-row-{name}-{StatusOf(id)}", LabelOf(id));
             // The other threads stand below the first one meanwhile, for the strip of threads at work.
             foreach (var id in all.Skip(1)) state.Sessions[id].OpenedBy = Idle;

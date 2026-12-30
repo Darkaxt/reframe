@@ -268,6 +268,8 @@ public class PausesTests
                     var texts = Texts();
                     Assert.Contains(pause!.Text, texts);
                     Assert.Contains("3 paused", texts);
+                    // Only paused threads: nothing to fold.
+                    Assert.DoesNotContain(WpfThread.All<Button>(view), b => AutomationProperties.GetName(b).StartsWith("3 paused", StringComparison.Ordinal));
                     ChatPicturesTests.Save(view, $"card-{pause.State}", 900, 900);
                 }
                 Continue()!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));

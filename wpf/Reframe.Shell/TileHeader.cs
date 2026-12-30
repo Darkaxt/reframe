@@ -109,7 +109,7 @@ public sealed class TileHeader : DockPanel
             var title = constraint.Width * 0.4;
             var staged = Stage.Visibility == Visibility.Visible;
             grip.Visibility = staged && constraint.Width < GripFrom ? Visibility.Collapsed : Visibility.Visible;
-            Pause.MaxWidth = Math.Max(72, constraint.Width * 0.3);
+            Pause.MaxWidth = Math.Max(72, constraint.Width * (staged ? 0.3 : 0.4));
             if (staged) Stage.FitTo(constraint.Width);
             if (staged || Pause.Visibility == Visibility.Visible)
             {

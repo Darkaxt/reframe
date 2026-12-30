@@ -244,6 +244,12 @@ sealed partial class ChatView
         threadRowRefs.Clear();
         runningRowRefs.Clear();
         threadsScroll = null;
+        if (list.Count == 0 && running.Count == 0)
+        {
+            // Only paused threads: a line with nothing to fold.
+            workingThreads.Child = Text(summary, "mutedBrush", "Text12");
+            return;
+        }
         var root = new StackPanel();
         var header = new Button
         {
