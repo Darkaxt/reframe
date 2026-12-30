@@ -1,5 +1,6 @@
 //! What survives a preparation or a command and what does not: retries, the status after a release, changed models and
-//! settings, resources that disappear, and a console session that was not set up yet (#1000, #1005–#1007, #1011).
+//! settings or instructions, resources that disappear, and a console session that was not set up yet (#1000,
+//! #1005–#1007, #1011, #1020, #1022).
 use super::*;
 use crate::resource_prepare::retry::RETRY;
 
@@ -87,10 +88,6 @@ fn only_the_failed_server_is_retried_on_its_connection_and_the_status_outlives_t
         );
         assert!(shown.contains("x:good/{id}") && !shown.contains("private server words"));
 
-        if console {
-            enter(&mut desk, "/mcp prepare").unwrap();
-            enter(&mut desk, "/mcp discard").unwrap();
-        }
         let asked = desk.ui.asked.len();
         let requests = (log(&desk, "good"), log(&desk, "bad"));
         enter(&mut desk, "/mcp status").unwrap();
@@ -104,6 +101,15 @@ fn only_the_failed_server_is_retried_on_its_connection_and_the_status_outlives_t
         assert_eq!(shown.matches("templates loaded (1)").count(), 2, "{shown}");
         assert_eq!(desk.ui.asked.len(), asked);
         assert_eq!((log(&desk, "good"), log(&desk, "bad")), requests);
+
+        // The next command neither reuses the connections nor the approval.
+        enter(&mut desk, "/mcp templates good").unwrap();
+        assert_eq!(desk.ui.asked[asked..], [SETUP, TEMPLATES], "{console}");
+        assert_eq!(
+            log(&desk, "good"),
+            ["start", "initialize", templates].repeat(2),
+            "{console}"
+        );
 
         // The same names with other settings are not the servers these results came from.
         change(&desk.config);
@@ -308,9 +314,12 @@ fn another_effort_or_model_ends_a_preparation_but_an_alias_of_the_same_does_not(
 
 #[test]
 fn completion_ends_with_the_approved_settings_or_instructions_and_starts_nothing() {
-    for case in ["settings", "instructions", "console"] {
+    let changes = ["settings", "CLAUDE.md", "AGENTS.md", "oversized", "removed"];
+    for (console, change_of) in changes.into_iter().flat_map(|change| [(false, change), (true, change)]) {
+        let case = format!("console {console}, {change_of}");
         let mut desk = Desk::new();
-        let mut session = (case == "console").then(|| desk.console());
+        desk.write("AGENTS.md", "approved");
+        let mut session = console.then(|| desk.console());
         match &mut session {
             Some(session) => desk.enter(session, "/mcp prepare").unwrap(),
             None => turn(&mut desk, "/mcp prepare").unwrap(),
@@ -320,10 +329,11 @@ fn completion_ends_with_the_approved_settings_or_instructions_and_starts_nothing
             None => desk.life.resource_suggestions("alph"),
         };
         assert_eq!(complete(&mut desk)["items"].as_array().unwrap().len(), 1, "{case}");
-        if case == "instructions" {
-            desk.write("CLAUDE.md", "changed");
-        } else {
-            change(&desk.config);
+        match change_of {
+            "settings" => change(&desk.config),
+            "oversized" => desk.write("AGENTS.md", &oversized()),
+            "removed" => fs::remove_file(desk.dir.path().join("AGENTS.md")).unwrap(),
+            file => desk.write(file, "changed"),
         }
         // The same call answers when a row is chosen.
         let found = complete(&mut desk);
@@ -340,6 +350,98 @@ fn completion_ends_with_the_approved_settings_or_instructions_and_starts_nothing
         });
         assert_eq!(desk.ui.asked, [SETUP, LIST], "{case}");
         assert_eq!(desk.requests(), ["initialize", "resources/list"], "{case}");
+    }
+}
+
+/// One byte more than the instructions of a workspace may have.
+fn oversized() -> String {
+    "x".repeat(1024 * 1024 + 1)
+}
+
+#[test]
+fn the_console_follows_changed_instructions_only_after_a_new_setup_approval() {
+    let mut desk = Desk::new();
+    desk.write("AGENTS.md", "first rules");
+    let mut session = desk.console();
+    desk.enter(&mut session, "/mcp prepare").unwrap();
+    desk.write("AGENTS.md", "second rules");
+    desk.ui.refuse_setup = true;
+    for prompt in ["hello @docs:x:a", "/mcp list", "/mcp prepare"] {
+        let asked = desk.ui.asked.len();
+        assert!(desk.enter(&mut session, prompt).is_err(), "{prompt}");
+        assert_eq!(desk.ui.asked[asked..], [SETUP], "{prompt}");
+        assert_eq!(desk.ui.last_state(), "none", "{prompt}");
+        assert!(session.extensions.connected(&session.cancel).is_empty(), "{prompt}");
+        assert!(session.system.contains("first rules") && !session.system.contains("second rules"));
+    }
+
+    // Nothing is asked for instructions that could not be used.
+    desk.ui.refuse_setup = false;
+    let asked = desk.ui.asked.len();
+    desk.write("AGENTS.md", &oversized());
+    for prompt in ["/mcp list", "/mcp prepare"] {
+        assert!(desk.enter(&mut session, prompt).is_err(), "{prompt}");
+    }
+    assert_eq!(desk.ui.asked.len(), asked);
+    assert_eq!(desk.requests(), ["initialize", "resources/list"]);
+
+    desk.write("AGENTS.md", "second rules");
+    desk.enter(&mut session, "/mcp prepare").unwrap();
+    assert_eq!(desk.ui.asked[asked..], [SETUP, LIST]);
+    assert_eq!(session.resource_suggestions("")["state"], "ready");
+    assert!(session.system.contains("second rules") && !session.system.contains("first rules"));
+
+    // A change while the listing waits for its approval ends the preparation it was meant for.
+    let file = desk.dir.path().join("AGENTS.md");
+    desk.ui.during = Box::new(move || fs::write(&file, "third rules").is_ok());
+    assert!(desk.enter(&mut session, "/mcp prepare").is_err());
+    assert_eq!(desk.ui.last_state(), "none");
+    assert!(session.extensions.connected(&session.cancel).is_empty());
+}
+
+#[test]
+fn servers_of_an_ordinary_console_setup_are_not_used_after_the_instructions_changed() {
+    let mut desk = Desk::new();
+    let mut session = desk.console();
+    desk.write("AGENTS.md", "changed");
+    let context = session.resource_mentions("see @docs:x:a", &mut desk.ui).unwrap();
+    assert!(
+        context.contains("instructions changed since they were approved"),
+        "{context}"
+    );
+    assert_eq!(desk.ui.asked, [SETUP]);
+    desk.enter(&mut session, "/mcp list").unwrap();
+    assert_eq!(desk.ui.asked, [SETUP, SETUP, LIST]);
+}
+
+#[test]
+fn every_direct_console_command_ends_its_servers_also_when_it_fails() {
+    for (prompt, refused, succeeds) in [
+        ("/mcp list", false, true),
+        ("/mcp read docs x:a", false, true),
+        ("/mcp list", true, false),
+        ("/mcp read docs x:a", true, false),
+        ("/mcp list missing", false, false),
+    ] {
+        let case = format!("{prompt}, refused {refused}");
+        let mut desk = Desk::new();
+        let mut session = desk.console();
+        desk.ui.answer = Box::new(move |_| !refused);
+        let result = desk.enter(&mut session, prompt);
+        assert_eq!(result.is_ok(), succeeds, "{case}: {result:?}");
+        assert!(session.extensions.connected(&session.cancel).is_empty(), "{case}");
+
+        let asked = desk.ui.asked.len();
+        desk.enter(&mut session, "/mcp status").unwrap();
+        let shown = desk.ui.shown.last().unwrap();
+        assert!(shown.contains("MCP servers are not running"), "{case}: {shown}");
+        if succeeds {
+            assert!(shown.contains("docs: disconnected; last known: "), "{case}: {shown}");
+        }
+        assert_eq!(desk.ui.asked.len(), asked, "{case}");
+        desk.ui.answer = Box::new(|_| true);
+        desk.enter(&mut session, "/mcp list").unwrap();
+        assert_eq!(desk.ui.asked[asked..], [SETUP, LIST], "{case}");
     }
 }
 

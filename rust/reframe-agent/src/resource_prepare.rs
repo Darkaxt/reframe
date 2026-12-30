@@ -126,8 +126,13 @@ impl Session {
         out
     }
 
-    /// Whether the settings on disk are still the ones that were approved for this session.
-    pub(crate) fn settings_current(&self) -> bool {
+    /// Whether the settings and the instruction files on disk are still those this session was approved with. The
+    /// approved instructions are the ones it loaded and sends, so a file that outgrew its limit counts as changed.
+    pub(crate) fn approval_current(&self) -> bool {
+        self.settings_current() && crate::system_prompt(&self.root).is_ok_and(|now| now == self.system)
+    }
+
+    fn settings_current(&self) -> bool {
         let Some((home, explicit, approved)) = &self.plugins.settings_origin else {
             return false;
         };
@@ -198,13 +203,13 @@ impl Session {
     }
 
     /// `kind` is `mcp_prepared`. `state` is `none`, `ready` or `changed`: the list is out of date, and a mention
-    /// needs a new approved listing. Releases a preparation that lost a server or whose settings or policy are no
-    /// longer the approved ones. Reads the settings, but starts nothing.
+    /// needs a new approved listing. Releases a preparation that lost a server or whose settings, policy or
+    /// instructions are no longer the approved ones. Reads those files, but starts nothing.
     pub(crate) fn preparation(&mut self) -> Value {
-        if self.resources.is_prepared() && !self.settings_current() {
+        if self.resources.is_prepared() && !self.approval_current() {
             self.release_prepared();
             return json!({"kind":"mcp_prepared","state":"none",
-                "text":"The settings changed. The preparation was released. /mcp prepare"});
+                "text":"Settings or instructions changed. The preparation was released. /mcp prepare"});
         }
         if self.preparation_lost() {
             self.release_prepared();
@@ -301,9 +306,9 @@ impl Session {
         Ok(found)
     }
 
-    /// Checked again after the approval of a read: settings, policy, an unchanged list and the exact row.
+    /// Checked again after the approval of a read: settings, policy, instructions, an unchanged list and the exact row.
     pub(crate) fn mention_current(&mut self, server: &str, uri: &str) -> bool {
-        self.settings_current()
+        self.approval_current()
             && self.mentionable(server)
             && self.listing_current()
             && self.listed(&[(server, uri)]).is_ok_and(|found| !found.is_empty())
@@ -313,8 +318,8 @@ impl Session {
     fn match_mentions(&mut self, wanted: Vec<Mention>, ui: &mut dyn Ui) -> Result<Vec<Match>, String> {
         let blocked = if self.history.plan.active {
             Some("MCP resources are unavailable in plan mode".to_owned())
-        } else if !self.settings_current() {
-            Some("settings changed since they were approved; use /mcp prepare".to_owned())
+        } else if !self.approval_current() {
+            Some("settings or instructions changed since they were approved; use /mcp prepare".to_owned())
         } else if !wanted.iter().any(|m| self.mentionable(&m.server)) || self.listing_current() {
             None
         } else {

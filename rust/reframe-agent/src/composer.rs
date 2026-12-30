@@ -298,7 +298,8 @@ impl Editor {
         let text = response["text"].as_str().map(str::trim).filter(|s| !s.is_empty());
         if state != "ready" {
             self.menu = None;
-            if state == "changed" || self.had_ready || text.is_some_and(|t| t.contains("disconnected")) {
+            let ended = |t: &str| t.contains("disconnected") || t.contains("released");
+            if state == "changed" || self.had_ready || text.is_some_and(ended) {
                 self.notice = text.map(sanitize_terminal);
             }
             if state == "none" {

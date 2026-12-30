@@ -17,7 +17,7 @@ const HELP: &str = "MCP resources:
   /mcp templates [server]  List URI templates
   /mcp read <server> <uri> Read one resource by its complete URI
 If a connected server fails during list or templates, you are asked whether to retry only that one, on the same connection and before the servers are released. Each retry needs the usual approval. Nothing is retried or restarted without asking.
-A preparation serves your next message or command, except /mcp status, /mcp help and /jobs, then it is released and its servers stop. It also ends when you change the model or effort, the settings or the instruction files. Using a server again needs your approval of the setup. Messages from tasks and other threads wait meanwhile and cannot use it.
+A preparation serves your next message or command, except /mcp status, /mcp help and /jobs, then it is released and its servers stop. It also ends when you change the model or effort, the settings or the instruction files. Without a preparation, list, templates and read start the servers and release them when they end. Using a server again needs your approval of the setup. Messages from tasks and other threads wait meanwhile and cannot use it.
 @server:uri in a message attaches the text of that resource after your approval. It must be in the current list. Use /mcp read for binary content.";
 
 #[derive(Debug, PartialEq, Eq)]

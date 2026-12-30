@@ -18,7 +18,7 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
 Interactive: /mcp [prepare [reconnect]|discard|status|list [SERVER]|templates [SERVER]|read SERVER URI|help], /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p and redirected input never approve tools or expand @ mentions.
-MCP resources: /mcp prepare then @ to complete listed resources for your next message; /mcp read SERVER URI for exact or binary reads; /mcp list SERVER or /mcp templates SERVER to retry a failed live server (/mcp prepare reconnect for a full reconnect); Read with the saved mcp-result:<id> token (also after --resume).";
+MCP resources: /mcp prepare then @ to complete listed resources for your next message; /mcp read SERVER URI for exact or binary reads; /mcp list [SERVER] or /mcp templates [SERVER] offers to retry a failed live server before it ends and releases the servers (/mcp prepare reconnect for a full reconnect); Read with the saved mcp-result:<id> token (also after --resume).";
 mod composer;
 mod interview;
 mod streamlined;

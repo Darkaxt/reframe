@@ -245,7 +245,7 @@ fn a_dropped_request_leaves_one_preparation_that_only_the_next_manual_message_us
 
 #[test]
 fn nothing_is_held_after_a_refusal_a_cancellation_or_a_change_during_the_approval() {
-    for case in ["refused", "cancelled", "changed"] {
+    for case in ["refused", "cancelled", "changed", "instructions"] {
         let mut desk = Desk::new();
         let request = Arc::<AtomicBool>::default();
         let (flag, config) = (request.clone(), desk.config.clone());
@@ -253,6 +253,7 @@ fn nothing_is_held_after_a_refusal_a_cancellation_or_a_change_during_the_approva
             match case {
                 "cancelled" => flag.store(true, Ordering::Release),
                 "changed" => change(&config),
+                "instructions" => fs::write(config.with_file_name("AGENTS.md"), "changed").unwrap(),
                 _ => return false,
             }
             true
