@@ -47,7 +47,7 @@ Two apps that get the same change but are released separately are two deliveries
   worker belongs to that one from then on. While its delivery is open, a `delivers` that names another one is checked by D2 like a new worker. Messages to
   anyone else, and all answers, pass as today.
 - **D9** Service threads are owners like managers, each for itself: a manager's open delivery does not limit its service threads, nor theirs it.
-- **D10** Workers opened before this version have no delivery. They work on, and messages to them pass. They open none.
+- **D10** Workers opened before this version have no delivery. They work on, and messages to them pass, without the wait of D3. They open none.
 - **D11** A record that cannot be read or written refuses nothing: the request goes on and its answer says that the delivery was not recorded.
   Whether it can be written is looked at before a request is refused by it. If writing it fails after that, the thread that asked is told.
   One damaged line does not lose the others.

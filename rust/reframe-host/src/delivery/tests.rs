@@ -501,8 +501,26 @@ fn a_request_waits_for_the_one_before_it() {
     );
     profile.open("s1", "C");
     profile.threads(json!([
+        { "id": "w0", "name": "Before", "parent": "m1", "role": "worker", "status": "idle" },
         { "id": "w1", "name": "First", "parent": "m1", "role": "worker", "status": "idle", "delivers": "A" },
+        { "id": "w2", "name": "Both", "parent": "m1", "role": "worker", "status": "idle" },
+        { "id": "w3", "name": "Both", "parent": "m1", "role": "worker", "status": "idle", "delivers": "A" },
     ]));
+    // Nor does a worker from before there were deliveries (#1046); one that has a delivery does, also among several.
+    for tool in ["message_thread", "wake_thread"] {
+        let send = |name: &str| profile.call("m1", tool, json!({ "name": name, "message": "Go on" }));
+        let (text, error, posted) = send("Before");
+        assert!(!error && posted.len() == 1, "{text}");
+        for name in ["First", "Both"] {
+            let begun = Instant::now();
+            let (text, error, posted) = send(name);
+            assert!(
+                error && posted.is_empty() && text.contains("Ask again in a moment"),
+                "{text}"
+            );
+            assert!(begun.elapsed() >= PATIENCE);
+        }
+    }
     let message = |more: Value| {
         let mut arguments = json!({ "name": "First", "message": "Go on" });
         for (key, value) in more.as_object().unwrap() {

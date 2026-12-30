@@ -484,10 +484,16 @@ fn check_message(tasks: &Tasks, arguments: &Value, now_ms: i64, issue: ReadIssue
     if workers.is_empty() {
         return as_before("they are for a message to your own worker");
     }
-    let book = settled_book(profile, owner).map_err(|text| format!("Not sent. {text}"))?;
+    // One opened before there were deliveries has none, and works on. No change on its way gives it one (it is left out
+    // below), so a message to only such ones waits for nothing.
     let empty = Book::default();
+    let now = Book::open(profile, owner);
+    let known = now.as_ref().unwrap_or(&empty);
+    if workers.iter().all(|thread| delivery_of(thread, known).is_none()) {
+        return as_before("this worker was opened before there were deliveries");
+    }
+    let book = settled_book(profile, owner).map_err(|text| format!("Not sent. {text}"))?;
     let known = book.as_ref().unwrap_or(&empty);
-    // One opened before there were deliveries has none, and works on.
     let workers: Vec<(&Value, String)> = workers
         .into_iter()
         .filter_map(|thread| Some((thread, delivery_of(thread, known)?.to_owned())))
