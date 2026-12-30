@@ -9,7 +9,7 @@ public class PendingRunTests
     static readonly DateTimeOffset Now = new(2026, 12, 29, 20, 0, 0, TimeSpan.Zero);
 
     static ScheduledTask Task(string id = "nightly", string target = "a", string prompt = "Look at the builds.", string kind = "heartbeat", long made = 0) =>
-        new(id, kind, "Nightly", prompt, "ACTIVE", "FREQ=DAILY", target, "important", made, made,new Dictionary<string, object>());
+        new(id, kind, "Nightly", prompt, "ACTIVE", "FREQ=DAILY", target, "important", made, made, new Dictionary<string, object>());
 
     static HeldMessage Message(string text, int minutes, bool goesOn = false, bool theirs = false) =>
         new("a", "Worker", "", "Reframe", text, Now.AddMinutes(minutes).ToUnixTimeMilliseconds(), GoesOn: goesOn, Theirs: theirs);

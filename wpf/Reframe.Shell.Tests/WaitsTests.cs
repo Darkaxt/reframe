@@ -485,7 +485,7 @@ public class WaitsTests : IDisposable
     });
 
     [Fact]
-    public void ANoteThatItGoesOnIsDroppedWithItsWait()=> WpfThread.Run(() =>
+    public void ANoteThatItGoesOnIsDroppedWithItsWait() => WpfThread.Run(() =>
     {
         const string Other = "from another thread";
         foreach (var end in new[] { "stopped", "set again", "ended", "stopped after a restart" })
@@ -782,7 +782,7 @@ public class WaitsTests : IDisposable
     });
 
     [Fact]
-    public void AWorkerThatWaitsTakesAPlace()=> WpfThread.Run(() =>
+    public void AWorkerThatWaitsTakesAPlace() => WpfThread.Run(() =>
     {
         var shell = Shell();
         shell.Fixture!.Statuses["a2"] = "busy";
