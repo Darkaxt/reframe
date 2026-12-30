@@ -12,6 +12,7 @@ sealed partial class ShellController
     void KeepPendingMessages()
     {
         var kept = 0;
+        KeepCarriedWakeups();
         foreach (var run in pendingRuns.Values.ToList())
             if (KeepSafely(run)) kept++;
         foreach (var message in directSends.Stop(AsKept))
@@ -35,6 +36,18 @@ sealed partial class ShellController
         if (kept == 0) return;
         SaveHeld();
         TaskLog($"wake: {kept} undelivered message(s) and run(s) kept for the next start");
+    }
+
+    void KeepCarriedWakeups()
+    {
+        try
+        {
+            CarriedWakeups.Save(CarriedFile, carriedWakeups);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            TaskLog($"the wake-ups of threads whose client was started anew were not kept: {e.Message}");
+        }
     }
 
     /// <summary>A run as the shell stops: a message is held (with its first time), also one that is looked for; the items of a watch's wake, which were

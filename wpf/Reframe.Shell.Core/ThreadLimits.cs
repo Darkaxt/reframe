@@ -34,6 +34,9 @@ public static class ThreadLimits
         return null;
     }
 
+    /// <summary>For the thread that asked for it: its new thread is not there.</summary>
+    public static string NotOpened(bool worker, string? name, string why) => $"[Reframe: {(worker ? "request_worker" : "open_thread")}: \"{name}\" was not opened: {why}.]";
+
     /// <summary>Why <paramref name="parentId"/> may not have another worker now (request_worker), or null: at most
     /// <see cref="MaxWorkers"/> of those listed under it work at a time, with <paramref name="starting"/> (ids) still being
     /// opened, each counted once also when it runs already. One that has stopped and waits for review does not count.</summary>

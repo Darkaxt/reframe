@@ -41,7 +41,9 @@ sealed partial class ShellController
     /// <summary>What each client executable is, for the tile header (by path).</summary>
     readonly Dictionary<string, (string Text, string Tooltip)> clientLabels = new(StringComparer.OrdinalIgnoreCase);
     /// <summary>Wake-ups of moved threads, delivered by Reframe at their time (the old client took them with it).</summary>
-    readonly Dictionary<string, Wakeup> carriedWakeups = [];
+    Dictionary<string, Wakeup> carriedWakeups => carried ??= CarriedWakeups.Load(CarriedFile);
+    Dictionary<string, Wakeup>? carried;
+    static string CarriedFile => Path.Combine(App.ProfileDir, CarriedWakeups.FileName);
     readonly HashSet<string> deliveringWakeups = [];
     bool clientGcDue;
     bool clientGcRunning;
@@ -307,6 +309,8 @@ sealed partial class ShellController
         try
         {
             var last = await System.Threading.Tasks.Task.Run(() => FindTranscript(claudeSessionId) is { } file ? Wakeups.LastEntryAt(file) : null);
+            // Kept for the next start with the others.
+            if (Quitting) return;
             carriedWakeups.Remove(id);
             if (last is { } at && at >= wake.At - TimeSpan.FromSeconds(5))
             {

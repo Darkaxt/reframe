@@ -60,6 +60,39 @@ sealed partial class ShellController
 
     readonly DirectSends directSends = new();
 
+    /// <summary>The one owner of a text for a thread from here on, whatever is waited for before it is written: whoever takes it ends it, or passes it
+    /// on to <see cref="TypeInAsync"/> (#1018). Null for a thread that is not there.</summary>
+    /// <param name="kept">Told when the text becomes a message of the thread's queue, or of the next start.</param>
+    DirectSend? Direct(string sessionId, string text, bool theirs = false, Action? kept = null)
+    {
+        if (!State.Sessions.TryGetValue(sessionId, out var record)) return null;
+        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
+        return directSends.Begin(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", text, now, KeptSince: now, Theirs: theirs), kept);
+    }
+
+    /// <summary>Its end, once: it goes in its thread's queue when it has to wait or to be looked for.</summary>
+    void EndDirect(DirectSend? send, Typed typed)
+    {
+        if (send is not null && directSends.End(send, typed == Typed.Held, typed == Typed.Unsure) is { } waits)
+            TaskLog($"{WakeRun(waits, resume: false).Task.Id}: a notice of {waits.Text.Length} characters for {waits.TargetId} waits in its queue");
+    }
+
+    /// <summary>Types a text in after something else that it has to follow; a stop of Reframe meanwhile keeps it.</summary>
+    async Task TypeAfterAsync(string sessionId, string text, Func<Task> before)
+    {
+        var send = Direct(sessionId, text);
+        try
+        {
+            await before();
+        }
+        catch
+        {
+            EndDirect(send, Typed.Held);
+            throw;
+        }
+        await TypeInAsync(sessionId, text, send: send);
+    }
+
     /// <summary><see cref="TypeIntoAsync"/>, telling a message held back by a pause from one typed in. A text that needs a proof and that the caller does
     /// not keep has a record of its own from here on (<see cref="DirectSends"/>): when it has to wait or to be looked for it goes in the thread's queue,
     /// once and only here, and a stop of Reframe keeps it (#1018). Every text for a paused thread waits (<see cref="SendCheck.HeldByPause"/>), also one
@@ -71,13 +104,15 @@ sealed partial class ShellController
     /// <param name="wanted">Whether it is still to be sent, asked right before the paste and each Enter (<see cref="SendCheck"/>): the run, its task or
     /// whatever it is for can be gone by then.</param>
     /// <param name="writing">Told right before it is written, with its record.</param>
+    /// <param name="send">Its owner, for a text that has one already (<see cref="Direct"/>).</param>
     async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, IDisposable? taken = null, bool requeue = true,
-        bool continues = false, bool pauses = false, Func<bool>? ready = null, Action<UnsureDelivery>? writing = null, bool theirs = false, Func<bool>? wanted = null, Action? kept = null)
+        bool continues = false, bool pauses = false, Func<bool>? ready = null, Action<UnsureDelivery>? writing = null, bool theirs = false, Func<bool>? wanted = null, Action? kept = null, DirectSend? send = null)
     {
-        if (!requeue || !new SentText(text).NeedsProof || !State.Sessions.TryGetValue(sessionId, out var record))
+        if (!requeue || !new SentText(text).NeedsProof || (send ??= Direct(sessionId, text, theirs, kept)) is null)
+        {
+            EndDirect(send, Typed.No);
             return await WriteInAsync(sessionId, text, interrupt, taken, requeue, continues || pauses, ready, writing, theirs, wanted);
-        var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-        var send = directSends.Begin(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", text, now, KeptSince: now, Theirs: theirs), kept);
+        }
         var typed = Typed.No;
         try
         {
@@ -89,8 +124,7 @@ sealed partial class ShellController
         }
         finally
         {
-            if (directSends.End(send, typed == Typed.Held, typed == Typed.Unsure) is { } waits)
-                TaskLog($"{WakeRun(waits, resume: false).Task.Id}: a notice of {text.Length} characters for {sessionId} waits in its queue");
+            EndDirect(send, typed);
         }
         return typed;
     }

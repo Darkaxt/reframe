@@ -160,6 +160,23 @@ sealed partial class ShellController
     async Task<Typed> BroadcastToAsync(string kind, string text, Broadcast.Target target)
     {
         var id = target.SessionId;
+        // It is kept from here on, as its prompt may have to be looked at first (#1018). Not the pause request, which is no use later.
+        var send = kind == Broadcast.Pause ? null : Direct(id, text, theirs: kind == Broadcast.Custom);
+        var typed = Runs(id) ? Typed.Held : Typed.No;
+        try
+        {
+            return typed = await BroadcastToAsync(kind, text, target, send);
+        }
+        finally
+        {
+            // Unless the typing has ended it.
+            EndDirect(send, typed);
+        }
+    }
+
+    async Task<Typed> BroadcastToAsync(string kind, string text, Broadcast.Target target, DirectSend? send)
+    {
+        var id = target.SessionId;
         // The user's own words: a scheduled run's thread is theirs from now on.
         void Mine()
         {
@@ -178,7 +195,7 @@ sealed partial class ShellController
             {
                 // A pause request that may not have arrived is no use later either. Anything else that has to wait is in the thread's queue by now.
                 var typed = await TypeInAsync(id, text, target.Interrupt, taken: hold, requeue: kind != Broadcast.Pause, pauses: kind == Broadcast.Pause, theirs: kind == Broadcast.Custom,
-                    writing: _ => Mine(), ready: () => Broadcast.Takes(StatusOf(id)), wanted: () => kind != Broadcast.Pause || Paused(id));
+                    writing: _ => Mine(), ready: () => Broadcast.Takes(StatusOf(id)), wanted: () => kind != Broadcast.Pause || Paused(id), send: send);
                 if (typed == Typed.Held) Mine();
                 return typed;
             }
@@ -188,9 +205,9 @@ sealed partial class ShellController
             if (target.Interrupt && Paused(id) && StatusOf(id) == "busy") await InterruptAsync(id);
             return Typed.Held;
         }
-        if (!Runs(id) || !State.Sessions.TryGetValue(id, out var record)) return Typed.No;
+        if (!Runs(id) || !State.Sessions.ContainsKey(id)) return Typed.No;
         Mine();
-        QueueNotice(record, text, why == InputGuard.Blocked.Unsent ? "a broadcast; the user is writing in its thread" : "a broadcast; its thread takes nothing now", theirs: kind == Broadcast.Custom);
+        TaskLog($"broadcast: {id}: {(why == InputGuard.Blocked.Unsent ? "the user is writing in its thread" : "its thread takes nothing now")}");
         return Typed.Held;
     }
 

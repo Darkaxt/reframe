@@ -63,6 +63,53 @@ public class DirectSendsTests
         Assert.Equal(Brief, Assert.Single(sends.Stop(AsIs)));
     }
 
+    /// <summary>A broadcast, or what follows something else, is accepted, and the prompt is still looked at when Reframe stops (#1018). What goes on
+    /// afterwards has the same owner and adds nothing, whether the look has let it or not.</summary>
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, true)]
+    [InlineData(false, false)]
+    public async Task A_stop_while_the_prompt_is_looked_at_keeps_it_once(bool waits, bool unsure)
+    {
+        var sends = new DirectSends();
+        var look = new TaskCompletionSource();
+        async Task<HeldMessage?> GoesOnAsync()
+        {
+            var send = sends.Begin(Brief with { Theirs = true });
+            await look.Task;
+            send.Record = Pasted;
+            return sends.End(send, waits, unsure);
+        }
+        var late = GoesOnAsync();
+        Assert.Equal(Brief with { Theirs = true }, Assert.Single(sends.Stop(AsIs)));
+        look.SetResult();
+        Assert.Null(await late);
+        Assert.Empty(sends.Stop(AsIs));
+    }
+
+    /// <summary>The wake-ups that Reframe gives instead of the thread's client.</summary>
+    [Fact]
+    public void A_carried_wake_up_is_kept_over_a_stop()
+    {
+        var folder = Directory.CreateTempSubdirectory("reframe-wakeups-").FullName;
+        try
+        {
+            var file = Path.Combine(folder, CarriedWakeups.FileName);
+            Assert.Empty(CarriedWakeups.Load(file));
+            var all = new Dictionary<string, Wakeup> { ["a"] = new(Now, "a build", "Look at the build.") };
+            CarriedWakeups.Save(file, all);
+            Assert.Equal(all, CarriedWakeups.Load(file));
+            CarriedWakeups.Save(file, new Dictionary<string, Wakeup>());
+            Assert.Empty(CarriedWakeups.Load(file));
+            CarriedWakeups.Save(file, new Dictionary<string, Wakeup>());
+            Assert.Empty(Directory.GetFiles(folder));
+        }
+        finally
+        {
+            Directory.Delete(folder, true);
+        }
+    }
+
     /// <summary>The user's keys are not known to the next start: they end the record as it is kept.</summary>
     [Fact]
     public void A_stop_asks_what_of_the_record_still_holds()

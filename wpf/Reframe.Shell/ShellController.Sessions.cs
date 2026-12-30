@@ -336,6 +336,27 @@ sealed partial class ShellController
     async Task OpenThreadAsync(JsonObject hook, SessionRecord opener, NewSessionRequest request, string? sessionId = null)
     {
         var openerId = opener.Id;
+        // The prompt is only here until its thread is there: a stop of Reframe before that is told to who asked for it (#1018).
+        var lost = Direct(openerId, ThreadLimits.NotOpened(request.Role == "worker", request.Name, "Reframe stopped before it was started. Ask for it again if it is still needed"));
+        try
+        {
+            await OpenThreadAsync(hook, opener, request, sessionId, () =>
+            {
+                if (Quitting) return false;
+                EndDirect(lost, Typed.Yes);
+                return true;
+            });
+        }
+        finally
+        {
+            if (!Quitting) EndDirect(lost, Typed.Yes);
+        }
+    }
+
+    /// <param name="commit">Asked right before the thread is made and started: false, and it is not.</param>
+    async Task OpenThreadAsync(JsonObject hook, SessionRecord opener, NewSessionRequest request, string? sessionId, Func<bool> commit)
+    {
+        var openerId = opener.Id;
         var window = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, openerId)) ?? State.Windows.FirstOrDefault();
         if (window is null) return;
         // Another folder only when the new thread's client already trusts it (a thread of that client works or worked
@@ -357,7 +378,7 @@ sealed partial class ShellController
         }
         try
         {
-            var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, sessionId: sessionId);
+            var (error, _) = await CreateSessionAsync(window.Id, request, _ => false, quiet: true, commit: commit, sessionId: sessionId);
             System.Diagnostics.Trace.WriteLine(error is null
                 ? $"threads: opened \"{request.Name}\" ({request.Provider}) for {openerId}"
                 : $"threads: \"{request.Name}\" for {openerId} could not open: {error}");

@@ -35,9 +35,11 @@ sealed partial class ShellController
                 foreach (var set in new[] { defaults?.Chatgpt, defaults?.Anthropic })
                     if (set is not null && set.Model == bad) set.Model = better;
                 Saved();
-                await TypeIntoAsync(record.Id, "/model " + better);
-                await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(2));
-                await TypeIntoAsync(record.Id, task);
+                await TypeAfterAsync(record.Id, task, async () =>
+                {
+                    await TypeIntoAsync(record.Id, "/model " + better);
+                    await System.Threading.Tasks.Task.Delay(TimeSpan.FromSeconds(2));
+                });
                 if (State.Sessions.ContainsKey(openerId)) await TypeIntoAsync(openerId, OpenedThreadCheck.Recovered(name, bad, better));
                 return;
             }
