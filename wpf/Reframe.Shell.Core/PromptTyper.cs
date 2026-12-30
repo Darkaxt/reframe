@@ -65,12 +65,16 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
     void Observe(ClientScreen.Look now)
     {
         if (Sent is not { Own: true } sent) return;
-        if (sent.Text.StandsIn(now)) whole = true;
-        else if (whole) Note(sent.Seen(now));
+        // The next image is in: from here on the set with it is what has to stand there.
+        if (adding && new SentText("", sent.Text.Images + 1) is var set && set.StandsIn(now)) (Sent, adding, whole) = (sent with { Text = set }, false, true);
+        else if (sent.Text.StandsIn(now)) whole = true;
+        else if (whole && !adding || sent.Begun) Note(sent.Seen(now));
+        // Not all of it was seen yet, but the images before it were.
+        else if (now.At == Standing.Prompt && !sent.Text.ImagesIn(now)) Note(sent with { Own = false });
     }
 
     /// <summary>What an earlier send left, by its record. One that got its Enter was seen there whole.</summary>
-    void Adopt(UnsureDelivery left) => (Sent, whole) = (left, left.Entered || left.Begun);
+    void Adopt(UnsureDelivery left) => (Sent, whole, adding) = (left, left.Entered || left.Begun, false);
 
     /// <summary>The menu stands there.</summary>
     bool menu;
@@ -96,7 +100,7 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
 
     Task<ClientScreen.Look?> LookAsync(SentText text) => LookAsync(text.IsCommand ? text.Text : null);
 
-    static bool Holds(ClientScreen.Look now, int images) => now.At == Standing.Prompt && (images == 0 ? now.Text.Length == 0 : new SentText("", images).StandsIn(now));
+    bool Holds(ClientScreen.Look now, int images) => images == 0 ? now is { At: Standing.Prompt, Text.Length: 0 } : Stands(new SentText("", images), now);
 
     /// <summary>Whether <paramref name="next"/> may go in now: null, or why not. A look, whose menu of a limit is noted, and then the one question,
     /// as a closed menu does not end the limit (#941).</summary>
@@ -170,7 +174,8 @@ public sealed partial class PromptTyper(Func<string, Task> write, Func<Task<(str
         Refused = check.Ask(text);
         // The images that were seen there are Reframe's all the same.
         Sent = new(Refused is null ? text : new SentText("", text.Images), DateTimeOffset.Now, process(), Entered: false, Own: Refused is null || text.Images > 0);
-        whole = Refused is not null;
+        // The images alone were seen already.
+        (adding, whole) = (false, Refused is not null || text.Text.Length == 0);
         if (Refused is not null) return Refused;
         writing?.Invoke(Sent);
         if (text.Text.Length > 0) await write(PasteText.Prepare(text.Text.Replace(Escape, "") + (Mentions().IsMatch(text.Text) ? " " : ""), true));

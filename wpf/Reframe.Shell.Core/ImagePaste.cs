@@ -35,16 +35,16 @@ public static class ImageFile
 /// <summary>
 /// Puts images into a session's empty prompt, each as a paste of its own, and makes sure of each on the thread's screen: Claude
 /// Code writes "[Image #n]" for one it took, and leaves the path standing for one it did not. Nothing is sent from here. When
-/// one is not taken, what was written is taken out again; the prompt was seen empty before, so none of that is the user's (their
-/// keys wait meanwhile, <see cref="InputGuard"/>).
+/// one is not taken, what was written is taken out again, by the record that the message's typer has of it from the first image to the text (#927).
 /// </summary>
-/// <param name="write">Writes into the session.</param>
-/// <param name="look">The session's screen as it is now; null when it cannot be read.</param>
+/// <param name="typer">The typer of the message that the images belong to.</param>
 /// <param name="output">Ends when the session writes something, or after a moment.</param>
 /// <param name="stop">Why nothing more may be written now, or null: asked right before each image, after the last look (<see cref="SendCheck"/>).</param>
 /// <param name="ready">Whether the message may still go in now that so many images are there (<see cref="PromptTyper.ReadyAsync"/>): null, or why not.</param>
-public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data, int Rows)?>> look, Func<Task> output, Func<string?> stop, Func<int, Task<string?>> ready)
+public sealed class ImagePaste(PromptTyper typer, Func<Task> output, Func<string?> stop, Func<int, Task<string?>> ready)
 {
+    const string Changed = "The session's prompt changed while the images were added.";
+
     /// <summary>How long one image may take, and how long other text than a mark has to stand to count as the answer.</summary>
     public TimeSpan Patience { get; init; } = TimeSpan.FromSeconds(45);
     public TimeSpan Settled { get; init; } = TimeSpan.FromSeconds(2);
@@ -52,39 +52,28 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
     /// <summary>Why the images are not all in, or null when they are. <paramref name="Left"/>: something written may still stand in the prompt.</summary>
     public readonly record struct Outcome(string? Error, bool Left = false);
 
-    // The client has not answered the last image yet: a large one takes seconds, and the prompt looks empty until its mark is there.
+    // The client has not answered the last image yet: a large one takes seconds, and the prompt looks as before until its mark is there.
     bool open;
-
-    const string ClearLine = "\u0015";
 
     /// <param name="images">Each image's name, for what is said of it, and its path as it is typed.</param>
     public async Task<Outcome> PutInAsync(IReadOnlyList<(string Name, string Typed)> images)
     {
         if (stop() is { } early) return new(early);
-        if (!await EmptyAsync()) return new("The session's prompt could not be seen empty, and images are only put in an empty one. Look in its terminal, then try again.");
+        if (await typer.SeeAsync() is not { At: Standing.Prompt, Text.Length: 0, Stashed: false })
+            return new("The session's prompt could not be seen empty, and images are only put in an empty one. Look in its terminal, then try again.");
         for (var n = 0; n < images.Count; n++)
         {
             // The one before was seen: something can have come up since (#928).
-            var before = n > 0 ? await LookAsync() : null;
-            if (n > 0 && (before is not { } now || !new SentText("", n).StandsIn(now)))
-            {
-                const string Changed = "The session's prompt changed while the images were added.";
-                // Seen without them, what stands there later is not known to be Reframe's (#927).
-                return before is { At: Standing.Prompt or Standing.Cropped } ? new Outcome(Changed, Left: before is not { At: Standing.Prompt, Text.Length: 0 }) : await UndoAsync(Changed, images, n);
-            }
-            if (stop() is { } why) return await UndoAsync(why, images, n);
+            if (n > 0 && !await typer.HoldsAsync(new SentText("", n))) return await UndoAsync(Changed, n);
+            if (stop() is { } why) return await UndoAsync(why, n);
             open = true;
-            await write(PasteText.Prepare(images[n].Typed, true));
-            if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", images, n + 1);
+            await typer.AddImageAsync(images[n].Typed, n);
+            if (await TakenAsync(n + 1) is { } not) return await UndoAsync(not.Length > 0 ? not : $"{images[n].Name} was not taken as an image by the session.", n + 1);
             // The limit can be reached meanwhile (#941).
-            if (await ready(n + 1) is { } no) return await UndoAsync(no, images, n + 1);
+            if (await ready(n + 1) is { } no) return await UndoAsync(no, n + 1);
         }
         return default;
     }
-
-    async Task<ClientScreen.Look?> LookAsync() => await look() is var (data, rows) ? ClientScreen.Of(data, rows) : null;
-
-    async Task<bool> EmptyAsync() => await LookAsync() is { At: Standing.Prompt, Text.Length: 0, Stashed: false };
 
     /// <summary>Null once the prompt holds so many images and nothing else; "" when this one did not become one; else what stopped it.</summary>
     async Task<string?> TakenAsync(int count)
@@ -95,22 +84,22 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         {
             if (stop() is { } why) return why;
             var next = output();
-            var now = await LookAsync();
-            if (now is { At: Standing.LimitMenu })
+            var now = await typer.SeeAsync();
+            if (typer.HasImages(count))
             {
-                if (await ready(count) is { } no) return no;
                 open = false;
                 return null;
             }
+            if (typer.Lost) return Changed;
+            if (now is { At: Standing.LimitMenu })
+            {
+                var no = await ready(count);
+                open = !typer.HasImages(count);
+                return no;
+            }
             if (now is { At: Standing.Prompt, Text: var text })
             {
-                var (marks, more) = ImageMarks.In(text);
-                if (marks == count && !more)
-                {
-                    open = false;
-                    return null;
-                }
-                if (!more) other = ("", default);
+                if (!ImageMarks.In(text).Other) other = ("", default);
                 else if (other.Text != text) other = (text, DateTime.UtcNow);
                 else if (DateTime.UtcNow - other.Since > Settled)
                 {
@@ -123,26 +112,12 @@ public sealed class ImagePaste(Func<string, Task> write, Func<Task<(string Data,
         return "";
     }
 
-    /// <summary>Takes out what was written, and nothing else: Ctrl+U empties the cursor's row, and once more joins it to the one before. What was
-    /// not answered may still come.</summary>
-    async Task<Outcome> UndoAsync(string error, IReadOnlyList<(string Name, string Typed)> images, int written)
+    async Task<Outcome> UndoAsync(string error, int written)
     {
         if (written == 0) return new(error);
-        // What can stand there of it: the marks of the images so far, or behind them the path of one that was not taken. It is begun only on all of
-        // one of these, and gone on with on what is left of it (#927).
-        SentText[] ours = [.. Enumerable.Range(1, written).Select(n => new SentText("", n)), .. Enumerable.Range(0, written).Select(n => new SentText(images[n].Typed, n))];
-        var begun = false;
-        for (var tries = 0; tries < 8 + 2 * written; tries++)
-        {
-            // A question on the screen would get the key; a text that is not ours stays.
-            if (await LookAsync() is not { At: Standing.Prompt } now) break;
-            if (now.Text.Length == 0) return new(error, open);
-            if (!ours.Any(o => o.StandsIn(now) || begun && o.RestIn(now))) break;
-            begun = true;
-            var next = output();
-            await write(ClearLine);
-            await next;
-        }
-        return new(error, open || !await EmptyAsync());
+        // Its mark can have come since the last look.
+        await typer.SeeAsync();
+        if (typer.HasImages(written)) open = false;
+        return new(error, !await typer.TakeImagesOutAsync() || open);
     }
 }

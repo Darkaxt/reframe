@@ -62,6 +62,9 @@ public sealed partial record SentText(string Text, int Images = 0)
         return look.At == Standing.Prompt && whole.Length > 0 && (shown == whole || Collapsed(shown, look.Text));
     }
 
+    /// <summary>Whether the prompt begins with its images, whatever stands behind them.</summary>
+    public bool ImagesIn(ClientScreen.Look look) => Images == 0 || Key(look.Text).StartsWith(new string(Picture, Images), StringComparison.Ordinal);
+
     /// <summary>Whether what stands in the prompt can be the rest of it while it is cleared, which takes the end first. That says nothing before
     /// Reframe has begun to clear it: a shorter text can be anyone's (<see cref="UnsureDelivery.Holds"/>).</summary>
     public bool RestIn(ClientScreen.Look look)

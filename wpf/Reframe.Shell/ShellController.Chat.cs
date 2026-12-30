@@ -195,7 +195,7 @@ sealed partial class ShellController
                 if (images.Count > 0)
                 {
                     left = true;
-                    (var refused, left) = await PutImagesAsync(sessionId, view, images, n => NotNowForChatAsync(sessionId, text, typer, n),
+                    (var refused, left) = await PutImagesAsync(sessionId, view, images, typer, n => NotNowForChatAsync(sessionId, text, typer, n),
                         () => typer.MayGo(new SentText(text, images.Count)) is { } not ? $"It was not sent, as {not.Why}." : null);
                     if (refused is not null) return (SendOutcome.NotWritten, refused + (left ? Partly : ""));
                     // From here on its prompt holds the images.

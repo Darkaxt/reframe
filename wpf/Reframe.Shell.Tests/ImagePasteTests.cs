@@ -68,9 +68,20 @@ public sealed class ImagePasteTests : IDisposable
             return Task.FromResult<(string, int)?>(("before\r\n" + prompt, 40));
         }
 
-        public ImagePaste Paste => new(Write, Look, async () => await Task.Yield(), () => Stopped, Ready) { Patience = TimeSpan.FromSeconds(Stuck || Slow > 1000 ? 0.2 : 20), Settled = TimeSpan.Zero };
+        PromptTyper? typer;
+        /// <summary>One for the images and the text.</summary>
+        public PromptTyper Typer => typer ??= TyperOf();
 
-        public Task<ImagePaste.Outcome> Put(params string[] paths) => Paste.PutInAsync([.. paths.Select(p => (p, p))]);
+        public PromptTyper TyperOf(Func<string, Task>? write = null, Func<Task<(string Data, int Rows)?>>? look = null, Action<DateTimeOffset?>? limit = null, SendCheck? check = null) =>
+            typer = new(write ?? Write, look ?? (async () => await Look()), async () => await Task.Yield(), gemini: false, limit ?? (_ => { }), check ?? new SendCheck(() => null, () => null, () => null), () => 7)
+                { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1), Closing = TimeSpan.FromSeconds(0.05) };
+
+        /// <summary>As the chat asks before a message goes on.</summary>
+        public Func<int, Task<string?>> AsksTyper => async n => (await Typer.ReadyAsync(new SentText("", n), n))?.Why;
+
+        public Task<ImagePaste.Outcome> Put(params string[] paths) =>
+            new ImagePaste(Typer, async () => await Task.Yield(), () => Stopped, Ready) { Patience = TimeSpan.FromSeconds(Stuck || Slow > 1000 || MenuAfter < 100 ? 0.2 : 20), Settled = TimeSpan.Zero }
+                .PutInAsync([.. paths.Select(p => (p, p))]);
     }
 
     [Fact]
@@ -111,10 +122,8 @@ public sealed class ImagePasteTests : IDisposable
     {
         var prompt = new Prompt { LimitAfter = after };
         DateTimeOffset? limit = null;
-        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => limit = DateTimeOffset.Now.AddHours(1), new SendCheck(() => limit, () => null, () => null), () => 7)
-            { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1), Closing = TimeSpan.FromSeconds(0.05) };
-        // As the chat asks, for images alone too.
-        prompt.Ready = async n => (await typer.ReadyAsync(new SentText("", n), n))?.Why;
+        prompt.TyperOf(limit: _ => limit = DateTimeOffset.Now.AddHours(1), check: new SendCheck(() => limit, () => null, () => null));
+        prompt.Ready = prompt.AsksTyper;
         var outcome = await prompt.Put("a.png", "b.png");
         Assert.Contains("usage limit", outcome.Error);
         Assert.Equal(after, prompt.Written.Count(w => w.Contains(".png")));
@@ -135,7 +144,7 @@ public sealed class ImagePasteTests : IDisposable
         // It takes the text as it is.
         var prompt = new Prompt { MenuAfter = menuAfter, LosesAfter = losesAfter, Refuses = text };
         await prompt.Put("a.png");
-        var typer = new PromptTyper(prompt.Write, prompt.Look, async () => await Task.Yield(), gemini: false, _ => { }, new SendCheck(() => null, () => null, () => null), () => 7) { Settles = TimeSpan.FromSeconds(0.05), Patience = TimeSpan.FromSeconds(0.1) };
+        var typer = prompt.Typer;
         var sent = new SentText(text, 1);
         var goes = await typer.ReadyAsync(sent, 1) is null && await typer.PasteAsync(sent) is null && await typer.SeenAsync(sent);
         Assert.Equal(expected, goes ? await typer.EnterAsync(sent, Task.CompletedTask) : Delivery.NotSeen);
@@ -149,14 +158,84 @@ public sealed class ImagePasteTests : IDisposable
         var prompt = new Prompt();
         var looks = 0;
         // Of the second image: the look that shows the first one's mark still.
-        var paste = new ImagePaste(prompt.Write, () =>
+        prompt.TyperOf(look: async () =>
         {
             if (prompt.Written.Count == 1 && prompt.Rows[^1].Length > 0 && ++looks == 1) prompt.Stopped = "It was not sent, as ChatGPT is not signed in.";
-            return prompt.Look();
-        }, async () => await Task.Yield(), () => prompt.Stopped, prompt.Ready);
-        Assert.Equal(new("It was not sent, as ChatGPT is not signed in."), await paste.PutInAsync([("a.png", "a.png"), ("b.png", "b.png")]));
+            return await prompt.Look();
+        });
+        Assert.Equal(new("It was not sent, as ChatGPT is not signed in."), await prompt.Put("a.png", "b.png"));
         Assert.DoesNotContain(prompt.Written, w => w.Contains("b.png"));
         Assert.Equal([""], prompt.Rows);
+    }
+
+    /// <summary>Both images were seen, then you take one out, while it is asked whether the message may still go (#927). What is left is yours.</summary>
+    [Fact]
+    public async Task One_image_left_of_two_is_not_taken_out()
+    {
+        var prompt = new Prompt();
+        prompt.Ready = n =>
+        {
+            if (n == 2) prompt.Rows = ["[Image #7]"];
+            return prompt.AsksTyper(n);
+        };
+        var outcome = await prompt.Put("a.png", "b.png");
+        Assert.NotNull(outcome.Error);
+        Assert.True(outcome.Left);
+        Assert.Equal(["[Image #7]"], prompt.Rows);
+        Assert.Equal(2, prompt.Written.Count);
+    }
+
+    /// <summary>The prompt was seen empty after the images: the same number of images there later is not known to be these.</summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(2)]
+    public async Task Images_that_come_after_an_empty_prompt_are_not_sent_and_not_taken_out(int at)
+    {
+        var prompt = new Prompt();
+        prompt.Ready = async n =>
+        {
+            if (n != at) return await prompt.AsksTyper(n);
+            var theirs = prompt.Rows;
+            prompt.Rows = [""];
+            await prompt.Typer.SeeAsync();
+            prompt.Rows = theirs;
+            return await prompt.AsksTyper(n);
+        };
+        var outcome = await prompt.Put("a.png", "b.png");
+        Assert.NotNull(outcome.Error);
+        Assert.True(outcome.Left);
+        Assert.Equal(at, prompt.Written.Count);
+        Assert.NotEqual([""], prompt.Rows);
+    }
+
+    /// <summary>The first images go while the next one is on its way: nothing more is written.</summary>
+    [Fact]
+    public async Task Images_that_go_while_the_next_one_comes_end_the_message()
+    {
+        var prompt = new Prompt { Slow = 3 };
+        prompt.TyperOf(look: async () =>
+        {
+            if (prompt.Written.Count == 2 && prompt.Rows[^1].Length > 0) prompt.Rows = ["what I write"];
+            return await prompt.Look();
+        });
+        Assert.True((await prompt.Put("a.png", "b.png")).Left);
+        Assert.Equal(2, prompt.Written.Count);
+    }
+
+    /// <summary>The images were seen, and the text behind them comes to a prompt without them: no Enter, no key to clear.</summary>
+    [Fact]
+    public async Task A_text_whose_images_went_is_neither_sent_nor_taken_out()
+    {
+        var prompt = new Prompt { Refuses = "Look." };
+        Assert.Equal(default, await prompt.Put("a.png"));
+        var sent = new SentText("Look.", 1);
+        Assert.Null(await prompt.Typer.ReadyAsync(sent, 1));
+        prompt.Rows = [""];
+        Assert.Null(await prompt.Typer.PasteAsync(sent));
+        Assert.False(await prompt.Typer.SeenAsync(sent));
+        Assert.False(await prompt.Typer.TakeOutAsync());
+        Assert.Equal(["Look."], prompt.Rows);
+        Assert.Equal(2, prompt.Written.Count);
     }
 
     [Fact]
@@ -198,12 +277,12 @@ public sealed class ImagePasteTests : IDisposable
         Assert.True((await prompt.Put("a.png")).Left);
         // A question came up over the prompt: no key goes to it.
         prompt = new Prompt { StopsAfter = "a.png" };
-        var paste = new ImagePaste(async data =>
+        prompt.TyperOf(async data =>
         {
             await prompt.Write(data);
             prompt.Asks = true;
-        }, prompt.Look, async () => await Task.Yield(), () => prompt.Stopped, prompt.Ready);
-        Assert.True((await paste.PutInAsync([("a.png", "a.png")])).Left);
+        });
+        Assert.True((await prompt.Put("a.png")).Left);
         Assert.Single(prompt.Written);
     }
 
