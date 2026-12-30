@@ -628,7 +628,7 @@ public partial class MainWindow : Window
     /// <summary>Any of reframe's sessions can be shown (one that does not run is resumed).</summary>
     bool CanShow(string sessionId) => state.Sessions.ContainsKey(sessionId);
 
-    static Button TileButton(string icon, string name, string tooltip)
+    internal static Button TileButton(string icon, string name, string tooltip)
     {
         var button = new Button { Style = S("IconButton"), Content = new VectorIcon { Kind = icon, Size = 14 }, ToolTip = tooltip, VerticalAlignment = VerticalAlignment.Center };
         AutomationProperties.SetName(button, name);

@@ -166,6 +166,53 @@ public class PausesTests
         }
     });
 
+    [Fact]
+    public void AnotherThreadIsToldThePauseWithTheStatus() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        string Told() => shell.StateOf(shell.State.Sessions["a"]);
+        var before = Told();
+        Assert.DoesNotContain("(", before);
+        shell.SetPaused("a", true, "Pause");
+        Assert.Equal($"{before} ({shell.PauseOf("a")!.Text})", Told());
+        Assert.Contains("(Paused since ", Told());
+        shell.Continue("a", Broadcast.ContinueText);
+        Assert.Equal($"{before} (Continuing, waits for its turn)", Told());
+        shell.SetPaused("a", false, "its Continue was typed in", continued: true);
+        Assert.StartsWith($"{before} (Resumed at ", Told());
+        shell.SetPaused("a", false, "the user sent a prompt in it");
+        Assert.Equal(before, Told());
+    });
+
+    [Fact]
+    public void TheTimerStopsWithTheLastPausedThread() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        void Remove(string conversation)
+        {
+            ChatHistory.WithoutHistory(shell.State, conversation);
+            shell.Saved();
+        }
+        shell.SetPaused("a", true, "Pause");
+        shell.SetPaused("b", true, "Pause");
+        WpfThread.Until(() => shell.pauseTimer is { IsEnabled: true });
+        var until = shell.pauseTimer!.Interval;
+        Remove("cb");
+        Assert.True(shell.pauseTimer.IsEnabled);
+        Assert.InRange(shell.pauseTimer.Interval, until - TimeSpan.FromSeconds(30), until);
+        Remove("ca");
+        Assert.False(shell.pauseTimer.IsEnabled);
+
+        // One resumed a moment ago, removed before its two minutes are over.
+        shell = Shell();
+        shell.SetPaused("a", true, "Pause");
+        shell.SetPaused("a", false, "its Continue was typed in", continued: true);
+        WpfThread.Until(() => shell.pauseTimer is { IsEnabled: true });
+        Remove("ca");
+        Assert.False(shell.pauseTimer!.IsEnabled);
+        Assert.Null(shell.PauseCounts());
+    });
+
     // ---------- the controls ----------
 
     static HwndSource Window(UIElement content, int width, int height) =>
@@ -212,27 +259,147 @@ public class PausesTests
         Assert.Equal(StatusDot.Describe("idle"), dot.ToolTip);
     });
 
+    /// <summary>With the buttons a tile has: each lies whole in the header, clear of everything else, and is hit at its middle.</summary>
     [Theory]
-    [InlineData(400)]
-    [InlineData(640)]
-    public void ATileHeaderKeepsThePauseAndItsButtons(int width) => WpfThread.Run(() =>
+    [InlineData(250, false)]
+    [InlineData(250, true)]
+    [InlineData(400, false)]
+    [InlineData(400, true)]
+    [InlineData(640, false)]
+    [InlineData(640, true)]
+    public void ATileHeaderKeepsItsButtonsAndThePause(int width, bool staged) => WpfThread.Run(() =>
     {
-        var header = new TileHeader("anthropic", "A thread with a long name of its own, longer than its tile", "idle", new StageMark(Path.Combine(Path.GetTempPath(), "reframe-no-stage.json")))
+        foreach (var name in new[] { "A", "A thread with a long name of its own, longer than its tile" })
+            foreach (var chat in new[] { false, true })
+            {
+                var stage = new StageMark(Path.Combine(Path.GetTempPath(), "reframe-no-stage.json"));
+                var header = new TileHeader("anthropic", name, "idle", stage) { Background = (Brush)Application.Current.FindResource("surfaceBrush") };
+                var toggle = MainWindow.ChatToggle();
+                MainWindow.ShowToggle(toggle, chat);
+                Button[] buttons = [MainWindow.TileButton("close", "End session", ""), MainWindow.TileButton("collapse", "Collapse", ""), MainWindow.TileButton("zoom", "Zoom", ""), toggle];
+                foreach (var button in buttons) header.AddButton(button);
+                header.AddText(6).Text = @"~\projects\a folder with a long name";
+                using var window = Window(header, width, 30);
+                if (staged)
+                    stage.Show(new ThreadStage(42, "Query planner reads the index", "https://github.com/Acme/Alpha/issues/42", StagePhase.Active,
+                        [.. Enumerable.Range(1, 9).Select(n => new StageCriterion($"L{n} A criterion", n <= 3))], null, null, null, null, DateTimeOffset.UtcNow));
+
+                Rect Place(FrameworkElement e) => e.TransformToAncestor(header).TransformBounds(new Rect(e.RenderSize));
+                void Check(string when)
+                {
+                    header.UpdateLayout();
+                    FrameworkElement[] others = [header.Dot, header.Title, header.Pause, stage];
+                    foreach (var button in buttons)
+                    {
+                        var (at, about) = (Place(button), $"{when}, {width}, {name}, {AutomationProperties.GetName(button)}: {Place(button)}");
+                        Assert.True(at.Width >= 22 && at.Left >= 0 && at.Right <= width + 0.01, about);
+                        Assert.Null(LayoutInformation.GetLayoutClip(button));
+                        foreach (var other in others.Concat(buttons).Where(o => o != button && o.IsVisible))
+                            Assert.True(Rect.Intersect(at, Place(other)) is { IsEmpty: true } or { Width: < 0.01 }, $"{about} over {other} {Place(other)}");
+                        var hit = VisualTreeHelper.HitTest(header, new Point(at.X + at.Width / 2, at.Y + at.Height / 2))?.VisualHit;
+                        Assert.True(hit == button || hit is not null && button.IsAncestorOf(hit), about);
+                    }
+                }
+                header.UpdateLayout();
+                var before = header.Title.ActualWidth;
+                // Without a stage a long title takes its 40% whatever the buttons need: as it was before there were pauses.
+                if (staged || name == "A" || width > 300) Check("not paused");
+                header.Dot.Paused = true;
+                header.ShowPause("\u23F8 Paused since 29 Dec 23:59", "Paused since 29 Dec 23:59");
+                Check("paused");
+                ChatPicturesTests.Save(header, $"header-paused-{width}{(staged ? "-stage" : "")}{(name == "A" ? "-short" : "")}{(chat ? "-terminal" : "")}", width, 30);
+                Assert.StartsWith("\u23F8", header.Pause.Text);
+                Assert.InRange(header.Pause.ActualWidth, 8, width);
+                Assert.Equal("Paused since 29 Dec 23:59", header.Pause.ToolTip);
+                if (width == 640) Assert.Equal("\u23F8 Paused since 29 Dec 23:59", header.Pause.Text);
+                if (width == 250) Assert.Equal("\u23F8", header.Pause.Text);
+                header.ShowPause(null, null);
+                header.UpdateLayout();
+                Assert.Equal(before, header.Title.ActualWidth);
+            }
+    });
+
+    /// <summary>The window's own top bar: the counts never bring its two groups closer than they are without them, and are never gone.</summary>
+    [Fact]
+    public void TheTopBarHasRoomForWhatItSays() => WpfThread.Run(() =>
+    {
+        var shell = Shell();
+        var window = new MainWindow(shell, null);
+        shell.CaptureWindow = window;
+        var root = (FrameworkElement)window.Content;
+        window.Content = null;
+        using var popup = DiagCapture.Host(root);
+        Button Named(string name) => WpfThread.All<Button>(root).First(b => AutomationProperties.GetName(b).StartsWith(name, StringComparison.Ordinal));
+        double Overlap()
         {
-            Background = (Brush)Application.Current.FindResource("surfaceBrush"),
-        };
-        var buttons = Enumerable.Range(0, 5).Select(_ => new Button { Style = (Style)Application.Current.FindResource("IconButton") }).ToList();
-        buttons.ForEach(header.AddButton);
-        header.Dot.Paused = true;
-        header.Pause.Text = "\u23F8 Paused since 04:13";
-        header.Pause.Visibility = Visibility.Visible;
-        using var window = Window(header, width, 30);
-        header.UpdateLayout();
-        ChatPicturesTests.Save(header, $"header-paused-{width}", width, 30);
-        double Right(FrameworkElement e) => e.TranslatePoint(new Point(e.ActualWidth, 0), header).X;
-        Assert.InRange(header.Pause.ActualWidth, 72, width);
-        Assert.InRange(header.Title.ActualWidth, 24, width);
-        Assert.All(buttons, b => Assert.True(b.ActualWidth >= 22 && Right(b) <= width && b.TranslatePoint(default, header).X >= Right(header.Pause)));
+            var (tiled, clock) = (Named("Tiled view"), Named("Scheduled tasks"));
+            return Math.Max(0, tiled.TranslatePoint(new Point(tiled.ActualWidth, 0), root).X - clock.TranslatePoint(default, root).X);
+        }
+        void Wide(int width)
+        {
+            root.Width = width;
+            root.UpdateLayout();
+            WpfThread.Yield();
+            root.UpdateLayout();
+        }
+        /// The text shown, or "marks" when the buttons say it.
+        string Form()
+        {
+            var counts = shell.PauseCounts()!;
+            if (WpfThread.All<TextBlock>(root).SingleOrDefault(t => t.IsVisible && AutomationProperties.GetName(t) == counts.Text) is { } text)
+            {
+                Assert.Contains(text.Text, new[] { counts.Text, counts.Short });
+                return text.Text;
+            }
+            foreach (var (button, part) in new[] { ("Pause threads", counts.Held), ("Continue threads", counts.Continued) })
+            {
+                Assert.Equal(part is null ? button : $"{button}, {part}", AutomationProperties.GetName(Named(button)));
+                Assert.Equal(part is not null, WpfThread.All<System.Windows.Shapes.Ellipse>(Named(button)).Single().IsVisible);
+                if (part is not null) Assert.Contains(counts.Tooltip, ((TextBlock)Named(button).ToolTip).Text);
+            }
+            return "marks";
+        }
+        int[] widths = [1280, 1240, 640];
+        var without = widths.ToDictionary(w => w, w => { Wide(w); return Overlap(); });
+        Assert.Equal((0, 0), (without[1280], without[1240]));
+
+        shell.SetPaused("b", true, "Pause");
+        void Check()
+        {
+            foreach (var width in widths)
+            {
+                Wide(width);
+                var form = Form();
+                Assert.True(Math.Abs(Overlap() - without[width]) < 0.01, $"{width}: {form} covers {Overlap()} instead of {without[width]}");
+            }
+            // The same form whichever way the width came about, and it stays.
+            string At(int width)
+            {
+                Wide(width);
+                var form = Form();
+                shell.CaptureWindow!.PausesChanged([]);
+                root.UpdateLayout();
+                Assert.Equal(form, Form());
+                return form;
+            }
+            int[] some = [.. Enumerable.Range(0, 16).Select(n => 1200 + 5 * n)];
+            var up = some.Select(At).ToList();
+            var down = some.Reverse().Select(At).Reverse().ToList();
+            Assert.Equal(up, down);
+            Assert.Contains("marks", up);
+        }
+        Check();
+        shell.SetPaused("a", true, "Pause");
+        shell.Continue("a", Broadcast.ContinueText);
+        WpfThread.Yield();
+        Assert.Equal("1 paused · 0 of 1 continued", shell.PauseCounts()!.Text);
+        Check();
+
+        shell.SetPaused("a", false, "the user sent a prompt in it");
+        shell.SetPaused("b", false, "the user sent a prompt in it");
+        Wide(640);
+        Assert.Equal("Pause threads", AutomationProperties.GetName(Named("Pause threads")));
+        shell.CaptureWindow = null;
     });
 
     [Fact]

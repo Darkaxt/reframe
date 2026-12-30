@@ -2,6 +2,7 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Interop;
+using System.Windows.Shapes;
 using System.Windows.Shell;
 using Reframe.Shell.Core;
 
@@ -49,10 +50,8 @@ public partial class MainWindow
     {
         var pause = shell.PauseOf(view.SessionId);
         view.Dot.Paused = pause?.Icon == true;
-        view.Pause.Visibility = pause is null ? Visibility.Collapsed : Visibility.Visible;
-        if (pause is null) return;
-        view.Pause.Text = pause.Line;
-        view.Pause.ToolTip = view.Dot.Detail = pause.Text;
+        view.Header.ShowPause(pause?.Line, pause?.Text);
+        if (pause is not null) view.Dot.Detail = pause.Text;
     }
 
     // ---------- the strip of collapsed threads ----------
@@ -106,24 +105,61 @@ public partial class MainWindow
         ShowPauseCount();
     }
 
+    /// <summary>The counts in the first form that has room: the whole text, the short one, else a mark on Pause and on Continue
+    /// themselves, which takes none. The room is what the others leave, whatever is shown now, so the form does not go back and forth.</summary>
     void ShowPauseCount()
     {
         if (toolbarLeft is not { Parent: FrameworkElement toolbar } left || toolbarRight is not { } right) return;
-        if (shell.PauseCounts() is not { } counts)
-        {
-            pauseCount.Visibility = Visibility.Collapsed;
-            return;
-        }
+        var counts = shell.PauseCounts();
         // As last laid out, before the text is another one.
-        var room = toolbar.ActualWidth - left.DesiredSize.Width - (right.DesiredSize.Width - pauseCount.DesiredSize.Width) - 8;
-        var whole = new TextBlock { Style = S("Text12"), Text = counts.Text, Margin = pauseCount.Margin };
-        whole.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var text = whole.DesiredSize.Width <= room ? counts.Text : counts.Short;
+        var room = toolbar.ActualWidth - left.DesiredSize.Width - (right.DesiredSize.Width - pauseCount.DesiredSize.Width);
+        bool Fits(string text)
+        {
+            var shown = new TextBlock { Style = S("Text12"), Text = text, Margin = pauseCount.Margin };
+            shown.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            return shown.DesiredSize.Width <= room;
+        }
+        var text = counts is null ? null : Fits(counts.Text) ? counts.Text : Fits(counts.Short) ? counts.Short : null;
+        pauseMark?.Show(text is null ? counts?.Held : null, counts?.Tooltip);
+        continueMark?.Show(text is null ? counts?.Continued : null, counts?.Tooltip);
+        pauseCount.Visibility = text is null ? Visibility.Collapsed : Visibility.Visible;
+        if (text is null) return;
         if (pauseCount.Text != text) pauseCount.Text = text;
-        AutomationProperties.SetName(pauseCount, counts.Text);
-        if (pauseCount.ToolTip is not TextBlock tip || tip.Text != counts.Tooltip)
-            pauseCount.ToolTip = new TextBlock { Text = counts.Tooltip, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
-        pauseCount.Visibility = Visibility.Visible;
+        AutomationProperties.SetName(pauseCount, counts!.Text);
+        if (pauseCount.ToolTip is not TextBlock tip || tip.Text != counts.Tooltip) pauseCount.ToolTip = Tip(counts.Tooltip);
+    }
+
+    static TextBlock Tip(string text) => new() { Text = text, TextWrapping = TextWrapping.Wrap, MaxWidth = 480 };
+
+    PauseMark? pauseMark, continueMark;
+
+    /// <summary>A dot at the corner of Pause or Continue while threads are paused or continued; the counts are in the button's
+    /// tooltip and name.</summary>
+    sealed class PauseMark
+    {
+        readonly Button button;
+        readonly string name;
+        readonly object tooltip;
+        readonly Ellipse dot = new()
+        {
+            Width = 7, Height = 7, Fill = B("textBrush"), HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top,
+            Margin = new Thickness(0, -3, -5, 0), Visibility = Visibility.Collapsed,
+        };
+
+        public PauseMark(Button button)
+        {
+            (this.button, name, tooltip) = (button, AutomationProperties.GetName(button), button.ToolTip);
+            var glyph = (UIElement)button.Content;
+            button.Content = null;
+            button.Content = new Grid { Children = { glyph, dot } };
+        }
+
+        public void Show(string? counts, string? names)
+        {
+            dot.Visibility = counts is null ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetName(button, counts is null ? name : $"{name}, {counts}");
+            button.ToolTip = counts is null ? tooltip : Tip($"{names}\n\n{tooltip}");
+        }
     }
 
     // ---------- diagnostics ----------
@@ -163,6 +199,15 @@ public partial class MainWindow
             toolbarLeft.Visibility = Visibility.Visible;
             toolbarLeft.UpdateLayout();
             ShowPauseCount();
+            // The narrowest a window and a tile get their whole buttons in.
+            root.Width = 1240;
+            tiles[Idle].Head.Width = 258;
+            await DiagCapture.SettleAsync(Dispatcher, 200);
+            DiagCapture.Save(popup, toolbar, dir, $"topbar-{name}-1240");
+            DiagCapture.Save(popup, tiles[Idle].Head, dir, $"tile-{name}-250");
+            root.Width = DiagCapture.Width;
+            tiles[Idle].Head.Width = double.NaN;
+            await DiagCapture.SettleAsync(Dispatcher, 200);
             foreach (var id in all) await SaveRowAsync(popup, dir, $"sidebar-row-{name}-{StatusOf(id)}", LabelOf(id));
             // The other threads stand below the first one meanwhile, for the strip of threads at work.
             foreach (var id in all.Skip(1)) state.Sessions[id].OpenedBy = Idle;

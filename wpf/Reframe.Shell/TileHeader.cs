@@ -5,7 +5,7 @@ using System.Windows.Media;
 namespace Reframe.Shell;
 
 /// <summary>A tile's header (.tile-header: 30px, 0 4px padding, 6px gaps). Where space is short its parts get theirs in this
-/// order: the buttons and the pause, the stage's state, count and a piece of its name, the thread's title, and only then the notice, the
+/// order: the buttons, the pause (its text, else its sign), the stage's state, count and a piece of its name, the thread's title, and only then the notice, the
 /// meters, the client, the model, the background work and the folder.</summary>
 public sealed class TileHeader : DockPanel
 {
@@ -15,14 +15,17 @@ public sealed class TileHeader : DockPanel
     /// <summary>The least a title is cut to for the stage beside it, and the width from which there is room for the grip then (the
     /// whole header drags the tile).</summary>
     const double ShortTitle = 40, GripFrom = 460;
+    /// <summary>The least of the pause's text that still says something; below it only its sign is shown.</summary>
+    const double ShortPause = 100, PauseGap = 8;
 
-    readonly VectorIcon grip;
+    readonly VectorIcon grip, client;
+    string pauseLine = "";
     /// <summary>Where the next button and the next thing at the right of lesser weight go among the children.</summary>
     int buttons, extras;
 
     public StatusDot Dot { get; }
     public TextBlock Title { get; }
-    /// <summary>What is shown of the thread's pause, before the buttons: it has its place as they have.</summary>
+    /// <summary>What is shown of the thread's pause (<see cref="ShowPause"/>), in what the buttons leave.</summary>
     public TextBlock Pause { get; }
     public StageMark Stage { get; }
 
@@ -39,14 +42,15 @@ public sealed class TileHeader : DockPanel
         };
         Left(grip, 0);
         Left(Dot, 0);
-        Left(new VectorIcon
+        client = new VectorIcon
         {
             Kind = provider is "anthropic" or "gemini" ? provider : "chatgpt", Size = 16, VerticalAlignment = VerticalAlignment.Center,
             Foreground = B(provider switch { "anthropic" => "providerAnthropicBrush", "gemini" => "providerGeminiBrush", _ => "providerChatgptBrush" }),
-        }, 6);
+        };
+        Left(client, 6);
         Left(Title, 6);
         Pause = new TextBlock { Style = S("Text12"), Foreground = B("textBrush"), TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
-        Left(Pause, 8);
+        Left(Pause, PauseGap);
         buttons = Children.Count;
         Left(stage, 6);
         extras = Children.Count;
@@ -57,6 +61,17 @@ public sealed class TileHeader : DockPanel
         if (gap > 0) element.Margin = new Thickness(gap, 0, 0, 0);
         SetDock(element, Dock.Left);
         Children.Add(element);
+    }
+
+    /// <summary>The thread's pause: its line, which starts with its sign, and the text for the tooltip. Null: none.</summary>
+    public void ShowPause(string? line, string? text)
+    {
+        pauseLine = line ?? "";
+        Pause.Text = pauseLine;
+        Pause.ToolTip = text;
+        System.Windows.Automation.AutomationProperties.SetName(Pause, text ?? "");
+        Pause.Visibility = line is null ? Visibility.Collapsed : Visibility.Visible;
+        InvalidateMeasure();
     }
 
     /// <summary>A button at the right, left of those before it. It always has its place.</summary>
@@ -109,22 +124,63 @@ public sealed class TileHeader : DockPanel
             var title = constraint.Width * 0.4;
             var staged = Stage.Visibility == Visibility.Visible;
             grip.Visibility = staged && constraint.Width < GripFrom ? Visibility.Collapsed : Visibility.Visible;
-            Pause.MaxWidth = Math.Max(72, constraint.Width * (staged ? 0.3 : 0.4));
+            client.Visibility = Visibility.Visible;
             if (staged) Stage.FitTo(constraint.Width);
-            if (staged || Pause.Visibility == Visibility.Visible)
-            {
-                var rest = constraint.Width - Title.Margin.Left - (staged ? Stage.Needs() : 0);
-                for (var n = 0; n < buttons; n++)
-                {
-                    if (Children[n] == Title) continue;
-                    Children[n].Measure(new Size(double.PositiveInfinity, constraint.Height));
-                    rest -= Children[n].DesiredSize.Width;
-                }
-                title = Math.Min(title, Math.Max(ShortTitle, rest));
-            }
+            var stage = staged ? Stage.Needs() : 0;
+            if (Pause.Visibility == Visibility.Visible) title = FitPause(constraint, title, stage);
+            else if (staged) title = Math.Min(title, Math.Max(ShortTitle, constraint.Width - Title.Margin.Left - stage - Fixed(constraint.Height)));
             Title.MaxWidth = title;
         }
         return base.MeasureOverride(constraint);
+    }
+
+    /// <summary>The width of what is never cut: the buttons, and the grip, the dot and the client's icon.</summary>
+    double Fixed(double height)
+    {
+        var width = 0.0;
+        for (var n = 0; n < buttons; n++)
+        {
+            if (Children[n] == Title || Children[n] == Pause) continue;
+            Children[n].Measure(new Size(double.PositiveInfinity, height));
+            width += Children[n].DesiredSize.Width;
+        }
+        return width;
+    }
+
+    /// <summary>Divides what the buttons leave between the title and the pause, and gives the title's width: the pause's text whole
+    /// or at least <see cref="ShortPause"/> of it, else only its sign. The title gives way before the sign, the stage after both.</summary>
+    double FitPause(Size constraint, double most, double stage)
+    {
+        double Whole(TextBlock text)
+        {
+            text.MaxWidth = double.PositiveInfinity;
+            text.Measure(new Size(double.PositiveInfinity, constraint.Height));
+            return text.DesiredSize.Width - text.Margin.Left;
+        }
+        Pause.Margin = new Thickness(PauseGap, 0, 0, 0);
+        var free = constraint.Width - Title.Margin.Left - PauseGap - Fixed(constraint.Height);
+        foreach (var icon in new[] { grip, client })
+        {
+            if (free >= 0 || icon.Visibility != Visibility.Visible) continue;
+            free += icon.DesiredSize.Width;
+            icon.Visibility = Visibility.Collapsed;
+        }
+        var wanted = Math.Min(most, Whole(Title));
+        Pause.Text = pauseLine;
+        var whole = Whole(Pause);
+        var rest = free - stage;
+        var pause = Math.Min(whole, Math.Min(rest - Math.Min(wanted, ShortTitle), Math.Max(rest - wanted, constraint.Width * (stage > 0 ? 0.3 : 0.4))));
+        if (pause < Math.Min(whole, ShortPause))
+        {
+            Pause.Text = pauseLine[..1];
+            whole = Whole(Pause);
+            pause = Math.Min(whole, Math.Max(0, free));
+        }
+        // Not even room for the gap: the buttons are never pushed out by a pause.
+        if (free < 0) Pause.Margin = new Thickness(Math.Max(0, PauseGap + free), 0, 0, 0);
+        if (pause < whole) Pause.MaxWidth = pause;
+        var left = Math.Max(0, Math.Max(rest - pause, Math.Min(ShortTitle, free - pause)));
+        return left < wanted ? left : most;
     }
 
     /// <summary>Takes no room when its child does not fit whole: half a figure reads as another one.</summary>

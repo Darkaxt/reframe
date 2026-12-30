@@ -13,7 +13,9 @@ public sealed record PauseDisplay(PauseState State, string Text, bool Icon)
 }
 
 /// <summary>What the top bar says of all threads; <paramref name="Short"/> where the whole text has no room.</summary>
-public sealed record PauseSummary(string Text, string Short, string Tooltip);
+/// <param name="Held">Its part about the paused threads, or null.</param>
+/// <param name="Continued">Its part about those Continue was pressed for, or null.</param>
+public sealed record PauseSummary(string Text, string Short, string Tooltip, string? Held, string? Continued);
 
 /// <summary>Which threads are paused, continuing and resumed (docs/pause-display-spec.md), from what is recorded of them.</summary>
 public static class Pauses
@@ -50,19 +52,19 @@ public static class Pauses
         List<string> Names(PauseState state) => [.. paused.Where(t => t.State == state).Select(t => t.Name)];
         var (stopped, working, continuing) = (Names(PauseState.Paused), Names(PauseState.Pausing), Names(PauseState.Continuing));
         var (held, all) = (stopped.Count + working.Count, continuing.Count + continued.Count);
-        List<string> text = [], brief = [], names = [];
+        List<string> brief = [], names = [];
+        string? heldText = null, continuedText = null;
         if (held > 0)
         {
-            text.Add($"{held} paused");
+            heldText = $"{held} paused" + (working.Count > 0 ? $" · {working.Count} still at work" : "");
             brief.Add($"\u23F8 {held}");
         }
-        if (working.Count > 0) text.Add($"{working.Count} still at work");
         if (all > 0)
         {
-            text.Add(continuing.Count > 0 ? $"{continued.Count} of {all} continued" : $"{all} continued");
+            continuedText = continuing.Count > 0 ? $"{continued.Count} of {all} continued" : $"{all} continued";
             brief.Add(continuing.Count > 0 ? $"\u25B7 {continued.Count}/{all}" : $"\u25B6 {all}");
         }
-        if (text.Count == 0) return null;
+        if (brief.Count == 0) return null;
         void Tell(string state, IReadOnlyCollection<string> of)
         {
             if (of.Count > 0) names.Add($"{state}: {string.Join(", ", of.Order(StringComparer.OrdinalIgnoreCase))}");
@@ -71,8 +73,8 @@ public static class Pauses
         Tell("Asked to pause, still at work", working);
         Tell("Continue waits for its turn", continuing);
         Tell("Continued", continued);
-        var whole = string.Join(" · ", text);
-        return new(whole, string.Join(" ", brief), whole + "\n\n" + string.Join("\n", names));
+        var whole = string.Join(" · ", new[] { heldText, continuedText }.OfType<string>());
+        return new(whole, string.Join(" ", brief), whole + "\n\n" + string.Join("\n", names), heldText, continuedText);
     }
 
     /// <summary>When it was paused, as threads.json tells it.</summary>

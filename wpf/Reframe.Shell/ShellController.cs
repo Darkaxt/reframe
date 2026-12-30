@@ -694,6 +694,7 @@ sealed partial class ShellController
     public void Saved()
     {
         Save();
+        ForgetRemovedPauses();
         foreach (var window in windows.Values) window.ListChanged();
         RefreshTray();
     }

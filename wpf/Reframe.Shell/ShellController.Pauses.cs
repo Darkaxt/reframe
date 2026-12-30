@@ -13,12 +13,15 @@ sealed partial class ShellController
     readonly HashSet<string> letGoOn = [];
     DateTimeOffset letGoOnAt;
     readonly HashSet<string> pausesChanged = [];
-    DispatcherTimer? pauseTimer;
+    internal DispatcherTimer? pauseTimer;
 
     public PauseDisplay? PauseOf(string sessionId) =>
         !State.Sessions.TryGetValue(sessionId, out var record) ? null
             : Pauses.Of(StatusOf(sessionId), record.PausedAt, record.PausedAt is not null && ContinueWaits(sessionId),
                 resumedAt.TryGetValue(sessionId, out var at) ? at : null, DateTimeOffset.Now);
+
+    /// <summary>Its pause after the status that another thread is told of it: " (Paused since 04:13)", or nothing.</summary>
+    string PauseNote(string sessionId) => PauseOf(sessionId) is { } pause ? $" ({pause.Text})" : "";
 
     /// <summary>The top bar's counts, over all threads.</summary>
     public PauseSummary? PauseCounts()
@@ -95,6 +98,16 @@ sealed partial class ShellController
         var next = ends.Min();
         pauseTimer.Interval = (next > TimeSpan.Zero ? next : TimeSpan.Zero) + TimeSpan.FromSeconds(1);
         pauseTimer.Start();
+    }
+
+    /// <summary>Threads may have been removed (<see cref="Saved"/>): nothing of their pauses is kept, and the timer goes by the others.</summary>
+    void ForgetRemovedPauses()
+    {
+        bool Gone(string id) => !State.Sessions.ContainsKey(id);
+        foreach (var id in resumedAt.Keys.Where(Gone).ToList()) resumedAt.Remove(id);
+        letGoOn.RemoveWhere(Gone);
+        pausesChanged.RemoveWhere(Gone);
+        if (pauseTimer is { IsEnabled: true }) SchedulePauses();
     }
 
     void PausesGotOld()

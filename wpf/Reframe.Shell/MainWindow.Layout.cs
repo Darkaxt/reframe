@@ -26,8 +26,7 @@ sealed class TileView
     public required TextBlock Label { get; init; }
     /// <summary>What a background thread runs ("Background: python x.py · 14 min"), after the title; hidden otherwise.</summary>
     public required TextBlock Background { get; init; }
-    /// <summary>"⏸ Paused since 04:13", after the title; hidden otherwise.</summary>
-    public required TextBlock Pause { get; init; }
+    public required TileHeader Header { get; init; }
     public required TextBlock Cwd { get; init; }
     /// <summary>The model and reasoning effort after the title (a pill holding a TextBlock); hidden when unknown.</summary>
     public required Border Model { get; init; }
@@ -446,7 +445,7 @@ public partial class MainWindow
         Panel.SetZIndex(ring, 1);
         var view = new TileView
         {
-            SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Pause = header.Pause, Cwd = cwdText,
+            SessionId = sessionId, Ring = ring, Frame = frame, Head = head, Dot = dot, Label = title, Background = background, Header = header, Cwd = cwdText,
             ZoomIcon = zoomIcon, Zoom = zoomButton, Meters = meters, Tasks = tasksButton, Held = held, SignIn = signInButton, Control = control, Terminal = terminal, Behaviour = behaviour,
             SetChat = setChat, Chat = chat, Model = model, Client = client, Stage = stage,
         };
