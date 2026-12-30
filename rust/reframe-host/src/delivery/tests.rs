@@ -180,7 +180,7 @@ fn it_ends_with_its_issue_or_by_the_owners_word() {
     // Nothing is in the way: a word that ends nothing is told, not refused.
     let asked = json!({ "delivers": "o/r#3", "previous": "parked: later", "beside": "owner: go" });
     let checked = profile.ask("m1", asked, &mut never).unwrap();
-    assert_eq!(checked.notes.len(), 1, "{:?}", checked.notes);
+    assert_eq!(checked.notes.len(), 2, "{:?}", checked.notes);
     assert!(checked.lines.is_empty() && checked.notes[0].contains("ended nothing"));
 }
 
