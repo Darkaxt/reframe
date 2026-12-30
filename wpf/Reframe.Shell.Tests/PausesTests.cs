@@ -180,6 +180,8 @@ public class PausesTests
         Assert.Equal($"{before} (Continuing, waits for its turn)", Told());
         shell.SetPaused("a", false, "its Continue was typed in", continued: true);
         Assert.StartsWith($"{before} (Resumed at ", Told());
+        // The user's own prompt: nothing to tell any more.
+        shell.SetPaused("a", true, "Pause");
         shell.SetPaused("a", false, "the user sent a prompt in it");
         Assert.Equal(before, Told());
     });
