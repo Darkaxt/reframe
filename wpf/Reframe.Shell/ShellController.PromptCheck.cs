@@ -149,7 +149,9 @@ sealed partial class ShellController
     void ClientGone(string sessionId)
     {
         elsewhere.Remove(sessionId);
-        if (!Quitting) WentOn(sessionId);
+        if (Quitting) return;
+        WentOn(sessionId);
+        FirstPromptThreadEnded(sessionId);
     }
 
     /// <summary>The thread went on by itself or by its user, or has ended: it is not told to.</summary>

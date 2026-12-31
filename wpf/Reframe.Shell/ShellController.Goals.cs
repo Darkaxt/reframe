@@ -41,7 +41,7 @@ sealed partial class ShellController
     }
 
     /// <summary>Gives each running thread whose goal changed its /goal (or what clears it), once it can take it.</summary>
-    void SyncGoals()
+    internal void SyncGoals()
     {
         if (Quitting || !Writable || KeptPending) return;
         foreach (var record in State.Sessions.Values.ToList())
@@ -59,7 +59,9 @@ sealed partial class ShellController
         var goal = record.Goal;
         try
         {
-            if (await TypeInAsync(record.Id, text, ready: () => !KeptPending) is Typed.No or Typed.Held) return;
+            var typed = await TypeInAsync(record.Id, text, ready: () => !KeptPending);
+            // A command that has to wait is kept nowhere; a plain text (what ends a Gemini thread's goal) is in the queue by now.
+            if (typed == Typed.No || typed == Typed.Held && new SentText(text).IsCommand) return;
             record.GoalSent = goal;
             SaveSoon();
             System.Diagnostics.Trace.WriteLine($"goal: {record.Id} given {(goal is null ? "the end of its goal" : "its /goal")}");

@@ -9,6 +9,9 @@ public sealed class FirstBrief(string? text)
     public string? Text { get; } = text;
     public bool Started, SeenBusy;
 
+    /// <summary>Its starting turn is over: it waits only to be given.</summary>
+    public bool Due;
+
     /// <summary>Being typed in: other messages still wait for it. That send owns it then (<see cref="DirectSends"/>).</summary>
     public bool Giving;
 

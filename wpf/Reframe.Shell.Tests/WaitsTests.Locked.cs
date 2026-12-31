@@ -82,9 +82,7 @@ public partial class WaitsTests
     public void ADirectNoteDoesNotPassWhatIsKept(bool later) => WpfThread.Run(() =>
     {
         HeldMessages.Save(HeldFile, [Message("old", 60, "c")]);
-        var host = new FakeHost(session: false);
-        var connection = Task.Run(() => HostConnection.ConnectAsync(host.PipeName, FakeHost.Token)).GetAwaiter().GetResult();
-        try
+        Connected((host, connection) =>
         {
             var (shell, locked) = StartedLocked(later);
             using (locked)
@@ -100,6 +98,17 @@ public partial class WaitsTests
             }
             Tick(shell);
             Assert.Equal(["old", "a note"], Texts(shell, "c"));
+        });
+    });
+
+    /// <summary>With a host that notes what it is asked.</summary>
+    static void Connected(Action<FakeHost, HostConnection> test)
+    {
+        var host = new FakeHost(session: false);
+        var connection = Task.Run(() => HostConnection.ConnectAsync(host.PipeName, FakeHost.Token)).GetAwaiter().GetResult();
+        try
+        {
+            test(host, connection);
         }
         finally
         {
@@ -109,7 +118,32 @@ public partial class WaitsTests
                 await host.DisposeAsync();
             }).GetAwaiter().GetResult();
         }
-    });
+    }
+
+    /// <summary>What ends a Gemini thread's goal is a plain message, which its queue has once its prompt is not free (#1157).</summary>
+    [Fact]
+    public void TheEndOfAGoalWaitsOnceInTheQueue() => WpfThread.Run(() => Connected((host, connection) =>
+    {
+        var shell = Started();
+        var record = shell.State.Sessions["c"];
+        record.Launch.Provider = "gemini";
+        record.GoalSent = "Finish it";
+        shell.Connection = connection;
+        // The user has written something there and not sent it.
+        InputGuard.Restore("c");
+        try
+        {
+            for (var n = 0; n < 3; n++) shell.SyncGoals();
+        }
+        finally
+        {
+            InputGuard.Forget("c");
+            shell.Connection = null;
+        }
+        Assert.Equal([ThreadGoals.CancelGemini], Texts(shell, "c"));
+        Assert.Null(record.GoalSent);
+        Assert.Empty(host.Requests);
+    }));
 
     /// <summary>A new Gemini thread, opened with a first prompt, in its starting turn.</summary>
     static SessionRecord Opened(ShellController shell)
@@ -172,6 +206,54 @@ public partial class WaitsTests
         StartingTurnEnds(shell);
         Assert.Null(record.Launch.InitialPrompt);
         Assert.Equal(["The task", "later"], Texts(shell, "c"));
+    });
+
+    /// <summary>Its tile is closed while its first prompt waits; no status tells of that (#1152).</summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public void AFirstPromptOfAThreadThatIsClosedIsKeptForItsNextStart(bool inLock) => WpfThread.Run(() =>
+    {
+        HeldMessages.Save(HeldFile, [Message("old", 60)]);
+        ShellController shell;
+        using (inLock ? HoldMessages() : null)
+        {
+            shell = Started();
+            var record = Opened(shell);
+            shell.WakeRun(Message("later", 5, "c"), resume: true);
+            if (inLock) StartingTurnEnds(shell);
+            else shell.firstPrompts["c"].Due = true;
+            shell.EndSession("w", "c");
+            // At once: a resume has an entry of its own there.
+            Assert.Empty(shell.firstPrompts);
+            Assert.Null(record.Launch.InitialPrompt);
+            Assert.Contains("The task", inLock ? InOtherFile() : InFile());
+        }
+        // The fixture has it running still, as after the resume by the later message.
+        Tick(shell);
+        Tick(shell);
+        Assert.Equal(["The task", "later"], Texts(shell, "c"));
+        Assert.Empty(InFile());
+        Assert.Empty(OtherFiles());
+    });
+
+    /// <summary>The user's own message does not wait for the kept ones (#1158).</summary>
+    [Fact]
+    public void TheChatTakesAMessageWhileAFirstPromptWaitsInALock() => WpfThread.Run(() =>
+    {
+        HeldMessages.Save(HeldFile, [Message("old", 60)]);
+        using var locked = HoldMessages();
+        var shell = Started();
+        Opened(shell);
+        Assert.Contains("still starting", shell.TakesNoMessage("c"));
+        StartingTurnEnds(shell);
+        Assert.Null(shell.TakesNoMessage("c"));
+        // Its other checks stay.
+        shell.Fixture!.Statuses["c"] = "waiting";
+        Assert.Contains("asks something", shell.TakesNoMessage("c"));
+        shell.Fixture.Statuses["c"] = "idle";
+        shell.firstPrompts["c"].Giving = true;
+        Assert.Contains("still starting", shell.TakesNoMessage("c"));
     });
 
     [Fact]

@@ -117,14 +117,18 @@ sealed partial class ShellController
         if (!firstPrompts.TryGetValue(sessionId, out var waiting) || !waiting.Started) return;
         var status = Runs(sessionId) ? StatusOf(sessionId) : "ended";
         if (status == "busy") waiting.SeenBusy = true;
-        else if (status == "ended")
-        {
-            // Its starting turn is over, and it waited for the kept messages.
-            if (KeptPending && waiting.SeenBusy && waiting.Text is { } text && State.Sessions.TryGetValue(sessionId, out var record)) KeepFirstPrompt(record, text);
-            firstPrompts.Remove(sessionId);
-        }
+        else if (status == "ended") FirstPromptThreadEnded(sessionId);
         // Idle, or at its prompt with background tasks going on: either takes the prompt.
         else if (waiting.SeenBusy && status is "idle" or "background") _ = GiveFirstPromptAsync(sessionId);
+    }
+
+    /// <summary>The thread of a waiting first prompt has ended. One whose starting turn is over is kept as a message for its next start; when that cannot
+    /// be saved it stays here, and with its thread. One that is being typed in belongs to that send.</summary>
+    void FirstPromptThreadEnded(string sessionId)
+    {
+        if (!firstPrompts.TryGetValue(sessionId, out var waiting) || waiting.Giving) return;
+        if (waiting is not { Due: true, Text: { } text } || !State.Sessions.TryGetValue(sessionId, out var record)) firstPrompts.Remove(sessionId);
+        else TaskLog($"first prompt: {sessionId} has ended before it was given its first prompt; {(KeepFirstPrompt(record, text) ? "kept for its next start" : "it could not be saved")}");
     }
 
     /// <summary>The thread's tools server says agy listed its tools (during the starting turn).</summary>
@@ -150,7 +154,7 @@ sealed partial class ShellController
             return;
         }
         // Its starting turn is over. It stays here, and everything else for the thread behind it, until something may be given again.
-        waiting.SeenBusy = true;
+        waiting.SeenBusy = waiting.Due = true;
         if (KeptPending) return;
         // Paused (from the top bar) after its starting turn: the first prompt waits in the thread's queue for Continue
         // (kept over a restart, as the queue is).
@@ -167,7 +171,7 @@ sealed partial class ShellController
             // A long one through a file, as a long message to a thread.
             var prompt = ThroughFile(record, text, out var given);
             // Not written: it waits here again, from the same moment on.
-            typed = await TypeInAsync(sessionId, prompt, send: Direct(sessionId, prompt, stays: () => firstPrompts[sessionId] = new FirstBrief(text) { Started = true, SeenBusy = true }));
+            typed = await TypeInAsync(sessionId, prompt, send: Direct(sessionId, prompt, stays: () => firstPrompts[sessionId] = new FirstBrief(text) { Started = true, SeenBusy = true, Due = true }));
             if (typed is Typed.Yes or Typed.Unsure) MessageFileDelivered(sessionId, given);
             else if (typed == Typed.Held && !stopKept) DiscardUnsent([given]);
         }

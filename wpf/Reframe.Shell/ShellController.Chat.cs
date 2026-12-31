@@ -110,11 +110,12 @@ sealed partial class ShellController
     }
 
     /// <summary>Why the session can take no message of yours now, or null.</summary>
-    string? TakesNoMessage(string sessionId)
+    internal string? TakesNoMessage(string sessionId)
     {
         if (Quitting) return "Reframe is stopping.";
         if (!Runs(sessionId)) return "The session is not running.";
-        if (clientMoving.Contains(sessionId) || AwaitsFirstPrompt(sessionId)) return "The session is still starting.";
+        // Not one whose first prompt only waits for the kept messages: that can last.
+        if (clientMoving.Contains(sessionId) || firstPrompts.TryGetValue(sessionId, out var first) && (first.Giving || !first.Due)) return "The session is still starting.";
         return StatusOf(sessionId) switch
         {
             "starting" => "The session is still starting.",
