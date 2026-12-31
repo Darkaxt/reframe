@@ -3,7 +3,7 @@ name = "reframe-host"
 version = "0.10.1"
 edition.workspace = true
 license.workspace = true
-rust-version.workspace = true
+rust-version = "1.100"
 description = "Reframe's PTY host: owns the claude sessions (ConPTY) and their terminal mirrors, reached over a named pipe."
 
 [dependencies]
