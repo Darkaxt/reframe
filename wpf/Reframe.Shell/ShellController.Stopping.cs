@@ -25,17 +25,16 @@ sealed partial class ShellController
             Held.Add(turnErrors.Keep(message, DateTimeOffset.Now));
             kept++;
         }
-        // One being typed in is a direct send.
-        foreach (var (id, waiting) in firstPrompts.Where(f => !f.Value.Giving).ToList())
+        foreach (var (id, waiting) in firstPrompts.ToList())
         {
             if (!State.Sessions.TryGetValue(id, out var record)) continue;
+            if (waiting.Text is not null) briefs.Add(record);
+            // One being typed in is a direct send.
+            if (waiting.Giving) continue;
             firstPrompts.Remove(id);
             // Opened without a prompt: nothing to keep (the next start resumes it, with its tools at its first turn).
             if (waiting.Text is null) continue;
-            var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-            Held.Add(new HeldMessage(id, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", waiting.Text, now, KeptSince: now));
-            briefs.Add(record);
-            TaskLog($"first prompt: {id} has not had its first prompt yet; kept for the next start");
+            Held.Add(FirstPromptOf(record, waiting.Text));
             kept++;
         }
         // Not messages: what is taken out before the next text, by its record.
@@ -49,14 +48,18 @@ sealed partial class ShellController
         // Also what could not be saved when it came in; the rest stays with its task.
         var unsaved = Held.Count(m => !heldOnDisk.Contains(HeldMessages.Key(m)));
         var elsewhere = kept - (Held.Count - before);
-        // The next start sees by its file that this one has not read the first.
-        if (kept + unsaved == 0 && !heldUnsaved && !heldUnread) return;
-        if (!SaveHeld(last: true))
+        // The next start sees by the second file that the first was locked.
+        if (kept + unsaved == 0 && keptLocked is null) return;
+        if (!SaveHeld())
         {
             TaskLog($"wake: {elsewhere} undelivered message(s) and run(s) kept for the next start, {unsaved} not kept: their file could not be written");
             return;
         }
-        foreach (var record in briefs) GaveFirstPrompt(record);
+        foreach (var record in briefs)
+        {
+            GaveFirstPrompt(record);
+            TaskLog($"first prompt: {record.Id} has not had its first prompt yet; kept for the next start");
+        }
         if (elsewhere + unsaved > 0) TaskLog($"wake: {elsewhere + unsaved} undelivered message(s) and run(s) kept for the next start");
     }
 

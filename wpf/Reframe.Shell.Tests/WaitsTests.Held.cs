@@ -267,23 +267,25 @@ public partial class WaitsTests
         using (HoldMessages(FileShare.Read))
         {
             var shell = Started();
-            shell.Hold(Message("alone", 3, "b", wake: false));
-            Assert.Contains(Logged(shell.KeepPendingMessages), line => line.Contains("wake: 0 undelivered message(s) and run(s) kept for the next start, 1 not kept"));
-            shell = Started();
-            shell.Hold(Message("one", 3, "b", wake: false));
-            shell.WakeRun(Message("two", 2), resume: true);
-            Assert.Contains(Logged(shell.KeepPendingMessages), line => line.Contains("2 not kept"));
+            shell.Hold(Message("one", 4, "b", wake: false));
+            // Now the second file cannot be replaced either.
+            using (new FileStream(Assert.Single(OtherFiles()), FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                shell.Hold(Message("two", 3, "b", wake: false));
+                shell.WakeRun(Message("three", 2), resume: true);
+                Assert.Contains(Logged(shell.KeepPendingMessages), line => line.Contains("wake: 0 undelivered message(s) and run(s) kept for the next start, 2 not kept"));
+            }
         }
-        Assert.Equal(["old"], InFile());
-        // Free again before the stop: it is saved then.
-        ShellController last;
+        Started();
+        Assert.Equal(["old", "one"], InFile());
+        // The lock shows only at the stop.
+        var last = Started();
+        last.WakeRun(Message("late", 1), resume: true);
         using (HoldMessages(FileShare.Read))
-        {
-            last = Started();
-            last.Hold(Message("late", 1, "b", wake: false));
-        }
-        Assert.Contains(Logged(last.KeepPendingMessages), line => line.Contains("wake: 1 undelivered message(s) and run(s) kept for the next start"));
-        Assert.Equal(["old", "late"], InFile());
+            Assert.Contains(Logged(last.KeepPendingMessages), line => line.Contains("wake: 1 undelivered message(s) and run(s) kept for the next start"));
+        Assert.Equal(["old", "one"], InFile());
+        Started();
+        Assert.Equal(["old", "one", "late"], InFile());
     });
 
     [Fact]
@@ -301,8 +303,8 @@ public partial class WaitsTests
             Tick(shell);
             Tick(shell);
         });
-        Assert.Single(log, line => line.Contains("the kept messages cannot be read yet"));
-        Assert.Single(log, line => line.Contains("the kept messages are read now"));
+        Assert.Single(log, line => line.Contains("the kept messages cannot be read and saved"));
+        Assert.Single(log, line => line.Contains("the kept messages are read and saved now"));
         Assert.DoesNotContain(log, line => line.Contains("not saved"));
     });
 

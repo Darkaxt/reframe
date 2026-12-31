@@ -59,7 +59,7 @@ sealed partial class ShellController
         var goal = record.Goal;
         try
         {
-            if (!await TypeIntoAsync(record.Id, text)) return;
+            if (await TypeInAsync(record.Id, text, ready: () => !KeptPending) is Typed.No or Typed.Held) return;
             record.GoalSent = goal;
             SaveSoon();
             System.Diagnostics.Trace.WriteLine($"goal: {record.Id} given {(goal is null ? "the end of its goal" : "its /goal")}");

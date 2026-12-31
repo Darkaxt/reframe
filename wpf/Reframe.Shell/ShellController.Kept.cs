@@ -3,56 +3,69 @@ using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
 
-/// <summary>The kept messages (<see cref="HeldMessages"/>) and their file, which another program can have open (#1115). Until they are read, Reframe gives
-/// nothing of its own to a thread: new messages are kept in a file beside the first, which is not touched, and once all can be read they are one
-/// list again and everything begins as at a start. What is kept is given only when the file without it was saved.</summary>
+/// <summary>The kept messages (<see cref="HeldMessages"/>) and their file, which another program can have open (#1115). They are not Reframe's as long as
+/// that file cannot be read, or not be replaced: from the start on, or from a save that failed. Reframe gives nothing of its own to a thread then, and
+/// what it keeps goes in a file beside the first. Once the first was read and saved again, all is one list and goes on as at a start.</summary>
 sealed partial class ShellController
 {
-    /// <summary>The files of before the start are not read yet: <see cref="Held"/> has only what came in since.</summary>
-    bool heldUnread;
-    /// <summary>What was dropped meanwhile, which goes for the messages in those files too (<see cref="HeldMessage.Drops"/>).</summary>
-    readonly List<HeldMessage> droppedUnread = [];
-    /// <summary>The last save failed: tried again at each tick, without waiting.</summary>
-    bool heldUnsaved;
+    /// <summary>Since when the kept messages are not Reframe's, and the file that is in the way; null: they are. <see cref="Held"/> has then only what
+    /// this Reframe knows of them.</summary>
+    (DateTimeOffset Since, string File)? keptLocked;
+    /// <summary>The user was told of it.</summary>
+    bool toldLocked;
+    /// <summary>The second file could not be written either: tried again at each tick.</summary>
+    bool unsavedAside;
+    /// <summary>What was dropped and may still be in a file (<see cref="HeldMessage.Drops"/>).</summary>
+    readonly List<HeldMessage> dropped = [];
     /// <summary>The messages that are in a file (<see cref="HeldMessages.Key"/>).</summary>
     HashSet<string> heldOnDisk = [];
     bool startStepsDone;
 
+    /// <summary>How long it lasts before the user is told, as nothing else would tell that everything waits.</summary>
+    internal static readonly TimeSpan TellLockedAfter = TimeSpan.FromMinutes(2);
+
     const string MeanwhileFiles = "held-*.json";
     readonly string meanwhileName = $"held-{DateTimeOffset.UtcNow.Ticks}.json";
-    /// <summary>For what comes in while the files are unread; each start has its own, so that none is written over unread.</summary>
+    /// <summary>For what is kept meanwhile; each start has its own, so that none is written over unread.</summary>
     string MeanwhileFile => Path.Combine(MessagesDir, meanwhileName);
 
-    /// <summary>What was kept is not all known yet, or a task's run of before the start has not its place yet: nothing else is given.</summary>
-    bool KeptPending => Held.Exists(m => m.Run is not null) || heldUnread;
-
-    /// <summary>Whether something that is kept for the run's thread goes before it, and cannot be taken from the file yet.</summary>
-    bool KeptBefore(PendingRun run) =>
-        KeptPending || heldUnsaved && !run.Task.NewChat && Runs(run.Task.TargetThreadId) && Held.Exists(m => m.TargetId == run.Task.TargetThreadId);
+    /// <summary>The kept messages are not Reframe's now, or a task's run of before the start has not its place yet: Reframe gives nothing, and ends or
+    /// deletes no thread by itself.</summary>
+    bool KeptPending => Held.Exists(m => m.Run is not null) || keptLocked is not null;
 
     List<HeldMessage> LoadHeld()
     {
         held = [];
-        heldUnread = true;
-        ReadHeld(late: false);
+        ReadHeld();
         return held;
     }
 
-    /// <summary>Reads the files into one list and saves that, or leaves everything as it is.</summary>
-    /// <param name="late">They could not be read at the start: one attempt, without waiting.</param>
-    void ReadHeld(bool late)
+    void Locked(string file, Exception why)
     {
+        if (keptLocked is null)
+        {
+            toldLocked = false;
+            TaskLog($"the kept messages cannot be read and saved, and nothing is given to a thread until then: {Path.GetFileName(file)}: {why.Message}");
+        }
+        keptLocked = (keptLocked?.Since ?? DateTimeOffset.Now, file);
+    }
+
+    /// <summary>Reads the files into one list and saves that, or leaves everything as it is. While they are locked: one attempt, without waiting.</summary>
+    void ReadHeld()
+    {
+        var late = keptLocked is not null;
         var patient = !late && !stopKept;
+        var file = HeldFile;
         List<HeldMessage> all;
         try
         {
             var others = Directory.Exists(MessagesDir) ? Directory.GetFiles(MessagesDir, MeanwhileFiles).Order(StringComparer.Ordinal).ToList() : [];
-            all = HeldMessages.Load(HeldFile, patient);
-            foreach (var file in others.Where(f => f != MeanwhileFile)) HeldMessages.Append(all, HeldMessages.Load(file, patient));
-            HeldMessages.Append(all, [.. held!, .. droppedUnread]);
+            all = HeldMessages.Load(file, patient);
+            foreach (var other in others.Where(f => f != MeanwhileFile)) HeldMessages.Append(all, HeldMessages.Load(file = other, patient));
+            HeldMessages.Append(all, [.. held!, .. dropped]);
             // It has been told to go on since.
             all.RemoveAll(m => m is { GoesOn: true, UnsureSince: null } && pendingRuns.Values.Any(r => r.GoesOn && !r.Superseded && r.Task.TargetThreadId == m.TargetId));
-            // The time in an unread file does not count toward their 14 days, nor that of a pause that ended meanwhile.
+            // The time in a locked file does not count toward their 14 days, nor that of a pause that ended meanwhile.
             if (late || others.Count > 0) all = all.ConvertAll(m => m with { KeptSince = DateTimeOffset.Now.ToUnixTimeMilliseconds() });
             // What may still stand in a prompt from before the start is no message. Known before the save takes it out of the file: a file that cannot be
             // deleted ends this read, and the next one does not find it any more.
@@ -61,23 +74,30 @@ sealed partial class ShellController
             // One that only looks on leaves the files to the Reframe whose they are.
             if (Writable)
             {
-                if (late || others.Count > 0 || left.Count > 0) HeldMessages.Save(HeldFile, all, patient);
+                file = HeldFile;
+                // Also at a start without a lock: a file that can only be read shows by this. An empty list has nothing to lose.
+                if (late || all.Count + others.Count + left.Count > 0) HeldMessages.Save(file, all, patient);
                 // Only when they are gone is anything given: the next start would give it again. Until then the same message in two files counts once.
-                foreach (var file in others) File.Delete(file);
+                foreach (var other in others) File.Delete(file = other);
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            if (!late) TaskLog($"the kept messages cannot be read yet, and nothing is given to a thread until then: {e.Message}");
+            Locked(file, e);
             return;
         }
         held = all;
         heldOnDisk = [.. all.Select(HeldMessages.Key)];
-        (heldUnread, heldUnsaved) = (false, false);
-        droppedUnread.Clear();
+        keptLocked = null;
+        unsavedAside = false;
+        dropped.Clear();
         if (!late) return;
-        TaskLog($"the kept messages are read now: {all.Count}");
-        foreach (var run in pendingRuns.Values) run.WaitingSince = DateTimeOffset.Now;
+        TaskLog($"the kept messages are read and saved now: {all.Count}");
+        foreach (var run in pendingRuns.Values)
+        {
+            run.WaitingSince = DateTimeOffset.Now;
+            if (run.ResumedAt is not null) run.ResumedAt = DateTimeOffset.Now;
+        }
     }
 
     /// <summary>At the start, and at each tick: whether scheduled work, results and messages may be given. The first time they may, what the last stop left
@@ -85,30 +105,57 @@ sealed partial class ShellController
     internal bool ReadyToGive()
     {
         _ = Held;
-        if (heldUnread) ReadHeld(late: true);
-        if (heldUnsaved) SaveHeld();
-        if (heldUnread || !RestoreUnsureRuns()) return false;
+        if (keptLocked is not null) ReadHeld();
+        if (keptLocked is not null && unsavedAside) SaveHeld();
+        if (keptLocked is not null || !RestoreUnsureRuns()) return false;
         if (!startStepsDone) RestoreWatchWakes();
         return startStepsDone = true;
     }
 
-    /// <summary>Whether they are in a file now.</summary>
-    /// <param name="last">At a stop: waits a moment for the file once more, though it could not be written before.</param>
-    bool SaveHeld(bool last = false)
+    /// <summary>Tells the user once that everything waits, and for which file.</summary>
+    void TellLocked(DateTimeOffset now)
     {
-        var messages = Held;
+        if (toldLocked || keptLocked is not { } locked || now - locked.Since < TellLockedAfter) return;
+        toldLocked = true;
+        TaskLog($"the user is told that the messages wait for {Path.GetFileName(locked.File)}");
+        toasts?.Show("", "Messages for your threads wait", $"Reframe cannot read and save {locked.File} since {locked.Since.LocalDateTime:HH:mm}; another program may have it open. Until then it gives your threads no messages or tasks. What you write yourself goes in.");
+    }
+
+    /// <summary>Saves the messages in the first file, whose content they are from then on; false: it is locked.</summary>
+    bool SaveOwn(List<HeldMessage> messages)
+    {
         try
         {
-            HeldMessages.Save(heldUnread ? MeanwhileFile : HeldFile, heldUnread ? [.. messages, .. droppedUnread] : messages, patient: last || !heldUnsaved);
+            HeldMessages.Save(HeldFile, messages);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            if (!heldUnsaved) TaskLog($"held messages not saved: {e.Message}");
-            heldUnsaved = true;
+            Locked(HeldFile, e);
             return false;
         }
-        if (heldUnsaved) TaskLog("held messages saved again");
-        heldUnsaved = false;
+        heldOnDisk = [.. messages.Select(HeldMessages.Key)];
+        dropped.Clear();
+        return true;
+    }
+
+    /// <summary>Whether what is kept is in a file now: the first, or while that is locked the second, with what was dropped.</summary>
+    bool SaveHeld()
+    {
+        var messages = Held;
+        // Known before a stop, only the second file is waited for then.
+        var patient = keptLocked is not null && stopKept;
+        if (keptLocked is null && SaveOwn(messages)) return true;
+        try
+        {
+            HeldMessages.Save(MeanwhileFile, [.. messages, .. dropped], patient);
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            if (!unsavedAside) TaskLog($"held messages not saved: {e.Message}");
+            unsavedAside = true;
+            return false;
+        }
+        unsavedAside = false;
         heldOnDisk = [.. messages.Select(HeldMessages.Key)];
         return true;
     }
@@ -116,21 +163,18 @@ sealed partial class ShellController
     /// <summary>Leaves only <paramref name="rest"/> kept; false when that could not be saved: all stay kept, and nothing of them may be given.</summary>
     bool KeepOnly(List<HeldMessage> rest)
     {
-        if (heldUnread) return false;
-        var before = held;
+        if (keptLocked is not null || !SaveOwn(rest)) return false;
         held = rest;
-        if (SaveHeld()) return true;
-        held = before;
-        return false;
+        return true;
     }
 
-    /// <summary>Drops what <paramref name="drop"/> covers, also in a file that is not read yet. Whether any was seen.</summary>
+    /// <summary>Drops what <paramref name="drop"/> covers, also in a file that cannot be read or replaced. Whether any was seen.</summary>
     bool DropHeld(HeldMessage drop)
     {
         var any = Held.RemoveAll(drop.Covers) > 0;
-        var news = heldUnread && !droppedUnread.Exists(d => d.TargetId == drop.TargetId && d.Continues == drop.Continues && d.HeldAt >= drop.HeldAt);
-        if (news) droppedUnread.Add(drop);
-        if (any || news) SaveHeld();
+        if (!any && (keptLocked is null || dropped.Exists(d => d.TargetId == drop.TargetId && d.Continues == drop.Continues && d.HeldAt >= drop.HeldAt))) return false;
+        dropped.Add(drop);
+        SaveHeld();
         return any;
     }
 

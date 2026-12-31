@@ -125,7 +125,7 @@ sealed partial class ShellController
         if (Connection is not { IsOpen: true, IsObserver: false }) return [];
         var sessions = (scope ?? State.Sessions.Keys).Where(State.Sessions.ContainsKey).ToList();
         // A paused thread whose Continue still waits, or can be among what is not read yet, counts as running for a new Pause, which drops that Continue.
-        var paused = sessions.Where(id => Paused(id) && !(kind == Broadcast.Pause && (ContinueWaits(id) || heldUnread))).ToHashSet();
+        var paused = sessions.Where(id => Paused(id) && !(kind == Broadcast.Pause && (ContinueWaits(id) || keptLocked is not null))).ToHashSet();
         return Broadcast.Targets(kind, sessions, id => Runs(id) ? StatusOf(id) : "ended", paused);
     }
 
@@ -247,8 +247,8 @@ sealed partial class ShellController
         if (kept.Count > 0 && KeepOnly(rest))
             foreach (var message in kept) WakeRun(message, resume: message.Wake);
         var now = DateTimeOffset.Now;
-        // Also before what is still kept, and what is not read yet.
-        var first = heldUnread ? DateTimeOffset.UnixEpoch : pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order)
+        // Also before what is still kept, a first prompt that is still to come, and what is not known yet.
+        var first = keptLocked is not null || AwaitsFirstPrompt(sessionId) ? DateTimeOffset.UnixEpoch : pendingRuns.Values.Where(r => r.Task.TargetThreadId == sessionId).Select(r => r.Order)
             .Concat(Held.Where(m => m.TargetId == sessionId).Select(m => DateTimeOffset.FromUnixTimeMilliseconds(m.HeldAt))).DefaultIfEmpty(now).Min();
         var run = QueueNotice(record, text, "Continue", first < now ? first - TimeSpan.FromMilliseconds(1) : now, theirs: true);
         run.Continues = true;
@@ -269,9 +269,10 @@ sealed partial class ShellController
     }
 
     /// <summary>What becomes of a text that its thread's pause holds back (<see cref="TypeInAsync"/>): null to type it. A goal is not given now (SyncGoals
-    /// gives it once the thread continues), anything else waits.</summary>
-    Typed? HeldBack(string sessionId, string text, bool exempt) =>
-        !PauseHolds(sessionId, text, exempt) ? null : new SentText(text).IsCommand ? Typed.No : Typed.Held;
+    /// gives it once the thread continues), anything else waits. Nor does anything but the user's own words go in before the kept messages.</summary>
+    Typed? HeldBack(string sessionId, string text, bool exempt, bool theirs) =>
+        PauseHolds(sessionId, text, exempt) ? new SentText(text).IsCommand ? Typed.No : Typed.Held
+        : !exempt && !theirs && new SentText(text).NeedsProof && KeptPending && Runs(sessionId) ? Typed.Held : null;
 
     /// <summary><see cref="SendCheck.HeldByPause"/>, as the thread is now.</summary>
     bool PauseHolds(string sessionId, string text, bool exempt = false) =>

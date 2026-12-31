@@ -16,8 +16,8 @@ public class DirectSendsTests
     public void A_stop_before_the_proof_wait_ends_keeps_it_once_with_its_time_and_process()
     {
         var sends = new DirectSends();
-        var kept = 0;
-        var send = sends.Begin(Brief, () => kept++);
+        var stays = 0;
+        var send = sends.Begin(Brief, () => stays++);
         send.Record = Pasted;
         sends.Noted("a", Pasted, Entered);
         // Another thread's, and an older record's, are not this one's.
@@ -30,25 +30,29 @@ public class DirectSendsTests
         Assert.Null(sends.End(send, waits: false, unsure: true));
         Assert.Null(sends.End(send, waits: true, unsure: false));
         Assert.Empty(sends.Stop(AsIs));
-        Assert.Equal(1, kept);
+        // Nor does it wait with its sender then: the stop has it.
+        Assert.Equal(0, stays);
     }
 
     [Fact]
     public void A_stop_after_the_proof_wait_ended_finds_it_in_the_queue_only()
     {
         var sends = new DirectSends();
-        var kept = 0;
-        var send = sends.Begin(Brief, () => kept++);
+        var stays = 0;
+        var send = sends.Begin(Brief, () => stays++);
         send.Record = Entered;
         Assert.Equal(Entered, sends.End(send, waits: false, unsure: true)!.Unsure());
         Assert.Empty(sends.Stop(AsIs));
-        Assert.Equal(1, kept);
         // Taken: nothing is kept of it.
-        send = sends.Begin(Brief, () => kept++);
+        send = sends.Begin(Brief, () => stays++);
         send.Record = Entered;
         Assert.Null(sends.End(send, waits: false, unsure: false));
         Assert.Empty(sends.Stop(AsIs));
-        Assert.Equal(1, kept);
+        Assert.Equal(0, stays);
+        // A first brief that has to wait stays with its thread: not in the queue.
+        Assert.Null(sends.End(sends.Begin(Brief, () => stays++), waits: true, unsure: false));
+        Assert.Empty(sends.Stop(AsIs));
+        Assert.Equal(1, stays);
     }
 
     /// <summary>It waits for the thread's prompt still, or was taken out again: a message as any other.</summary>

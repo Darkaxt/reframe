@@ -27,10 +27,11 @@ sealed partial class ShellController
 
     /// <summary>Why a run's thread that has ended stays, for now or for good; null when it can go. Asked again just before it is
     /// deleted: whatever the user did meanwhile counts.</summary>
-    string? RunThreadStays(string id) =>
+    internal string? RunThreadStays(string id) =>
         !State.Sessions.TryGetValue(id, out var record) || !ScheduledTasks.IsRunThread(record, tasks) ? "it is no longer a scheduled run's"
         : Quitting ? "Reframe is stopping"
         : AtWork(id) ? "it is at work"
+        : KeptPending ? "something may be kept for it"
         : ScheduledTasks.RunThreadStays(InputGuard.UserWrote(id), startErrors.ContainsKey(id), Drafts.Holds(id), windows.Values.Any(w => w.IsIn(id)));
 
     /// <summary>A new_chat run's thread is deleted once it has ended (after its run, or by itself): its report went to the

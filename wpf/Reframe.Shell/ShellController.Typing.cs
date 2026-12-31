@@ -51,7 +51,7 @@ sealed partial class ShellController
 
     /// <summary>Types the text into the thread (a bracketed paste, then Enter a moment later), through a view of its own.
     /// It waits in the thread's queue while the user writes in it.</summary>
-    async Task<bool> TypeIntoAsync(string sessionId, string text) => await TypeInAsync(sessionId, text) != Typed.No;
+    internal async Task<bool> TypeIntoAsync(string sessionId, string text) => await TypeInAsync(sessionId, text) != Typed.No;
 
     /// <summary>What became of a message for a thread: typed in, not typed, or not written and waiting (in the thread's
     /// queue as a notice; with <c>requeue</c> false, the caller keeps it). Unsure: it got its Enter and it is not known whether it
@@ -62,12 +62,13 @@ sealed partial class ShellController
 
     /// <summary>The one owner of a text for a thread from here on, whatever is waited for before it is written: whoever takes it ends it, or passes it
     /// on to <see cref="TypeInAsync"/> (#1018). Null for a thread that is not there.</summary>
-    /// <param name="kept">Told when the text becomes a message of the thread's queue, or of the next start.</param>
-    DirectSend? Direct(string sessionId, string text, bool theirs = false, Action? kept = null)
+    /// <param name="stays">For a first brief: told when it has to wait, as it does not go in the queue (<see cref="DirectSend.Stays"/>).</param>
+    DirectSend? Direct(string sessionId, string text, bool theirs = false, Action? stays = null)
     {
         if (!State.Sessions.TryGetValue(sessionId, out var record)) return null;
         var now = DateTimeOffset.Now.ToUnixTimeMilliseconds();
-        return directSends.Begin(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", text, now, KeptSince: now, Theirs: theirs), kept);
+        return directSends.Begin(new HeldMessage(sessionId, StateValues.SessionLabel(record.Name, record.ClaudeName, record.Cwd), "", "Reframe", text,
+            stays is null ? now : (long)record.CreatedAt, KeptSince: now, Theirs: theirs), stays);
     }
 
     /// <summary>Its end, once: it goes in its thread's queue when it has to wait or to be looked for.</summary>
@@ -99,16 +100,15 @@ sealed partial class ShellController
     /// whose broadcast has <paramref name="taken"/> the prompt; <paramref name="theirs"/>: it is the user's own text, also where it waits then.</summary>
     /// <param name="continues">It is Continue, which ends the pause.</param>
     /// <param name="pauses">It is the pause request itself.</param>
-    /// <param name="kept">Told when the text becomes a message of the thread's queue, or of the next start.</param>
     /// <param name="ready">Whether it may be written now, asked right before the paste.</param>
     /// <param name="wanted">Whether it is still to be sent, asked right before the paste and each Enter (<see cref="SendCheck"/>): the run, its task or
     /// whatever it is for can be gone by then.</param>
     /// <param name="writing">Told right before it is written, with its record.</param>
     /// <param name="send">Its owner, for a text that has one already (<see cref="Direct"/>).</param>
     async Task<Typed> TypeInAsync(string sessionId, string text, bool interrupt = false, IDisposable? taken = null, bool requeue = true,
-        bool continues = false, bool pauses = false, Func<bool>? ready = null, Action<UnsureDelivery>? writing = null, bool theirs = false, Func<bool>? wanted = null, Action? kept = null, DirectSend? send = null)
+        bool continues = false, bool pauses = false, Func<bool>? ready = null, Action<UnsureDelivery>? writing = null, bool theirs = false, Func<bool>? wanted = null, DirectSend? send = null)
     {
-        if (!requeue || !new SentText(text).NeedsProof || (send ??= Direct(sessionId, text, theirs, kept)) is null)
+        if (!requeue || !new SentText(text).NeedsProof || (send ??= Direct(sessionId, text, theirs)) is null)
         {
             EndDirect(send, Typed.No);
             return await WriteInAsync(sessionId, text, interrupt, taken, requeue, continues || pauses, ready, writing, theirs, wanted);
@@ -139,9 +139,7 @@ sealed partial class ShellController
         Typed NotWritten() => !requeue || DirectSends.WaitsUnwritten(sent, Writable, State.Sessions.ContainsKey(sessionId), Runs(sessionId)) ? Typed.Held : Typed.No;
         // The host that runs the thread: an older host keeps the threads it ran before Reframe was updated.
         if (ConnectionOf(sessionId) is not { IsOpen: true, IsObserver: false } connection) return NotWritten();
-        if (HeldBack(sessionId, text, exempt) is { } early) return early;
-        // Before the kept messages are read only the user's own words go in; anything else waits in the queue.
-        if (requeue && !theirs && sent.NeedsProof && KeptPending && Runs(sessionId) && State.Sessions.ContainsKey(sessionId)) return Typed.Held;
+        if (HeldBack(sessionId, text, exempt, theirs) is { } early) return early;
         // Reframe's own note when the prompt is not free (the user writes in the thread, or another message is being
         // typed in, or may still stand there): it waits in the thread's queue (kept over a restart) instead of in memory here.
         if (queued && requeue && sent.NeedsProof && (!InputGuard.Free(sessionId) || UnsureIn(sessionId) is not null)

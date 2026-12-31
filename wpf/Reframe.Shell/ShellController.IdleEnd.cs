@@ -30,7 +30,7 @@ sealed partial class ShellController
     int? IdleTooLong(SessionRecord record)
     {
         var (id, now) = (record.Id, DateTimeOffset.Now);
-        if (!Runs(id) || Synthetic.Contains(id) || clientMoving.Contains(id) || !HostSessions.ContainsKey(id)) return null;
+        if (KeptPending || !Runs(id) || Synthetic.Contains(id) || clientMoving.Contains(id) || !HostSessions.ContainsKey(id)) return null;
         // A prompt that holds something, or is not known, keeps the thread only once its screen says so (LookAsync).
         if (InUse(id, record, promptAside: PromptOnScreen(id)) is not null || StillExpects(id, record))
         {

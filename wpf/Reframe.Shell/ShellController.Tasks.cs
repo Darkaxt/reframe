@@ -138,7 +138,6 @@ sealed partial class ShellController
         {
             TickTasks();
             ExpireTaskActivity();
-            // A thread that something may be kept for is not ended or deleted.
             if (KeptPending) return;
             EndIdle();
             CloseEnded();
@@ -205,7 +204,12 @@ sealed partial class ShellController
     /// <summary>Queues what is due, found or kept, once the kept messages are read (<see cref="ReadyToGive"/>).</summary>
     internal bool TickGiving(DateTimeOffset now)
     {
-        if (!ReadyToGive()) return false;
+        if (!ReadyToGive())
+        {
+            TellLocked(now);
+            return false;
+        }
+        GiveFirstPrompts();
         StartDue(now);
         TickWaits(now);
         DeliverHeld(now);
@@ -463,7 +467,7 @@ sealed partial class ShellController
             if (KeepSafely(run)) SaveHeld();
             return;
         }
-        if (KeptBefore(run)) return;
+        if (KeptPending) return;
         run.Busy = true;
         try
         {
@@ -764,7 +768,7 @@ sealed partial class ShellController
         if (Quitting) return Kept(sessionId, text, requeue, theirs, "Reframe stops");
         if (ready?.Invoke() == false) return Typed.Held;
         if (Limited(sessionId, text, requeue, theirs) is { } limited) return limited;
-        return HeldBack(sessionId, text, exempt);
+        return HeldBack(sessionId, text, exempt, theirs);
     }
 
     // ---------- the tasks dialog's new tasks (changes: ShellController.TaskActions.cs) ----------
