@@ -21,7 +21,8 @@ const SETUP_END: &str = "Enable these commands for this worker and SessionEnd on
 /// beside it. If `log.then` exists it waits for `log.go` after a listing, then does what `log.then` says. `log.list`
 /// replaces the listed rows.
 const SERVER: &str = r#"
-$lock = [IO.File]::Open("$log.lock", 'OpenOrCreate', 'ReadWrite', 'None')
+try { $lock = [IO.File]::Open("$log.lock", 'OpenOrCreate', 'ReadWrite', 'None') }
+catch { exit 3 }
 $out = [Console]::Out
 while ($null -ne ($line = [Console]::ReadLine())) {
     $rpc = $line | ConvertFrom-Json
@@ -86,12 +87,15 @@ impl Ui for Client {
     fn interviews_allowed(&self) -> bool {
         self.manual
     }
-    fn approve(&mut self, name: &str, _: &Value) -> bool {
+    fn approve(&mut self, name: &str, input: &Value) -> bool {
         self.asked.push(name.to_owned());
         if name == SETUP || name == SETUP_END {
-            eventually("an old server still runs during a new setup", || {
-                !self.lock.exists() || fs::OpenOptions::new().write(true).open(&self.lock).is_ok()
-            });
+            // Switch preflight can approve hooks while the old MCP preparation is still owned.
+            if input["configuration"]["mcpServers"].get("docs").is_some() {
+                eventually("an old server still runs during a new MCP setup", || {
+                    !self.lock.exists() || fs::OpenOptions::new().write(true).open(&self.lock).is_ok()
+                });
+            }
             return !self.refuse_setup;
         }
         (self.answer)(name) && (name != LIST || (self.during)())
@@ -312,7 +316,10 @@ fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setu
             )
         };
         desk.ui.refuse_setup = true;
-        assert!(switch(&mut desk, Arc::default()).is_err());
+        assert_eq!(
+            switch(&mut desk, Arc::default()).err().as_deref(),
+            Some("Extension configuration not approved")
+        );
         assert!(desk.life.holds_resources());
         assert_eq!(desk.requests(), listed);
         desk.ui.refuse_setup = false;
@@ -325,6 +332,16 @@ fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setu
         assert_eq!(desk.requests(), listed);
 
         let mut target = switch(&mut desk, Arc::default()).unwrap();
+        assert!(target.session().configured && target.session().resources.setup_due);
+        assert_eq!(
+            desk.requests(),
+            listed,
+            "preflight does not start the target MCP server"
+        );
+        assert!(
+            fs::OpenOptions::new().write(true).open(&desk.ui.lock).is_err(),
+            "the old server stopped before adoption"
+        );
         let mut next = Lifecycle::new(true);
         next.start(target.session_mut()).unwrap();
         let mut target = target.commit();

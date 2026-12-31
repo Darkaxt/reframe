@@ -325,6 +325,9 @@ mod tests {
         let dst = guarded(dest.path());
         let rel = Path::new("outer/inner/item");
         let (chain, leaf) = dst.parent(rel, OPEN_IF).unwrap();
+        // MoveFileEx also needs access to the destination parent. Release the
+        // root guard so the rename tests the child chain's pins in isolation.
+        drop(dst);
         let outer = dest.path().join("outer");
         let moved = dest.path().join("moved");
         assert!(fs::rename(&outer, &moved).is_err());

@@ -52,6 +52,8 @@ fn fixture() -> Fixture {
     git(&root, &["init", "-b", "main"]);
     git(&root, &["config", "user.name", "Test"]);
     git(&root, &["config", "user.email", "test@example.com"]);
+    git(&root, &["config", "core.autocrlf", "false"]);
+    git(&root, &["config", "core.eol", "lf"]);
     fs::write(root.join("a.txt"), "original\n").unwrap();
     fs::write(root.join("CLAUDE.md"), "guidance from the original").unwrap();
     git(&root, &["add", "."]);

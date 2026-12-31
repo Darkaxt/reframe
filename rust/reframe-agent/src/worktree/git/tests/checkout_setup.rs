@@ -129,13 +129,16 @@ fn include_copies_only_selected_ignored_files_and_resume_does_not_repeat_setup()
     let repo = init_synthetic_repo();
     let root = repo.path();
     write(root, ".gitignore", "/cache/\n/.openclaude/settings.local.json\n");
-    let rules = "# synthetic rules\n\n/cache/**\n!cache/private/**\ncache/private/allowed.txt\nnot-ignored.txt\n";
+    // Match private's entries, not the directory itself: Git does not apply
+    // negations inside a directory that is already matched by a positive rule.
+    let rules = "# synthetic rules\n\n/cache/sub dir/**\n/cache/private/*\n!/cache/private/*\n/cache/private/allowed.txt\nnot-ignored.txt\n";
     write(root, ".worktreeinclude", rules);
     git(root, &["add", ".gitignore", ".worktreeinclude"]);
     git(root, &["commit", "-m", "include fixture"]);
     write(root, "cache/sub dir/selected.txt", "included bytes");
     write(root, "cache/private/allowed.txt", "re-included bytes");
     write(root, "cache/private/blocked.bin", "excluded bytes");
+    write(root, "cache/unselected.txt", "ignored but not selected");
     write(root, "not-ignored.txt", "ordinary untracked bytes");
     write(root, ".openclaude/settings.local.json", "{\"fixture\":1}");
     let (plan, created) = create(root, "include-resume", None, &GitWorktreeConfig::default());
@@ -151,11 +154,12 @@ fn include_copies_only_selected_ignored_files_and_resume_does_not_repeat_setup()
     contents(checkout, "cache/private/allowed.txt", "re-included bytes");
     contents(checkout, ".openclaude/settings.local.json", "{\"fixture\":1}");
     absent(checkout, "cache/private/blocked.bin");
+    absent(checkout, "cache/unselected.txt");
     absent(checkout, "not-ignored.txt");
 
     write(checkout, ".openclaude/settings.local.json", "{\"edited\":true}");
     fs::remove_file(checkout.join("cache/sub dir/selected.txt")).expect("remove copied fixture file");
-    write(root, "cache/newly-added.txt", "must not appear on resume");
+    write(root, "cache/sub dir/newly-added.txt", "must not appear on resume");
     let saved = json!({
         "conversation_id": "include-resume",
         "worktree_path": checkout,
@@ -174,7 +178,7 @@ fn include_copies_only_selected_ignored_files_and_resume_does_not_repeat_setup()
     assert!(resumed.valid, "{:?}", resumed.reason);
     contents(checkout, ".openclaude/settings.local.json", "{\"edited\":true}");
     absent(checkout, "cache/sub dir/selected.txt");
-    absent(checkout, "cache/newly-added.txt");
+    absent(checkout, "cache/sub dir/newly-added.txt");
     contents(root, "cache/sub dir/selected.txt", "included bytes");
 }
 

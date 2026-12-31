@@ -70,7 +70,8 @@ fn shown(text: &str) -> String {
         .unwrap()
     });
     static FIELD: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r#"(?ix)(?P<name>--?[a-z0-9_\-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|private[_-]?key|access[_-]?key)[=\x20]+|\b[a-z0-9_\-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|private[_-]?key|access[_-]?key)=)
+        // A flag starts a word; a hyphen inside an executable name does not.
+        Regex::new(r#"(?ix)(?P<name>(?:^|[\s"';|&()<>])--?[a-z0-9_\-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|private[_-]?key|access[_-]?key)[=\x20]+|\b[a-z0-9_\-]*(?:secret|token|password|passwd|passphrase|api[_-]?key|private[_-]?key|access[_-]?key)=)
             (?P<value>"[^"]*"|'[^']*'|[^\s"';\-][^\s"';]*)"#)
         .unwrap()
     });
@@ -148,6 +149,10 @@ fn an_approval_view_hides_credentials_but_never_shell_code() {
         assert!(text.contains(kept), "{kept}: {text}");
     }
     assert!(source.to_string().contains("fixture9"));
+    assert_eq!(
+        config(&json!("get-token ./check.sh --token fixture10")),
+        json!("get-token ./check.sh --token [hidden]")
+    );
     for code in [
         "token=$(./steal.sh)",
         "curl https://$(./steal.sh)@host.test",

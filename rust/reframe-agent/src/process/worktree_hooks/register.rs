@@ -98,6 +98,7 @@ mod tests {
     #[test]
     fn callbacks_follow_a_move_but_never_a_reopened_conversation() {
         let temp = tempfile::tempdir().unwrap();
+        let _store = crate::worktree::set_test_store(temp.path().join("worktree-store"));
         let (root, made) = (temp.path().join("workspace"), temp.path().join("made"));
         fs::create_dir(&root).unwrap();
         fs::create_dir(&made).unwrap();
