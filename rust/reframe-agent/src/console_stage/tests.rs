@@ -172,7 +172,7 @@ fn explicit_recovery_hands_off_once_and_switches_never_adopt() {
 fn roster_match_refuses_duplicate_or_malformed_identity() {
     let id = Uuid::new_v4().to_string();
     let row = json!({"id":"first","conversationId":id,"folder":"C:/example"});
-    assert!(unique_thread(&[row.clone()], &id).is_ok());
+    assert!(unique_thread(std::slice::from_ref(&row), &id).is_ok());
     assert!(unique_thread(&[row.clone(), row.clone()], &id).is_err());
     let no_folder = json!({"id":"first","conversationId":id,"folder":"relative"});
     assert!(unique_thread(&[no_folder], &id).is_err());
