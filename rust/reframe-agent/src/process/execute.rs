@@ -222,14 +222,12 @@ mod tests {
             Some(root.as_path())
         );
         assert!(verified_drive(&root, &temp.path().canonicalize().unwrap()).is_none());
-        for unsupported in [
+        let mut unsupported = Workspace::default();
+        for path in [
             PathBuf::from(r"\\?\UNC\server\share"),
             PathBuf::from(format!(r"\\?\C:\{}", "x".repeat(256))),
         ] {
-            let unsupported = Workspace {
-                canonical: unsupported,
-                ..Workspace::default()
-            };
+            unsupported.canonical = path;
             assert!(command(&unsupported, Path::new(r"C:\Windows\System32\CMD.EXE"))
                 .unwrap_err()
                 .contains("drive path"));

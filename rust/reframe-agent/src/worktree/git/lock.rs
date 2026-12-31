@@ -15,6 +15,7 @@ impl CommonGitLock {
         let lock_path = common_git_dir.join("reframe-worktree.lock");
         let file = OpenOptions::new()
             .create(true)
+            .truncate(false)
             .read(true)
             .write(true)
             .open(&lock_path)

@@ -103,7 +103,6 @@ pub(super) struct PartialFailure {
 
 #[derive(Clone, Debug)]
 pub(super) struct CreatePlan {
-    pub(super) slug: ValidatedSlug,
     pub(super) repo: MainRepoInfo,
     pub(super) destination: PathBuf,
     pub(super) branch: String,
@@ -116,6 +115,7 @@ pub(super) struct CreatePlan {
 
 #[derive(Clone, Debug)]
 pub(super) struct CreateOutcome {
+    #[cfg(test)]
     pub(super) worktree_path: PathBuf,
     pub(super) worktree_identity: FileIdentity,
     pub(super) git_dir: PathBuf,
@@ -132,13 +132,8 @@ pub(super) struct CreateOutcome {
 #[derive(Clone, Debug)]
 pub(super) struct ResumeCheck {
     pub(super) valid: bool,
-    pub(super) worktree_path: PathBuf,
     pub(super) worktree_identity: Option<FileIdentity>,
-    pub(super) git_dir: Option<PathBuf>,
     pub(super) git_identity: Option<FileIdentity>,
-    pub(super) head_commit: Option<String>,
-    pub(super) branch: Option<String>,
-    pub(super) scoped_git: Option<ScopedGitConfig>,
     pub(super) reason: Option<String>,
 }
 
@@ -155,8 +150,7 @@ pub(super) struct RemovePlan {
     pub(super) branch: Option<String>,
     pub(super) branch_tip: Option<String>,
     pub(super) original_head_commit: Option<String>,
-    pub(super) staged_count: usize,
-    pub(super) unstaged_count: usize,
+    #[cfg(test)]
     pub(super) untracked_count: usize,
     pub(super) ignored_count: usize,
     pub(super) changed_paths: Vec<String>,
@@ -169,14 +163,20 @@ pub(super) struct RemovePlan {
 
 #[derive(Clone, Debug)]
 pub(super) struct RemoveOutcome {
+    #[cfg(test)]
     pub(super) worktree_removed: bool,
     pub(super) branch_deleted: bool,
-    pub(super) retained_worktree: bool,
     pub(super) retained_branch: Option<String>,
-    pub(super) discarded_files: Option<usize>,
-    pub(super) discarded_commits: Option<usize>,
     pub(super) partial_failure: Option<PartialFailure>,
     pub(super) warnings: Vec<String>,
+}
+
+#[derive(Default)]
+struct BranchDeletion {
+    deleted: bool,
+    retained_branch: Option<String>,
+    partial_failure: Option<PartialFailure>,
+    warnings: Vec<String>,
 }
 
 /// Prepares a worktree creation plan without mutating the repository or hitting
@@ -229,7 +229,6 @@ pub(super) fn prepare_create(
     let setup_effects = setup::describe_setup_effects(&repo.main_root, config);
 
     Ok(CreatePlan {
-        slug: validated,
         repo,
         destination,
         branch,
@@ -359,6 +358,7 @@ pub(super) fn execute_create(
 
     let scoped_git = setup.scoped_git.clone();
     Ok(CreateOutcome {
+        #[cfg(test)]
         worktree_path: wt_id.canonical_path.clone(),
         worktree_identity: wt_id,
         git_dir: git_identity.canonical_path.clone(),
@@ -417,16 +417,11 @@ fn apply_sparse_checkout(
     })
 }
 
-fn invalid_resume(worktree_path: PathBuf, reason: impl Into<String>) -> ResumeCheck {
+fn invalid_resume(reason: impl Into<String>) -> ResumeCheck {
     ResumeCheck {
         valid: false,
-        worktree_path,
         worktree_identity: None,
-        git_dir: None,
         git_identity: None,
-        head_commit: None,
-        branch: None,
-        scoped_git: None,
         reason: Some(reason.into()),
     }
 }
@@ -449,7 +444,7 @@ pub(super) fn validate_resume(
     let wt_path = PathBuf::from(wt_path_str);
 
     if record_conv != expected_conversation_id {
-        return Ok(invalid_resume(wt_path, "Worktree belongs to a different conversation"));
+        return Ok(invalid_resume("Worktree belongs to a different conversation"));
     }
 
     let saved_wt_id = FileIdentity::from_value(
@@ -495,42 +490,24 @@ pub(super) fn validate_resume(
     if guard_no_reparse_ancestors(&wt_path, &main_root).is_err()
         || guard_no_reparse_ancestors(&git_dir, &common_git_dir).is_err()
     {
-        return Ok(invalid_resume(
-            wt_path,
-            "Worktree path or Git admin dir is now a reparse point",
-        ));
+        return Ok(invalid_resume("Worktree path or Git admin dir is now a reparse point"));
     }
 
     let current_main_id = match file_identity(&main_root) {
         Ok(id) => id,
-        Err(e) => {
-            return Ok(invalid_resume(
-                wt_path,
-                format!("Main repository root unavailable: {e}"),
-            ))
-        }
+        Err(e) => return Ok(invalid_resume(format!("Main repository root unavailable: {e}"))),
     };
     let current_common_id = match file_identity(&common_git_dir) {
         Ok(id) => id,
-        Err(e) => {
-            return Ok(invalid_resume(
-                wt_path,
-                format!("Common Git directory unavailable: {e}"),
-            ))
-        }
+        Err(e) => return Ok(invalid_resume(format!("Common Git directory unavailable: {e}"))),
     };
     let current_wt_id = match file_identity(&wt_path) {
         Ok(id) => id,
-        Err(e) => return Ok(invalid_resume(wt_path, format!("Worktree path unavailable: {e}"))),
+        Err(e) => return Ok(invalid_resume(format!("Worktree path unavailable: {e}"))),
     };
     let current_git_id = match resolve_worktree_git_dir(&current_wt_id.canonical_path, &current_common_id, cancel) {
         Ok(id) => id,
-        Err(e) => {
-            return Ok(invalid_resume(
-                wt_path,
-                format!("Worktree Git admin dir unavailable: {e}"),
-            ))
-        }
+        Err(e) => return Ok(invalid_resume(format!("Worktree Git admin dir unavailable: {e}"))),
     };
 
     if !current_main_id.same_object(&saved_main_id)
@@ -541,36 +518,22 @@ pub(super) fn validate_resume(
         || current_git_id.is_reparse_point
     {
         return Ok(invalid_resume(
-            wt_path,
             "Filesystem identity mismatch: worktree, admin dir, or repository was replaced",
         ));
     }
 
-    let head = match rev_parse_commit(&current_wt_id.canonical_path, "HEAD", cancel) {
-        Ok(sha) => sha,
-        Err(e) => {
-            return Ok(invalid_resume(
-                current_wt_id.canonical_path,
-                format!("Worktree HEAD unreadable: {e}"),
-            ))
-        }
-    };
+    if let Err(e) = rev_parse_commit(&current_wt_id.canonical_path, "HEAD", cancel) {
+        return Ok(invalid_resume(format!("Worktree HEAD unreadable: {e}")));
+    }
 
-    let branch = saved_record.get("branch").and_then(Value::as_str).map(str::to_owned);
-    let scoped_git = match saved_record.get("scoped_git") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(ScopedGitConfig::from_value(v)?),
-    };
+    if let Some(v) = saved_record.get("scoped_git").filter(|v| !v.is_null()) {
+        ScopedGitConfig::from_value(v)?;
+    }
 
     Ok(ResumeCheck {
         valid: true,
-        worktree_path: current_wt_id.canonical_path.clone(),
         worktree_identity: Some(current_wt_id),
-        git_dir: Some(current_git_id.canonical_path.clone()),
         git_identity: Some(current_git_id),
-        head_commit: Some(head),
-        branch,
-        scoped_git,
         reason: None,
     })
 }
@@ -649,8 +612,7 @@ pub(super) fn prepare_remove(
         branch,
         branch_tip: status.branch_tip,
         original_head_commit,
-        staged_count: status.staged_count,
-        unstaged_count: status.unstaged_count,
+        #[cfg(test)]
         untracked_count: status.untracked_count,
         ignored_count: status.ignored_count,
         changed_paths: status.changed_paths,
@@ -743,12 +705,10 @@ pub(super) fn execute_remove(
     let still_exists = plan.worktree_path.symlink_metadata().is_ok();
     if !rm_out.success() || still_exists {
         return Ok(RemoveOutcome {
+            #[cfg(test)]
             worktree_removed: false,
             branch_deleted: false,
-            retained_worktree: still_exists,
             retained_branch: plan.branch.clone(),
-            discarded_files: None,
-            discarded_commits: None,
             partial_failure: Some(PartialFailure {
                 stage: "worktree-remove".into(),
                 message: format!("Failed to remove worktree: {}", rm_out.stderr_lossy().trim()),
@@ -760,27 +720,21 @@ pub(super) fn execute_remove(
         });
     }
 
-    let total_files = recheck.staged_count + recheck.unstaged_count + recheck.untracked_count + recheck.ignored_count;
-    let (branch_deleted, retained_branch, partial_failure, warnings) = delete_owned_branch_cas(plan, cancel)?;
+    let branch = delete_owned_branch_cas(plan, cancel)?;
 
     Ok(RemoveOutcome {
+        #[cfg(test)]
         worktree_removed: true,
-        branch_deleted,
-        retained_worktree: false,
-        retained_branch,
-        discarded_files: Some(total_files),
-        discarded_commits: recheck.commits_ahead,
-        partial_failure,
-        warnings,
+        branch_deleted: branch.deleted,
+        retained_branch: branch.retained_branch,
+        partial_failure: branch.partial_failure,
+        warnings: branch.warnings,
     })
 }
 
-fn delete_owned_branch_cas(
-    plan: &RemovePlan,
-    cancel: &AtomicBool,
-) -> Result<(bool, Option<String>, Option<PartialFailure>, Vec<String>), String> {
+fn delete_owned_branch_cas(plan: &RemovePlan, cancel: &AtomicBool) -> Result<BranchDeletion, String> {
     let Some(branch) = &plan.branch else {
-        return Ok((false, None, None, Vec::new()));
+        return Ok(BranchDeletion::default());
     };
     let mut warnings = Vec::new();
     match (
@@ -799,12 +753,14 @@ fn delete_owned_branch_cas(
             )?;
             let still_there = ref_commit(&plan.main_root, &full_ref, cancel)?.is_some();
             if cas_out.success() && !still_there {
-                Ok((true, None, None, warnings))
+                Ok(BranchDeletion {
+                    deleted: true,
+                    ..BranchDeletion::default()
+                })
             } else {
-                Ok((
-                    false,
-                    Some(branch.clone()),
-                    Some(PartialFailure {
+                Ok(BranchDeletion {
+                    retained_branch: Some(branch.clone()),
+                    partial_failure: Some(PartialFailure {
                         stage: "branch-delete-cas".into(),
                         message: format!(
                             "Worktree removed, but branch \"{branch}\" could not be deleted at verified tip {expected_tip}: {}",
@@ -814,25 +770,37 @@ fn delete_owned_branch_cas(
                         retained_branch: Some(branch.clone()),
                         recovery_hint: format!("Inspect branch \"{branch}\" and delete it manually if no longer needed."),
                     }),
-                    warnings,
-                ))
+                    ..BranchDeletion::default()
+                })
             }
         }
         (_, Ok(true)) => {
             warnings.push(format!(
                 "Retained branch \"{branch}\" because it is checked out in another worktree"
             ));
-            Ok((false, Some(branch.clone()), None, warnings))
+            Ok(BranchDeletion {
+                retained_branch: Some(branch.clone()),
+                warnings,
+                ..BranchDeletion::default()
+            })
         }
         (None, _) => {
             warnings.push(format!(
                 "Retained branch \"{branch}\" because its verified tip commit was unknown"
             ));
-            Ok((false, Some(branch.clone()), None, warnings))
+            Ok(BranchDeletion {
+                retained_branch: Some(branch.clone()),
+                warnings,
+                ..BranchDeletion::default()
+            })
         }
         (_, Err(e)) => {
             warnings.push(format!("Retained branch \"{branch}\": {e}"));
-            Ok((false, Some(branch.clone()), None, warnings))
+            Ok(BranchDeletion {
+                retained_branch: Some(branch.clone()),
+                warnings,
+                ..BranchDeletion::default()
+            })
         }
     }
 }

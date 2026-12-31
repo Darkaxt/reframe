@@ -277,7 +277,11 @@ impl Session {
             // Display only, as after a worktree call.
             let _ = ui.status(self.status());
         }
-        self.record_move(&before, result.as_ref().map(Clone::clone))?;
+        let outcome = match &result {
+            Ok(text) => Ok(text.clone()),
+            Err(error) => Err(error),
+        };
+        self.record_move(&before, outcome)?;
         let text = result?;
         ui.local(&note.map_or_else(|| text.clone(), |note| format!("{text}\nNote: {note}")))
     }

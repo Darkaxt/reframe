@@ -3,6 +3,7 @@
 //! - Scoped Git `core.hooksPath` (never rewrites shared `.git/config`)
 //! - `symlinkDirectories` (guarded against traversal/reparse, no elevation)
 //! - `.worktreeinclude` ignored file copy (guarded, Git ignore syntax)
+//!
 //! No commit attribution hook.
 
 mod guarded;

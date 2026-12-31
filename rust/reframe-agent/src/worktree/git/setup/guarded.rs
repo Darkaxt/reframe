@@ -196,7 +196,9 @@ impl DirectoryChain {
         if components.next() != Some(Component::RootDir) {
             return Err(refuse("Expected an absolute drive path"));
         }
-        let root = Path::new(prefix.as_os_str()).join("\\");
+        // Append to the original prefix without reinterpreting a rooted path operand.
+        let mut root = prefix.as_os_str().to_os_string();
+        root.push("\\");
         let dos_root = [u16::from(drive_letter), b':' as u16, b'\\' as u16, 0];
         // SAFETY: dos_root is a NUL-terminated drive root, as required by GetDriveTypeW.
         if unsafe { GetDriveTypeW(dos_root.as_ptr()) } != DRIVE_FIXED {
