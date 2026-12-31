@@ -45,12 +45,12 @@ Replace-Body 'reframe-agent/src/preview.rs' '    crate::files::resource_image::w
     crate::resource_fixture::serve();
     crate::files::resource_image::worker();
 '@
-Replace-Body 'reframe-agent/src/lib.rs' '            if !ui.approve(title,' '                return Err("Extension configuration not approved"' @'
-            let setup = json!({"sources":snapshot.sources,"configuration":config});
-            if !resource_fixture::approve(&self.root, title, &setup, ui) {
+Replace-Body 'reframe-agent/src/startup.rs' '            if !ui.approve(title, &view) {' '                return Err("Extension configuration not approved"' @'
+            if !crate::resource_fixture::approve(&self.root, title, &view, ui) {
 '@
-Replace-Body 'reframe-agent/src/approval.rs' '                (!ui.approve(name, input))' '.then_some("User rejected tool use")' @'
-                (!crate::resource_fixture::approve(&self.root, name, input, ui))
+Replace-Body 'reframe-agent/src/approval.rs' '                (!ui.approve(name, view.as_ref().unwrap_or(input)))' '            }' @'
+                (!crate::resource_fixture::approve(&self.root, name, view.as_ref().unwrap_or(input), ui))
+                    .then_some("User rejected tool use")
 '@
 cargo build --locked -p reframe-host -p reframe-agent
 if ($LASTEXITCODE) { throw 'Offline fixture build failed' }
