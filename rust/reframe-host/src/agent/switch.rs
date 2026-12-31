@@ -1,8 +1,8 @@
 //! Transactional in-place `/resume` and `/branch` switching for embedded host
 //! sessions (#402 T16 + Transition checks).
-use super::{AdoptedSession, Agents, Bridge, Event, OpenSession, Turn};
+use super::{AdoptedSession, Agents, Bridge, OpenSession, Turn};
 use crate::{host::Input, tasks::Tasks};
-use reframe_agent::workspace_history;
+use reframe_agent::{workspace_history, Provider, Ui};
 use serde_json::{json, Value};
 use std::{
     path::PathBuf,
@@ -82,6 +82,9 @@ pub(super) fn dispatch(
         _ => return Err("Unsupported switch method".into()),
     };
 
+    // Opening the source for inspection and preparing the destination each
+    // consume a provider. Use the same selection, not a clone of runtime state.
+    let inspection_provider = Agents::provider(p)?;
     let cancel = Arc::<AtomicBool>::default();
     let (answers, rx) = mpsc::sync_channel(1);
     let mut ui = Bridge {
@@ -119,6 +122,7 @@ pub(super) fn dispatch(
         current_lifecycle,
         prior_generation,
         provider,
+        inspection_provider,
         kind,
         cancel,
         instance,
@@ -132,7 +136,7 @@ pub(super) fn dispatch(
             let current_lifecycle = ctx.current_lifecycle.clone();
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run_switch(ctx, &mut ui)))
                 .unwrap_or_else(|_| Err("Agent switch panicked; inspect side effects before retrying".into()));
-            let prepared = current_lifecycle.lock().is_ok_and(|life| life.holds_resources());
+            let prepared = current_lifecycle.lock().is_ok_and(|mut life| life.holds_resources());
             let committed = outcome.is_ok();
             let _ = ui.event(json!({"kind":"done","error":outcome.err(),"local":ui.local,
                 "prepared":prepared,"switch":true,"switchCommitted":committed}));
@@ -186,7 +190,8 @@ struct SwitchContext {
     current_path: PathBuf,
     current_lifecycle: Arc<Mutex<reframe_agent::Lifecycle>>,
     prior_generation: Arc<AtomicBool>,
-    provider: reframe_agent::Provider,
+    provider: Provider,
+    inspection_provider: Provider,
     kind: SwitchKind,
     cancel: Arc<AtomicBool>,
     instance: u64,
@@ -205,7 +210,7 @@ fn run_switch(ctx: SwitchContext, ui: &mut Bridge) -> Result<(), String> {
         let session = current_life.resume_turn(
             &ctx.current_root,
             &ctx.current_path,
-            ctx.provider.clone(),
+            ctx.inspection_provider,
             ctx.cancel.clone(),
         )?;
         current_life.retain_workspace(&session);

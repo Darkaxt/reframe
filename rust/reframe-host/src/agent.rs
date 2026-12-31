@@ -197,7 +197,12 @@ impl Agents {
     pub fn new(trusted_profile: Option<PathBuf>) -> Self {
         Self {
             trusted_profile,
-            ..Self::default()
+            turns: HashMap::new(),
+            sessions: HashMap::new(),
+            closing: Vec::new(),
+            stage_release: Arc::default(),
+            #[cfg(test)]
+            config_override: None,
         }
     }
 

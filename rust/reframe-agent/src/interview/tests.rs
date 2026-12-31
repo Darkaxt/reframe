@@ -38,11 +38,7 @@ fn drive(run: View, view: &Value, root: &Path, input: &[&str]) -> (Value, String
             .collect(),
         ..Default::default()
     };
-    let mut screen = Screen {
-        terminal: &mut script,
-        root: root.into(),
-        provider: view["provider"].as_str().unwrap().into(),
-    };
+    let mut screen = Screen::new_in(&mut script, view, root, root).unwrap();
     let reply = finish(run(&mut screen, view)).unwrap();
     assert!(
         script.input.is_empty(),

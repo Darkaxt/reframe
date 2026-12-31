@@ -47,13 +47,13 @@ impl Drop for Owner {
 
 impl Release {
     fn signal(&self) -> bool {
-        self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+        self.0.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             Some(if state == IDLE { RUNNING } else { QUEUED })
         }) == Ok(IDLE)
     }
 
     fn finish_pass(&self) -> bool {
-        self.0.fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
+        self.0.try_update(Ordering::AcqRel, Ordering::Acquire, |state| {
             Some(if state == QUEUED { RUNNING } else { IDLE })
         }) == Ok(QUEUED)
     }

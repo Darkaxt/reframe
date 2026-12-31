@@ -29,14 +29,10 @@ impl Drop for TempDir {
     }
 }
 
-/// Every field by name: `Agents` has a `Drop`, so nothing can be taken over from its default.
-fn configured(config: PathBuf) -> Agents {
-    Agents {
-        turns: HashMap::new(),
-        sessions: HashMap::new(),
-        closing: Vec::new(),
-        config_override: Some(config),
-    }
+fn fixture_agents(profile: &Path, config: Option<PathBuf>) -> Agents {
+    let mut agents = Agents::new(Some(fs::canonicalize(profile).unwrap()));
+    agents.config_override = config;
+    agents
 }
 
 fn open_params(root: &Path, profile: &Path) -> Value {
@@ -77,6 +73,7 @@ fn completed_turn_drop_does_not_cancel_registration() {
         id: SESSION_ID.into(),
         instance: 1,
         turn: cancel.clone(),
+        adopt: None,
         data: json!({"kind": "done", "error": null, "local": "Prepared", "prepared": true}),
     };
     let relayed = agents.event(done).unwrap();
@@ -96,7 +93,7 @@ fn explicit_cancel_racing_with_done_clears_prepared_flag_and_error() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&profile).unwrap();
 
-    let mut agents = Agents::default();
+    let mut agents = fixture_agents(&profile, None);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     agents
         .request(2, "open", &open_params(&root, &profile), tx.clone())
@@ -134,6 +131,7 @@ fn explicit_cancel_racing_with_done_clears_prepared_flag_and_error() {
         id: SESSION_ID.into(),
         instance: 1,
         turn: cancel,
+        adopt: None,
         data: json!({"kind": "done", "error": null, "local": "Prepared", "prepared": true}),
     };
     let relayed = agents.event(done).unwrap();
@@ -181,7 +179,7 @@ fn resource_suggestions_requires_same_owner_idle_and_bounded_query() {
     fs::create_dir_all(&root).unwrap();
     fs::create_dir_all(&profile).unwrap();
 
-    let mut agents = Agents::default();
+    let mut agents = fixture_agents(&profile, None);
     let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
     agents
         .request(2, "open", &open_params(&root, &profile), tx.clone())
@@ -249,6 +247,7 @@ fn relays_mcp_resource_status_events_intact() {
             id: SESSION_ID.into(),
             instance: 1,
             turn: cancel.clone(),
+            adopt: None,
             data: payload.clone(),
         };
         let out = agents.event(ev).unwrap();
@@ -283,6 +282,7 @@ fn admitted_event_requires_matching_owner_and_turn() {
             id: SESSION_ID.into(),
             instance: 1,
             turn: cancel.clone(),
+            adopt: None,
             data: json!({"kind": "admitted"}),
         })
         .is_none());
@@ -292,6 +292,7 @@ fn admitted_event_requires_matching_owner_and_turn() {
             id: SESSION_ID.into(),
             instance: 2,
             turn: cancel.clone(),
+            adopt: None,
             data: json!({"kind": "admitted"}),
         })
         .is_none());
@@ -301,6 +302,7 @@ fn admitted_event_requires_matching_owner_and_turn() {
             id: SESSION_ID.into(),
             instance: 1,
             turn: Arc::default(),
+            adopt: None,
             data: json!({"kind": "admitted"}),
         })
         .is_none());
@@ -312,6 +314,7 @@ fn admitted_event_requires_matching_owner_and_turn() {
             id: SESSION_ID.into(),
             instance: 1,
             turn: cancel,
+            adopt: None,
             data: json!({"kind": "admitted"}),
         })
         .unwrap();
@@ -341,7 +344,7 @@ fn unattended_submit_with_executable_mcp_config_refuses_pre_dispatch_without_adm
     });
     fs::write(&config_path, serde_json::to_string(&config_json).unwrap()).unwrap();
 
-    let mut agents = configured(config_path);
+    let mut agents = fixture_agents(&profile, Some(config_path));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agents
         .request(2, "open", &open_params(&root, &profile), tx.clone())
@@ -415,7 +418,7 @@ fn refused_command_does_not_acknowledge_and_successful_local_command_does() {
 
     let empty_config = dir.path().join("empty-agent-config.json");
     fs::write(&empty_config, "{}").unwrap();
-    let mut agents = configured(empty_config);
+    let mut agents = fixture_agents(&profile, Some(empty_config));
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     agents
         .request(2, "open", &open_params(&root, &profile), tx.clone())
@@ -567,7 +570,7 @@ impl Desk {
         fs::write(&config, json!({"mcpServers":{"docs":server}}).to_string()).unwrap();
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut desk = Self {
-            agents: configured(config),
+            agents: fixture_agents(&profile, Some(config)),
             params: open_params(&root, &profile),
             log,
             tx,
