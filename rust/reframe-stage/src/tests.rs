@@ -77,6 +77,7 @@ pub(super) struct FakeGh {
     pub fail_comment_reply: Cell<bool>,
     pub active: Cell<bool>,
     pub permissions: RefCell<HashMap<String, String>>,
+    ci_requests: RefCell<Vec<String>>,
 }
 
 impl Default for FakeGh {
@@ -90,6 +91,7 @@ impl Default for FakeGh {
             fail_comment_reply: Cell::default(),
             active: Cell::default(),
             permissions: RefCell::default(),
+            ci_requests: RefCell::default(),
         }
     }
 }
@@ -143,8 +145,8 @@ impl Gh for FakeGh {
                 .unwrap_or_else(|| "none".into());
             return Ok(json!({"permission": perm}));
         }
-        if args.iter().any(|arg| arg.contains("/check-runs?")) {
-            assert!(args.iter().any(|arg| arg.contains(&"a".repeat(40))));
+        if let Some(endpoint) = args.iter().find(|arg| arg.contains("/check-runs?")) {
+            self.ci_requests.borrow_mut().push((*endpoint).to_owned());
             return Ok(json!([{"check_runs":[{"status":"completed","conclusion":"success"}]}]));
         }
         if args[1] == "repos/example/roadmap" {
@@ -449,7 +451,14 @@ fn queued_refusal_survives_a_success_and_is_shown_once_on_an_update() {
     )
     .unwrap();
     Writer::open(&dir).unwrap().save("first", &entry).unwrap();
-    std::fs::write(dir.join("unreadable.json"), "not JSON").unwrap();
+    let unreadable = dir.join("unreadable.json");
+    std::fs::write(&unreadable, "not JSON").unwrap();
+    let err = handle(&profile.0, "first", &json!({"done":"Read"}), &gh).unwrap_err();
+    assert!(matches!(err, Error::Refused(text) if text.contains("Stage cache is busy or unavailable")));
+    assert_eq!(gh.edits.borrow().as_slice(), [BODY]);
+    assert_eq!(record::read(&dir, "first").unwrap().pending.len(), 2);
+    std::fs::remove_file(unreadable).unwrap();
+
     let answer = handle(&profile.0, "first", &json!({"done":"Read"}), &gh).unwrap();
     assert!(answer.contains("Earlier queued update refused: Malformed queued stage update"));
     assert!(answer.contains("Updated"));
@@ -502,11 +511,72 @@ fn replay_uses_persisted_commit_for_ci_not_current_checkout() {
         ..Default::default()
     };
     Writer::open(&dir).unwrap().save("first", &entry).unwrap();
-    let answer = handle(&profile.0, "first", &json!({}), &gh).unwrap();
-    assert!(answer.contains("original-branch"));
-    assert!(answer.contains("aaaaaaaaaaaa"));
-    assert!(answer.contains("**CI:** success"));
-    assert!(gh.edits.borrow().last().unwrap().contains("1970-01-01 00:00 UTC"));
+    handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    let body = gh.edits.borrow().last().unwrap().clone();
+    assert!(body.contains("**Next:** Read"));
+    assert!(body.contains("1970-01-01 00:00 UTC"));
+    for key in ["Branch", "Commit", "CI"] {
+        assert!(!body.contains(&format!("**{key}:**")), "{body}");
+    }
+    assert!(gh.ci_requests.borrow().is_empty());
+
+    let checkout = profile.0.join("replay-repo");
+    let original = super::audit_tests::init_git_repo(&checkout, "https://github.com/example/roadmap.git");
+    let mut entry = record::read(&dir, "first").unwrap();
+    entry.checkout = checkout.clone();
+    let host = tests_support::TestHost::default();
+    validate_and_queue(
+        &profile.0,
+        &mut entry,
+        &Issue::parse(ISSUE).unwrap(),
+        Args {
+            next: Some("Verify".into()),
+            ..Default::default()
+        },
+        &[],
+        &host,
+    )
+    .unwrap();
+    let captured = super::facts::captured_head(entry.pending.last().unwrap()).expect("verified queued checkout");
+    assert_eq!(captured.oid, original);
+    assert_eq!(captured.branch(), "main");
+    Writer::open(&dir).unwrap().save("first", &entry).unwrap();
+
+    let advanced = std::process::Command::new("git")
+        .current_dir(&checkout)
+        .args([
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "commit",
+            "--allow-empty",
+            "-m",
+            "advance after queueing",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        advanced.status.success(),
+        "{}",
+        String::from_utf8_lossy(&advanced.stderr)
+    );
+    handle(&profile.0, "first", &json!({}), &gh).unwrap();
+    assert_eq!(
+        *gh.ci_requests.borrow(),
+        [format!(
+            "repos/example/roadmap/commits/{original}/check-runs?per_page=100"
+        )]
+    );
+    let edits = gh.edits.borrow();
+    let body = edits.last().unwrap();
+    let revision = &original[..12];
+    assert!(body.contains(&format!("**Commit:** {revision} (historical)")), "{body}");
+    assert!(
+        body.contains(&format!("**CI:** success at {revision} (historical)")),
+        "{body}"
+    );
+    assert!(!body.contains("**Branch:**"), "{body}");
 }
 
 #[test]
@@ -521,13 +591,24 @@ fn host_services_unavailable_roster_is_distinct_from_empty() {
     };
     let err = crate::handle(&profile.0, "second", &json!({"issue": ISSUE}), &gh, &unavailable).unwrap_err();
     assert!(matches!(err, Error::Refused(text) if text.contains("roster offline")));
+    let dir = record::dir(&profile.0);
+    let first = record::read(&dir, "first").unwrap();
+    assert!(first.owner_epoch > 0);
+    assert_eq!(
+        record::read(&dir, "second").unwrap_err().kind(),
+        std::io::ErrorKind::NotFound
+    );
 
     let empty = tests_support::TestHost {
         threads_override: Some(Ok(Vec::new())),
         ..Default::default()
     };
     let ok = crate::handle(&profile.0, "second", &json!({"issue": ISSUE}), &gh, &empty).unwrap();
-    assert!(ok.contains("Original text"));
+    assert!(ok.contains(URL) && ok.contains("R1 Demonstrate the result"), "{ok}");
+    let claimed = record::read(&dir, "second").unwrap();
+    assert_eq!(claimed.issue, ISSUE);
+    assert!(claimed.owner_epoch > first.owner_epoch);
+    assert_eq!(claimed.body, BODY);
 }
 
 #[test]

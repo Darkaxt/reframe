@@ -385,10 +385,13 @@ fn the_marker_is_there_before_the_record_and_until_every_record_is_read() {
         pending: vec![Pending::default()],
         ..Default::default()
     };
-    std::fs::create_dir(dir.join("first.json")).unwrap();
+    // A blocked staging path fails publication after the marker, not target preflight.
+    let scratch = dir.join("first.pending");
+    std::fs::create_dir(&scratch).unwrap();
     assert!(writer.save("first", &waiting).is_err());
+    assert!(!dir.join("first.json").exists());
     assert!(record::has_pending_marker(&dir));
-    std::fs::remove_dir(dir.join("first.json")).unwrap();
+    std::fs::remove_dir(scratch).unwrap();
     std::fs::write(dir.join("second.json"), "{").unwrap();
     assert!(writer.clear_pending_marker().is_err());
     assert!(record::has_pending_marker(&dir));
@@ -531,7 +534,13 @@ fn absent_facts_are_cleared_ci_reads_all_pages_and_task_matches_complete_ref() {
         ..Default::default()
     };
     facts::capture(&entry, &profile.0, issue.repo, &mut pending, &host);
-    assert_eq!(pending.commit, commit, "the fixture checkout was not captured");
+    assert_eq!(
+        facts::captured_head(&pending).map(|head| head.oid.as_str()),
+        Some(commit.as_str()),
+        "the fixture checkout was not captured: {:?}",
+        pending.checkout_snapshot
+    );
+    assert!(pending.commit.is_empty() && pending.branch.is_empty());
     let facts = facts::collect(&gh2, &issue, &entry, &profile.0, "first", &pending, &host);
     assert_eq!(facts.get("CI").map(String::as_str), Some("failure"));
     assert_eq!(facts.get("Scheduled task").map(String::as_str), Some(""));
