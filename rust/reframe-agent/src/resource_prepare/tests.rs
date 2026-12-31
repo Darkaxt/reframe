@@ -2,7 +2,8 @@
 use crate::{lifecycle::TurnInput, lifecycle::PREPARED_WAITING, Attachments, Lifecycle, Provider, Session, Ui};
 use serde_json::{json, Value};
 use std::{
-    fs,
+    fs, io,
+    os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -23,6 +24,7 @@ const SETUP_END: &str = "Enable these commands for this worker and SessionEnd on
 const SERVER: &str = r#"
 try { $lock = [IO.File]::Open("$log.lock", 'OpenOrCreate', 'ReadWrite', 'None') }
 catch { exit 3 }
+if ([IO.File]::Exists("$log.observe")) { [IO.File]::WriteAllText("$log.pid", "$PID") }
 $out = [Console]::Out
 while ($null -ne ($line = [Console]::ReadLine())) {
     $rpc = $line | ConvertFrom-Json
@@ -288,6 +290,41 @@ fn a_prepared_writer_matches_the_launch_root_and_drops_its_rows_after_a_move() {
     }
 }
 
+// Keep a handle to the exact fixture process before dropping its session; do not look up a recycled PID afterward.
+#[allow(unsafe_code)]
+fn observe_fixture(root: &Path) -> OwnedHandle {
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+
+    let pid = fs::read_to_string(root.join("log.pid"))
+        .expect("the MCP fixture did not record its PID")
+        .parse::<u32>()
+        .expect("invalid MCP fixture PID");
+    // SAFETY: this opens a non-inheritable synchronization handle only, while the fixture is still owned.
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    assert!(
+        !handle.is_null(),
+        "could not observe the old MCP process: {}",
+        io::Error::last_os_error()
+    );
+    // SAFETY: the successful OpenProcess returned an owned handle that this test closes on drop.
+    unsafe { OwnedHandle::from_raw_handle(handle) }
+}
+
+#[allow(unsafe_code)]
+fn fixture_exit_status(process: &OwnedHandle) -> io::Result<bool> {
+    use windows_sys::Win32::{
+        Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+        System::Threading::WaitForSingleObject,
+    };
+
+    // SAFETY: this borrows a live process handle; a zero timeout observes without blocking.
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), 0) } {
+        WAIT_OBJECT_0 => Ok(true),
+        WAIT_TIMEOUT => Ok(false),
+        _ => Err(io::Error::last_os_error()),
+    }
+}
+
 #[test]
 fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setup() {
     for first in ["/mcp prepare", "/mcp read docs x:a"] {
@@ -301,7 +338,9 @@ fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setu
         config["hooks"] =
             json!({"SessionStart":[{"hooks":[{"type":"command","command":"echo start >> switch-starts"}]}]});
         fs::write(&target_config, config.to_string()).unwrap();
+        desk.write("log.observe", "");
         assert!(desk.send("/mcp prepare", &Arc::default()).unwrap().is_none());
+        let old_process = observe_fixture(&root);
         let listed = ["initialize", "resources/list"];
         let switch = |desk: &mut Desk, cancel: Arc<AtomicBool>| {
             crate::workspace_history::prepare_resume_switch(
@@ -338,14 +377,22 @@ fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setu
             listed,
             "preflight does not start the target MCP server"
         );
+        let lock_error = fs::OpenOptions::new().write(true).open(&desk.ui.lock).unwrap_err();
+        assert_eq!(
+            lock_error.raw_os_error(),
+            Some(windows_sys::Win32::Foundation::ERROR_SHARING_VIOLATION as i32),
+            "the old server must own the lock before adoption ({first}): {lock_error}"
+        );
         assert!(
-            fs::OpenOptions::new().write(true).open(&desk.ui.lock).is_err(),
-            "the old server stopped before adoption"
+            !fixture_exit_status(&old_process).unwrap(),
+            "old server exited before adoption ({first})"
         );
         let mut next = Lifecycle::new(true);
         next.start(target.session_mut()).unwrap();
         let mut target = target.commit();
         assert!(desk.life.discard_resources());
+        let exit_at_discard = fixture_exit_status(&old_process);
+        let lock_at_discard = fs::OpenOptions::new().write(true).open(&desk.ui.lock).map(drop);
         assert!(target.configured && target.resources.setup_due);
         let mut images = Attachments::default();
         for passive in ["/status", "/mcp status", "/mcp help", "/mcp discard"] {
@@ -353,9 +400,11 @@ fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setu
                 .unwrap();
         }
         assert_eq!(desk.requests(), listed);
+        let exit_after_passive = fixture_exit_status(&old_process);
+        let lock_after_passive = fs::OpenOptions::new().write(true).open(&desk.ui.lock).map(drop);
         assert!(
-            fs::OpenOptions::new().write(true).open(&desk.ui.lock).is_ok(),
-            "a server still runs after adoption"
+            matches!(exit_after_passive, Ok(true)) && lock_after_passive.is_ok(),
+            "MCP release after adoption ({first}): discard (old process exited: {exit_at_discard:?}, lock open: {lock_at_discard:?}); after passive commands (old process exited: {exit_after_passive:?}, lock open: {lock_after_passive:?})"
         );
         let prompts = desk.ui.asked.len();
         next.console_input(&mut target, Some(&target_config), first, &mut images, &mut desk.ui)
