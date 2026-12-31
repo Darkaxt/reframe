@@ -17,7 +17,7 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /mcp [prepare [reconnect]|discard|status|list [SERVER]|templates [SERVER]|read SERVER URI|help], /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /cd [PATH], /worktree [status|enter [NAME]|keep|remove [--discard]], /ide open, /sessions [--current|--siblings|--all] [--provider NAME] [--query TEXT] [--limit N] [--offset N], /replay ID [--current|--siblings|--all], /report ID [--current|--siblings|--all] [-f|--format json|markdown], /resume ID [--current|--siblings|--all], /branch [MESSAGE_UUID], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /quit, /exit. -p and redirected input never approve tools or expand @ mentions.
+Interactive: /mcp [prepare [reconnect]|discard|status|list [SERVER]|templates [SERVER]|read SERVER URI|help], /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /cd [PATH], /worktree [status|enter [NAME]|keep|remove [--discard]], /ide open, /sessions [--archived] [--current|--siblings|--all] [--provider NAME] [--query TEXT] [--limit N] [--offset N], /replay [UUID|TITLE] [--current|--siblings|--all] [--steps recent|all] [--revision ID] [--step N] [--cursor TOKEN], /report ID [--current|--siblings|--all] [-f|--format json|markdown], /resume [UUID|TITLE] [--current|--siblings|--all], /branch [NAME|--name NAME|MESSAGE_UUID [--before]] (alias /fork), /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /quit, /exit. -p and redirected input never approve tools or expand @ mentions.
 Stage commands: /stage [status] reads only the local cache, without GitHub requests or queued delivery. /stage update <JSON> requires foreground approval and a verified original writer; omit repository (it comes from the active checkout). To recover writer access, start in the original workspace and explicitly --resume the registered <profile>/agent-sessions/UUID.jsonl in an interactive console. In-console /resume, fork, import and redirected input do not acquire writer authority.
 MCP resources: /mcp prepare then @ to complete listed resources for your next message; /mcp read SERVER URI for exact or binary reads; /mcp list [SERVER] or /mcp templates [SERVER] offers to retry a failed live server before it ends and releases the servers (/mcp prepare reconnect for a full reconnect); Read with the saved mcp-result:<id> token (also after --resume).";
 mod composer;
@@ -606,18 +606,8 @@ fn dispatch_local_console_command(
                 .and_then(|msg| ui.local(&msg));
             Some(res)
         }
-        "/sessions" | "/replay" | "/report" => {
-            let res = console_worktree::history::handle_readonly_history(
-                cmd,
-                rest,
-                &state.store_dir,
-                &state.launch_root,
-                &state.cancel,
-            )
-            .and_then(|msg| ui.local(&msg));
-            Some(res)
-        }
-        "/resume" => {
+        "/sessions" | "/replay" | "/report" | "/resume" | "/branch" | "/fork" => {
+            use console_worktree::history::{handle_history, HistoryOutcome};
             let ctx = console_worktree::history::SwitchContext {
                 store_dir: &state.store_dir,
                 current_root: &state.launch_root,
@@ -628,29 +618,12 @@ fn dispatch_local_console_command(
                 bare: state.bare,
                 cancel: &state.cancel,
             };
-            let res = match console_worktree::history::handle_resume(rest, &state.session, &ctx, ui) {
-                Ok(Ok(adopted)) => adopt_switch(adopted, state, ui),
-                Ok(Err(handoff_notice)) => ui.local(&handoff_notice),
+            Some(match handle_history(cmd, rest, &state.session, &ctx, ui) {
+                Ok(HistoryOutcome::Switch(adopted)) => adopt_switch(*adopted, state, ui),
+                Ok(HistoryOutcome::Notice(message)) => ui.local(&message),
+                Ok(HistoryOutcome::Cancelled) => Ok(()),
                 Err(e) => Err(e),
-            };
-            Some(res)
-        }
-        "/branch" => {
-            let ctx = console_worktree::history::SwitchContext {
-                store_dir: &state.store_dir,
-                current_root: &state.launch_root,
-                current_transcript: &state.transcript_path,
-                provider_name: &state.provider_name,
-                explicit_config: state.explicit_config.as_deref(),
-                plugin_dirs: &state.plugin_dirs,
-                bare: state.bare,
-                cancel: &state.cancel,
-            };
-            let res = match console_worktree::history::handle_branch(rest, &state.session, &ctx, ui) {
-                Ok(adopted) => adopt_switch(adopted, state, ui),
-                Err(e) => Err(e),
-            };
-            Some(res)
+            })
         }
         _ => None,
     }

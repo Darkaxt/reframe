@@ -493,7 +493,7 @@ public partial class MainWindow
                 },
                 () => CurrentRecord()?.Name ?? "Thread", () => CurrentRecord()?.Launch.Provider,
                 () => shell.StatusOf(sessionId), null, transcriptPath: ShellController.AgentPath,
-                livePreview: () => shell.AgentPreview(sessionId), sendImages: (text, images) => shell.SendAgentAsync(sessionId, text, images),
+                livePreview: () => shell.AgentPreviewWithExitNotice(sessionId), sendImages: (text, images) => shell.SendAgentAsync(sessionId, text, images),
                 suggestResources: (query, ct) => shell.AgentResourceSuggestionsAsync(sessionId, query, ct),
                 resourceSnapshot: () => shell.AgentResourceSnapshot(sessionId)));
         }
@@ -911,8 +911,7 @@ public partial class MainWindow
                 Dispatch(w => LayoutActions.Copy(w, Layout.DissolveGroup(w.Layout, groupId), w.Dock));
                 break;
             case "endAll":
-                // endGroup: each ends as its tile's × ends it.
-                foreach (var id in Layout.Leaves(group).ToList()) shell.EndSession(WindowId, id);
+                _ = shell.EndGroupAsync(WindowId, Layout.Leaves(group).ToArray());
                 break;
             default:
                 if (action.StartsWith("color:", StringComparison.Ordinal) && GroupColors.IsGroupColor(action[6..]))

@@ -4,8 +4,8 @@ use super::{
     counted, current_branch, describe_operation,
     directory::{self, Home},
     git::{self, RemovePlan},
-    location, presence, receipt, retained, scoped, text, verify, Presence, Role, Session, Snapshot, Ui, NO_SESSION,
-    RECOVER,
+    hooks, location, presence, receipt, retained, scoped, text, verify, visible_branch, Presence, Role, Session,
+    Snapshot, Ui, NO_SESSION, RECOVER,
 };
 use serde_json::{json, Value};
 use std::path::Path;
@@ -81,7 +81,7 @@ impl Session {
     }
 
     /// Close an uncertain transition without touching the disk.
-    fn acknowledge_recovery(&mut self, saved: Snapshot, reason: &str, ui: &mut dyn Ui) -> Result<Value, String> {
+    fn acknowledge_recovery(&mut self, mut saved: Snapshot, reason: &str, ui: &mut dyn Ui) -> Result<Value, String> {
         let launch = self.history.launch_root().to_owned();
         let home = if saved.active.is_null() {
             // Nothing was entered, so the session is still where it was.
@@ -99,7 +99,7 @@ impl Session {
         };
         // An interrupted removal can have taken files, so it is not offered to other chats.
         let shared = if Role::of(&saved.active) == Ok(Role::Owner) && saved.operation.is_null() {
-            self.share_kept(&saved.active)
+            self.share_kept(&mut saved.active)
         } else {
             String::new()
         };
@@ -135,15 +135,20 @@ impl Session {
     fn exit_result(&self, action: &str, record: &Value, message: &str) -> Value {
         let mut result = json!({"action":action,"originalCwd":self.root,
             "worktreePath":record["effective_root"],"message":message});
-        if !record["branch"].is_null() {
-            result["worktreeBranch"] = record["branch"].clone();
+        if record["backend"] == "git" {
+            result["worktreeBranch"] = if action == "remove" {
+                &record["branch"]
+            } else {
+                visible_branch(record)
+            }
+            .clone();
         }
         result
     }
 
-    fn keep_worktree(&mut self, record: Value, warning: &str, ui: &mut dyn Ui) -> Result<Value, String> {
+    fn keep_worktree(&mut self, mut record: Value, warning: &str, ui: &mut dyn Ui) -> Result<Value, String> {
         let home = self.home(&record)?;
-        let note = self.share_kept(&record);
+        let note = self.share_kept(&mut record);
         let manual = scoped::manual(&record, &self.worktree_settings, &self.cancel)
             .map(|line| format!(" For Git in your own terminal there, use: {line}"))
             .unwrap_or_default();
@@ -330,8 +335,11 @@ impl Session {
         let conversation = self.history.worktree.conversation().to_owned();
         verify(&record, &conversation, &self.cancel)
             .map_err(|e| format!("Refusing to remove {place}: {e}. Use action: \"keep\" to leave it."))?;
-        if record["preexisting"] != false {
-            return Err(format!("Refusing to remove {place}: it existed before this session's hook ran. Use action: \"keep\" to leave it."));
+        if !hooks::may_remove(&record) {
+            return Err(format!(
+                "Refusing to remove {place}: {}. Use action: \"keep\" to leave it.",
+                hooks::KEEP_ONLY
+            ));
         }
         if !self.extensions.has_worktree_remove() {
             return self.keep_worktree(
@@ -381,16 +389,19 @@ impl Session {
     }
 
     /// Let later chats find a kept checkout. Returns a note when they cannot.
-    fn share_kept(&self, record: &Value) -> String {
-        verify(record, self.history.worktree.conversation(), &self.cancel)
-            .and_then(|checkout| {
-                let branch = if record["backend"] == "git" {
-                    current_branch(&checkout.canonical_path, &self.cancel)?
-                } else {
-                    None
-                };
-                retained::save(record, branch.as_deref())
-            })
+    fn share_kept(&self, record: &mut Value) -> String {
+        let saved = verify(record, self.history.worktree.conversation(), &self.cancel).and_then(|checkout| {
+            let branch = if record["backend"] == "git" {
+                current_branch(&checkout.canonical_path, &self.cancel)?
+            } else {
+                None
+            };
+            if record["backend"] == "git" {
+                record["observed_branch"] = json!(branch);
+            }
+            retained::save(record, branch.as_deref())
+        });
+        saved
             .err()
             .map(|e| format!(" Other chats cannot open it by name: {e}."))
             .unwrap_or_default()

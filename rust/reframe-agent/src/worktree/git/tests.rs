@@ -11,6 +11,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 
 mod checkout_setup;
+mod ignored;
 
 fn init_synthetic_repo() -> TempDir {
     let dir = TempDir::new().expect("tempdir");

@@ -2,11 +2,12 @@
 //! replay, and All-Projects destination handoff (T16).
 
 use super::{
-    trusted_transcript_path, validate_store_dir, HandoffPlan, HistoryFilter, HistoryScope, ReplayTranscript,
-    SessionSummary, WorkspaceRelation,
+    archive::SelectionIdentity, trusted_transcript_path, validate_store_dir, HandoffPlan, HistoryFilter, HistoryScope,
+    ReplayTranscript, SessionSummary, WorkspaceRelation,
 };
 use crate::{history::MAX_RECORD, process::worktree::run_git, worktree::project_row};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     fs::{self, File},
@@ -24,14 +25,17 @@ const GIT_PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 const GIT_PROBE_OUTPUT_LIMIT: usize = 64 * 1024;
 const PREVIEW_LIMIT: usize = 160;
 
-struct ParsedTranscript {
+pub(super) struct ParsedTranscript {
+    pub(super) selection: Option<SelectionIdentity>,
+    pub(super) checkout_state: Option<Value>,
     id: Uuid,
     transcript_path: PathBuf,
     provider: String,
-    recorded_cwd: PathBuf,
+    pub(super) recorded_cwd: PathBuf,
     created_at: Option<String>,
     updated_at: Option<String>,
     goal: Option<String>,
+    title: Option<String>,
     preview: Option<String>,
     messages: Vec<Value>,
     worktree_history: Vec<Value>,
@@ -179,6 +183,8 @@ pub(super) fn read_transcript_readonly(
     let mut line = Vec::new();
     let mut total_bytes = 0usize;
     let mut rows = 0usize;
+    let mut revision = Sha256::new();
+    let mut checkout_state = None;
 
     let mut provider: Option<String> = None;
     let mut recorded_cwd: Option<String> = None;
@@ -186,6 +192,7 @@ pub(super) fn read_transcript_readonly(
     let mut created_at: Option<String> = None;
     let mut updated_at: Option<String> = None;
     let mut goal: Option<String> = None;
+    let mut title = None;
     let mut preview: Option<String> = None;
     let mut messages = Vec::new();
     let mut worktree_history = Vec::new();
@@ -210,6 +217,7 @@ pub(super) fn read_transcript_readonly(
         {
             return Err("Partial or oversized session record".into());
         }
+        revision.update(&line);
         let mut row: Value = serde_json::from_slice(&line).map_err(|e| format!("Invalid transcript JSON: {e}"))?;
         if row["sessionId"].as_str() != Some(expected_id_str.as_str()) {
             return Err("Transcript session ID mismatch".into());
@@ -252,8 +260,14 @@ pub(super) fn read_transcript_readonly(
         if row["subtype"] == "agent_goal" || (row["subtype"] == "compact_boundary" && row.get("goal").is_some()) {
             goal = row["goal"].as_str().map(str::to_owned);
         }
-        if let Some(wt) = row.get("agentWorktree").and_then(project_row) {
-            worktree_history.push(wt);
+        if let Some(saved) = row["customTitle"].as_str().map(str::trim).filter(|s| !s.is_empty()) {
+            title = Some(saved.to_owned());
+        }
+        if let Some(raw) = row.get("agentWorktree") {
+            checkout_state = Some(raw.clone());
+            if let Some(wt) = project_row(raw) {
+                worktree_history.push(wt);
+            }
         }
         if row["subtype"] == "compact_boundary" {
             messages.clear();
@@ -280,6 +294,8 @@ pub(super) fn read_transcript_readonly(
     }
 
     Ok(ParsedTranscript {
+        selection: SelectionIdentity::from_file(reader.get_ref(), path, format!("{:x}", revision.finalize())).ok(),
+        checkout_state,
         id: expected_id,
         transcript_path: path.to_path_buf(),
         provider: provider.ok_or("Missing provider")?,
@@ -287,15 +303,17 @@ pub(super) fn read_transcript_readonly(
         created_at,
         updated_at,
         goal,
+        title,
         preview,
         messages,
         worktree_history,
     })
 }
 
-fn to_summary(parsed: &ParsedTranscript, relation: WorkspaceRelation) -> SessionSummary {
+fn to_summary(parsed: &ParsedTranscript, relation: WorkspaceRelation, selection_token: String) -> SessionSummary {
     SessionSummary {
         id: parsed.id,
+        selection_token,
         transcript_path: parsed.transcript_path.clone(),
         provider: parsed.provider.clone(),
         recorded_cwd: parsed.recorded_cwd.clone(),
@@ -303,6 +321,7 @@ fn to_summary(parsed: &ParsedTranscript, relation: WorkspaceRelation) -> Session
         created_at: parsed.created_at.clone(),
         updated_at: parsed.updated_at.clone(),
         goal: parsed.goal.clone(),
+        title: parsed.title.clone(),
         preview: parsed.preview.clone(),
         message_count: parsed.messages.len(),
         worktree: parsed.worktree_history.last().cloned(),
@@ -310,9 +329,10 @@ fn to_summary(parsed: &ParsedTranscript, relation: WorkspaceRelation) -> Session
 }
 
 fn matches_query(summary: &SessionSummary, needle: &str) -> bool {
-    let q = needle.to_ascii_lowercase();
-    let has = |s: &str| s.to_ascii_lowercase().contains(&q);
+    let q = needle.to_lowercase();
+    let has = |s: &str| s.to_lowercase().contains(&q);
     has(&summary.id.to_string())
+        || summary.title.as_deref().is_some_and(has)
         || has(&summary.recorded_cwd.to_string_lossy())
         || summary.goal.as_deref().is_some_and(has)
         || summary.preview.as_deref().is_some_and(has)
@@ -336,6 +356,103 @@ pub fn list_sessions(
     filter: &HistoryFilter,
     cancel: &AtomicBool,
 ) -> Result<Vec<SessionSummary>, String> {
+    if let Some(query) = filter
+        .query
+        .as_deref()
+        .map(str::trim)
+        .filter(|q| Uuid::parse_str(q).is_ok())
+    {
+        return select_sessions(store_dir, current_root, filter, Some(query), cancel);
+    }
+    list_matching(store_dir, current_root, filter, cancel, None, false)
+}
+
+/// Resolve an exact UUID or saved title, or list candidates for a bare command.
+/// Match before applying offset and limit so duplicate titles remain pageable.
+pub fn select_sessions(
+    store_dir: &Path,
+    current_root: &Path,
+    filter: &HistoryFilter,
+    query: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<Vec<SessionSummary>, String> {
+    let Some(query) = query.map(str::trim).filter(|s| !s.is_empty()) else {
+        return list_sessions(store_dir, current_root, filter, cancel);
+    };
+    if let Ok(id) = Uuid::parse_str(query) {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled".into());
+        }
+        return Ok(paginate(
+            find_session_by_id(store_dir, current_root, id, filter.scope, cancel)?.filter(|s| {
+                filter
+                    .provider
+                    .as_ref()
+                    .is_none_or(|p| s.provider.eq_ignore_ascii_case(p))
+            }),
+            filter,
+        ));
+    }
+    let title = query.to_lowercase();
+    list_matching(store_dir, current_root, filter, cancel, Some(&title), false)
+}
+
+pub(super) fn branch_title_parts(
+    store: &Path,
+    source: &Path,
+    source_id: Uuid,
+    cancel: &AtomicBool,
+) -> Result<(String, std::collections::HashSet<String>), String> {
+    let base = read_transcript_readonly(source, source_id, false)
+        .ok()
+        .and_then(|parsed| parsed.preview)
+        .filter(|s| !s.chars().any(char::is_control))
+        .unwrap_or_else(|| "Conversation".into());
+    let mut titles = std::collections::HashSet::new();
+    let mut scanned = 0;
+    for entry in fs::read_dir(store).map_err(|e| format!("Cannot read session store: {e}"))? {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled".into());
+        }
+        let path = entry.map_err(|e| format!("Cannot inspect session store: {e}"))?.path();
+        let Some(id) = transcript_id(&path) else { continue };
+        scanned += 1;
+        if scanned > MAX_SCAN_FILES {
+            return Err("Cannot verify a unique default branch name in this store; specify --name".into());
+        }
+        if let Ok(parsed) = read_transcript_readonly(&path, id, false) {
+            if let Some(title) = parsed.title {
+                titles.insert(title.to_lowercase());
+            }
+        }
+    }
+    Ok((base, titles))
+}
+
+fn transcript_id(path: &Path) -> Option<Uuid> {
+    if path.extension()?.to_str()? != "jsonl" {
+        return None;
+    }
+    Uuid::parse_str(path.file_stem()?.to_str()?).ok()
+}
+
+fn selection(parsed: &ParsedTranscript) -> (bool, String) {
+    // Unverified/foreign markers never hide a transcript or authorize a write.
+    parsed
+        .selection
+        .as_ref()
+        .and_then(|identity| identity.visibility(&parsed.transcript_path).ok())
+        .unwrap_or_default()
+}
+
+pub(super) fn list_matching(
+    store_dir: &Path,
+    current_root: &Path,
+    filter: &HistoryFilter,
+    cancel: &AtomicBool,
+    exact_title: Option<&str>,
+    archived: bool,
+) -> Result<Vec<SessionSummary>, String> {
     let store = validate_store_dir(store_dir)?;
     let mut classifier = RepoClassifier::new(current_root, cancel)?;
     let entries = fs::read_dir(&store).map_err(|e| format!("Cannot read session store: {e}"))?;
@@ -348,22 +465,24 @@ pub fn list_sessions(
         }
         let Ok(entry) = entry else { continue };
         let path = entry.path();
-        if path.extension().and_then(|s| s.to_str()) != Some("jsonl") {
-            continue;
-        }
-        let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
-            continue;
-        };
-        let Ok(id) = Uuid::parse_str(stem) else {
-            continue;
-        };
+        let Some(id) = transcript_id(&path) else { continue };
         scanned += 1;
         if scanned > MAX_SCAN_FILES {
+            if exact_title.is_some() {
+                return Err("Cannot disambiguate this title in the session scan limit; use the session UUID".into());
+            }
             break;
         }
         let Ok(parsed) = read_transcript_readonly(&path, id, false) else {
             continue;
         };
+        let (hidden, token) = selection(&parsed);
+        if hidden != archived {
+            continue;
+        }
+        if exact_title.is_some_and(|title| parsed.title.as_ref().is_none_or(|t| t.to_lowercase() != title)) {
+            continue;
+        }
         if let Some(ref wanted_provider) = filter.provider {
             if !parsed.provider.eq_ignore_ascii_case(wanted_provider) {
                 continue;
@@ -373,10 +492,9 @@ pub fn list_sessions(
         if !scope_matches(relation, filter.scope) {
             continue;
         }
-        let summary = to_summary(&parsed, relation);
-        if let Some(ref query) = filter.query {
-            let trimmed = query.trim();
-            if !trimmed.is_empty() && !matches_query(&summary, trimmed) {
+        let summary = to_summary(&parsed, relation, token);
+        if let Some(query) = filter.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
+            if exact_title.is_none() && !matches_query(&summary, query) {
                 continue;
             }
         }
@@ -384,12 +502,15 @@ pub fn list_sessions(
     }
 
     results.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| b.id.cmp(&a.id)));
+    Ok(paginate(results, filter))
+}
 
+fn paginate(results: impl IntoIterator<Item = SessionSummary>, filter: &HistoryFilter) -> Vec<SessionSummary> {
     let skipped = results.into_iter().skip(filter.offset);
-    Ok(match filter.limit {
+    match filter.limit {
         Some(limit) if limit > 0 => skipped.take(limit).collect(),
         _ => skipped.collect(),
-    })
+    }
 }
 
 /// Exact session ID lookup within the trusted session store, respecting `scope`.
@@ -410,7 +531,11 @@ pub fn find_session_by_id(
     if !scope_matches(relation, scope) {
         return Ok(None);
     }
-    Ok(Some(to_summary(&parsed, relation)))
+    let (hidden, token) = selection(&parsed);
+    if hidden {
+        return Ok(None);
+    }
+    Ok(Some(to_summary(&parsed, relation, token)))
 }
 
 /// Read-only replay of a transcript within `scope`. Acquires no `.lock` and no
@@ -429,7 +554,7 @@ pub fn replay_session(
     if !scope_matches(relation, scope) {
         return Err("Session is outside the selected workspace scope".into());
     }
-    let summary = to_summary(&parsed, relation);
+    let summary = to_summary(&parsed, relation, String::new());
     Ok(ReplayTranscript {
         summary,
         messages: parsed.messages,

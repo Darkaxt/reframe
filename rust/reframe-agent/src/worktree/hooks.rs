@@ -7,16 +7,21 @@ use super::{
 };
 use crate::{Session, Ui};
 use serde_json::{json, Value};
-use std::{
-    path::Path,
-    time::{Duration, SystemTime},
-};
+use std::{path::Path, time::SystemTime};
 
 pub(super) struct Reported {
     pub identity: FileIdentity,
-    /// The directory is older than the hook run, so this session did not make it.
-    pub preexisting: bool,
+    /// Creation time can distinguish this directory from one that predated the hook.
+    pub created_during_hook: bool,
 }
+
+/// Older records used a grace period that could grant removal of an existing directory.
+/// Do not accept those records (or missing evidence) as proof of creation.
+pub(super) fn may_remove(record: &Value) -> bool {
+    record["hook_created_during_run"] == true
+}
+
+pub(super) const KEEP_ONLY: &str = "Directory creation during this session's hook could not be established";
 
 /// One hook run, fixed before consent so that nothing can change after it.
 pub(super) struct HookRun {
@@ -87,10 +92,16 @@ pub(super) fn check_reported(raw: &str, outside: &[&Path], started: SystemTime) 
     if !path.is_absolute() {
         return Err(format!("WorktreeCreate hook reported a relative path: {text}"));
     }
+    let identity = file_identity(path)?;
     let metadata = path
         .symlink_metadata()
         .map_err(|e| format!("WorktreeCreate hook reported {text}, which cannot be read: {e}"))?;
-    let identity = file_identity(path)?;
+    let after = file_identity(path)?;
+    if !identity.same_object(&after) || after.is_reparse_point {
+        return Err(format!(
+            "WorktreeCreate hook reported a replaced or redirected path: {text}"
+        ));
+    }
     if identity.is_reparse_point {
         return Err(format!("WorktreeCreate hook reported a redirected path: {text}"));
     }
@@ -107,9 +118,13 @@ pub(super) fn check_reported(raw: &str, outside: &[&Path], started: SystemTime) 
             ));
         }
     }
-    // Unknown age is not proof of creation. Allow for coarse file times.
-    let preexisting = metadata
+    // A tie, unknown time, or timestamp after observation cannot prove creation.
+    let observed = SystemTime::now();
+    let created_during_hook = metadata
         .created()
-        .map_or(true, |created| created + Duration::from_secs(2) < started);
-    Ok(Reported { identity, preexisting })
+        .is_ok_and(|created| started < created && created <= observed);
+    Ok(Reported {
+        identity,
+        created_during_hook,
+    })
 }

@@ -2,7 +2,10 @@
 //! locked transcript. Adapted from OpenClaude sessionStorage.ts saveWorktreeState
 //! and sessionRestore.ts @ 2fb88b8. A snapshot counts only in the transcript
 //! file and conversation that wrote it.
-use super::git::{file_identity, FileIdentity};
+use super::{
+    git::{file_identity, FileIdentity},
+    retained,
+};
 use serde_json::{json, Value};
 use std::{
     fs::{File, OpenOptions},
@@ -294,7 +297,6 @@ static HELD: Mutex<Vec<Weak<Lease>>> = Mutex::new(Vec::new());
 
 impl Lease {
     pub(super) fn acquire(checkout: &FileIdentity, conversation: &str, role: Role) -> Result<Arc<Self>, String> {
-        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
         let key = checkout_key(checkout);
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
         held.retain(|lease| lease.strong_count() > 0);
@@ -305,16 +307,7 @@ impl Lease {
                 Err("Worktree is in use by another conversation".into())
             };
         }
-        let folder = std::env::temp_dir().join("reframe-agent-worktrees");
-        std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot reserve the worktree: {e}"))?;
-        let file = OpenOptions::new()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .share_mode(0)
-            .custom_flags(DELETE_ON_CLOSE)
-            .open(folder.join(format!("{key}.lease")))
-            .map_err(|e| format!("Worktree is in use by another process or cannot be reserved: {e}"))?;
+        let file = Self::reserve_marker(&key)?;
         let lease = Arc::new(Self {
             _file: file,
             key,
@@ -322,6 +315,20 @@ impl Lease {
         });
         held.push(Arc::downgrade(&lease));
         Ok(lease)
+    }
+
+    fn reserve_marker(key: &str) -> Result<File, String> {
+        const DELETE_ON_CLOSE: u32 = 0x0400_0000;
+        let folder = retained::lease_folder()?;
+        std::fs::create_dir_all(&folder).map_err(|e| format!("Cannot reserve the worktree: {e}"))?;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .share_mode(0)
+            .custom_flags(DELETE_ON_CLOSE)
+            .open(folder.join(format!("{key}.lease")))
+            .map_err(|e| format!("Worktree is in use by another process or cannot be reserved: {e}"))
     }
 
     fn holder(&self) -> MutexGuard<'_, (String, Role)> {

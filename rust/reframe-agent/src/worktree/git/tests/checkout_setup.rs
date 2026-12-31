@@ -179,6 +179,44 @@ fn include_copies_only_selected_ignored_files_and_resume_does_not_repeat_setup()
 }
 
 #[test]
+fn include_uses_git_parent_matching_and_anchored_wildcards() {
+    let repo = init_synthetic_repo();
+    let root = repo.path();
+    write(root, ".git/info/exclude", "*.txt\n*.key\n");
+    write(
+        root,
+        ".worktreeinclude",
+        "/config/*.txt\n*.key\nlogs/\n!nested/logs/private/skip.txt\n!blocked.key\n",
+    );
+    for path in [
+        "config/direct.txt",
+        "config/deep/skip.txt",
+        "nested/config/skip.txt",
+        "nested/token.key",
+        "nested/blocked.key",
+        "nested/logs/private/skip.txt",
+        "nested/logs/deep/keep.txt",
+        "nested/logs.txt",
+    ] {
+        write(root, path, path);
+    }
+    let (_, created) = create(root, "include-git-rules", None, &GitWorktreeConfig::default());
+    let mut copied = created.setup.copied_include_files;
+    copied.sort();
+    assert_eq!(
+        copied,
+        [
+            "config/direct.txt",
+            "nested/logs/deep/keep.txt",
+            "nested/logs/private/skip.txt", // A file cannot be excluded from a matched parent directory.
+            "nested/token.key",
+        ]
+    );
+    contents(&created.worktree_path, "nested/token.key", "nested/token.key");
+    absent(&created.worktree_path, "config/deep/skip.txt");
+}
+
+#[test]
 fn include_refuses_unsafe_patterns_before_copying_any_matches() {
     let repo = init_synthetic_repo();
     let root = repo.path();

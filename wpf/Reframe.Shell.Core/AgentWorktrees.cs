@@ -6,6 +6,18 @@ namespace Reframe.Shell.Core;
 
 public sealed record AgentWorktreeRetained(string? Name, string? Path, string? Branch);
 
+static class AgentWorktreeBranch
+{
+    public static string? Display(string? state, string? branch) => state switch
+    {
+        "detached" => "detached HEAD",
+        "attached" when !string.IsNullOrWhiteSpace(branch) => branch,
+        null when !string.IsNullOrWhiteSpace(branch) => branch, // older host or capture
+        null => null,
+        _ => "branch unknown",
+    };
+}
+
 public sealed record AgentWorktreeStatus(
     string State,
     string? Name,
@@ -19,7 +31,8 @@ public sealed record AgentWorktreeStatus(
     string? ManualGit,
     bool CanRemove,
     string? Recovery,
-    IReadOnlyList<AgentWorktreeRetained> Retained)
+    IReadOnlyList<AgentWorktreeRetained> Retained,
+    string? BranchState = null)
 {
     public bool IsActive => State == "active";
     public bool IsRecovery => State == "recovery";
@@ -35,7 +48,8 @@ public sealed record AgentWorktreeStatus(
         if (!IsActive) return null;
         var label = !string.IsNullOrWhiteSpace(Name) ? Name : System.IO.Path.GetFileName(Path ?? "");
         if (string.IsNullOrWhiteSpace(label)) label = "active";
-        return string.IsNullOrWhiteSpace(Branch) ? $"worktree: {label}" : $"worktree: {label} ({Branch})";
+        var head = AgentWorktreeBranch.Display(BranchState, Branch);
+        return head is null ? $"worktree: {label}" : $"worktree: {label} ({head})";
     }
 
     public string FormatTooltip(string fallbackCwd)
@@ -49,7 +63,8 @@ public sealed record AgentWorktreeStatus(
         else if (IsActive)
         {
             lines.Add($"Worktree: {Name ?? "(unnamed)"}");
-            if (!string.IsNullOrWhiteSpace(Branch)) lines.Add($"Branch: {Branch}");
+            if (AgentWorktreeBranch.Display(BranchState, Branch) is { } head)
+                lines.Add(BranchState is null ? $"Branch: {head}" : $"Current checkout: {head}");
             if (!string.IsNullOrWhiteSpace(Path)) lines.Add($"Checkout: {Path}");
             if (!string.IsNullOrWhiteSpace(OriginalCwd)) lines.Add($"Return path: {OriginalCwd}");
             if (!string.IsNullOrWhiteSpace(OriginalBranch)) lines.Add($"Original branch: {OriginalBranch}");
@@ -82,7 +97,8 @@ public sealed record AgentWorktreeStatus(
             (string?)o["manualGit"],
             (bool?)o["canRemove"] == true,
             (string?)o["recovery"],
-            retained);
+            retained,
+            (string?)o["branchState"]);
     }
 }
 
@@ -107,24 +123,27 @@ public sealed record AgentWorktreeExitPreview(
     int? Ignored,
     int? Commits,
     int BackgroundCommands,
-    string? Reason)
+    string? Reason,
+    string? BranchState = null)
 {
     public string RemoveCommand() => DiscardRequired ? "/worktree remove --discard" : "/worktree remove";
 
     public string FormatSummary()
     {
         var lines = new List<string>();
-        var branchLabel = string.IsNullOrWhiteSpace(Branch) ? "the worktree branch" : Branch;
+        var head = AgentWorktreeBranch.Display(BranchState, Branch);
+        if (BranchState is not null && head is not null) lines.Add($"Current checkout: {head}");
+        var commitLocation = BranchState is null ? $"on {head ?? "the worktree branch"}" : "in this checkout";
         if (State == "changed")
         {
             var files = Files ?? 0;
             var commits = Commits ?? 0;
             if (files > 0 && commits > 0)
-                lines.Add($"You have {files} uncommitted {(files == 1 ? "file" : "files")} and {commits} {(commits == 1 ? "commit" : "commits")} on {branchLabel}. Uncommitted and ignored files will be lost on successful removal, and unmerged commits can be lost if the branch is deleted.");
+                lines.Add($"You have {files} uncommitted {(files == 1 ? "file" : "files")} and {commits} {(commits == 1 ? "commit" : "commits")} {commitLocation}. Uncommitted and ignored files will be lost on successful removal. Commits not preserved by another ref may be lost.");
             else if (files > 0)
                 lines.Add($"You have {files} uncommitted {(files == 1 ? "file" : "files")}. These will be lost if you remove the worktree.");
             else if (commits > 0)
-                lines.Add($"You have {commits} {(commits == 1 ? "commit" : "commits")} on {branchLabel}. Removing the worktree may also delete its owned Git branch.");
+                lines.Add($"You have {commits} {(commits == 1 ? "commit" : "commits")} {commitLocation}. Commits not preserved by another ref may be lost.");
             else
                 lines.Add("This worktree has uncommitted or ignored changes that will be lost if you remove it.");
             if (Ignored is > 0)
@@ -152,7 +171,7 @@ public sealed record AgentWorktreeExitPreview(
     public string RemoveWarning() =>
         !CanRemove ? (Reason ?? "This session cannot remove the worktree; choose Keep or Cancel.")
         : DiscardRequired || State is "changed" or "unknown" || Files is null || Commits is null
-            ? "Uncommitted and ignored files will be permanently lost on successful removal, and unmerged commits can be lost if the branch is deleted (after host approval)."
+            ? "Uncommitted and ignored files will be permanently lost on successful removal. Commits not preserved by another ref may be lost. Only the original owned Git branch is eligible for deletion (after host approval)."
             : "Removes the worktree directory (and its owned Git branch when eligible) after fresh host approval.";
 
     public static AgentWorktreeExitPreview? FromJson(JsonNode? node)
@@ -172,7 +191,8 @@ public sealed record AgentWorktreeExitPreview(
             (int?)o["ignored"],
             (int?)o["commits"],
             (int?)o["backgroundCommands"] ?? 0,
-            (string?)o["reason"]);
+            (string?)o["reason"],
+            (string?)o["branchState"]);
     }
 }
 
@@ -186,13 +206,15 @@ public sealed record AgentHistorySession(
     string? Goal,
     string? Preview,
     int MessageCount,
-    string? WorktreeName)
+    string? WorktreeName,
+    string? Title = null,
+    string? SelectionToken = null)
 {
     public string DisplayLine()
     {
         var wt = string.IsNullOrWhiteSpace(WorktreeName) ? "" : $" · worktree:{WorktreeName}";
         var snippet = string.IsNullOrWhiteSpace(Preview) ? "(no prompt)" : Preview;
-        return $"{Id[..Math.Min(8, Id.Length)]} [{Relation}] ({Provider}, {MessageCount} msgs{wt}) — {snippet}";
+        return $"{Id[..Math.Min(8, Id.Length)]} [{Relation}] ({Provider}, {MessageCount} msgs{wt}) — {Title ?? snippet}";
     }
 
     public static AgentHistorySession? FromJson(JsonNode? node)
@@ -208,7 +230,9 @@ public sealed record AgentHistorySession(
             (string?)o["goal"],
             (string?)o["preview"],
             (int?)o["messageCount"] ?? 0,
-            (string?)o["worktree"]?["name"]);
+            (string?)o["worktree"]?["name"],
+            (string?)o["title"],
+            (string?)o["selectionToken"]);
     }
 }
 
@@ -312,7 +336,7 @@ public static class AgentWorktreeCommands
 
     public static bool IsHistoryCommand(string text) =>
         Matches(text, "/sessions") || Matches(text, "/replay") || Matches(text, "/report")
-        || Matches(text, "/resume") || Matches(text, "/branch");
+        || Matches(text, "/resume") || Matches(text, "/branch") || Matches(text, "/fork");
 
     static bool Matches(string text, string command)
     {

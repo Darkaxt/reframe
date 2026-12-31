@@ -7,6 +7,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Read, Write},
     path::Path,
+    sync::atomic::{AtomicBool, Ordering},
 };
 use uuid::Uuid;
 
@@ -27,10 +28,48 @@ fn has_block_type(row: &Value, block_type: &str) -> bool {
         .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == block_type))
 }
 
+fn read_source_row(reader: &mut impl BufRead, line: &mut Vec<u8>, from: &str) -> Result<Option<Value>, String> {
+    line.clear();
+    let n = reader
+        .take(crate::history::MAX_RECORD + 1)
+        .read_until(b'\n', line)
+        .map_err(io)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if n as u64 > crate::history::MAX_RECORD || line.last() != Some(&b'\n') {
+        return Err("Invalid source record".into());
+    }
+    let row: Value = serde_json::from_slice(line).map_err(io)?;
+    if row["sessionId"] != from {
+        return Err("Source session mismatch".into());
+    }
+    Ok(Some(row))
+}
+
+pub(crate) fn latest_branch_point(source: &Path, from: &str, cancel: &AtomicBool) -> Result<String, String> {
+    let mut reader = BufReader::new(File::open(source).map_err(io)?);
+    let mut line = Vec::new();
+    let mut last = None;
+    while let Some(row) = read_source_row(&mut reader, &mut line, from)? {
+        if cancel.load(Ordering::Acquire) {
+            return Err("Cancelled".into());
+        }
+        if row["type"] == "assistant" && !has_block_type(&row, "tool_use") {
+            let id = row["uuid"].as_str().ok_or("Missing record id")?;
+            Uuid::parse_str(id).map_err(|_| "Invalid message UUID")?;
+            last = Some(id.to_owned());
+        }
+    }
+    last.ok_or_else(|| "No completed assistant message to branch from".into())
+}
+
 /// Shared prefix streamer used by both idle `fork_session` and in-place
 /// `/branch`. Rejects splitting inside a `tool_use`/`tool_result` batch, clears
 /// pending goals, and optionally strips `agent_worktree` rows while preserving
 /// `parentUuid` lineage.
+// Keep source/destination identities and cut behavior explicit at both callers.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn copy_prefix(
     source: &Path,
     candidate: &Path,
@@ -39,28 +78,14 @@ pub(crate) fn copy_prefix(
     at: &str,
     before: bool,
     strip_worktree: bool,
+    title: Option<&str>,
 ) -> Result<(), String> {
     let mut reader = BufReader::new(File::open(source).map_err(io)?);
     let mut out = File::create_new(candidate).map_err(io)?;
     let mut line = Vec::new();
     let mut last_uuid: Option<String> = None;
     loop {
-        line.clear();
-        let n = reader
-            .by_ref()
-            .take(crate::history::MAX_RECORD + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(io)?;
-        if n == 0 {
-            return Err("Branch point not found".into());
-        }
-        if n as u64 > crate::history::MAX_RECORD || line.last() != Some(&b'\n') {
-            return Err("Invalid source record".into());
-        }
-        let mut row: Value = serde_json::from_slice(&line).map_err(io)?;
-        if row["sessionId"] != from {
-            return Err("Source session mismatch".into());
-        }
+        let mut row = read_source_row(&mut reader, &mut line, from)?.ok_or("Branch point not found")?;
         let selected = row["uuid"] == at;
         if selected {
             if row["type"] != if before { "user" } else { "assistant" } {
@@ -80,6 +105,18 @@ pub(crate) fn copy_prefix(
             continue;
         }
         row["sessionId"] = json!(to);
+        if let Some(fields) = row.as_object_mut() {
+            fields.remove("customTitle");
+            fields.remove("sessionBranch");
+        }
+        if let Some(title) = title.filter(|_| last_uuid.is_none()) {
+            row["customTitle"] = json!(title);
+            row["sessionBranch"] = json!({
+                "branchedFromSessionId": from,
+                "branchedAtMessageId": at,
+                "before": before,
+            });
+        }
         if strip_worktree {
             row["parentUuid"] = match &last_uuid {
                 Some(p) => json!(p),
@@ -129,7 +166,7 @@ pub fn fork_session(
         .map_err(|_| "Source is in use; wait until idle")?;
     let staging = tempfile::tempdir_in(folder).map_err(io)?;
     let candidate = staging.path().join(format!("{to}.jsonl"));
-    copy_prefix(source, &candidate, &from, &to, at, before, false)?;
+    copy_prefix(source, &candidate, &from, &to, at, before, false, None)?;
     let checked = History::open(&candidate, root, provider, true)?;
     if checked.messages.is_empty() {
         return Err("No messages before this point".into());

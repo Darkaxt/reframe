@@ -177,6 +177,13 @@ pub(super) fn capture(entry: &Record, profile: &Path, repo: &str, pending: &mut 
         Some(capture_checkout(&entry.checkout, profile, repo, host).unwrap_or(CheckoutSnapshot::Unknown));
 }
 
+pub(super) fn captured_head(pending: &Pending) -> Option<&checkout::Head> {
+    match pending.checkout_snapshot.as_ref()? {
+        CheckoutSnapshot::Verified { head, .. } => Some(head),
+        CheckoutSnapshot::Unknown => None,
+    }
+}
+
 fn capture_checkout(path: &Path, profile: &Path, repo: &str, host: &dyn HostServices) -> Option<CheckoutSnapshot> {
     if !path.is_absolute() {
         return None;

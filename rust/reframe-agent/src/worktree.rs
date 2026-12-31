@@ -7,6 +7,7 @@
 use crate::{history::History, Session, Ui};
 use serde_json::{json, Value};
 use std::{
+    io::Read,
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -56,8 +57,41 @@ fn text<'a>(record: &'a Value, key: &str) -> &'a str {
     record[key].as_str().unwrap_or_default()
 }
 
+/// Git removal still uses `branch` from the saved owner record. Displays use
+/// the separately observed HEAD, including an explicit null for detached HEAD.
+fn visible_branch(record: &Value) -> &Value {
+    record.get("observed_branch").unwrap_or(&record["branch"])
+}
+
+/// A passive current-checkout label, never a cached or originally owned branch.
+pub(crate) fn observed_branch_label(status: &Value) -> Option<&str> {
+    match status["branchState"].as_str()? {
+        "attached" => Some(status["branch"].as_str().unwrap_or("unknown")),
+        "detached" => Some("detached HEAD"),
+        _ => Some("unknown"),
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct TestStore(Option<PathBuf>, std::marker::PhantomData<std::rc::Rc<()>>);
+
+#[cfg(test)]
+impl Drop for TestStore {
+    fn drop(&mut self) {
+        retained::TEST_STORE.with(|store| *store.borrow_mut() = self.0.take());
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn set_test_store(folder: PathBuf) -> TestStore {
+    TestStore(
+        retained::TEST_STORE.with(|store| store.replace(Some(folder))),
+        std::marker::PhantomData,
+    )
+}
+
 fn location(record: &Value) -> String {
-    match record["branch"].as_str() {
+    match visible_branch(record).as_str() {
         Some(branch) => format!("{} on branch {branch}", text(record, "effective_root")),
         None => text(record, "effective_root").to_owned(),
     }
@@ -80,7 +114,7 @@ fn fields(record: &Value) -> Value {
     json!({
         "name": record["slug"],
         "path": record["effective_root"],
-        "branch": record["branch"],
+        "branch": visible_branch(record),
         "backend": record["backend"],
         "role": record["role"],
         "originalCwd": record["original_cwd"],
@@ -127,7 +161,15 @@ fn git_line(root: &Path, args: &[&str], cancel: &AtomicBool) -> Result<Option<St
 }
 /// None when HEAD is detached.
 fn current_branch(root: &Path, cancel: &AtomicBool) -> Result<Option<String>, String> {
-    git_line(root, &["symbolic-ref", "--quiet", "--short", "HEAD"], cancel)
+    git_line(root, &["symbolic-ref", "--quiet", "--no-recurse", "HEAD"], cancel)?
+        .map(|symbol| {
+            symbol
+                .strip_prefix("refs/heads/")
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(|| "HEAD does not point to a local branch".into())
+        })
+        .transpose()
 }
 
 /// Prove that a saved record still names the very objects it was written for.
@@ -149,6 +191,23 @@ fn verify(record: &Value, conversation: &str, cancel: &AtomicBool) -> Result<Fil
         Presence::Replaced => Err("Worktree directory was replaced or redirected".into()),
         Presence::Unknown => Err("Worktree identity cannot be verified".into()),
     }
+}
+
+/// Passive status must not start Git. Read only the bounded metadata files of
+/// the verified checkout and its recorded admin directory, never a new Git root.
+fn read_git_marker(path: &Path) -> Result<String, String> {
+    const LIMIT: u64 = 64 * 1024;
+    if git::is_reparse_point(path)? || !path.is_file() {
+        return Err("Git metadata is not a regular file".into());
+    }
+    let mut value = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(LIMIT + 1).read_to_string(&mut value))
+        .map_err(|e| e.to_string())?;
+    if value.len() as u64 > LIMIT {
+        return Err("Git metadata is too large".into());
+    }
+    Ok(value.trim_end_matches(['\r', '\n']).to_owned())
 }
 
 /// The entered checkout, verified now and under this conversation's lease. None when there is
@@ -366,7 +425,7 @@ impl Session {
         let retained: Vec<_> = saved
             .retained
             .iter()
-            .map(|r| json!({"name":r["slug"],"path":r["effective_root"],"branch":r["branch"]}))
+            .map(|r| json!({"name":r["slug"],"path":r["effective_root"],"branch":visible_branch(r)}))
             .collect();
         let mut status = fields(&saved.active);
         status["state"] = json!(if recovery.is_some() {
@@ -378,14 +437,66 @@ impl Session {
         });
         if saved.active.is_null() {
             status["originalCwd"] = json!(self.history.launch_root());
+        } else if saved.active["backend"] == "git" {
+            let observed = self.status_branch();
+            status["branchState"] = json!(match &observed {
+                Ok(Some(_)) => "attached",
+                Ok(None) => "detached",
+                Err(_) => "unknown",
+            });
+            status["branch"] = json!(observed.ok().flatten());
         }
         status["cwd"] = json!(self.root);
         status["notice"] = json!(state.notice());
         status["manualGit"] = json!(state.manual());
-        status["canRemove"] = json!(recovery.is_none() && self.owns_worktree(&saved.active));
+        status["canRemove"] = json!(
+            recovery.is_none()
+                && self.owns_worktree(&saved.active)
+                && (saved.active["backend"] == "git" || hooks::may_remove(&saved.active))
+        );
         status["recovery"] = json!(recovery);
         status["retained"] = json!(retained);
         status
+    }
+
+    fn status_branch(&self) -> Result<Option<String>, String> {
+        let state = &self.history.worktree;
+        let record = &state.saved().active;
+        if state.recovery().is_some() || !state.saved().operation.is_null() {
+            return Err("The checkout is in recovery".into());
+        }
+        let role = Role::of(record)?;
+        let lease = state.lease().filter(|l| l.held_for(state.conversation(), role));
+        let Some(lease) = lease else {
+            return Err("This session does not hold the worktree".into());
+        };
+        let checkout = file_identity(Path::new(text(record, "worktree_path")))?;
+        let recorded = FileIdentity::from_value(&record["worktree_identity"])?;
+        if checkout.is_reparse_point || !checkout.same_object(&recorded) || !lease.covers(&checkout) {
+            return Err("The checkout is no longer verified".into());
+        }
+        let marker = read_git_marker(&checkout.canonical_path.join(".git"))?;
+        let git_dir = marker
+            .strip_prefix("gitdir: ")
+            .filter(|p| !p.is_empty() && !p.contains(['\r', '\n']))
+            .ok_or("Invalid linked worktree Git directory")?;
+        let admin = file_identity(&checkout.canonical_path.join(git_dir))?;
+        if admin.is_reparse_point || !admin.same_object(&FileIdentity::from_value(&record["git_identity"])?) {
+            return Err("Worktree Git directory changed".into());
+        }
+        let head = read_git_marker(&admin.canonical_path.join("HEAD"))?;
+        if let Some(branch) = head.strip_prefix("ref: refs/heads/").filter(|s| {
+            !s.is_empty()
+                && !s
+                    .chars()
+                    .any(|c| c.is_whitespace() || c.is_control() || crate::unsafe_plan_char(c))
+        }) {
+            Ok(Some(branch.to_owned()))
+        } else if matches!(head.len(), 40 | 64) && head.bytes().all(|b| b.is_ascii_hexdigit()) {
+            Ok(None)
+        } else {
+            Err("Unrecognized worktree HEAD".into())
+        }
     }
 
     /// For the system prompt. Empty outside a worktree.
@@ -411,7 +522,7 @@ impl Session {
         };
         format!(
             "This session works in the worktree {}. Do not edit the original directory {}. Leave only through ExitWorktree, when the user asks.{shared}{place} {notice}",
-            location(active),
+            text(active, "effective_root"),
             self.history.launch_root().display()
         )
         .trim_end()

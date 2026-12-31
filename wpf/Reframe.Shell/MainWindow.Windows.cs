@@ -98,7 +98,7 @@ public partial class MainWindow
         base.OnClosing(e);
         if (App.CaptureDir is not null || shell.Quitting || discarded) return;
         e.Cancel = true;
-        Dispatcher.BeginInvoke(() => shell.CloseRequested(WindowId));
+        Dispatcher.BeginInvoke(new Action(async () => await shell.CloseRequestedAsync(WindowId)));
     }
 
     /// <summary>Closes the window for good (an empty secondary window).</summary>

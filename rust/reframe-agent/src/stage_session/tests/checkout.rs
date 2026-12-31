@@ -58,13 +58,14 @@ fn commit(root: &Path, message: &str) {
     );
 }
 
-fn git_fixture() -> Fixture {
+fn git_fixture() -> (Fixture, crate::worktree::TestStore) {
     let f = Fixture::new();
+    let store = crate::worktree::set_test_store(f.folder.join("worktree-store"));
     git(&f.root, &["init", "-b", "main"]);
     fs::create_dir(f.root.join("src")).unwrap();
     fs::write(f.root.join("src/a.txt"), "original").unwrap();
     commit(&f.root, "initial checkout");
-    f
+    (f, store)
 }
 
 fn enter(session: &mut Session, input: Value, action: &'static str) -> Value {
@@ -116,7 +117,7 @@ fn passive_status(f: &Fixture, stage: &StageSession, session: &mut Session, cach
         .stage_command("/stage status", Some(stage), &f.roster, &mut Choice(None, None))
         .unwrap()
         .unwrap();
-    assert!(status.contains("Current branch: unobserved (passive status)"));
+    assert!(status.contains("(passive status)"));
     assert!(status.contains("Local cache only"));
     assert!(status.contains("Pending updates: 1."));
     assert_eq!(stage.lease.thread_id(), "thread");
@@ -128,7 +129,7 @@ fn passive_status(f: &Fixture, stage: &StageSession, session: &mut Session, cach
 
 #[test]
 fn dirty_keep_and_recovery_resume_do_not_relabel_the_cached_worktree_as_main() {
-    let f = git_fixture();
+    let (f, _store) = git_fixture();
     let (mut session, proof) = f.fresh();
     let stage = f.register(proof).unwrap();
     let generation = stage.lease.generation();
@@ -148,7 +149,7 @@ fn dirty_keep_and_recovery_resume_do_not_relabel_the_cached_worktree_as_main() {
     assert_checkout(&session, &tree, &branch, &worktree_head);
     let cached = seed_cache(&f, &tree, &branch, &worktree_head);
     let status = passive_status(&f, &stage, &mut session, &cached);
-    assert!(status.contains(&format!("recorded worktree branch: {branch}")));
+    assert!(status.contains(&format!("Current worktree branch: {branch} (passive status)")));
 
     let mut choice = Choice(Some(("ExitWorktree", "leave the worktree and keep it on disk")), None);
     session
@@ -158,7 +159,8 @@ fn dirty_keep_and_recovery_resume_do_not_relabel_the_cached_worktree_as_main() {
     assert_checkout(&session, &f.root, "main", &main_head);
     let status = passive_status(&f, &stage, &mut session, &cached);
     assert!(status.contains(&format!("Session checkout (recorded): {}\n", f.root.display())));
-    assert!(!status.contains("recorded worktree branch:"));
+    assert!(status.contains("Current branch: unobserved (passive status)"));
+    assert!(!status.contains("Current worktree branch:"));
     assert!(status.contains(&format!(
         "Cached stage: {ISSUE} · cached checkout: {} · cached branch: {branch}",
         tree.display()
@@ -179,13 +181,17 @@ fn dirty_keep_and_recovery_resume_do_not_relabel_the_cached_worktree_as_main() {
     assert_eq!(stage.lease.generation(), generation + 1);
     assert_checkout(&session, &tree, &branch, &worktree_head);
     let status = passive_status(&f, &stage, &mut session, &cached);
-    assert!(status.contains(&format!("recorded worktree branch: {branch}")));
+    assert!(status.contains(&format!("Current worktree branch: {branch} (passive status)")));
+    git(&tree, &["switch", "--detach"]);
+    let status = passive_status(&f, &stage, &mut session, &cached);
+    assert!(status.contains("Current worktree branch: detached HEAD (passive status)"));
+    assert!(status.contains(&format!("cached branch: {branch}")));
     assert_eq!(fs::read_to_string(tree.join("src/a.txt")).unwrap(), DIRTY);
 }
 
 #[test]
 fn missing_entered_checkout_never_falls_back_to_main_for_stage_updates() {
-    let f = git_fixture();
+    let (f, _store) = git_fixture();
     let (mut session, proof) = f.fresh();
     let stage = f.register(proof).unwrap();
     session.configured = true;
@@ -214,7 +220,7 @@ fn missing_entered_checkout_never_falls_back_to_main_for_stage_updates() {
     let status = passive_status(&f, &stage, &mut session, &cached);
     assert!(status.starts_with("Stage checkout is unverified:"));
     assert!(!status.contains("Session checkout (recorded):"));
-    assert!(!status.contains("recorded worktree branch:"));
+    assert!(status.contains("Current worktree branch: unknown (passive status)"));
     assert_eq!(git(&f.root, &["symbolic-ref", "--short", "HEAD"]), "main");
     assert_eq!(fs::read_to_string(f.root.join("src/a.txt")).unwrap(), "original");
     assert_eq!(fs::read_to_string(displaced.join("src/a.txt")).unwrap(), DIRTY);

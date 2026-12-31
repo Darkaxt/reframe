@@ -4,6 +4,8 @@ use super::identity::{file_identity, guard_no_reparse_ancestors, FileIdentity};
 use crate::process::worktree::run_git;
 use sha2::{Digest, Sha256};
 use std::fs;
+use std::io::{self, Read};
+use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -375,7 +377,8 @@ pub(super) fn inspect_worktree_status(
             "status",
             "--porcelain=v1",
             "-z",
-            "--ignored=matching",
+            // Unlike matching mode, traditional + all expands explicitly ignored directories.
+            "--ignored=traditional",
             "--untracked-files=all",
         ],
         true,
@@ -385,6 +388,9 @@ pub(super) fn inspect_worktree_status(
     );
     let (staged_count, unstaged_count, untracked_count, ignored_count, changed_paths, status_raw) = match status_out {
         Ok(o) if o.success() => {
+            if std::str::from_utf8(&o.stdout).is_err() {
+                return unknown_status(branch_tip, current_branch, "Git status contains a non-UTF-8 path");
+            }
             let (s, u, un, ig, paths) = parse_porcelain_z(&o.stdout);
             (s, u, un, ig, paths, o.stdout)
         }
@@ -484,30 +490,26 @@ fn compute_status_fingerprint(
     for rel in changed_paths {
         hasher.update(b"\0path:");
         hasher.update(rel.as_bytes());
-        let full = worktree_path.join(rel);
-        let meta = match fs::symlink_metadata(&full) {
-            Ok(m) => m,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                hasher.update(b":deleted");
-                continue;
-            }
-            Err(e) => return Err(format!("Failed to stat changed path \"{rel}\": {e}")),
+        let Some(file) = open_fingerprint_file(worktree_path, rel)? else {
+            hasher.update(b":deleted");
+            continue;
         };
-        if meta.file_type().is_symlink() {
-            return Err(format!("Refusing to fingerprint symlink at changed path \"{rel}\""));
-        }
-        if meta.is_dir() {
-            return Err(format!(
-                "Changed path \"{rel}\" is a directory; cannot fingerprint contents safely"
-            ));
-        }
-        let len = meta.len();
-        if len > MAX_FINGERPRINT_FILE_BYTES || total_read.saturating_add(len) > MAX_FINGERPRINT_TOTAL_BYTES {
+        let len = file
+            .metadata()
+            .map_err(|e| format!("Failed to stat opened changed path \"{rel}\": {e}"))?
+            .len();
+        let budget = MAX_FINGERPRINT_FILE_BYTES.min(MAX_FINGERPRINT_TOTAL_BYTES - total_read);
+        if len > budget {
             return Err(format!("Changed path \"{rel}\" exceeds bounded fingerprint read limit"));
         }
-        let bytes =
-            fs::read(&full).map_err(|e| format!("Failed to read changed path \"{rel}\" for fingerprint: {e}"))?;
-        total_read = total_read.saturating_add(bytes.len() as u64);
+        let mut bytes = Vec::new();
+        file.take(len + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Failed to read changed path \"{rel}\" for fingerprint: {e}"))?;
+        if bytes.len() as u64 != len {
+            return Err(format!("Changed path \"{rel}\" changed length during fingerprinting"));
+        }
+        total_read += len;
         hasher.update(len.to_le_bytes());
         hasher.update(b":bytes:");
         hasher.update(&bytes);
@@ -515,6 +517,51 @@ fn compute_status_fingerprint(
 
     let digest = hasher.finalize();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn open_fingerprint_file(root: &Path, rel: &str) -> Result<Option<fs::File>, String> {
+    const REPARSE_POINT: u32 = 0x400;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+
+    // Git porcelain uses forward-slash relative paths. Reject Windows aliases
+    // such as drive prefixes, alternate streams, and parent traversal.
+    if rel.contains(['\\', ':']) || rel.split('/').any(|part| matches!(part, "" | "." | "..")) {
+        return Err(format!("Cannot fingerprint unsafe or non-file Git path \"{rel}\""));
+    }
+    let mut full = root.to_path_buf();
+    let mut parts = rel.split('/').peekable();
+    while let Some(part) = parts.next() {
+        full.push(part);
+        let meta = match full.symlink_metadata() {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("Failed to stat changed path \"{rel}\": {e}")),
+        };
+        let expected_type = if parts.peek().is_some() {
+            meta.is_dir()
+        } else {
+            meta.is_file()
+        };
+        if !expected_type || meta.file_attributes() & REPARSE_POINT != 0 {
+            return Err(format!(
+                "Cannot fingerprint changed path \"{rel}\": unexpected type or reparse point"
+            ));
+        }
+    }
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_REPARSE_POINT)
+        .open(&full)
+        .map_err(|e| format!("Failed to open changed path \"{rel}\" for fingerprint: {e}"))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("Failed to stat opened changed path \"{rel}\": {e}"))?;
+    if !meta.is_file() || meta.file_attributes() & REPARSE_POINT != 0 {
+        return Err(format!(
+            "Cannot fingerprint opened changed path \"{rel}\": unexpected type or reparse point"
+        ));
+    }
+    Ok(Some(file))
 }
 
 fn parse_porcelain_z(bytes: &[u8]) -> (usize, usize, usize, usize, Vec<String>) {

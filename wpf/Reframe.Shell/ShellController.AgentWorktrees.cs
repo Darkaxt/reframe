@@ -37,9 +37,10 @@ sealed partial class ShellController
 
     void ClearAgentWorktreeState(string id, int? instance = null)
     {
+        workspaceHistoryCommands.Remove(id);
         agentWorktrees.Remove(id);
         agentWorktreeStatusSeq.Remove(id);
-        exitInProgress.Remove(id);
+        foregroundExitNotices.Remove(id);
         foreach (var key in pendingExitPreviews.Keys.Where(k => k.Id == id && (instance is null || k.Instance == instance)).ToList())
             if (pendingExitPreviews.Remove(key, out var tcs)) tcs.TrySetResult((null, "Session closed or disconnected"));
         foreach (var key in pendingHistoryRequests.Keys.Where(k => k.Id == id && (instance is null || k.Instance == instance)).ToList())
@@ -81,12 +82,19 @@ sealed partial class ShellController
             if (pendingExitPreviews.Remove(key, out var preview)) preview.TrySetResult((null, "Conversation changed"));
         foreach (var key in pendingHistoryRequests.Keys.Where(k => k.Id == record.Id && k.Instance == instance).ToArray())
             if (pendingHistoryRequests.Remove(key, out var history)) history.TrySetResult((null, "Conversation changed"));
+        workspaceHistoryCommands.Remove(record.Id);
         record.ClaudeSessionId = nextConversation;
         record.Cwd = nextLaunchRoot;
         if (HostSessions.TryGetValue(record.Id, out var host))
             HostSessions[record.Id] = host with { ClaudeSessionId = nextConversation };
         Save();
 
+        if ((string?)data["advisory"] is { Length: > 0 } advisory)
+        {
+            var title = (string?)data["title"] ?? nextConversation;
+            var original = (string?)data["originalSessionId"] ?? "unknown";
+            agentPreviews[record.Id] = $"Branched to {title}\nOriginal session: {original}\n{advisory}";
+        }
         if (data["status"] is JsonObject status) AgentMetrics(record.Id, status);
         HeaderChanged(record.Id);
         foreach (var window in windows.Values) window.HostStatusChanged(record.Id);
@@ -96,7 +104,8 @@ sealed partial class ShellController
     /// Runs off-router exit preview when an active worktree is present; never disposes on cancel, stale or failure.</summary>
     public async Task RequestEndSessionAsync(string windowId, string sessionId, bool closeIfEmpty = true)
     {
-        if (!Writable || Quitting || !State.Sessions.TryGetValue(sessionId, out var record)) return;
+        if (!Writable || Quitting || exitInProgress.Contains(sessionId)
+            || !State.Sessions.TryGetValue(sessionId, out var record)) return;
         if (!record.Launch.UseRustAgent || !HostSessions.TryGetValue(sessionId, out var host)
             || AgentWorktreeOf(sessionId) is not { IsActive: true })
         {
@@ -108,7 +117,8 @@ sealed partial class ShellController
         {
             var connection = Connection;
             if (connection is not { IsOpen: true, IsObserver: false }
-                || windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner)
+                || (windows.GetValueOrDefault(windowId) is { IsVisible: true } target ? target
+                    : windows.Values.FirstOrDefault(w => w.IsVisible)) is not { } owner)
             {
                 // Lost connection or no interactive channel: preserve for recovery.
                 EndSession(windowId, sessionId, closeIfEmpty);
@@ -116,16 +126,29 @@ sealed partial class ShellController
             }
             var conversation = record.ClaudeSessionId;
             var previewStatusSeq = AgentWorktreeStatusSeq(sessionId);
-            bool CurrentExit() => !Quitting && ReferenceEquals(connection, Connection)
+            bool InOriginWindow() => WindowForExit(windowId) is { } window && LayoutActions.WindowHasSession(window, sessionId);
+            var wasAttached = InOriginWindow();
+            bool SameSession() => Writable && !Quitting && connection.IsOpen && ReferenceEquals(connection, Connection)
                 && HostSessions.GetValueOrDefault(sessionId)?.Instance == host.Instance
-                && record.ClaudeSessionId == conversation && StatusOf(sessionId) == "idle"
-                && AgentWorktreeStatusSeq(sessionId) == previewStatusSeq;
-            agentPreviews[sessionId] = "Inspecting worktree before exit…";
+                && record.ClaudeSessionId == conversation;
+            bool SameTile() => !wasAttached || InOriginWindow();
+            bool CanUsePreview(string? error = null)
+            {
+                if (!SameSession()) return false;
+                var reason = SameTile()
+                    ? ForegroundExitBlock(StatusOf(sessionId), error, AgentWorktreeStatusSeq(sessionId) == previewStatusSeq)
+                    : "The tile moved during worktree exit. Retry Close in its new window.";
+                if (reason is null) return true;
+                foregroundExitNotices[sessionId] = reason;
+                return false;
+            }
+            if (!CanUsePreview()) return;
+            foregroundExitNotices[sessionId] = InspectingExit;
             var (preview, previewError) = await RequestExitPreviewAsync(record, host.Instance, connection);
-            if (!CurrentExit()) return;
+            if (!CanUsePreview(previewError)) return;
             if (previewError is not null || preview is null)
             {
-                agentPreviews[sessionId] = "Exit preview failed; staying in session. Inspect worktree state before retrying: " + (previewError ?? "no preview returned");
+                foregroundExitNotices[sessionId] = "Exit preview failed; staying in session. Inspect worktree state before retrying: " + (previewError ?? "no preview returned");
                 return;
             }
             if (!preview.Active)
@@ -135,13 +158,9 @@ sealed partial class ShellController
             }
 
             var choice = AgentWorktreeExitDialog.Show(owner, Label(record), preview);
-            if (choice == AgentWorktreeExitChoice.Cancel)
-            {
-                agentPreviews.Remove(sessionId);
-                return;
-            }
-            if (!CurrentExit()) return;
+            if (choice == AgentWorktreeExitChoice.Cancel || !CanUsePreview()) return;
 
+            foregroundExitNotices[sessionId] = ApplyingExit;
             var command = choice == AgentWorktreeExitChoice.Remove ? preview.RemoveCommand() : "/worktree keep";
             var statusSeqBefore = AgentWorktreeStatusSeq(sessionId);
             var turnSubmission = new AgentSubmission();
@@ -153,22 +172,26 @@ sealed partial class ShellController
             {
                 if (pendingTurnCompletions.TryGetValue(turnKey, out var active) && ReferenceEquals(active.Submission, turnSubmission))
                     pendingTurnCompletions.Remove(turnKey);
-                agentPreviews[sessionId] = "Could not start worktree exit command; staying in session. Inspect worktree state before retrying.";
+                if (SameSession()) foregroundExitNotices[sessionId] = "Could not start worktree exit command; staying in session. Inspect worktree state before retrying.";
                 return;
             }
 
             var (turnError, statusSeqAtDone, statusAtDone) = await turnDone.Task;
-            if (Quitting || !ReferenceEquals(connection, Connection) || HostSessions.GetValueOrDefault(sessionId)?.Instance != host.Instance)
-                return;
+            if (!SameSession()) return;
 
             if (AgentWorktreeCommands.CanFinishAfterExitTurn(submitted, turnError, statusSeqBefore, statusSeqAtDone, statusAtDone))
-                EndSession(windowId, sessionId, closeIfEmpty);
+            {
+                if (SameTile()) EndSession(windowId, sessionId, closeIfEmpty);
+                else foregroundExitNotices[sessionId] = "Worktree exit completed, but the tile moved. Close it in its new window.";
+            }
             else
-                agentPreviews[sessionId] = "Worktree exit did not confirm a cleared state; inspect worktree and branch state before retrying: "
+                foregroundExitNotices[sessionId] = "Worktree exit did not confirm a cleared state; inspect worktree and branch state before retrying: "
                     + (turnError ?? (statusAtDone is null ? "no fresh status reply" : $"state is '{statusAtDone.State}'"));
         }
         finally
         {
+            if (foregroundExitNotices.GetValueOrDefault(sessionId) is InspectingExit or ApplyingExit)
+                foregroundExitNotices.Remove(sessionId);
             exitInProgress.Remove(sessionId);
         }
     }
@@ -318,98 +341,6 @@ sealed partial class ShellController
         return true;
     }
 
-    async Task<bool> HandleAgentHistoryCommandAsync(SessionRecord record, int instance, string text)
-    {
-        var (cmd, args) = AgentWorktreeCommands.SplitCommand(text);
-        if (cmd == "/sessions" && string.IsNullOrWhiteSpace(args))
-        {
-            OpenAgentHistoryDialog(record, instance);
-            return true;
-        }
-        if (cmd is "/sessions" or "/replay" or "/report")
-        {
-            var commandArgs = AgentWorktreeCommands.BuildHistoryCommandArgs(cmd, args);
-            if (commandArgs is null)
-            {
-                agentPreviews[record.Id] = $"Usage: {cmd} <session-uuid>";
-                return true;
-            }
-            var (result, error) = await RequestAgentHistoryAsync(record, instance, new JsonObject { ["action"] = "command", ["args"] = commandArgs });
-            agentPreviews[record.Id] = error is not null ? $"{cmd}: {error}" : (string?)result?["text"] ?? "No result.";
-            return true;
-        }
-        if (cmd == "/resume")
-        {
-            var parts = args.Split(' ', 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length == 0) { agentPreviews[record.Id] = "Usage: /resume <session-uuid> [target-cwd]"; return true; }
-            var (handoffJson, handoffErr) = await RequestAgentHistoryAsync(record, instance, new JsonObject
-            {
-                ["action"] = "handoff", ["conversation"] = parts[0], ["scope"] = "siblings",
-            });
-            if (handoffErr is not null) { agentPreviews[record.Id] = "/resume: " + handoffErr; return true; }
-            var plan = AgentHandoffPlan.FromJson(handoffJson);
-            if (plan is { IsInPlace: false })
-            {
-                agentPreviews[record.Id] = plan.FormatInertHandoff();
-                return true;
-            }
-            var targetCwd = parts.Length > 1 ? parts[1] : plan?.RecordedCwd ?? record.Cwd;
-            var err = await SwitchAgentResumeAsync(record, instance, parts[0], targetCwd);
-            if (err is not null) agentPreviews[record.Id] = "/resume failed: " + err;
-            return true;
-        }
-        if (cmd == "/branch")
-        {
-            var parts = args.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-            if (parts.Length == 0) { agentPreviews[record.Id] = "Usage: /branch <message-uuid> [--before]"; return true; }
-            var before = parts.Any(p => p == "--before");
-            var err = await SwitchAgentBranchAsync(record, instance, parts[0], before);
-            if (err is not null) agentPreviews[record.Id] = "/branch failed: " + err;
-            return true;
-        }
-        return false;
-    }
-
-    void OpenAgentHistoryDialog(SessionRecord record, int instance)
-    {
-        if (windows.Values.FirstOrDefault(w => w.IsVisible) is not { } owner) return;
-        var callbacks = new AgentHistoryDialog.Callbacks(
-            ListAsync: async (scope, query, offset, limit) =>
-            {
-                var req = new JsonObject { ["action"] = "list", ["scope"] = scope, ["offset"] = offset, ["limit"] = limit };
-                if (!string.IsNullOrWhiteSpace(query)) req["query"] = query;
-                var (res, err) = await RequestAgentHistoryAsync(record, instance, req);
-                if (err is not null) return ([], err);
-                var list = (res?["sessions"] as JsonArray)?.Select(AgentHistorySession.FromJson).OfType<AgentHistorySession>().ToList() ?? [];
-                return (list, null);
-            },
-            ReplayAsync: async (convId, scope) =>
-            {
-                var (res, err) = await RequestAgentHistoryAsync(record, instance, new JsonObject { ["action"] = "replay", ["conversation"] = convId, ["scope"] = scope });
-                if (err is not null) return (null, err);
-                return (AgentReplayMessage.FormatFullReplay(convId, res?["messages"]), null);
-            },
-            ReportAsync: async (convId, scope, format) =>
-            {
-                var (res, err) = await RequestAgentHistoryAsync(record, instance, new JsonObject { ["action"] = "report", ["conversation"] = convId, ["scope"] = scope, ["format"] = format });
-                return ((string?)res?["text"], err);
-            },
-            HandoffAsync: async (convId, scope) =>
-            {
-                var (res, err) = await RequestAgentHistoryAsync(record, instance, new JsonObject { ["action"] = "handoff", ["conversation"] = convId, ["scope"] = scope });
-                return (AgentHandoffPlan.FromJson(res), err);
-            },
-            MessagesAsync: async (offset, limit) =>
-            {
-                var (res, err) = await RequestAgentHistoryAsync(record, instance, new JsonObject { ["action"] = "messages", ["offset"] = offset, ["limit"] = limit });
-                if (err is not null) return (null, err);
-                return (AgentMessagesPage.FromJson(res), null);
-            },
-            ResumeAsync: (convId, targetCwd) => SwitchAgentResumeAsync(record, instance, convId, targetCwd),
-            BranchAsync: (atUuid, before) => SwitchAgentBranchAsync(record, instance, atUuid, before));
-        AgentHistoryDialog.Show(owner, Label(record), record.ClaudeSessionId, callbacks);
-    }
-
     async Task<string?> SwitchAgentResumeAsync(SessionRecord record, int instance, string targetConversation, string targetCwd)
     {
         if (Connection is not { IsOpen: true, IsObserver: false } connection) return "No writable agent host";
@@ -420,12 +351,13 @@ sealed partial class ShellController
         return await DispatchAgentSwitchAsync(record, instance, connection, "resume", request);
     }
 
-    async Task<string?> SwitchAgentBranchAsync(SessionRecord record, int instance, string atMessageUuid, bool before)
+    async Task<string?> SwitchAgentBranchAsync(SessionRecord record, int instance, string? atMessageUuid, bool before, string? name)
     {
         if (Connection is not { IsOpen: true, IsObserver: false } connection) return "No writable agent host";
         var request = AgentRequest(record, instance);
         request["destination"] = Guid.NewGuid().ToString();
-        request["at"] = atMessageUuid;
+        if (atMessageUuid is not null) request["at"] = atMessageUuid;
+        if (name is not null) request["name"] = name;
         request["before"] = before;
         request["interactive"] = true;
         return await DispatchAgentSwitchAsync(record, instance, connection, "branch", request);

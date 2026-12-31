@@ -301,6 +301,42 @@ fn unverified_checkouts_do_not_supersede_native_receipts_even_in_the_same_genera
 }
 
 #[test]
+fn session_update_replies_and_mentions_use_the_captured_head() {
+    for detached in [false, true] {
+        let mut fixture = Fixture::new();
+        fixture.host.threads_override.as_mut().unwrap().as_mut().unwrap()[1]["name"] = json!("main");
+        if detached {
+            assert!(std::process::Command::new("git")
+                .args(["checkout", "--detach"])
+                .current_dir(&fixture.checkout)
+                .status()
+                .unwrap()
+                .success());
+        }
+        let lease = fixture.register("first").unwrap();
+        let gh = ScriptedGh::default();
+        fixture.call("first", &lease, json!({"issue":ISSUE}), &gh).unwrap();
+        for (offline, prefix) in [(false, "Updated"), (true, "GitHub is offline; update queued")] {
+            gh.offline.set(offline);
+            let reply = fixture.call("first", &lease, json!({"next":prefix}), &gh).unwrap();
+            assert!(reply.starts_with(prefix), "{reply}");
+            assert!(
+                !reply.contains("Could not read the branch") && !reply.contains("give repository"),
+                "{reply}"
+            );
+            assert_eq!(reply.contains("detached HEAD"), detached, "{reply}");
+        }
+        let pending = fixture.read("first").pending.pop().unwrap();
+        assert_eq!(
+            pending.mentioned_threads,
+            if detached { vec![] } else { vec![String::from("main")] }
+        );
+    }
+    assert!(!crate::branch_notice(None, true).contains("give repository"));
+    assert!(crate::branch_notice(None, false).contains("give repository"));
+}
+
+#[test]
 fn unrelated_checkout_cannot_redirect_a_new_update_but_the_host_can_replay_the_original() {
     let fixture = Fixture::new();
     let lease = fixture.register("first").unwrap();

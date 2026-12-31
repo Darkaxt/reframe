@@ -6,11 +6,11 @@
 //! `commit()` returns any lent worktree lease to the prior `Session`.
 
 use super::{
-    store::{scope_matches, RepoClassifier},
+    store::{branch_title_parts, scope_matches, RepoClassifier},
     trusted_transcript_path, validate_store_dir, HistoryScope,
 };
 use crate::{
-    fork::copy_prefix,
+    fork::{copy_prefix, latest_branch_point},
     history::History,
     worktree::{self, Handover},
     Provider, Session, Ui,
@@ -22,6 +22,61 @@ use std::{
     sync::{atomic::AtomicBool, Arc},
 };
 use uuid::Uuid;
+
+pub const SAME_CHECKOUT_ADVISORY: &str =
+    "Files remain in the same working tree; this is conversation branching, not filesystem isolation.";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BranchRequest {
+    pub name: Option<String>,
+    pub at: Option<Uuid>,
+    pub before: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct SwitchOptions {
+    pub plugin_dirs: Vec<PathBuf>,
+    pub bare: bool,
+}
+
+/// Parse a complete slash command. Explicit `--name` permits a UUID-like title.
+pub fn parse_branch_command(input: &str) -> Result<Option<BranchRequest>, String> {
+    let input = input.trim();
+    let mut parts = input.splitn(2, char::is_whitespace);
+    if !matches!(parts.next(), Some("/branch" | "/fork")) {
+        return Ok(None);
+    }
+    let args = parts.next().unwrap_or_default().trim();
+    let mut request = BranchRequest::default();
+    if args.is_empty() {
+        return Ok(Some(request));
+    }
+    let mut parts = args.splitn(2, char::is_whitespace);
+    let first = parts.next().unwrap_or_default();
+    let rest = parts.next().unwrap_or_default().trim();
+    if first == "--name" {
+        request.name = Some(branch_name(rest)?.to_owned());
+    } else if let Ok(at) = Uuid::parse_str(first) {
+        if !matches!(rest, "" | "--before") {
+            return Err("Expected /branch <message UUID> [--before]".into());
+        }
+        request.at = Some(at);
+        request.before = rest == "--before";
+    } else if first.starts_with("--") || args.split_whitespace().any(|arg| arg == "--before") {
+        return Err("Expected /branch [name] or /branch <message UUID> [--before]".into());
+    } else {
+        request.name = Some(branch_name(args)?.to_owned());
+    }
+    Ok(Some(request))
+}
+
+fn branch_name(raw: &str) -> Result<&str, String> {
+    let name = raw.trim();
+    if name.is_empty() || name.len() > 4096 || name.chars().any(char::is_control) {
+        return Err("Expected a non-empty branch name without control characters (at most 4096 bytes)".into());
+    }
+    Ok(name)
+}
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -193,6 +248,7 @@ pub struct PreparedSwitch {
     branch_rollback: Option<BranchRollback>,
     target_path: PathBuf,
     target_launch_root: PathBuf,
+    branch_title: Option<String>,
 }
 
 impl PreparedSwitch {
@@ -212,6 +268,10 @@ impl PreparedSwitch {
 
     pub fn target_launch_root(&self) -> &Path {
         &self.target_launch_root
+    }
+
+    pub fn branch_title(&self) -> Option<&str> {
+        self.branch_title.as_deref()
     }
 
     /// Finalize the switch after the caller is ready to replace the prior session.
@@ -234,6 +294,8 @@ impl PreparedSwitch {
 /// validation or `.lock` ownership), resolves its worktree root via
 /// `worktree::switch_root` while `current` is still alive, constructs
 /// `Session::with_history`, and runs `configure`.
+// Preserve the existing public calling convention.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_resume_switch(
     current: Option<&Session>,
     store_dir: &Path,
@@ -242,6 +304,32 @@ pub fn prepare_resume_switch(
     provider: Provider,
     explicit_config: Option<&Path>,
     cancel: Arc<AtomicBool>,
+    ui: &mut dyn Ui,
+) -> Result<PreparedSwitch, String> {
+    prepare_resume_switch_with_options(
+        current,
+        store_dir,
+        target_id,
+        expected_root,
+        provider,
+        explicit_config,
+        cancel,
+        &SwitchOptions::default(),
+        ui,
+    )
+}
+
+// Keep the legacy arguments explicit and add only the startup options.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_resume_switch_with_options(
+    current: Option<&Session>,
+    store_dir: &Path,
+    target_id: Uuid,
+    expected_root: &Path,
+    provider: Provider,
+    explicit_config: Option<&Path>,
+    cancel: Arc<AtomicBool>,
+    options: &SwitchOptions,
     ui: &mut dyn Ui,
 ) -> Result<PreparedSwitch, String> {
     if !expected_root.is_absolute() || !expected_root.is_dir() {
@@ -268,6 +356,7 @@ pub fn prepare_resume_switch(
     let previous = current.and_then(Session::worktree_lease);
     let (effective_root, handover) = worktree::switch_root(&history, expected_root, previous.as_ref(), &cancel)?;
     let mut next = Session::with_history(effective_root, &target_path, provider, cancel, history)?;
+    next.language_options(options.plugin_dirs.clone(), options.bare);
     next.configure_switch(explicit_config, ui)?;
 
     Ok(PreparedSwitch {
@@ -276,6 +365,7 @@ pub fn prepare_resume_switch(
         branch_rollback: None,
         target_path,
         target_launch_root: expected_root.to_owned(),
+        branch_title: None,
     })
 }
 
@@ -289,6 +379,8 @@ pub fn prepare_resume_switch(
 /// `Session::with_history`, and configures the new session. Dropping
 /// `PreparedSwitch` without `commit()` rolls back the lease and removes only
 /// the newly published branch file under the exclusive lock.
+// Preserve the existing public calling convention.
+#[allow(clippy::too_many_arguments)]
 pub fn prepare_branch_switch(
     current: &Session,
     store_dir: &Path,
@@ -300,12 +392,48 @@ pub fn prepare_branch_switch(
     cancel: Arc<AtomicBool>,
     ui: &mut dyn Ui,
 ) -> Result<PreparedSwitch, String> {
+    let at = Uuid::parse_str(at_message_uuid).map_err(|_| "Invalid branch point or destination")?;
+    let request = BranchRequest {
+        name: None,
+        at: Some(at),
+        before,
+    };
+    prepare_branch_switch_with_options(
+        current,
+        store_dir,
+        destination_id,
+        &request,
+        provider,
+        explicit_config,
+        cancel,
+        &SwitchOptions::default(),
+        ui,
+    )
+}
+
+// Keep the checked destination, provider and startup inputs explicit.
+#[allow(clippy::too_many_arguments)]
+pub fn prepare_branch_switch_with_options(
+    current: &Session,
+    store_dir: &Path,
+    destination_id: Uuid,
+    request: &BranchRequest,
+    provider: Provider,
+    explicit_config: Option<&Path>,
+    cancel: Arc<AtomicBool>,
+    options: &SwitchOptions,
+    ui: &mut dyn Ui,
+) -> Result<PreparedSwitch, String> {
     let store = validate_store_dir(store_dir)?;
     let from = current.history.id.to_string();
     let to = destination_id.to_string();
-    if from == to || Uuid::parse_str(at_message_uuid).is_err() {
+    if from == to || (request.before && request.at.is_none()) {
         return Err("Invalid branch point or destination".into());
     }
+    let at = match request.at {
+        Some(at) => at.to_string(),
+        None => latest_branch_point(&current.transcript, &from, &cancel)?,
+    };
     let dest_path = store.join(format!("{to}.jsonl"));
 
     // Reserve destination with History's own lock mechanism before publishing.
@@ -325,6 +453,7 @@ pub fn prepare_branch_switch(
     }
 
     let launch_root = current.history.launch_root().to_owned();
+    let (title, title_lock) = reserve_branch_title(current, &store, request.name.as_deref(), &cancel)?;
     let staging = tempfile::tempdir_in(&store).map_err(|e| e.to_string())?;
     let candidate = staging.path().join(format!("{to}.jsonl"));
     copy_prefix(
@@ -332,9 +461,10 @@ pub fn prepare_branch_switch(
         &candidate,
         &from,
         &to,
-        at_message_uuid,
-        before,
+        &at,
+        request.before,
         true,
+        Some(&title),
     )?;
 
     #[cfg(windows)]
@@ -349,6 +479,7 @@ pub fn prepare_branch_switch(
         published: Some(dest_path.clone()),
     };
 
+    drop(title_lock);
     let mut history = History::open_owned(&dest_path, &launch_root, &provider.name, true, Some(lock))?;
     if history.messages.is_empty() {
         return Err("No messages before this point".into());
@@ -357,6 +488,7 @@ pub fn prepare_branch_switch(
     let (effective_root, handover) =
         worktree::switch_root(&history, &launch_root, current.worktree_lease().as_ref(), &cancel)?;
     let mut next = Session::with_history(effective_root, &dest_path, provider, cancel, history)?;
+    next.language_options(options.plugin_dirs.clone(), options.bare);
     next.configure_switch(explicit_config, ui)?;
 
     Ok(PreparedSwitch {
@@ -365,5 +497,37 @@ pub fn prepare_branch_switch(
         branch_rollback: Some(rollback),
         target_path: dest_path,
         target_launch_root: launch_root,
+        branch_title: Some(title),
     })
+}
+
+fn reserve_branch_title(
+    current: &Session,
+    store: &Path,
+    name: Option<&str>,
+    cancel: &AtomicBool,
+) -> Result<(String, Option<File>), String> {
+    if let Some(name) = name {
+        return Ok((branch_name(name)?.to_owned(), None));
+    }
+    let lock = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(store.join(".branch-titles.lock"))
+        .map_err(|e| format!("Cannot open branch title lock: {e}"))?;
+    lock.try_lock_exclusive()
+        .map_err(|_| "Another conversation branch is being named; try again")?;
+    let (base, titles) = branch_title_parts(store, &current.transcript, current.history.id, cancel)?;
+    let title = (1..)
+        .map(|n| {
+            if n == 1 {
+                format!("{base} (Branch)")
+            } else {
+                format!("{base} (Branch {n})")
+            }
+        })
+        .find(|candidate| !titles.contains(&candidate.to_lowercase()))
+        .expect("finite title set");
+    Ok((title, Some(lock)))
 }

@@ -231,13 +231,7 @@ fn handle_locked(
         session,
         changed_checkout,
     )?;
-    let branch_notice = entry
-        .pending
-        .last()
-        .filter(|item| item.branch.is_empty())
-        .map_or("", |_| {
-            "\nCould not read the branch; give repository with the checkout folder."
-        });
+    let branch_notice = branch_notice(entry.pending.last().and_then(facts::captured_head), session.is_some());
     if let Some(checkout) = checked {
         checkout.validate_snapshot(
             entry
@@ -274,6 +268,15 @@ fn handle_locked(
             "Updated {reference}.{branch_notice}{notice}\n{}",
             recall::render(&result, false)
         ))
+    }
+}
+
+fn branch_notice(head: Option<&checkout::Head>, session: bool) -> &'static str {
+    match head {
+        Some(head) if head.reference.is_none() => "\nCheckout is at a detached HEAD; no branch was recorded.",
+        Some(head) if !head.branch().is_empty() => "",
+        _ if session => "\nCould not read the branch from the session checkout.",
+        _ => "\nCould not read the branch; give repository with the checkout folder.",
     }
 }
 
@@ -547,7 +550,8 @@ fn queue_update(
         ..Default::default()
     };
     facts::capture(entry, profile, issue.repo, &mut pending, host);
-    pending.mentioned_threads = mentioned(&args, &pending.branch, names);
+    let branch = facts::captured_head(&pending).map_or("", checkout::Head::branch);
+    pending.mentioned_threads = mentioned(&args, branch, names);
     if let Some(session) = session {
         session.stamp(entry.session_owner.as_ref(), &mut pending)?;
     }

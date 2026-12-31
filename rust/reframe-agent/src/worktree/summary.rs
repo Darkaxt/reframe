@@ -1,7 +1,7 @@
 //! What closing the client would leave behind, after OpenClaude
 //! src/components/WorktreeExitDialog.tsx @ 2fb88b8. Information only: leaving
 //! or removing goes through ExitWorktree, which inspects and asks again.
-use super::{git, leave::risk, state::Role, verify, Session};
+use super::{git, hooks, leave::risk, state::Role, verify, Session};
 use serde_json::{json, Value};
 use std::{path::Path, sync::atomic::AtomicBool};
 
@@ -19,6 +19,7 @@ impl Session {
             "name": status["name"],
             "path": status["path"],
             "branch": status["branch"],
+            "branchState": status["branchState"],
             "backend": status["backend"],
             "returnTo": status["originalCwd"],
             "files": null,
@@ -90,13 +91,14 @@ impl Session {
             if let Err(e) = verify(record, state.conversation(), &cancel) {
                 blocked.push(e);
             }
-            if record["preexisting"] != false {
-                blocked.push("The directory existed before this session's hook ran".into());
-            }
-            match self.remove_hook_known() {
-                Some(true) => {}
-                Some(false) => blocked.push("No WorktreeRemove hook is configured".into()),
-                None => blocked.push("The hooks are not loaded since this conversation was reopened, so removal cannot be offered here. To remove the worktree, send /worktree remove --discard; it loads the settings and asks first".into()),
+            if !hooks::may_remove(record) {
+                blocked.push(hooks::KEEP_ONLY.into());
+            } else {
+                match self.remove_hook_known() {
+                    Some(true) => {}
+                    Some(false) => blocked.push("No WorktreeRemove hook is configured".into()),
+                    None => blocked.push("The hooks are not loaded since this conversation was reopened, so removal cannot be offered here. To remove the worktree, send /worktree remove --discard; it loads the settings and asks first".into()),
+                }
             }
         }
         if blocked.is_empty() {

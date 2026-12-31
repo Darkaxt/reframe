@@ -20,9 +20,9 @@ enum SwitchKind {
         target_cwd: PathBuf,
     },
     Branch {
+        original_id: Uuid,
         destination_id: Uuid,
-        at: String,
-        before: bool,
+        request: workspace_history::BranchRequest,
     },
 }
 
@@ -73,12 +73,10 @@ pub(super) fn dispatch(
                 return Err("Active conversation does not match branch source".into());
             }
             let destination_id = super::history::parse_uuid(string("destination")?)?;
-            let at = super::history::parse_uuid(string("at")?)?.to_string();
-            let before = p["before"].as_bool().ok_or("Missing cut direction")?;
             SwitchKind::Branch {
+                original_id: current_conv,
                 destination_id,
-                at,
-                before,
+                request: branch_request(p)?,
             }
         }
         _ => return Err("Unsupported switch method".into()),
@@ -145,6 +143,43 @@ pub(super) fn dispatch(
     Ok(json!(true))
 }
 
+fn branch_request(p: &Value) -> Result<workspace_history::BranchRequest, String> {
+    let optional_string = |key: &str| match &p[key] {
+        Value::Null => Ok(None),
+        Value::String(s) => Ok(Some(s.as_str())),
+        _ => Err(format!("Expected {key} to be a string")),
+    };
+    let at = optional_string("at")?.map(super::history::parse_uuid).transpose()?;
+    let name = optional_string("name")?.map(str::to_owned);
+    let before = match p["before"] {
+        Value::Null => false,
+        Value::Bool(value) => value,
+        _ => return Err("Expected before to be a boolean".into()),
+    };
+    if before && at.is_none() {
+        return Err("The before cut requires a message UUID".into());
+    }
+    Ok(workspace_history::BranchRequest { name, at, before })
+}
+
+#[cfg(test)]
+#[test]
+fn host_branch_accepts_names_without_cuts_and_rejects_before_without_uuid() {
+    assert_eq!(
+        branch_request(&json!({})).unwrap(),
+        workspace_history::BranchRequest::default()
+    );
+    let id = Uuid::new_v4();
+    let named = branch_request(&json!({"name":id.to_string()})).unwrap();
+    assert_eq!(named.name, Some(id.to_string()));
+    assert_eq!(named.at, None);
+    let cut = branch_request(&json!({"at":id.to_string(),"before":true})).unwrap();
+    assert_eq!(cut.at, Some(id));
+    assert!(cut.before);
+    assert!(branch_request(&json!({"before":true})).is_err());
+    assert!(branch_request(&json!({"name":true})).is_err());
+}
+
 struct SwitchContext {
     store_dir: PathBuf,
     current_root: PathBuf,
@@ -185,7 +220,7 @@ fn run_switch(ctx: SwitchContext, ui: &mut Bridge) -> Result<(), String> {
     let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
     let prepared_res = match &ctx.kind {
         SwitchKind::Resume { target_id, target_cwd } => workspace_history::prepare_resume_switch(
-            Some(&current_session),
+            Some(current_session),
             &ctx.store_dir,
             *target_id,
             target_cwd,
@@ -196,17 +231,17 @@ fn run_switch(ctx: SwitchContext, ui: &mut Bridge) -> Result<(), String> {
         ),
         SwitchKind::Branch {
             destination_id,
-            at,
-            before,
-        } => workspace_history::prepare_branch_switch(
-            &current_session,
+            request,
+            ..
+        } => workspace_history::prepare_branch_switch_with_options(
+            current_session,
             &ctx.store_dir,
             *destination_id,
-            at,
-            *before,
+            request,
             ctx.provider,
             config.as_deref(),
             ctx.cancel.clone(),
+            &workspace_history::SwitchOptions::default(),
             ui,
         ),
     };
@@ -233,6 +268,17 @@ fn run_switch(ctx: SwitchContext, ui: &mut Bridge) -> Result<(), String> {
         SwitchKind::Resume { target_id, .. } => target_id.to_string(),
         SwitchKind::Branch { destination_id, .. } => destination_id.to_string(),
     };
+    let mut switched = json!({
+        "kind": "switched",
+        "conversation": next_conversation,
+        "launchRoot": next_launch_root,
+        "status": next_status,
+    });
+    if let (SwitchKind::Branch { original_id, .. }, Some(title)) = (&ctx.kind, prepared.branch_title()) {
+        switched["title"] = json!(title);
+        switched["originalSessionId"] = json!(original_id);
+        switched["advisory"] = json!(workspace_history::SAME_CHECKOUT_ADVISORY);
+    }
     let next_jobs = next_guard.jobs();
     let adopted = OpenSession {
         instance: ctx.instance,
@@ -257,12 +303,7 @@ fn run_switch(ctx: SwitchContext, ui: &mut Bridge) -> Result<(), String> {
             session: adopted,
             confirm: confirm_tx,
         },
-        json!({
-            "kind": "switched",
-            "conversation": next_conversation,
-            "launchRoot": next_launch_root,
-            "status": next_status,
-        }),
+        switched,
     )?;
     if confirm_rx.recv().ok() != Some(true) {
         drop(prepared);

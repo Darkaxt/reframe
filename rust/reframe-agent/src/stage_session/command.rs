@@ -89,11 +89,10 @@ impl Session {
         } else {
             format!("Session checkout (recorded): {checkout}")
         };
-        text.push_str("\nCurrent branch: unobserved (passive status)");
-        if recovery.is_none() && status["state"] == "active" {
-            if let Some(branch) = status["branch"].as_str().filter(|branch| !branch.is_empty()) {
-                text.push_str(&format!(" · recorded worktree branch: {branch}"));
-            }
+        if let Some(branch) = crate::worktree::observed_branch_label(&status) {
+            text.push_str(&format!("\nCurrent worktree branch: {branch} (passive status)"));
+        } else {
+            text.push_str("\nCurrent branch: unobserved (passive status)");
         }
         let Some(stage) = stage else {
             text.push_str("\nNo verified original stage binding for this conversation. No update was attempted.");

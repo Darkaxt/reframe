@@ -498,17 +498,16 @@ sealed partial class ShellController
 
     /// <summary>closeWindow: with sessions in it, asks (unless an answer was kept): end them, or keep them running with
     /// the window hidden in the tray. An empty window just hides (a secondary one then goes for good).</summary>
-    public void CloseRequested(string windowId)
+    public async Task CloseRequestedAsync(string windowId)
     {
-        if (State.Windows.FirstOrDefault(w => w.Id == windowId) is not { } win || askingToClose.Contains(windowId)) return;
-        var count = LayoutActions.WindowSessions(win).Count;
-        var choice = ShellWindows.ClosePolicy(State.Preferences.CloseWindow, count, systemEnding: false);
-        // A read-only shell cannot end sessions: it only hides.
-        if (!Writable) choice = "keep";
-        if (choice == "ask")
+        if (Quitting || State.Windows.FirstOrDefault(w => w.Id == windowId) is not { } win
+            || !askingToClose.Add(windowId)) return;
+        try
         {
-            askingToClose.Add(windowId);
-            try
+            var count = LayoutActions.WindowSessions(win).Count;
+            // A read-only shell cannot end sessions: it only hides.
+            var choice = Writable ? ShellWindows.ClosePolicy(State.Preferences.CloseWindow, count, systemEnding: false) : "keep";
+            if (choice == "ask")
             {
                 var (answer, remember) = CloseWindowDialog.Ask(windows[windowId], count);
                 choice = answer;
@@ -518,22 +517,29 @@ sealed partial class ShellController
                     Save();
                 }
             }
-            finally
+            if (choice is null || Quitting || WindowForExit(windowId) is not { } now) return;
+            if (choice == "end")
             {
-                askingToClose.Remove(windowId);
+                await EndForegroundBatchAsync(windowId, LayoutActions.WindowSessions(now).ToArray());
+                if (WindowForExit(windowId) is not { } after || LayoutActions.WindowSessions(after).Count != 0) return;
             }
+            if (!Quitting) Hide(windowId);
         }
-        if (choice is null || State.Windows.FirstOrDefault(w => w.Id == windowId) is not { } now) return;
-        if (choice == "end")
-            foreach (var id in LayoutActions.WindowSessions(now)) EndSession(windowId, id, closeIfEmpty: false);
-        Hide(windowId);
+        finally
+        {
+            askingToClose.Remove(windowId);
+        }
     }
 
     /// <summary>endSession: the session is ended in the host, kept in the list as ended, and leaves its window.</summary>
     public void EndSession(string windowId, string sessionId, bool closeIfEmpty = true)
     {
         if (!Writable || !State.Sessions.TryGetValue(sessionId, out var record)) return;
-        if (HostSessions.Remove(sessionId, out var hosted)) EndInHost(sessionId, hosted);
+        if (HostSessions.Remove(sessionId, out var hosted))
+        {
+            if (exitInProgress.Contains(sessionId)) ClearAgentWorktreeState(sessionId, hosted.Instance);
+            EndInHost(sessionId, hosted);
+        }
         HostStatus.Remove(sessionId);
         record.Lifecycle = "ended";
         startErrors.Remove(sessionId);

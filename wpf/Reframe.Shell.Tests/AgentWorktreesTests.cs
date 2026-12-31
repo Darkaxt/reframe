@@ -48,6 +48,32 @@ public sealed class AgentWorktreesTests
         Assert.Contains("Checkout missing on disk", recovery.FormatTooltip(@"D:\repo"));
     }
 
+    [Theory]
+    [InlineData("attached", "different-local-branch", "different-local-branch")]
+    [InlineData("detached", null, "detached HEAD")]
+    [InlineData("unknown", null, "branch unknown")]
+    public void LiveHeadIsShownWithoutTreatingItAsTheOwnedBranch(string state, string? branch, string expected)
+    {
+        var payload = new JsonObject
+        {
+            ["name"] = "kept", ["state"] = "active", ["branch"] = branch, ["branchState"] = state,
+        };
+        var status = AgentWorktreeStatus.FromJson(payload)!;
+        Assert.Equal($"worktree: kept ({expected})", status.FormatBadge());
+        Assert.Contains($"Current checkout: {expected}", status.FormatTooltip("repo"));
+
+        payload["active"] = true;
+        payload["state"] = "changed";
+        payload["canRemove"] = true;
+        payload["files"] = 0;
+        payload["commits"] = 1;
+        var preview = AgentWorktreeExitPreview.FromJson(payload)!;
+        Assert.Contains($"Current checkout: {expected}", preview.FormatSummary());
+        Assert.Contains("1 commit in this checkout", preview.FormatSummary());
+        Assert.Contains("Only the original owned Git branch is eligible", preview.RemoveWarning());
+        Assert.DoesNotContain(expected, preview.RemoveWarning());
+    }
+
     [Fact]
     public void ExitPreviewFormatsChangedCleanUnknownAndRemoveCommand()
     {
@@ -101,7 +127,7 @@ public sealed class AgentWorktreesTests
         """))!;
 
         Assert.Contains("2 commits on worktree-feat-402", commitsOnly.FormatSummary());
-        Assert.Contains("may also delete its owned Git branch", commitsOnly.FormatSummary());
+        Assert.Contains("Only the original owned Git branch is eligible", commitsOnly.RemoveWarning());
         Assert.DoesNotContain("The branch will be deleted", commitsOnly.FormatSummary());
 
         var unknownBlocked = AgentWorktreeExitPreview.FromJson(JsonNode.Parse("""

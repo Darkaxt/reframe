@@ -34,6 +34,7 @@ static class WorktreeCapture
         {
             CheckExit(owner, dir);
             CheckIde(owner, dir);
+            CheckHistoryOrdering(owner, dir);
         }
         finally { owner.Close(); }
     }
@@ -114,6 +115,69 @@ static class WorktreeCapture
         Require(cancelled.Choice is null && cancelled.Message == "Editor launch cancelled.", "editor: Escape still chose an editor");
         var none = AgentIdeDialog.PickEditor(owner, "Capture thread", Checkout, []);
         Require(none.Choice is null && none.Message?.Contains(Checkout, StringComparison.Ordinal) == true, "editor: no manual path without an editor");
+    }
+
+    static void CheckHistoryOrdering(Window owner, string dir)
+    {
+        const string current = "01000000-0000-0000-0000-000000000001";
+        const string message = "02000000-0000-0000-0000-000000000002";
+        const string late = "03000000-0000-0000-0000-000000000003";
+        const string latest = "04000000-0000-0000-0000-000000000004";
+        static AgentHistorySession Row(string id) => new(id, "fixture", Checkout, "current", null, null, null, null, 1, null);
+        var older = new TaskCompletionSource<(IReadOnlyList<AgentHistorySession>, string?)>();
+        var newer = new TaskCompletionSource<(IReadOnlyList<AgentHistorySession>, string?)>();
+        var handoff = new TaskCompletionSource<(AgentHandoffPlan?, string?)>();
+        var connected = true;
+        var switches = 0;
+        var callbacks = new AgentHistoryDialog.Callbacks(
+            () => connected,
+            (scope, _, _, _, _, _) => scope switch
+            {
+                "current" => older.Task,
+                "all" => newer.Task,
+                _ => Task.FromResult<(IReadOnlyList<AgentHistorySession>, string?)>(([Row(late)], null)),
+            },
+            (_, _, _, _) => throw new InvalidOperationException("Unexpected replay"),
+            (_, _, _) => throw new InvalidOperationException("Unexpected report"),
+            (_, _) => handoff.Task,
+            (_, _) => Task.FromResult<(AgentMessagesPage?, string?)>((new AgentMessagesPage([new(message, "user", "fixture", "fixture")], 1, 0, 50, false), null)),
+            (_, _) => { switches++; return Task.FromResult<string?>(null); },
+            (_, _, _) => throw new InvalidOperationException("Unexpected branch"),
+            (_, _, _) => throw new InvalidOperationException("Unexpected archive"));
+        Drive(owner, "AgentHistoryDialog", "AgentHistoryQueryBox", () =>
+        {
+            AgentHistoryDialog.Show(owner, "Capture thread", current, callbacks);
+            return true;
+        }, d =>
+        {
+            void Flush() => d.Dispatcher.Invoke(() => { }, DispatcherPriority.Background);
+            var list = Find<ListBox>(d, "AgentHistoryList");
+            var scope = Find<ComboBox>(d, "AgentHistoryScopeCombo");
+            var resume = Find<Button>(d, "AgentHistoryResumeButton");
+            Find<Button>(d, "AgentHistoryLoadMessagesButton").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            list.SelectedIndex = 0;
+            Require(Find<TextBox>(d, "AgentHistoryBranchMessageBox").Text == message && !resume.IsEnabled,
+                "history: a message row became resumable");
+            scope.SelectedIndex = 1;
+            Require(list.Items.Count == 0 && !resume.IsEnabled, "history: stale rows survived the scope change");
+            scope.SelectedIndex = 2;
+            newer.SetResult(([Row(latest)], null));
+            Flush();
+            list.SelectedIndex = 0;
+            older.SetResult(([Row(late)], null));
+            Flush();
+            var detail = Find<TextBox>(d, "AgentHistoryDetailBox");
+            Require(detail.Text.Contains(latest, StringComparison.Ordinal) && resume.IsEnabled,
+                "history: reversed reply displaced the displayed row");
+            Save(d, dir, "agent-history-selection");
+            resume.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            connected = false;
+            handoff.SetResult((new AgentHandoffPlan("inPlace", latest, Checkout, null, null, false), null));
+            Flush();
+            Require(switches == 0 && !resume.IsEnabled && detail.Text.Contains("disconnected", StringComparison.Ordinal),
+                "history: a delayed handoff survived disconnection");
+            d.Close();
+        });
     }
 
     static AgentWorktreeExitPreview Preview(string fields) => AgentWorktreeExitPreview.FromJson(JsonNode.Parse(

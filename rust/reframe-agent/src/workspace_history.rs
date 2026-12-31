@@ -7,10 +7,12 @@
 //! Read operations never acquire transcript `.lock` files or worktree leases,
 //! and never search outside the caller's trusted session store directory.
 
+mod archive;
 mod commands;
 mod report;
 mod store;
 mod switch;
+mod timeline;
 
 #[cfg(test)]
 mod tests;
@@ -19,10 +21,17 @@ use serde_json::Value;
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
 
-pub use commands::{parse_history_command, run_history_command, CommandOutput, HistoryCommand};
+pub use archive::{list_archived_sessions, set_session_archived, ArchiveRequest};
+pub use commands::{
+    parse_history_command, run_history_command, run_history_command_host, CommandOutput, HistoryCommand,
+};
 pub use report::{build_worktree_report, render_worktree_report, ReportFormat, WorktreeReport};
-pub use store::{find_session_by_id, list_sessions, plan_handoff, replay_session};
-pub use switch::{prepare_branch_switch, prepare_resume_switch, PreparedSwitch};
+pub use store::{find_session_by_id, list_sessions, plan_handoff, replay_session, select_sessions};
+pub use switch::{
+    parse_branch_command, prepare_branch_switch, prepare_branch_switch_with_options, prepare_resume_switch,
+    prepare_resume_switch_with_options, BranchRequest, PreparedSwitch, SwitchOptions, SAME_CHECKOUT_ADVISORY,
+};
+pub use timeline::{replay_page, ReplayQuery, ReplayView};
 
 /// Scope for enumerating or looking up sessions in the trusted session store.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -47,7 +56,7 @@ pub enum WorkspaceRelation {
 }
 
 /// Query and pagination options for [`list_sessions`].
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryFilter {
     pub scope: HistoryScope,
     pub provider: Option<String>,
@@ -60,12 +69,14 @@ pub struct HistoryFilter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionSummary {
     pub id: Uuid,
+    pub selection_token: String,
     pub transcript_path: PathBuf,
     pub provider: String,
     pub recorded_cwd: PathBuf,
     pub relation: WorkspaceRelation,
     pub created_at: Option<String>,
     pub updated_at: Option<String>,
+    pub title: Option<String>,
     pub goal: Option<String>,
     pub preview: Option<String>,
     pub message_count: usize,

@@ -2,8 +2,8 @@
 //! (`list`, `replay`, `report`) backed by the trusted session store.
 
 use super::{
-    build_worktree_report, list_sessions, render_worktree_report, replay_session, HistoryFilter, HistoryScope,
-    ReportFormat, SessionSummary, WorkspaceRelation,
+    build_worktree_report, list_sessions, render_worktree_report, replay_page, select_sessions, HistoryFilter,
+    HistoryScope, ReplayQuery, ReplayView, ReportFormat, SessionSummary, WorkspaceRelation,
 };
 use serde_json::{json, Value};
 use std::{fmt::Write as _, path::Path, sync::atomic::AtomicBool};
@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 const USAGE: &str = "Usage:
   list [--current|--siblings|--all] [--provider NAME] [--query TEXT] [--limit N] [--offset N]
-  replay <UUID> [--current|--siblings|--all]
+  replay [UUID|TITLE] [--current|--siblings|--all] [--steps recent|all] [--revision ID] [--step N] [--cursor TOKEN]
   report <UUID> [--format json|markdown] [--current|--siblings|--all]";
 
 /// Parsed shared history subcommand.
@@ -19,8 +19,9 @@ const USAGE: &str = "Usage:
 pub enum HistoryCommand {
     List(HistoryFilter),
     Replay {
-        id: Uuid,
+        selector: Option<String>,
         scope: HistoryScope,
+        query: ReplayQuery,
     },
     Report {
         id: Uuid,
@@ -57,6 +58,7 @@ fn summary_json(s: &SessionSummary) -> Value {
         "relation": relation_str(s.relation),
         "createdAt": s.created_at,
         "updatedAt": s.updated_at,
+        "title": s.title,
         "goal": s.goal,
         "preview": s.preview,
         "messageCount": s.message_count,
@@ -99,24 +101,31 @@ pub fn parse_history_command(args: &str) -> Result<HistoryCommand, String> {
             Ok(HistoryCommand::List(filter))
         }
         "replay" => {
-            let mut id = None;
+            let mut selector = None;
             let mut scope = HistoryScope::VerifiedSiblings;
-            for tok in iter {
+            let mut query = ReplayQuery::default();
+            while let Some(tok) = iter.next() {
                 match tok.as_str() {
                     "--all" => scope = HistoryScope::AllProjects,
                     "--current" => scope = HistoryScope::CurrentWorkspace,
                     "--siblings" => scope = HistoryScope::VerifiedSiblings,
-                    other if other.starts_with('-') => {
-                        return Err(format!("Unknown replay option: {other}\n{USAGE}"));
+                    "--steps" => query.view = ReplayView::parse(&iter.next().ok_or("Missing --steps value")?)?,
+                    "--step" => {
+                        query.step = Some(
+                            iter.next()
+                                .ok_or("Missing --step value")?
+                                .parse()
+                                .map_err(|_| "Invalid --step")?,
+                        )
                     }
-                    other if id.is_none() => id = Some(parse_uuid(other)?),
+                    "--revision" => query.revision = Some(iter.next().ok_or("Missing --revision value")?),
+                    "--cursor" => query.cursor = Some(iter.next().ok_or("Missing --cursor value")?),
+                    other if other.starts_with('-') => return Err(format!("Unknown replay option: {other}\n{USAGE}")),
+                    _ if selector.is_none() => selector = Some(tok),
                     other => return Err(format!("Unexpected replay argument: {other}\n{USAGE}")),
                 }
             }
-            Ok(HistoryCommand::Replay {
-                id: id.ok_or_else(|| format!("Missing session UUID.\n{USAGE}"))?,
-                scope,
-            })
+            Ok(HistoryCommand::Replay { selector, scope, query })
         }
         "report" => {
             let mut id = None;
@@ -159,6 +168,26 @@ pub fn run_history_command(
     args: &str,
     cancel: &AtomicBool,
 ) -> Result<CommandOutput, String> {
+    run_history_command_inner(store_dir, current_root, args, cancel, true)
+}
+
+/// Shared host invocation: do not render a second copy of replay detail as terminal text.
+pub fn run_history_command_host(
+    store_dir: &Path,
+    current_root: &Path,
+    args: &str,
+    cancel: &AtomicBool,
+) -> Result<CommandOutput, String> {
+    run_history_command_inner(store_dir, current_root, args, cancel, false)
+}
+
+fn run_history_command_inner(
+    store_dir: &Path,
+    current_root: &Path,
+    args: &str,
+    cancel: &AtomicBool,
+    render_terminal: bool,
+) -> Result<CommandOutput, String> {
     match parse_history_command(args)? {
         HistoryCommand::List(filter) => {
             let sessions = list_sessions(store_dir, current_root, &filter, cancel)?;
@@ -193,31 +222,35 @@ pub fn run_history_command(
                 json: json!({"kind": "list", "count": items.len(), "sessions": items}),
             })
         }
-        HistoryCommand::Replay { id, scope } => {
-            let replay = replay_session(store_dir, current_root, id, scope, cancel)?;
-            let mut text = format!(
-                "Replay {} ({}, {} messages)\n",
-                replay.summary.id,
-                replay.summary.provider,
-                replay.messages.len()
-            );
-            for msg in &replay.messages {
-                let role = msg["role"].as_str().unwrap_or("unknown");
-                let body = msg["content"]
-                    .as_str()
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| msg["content"].to_string());
-                writeln!(text, "[{role}] {body}").unwrap();
+        HistoryCommand::Replay { selector, scope, query } => {
+            let filter = HistoryFilter {
+                scope,
+                limit: selector.is_none().then_some(20),
+                ..Default::default()
+            };
+            let normalized_uuid = selector
+                .as_deref()
+                .and_then(|s| parse_uuid(s).ok())
+                .map(|id| id.to_string());
+            let selection = normalized_uuid.as_deref().or(selector.as_deref());
+            let sessions = select_sessions(store_dir, current_root, &filter, selection, cancel)?;
+            if selector.is_none() || sessions.len() > 1 {
+                if query.step.is_some() || query.cursor.is_some() || query.revision.is_some() {
+                    return Err("Select a unique session UUID before continuing replay".into());
+                }
+                return Ok(replay_choices(&sessions));
             }
-            Ok(CommandOutput {
-                text: text.trim_end().to_owned(),
-                json: json!({
-                    "kind": "replay",
-                    "session": summary_json(&replay.summary),
-                    "messages": replay.messages,
-                    "worktreeHistory": replay.worktree_history,
-                }),
-            })
+            let id = sessions
+                .first()
+                .ok_or("Session was not found in the selected workspace scope")?
+                .id;
+            let page = replay_page(store_dir, current_root, id, scope, &query, cancel)?;
+            let text = if render_terminal {
+                render_replay(&page, scope, &query)
+            } else {
+                String::new()
+            };
+            Ok(CommandOutput { text, json: page })
         }
         HistoryCommand::Report { id, scope, format } => {
             let report = build_worktree_report(store_dir, current_root, id, scope, cancel)?;
@@ -230,4 +263,145 @@ pub fn run_history_command(
             })
         }
     }
+}
+
+fn replay_choices(sessions: &[SessionSummary]) -> CommandOutput {
+    let mut text = String::from("Choose a session UUID to replay:\n");
+    let choices: Vec<_> = sessions
+        .iter()
+        .take(20)
+        .map(|s| {
+            let title = super::timeline::preview(s.title.as_deref());
+            writeln!(text, "{} {}", s.id, json!(title)).unwrap();
+            json!({"id": s.id.to_string(), "title": title, "relation": relation_str(s.relation),
+            "recordedCwd": super::timeline::preview(s.recorded_cwd.to_str())})
+        })
+        .collect();
+    CommandOutput {
+        text,
+        json: json!({"kind": "replaySelection", "count": sessions.len(), "sessions": choices}),
+    }
+}
+
+fn render_replay(page: &Value, scope: HistoryScope, query: &ReplayQuery) -> String {
+    let session = &page["session"];
+    let id = session["id"].as_str().unwrap_or_default();
+    let scope = match scope {
+        HistoryScope::CurrentWorkspace => "--current",
+        HistoryScope::VerifiedSiblings => "--siblings",
+        HistoryScope::AllProjects => "--all",
+    };
+    let revision = page["revision"].as_str().unwrap_or_default();
+    let view = query.view.as_str();
+    let base = format!("/replay {id} {scope}");
+    let summary = &page["summary"];
+    let mut text = format!(
+        "Replay {id} {}\n{} steps · {} prompts · {} tools · {} recorded retries · {} repeats · duration {}\n",
+        session["title"],
+        summary["totalSteps"],
+        summary["userRequests"],
+        summary["toolCalls"],
+        summary["retryAttempts"],
+        summary["repeatedAttempts"],
+        duration_label(&summary["durationMs"]),
+    );
+    if let Some(rows) = page["steps"].as_array() {
+        for row in rows {
+            write_replay_row(&mut text, row);
+        }
+        if !rows.is_empty() {
+            writeln!(
+                text,
+                "Inspect a step: {base} --steps {view} --revision {revision} --step N"
+            )
+            .unwrap();
+        }
+    }
+    let detail = &page["detail"];
+    if !detail.is_null() {
+        // Debug-quote to keep recorded control characters inert in the terminal.
+        writeln!(
+            text,
+            "Step {}, {} at byte {}: {:?}",
+            detail["step"],
+            detail["field"],
+            detail["offset"],
+            detail["text"].as_str().unwrap_or_default()
+        )
+        .unwrap();
+    }
+    if let Some(cursor) = page["nextCursor"].as_str() {
+        let step = query.step.map(|n| format!(" --step {n}")).unwrap_or_default();
+        writeln!(
+            text,
+            "Continue: {base} --steps {view} --revision {revision}{step} --cursor {cursor}"
+        )
+        .unwrap();
+    }
+    if query.view == ReplayView::Recent {
+        writeln!(text, "All steps: {base} --steps all --revision {revision}").unwrap();
+    }
+    text
+}
+
+fn duration_label(value: &Value) -> String {
+    value
+        .as_u64()
+        .map(|ms| format!("{ms} ms"))
+        .unwrap_or_else(|| "unknown".into())
+}
+
+fn write_replay_row(text: &mut String, row: &Value) {
+    let kind = row["kind"].as_str().unwrap_or("message");
+    write!(text, "Step {} · {kind}", row["step"]).unwrap();
+    match kind {
+        "tool" | "toolResult" => {
+            let name = row["toolName"].as_str().unwrap_or("unknown tool");
+            let status = row["resultStatus"].as_str().unwrap_or("unknown result");
+            let input = row["inputSummary"].as_str().unwrap_or_default();
+            write!(
+                text,
+                " {name:?} {input:?} · {status} · {}",
+                duration_label(&row["durationMs"])
+            )
+            .unwrap();
+            if let Some(repeat) = row["repeatedAttemptNumber"].as_u64().filter(|n| *n > 1) {
+                write!(text, " · repeat {repeat}").unwrap();
+            }
+            if let Some(result) = row["resultPreview"].as_str() {
+                write!(text, " · result {result:?}").unwrap();
+            }
+            if row["filesModified"].is_null() {
+                write!(text, " · modified files unknown").unwrap();
+            } else {
+                write!(text, " · files {}", row["filesModified"]).unwrap();
+                if row["filesModifiedTruncated"] == true {
+                    write!(text, " (see detail for full list)").unwrap();
+                }
+            }
+        }
+        "retry" => {
+            let attempt = row["attempt"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let max = row["maxRetries"]
+                .as_u64()
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
+            let reason = row["preview"].as_str().unwrap_or("unknown reason");
+            write!(
+                text,
+                " {attempt}/{max} · {reason:?} · delay {}",
+                duration_label(&row["retryDelayMs"])
+            )
+            .unwrap();
+        }
+        _ => {
+            if let Some(preview) = row["preview"].as_str() {
+                write!(text, " · {preview:?}").unwrap();
+            }
+        }
+    }
+    text.push('\n');
 }

@@ -33,7 +33,7 @@ const FIELDS: [&str; 15] = [
     "git_identity",
     "original_head_commit",
     "base_ref",
-    "preexisting",
+    "hook_created_during_run",
     "scoped_git",
 ];
 
@@ -52,6 +52,10 @@ fn store() -> Result<PathBuf, String> {
     TEST_STORE
         .with(|s| s.borrow().clone())
         .ok_or_else(|| "No synthetic receipt store".into())
+}
+
+pub(super) fn lease_folder() -> Result<PathBuf, String> {
+    Ok(store()?.join("leases"))
 }
 
 fn folder(repository: &FileIdentity) -> Result<PathBuf, String> {

@@ -1,5 +1,8 @@
 //! Non-blocking read-only history list, replay, local redacted reports,
 //! All-Projects handoff, and foreground-only exit preview (#402 T11/T16/T18).
+mod archive;
+mod replay;
+
 use super::{Agents, Event, OpenSession};
 use crate::host::Input;
 use reframe_agent::workspace_history::{
@@ -79,11 +82,13 @@ fn relation_str(rel: WorkspaceRelation) -> &'static str {
 fn summary_json(s: &SessionSummary) -> Value {
     json!({
         "id": s.id.to_string(),
+        "selectionToken": s.selection_token,
         "provider": s.provider,
         "recordedCwd": s.recorded_cwd,
         "relation": relation_str(s.relation),
         "createdAt": s.created_at,
         "updatedAt": s.updated_at,
+        "title": s.title,
         "goal": s.goal,
         "preview": s.preview,
         "messageCount": s.message_count,
@@ -183,29 +188,35 @@ fn run_action(
     let cancel = AtomicBool::new(false);
     let scope = parse_scope(p["scope"].as_str())?;
     let out = match action {
-        "list" => {
+        "list" | "select" | "archived" => {
+            let selecting = action == "select";
             let filter = HistoryFilter {
                 scope,
                 provider: p["provider"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
-                query: p["query"].as_str().filter(|s| !s.is_empty()).map(str::to_owned),
+                query: p[if selecting { "filterQuery" } else { "query" }]
+                    .as_str()
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned),
                 limit: p["limit"].as_u64().map(|n| n as usize),
                 offset: p["offset"].as_u64().unwrap_or(0) as usize,
             };
-            let sessions = workspace_history::list_sessions(store_dir, current_root, &filter, &cancel)?;
+            let sessions = if selecting {
+                workspace_history::select_sessions(
+                    store_dir,
+                    current_root,
+                    &filter,
+                    replay::optional_str(p, "query")?,
+                    &cancel,
+                )?
+            } else if action == "archived" {
+                workspace_history::list_archived_sessions(store_dir, current_root, &filter, &cancel)?
+            } else {
+                workspace_history::list_sessions(store_dir, current_root, &filter, &cancel)?
+            };
             let items: Vec<Value> = sessions.iter().map(summary_json).collect();
             json!({"kind": "list", "count": items.len(), "sessions": items})
         }
-        "replay" => {
-            let raw = p["conversation"].as_str().ok_or("Missing conversation")?;
-            let id = parse_uuid(raw)?;
-            let replay = workspace_history::replay_session(store_dir, current_root, id, scope, &cancel)?;
-            json!({
-                "kind": "replay",
-                "session": summary_json(&replay.summary),
-                "messages": replay.messages,
-                "worktreeHistory": replay.worktree_history,
-            })
-        }
+        "replay" => replay::run(store_dir, current_root, scope, p, &cancel)?,
         "messages" => {
             let id = match p["conversation"].as_str().filter(|s| !s.is_empty()) {
                 Some(raw) => parse_uuid(raw)?,
@@ -252,8 +263,13 @@ fn run_action(
         }
         "command" => {
             let args = p["args"].as_str().unwrap_or("");
-            let output = workspace_history::run_history_command(store_dir, current_root, args, &cancel)?;
-            json!({"kind": "command", "text": output.text, "data": output.json})
+            let output = workspace_history::run_history_command_host(store_dir, current_root, args, &cancel)?;
+            let text = if matches!(output.json["kind"].as_str(), Some("replay" | "replaySelection")) {
+                String::new()
+            } else {
+                output.text
+            };
+            json!({"kind": "command", "text": text, "data": output.json})
         }
         other => return Err(format!("Unknown history action: {other}")),
     };
@@ -284,7 +300,16 @@ pub(super) fn dispatch(
         .to_owned();
     if !matches!(
         action.as_str(),
-        "list" | "replay" | "messages" | "report" | "handoff" | "command"
+        "list"
+            | "select"
+            | "archived"
+            | "archive"
+            | "restore"
+            | "replay"
+            | "messages"
+            | "report"
+            | "handoff"
+            | "command"
     ) {
         return Err(format!("Unknown history action: {action}"));
     }
@@ -302,6 +327,15 @@ pub(super) fn dispatch(
         .file_stem()
         .and_then(|s| s.to_str())
         .and_then(|s| Uuid::parse_str(s).ok());
+    let mutation = if matches!(action.as_str(), "archive" | "restore") {
+        agents.validate_supplied_profile(p, false)?;
+        let active = active_conversation.ok_or("Cannot verify the active conversation")?;
+        let request = archive::request(p, Some(active), action == "archive")?;
+        archive::reject_open(agents, request.id)?;
+        Some(request)
+    } else {
+        None
+    };
     let request_id = p["requestId"]
         .as_u64()
         .unwrap_or_else(|| NEXT_REQUEST_ID.fetch_add(1, Ordering::Relaxed));
@@ -311,7 +345,11 @@ pub(super) fn dispatch(
     std::thread::Builder::new()
         .name("agent-history".into())
         .spawn(move || {
-            let (result, error) = match run_action(&store_dir, &current_root, active_conversation, &action, &params) {
+            let outcome = match mutation {
+                Some(request) => archive::run(&store_dir, &current_root, request, &generation),
+                None => run_action(&store_dir, &current_root, active_conversation, &action, &params),
+            };
+            let (result, error) = match outcome {
                 Ok(v) => (Some(v), None),
                 Err(e) => (None, Some(e)),
             };

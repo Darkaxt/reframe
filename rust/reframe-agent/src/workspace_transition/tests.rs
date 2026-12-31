@@ -40,6 +40,7 @@ fn git(root: &Path, args: &[&str]) {
 }
 
 struct Fixture {
+    _store: crate::worktree::TestStore,
     temp: tempfile::TempDir,
     root: PathBuf,
     path: PathBuf,
@@ -56,7 +57,13 @@ fn fixture() -> Fixture {
     git(&root, &["add", "."]);
     git(&root, &["commit", "-m", "init"]);
     let path = temp.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
-    Fixture { temp, root, path }
+    let store = crate::worktree::set_test_store(temp.path().join("worktree-store"));
+    Fixture {
+        _store: store,
+        temp,
+        root,
+        path,
+    }
 }
 impl Fixture {
     fn session(&self, resume: bool) -> Session {

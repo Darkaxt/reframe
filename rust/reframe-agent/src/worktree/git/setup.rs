@@ -2,16 +2,18 @@
 //! - Scoped `.openclaude/settings.local.json` copy (no overwrite, no escape)
 //! - Scoped Git `core.hooksPath` (never rewrites shared `.git/config`)
 //! - `symlinkDirectories` (guarded against traversal/reparse, no elevation)
-//! - `.worktreeinclude` ignored file copy (guarded, `globset`-based)
+//! - `.worktreeinclude` ignored file copy (guarded, Git ignore syntax)
 //! No commit attribution hook.
 
-use super::identity::guard_no_reparse_ancestors;
+mod guarded;
+mod include;
+
+use self::guarded::GuardedTree;
+use super::identity::{guard_no_reparse_ancestors, FileIdentity};
 use super::repo::{GIT_OUTPUT_LIMIT, GIT_QUERY_TIMEOUT};
 use super::GitWorktreeConfig;
 use crate::process::worktree::{git_path_arg, run_git, ScopedGitConfig};
-use globset::{GlobBuilder, GlobMatcher};
 use std::fs;
-use std::io;
 use std::os::windows::fs::symlink_dir;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -70,66 +72,47 @@ pub(super) fn describe_setup_effects(main_root: &Path, config: &GitWorktreeConfi
 }
 
 pub(super) fn perform_post_creation_setup(
-    main_root: &Path,
-    worktree_path: &Path,
+    main: &FileIdentity,
+    worktree: &FileIdentity,
     config: &GitWorktreeConfig,
     cancel: &AtomicBool,
 ) -> SetupReport {
     let mut report = SetupReport::default();
-
-    if config.copy_local_settings {
-        copy_local_settings(main_root, worktree_path, &mut report);
+    let trees = if config.copy_local_settings || config.copy_worktree_include {
+        match GuardedTree::open(main).and_then(|src| Ok((src, GuardedTree::open(worktree)?))) {
+            Ok(pair) => Some(pair),
+            Err(e) => {
+                report
+                    .warnings
+                    .push(format!("Skipped setup copies: could not secure selected roots: {e}"));
+                // Do not perform other setup in roots we know we could not hold or verify.
+                return report;
+            }
+        }
+    } else {
+        None
+    };
+    if let Some((src, dst)) = &trees {
+        if config.copy_local_settings {
+            let rel = ".openclaude/settings.local.json";
+            match src.copy_to(dst, Path::new(rel)) {
+                Ok(copied) => report.copied_settings = copied,
+                Err(e) => report.warnings.push(format!("Failed to copy {rel}: {e}")),
+            }
+        }
     }
+    let main_root = &main.canonical_path;
+    let worktree_path = &worktree.canonical_path;
     configure_scoped_git_options(main_root, worktree_path, config, cancel, &mut report);
     if !config.symlink_directories.is_empty() {
         symlink_configured_dirs(main_root, worktree_path, &config.symlink_directories, &mut report);
     }
-    if config.copy_worktree_include {
-        copy_worktree_include(main_root, worktree_path, cancel, &mut report);
+    if let Some((src, dst)) = &trees {
+        if config.copy_worktree_include {
+            include::copy_worktree_include(main_root, src, dst, cancel, &mut report);
+        }
     }
-
     report
-}
-
-// Both callers validate the source and destination paths before copying.
-fn copy_exclusive(src: &Path, dst: &Path) -> Result<bool, String> {
-    let mut source = fs::File::open(src).map_err(|e| format!("Could not open source: {e}"))?;
-    let mut destination = match fs::OpenOptions::new().write(true).create_new(true).open(dst) {
-        Ok(file) => file,
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
-        Err(e) => return Err(format!("Could not create destination: {e}")),
-    };
-    // Do not remove by path on error: another process could have replaced the entry.
-    io::copy(&mut source, &mut destination)
-        .map_err(|e| format!("Transfer failed; the newly created destination may be incomplete: {e}"))?;
-    Ok(true)
-}
-
-fn copy_local_settings(main_root: &Path, worktree_path: &Path, report: &mut SetupReport) {
-    let rel = ".openclaude/settings.local.json";
-    let (src, dst) = match (safe_join(main_root, rel), safe_join(worktree_path, rel)) {
-        (Ok(s), Ok(d)) => (s, d),
-        (Err(e), _) | (_, Err(e)) => {
-            report.warnings.push(format!("Skipped {rel}: {e}"));
-            return;
-        }
-    };
-    if !src.is_file() || dst.exists() {
-        return;
-    }
-    if let Some(parent) = dst.parent() {
-        if let Err(e) = fs::create_dir_all(parent) {
-            report
-                .warnings
-                .push(format!("Failed to create directory for {rel}: {e}"));
-            return;
-        }
-    }
-    match copy_exclusive(&src, &dst) {
-        Ok(true) => report.copied_settings = true,
-        Ok(false) => {}
-        Err(e) => report.warnings.push(format!("Failed to copy {rel}: {e}")),
-    }
 }
 
 fn configure_scoped_git_options(
@@ -268,132 +251,5 @@ fn symlink_configured_dirs(main_root: &Path, worktree_path: &Path, dirs: &[Strin
                 "Could not symlink \"{dir}\" (Windows Developer Mode or symlink privilege may be unavailable): {e}"
             )),
         }
-    }
-}
-
-fn copy_worktree_include(main_root: &Path, worktree_path: &Path, cancel: &AtomicBool, report: &mut SetupReport) {
-    let include_path = main_root.join(".worktreeinclude");
-    if !include_path.is_file() || guard_no_reparse_ancestors(&include_path, main_root).is_err() {
-        return;
-    }
-    let content = match fs::read_to_string(&include_path) {
-        Ok(c) => c,
-        Err(e) => {
-            report.warnings.push(format!("Failed to read .worktreeinclude: {e}"));
-            return;
-        }
-    };
-
-    let mut rules: Vec<(bool, GlobMatcher)> = Vec::new();
-    for raw in content.lines() {
-        let line = raw.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        let (negated, pattern) = match line.strip_prefix('!') {
-            Some(rest) => (true, rest.trim()),
-            None => (false, line),
-        };
-        let normalized = pattern.trim_start_matches('/');
-        if normalized.is_empty() || normalized.contains("..") {
-            report.warnings.push(format!(
-                "Aborted .worktreeinclude copy: invalid or unsafe pattern \"{line}\""
-            ));
-            return;
-        }
-        match GlobBuilder::new(normalized).literal_separator(false).build() {
-            Ok(glob) => rules.push((negated, glob.compile_matcher())),
-            Err(e) => {
-                report.warnings.push(format!(
-                    "Aborted .worktreeinclude copy: invalid pattern \"{line}\": {e}"
-                ));
-                return;
-            }
-        }
-    }
-    if rules.is_empty() {
-        return;
-    }
-
-    let out = match run_git(
-        main_root,
-        &["ls-files", "-z", "--others", "--ignored", "--exclude-standard"],
-        true,
-        GIT_QUERY_TIMEOUT,
-        cancel,
-        GIT_OUTPUT_LIMIT,
-    ) {
-        Ok(o) if o.success() => o,
-        Ok(o) => {
-            report.warnings.push(format!(
-                "Failed to enumerate ignored files for .worktreeinclude: {}",
-                o.stderr_lossy().trim()
-            ));
-            return;
-        }
-        Err(e) => {
-            report
-                .warnings
-                .push(format!("Failed to enumerate ignored files for .worktreeinclude: {e}"));
-            return;
-        }
-    };
-
-    for entry in out.stdout.split(|&b| b == 0).filter(|s| !s.is_empty()) {
-        let Ok(rel) = std::str::from_utf8(entry) else {
-            continue;
-        };
-        let mut matched = false;
-        for (negated, matcher) in &rules {
-            if matcher.is_match(rel) {
-                matched = !negated;
-            }
-        }
-        if !matched {
-            continue;
-        }
-        let (src, dst) = match (safe_join(main_root, rel), safe_join(worktree_path, rel)) {
-            (Ok(s), Ok(d)) => (s, d),
-            (Err(e), _) | (_, Err(e)) => {
-                report.warnings.push(format!("Skipped include \"{rel}\": {e}"));
-                continue;
-            }
-        };
-        if !src.is_file() || dst.exists() {
-            continue;
-        }
-        if let Some(parent) = dst.parent() {
-            if let Err(e) = fs::create_dir_all(parent) {
-                report
-                    .warnings
-                    .push(format!("Failed to create parent for \"{rel}\": {e}"));
-                continue;
-            }
-        }
-        match copy_exclusive(&src, &dst) {
-            Ok(true) => report.copied_include_files.push(rel.to_owned()),
-            Ok(false) => {}
-            Err(e) => report
-                .warnings
-                .push(format!("Failed to copy \"{rel}\" from .worktreeinclude: {e}")),
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn exclusive_copy_preserves_destination_created_after_absence_check() {
-        let dir = tempfile::tempdir().unwrap();
-        let src = dir.path().join("source");
-        let dst = dir.path().join("destination");
-        fs::write(&src, b"source").unwrap();
-        assert!(!dst.exists());
-        fs::write(&dst, b"intervening file").unwrap();
-
-        assert!(!copy_exclusive(&src, &dst).unwrap());
-        assert_eq!(fs::read(&dst).unwrap(), b"intervening file");
     }
 }

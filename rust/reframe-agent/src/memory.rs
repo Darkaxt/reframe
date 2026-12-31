@@ -39,7 +39,13 @@ fn directory(home: &Path, launch: &Path, configured: Option<&str>) -> Result<Opt
         Some(share) => format!(r"\\{share}"),
         None => text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned(),
     };
-    let key: String = text
+    Ok(Some(home.join("projects").join(project_key(&text)).join("memory")))
+}
+
+/// The pinned OpenClaude Node launcher uses sanitizePath's UTF-16 djb2Hash fallback.
+/// Compute the exact key; never search for directories that merely share its prefix.
+fn project_key(root: &str) -> String {
+    let mut key: String = root
         .encode_utf16()
         .map(|c| {
             char::from_u32(c.into())
@@ -47,8 +53,26 @@ fn directory(home: &Path, launch: &Path, configured: Option<&str>) -> Result<Opt
                 .unwrap_or('-')
         })
         .collect();
-    // OpenClaude shortens longer keys with a hash that depends on its runtime. Do not guess it.
-    Ok((key.len() <= KEY).then(|| home.join("projects").join(key).join("memory")))
+    if key.len() > KEY {
+        let hash = root
+            .encode_utf16()
+            .fold(0_i32, |hash, c| hash.wrapping_mul(31).wrapping_add(i32::from(c)));
+        key.truncate(KEY);
+        key.push('-');
+        let mut n = hash.unsigned_abs();
+        let mut digits = [0; 7]; // u32 needs at most seven base-36 digits.
+        let mut start = digits.len();
+        loop {
+            start -= 1;
+            digits[start] = b"0123456789abcdefghijklmnopqrstuvwxyz"[(n % 36) as usize];
+            n /= 36;
+            if n == 0 {
+                break;
+            }
+        }
+        key.extend(digits[start..].iter().copied().map(char::from));
+    }
+    key
 }
 
 fn shorten(raw: &str) -> String {
@@ -136,6 +160,43 @@ mod tests {
         assert!(directory(&home, &main, Some("relative")).is_err());
         assert!(directory(&home, &main, Some(r"C:\")).is_err());
         assert!(directory(&home, &main, Some(r"\\server\share\memory")).is_err());
+    }
+
+    #[test]
+    fn long_project_keys_match_the_pinned_node_algorithm() {
+        let prefix = "a".repeat(KEY);
+        assert_eq!(project_key(&prefix), prefix);
+        assert_eq!(project_key(&format!("{prefix}😀")), format!("{prefix}-2n34rn"));
+    }
+
+    #[test]
+    fn long_worktree_root_reopens_only_its_canonical_project_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path().join("home");
+        let prefix = temp.path().join("a".repeat(KEY));
+        let (main, other, tree) = (prefix.join("main"), prefix.join("other"), temp.path().join("tree"));
+        let admin = main.join(".git/worktrees/tree");
+        fs::create_dir_all(&admin).unwrap();
+        fs::create_dir_all(other.join(".git")).unwrap();
+        fs::create_dir_all(&tree).unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}", admin.display())).unwrap();
+        fs::write(admin.join("commondir"), "../..").unwrap();
+        fs::write(admin.join("gitdir"), tree.join(".git").display().to_string()).unwrap();
+
+        let other_dir = directory(&home, &other, None).unwrap().unwrap();
+        let main_dir = directory(&home, &main, None).unwrap().unwrap();
+        assert_ne!(other_dir, main_dir);
+        fs::create_dir_all(&other_dir).unwrap();
+        fs::write(other_dir.join("MEMORY.md"), "Other project").unwrap();
+        assert!(index(&home, &tree, None).unwrap().is_none());
+
+        fs::create_dir_all(&main_dir).unwrap();
+        fs::write(main_dir.join("MEMORY.md"), "Shared fact").unwrap();
+        let expected = Some((main_dir.join("MEMORY.md"), "Shared fact".to_owned()));
+        for launch in [&main, &tree, &tree, &main] {
+            assert_eq!(index(&home, launch, None).unwrap(), expected);
+        }
+        assert_eq!(index(&home, &other, None).unwrap().unwrap().1, "Other project");
     }
 
     #[test]

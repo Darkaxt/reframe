@@ -56,6 +56,88 @@ fn write_session(store: &Path, cwd: &Path, provider: &str, prompt: &str) -> Uuid
 }
 
 #[test]
+fn exact_selection_ignores_prompt_mentions_and_does_not_hide_duplicate_titles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let chosen = write_session(root, root, "chatgpt", "chosen");
+    let quoted = write_session(root, root, "chatgpt", &chosen.to_string());
+    for id in [chosen, quoted] {
+        let path = root.join(format!("{id}.jsonl"));
+        let raw = fs::read_to_string(&path).unwrap();
+        let (first, rest) = raw.split_once('\n').unwrap();
+        let mut row: Value = serde_json::from_str(first).unwrap();
+        row["customTitle"] = json!("Review Notes");
+        fs::write(path, format!("{row}\n{rest}")).unwrap();
+    }
+    let cancel = AtomicBool::default();
+    let filter = HistoryFilter {
+        query: Some(chosen.to_string()),
+        ..HistoryFilter::default()
+    };
+    let exact = list_sessions(root, root, &filter, &cancel).unwrap();
+    assert_eq!(exact.iter().map(|s| s.id).collect::<Vec<_>>(), vec![chosen]);
+    write_session(root, root, "chatgpt", "Review Notes");
+    let page = |offset| {
+        let paged = HistoryFilter {
+            limit: Some(1),
+            offset,
+            ..filter.clone()
+        };
+        select_sessions(root, root, &paged, Some("review notes"), &cancel).unwrap()
+    };
+    let first = page(0);
+    let second = page(1);
+    assert_eq!(first.len(), 1);
+    assert_eq!(second.len(), 1);
+    assert!(page(2).is_empty());
+    assert_ne!(first[0].id, second[0].id);
+    assert!([first[0].id, second[0].id].contains(&chosen));
+    assert!([first[0].id, second[0].id].contains(&quoted));
+    assert!(select_sessions(root, root, &filter, Some("chosen"), &cancel)
+        .unwrap()
+        .is_empty());
+    let wrong_provider = HistoryFilter {
+        provider: Some("claude".into()),
+        ..filter
+    };
+    assert!(
+        select_sessions(root, root, &wrong_provider, Some(&chosen.to_string()), &cancel)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn fork_alias_and_explicit_names_cannot_be_mistaken_for_message_cuts() {
+    let id = Uuid::new_v4();
+    assert_eq!(parse_branch_command("/fork").unwrap(), Some(BranchRequest::default()));
+    assert_eq!(
+        parse_branch_command("/branch Review notes")
+            .unwrap()
+            .unwrap()
+            .name
+            .as_deref(),
+        Some("Review notes")
+    );
+    assert_eq!(
+        parse_branch_command(&format!("/fork {id} --before")).unwrap(),
+        Some(BranchRequest {
+            name: None,
+            at: Some(id),
+            before: true
+        })
+    );
+    assert_eq!(
+        parse_branch_command(&format!("/branch --name {id}"))
+            .unwrap()
+            .unwrap()
+            .name,
+        Some(id.to_string())
+    );
+    assert!(parse_branch_command("/branch --before").is_err());
+}
+
+#[test]
 fn sibling_discovery_finds_a_and_b_excludes_unrelated_c_and_separates_all_projects_handoff() {
     let temp = tempfile::tempdir().unwrap();
     let store = temp.path().join("sessions");
@@ -257,6 +339,90 @@ fn worktree_report_projects_active_cleared_and_hook_states_with_redaction() {
     }
     assert!(md_out.contains("# Worktree Report"));
     assert!(md_out.contains("## Worktree History (2)"));
+}
+
+#[test]
+fn switches_configure_inline_hooks_and_bare_before_opening_target() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let source = write_session(root, root, "chatgpt", "Discuss ownership");
+    let target = write_session(root, root, "chatgpt", "Other session");
+    let cancel = Arc::new(AtomicBool::default());
+    let mut ui = DummyUi { approve: true };
+    let current = Session::open(
+        root,
+        &root.join(format!("{source}.jsonl")),
+        true,
+        test_provider(),
+        cancel.clone(),
+    )
+    .unwrap();
+    let config = root.join("switch-settings.json");
+    fs::write(&config, r#"{"worktreeHookPlugins":["test-switch-hooks@inline"]}"#).unwrap();
+    let plugin_dir = root.join("test-switch-hooks");
+    fs::create_dir_all(plugin_dir.join(".claude-plugin")).unwrap();
+    fs::write(
+        plugin_dir.join(".claude-plugin/plugin.json"),
+        json!({
+            "name":"test-switch-hooks",
+            "hooks":{"WorktreeCreate":[{"hooks":[{"type":"command","command":"echo never executed"}]}]}
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let options = [
+        SwitchOptions {
+            plugin_dirs: vec![plugin_dir],
+            bare: false,
+        },
+        SwitchOptions {
+            plugin_dirs: Vec::new(),
+            bare: true,
+        },
+    ];
+    for (options, expected_title) in options
+        .iter()
+        .zip(["Discuss ownership (Branch)", "Discuss ownership (Branch 2)"])
+    {
+        let resume = prepare_resume_switch_with_options(
+            Some(&current),
+            root,
+            target,
+            root,
+            test_provider(),
+            Some(&config),
+            cancel.clone(),
+            options,
+            &mut ui,
+        )
+        .unwrap();
+        assert_eq!(resume.session().simple_mode(), options.bare);
+        drop(resume);
+        let destination = Uuid::new_v4();
+        let branch = prepare_branch_switch_with_options(
+            &current,
+            root,
+            destination,
+            &BranchRequest::default(),
+            test_provider(),
+            Some(&config),
+            cancel.clone(),
+            options,
+            &mut ui,
+        )
+        .unwrap();
+        assert_eq!(branch.session().simple_mode(), options.bare);
+        assert_eq!(branch.branch_title(), Some(expected_title));
+        assert_eq!(branch.session().history.messages.len(), 2);
+        drop(branch.commit());
+        let saved = find_session_by_id(root, root, destination, HistoryScope::CurrentWorkspace, &cancel)
+            .unwrap()
+            .unwrap();
+        assert_eq!(saved.title.as_deref(), Some(expected_title));
+        let raw = fs::read_to_string(saved.transcript_path).unwrap();
+        let first: Value = serde_json::from_str(raw.lines().next().unwrap()).unwrap();
+        assert_eq!(first["sessionBranch"]["branchedFromSessionId"], source.to_string());
+    }
 }
 
 #[test]

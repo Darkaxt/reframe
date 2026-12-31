@@ -176,11 +176,11 @@ impl Session {
             let original = status["originalBranch"]
                 .as_str()
                 .map_or_else(String::new, |branch| format!(" · original branch: {branch}"));
+            let branch = crate::worktree::observed_branch_label(&status).unwrap_or("none");
             rows.push(format!(
-                "Worktree: {} · {} · branch: {} · original directory: {}{original}",
+                "Worktree: {} · {} · branch: {branch} · original directory: {}{original}",
                 field(&status, "name"),
                 field(&status, "path"),
-                field(&status, "branch"),
                 field(&status, "originalCwd")
             ));
             if status["path"].as_str().is_none_or(|p| Path::new(p) != self.root) {

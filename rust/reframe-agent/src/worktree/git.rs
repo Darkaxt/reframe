@@ -352,7 +352,7 @@ pub(super) fn execute_create(
     };
 
     let setup = if partial_failure.is_none() {
-        setup::perform_post_creation_setup(&plan.repo.main_root, &wt_id.canonical_path, config, cancel)
+        setup::perform_post_creation_setup(&plan.repo.main_identity, &wt_id, config, cancel)
     } else {
         SetupReport::default()
     };
@@ -556,16 +556,6 @@ pub(super) fn validate_resume(
         }
     };
 
-    let main_identity = FileIdentity::from_value(
-        saved_record
-            .get("main_identity")
-            .ok_or_else(|| "Saved worktree record missing main_identity".to_owned())?,
-    )?;
-    let common_git_identity = FileIdentity::from_value(
-        saved_record
-            .get("common_git_identity")
-            .ok_or_else(|| "Saved worktree record missing common_git_identity".to_owned())?,
-    )?;
     let branch = saved_record.get("branch").and_then(Value::as_str).map(str::to_owned);
     let scoped_git = match saved_record.get("scoped_git") {
         None | Some(Value::Null) => None,

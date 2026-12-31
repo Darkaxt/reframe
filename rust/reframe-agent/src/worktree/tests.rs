@@ -1,5 +1,7 @@
 //! Transition, ownership and recovery checks with disposable repositories.
 use super::*;
+
+mod ownership;
 use crate::{process, Provider};
 use std::{
     fs,
@@ -58,6 +60,7 @@ fn git(root: &Path, args: &[&str]) -> String {
 }
 
 struct Fixture {
+    _store: Option<TestStore>,
     _temp: tempfile::TempDir,
     root: PathBuf,
     transcript: PathBuf,
@@ -75,9 +78,10 @@ impl Fixture {
             git(&root, &["add", "a.txt"]);
             git(&root, &["commit", "-m", "init"]);
         }
-        retained::TEST_STORE.with(|s| *s.borrow_mut() = Some(temp.path().join("receipts")));
+        let store = set_test_store(temp.path().join("receipts"));
         let transcript = temp.path().join(format!("{}.jsonl", Uuid::new_v4()));
         Self {
+            _store: Some(store),
             _temp: temp,
             root,
             transcript,
@@ -92,6 +96,7 @@ impl Fixture {
         let folder = tempfile::tempdir().unwrap();
         let transcript = folder.path().join(format!("{}.jsonl", Uuid::new_v4()));
         Self {
+            _store: None,
             _temp: folder,
             root: self.root.clone(),
             transcript,
@@ -419,8 +424,15 @@ fn hook_paths_must_be_one_separate_absolute_directory() {
     let check = |raw: &str, started| hooks::check_reported(raw, &[&root], started);
     let show = |p: &Path| p.display().to_string();
     let now = SystemTime::now();
-    assert!(!check(&format!(" {}\r\n", show(&good)), now).unwrap().preexisting);
-    assert!(check(&show(&good), now + Duration::from_secs(60)).unwrap().preexisting);
+    let created = fs::metadata(&good).unwrap().created().unwrap();
+    assert!(
+        check(&format!(" {}\r\n", show(&good)), created - Duration::from_secs(1))
+            .unwrap()
+            .created_during_hook
+    );
+    for started in [created, created + Duration::from_secs(1)] {
+        assert!(!check(&show(&good), started).unwrap().created_during_hook);
+    }
     for bad in [
         String::new(),
         "relative/path".into(),
@@ -436,8 +448,8 @@ fn hook_paths_must_be_one_separate_absolute_directory() {
 
 #[test]
 fn a_checkout_lease_is_shared_only_within_its_conversation() {
-    let temp = tempfile::tempdir().unwrap();
-    let id = file_identity(temp.path()).unwrap();
+    let fixture = Fixture::new(false);
+    let id = file_identity(&fixture.root).unwrap();
     let take = |who| Lease::acquire(&id, who, Role::Owner);
     let first = take("one").unwrap();
     let second = take("one").unwrap();

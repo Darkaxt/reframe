@@ -3,8 +3,8 @@
 use super::{
     current_branch, describe_operation, directory, file_identity, generated_name,
     git::{self, GitWorktreeConfig},
-    git_line, hooks, location, plain, receipt, retained, scoped, text, verify, FileIdentity, Lease, Role, Session, Ui,
-    MAX_RETAINED, RECOVER,
+    git_line, hooks, location, plain, receipt, retained, scoped, text, verify, visible_branch, FileIdentity, Lease,
+    Role, Session, Ui, MAX_RETAINED, RECOVER,
 };
 use serde_json::{json, Value};
 use std::{
@@ -115,20 +115,35 @@ impl Session {
                 location(&record)
             )
         };
-        let check = |session: &Self| -> Result<FileIdentity, String> {
+        let check = |session: &Self| -> Result<(FileIdentity, Option<String>), String> {
             let identity = verify(&record, &conversation, &session.cancel)?;
-            if kept.is_some() && record["backend"] == "git" {
-                let branch = current_branch(Path::new(text(&record, "worktree_path")), &session.cancel)?;
-                if branch.as_deref() != record["branch"].as_str() {
-                    return Err("its branch changed after it was kept".into());
+            let branch = if record["backend"] == "git" {
+                current_branch(&identity.canonical_path, &session.cancel)?
+            } else {
+                None
+            };
+            if kept.is_some() && branch.as_deref() != record["branch"].as_str() {
+                return Err("its branch changed after it was kept".into());
+            }
+            Ok((identity, branch))
+        };
+        let check_receipt = |session: &Self| -> Result<(), String> {
+            if let Some(generation) = &kept {
+                let now = retained::find(&session.repository_identity(original), text(&record, "slug"))?;
+                if now.is_none_or(|now| now["generation"] != *generation) {
+                    return Err("The kept worktree receipt changed; nothing changed".into());
                 }
             }
-            Ok(identity)
+            Ok(())
         };
         // Reserve it before showing it, and hold that until the switch.
-        let first = check(self).map_err(refuse)?;
-        let _lease = Lease::acquire(&first, &conversation, role).map_err(refuse)?;
-        check(self).map_err(refuse)?;
+        let first = verify(&record, &conversation, &self.cancel).map_err(&refuse)?;
+        let _lease = Lease::acquire(&first, &conversation, role).map_err(&refuse)?;
+        check_receipt(self)?;
+        let (before, branch) = check(self).map_err(&refuse)?;
+        if !before.same_object(&first) {
+            return Err("The checkout changed before approval; nothing changed".into());
+        }
         let view = json!({
             "action": if kept.is_some() {
                 "work in a worktree kept by another conversation; this one cannot remove it"
@@ -138,18 +153,20 @@ impl Session {
             "backend": record["backend"],
             "name": record["slug"],
             "worktreePath": record["effective_root"],
-            "worktreeBranch": record["branch"],
+            "worktreeBranch": branch,
             "originalCwd": self.root,
             "setup": "None. No fetch, hook or file copy runs.",
         });
         self.approve_worktree("EnterWorktree", &view, ui)?;
         self.same_origin(original)?;
-        let identity = check(self).map_err(refuse)?;
-        if let Some(generation) = &kept {
-            let now = retained::find(&self.repository_identity(original), text(&record, "slug"))?;
-            if now.is_none_or(|now| now["generation"] != *generation) {
-                return Err("The kept worktree changed during approval; nothing changed".into());
-            }
+        check_receipt(self)?;
+        let (identity, after) = check(self).map_err(&refuse)?;
+        if !identity.same_object(&first) || after != branch {
+            return Err("The kept worktree's checkout or branch changed during approval; nothing changed".into());
+        }
+        if record["backend"] == "git" {
+            // `branch` in the durable owner record is the ref it made, not live HEAD.
+            record["observed_branch"] = json!(branch);
         }
         self.switch_into(record, &identity, "Returned to", &[], ui)
     }
@@ -302,15 +319,19 @@ impl Session {
         };
         let mut record = self.base_record(&slug, &reported.identity, original);
         record["backend"] = json!("hook");
-        record["preexisting"] = json!(reported.preexisting);
+        record["hook_created_during_run"] = json!(reported.created_during_hook);
         record["main_root"] = json!(main.canonical_path);
         record["main_identity"] = main.to_value();
-        let notes: Vec<String> = reported
-            .preexisting
-            .then(|| "The directory existed before the hook ran, so this session will not remove it.".into())
+        let notes: Vec<String> = (!reported.created_during_hook)
+            .then(|| format!("{}; this session will not remove it.", hooks::KEEP_ONLY))
             .into_iter()
             .collect();
-        self.switch_into(record, &reported.identity, "Created worktree at", &notes, ui)
+        let verb = if reported.created_during_hook {
+            "Created worktree at"
+        } else {
+            "Entered worktree at"
+        };
+        self.switch_into(record, &reported.identity, verb, &notes, ui)
     }
 
     /// Record a checkout that exists but was not entered. Returns the error text.
@@ -375,8 +396,8 @@ impl Session {
             return Err(self.keep_unentered(record, &format!("switching failed: {e}")));
         }
         let mut result = json!({"worktreePath":record["effective_root"],"message":message});
-        if !record["branch"].is_null() {
-            result["worktreeBranch"] = record["branch"].clone();
+        if record["backend"] == "git" {
+            result["worktreeBranch"] = visible_branch(&record).clone();
         }
         Ok(result)
     }

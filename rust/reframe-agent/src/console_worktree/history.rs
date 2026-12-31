@@ -1,11 +1,12 @@
-//! Console `/sessions`, `/replay`, `/report`, `/resume`, and `/branch` commands (#402 T16, T18).
-//! Delegates to `reframe_agent::workspace_history` and adopts switches transactionally
-//! with a fresh `Lifecycle` per switch.
+//! Console history commands and transactional adoption of session switches (#402).
+
+mod picker;
 
 use reframe_agent::{
     workspace_history::{
-        find_session_by_id, plan_handoff, prepare_branch_switch, prepare_resume_switch, replay_session,
-        run_history_command, HandoffPlan, HistoryScope,
+        parse_branch_command, parse_history_command, plan_handoff, prepare_branch_switch_with_options,
+        prepare_resume_switch_with_options, run_history_command, HandoffPlan, HistoryCommand, HistoryFilter,
+        HistoryScope, PreparedSwitch, SessionSummary, SwitchOptions, SAME_CHECKOUT_ADVISORY,
     },
     Lifecycle, Provider, Session, Ui,
 };
@@ -29,6 +30,25 @@ pub struct SwitchContext<'a> {
     pub cancel: &'a Arc<AtomicBool>,
 }
 
+impl SwitchContext<'_> {
+    fn options(&self) -> SwitchOptions {
+        SwitchOptions {
+            plugin_dirs: self.plugin_dirs.to_vec(),
+            bare: self.bare,
+        }
+    }
+
+    fn read(&self, command: &str) -> Result<String, String> {
+        Ok(run_history_command(self.store_dir, self.current_root, command, self.cancel)?.text)
+    }
+}
+
+pub enum HistoryOutcome {
+    Cancelled,
+    Notice(String),
+    Switch(Box<AdoptedSwitch>),
+}
+
 pub struct AdoptedSwitch {
     pub session: Session,
     pub lifecycle: Lifecycle,
@@ -37,52 +57,123 @@ pub struct AdoptedSwitch {
     pub message: String,
 }
 
-/// Translate console `/sessions`, `/replay`, `/report` into `run_history_command`.
-pub fn handle_readonly_history(
+pub fn handle_history(
     cmd: &str,
     args: &str,
-    store_dir: &Path,
-    current_root: &Path,
-    cancel: &AtomicBool,
-) -> Result<String, String> {
-    let sub = match cmd {
-        "/sessions" => "list",
-        "/replay" => "replay",
-        "/report" => "report",
-        _ => return Err(format!("Unknown history command: {cmd}")),
-    };
-    let full = if args.trim().is_empty() {
-        sub.to_owned()
-    } else {
-        format!("{sub} {}", args.trim())
-    };
-    let out = run_history_command(store_dir, current_root, &full, cancel)?;
-    Ok(out.text)
+    session: &Session,
+    ctx: &SwitchContext<'_>,
+    ui: &mut dyn Ui,
+) -> Result<HistoryOutcome, String> {
+    let notice = |text| Ok(HistoryOutcome::Notice(text));
+    match cmd {
+        "/sessions" => {
+            let (archived, args) = archived_list(args);
+            let command = format!("list {args}");
+            let HistoryCommand::List(filter) = parse_history_command(&command)? else {
+                unreachable!("list command")
+            };
+            if !ui.interactive() || filter.limit.is_some() || filter.offset != 0 {
+                if archived {
+                    return Err("Use /sessions --archived without pagination flags in an interactive terminal.".into());
+                }
+                return notice(ctx.read(&command)?);
+            }
+            let scope = filter.scope;
+            match picker::manage(ctx, filter, archived)? {
+                Some(summary) => resume(session, ctx, ui, summary, scope),
+                None => Ok(HistoryOutcome::Cancelled),
+            }
+        }
+        "/report" => notice(ctx.read(&format!("report {args}"))?),
+        "/replay" => replay(args, ctx, ui.interactive()),
+        "/resume" => {
+            require_terminal(cmd, ui)?;
+            let (selector, scope) = resume_selection(args)?;
+            match picker::choose(ctx, scope_filter(scope), selector.as_deref(), "Resume")? {
+                Some(summary) => resume(session, ctx, ui, summary, scope),
+                None => Ok(HistoryOutcome::Cancelled),
+            }
+        }
+        "/branch" | "/fork" => {
+            require_terminal(cmd, ui)?;
+            branch(&format!("{cmd} {args}"), session, ctx, ui)
+        }
+        _ => Err(format!("Unknown history command: {cmd}")),
+    }
 }
 
-/// Parse `/resume <UUID> [--current|--siblings|--all]`.
-pub fn parse_resume_args(args: &str) -> Result<(Uuid, HistoryScope), String> {
-    let mut id = None;
-    let mut scope = HistoryScope::VerifiedSiblings;
-    for tok in args.split_whitespace() {
-        match tok {
-            "--current" => scope = HistoryScope::CurrentWorkspace,
-            "--siblings" => scope = HistoryScope::VerifiedSiblings,
-            "--all" => scope = HistoryScope::AllProjects,
-            other if other.starts_with('-') => {
-                return Err(format!("Unknown /resume option: {other}"));
-            }
-            other if id.is_none() => {
-                let raw = other.strip_suffix(".jsonl").unwrap_or(other);
-                id = Some(Uuid::parse_str(raw).map_err(|_| format!("Invalid session UUID: {other}"))?);
-            }
-            other => return Err(format!("Unexpected /resume argument: {other}")),
-        }
+fn archived_list(args: &str) -> (bool, &str) {
+    let (first, rest) = args.split_once(char::is_whitespace).unwrap_or((args, ""));
+    if first == "--archived" {
+        (true, rest.trim_start())
+    } else {
+        (false, args)
     }
-    Ok((
-        id.ok_or("Usage: /resume <SESSION_UUID> [--current|--siblings|--all]")?,
+}
+
+// The original explicit UUID syntax remains covered by the pre-existing console tests.
+#[cfg(test)]
+pub(super) fn parse_resume_args(args: &str) -> Result<(Uuid, HistoryScope), String> {
+    let (selector, scope) = resume_selection(args)?;
+    let id = selector
+        .as_deref()
+        .and_then(picker::normalized_uuid)
+        .ok_or("Expected a session UUID")?;
+    Ok((id, scope))
+}
+
+fn resume_selection(args: &str) -> Result<(Option<String>, HistoryScope), String> {
+    let HistoryCommand::Replay { selector, scope, query } = parse_history_command(&format!("replay {args}"))? else {
+        unreachable!("replay command")
+    };
+    if query != Default::default() {
+        return Err("Usage: /resume [UUID|TITLE] [--current|--siblings|--all]".into());
+    }
+    Ok((selector, scope))
+}
+
+fn scope_filter(scope: HistoryScope) -> HistoryFilter {
+    HistoryFilter {
         scope,
-    ))
+        ..Default::default()
+    }
+}
+
+fn require_terminal(cmd: &str, ui: &dyn Ui) -> Result<(), String> {
+    if !ui.interactive() {
+        return Err(format!("{cmd} requires an interactive foreground terminal."));
+    }
+    Ok(())
+}
+
+fn scope_arg(scope: HistoryScope) -> &'static str {
+    match scope {
+        HistoryScope::CurrentWorkspace => "--current",
+        HistoryScope::VerifiedSiblings => "--siblings",
+        HistoryScope::AllProjects => "--all",
+    }
+}
+
+fn replay(args: &str, ctx: &SwitchContext<'_>, interactive: bool) -> Result<HistoryOutcome, String> {
+    let command = format!("replay {args}");
+    if !interactive {
+        return Ok(HistoryOutcome::Notice(ctx.read(&command)?));
+    }
+    let HistoryCommand::Replay { selector, scope, query } = parse_history_command(&command)? else {
+        unreachable!("replay command")
+    };
+    if query.step.is_some() || query.revision.is_some() || query.cursor.is_some() {
+        return Ok(HistoryOutcome::Notice(ctx.read(&command)?));
+    }
+    let Some(summary) = picker::choose(ctx, scope_filter(scope), selector.as_deref(), "Replay")? else {
+        return Ok(HistoryOutcome::Cancelled);
+    };
+    Ok(HistoryOutcome::Notice(ctx.read(&format!(
+        "replay {} {} --steps {}",
+        summary.id,
+        scope_arg(scope),
+        query.view.as_str()
+    ))?))
 }
 
 fn current_provider(session: &Session, provider_name: &str) -> Result<Provider, String> {
@@ -92,146 +183,80 @@ fn current_provider(session: &Session, provider_name: &str) -> Result<Provider, 
     Provider::new(provider_name, model, effort)
 }
 
-/// Handle `/resume ID` with verified siblings default and inert All Projects handoff.
-pub fn handle_resume(
-    args: &str,
+fn resume(
     session: &Session,
     ctx: &SwitchContext<'_>,
     ui: &mut dyn Ui,
-) -> Result<Result<AdoptedSwitch, String>, String> {
-    if !ui.interactive() {
-        return Err("/resume requires an interactive foreground terminal.".into());
-    }
-    let (id, scope) = parse_resume_args(args)?;
-    let Some(summary) = find_session_by_id(ctx.store_dir, ctx.current_root, id, scope, ctx.cancel)? else {
-        return Err(format!("Session {id} was not found in the selected scope."));
-    };
+    summary: SessionSummary,
+    scope: HistoryScope,
+) -> Result<HistoryOutcome, String> {
     match plan_handoff(&summary, scope) {
-        HandoffPlan::SwitchDirectory {
-            destination, command, ..
-        } => {
-            let notice = format!(
-                "Session {id} belongs to another workspace ({}).\nIn-place switch is not performed for All Projects.\n{command}",
-                destination.display()
-            );
-            Ok(Err(notice))
-        }
-        HandoffPlan::InPlace {
-            session_id,
-            recorded_cwd,
-            ..
-        } => {
-            let provider = current_provider(session, ctx.provider_name)?;
-            let mut prepared = prepare_resume_switch(
+        HandoffPlan::SwitchDirectory { destination, command, .. } => Ok(HistoryOutcome::Notice(format!(
+            "Session {} belongs to another workspace ({:?}).\nIn-place switch is not performed for All Projects.\n{command}",
+            summary.id, destination
+        ))),
+        HandoffPlan::InPlace { session_id, recorded_cwd, .. } => {
+            let prepared = prepare_resume_switch_with_options(
                 Some(session),
                 ctx.store_dir,
                 session_id,
                 &recorded_cwd,
-                provider,
+                current_provider(session, ctx.provider_name)?,
                 ctx.explicit_config,
                 Arc::clone(ctx.cancel),
+                &ctx.options(),
                 ui,
             )?;
-            prepared
-                .session_mut()
-                .language_options(ctx.plugin_dirs.to_vec(), ctx.bare);
-            let mut next_lifecycle = Lifecycle::new(true);
-            next_lifecycle.start(prepared.session_mut())?;
-            if ctx.cancel.load(Ordering::Acquire) {
-                return Err("Session switch cancelled before adoption".into());
-            }
-            let transcript_path = prepared.target_path().to_path_buf();
-            let launch_root = prepared.target_launch_root().to_path_buf();
-            let next_session = prepared.commit();
-            Ok(Ok(AdoptedSwitch {
-                session: next_session,
-                lifecycle: next_lifecycle,
-                transcript_path: transcript_path.clone(),
-                launch_root,
-                message: format!("Resumed session: {}", transcript_path.display()),
-            }))
+            let message = format!("Resumed session: {:?}", prepared.target_path());
+            finish_switch(prepared, ctx, message)
         }
     }
 }
 
-/// Get the last selectable message UUID from the shared history replay.
-pub fn latest_selectable_uuid(ctx: &SwitchContext<'_>) -> Result<String, String> {
-    let stem = ctx
-        .current_transcript
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .ok_or("Current transcript path has no session UUID")?;
-    let session_id = Uuid::parse_str(stem).map_err(|_| "Current transcript filename is not a session UUID")?;
-    let replay = replay_session(
-        ctx.store_dir,
-        ctx.current_root,
-        session_id,
-        HistoryScope::VerifiedSiblings,
-        ctx.cancel,
-    )?;
-    replay
-        .messages
-        .iter()
-        .rev()
-        .find_map(|msg| {
-            msg["uuid"]
-                .as_str()
-                .filter(|u| Uuid::parse_str(u).is_ok())
-                .map(str::to_owned)
-        })
-        .ok_or_else(|| "No selectable message UUID found in current session; pass an explicit UUID to /branch.".into())
-}
-
-/// Handle `/branch [MESSAGE_UUID]` transactionally.
-pub fn handle_branch(
-    args: &str,
+fn branch(
+    command: &str,
     session: &Session,
     ctx: &SwitchContext<'_>,
     ui: &mut dyn Ui,
-) -> Result<AdoptedSwitch, String> {
-    if !ui.interactive() {
-        return Err("/branch requires an interactive foreground terminal.".into());
-    }
-    let trimmed = args.trim();
-    let at_uuid = if trimmed.is_empty() {
-        latest_selectable_uuid(ctx)?
-    } else if trimmed.split_whitespace().count() == 1 && Uuid::parse_str(trimmed).is_ok() {
-        trimmed.to_owned()
-    } else {
-        return Err("Usage: /branch [MESSAGE_UUID]".into());
-    };
-    let provider = current_provider(session, ctx.provider_name)?;
-    let dest_id = Uuid::new_v4();
-    let mut prepared = prepare_branch_switch(
+) -> Result<HistoryOutcome, String> {
+    let request = parse_branch_command(command)?.ok_or("Expected /branch or /fork")?;
+    let destination = Uuid::new_v4();
+    let prepared = prepare_branch_switch_with_options(
         session,
         ctx.store_dir,
-        dest_id,
-        &at_uuid,
-        false,
-        provider,
+        destination,
+        &request,
+        current_provider(session, ctx.provider_name)?,
         ctx.explicit_config,
         Arc::clone(ctx.cancel),
+        &ctx.options(),
         ui,
     )?;
-    prepared
-        .session_mut()
-        .language_options(ctx.plugin_dirs.to_vec(), ctx.bare);
-    let mut next_lifecycle = Lifecycle::new(true);
-    next_lifecycle.start(prepared.session_mut())?;
+    let message = format!(
+        "Branched into {:?} ({destination}). Original: {:?}.\n{SAME_CHECKOUT_ADVISORY}",
+        prepared.branch_title().unwrap_or("Untitled"),
+        ctx.current_transcript
+    );
+    finish_switch(prepared, ctx, message)
+}
+
+fn finish_switch(
+    mut prepared: PreparedSwitch,
+    ctx: &SwitchContext<'_>,
+    message: String,
+) -> Result<HistoryOutcome, String> {
+    let mut lifecycle = Lifecycle::new(true);
+    lifecycle.start(prepared.session_mut())?;
     if ctx.cancel.load(Ordering::Acquire) {
         return Err("Session switch cancelled before adoption".into());
     }
     let transcript_path = prepared.target_path().to_path_buf();
     let launch_root = prepared.target_launch_root().to_path_buf();
-    let next_session = prepared.commit();
-    Ok(AdoptedSwitch {
-        session: next_session,
-        lifecycle: next_lifecycle,
-        transcript_path: transcript_path.clone(),
+    Ok(HistoryOutcome::Switch(Box::new(AdoptedSwitch {
+        session: prepared.commit(),
+        lifecycle,
+        transcript_path,
         launch_root,
-        message: format!(
-            "Branched into {} (consumer lease only; no worktree deletion rights inherited).",
-            transcript_path.display()
-        ),
-    })
+        message,
+    })))
 }
