@@ -23,8 +23,8 @@ use uuid::Uuid;
 
 pub use archive::{list_archived_sessions, set_session_archived, ArchiveRequest};
 pub use commands::{
-    parse_history_command, render_replay_summary, run_history_command, run_history_command_host, CommandOutput,
-    HistoryCommand,
+    parse_history_command, render_replay_row, render_replay_summary, run_history_command, run_history_command_host,
+    CommandOutput, HistoryCommand,
 };
 pub use report::{build_worktree_report, render_worktree_report, ReportFormat, WorktreeReport};
 pub use store::{find_session_by_id, list_sessions, plan_handoff, replay_session, select_sessions};

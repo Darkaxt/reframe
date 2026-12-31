@@ -2,7 +2,9 @@
 //! (https://github.com/Twigpine/openclaude @ 2fb88b8).
 
 use super::{picker::read_console_key, HistoryOutcome, SwitchContext};
-use reframe_agent::workspace_history::{render_replay_summary, replay_page, HistoryScope, ReplayQuery, ReplayView};
+use reframe_agent::workspace_history::{
+    render_replay_row, render_replay_summary, replay_page, HistoryScope, ReplayQuery, ReplayView,
+};
 use serde_json::Value;
 use std::{
     io::{self, Write},
@@ -83,7 +85,8 @@ pub(super) fn show(
         if rows.is_empty() {
             return Ok(HistoryOutcome::Notice(format!("Replay {id}: 0 steps.")));
         }
-        draw_timeline(&page, rows, selected, previous.0.len() + 1)?;
+        draw_timeline(&mut io::stderr().lock(), &page, rows, selected, previous.0.len() + 1)
+            .map_err(|error| error.to_string())?;
         loop {
             match read()? {
                 None | Some(Key::Back | Key::Exit) => return Ok(HistoryOutcome::Cancelled),
@@ -162,46 +165,99 @@ fn show_detail(
     }
 }
 
-fn draw_timeline(page: &Value, rows: &[Value], selected: usize, page_number: usize) -> Result<(), String> {
+fn draw_timeline(
+    out: &mut impl Write,
+    page: &Value,
+    rows: &[Value],
+    selected: usize,
+    page_number: usize,
+) -> io::Result<()> {
     const VISIBLE: usize = 8;
     let start = (selected / VISIBLE) * VISIBLE;
-    let mut out = io::stderr().lock();
-    (|| -> io::Result<()> {
-        writeln!(
-            out,
-            "\nReplay {} {:?} [{}] · page {page_number}",
-            page["session"]["id"].as_str().unwrap_or_default().escape_debug(),
-            page["session"]["title"].as_str().unwrap_or("Untitled"),
-            page["view"].as_str().unwrap_or_default().escape_debug()
-        )?;
-        write!(out, "{}", render_replay_summary(&page["summary"]))?;
-        for (i, row) in rows.iter().enumerate().skip(start).take(VISIBLE) {
-            let marker = if i == selected { '>' } else { ' ' };
-            let kind = row["kind"].as_str().unwrap_or("message");
-            let preview = ["toolName", "preview", "field"]
-                .iter()
-                .find_map(|field| row[*field].as_str())
-                .unwrap_or_default();
-            writeln!(
-                out,
-                "{marker} Step {} · {} {:?}",
-                row["step"],
-                kind.escape_debug(),
-                preview
-            )?;
-        }
-        writeln!(
-            out,
-            "Replay keys: Up/Down select, Enter detail, N/P next/previous page, A All, R Recent, Q/Esc/Ctrl+C exit."
-        )
-    })()
-    .map_err(|error| error.to_string())
+    writeln!(
+        out,
+        "\nReplay {} {:?} [{}] · page {page_number}",
+        page["session"]["id"].as_str().unwrap_or_default().escape_debug(),
+        page["session"]["title"].as_str().unwrap_or("Untitled"),
+        page["view"].as_str().unwrap_or_default().escape_debug()
+    )?;
+    write!(out, "{}", render_replay_summary(&page["summary"]))?;
+    for (i, row) in rows.iter().enumerate().skip(start).take(VISIBLE) {
+        let is_selected = i == selected;
+        let marker = if is_selected { '>' } else { ' ' };
+        write!(out, "{marker} {}", render_replay_row(row, is_selected))?;
+    }
+    writeln!(
+        out,
+        "Replay keys: Up/Down select, Enter detail, N/P next/previous page, A All, R Recent, Q/Esc/Ctrl+C exit."
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn selecting_repeated_writes_shows_only_the_selected_result_and_files() {
+        // Same failed/successful Write pair as workspace_history/timeline/tests.rs,
+        // with terminal controls in the result and file previews.
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let mut file = std::fs::File::create(root.path().join(format!("{id}.jsonl"))).unwrap();
+        let call = |id| {
+            json!({"role":"assistant","content":[{"type":"tool_use","name":"Write","id":id,
+                "input":{"file_path":"example.txt","content":"fixture"}}]})
+        };
+        let messages = [
+            call("first"),
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"first",
+                "content":"did not write\n\x1b","is_error":true}]}),
+            call("second"),
+            json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"second","content":"written",
+                "is_error":false,"filesModified":["example.txt", "example\u{9b}.txt"],"durationMs":25}]}),
+            json!({"role":"assistant","content":[{"type":"retry","retryType":"network","attempt":1,
+                "maxRetries":3,"reason":"offline","retryDelayMs":50}]}),
+        ];
+        let mut parent = None;
+        for message in messages {
+            let uuid = Uuid::new_v4().to_string();
+            let row = json!({"sessionId":id.to_string(),"uuid":uuid,"parentUuid":parent,"agentProvider":"chatgpt",
+                "cwd":root.path(),"type":message["role"],"message":message});
+            writeln!(file, "{row}").unwrap();
+            parent = Some(uuid);
+        }
+        drop(file);
+        let page = replay_page(
+            root.path(),
+            root.path(),
+            id,
+            HistoryScope::CurrentWorkspace,
+            &ReplayQuery {
+                view: ReplayView::All,
+                ..Default::default()
+            },
+            &std::sync::atomic::AtomicBool::new(false),
+        )
+        .unwrap();
+        let rows = page["steps"].as_array().unwrap();
+        let render = |selected| {
+            let mut out = Vec::new();
+            draw_timeline(&mut out, &page, rows, selected, 1).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        let first = render(0);
+        assert!(first.contains(r#"> Step 1 · tool "Write" "example.txt" · error · unknown · result "did not write\n\u{1b}" · modified files unknown"#));
+        assert!(first.contains(r#"  Step 2 · tool "Write" "example.txt" · success · 25 ms · repeat 2"#));
+        assert!(!first.contains(r#"result "written""#));
+        assert!(first.contains(r#"Step 3 · retry "network" 1/3 · "offline" · delay 50 ms"#));
+        assert!(first.contains("Enter detail"));
+        let second = render(1);
+        assert!(second.contains(r#"> Step 2 · tool "Write" "example.txt" · success · 25 ms · repeat 2 · result "written" · files ["example.txt", "example\u{9b}.txt"]"#));
+        assert!(!second.contains("did not write"));
+        assert!(!first.contains('\x1b'));
+        assert!(!second.contains('\u{9b}'));
+    }
 
     #[test]
     fn detail_back_does_not_reuse_forward_cursor() {

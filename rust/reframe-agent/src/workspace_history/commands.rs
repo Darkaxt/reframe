@@ -298,7 +298,7 @@ fn render_replay(page: &Value, scope: HistoryScope, query: &ReplayQuery) -> Stri
     text.push_str(&render_replay_summary(&page["summary"]));
     if let Some(rows) = page["steps"].as_array() {
         for row in rows {
-            write_replay_row(&mut text, row);
+            text.push_str(&render_replay_row(row, true));
         }
         if !rows.is_empty() {
             writeln!(
@@ -406,9 +406,10 @@ fn duration_label(value: &Value) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-fn write_replay_row(text: &mut String, row: &Value) {
+/// Render a bounded terminal replay row; include tool results and recorded files on demand.
+pub fn render_replay_row(row: &Value, show_tool_details: bool) -> String {
     let kind = row["kind"].as_str().unwrap_or("message");
-    write!(text, "Step {} · {kind}", row["step"]).unwrap();
+    let mut text = format!("Step {} · {}", row["step"], kind.escape_debug());
     match kind {
         "tool" | "toolResult" => {
             let name = row["toolName"].as_str().unwrap_or("unknown tool");
@@ -416,22 +417,26 @@ fn write_replay_row(text: &mut String, row: &Value) {
             let input = row["inputSummary"].as_str().unwrap_or_default();
             write!(
                 text,
-                " {name:?} {input:?} · {status} · {}",
+                " {name:?} {input:?} · {} · {}",
+                status.escape_debug(),
                 duration_label(&row["durationMs"])
             )
             .unwrap();
             if let Some(repeat) = row["repeatedAttemptNumber"].as_u64().filter(|n| *n > 1) {
                 write!(text, " · repeat {repeat}").unwrap();
             }
-            if let Some(result) = row["resultPreview"].as_str() {
-                write!(text, " · result {result:?}").unwrap();
-            }
-            if row["filesModified"].is_null() {
-                write!(text, " · modified files unknown").unwrap();
-            } else {
-                write!(text, " · files {}", row["filesModified"]).unwrap();
-                if row["filesModifiedTruncated"] == true {
-                    write!(text, " (see detail for full list)").unwrap();
+            if show_tool_details {
+                if let Some(result) = row["resultPreview"].as_str() {
+                    write!(text, " · result {result:?}").unwrap();
+                }
+                if let Some(files) = row["filesModified"].as_array() {
+                    let files: Vec<_> = files.iter().filter_map(Value::as_str).collect();
+                    write!(text, " · files {files:?}").unwrap();
+                    if row["filesModifiedTruncated"] == true {
+                        write!(text, " (see detail for full list)").unwrap();
+                    }
+                } else {
+                    write!(text, " · modified files unknown").unwrap();
                 }
             }
         }
@@ -444,6 +449,9 @@ fn write_replay_row(text: &mut String, row: &Value) {
                 .as_u64()
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "?".into());
+            if let Some(retry_type) = row["retryType"].as_str() {
+                write!(text, " {retry_type:?}").unwrap();
+            }
             let reason = row["preview"].as_str().unwrap_or("unknown reason");
             write!(
                 text,
@@ -459,4 +467,5 @@ fn write_replay_row(text: &mut String, row: &Value) {
         }
     }
     text.push('\n');
+    text
 }
