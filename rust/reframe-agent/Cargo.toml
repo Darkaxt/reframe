@@ -19,6 +19,7 @@ ureq = { version = "3", default-features = false, features = ["native-tls"] }
 tempfile = "3"
 regex = "1"
 regex-syntax = "0.8"
+reframe-stage = { path = "../reframe-stage" }
 sha2 = "0.10"
 fs2 = "0.4"
 globset = "0.4"

@@ -36,6 +36,7 @@ sealed partial class ShellController
 
     void AgentMetrics(string id, JsonObject data)
     {
+        if (data.ContainsKey("worktree")) UpdateAgentWorktree(id, data["worktree"]);
         if ((string?)data["model"] is not { Length: > 0 } model) return;
         modelsInUse[id] = new ModelInUse(model, (string?)data["effort"]);
         if ((long?)data["inputTokens"] is > 0 and { } tokens)
@@ -106,18 +107,19 @@ sealed partial class ShellController
         RefreshTray();
     }
 
-    async Task OpenAgentAsync(SessionRecord record, bool resume)
+    async Task<bool> OpenAgentAsync(SessionRecord record, bool resume, bool freshOriginal = false)
     {
         if (Connection is not { IsOpen: true, IsObserver: false } connection) throw new IOException("No agent host");
         var instance = ++instances;
         var request = AgentRequest(record, instance);
-        request["resume"] = resume;
+        if (freshOriginal) request.Remove("conversation");
+        else request["resume"] = resume;
         // Only a definitive lock refusal is retryable. Retirement is off the pipe router.
         JsonNode? status;
         var deadline = Environment.TickCount64 + 5500;
         for (;;)
         {
-            try { status = await connection.CallAsync("agent", "open", request.DeepClone().AsObject()); break; }
+            try { status = await connection.CallAsync("agent", freshOriginal ? "openFresh" : "open", request.DeepClone().AsObject()); break; }
             catch (HostServiceException e) when (resume && e.Message == "Session is in use" && Environment.TickCount64 < deadline)
             {
                 await Task.Delay(75);
@@ -125,6 +127,7 @@ sealed partial class ShellController
             }
         }
         if (!ReferenceEquals(connection, Connection) || !connection.IsOpen || Quitting) throw new IOException("Host disconnected");
+        if (freshOriginal) AdoptFreshAgentConversation(record, status);
         HostSessions[record.Id] = new HostSession(record.Id, instance, 0, null, null, record.ClaudeSessionId);
         endedAt.Remove(record.Id);
         startErrors.Remove(record.Id);
@@ -134,13 +137,68 @@ sealed partial class ShellController
         taskWaits.Remove(record.Id);
         jobResults.Remove(record.Id);
         ClearAgentResourceState(record.Id, instance);
+        ClearAgentWorktreeState(record.Id);
         if (status is JsonObject metrics) AgentMetrics(record.Id, metrics);
         AgentStatus(record, instance, "idle");
+        var pendingStage = (bool?)status?["stagePending"] == true;
+        if (resume && pendingStage) await BindAgentStageAsync(record, connection, instance);
+        return pendingStage;
+    }
+
+    internal static void AdoptFreshAgentConversation(SessionRecord record, JsonNode? status)
+    {
+        var conversation = (string?)status?["conversation"];
+        if (!Guid.TryParseExact(conversation, "D", out _)) throw new IOException("Missing host conversation identity");
+        record.ClaudeSessionId = conversation!;
+    }
+
+    internal static async Task RememberFreshAgentAsync(AppState state, SessionRecord record,
+        Func<Task<bool>> open, Func<Task> bind)
+    {
+        var pendingStage = await open();
+        NewSession.Remember(state, record);
+        if (pendingStage) await bind();
+    }
+
+    Task BindAgentStageAsync(SessionRecord record, HostConnection connection, int instance)
+    {
+        if (!ReferenceEquals(connection, Connection) || !Writable || Quitting
+            || HostSessions.GetValueOrDefault(record.Id)?.Instance != instance) return Task.CompletedTask;
+        return PublishAndBindStageAsync(WriteThreadMap,
+            () => connection.CallAsync("agent", "bindStage", AgentRequest(record, instance)), Log);
+    }
+
+    internal static async Task PublishAndBindStageAsync(Func<bool> publish, Func<Task<JsonNode?>> bind, Action<string> log)
+    {
+        if (!publish())
+        {
+            log("Stage binding unavailable: the thread roster could not be published");
+            return;
+        }
+        try
+        {
+            var result = await bind();
+            if ((bool?)result?["available"] != true)
+                log($"Stage binding unavailable: {(string?)result?["error"]}");
+        }
+        catch (Exception e) when (e is IOException or HostServiceException)
+        {
+            log($"Stage binding unavailable: {e.Message}");
+        }
     }
 
     readonly Dictionary<(string Id, int Instance), (Action Close, TaskCompletionSource Done)> languageOffers = [];
     static bool IsLocalAgentCommand(string text) => AgentSearch.IsCommand(text) || AgentLanguage.IsCommand(text)
+        || AgentWorktreeCommands.IsWorktreeCommand(text) || AgentWorktreeCommands.IsCdCommand(text)
+        || IsStageCommand(text)
         || text.Trim() is "/plan" or "/clear" || text.TrimStart().StartsWith("/plan ", StringComparison.Ordinal);
+
+    static bool IsStageCommand(string text)
+    {
+        var command = text.AsSpan().TrimStart();
+        return command.StartsWith("/stage", StringComparison.Ordinal)
+            && (command.Length == 6 || char.IsWhiteSpace(command[6]));
+    }
 
     async Task<bool> WaitForAgentOfferAsync(string sessionId)
     {
@@ -157,6 +215,26 @@ sealed partial class ShellController
     public async Task<bool> SendAgentAsync(string sessionId, string text, byte[][]? images = null, AgentSubmission? submission = null)
     {
         if (!await WaitForAgentOfferAsync(sessionId)) return false;
+        if (images is null && AgentWorktreeCommands.IsExitCommand(text))
+        {
+            if (!Writable || Quitting) return false;
+            var windowId = State.Windows.FirstOrDefault(w => LayoutActions.WindowHasSession(w, sessionId))?.Id ?? State.Windows.FirstOrDefault()?.Id;
+            if (windowId is null) return false;
+            await RequestEndSessionAsync(windowId, sessionId);
+            return true;
+        }
+        if (images is null && AgentWorktreeCommands.IsIdeOpenCommand(text))
+        {
+            if (!Writable || Quitting || !State.Sessions.TryGetValue(sessionId, out var ideRecord) || !ideRecord.Launch.UseRustAgent
+                || !HostSessions.TryGetValue(sessionId, out var ideHost)) return false;
+            return await OpenAgentIdeAsync(ideRecord, ideHost.Instance);
+        }
+        if (images is null && AgentWorktreeCommands.IsHistoryCommand(text))
+        {
+            if (!Writable || Quitting || !State.Sessions.TryGetValue(sessionId, out var histRecord) || !histRecord.Launch.UseRustAgent
+                || !HostSessions.TryGetValue(sessionId, out var histHost)) return false;
+            return await HandleAgentHistoryCommandAsync(histRecord, histHost.Instance, text);
+        }
         if (IsLocalAgentCommand(text))
             return images is null && Writable && State.Sessions.TryGetValue(sessionId, out var agent) && agent.Launch.UseRustAgent
                 && await SubmitAgentAsync(agent, text, localCommand: true, interactive: true, submission: submission);
@@ -219,9 +297,11 @@ sealed partial class ShellController
         if (!localCommand && IsLocalAgentCommand(text)) return AgentSubmitOutcome.Failed;
         if (images is not null && text.TrimStart().StartsWith('/')) return AgentSubmitOutcome.Failed;
         var id = record.Id;
+        if (!interactive && exitInProgress.Contains(id)) return AgentSubmitOutcome.Failed;
         if (Quitting || Connection is not { IsOpen: true, IsObserver: false } connection || !HostSessions.TryGetValue(id, out var host) || StatusOf(id) != "idle") return AgentSubmitOutcome.Failed;
         if (text.Trim().Split(' ', 2) is ["/model" or "/effort", var value] control)
         {
+            if (!interactive) return AgentSubmitOutcome.Failed;
             var changeModel = control[0] == "/model";
             var result = await ChangeAgentModelAsync(record, changeModel ? value : null, changeModel ? null : value);
             // As in the recovery console, the user's own command uses up a preparation even when it is refused.
@@ -340,6 +420,7 @@ sealed partial class ShellController
             HostSessions.Remove(id);
             HostStatus.Remove(id);
             FinishAgentTurn(id, host.Instance);
+            ClearAgentWorktreeState(id, host.Instance);
             taskWaits.Remove(id);
             searchProgress.Remove(id);
             ClearAgentResourceState(id, host.Instance);
@@ -439,6 +520,15 @@ sealed partial class ShellController
             case "status":
                 AgentMetrics(id, data);
                 break;
+            case "exitPreview":
+                CompleteExitPreviewEvent(id, instance, data);
+                break;
+            case "history":
+                CompleteHistoryEvent(id, instance, data);
+                break;
+            case "switched":
+                HandleAgentSwitchedEvent(record, instance, data);
+                break;
             case "thread":
                 HostEventReceived(new JsonObject { ["type"] = "hook", ["message"] = new JsonObject
                 {
@@ -531,8 +621,10 @@ sealed partial class ShellController
                 FinishAgentTurn(id, instance);
                 CloseInterview(id, instance);
                 taskWaits.Remove(id);
+                var doneError = (string?)data["error"];
                 HandleAgentDonePreview(id, instance, data);
                 AgentStatus(record, instance, "idle");
+                CompletePendingAgentTurn(id, instance, doneError);
                 if (languageOffers.Remove((id, instance), out var finished)) { finished.Close(); finished.Done.TrySetResult(); }
                 Notify(id, "done");
                 break;

@@ -1,15 +1,19 @@
 // Tool contracts adapted from https://github.com/Twigpine/openclaude at 2fb88b8f9820f2cb2a3fc3389091feb118ca4e78.
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use globset::{GlobBuilder, GlobMatcher};
+mod boundary;
 mod grep;
 pub(crate) mod resource_image;
+pub use boundary::At;
+use boundary::Workspace;
+pub(crate) use boundary::{beside, separate_checkout};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     collections::VecDeque,
     fs::{self, File, Metadata},
     io::{self, Read, Write},
-    path::{Component, Path, PathBuf},
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -168,56 +172,6 @@ fn io_error(error: io::Error) -> String {
     error.to_string()
 }
 
-struct Workspace<'a> {
-    supplied: &'a Path,
-    canonical: PathBuf,
-}
-
-impl<'a> Workspace<'a> {
-    fn new(root: &'a Path) -> Result<Self, String> {
-        let canonical = fs::canonicalize(root).map_err(io_error)?;
-        if !canonical.is_dir() {
-            return Err("Workspace root is not a directory".into());
-        }
-        Ok(Self {
-            supplied: root,
-            canonical,
-        })
-    }
-
-    fn resolve(&self, raw: &Path, missing_leaf: bool) -> Result<PathBuf, String> {
-        let relative = if raw.is_absolute() {
-            raw.strip_prefix(&self.canonical)
-                .or_else(|_| raw.strip_prefix(self.supplied))
-                .map_err(|_| "Absolute path is outside workspace".to_string())?
-        } else {
-            raw
-        };
-        let mut path = self.canonical.clone();
-        let mut parts = relative.components().peekable();
-        while let Some(part) = parts.next() {
-            match part {
-                Component::CurDir => continue,
-                Component::Normal(name) if normal_component(name) => path.push(name),
-                _ => return Err("Unsupported path component".into()),
-            }
-            match fs::symlink_metadata(&path) {
-                Ok(meta) if reparse(&meta) => return Err("Workspace links and reparse points are not followed".into()),
-                Ok(_) => {}
-                Err(e) if missing_leaf && parts.peek().is_none() && e.kind() == io::ErrorKind::NotFound => {
-                    return Ok(path)
-                }
-                Err(e) => return Err(io_error(e)),
-            }
-        }
-        let result = fs::canonicalize(path).map_err(io_error)?;
-        if !result.starts_with(&self.canonical) {
-            return Err("Path resolved outside workspace".into());
-        }
-        Ok(result)
-    }
-}
-
 pub(crate) fn export_plan(root: &Path, relative: &Path, text: &str, cancel: &AtomicBool) -> Result<String, String> {
     let workspace = Workspace::new(root)?;
     let parent = relative.parent().ok_or("Missing export directory")?;
@@ -266,7 +220,10 @@ fn utf8(data: &[u8]) -> Result<&str, String> {
 /// Read project guidance verbatim under the workspace and file byte limits.
 /// Unlike tool Read, this neither formats/paginates text nor authorizes mutations.
 pub fn read_raw_text(root: &Path, path: &Path) -> Result<String, String> {
-    let path = Workspace::new(root)?.resolve(path, false)?;
+    read_text_at(At::root(root), path)
+}
+pub(crate) fn read_text_at(at: At<'_>, path: &Path) -> Result<String, String> {
+    let path = Workspace::at(at)?.resolve(path, false)?;
     let data = bytes(&path, MAX_FILE)?;
     Ok(utf8(&data)?.to_owned())
 }
@@ -533,7 +490,7 @@ fn notebook_blocks(data: &[u8], offset: usize, limit: usize) -> Result<Value, St
 
 // Notebook reads record the exact bytes rendered, not a second read of the path.
 fn read_media(
-    root: &Path,
+    at: At<'_>,
     input: &Value,
     notebook_reads: &mut ReadSnapshots,
     cancel: &AtomicBool,
@@ -557,15 +514,7 @@ fn read_media(
         "ipynb" => "",
         _ => return Ok(None),
     };
-    let canonical = fs::canonicalize(root).map_err(io_error)?;
-    if !canonical.is_dir() {
-        return Err("Workspace root is not a directory".into());
-    }
-    let path = Workspace {
-        supplied: root,
-        canonical,
-    }
-    .resolve(raw, false)?;
+    let path = Workspace::at(at)?.resolve(raw, false)?;
     if preview {
         if input.get("offset").is_some() || input.get("limit").is_some() {
             return Err("Use pages instead of offset/limit for preview documents".into());
@@ -650,15 +599,20 @@ impl Attachments {
         Ok(images)
     }
     pub fn from_paths(root: &Path, paths: &[PathBuf]) -> Result<Self, String> {
+        Self::from_paths_at(root, root, paths)
+    }
+    /// Relative paths start at `cwd` and may reach up to `boundary`, as `Session::attachment_context`
+    /// gives them. Links and other checkouts beside the current directory are refused.
+    pub fn from_paths_at(cwd: &Path, boundary: &Path, paths: &[PathBuf]) -> Result<Self, String> {
         let mut images = Self::default();
-        let workspace = Workspace {
-            supplied: root,
-            canonical: fs::canonicalize(root).map_err(io_error)?,
-        };
+        let workspace = Workspace::at(At { cwd, boundary })?;
         for path in paths {
             images.add(&bytes(&workspace.resolve(path, false)?, MAX_IMAGE - images.size)?)?;
         }
         Ok(images)
+    }
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
     }
     pub fn validate(&self, provider: &str) -> Result<(), String> {
         validate_images(provider, &self.blocks)
@@ -729,6 +683,8 @@ fn matches_glob(matcher: Option<&GlobMatcher>, relative: &Path) -> bool {
 #[derive(Default)]
 struct Scan {
     repo: bool,
+    /// Set when the search starts above the current directory: skip checkouts beside it.
+    cwd: Option<PathBuf>,
     entries: usize,
     partial: bool,
     files: Vec<(PathBuf, Metadata)>,
@@ -773,6 +729,9 @@ impl Scan {
                 continue;
             }
             if meta.is_dir() {
+                if self.cwd.as_ref().is_some_and(|cwd| beside(cwd, &path)) {
+                    continue;
+                }
                 if self.repo
                     && (matches!(
                         name.to_str(),
@@ -789,9 +748,11 @@ impl Scan {
     }
 }
 
-pub(crate) fn repo_walk(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>, String> {
+/// `cwd` is set when it lies below `root`; checkouts beside it are skipped.
+pub(crate) fn repo_walk(root: &Path, cwd: Option<PathBuf>, cancel: &AtomicBool) -> Result<Vec<String>, String> {
     let mut scan = Scan {
         repo: true,
+        cwd,
         ..Default::default()
     };
     scan.walk(root, 0, root, None, cancel);
@@ -819,7 +780,10 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value, cancel: &AtomicB
     )?;
     let pattern = text(input, "pattern")?;
     let matcher = (name == "Glob").then(|| glob(pattern)).transpose()?;
-    let mut scan = Scan::default();
+    let mut scan = Scan {
+        cwd: (!path.starts_with(&workspace.cwd)).then(|| workspace.cwd.clone()),
+        ..Default::default()
+    };
     let meta = fs::symlink_metadata(&path).map_err(io_error)?;
     if !reparse(&meta) && meta.is_dir() {
         scan.walk(&path, 0, &path, matcher.as_ref(), cancel);
@@ -842,13 +806,7 @@ fn search(workspace: &Workspace<'_>, name: &str, input: &Value, cancel: &AtomicB
                 output.truncated = true;
                 break;
             }
-            if !output.line(
-                &path
-                    .strip_prefix(&workspace.canonical)
-                    .unwrap_or(path)
-                    .display()
-                    .to_string(),
-            ) {
+            if !output.line(&workspace.label(path).display().to_string()) {
                 break;
             }
         }
@@ -1070,27 +1028,27 @@ impl Files {
     /// Returns structured image or notebook content, or None for the text reader.
     #[cfg(test)]
     pub fn read_media(&mut self, root: &Path, input: &Value) -> Result<Option<Value>, String> {
-        self.media(root, input, &AtomicBool::new(false))
+        self.media(At::root(root), input, &AtomicBool::new(false))
     }
 
-    pub fn media(&mut self, root: &Path, input: &Value, cancel: &AtomicBool) -> Result<Option<Value>, String> {
-        read_media(root, input, &mut self.notebook_reads, cancel)
+    pub fn media(&mut self, at: At<'_>, input: &Value, cancel: &AtomicBool) -> Result<Option<Value>, String> {
+        read_media(at, input, &mut self.notebook_reads, cancel)
     }
 
     #[cfg(test)]
     pub fn run(&mut self, root: &Path, name: &str, input: &Value) -> Result<String, String> {
-        self.run_cancellable(root, name, input, &AtomicBool::new(false))
+        self.run_cancellable(At::root(root), name, input, &AtomicBool::new(false))
     }
 
     pub fn run_cancellable(
         &mut self,
-        root: &Path,
+        at: At<'_>,
         name: &str,
         input: &Value,
         cancel: &AtomicBool,
     ) -> Result<String, String> {
         active(cancel)?;
-        let workspace = Workspace::new(root)?;
+        let workspace = Workspace::at(at)?;
         match name {
             "Read" => {
                 let offset = number(input, "offset", 1)?.max(1);

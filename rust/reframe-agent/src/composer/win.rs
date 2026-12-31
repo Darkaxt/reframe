@@ -3,6 +3,10 @@ use super::{
     clip_columns, decode_key_event, menu_viewport, prompt_viewport, Action, Editor, Key, ReadOutcome, MAX_SUGGESTIONS,
 };
 use serde_json::Value;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc, Mutex,
+};
 use windows_sys::Win32::{
     Foundation::HANDLE,
     System::Console::{
@@ -12,6 +16,55 @@ use windows_sys::Win32::{
         INPUT_RECORD, KEY_EVENT, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
     },
 };
+
+static ACTIVE_CANCEL: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+pub(crate) struct TurnInterrupt;
+
+unsafe extern "system" fn interrupt_turn(event: u32) -> i32 {
+    use windows_sys::Win32::System::Console::{CTRL_BREAK_EVENT, CTRL_C_EVENT};
+    if event == CTRL_C_EVENT || event == CTRL_BREAK_EVENT {
+        if let Ok(active) = ACTIVE_CANCEL.lock() {
+            if let Some(cancel) = active.as_ref() {
+                cancel.store(true, Ordering::Release);
+                return 1;
+            }
+        }
+    }
+    0
+}
+
+impl TurnInterrupt {
+    pub(crate) fn enter(cancel: &Arc<AtomicBool>) -> Result<Self, String> {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        let mut active = ACTIVE_CANCEL
+            .lock()
+            .map_err(|_| "Console interrupt state unavailable")?;
+        if active.is_some() {
+            return Err("A console operation is already running".into());
+        }
+        // SAFETY: the handler is a static callback and uses only synchronized process state.
+        if unsafe { SetConsoleCtrlHandler(Some(interrupt_turn), 1) } == 0 {
+            return Err("Failed to install console interrupt handler".into());
+        }
+        cancel.store(false, Ordering::Release);
+        *active = Some(cancel.clone());
+        Ok(Self)
+    }
+}
+
+impl Drop for TurnInterrupt {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Console::SetConsoleCtrlHandler;
+        // SAFETY: deregisters the same static callback; in-flight callbacks take the lock below.
+        unsafe { SetConsoleCtrlHandler(Some(interrupt_turn), 0) };
+        if let Ok(mut active) = ACTIVE_CANCEL.lock() {
+            if let Some(cancel) = active.take() {
+                cancel.store(false, Ordering::Release);
+            }
+        }
+    }
+}
 
 struct ConsoleModeGuard {
     handle: HANDLE,
@@ -202,6 +255,10 @@ pub(super) fn read_line(mut query_fn: impl FnMut(&str) -> Value) -> Result<ReadO
                 Action::Cancel => {
                     screen.finish("^C")?;
                     return Ok(ReadOutcome::Cancelled);
+                }
+                Action::IdleInterrupt => {
+                    screen.finish("")?;
+                    return Ok(ReadOutcome::IdleInterrupt);
                 }
                 Action::Eof => {
                     screen.finish("")?;

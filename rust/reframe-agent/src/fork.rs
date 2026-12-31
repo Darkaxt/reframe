@@ -21,6 +21,85 @@ fn io(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+fn has_block_type(row: &Value, block_type: &str) -> bool {
+    row["message"]["content"]
+        .as_array()
+        .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == block_type))
+}
+
+/// Shared prefix streamer used by both idle `fork_session` and in-place
+/// `/branch`. Rejects splitting inside a `tool_use`/`tool_result` batch, clears
+/// pending goals, and optionally strips `agent_worktree` rows while preserving
+/// `parentUuid` lineage.
+pub(crate) fn copy_prefix(
+    source: &Path,
+    candidate: &Path,
+    from: &str,
+    to: &str,
+    at: &str,
+    before: bool,
+    strip_worktree: bool,
+) -> Result<(), String> {
+    let mut reader = BufReader::new(File::open(source).map_err(io)?);
+    let mut out = File::create_new(candidate).map_err(io)?;
+    let mut line = Vec::new();
+    let mut last_uuid: Option<String> = None;
+    loop {
+        line.clear();
+        let n = reader
+            .by_ref()
+            .take(crate::history::MAX_RECORD + 1)
+            .read_until(b'\n', &mut line)
+            .map_err(io)?;
+        if n == 0 {
+            return Err("Branch point not found".into());
+        }
+        if n as u64 > crate::history::MAX_RECORD || line.last() != Some(&b'\n') {
+            return Err("Invalid source record".into());
+        }
+        let mut row: Value = serde_json::from_slice(&line).map_err(io)?;
+        if row["sessionId"] != from {
+            return Err("Source session mismatch".into());
+        }
+        let selected = row["uuid"] == at;
+        if selected {
+            if row["type"] != if before { "user" } else { "assistant" } {
+                return Err("Expected a chat message boundary".into());
+            }
+            if before && has_block_type(&row, "tool_result") {
+                return Err("Cannot branch before a tool_result message".into());
+            }
+            if !before && has_block_type(&row, "tool_use") {
+                return Err("Cannot branch after an unfinished tool_use message".into());
+            }
+            if before {
+                break;
+            }
+        }
+        if strip_worktree && row["subtype"] == "agent_worktree" {
+            continue;
+        }
+        row["sessionId"] = json!(to);
+        if strip_worktree {
+            row["parentUuid"] = match &last_uuid {
+                Some(p) => json!(p),
+                None => Value::Null,
+            };
+        }
+        if row["subtype"] == "agent_goal" {
+            row["goal"] = Value::Null;
+        }
+        last_uuid = row["uuid"].as_str().map(str::to_owned);
+        serde_json::to_writer(&mut out, &row).map_err(io)?;
+        out.write_all(b"\n").map_err(io)?;
+        if selected {
+            break;
+        }
+    }
+    out.sync_all().map_err(io)?;
+    Ok(())
+}
+
 /// Stream only the selected prefix. Never carry pending goals to another
 /// thread, rewrite text inside messages, or publish a partial tool batch.
 pub fn fork_session(
@@ -48,49 +127,9 @@ pub fn fork_session(
         .map_err(io)?;
     lock.try_lock_exclusive()
         .map_err(|_| "Source is in use; wait until idle")?;
-    let mut reader = BufReader::new(File::open(source).map_err(io)?);
     let staging = tempfile::tempdir_in(folder).map_err(io)?;
     let candidate = staging.path().join(format!("{to}.jsonl"));
-    let mut out = File::create_new(&candidate).map_err(io)?;
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let n = reader
-            .by_ref()
-            .take(crate::history::MAX_RECORD + 1)
-            .read_until(b'\n', &mut line)
-            .map_err(io)?;
-        if n == 0 {
-            return Err("Branch point not found".into());
-        }
-        if n as u64 > crate::history::MAX_RECORD || line.last() != Some(&b'\n') {
-            return Err("Invalid source record".into());
-        }
-        let mut row: Value = serde_json::from_slice(&line).map_err(io)?;
-        if row["sessionId"] != from {
-            return Err("Source session mismatch".into());
-        }
-        let selected = row["uuid"] == at;
-        if selected {
-            if row["type"] != if before { "user" } else { "assistant" } {
-                return Err("Expected a chat message boundary".into());
-            }
-            if before {
-                break;
-            }
-        }
-        row["sessionId"] = json!(to);
-        if row["subtype"] == "agent_goal" {
-            row["goal"] = Value::Null;
-        }
-        serde_json::to_writer(&mut out, &row).map_err(io)?;
-        out.write_all(b"\n").map_err(io)?;
-        if selected {
-            break;
-        }
-    }
-    out.sync_all().map_err(io)?;
-    drop(out);
+    copy_prefix(source, &candidate, &from, &to, at, before, false)?;
     let checked = History::open(&candidate, root, provider, true)?;
     if checked.messages.is_empty() {
         return Err("No messages before this point".into());

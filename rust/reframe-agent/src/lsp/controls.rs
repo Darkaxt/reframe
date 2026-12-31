@@ -1,13 +1,13 @@
 //! Local command surfaces from OpenClaude 2fb88b8 src/commands/{lsp,diagnostics} and useLspPluginRecommendation.
 use super::*;
 
-fn candidates(cat: &Catalog, root: &std::path::Path, extensions: &[String]) -> Vec<Value> {
+fn candidates(cat: &Catalog, programs: &crate::process::Workspace, extensions: &[String]) -> Vec<Value> {
     let mut entries: Vec<_> = cat.entries.iter().collect();
     entries.sort_by_key(|e| !e.official);
     entries.into_iter().filter_map(|entry|{
         let (command,exts)=recommend::extract(&entry.manifest)?;
         if !exts.iter().any(|e|extensions.contains(e)) {return None;}
-        let resolution=config::resolve(root,&command);
+        let resolution=config::resolve(programs,&command);
         let installed=resolution.is_ok();
         let hint=match resolution {
             Ok((exe,args))=>format!("{} {}",exe.display(),args.join(" ")),
@@ -145,12 +145,15 @@ impl Session {
         }
         let ext = format!(".{}", ext.to_lowercase());
         let never = prefs["lspRecommendationNeverPlugins"].as_array();
-        let Some(candidate) = candidates(cat, &self.root, std::slice::from_ref(&ext))
-            .into_iter()
-            .find(|c| {
-                c["installed"] == false && c["binaryInstalled"] == true && !never.is_some_and(|a| a.contains(&c["id"]))
-            })
-        else {
+        let Some(candidate) = candidates(
+            cat,
+            &self.workspace(&self.boundary(&self.root))?,
+            std::slice::from_ref(&ext),
+        )
+        .into_iter()
+        .find(|c| {
+            c["installed"] == false && c["binaryInstalled"] == true && !never.is_some_and(|a| a.contains(&c["id"]))
+        }) else {
             return Ok(());
         };
         self.language.0.lock().unwrap().offered = true;
@@ -193,8 +196,10 @@ impl Session {
     }
 
     fn install_language(&self, cat: &Catalog, id: &str, ui: &mut dyn Ui) -> Result<String> {
-        cat.install(id, &self.root, ui, &self.cancel, |id| self.retire_plugin(id))
-            .map(|message| format!("{message}. Language support only: plugin hooks and commands are not activated"))
+        cat.install(id, &self.boundary(&self.root), ui, &self.cancel, |id| {
+            self.retire_plugin(id)
+        })
+        .map(|message| format!("{message}. Language support only: plugin hooks and commands are not activated"))
     }
 
     fn retire_plugin(&self, id: &str) {
@@ -276,11 +281,13 @@ impl Session {
                 Ok(_) => {
                     let queue = self.language.0.lock().unwrap().diagnostics.clone();
                     let candidates = queue.lock().unwrap().candidates();
-                    let allowed = Allowed::new(&self.root, &self.cancel, candidates.iter().map(String::as_str))
+                    let boundary = self.boundary(&self.root);
+                    let at = self.place(&boundary);
+                    let allowed = Allowed::new(at, &self.cancel, candidates.iter().map(String::as_str))
                         .map_err(|_| "Cannot inspect language diagnostics")?;
                     self.language_notices(ui)?;
                     let output = queue.lock().unwrap().snapshot(|f| allowed.path(f).is_some());
-                    output
+                    output + &self.diagnostic_origin(&boundary)
                 }
             };
             ui.local(&text)?;
@@ -326,6 +333,7 @@ impl Session {
             verb.to_ascii_lowercase()
         };
         let arg = arg.trim();
+        let boundary = self.boundary(&self.root);
         let result = match verb.as_str() {
             "status" => self.language_status(),
             "clear" => {
@@ -343,14 +351,14 @@ impl Session {
                 }
             }
             "recommend" => {
-                let exts = recommend::scope(&self.root, arg, &self.cancel)?;
+                let exts = recommend::scope(self.place(&boundary), arg, &self.cancel)?;
                 let cat = cat?;
-                let mut rows = candidates(&cat, &self.root, &exts);
+                let mut rows = candidates(&cat, &self.workspace(&boundary)?, &exts);
                 let mut note = String::new();
                 if rows.is_empty() && self.plugin_changes_allowed() {
-                    let outcome=cat.bootstrap(&self.root,ui,&self.cancel);
+                    let outcome=cat.bootstrap(&boundary,ui,&self.cancel);
                     if let Some(seconds)=outcome.notice_secs {notice(ui,&outcome.message,seconds.into())?;}
-                    if outcome.should_retry_lookup(){rows=candidates(&self.refresh_language(false)?,&self.root,&exts);}
+                    if outcome.should_retry_lookup(){rows=candidates(&self.refresh_language(false)?,&self.workspace(&boundary)?,&exts);}
                     note=outcome.message;
                 }
                 format!("{}\n{note}", recommend::render(&exts, &rows))
@@ -366,7 +374,7 @@ impl Session {
                     "uninstall" => cat.uninstall(arg, ui, &self.cancel, |id| self.retire_plugin(id)),
                     "configure" => cat.configure(arg, ui, &self.cancel),
                     _ => {
-                        let outcome=cat.bootstrap(&self.root,ui,&self.cancel);
+                        let outcome=cat.bootstrap(&boundary,ui,&self.cancel);
                         if let Some(seconds)=outcome.notice_secs {notice(ui,&outcome.message,seconds.into())?;}
                         if !outcome.should_retry_lookup(){return ui.local(&safe(&outcome.message)).map(|_|true);}
                         outcome.into_result()

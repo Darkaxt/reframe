@@ -162,7 +162,7 @@ fn scoped_plugins_are_replaced_wholesale_except_managed_locks() {
     let mut start = Startup::default();
     let inspect = |start: &Startup| {
         let cat = Catalog::load(&home, &work, start).unwrap();
-        let (specs, errors) = config::collect(&work, &cat);
+        let (specs, errors) = config::collect(&work, &crate::process::root_path(&work).unwrap(), &cat);
         assert_eq!(specs.len(), 1, "{errors:?}");
         assert!(errors.len() >= 2);
         specs[0].languages.clone()
@@ -442,4 +442,34 @@ fn suggestion_opt_out_and_policy_change_do_not_start_a_server() {
         }
     }
     assert!(!log.exists());
+}
+
+#[test]
+fn a_subdirectory_keeps_the_workspace_server_and_reaches_parent_files() {
+    let base = tempfile::tempdir().unwrap();
+    let (home, work, log) = fixture(base.path());
+    fs::create_dir_all(work.join("sub")).unwrap();
+    fs::create_dir_all(work.join("clone/.git")).unwrap();
+    fs::write(work.join("clone/source.rs"), "fn other() {}\nother()\n").unwrap();
+    let mut ui = Local {
+        allow: true,
+        ..Local::default()
+    };
+    let path = base.path().join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+    let mut s = Session::open(&work, &path, false, provider(), Arc::default()).unwrap();
+    configure(&mut s, &home, &mut ui);
+    s.language_command("/lsp install orbit", &mut ui).unwrap();
+    s.rebind_workspace(work.join("sub"), &mut ui).unwrap();
+    assert!(query(&mut s, &mut ui, "source.rs").is_err());
+    assert!(query(&mut s, &mut ui, "../clone/source.rs").is_err());
+    let answer = query(&mut s, &mut ui, "../source.rs").unwrap();
+    assert!(answer["heading"].as_str().unwrap().contains("../source.rs"));
+    let events = trace(&log);
+    let root = document::uri(&work.canonicalize().unwrap()).unwrap();
+    let started = events.iter().find(|e| e["event"]["method"] == "initialize").unwrap();
+    assert_eq!(started["event"]["params"]["rootUri"], json!(root));
+    s.language_command("/diagnostics", &mut ui).unwrap();
+    assert!(ui.text.contains("Fixture issue"), "{}", ui.text);
+    assert!(ui.text.contains("File names are relative to"), "{}", ui.text);
+    s.language.close();
 }

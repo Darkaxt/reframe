@@ -31,47 +31,9 @@ fn io_error(e: std::io::Error) -> String {
     e.to_string()
 }
 
-#[derive(Clone, Default)]
-struct Workspace {
-    canonical: PathBuf,
-    opened: PathBuf,
-}
-
-fn root_path(opened: &Path) -> Result<Workspace> {
-    let root = opened.canonicalize().map_err(io_error)?;
-    if !root.is_dir() {
-        return Err("workspace is not a directory".into());
-    }
-    Ok(Workspace {
-        canonical: root,
-        opened: opened.to_owned(),
-    })
-}
-
-fn inside(path: &Path, root: &Path) -> bool {
-    path.components()
-        .zip(root.components())
-        .all(|(a, b)| a.as_os_str().to_string_lossy().to_lowercase() == b.as_os_str().to_string_lossy().to_lowercase())
-        && path.components().count() >= root.components().count()
-}
-
-pub(crate) fn search_path(root: &Path) -> Vec<PathBuf> {
-    std::env::var_os("PATH")
-        .into_iter()
-        .flat_map(|p| std::env::split_paths(&p).collect::<Vec<_>>())
-        .filter(|p| p.is_absolute())
-        .filter_map(|p| p.canonicalize().ok())
-        .filter(|p| p.is_dir() && !inside(p, root))
-        .collect()
-}
-
 fn exe_at(path: &Path) -> Option<PathBuf> {
     let path = path.canonicalize().ok()?;
     (path.is_file() && path.extension()?.eq_ignore_ascii_case("exe")).then_some(path)
-}
-
-pub(crate) fn direct_command(root: &Path, exe: &Path) -> Result<Command> {
-    command(&root_path(root)?, exe)
 }
 
 const EXECUTABLE_FORM: &str = "expected an absolute executable or a bare PATH executable name";
@@ -80,90 +42,12 @@ fn bare_name(name: &str) -> bool {
     !(name.is_empty() || name.contains(['/', '\\', ':']) || name == "." || name == "..")
 }
 
-pub(crate) fn resolve(root: &Path, name: &str) -> Result<PathBuf> {
-    let path = Path::new(name);
-    if path.is_absolute() {
-        return exe_at(path).ok_or_else(|| "configured executable is not an existing .exe".into());
-    }
-    if !bare_name(name) {
-        return Err(EXECUTABLE_FORM.into());
-    }
-    let file = if path.extension().is_none() {
-        format!("{name}.exe")
-    } else {
-        name.to_owned()
-    };
-    search_path(root)
-        .iter()
-        .find_map(|dir| exe_at(&dir.join(&file)).filter(|exe| !inside(exe, root)))
-        .ok_or_else(|| format!("executable not found on absolute PATH: {name}"))
-}
-
 pub(crate) fn system_exe(relative: &str) -> Option<PathBuf> {
     let windows = PathBuf::from(std::env::var_os("SystemRoot")?);
     windows
         .is_absolute()
         .then(|| windows.join(relative))
         .and_then(|p| exe_at(&p))
-}
-
-// Canonical paths stay verbatim for containment. Only shorten a drive path
-// when Win32 will resolve its ordinary spelling to the very same object.
-fn drive_path(canonical: &Path) -> Option<&Path> {
-    let text = canonical.to_str()?.strip_prefix(r"\\?\")?;
-    verified_drive(Path::new(text), canonical)
-}
-
-fn verified_drive<'a>(plain: &'a Path, canonical: &Path) -> Option<&'a Path> {
-    if !matches!(plain.components().next()?, std::path::Component::Prefix(p) if matches!(p.kind(), std::path::Prefix::Disk(_)))
-        || !plain.is_absolute()
-        || plain.to_str()?.encode_utf16().count() >= 259
-    {
-        return None;
-    }
-    (plain.canonicalize().ok()? == canonical).then_some(plain)
-}
-
-fn working_directory<'a>(root: &'a Workspace, exe: &Path) -> Result<&'a Path> {
-    // Mapped drives may canonicalize to UNC. Recheck the mapping at launch.
-    if let Some(plain) = drive_path(&root.canonical).or_else(|| verified_drive(&root.opened, &root.canonical)) {
-        return Ok(plain);
-    }
-    if exe.file_name().is_some_and(|n| n.eq_ignore_ascii_case("cmd.exe")) {
-        return Err(
-            "cmd.exe requires a short local drive path for the workspace; refusing Windows directory fallback".into(),
-        );
-    }
-    Ok(&root.canonical)
-}
-
-fn command(root: &Workspace, exe: &Path) -> Result<Command> {
-    let mut cmd = Command::new(exe);
-    cmd.current_dir(working_directory(root, exe)?).env_clear();
-    for key in [
-        "SystemRoot",
-        "WINDIR",
-        "TEMP",
-        "TMP",
-        "USERPROFILE",
-        "HOMEDRIVE",
-        "HOMEPATH",
-        "LOCALAPPDATA",
-        "APPDATA",
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "ProgramData",
-        "OS",
-        "PATHEXT",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            cmd.env(key, value);
-        }
-    }
-    if let Ok(path) = std::env::join_paths(search_path(&root.canonical).iter().map(|p| drive_path(p).unwrap_or(p))) {
-        cmd.env("PATH", path);
-    }
-    Ok(cmd)
 }
 
 fn capture(reader: impl Read + Send + 'static, limit: usize) -> Receiver<Result<Vec<u8>>> {
@@ -206,10 +90,11 @@ fn shell_command(root: &Workspace, name: &str, script: &str) -> Result<Command> 
     }
     let mut cmd = match name {
         "Bash" => {
-            let git_bash = resolve(&root.canonical, "git").ok().and_then(|git| {
-                exe_at(&git.parent()?.parent()?.join("bin/bash.exe")).filter(|p| !inside(p, &root.canonical))
-            });
-            let exe = git_bash.map(Ok).unwrap_or_else(|| resolve(&root.canonical, "bash"))?;
+            let git_bash = root
+                .find("git")
+                .ok()
+                .and_then(|git| exe_at(&git.parent()?.parent()?.join("bin/bash.exe")).filter(|p| !root.contains(p)));
+            let exe = git_bash.map(Ok).unwrap_or_else(|| root.find("bash"))?;
             if system_exe("System32/bash.exe").as_ref() == Some(&exe) {
                 return Err("Windows WSL Bash shim is not supported; install native Git Bash".into());
             }
@@ -218,7 +103,7 @@ fn shell_command(root: &Workspace, name: &str, script: &str) -> Result<Command> 
             cmd
         }
         "PowerShell" => {
-            let exe = resolve(&root.canonical, "pwsh").or_else(|_| {
+            let exe = root.find("pwsh").or_else(|_| {
                 system_exe("System32/WindowsPowerShell/v1.0/powershell.exe")
                     .ok_or_else(|| "PowerShell executable not found".to_owned())
             })?;
@@ -229,6 +114,13 @@ fn shell_command(root: &Workspace, name: &str, script: &str) -> Result<Command> 
         _ => return Err("unknown shell tool".into()),
     };
     cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    Ok(cmd)
+}
+
+/// Hooks run in the current directory; the project variable keeps naming the launch directory.
+pub(crate) fn hook_command(root: &Workspace, script: &str) -> Result<Command> {
+    let mut cmd = shell_command(root, "Bash", script)?;
+    cmd.env("CLAUDE_PROJECT_DIR", root.project_variable());
     Ok(cmd)
 }
 
@@ -243,16 +135,20 @@ fn collect(slot: &mut Option<Vec<u8>>, rx: &Receiver<Result<Vec<u8>>>) -> Result
     Ok(())
 }
 
+use locate::{command, drive_path, inside, working_directory};
+pub(crate) use locate::{direct_command, resolve, root_path, Workspace};
+pub(crate) use redact::config as preview_config;
 pub(crate) use search::{is_resource_tool, lsp_paths, lsp_visible};
 
-pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>> {
-    let root = root_path(root)?;
+/// Source files of the whole workspace, named relative to its boundary.
+pub(crate) fn repo_paths(at: crate::files::At<'_>, cancel: &AtomicBool) -> Result<Vec<String>> {
+    let root = root_path(at.boundary)?;
     for dir in root.canonical.ancestors() {
         if !dir.join(".git").try_exists().map_err(io_error)? {
             continue;
         }
         // Never replace a failed Git enumeration with a traversal of ignored files.
-        let git = resolve(&root.canonical, "git")?;
+        let git = root.find("git")?;
         let mut cmd = command(&root, drive_path(&git).unwrap_or(&git))?;
         cmd.args([
             "-c",
@@ -272,7 +168,10 @@ pub(crate) fn repo_paths(root: &Path, cancel: &AtomicBool) -> Result<Vec<String>
         }
         return Ok(paths.split_terminator('\0').map(str::to_owned).collect());
     }
-    crate::files::repo_walk(&root.canonical, cancel)
+    let cwd = (at.cwd != at.boundary)
+        .then(|| at.cwd.canonicalize().map_err(io_error))
+        .transpose()?;
+    crate::files::repo_walk(&root.canonical, cwd, cancel)
 }
 
 fn one_shot(cmd: Command, input: Option<Vec<u8>>, until: Instant, cancel: &AtomicBool) -> Result<(String, String)> {
@@ -394,9 +293,12 @@ fn capture_child(
 pub(crate) mod background;
 pub(crate) mod execute;
 mod redact;
+pub(crate) mod worktree;
+pub(crate) mod worktree_hooks;
 
 mod discovery;
 pub(crate) mod frame;
+mod locate;
 mod prompts;
 mod resource_registry;
 pub(crate) mod resources;
@@ -489,6 +391,8 @@ struct Hook {
     event: String,
     matcher: Option<regex::Regex>,
     command: String,
+    http: Option<worktree_hooks::HttpHook>,
+    plugin_root: Option<String>,
     timeout: Duration,
 }
 
@@ -509,6 +413,8 @@ pub struct Extensions {
     generation: u64,
     tools: Vec<Tool>,
     hooks: Vec<Hook>,
+    worktree_callbacks: Vec<worktree_hooks::WorktreeCallback>,
+    managed_hooks_only: bool,
 }
 
 fn hook_list(config: &Value) -> Result<Vec<Hook>> {
@@ -534,18 +440,30 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
                 | "PreCompact"
                 | "PostCompact"
                 | "Stop"
+                | "WorktreeCreate"
+                | "WorktreeRemove"
         ) {
             return Err(format!(
                 "Unsupported hook event: {event}; not starting with incomplete hooks"
             ));
         }
         for group in groups.as_array().ok_or("expected hook groups array")? {
-            if group
-                .as_object()
-                .is_none_or(|fields| fields.keys().any(|key| !matches!(key.as_str(), "matcher" | "hooks")))
-            {
+            if group.as_object().is_none_or(|fields| {
+                fields
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "matcher" | "hooks" | "pluginRoot"))
+            }) {
                 return Err("Unsupported command hook group condition".into());
             }
+            let plugin_root = match group.get("pluginRoot") {
+                None => None,
+                Some(v) => Some(
+                    v.as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= INPUT && !s.contains('\0'))
+                        .ok_or("expected valid pluginRoot string")?
+                        .to_owned(),
+                ),
+            };
             let matcher = match group.get("matcher") {
                 None => "",
                 Some(m) => m.as_str().ok_or("expected matcher string")?,
@@ -572,29 +490,39 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
                         .map_err(|_| "Invalid or unsupported hook matcher")?,
                 )
             };
+            let is_worktree = matches!(event.as_str(), "WorktreeCreate" | "WorktreeRemove");
+            if is_worktree && matcher.is_some() {
+                return Err(format!("{event} hook does not support scoped matchers"));
+            }
             for hook in group
                 .get("hooks")
                 .and_then(Value::as_array)
                 .ok_or("expected nested hooks array")?
             {
                 let fields = hook.as_object().ok_or("expected command hook object")?;
-                if hook["type"] != "command"
-                    || fields
-                        .keys()
-                        .any(|k| !matches!(k.as_str(), "type" | "command" | "timeout"))
-                {
-                    return Err("only synchronous command hooks with optional timeout are supported".into());
-                }
-                let command = hook["command"]
-                    .as_str()
-                    .filter(|s| !s.is_empty() && s.len() <= INPUT && !s.contains('\0'))
-                    .ok_or("expected valid hook command string")?;
-                let seconds = match hook.get("timeout") {
-                    None => 30,
-                    Some(v) => v
-                        .as_u64()
-                        .filter(|n| (1..=60).contains(n))
-                        .ok_or("hook timeout must be 1..=60 seconds")?,
+                let (command, http, seconds) = if is_worktree && hook["type"] == "http" {
+                    let (http, seconds) = worktree_hooks::parse_http_hook(fields)?;
+                    (String::new(), Some(http), seconds)
+                } else {
+                    if hook["type"] != "command"
+                        || fields
+                            .keys()
+                            .any(|k| !matches!(k.as_str(), "type" | "command" | "timeout"))
+                    {
+                        return Err("only synchronous command hooks with optional timeout are supported".into());
+                    }
+                    let command = hook["command"]
+                        .as_str()
+                        .filter(|s| !s.is_empty() && s.len() <= INPUT && !s.contains('\0'))
+                        .ok_or("expected valid hook command string")?;
+                    let seconds = match hook.get("timeout") {
+                        None => 30,
+                        Some(v) => v
+                            .as_u64()
+                            .filter(|n| (1..=60).contains(n))
+                            .ok_or("hook timeout must be 1..=60 seconds")?,
+                    };
+                    (command.to_owned(), None, seconds)
                 };
                 if out.len() >= 32 {
                     return Err("too many command hooks".into());
@@ -602,7 +530,9 @@ fn hook_list(config: &Value) -> Result<Vec<Hook>> {
                 out.push(Hook {
                     event: event.clone(),
                     matcher: matcher.to_owned(),
-                    command: command.to_owned(),
+                    command,
+                    http,
+                    plugin_root: plugin_root.clone(),
                     timeout: Duration::from_secs(seconds),
                 });
             }
@@ -827,7 +757,7 @@ impl Extensions {
         for (hook, bash) in hooks {
             let bytes = if bash { &bash_bytes } else { &bytes };
             let until = overall.min(Instant::now() + hook.timeout);
-            let cmd = shell_command(&self.root, "Bash", &hook.command)?;
+            let cmd = hook_command(&self.root, &hook.command)?;
             let (stdout, _) =
                 one_shot(cmd, Some(bytes.clone()), until, cancel).map_err(|e| format!("{event} hook failed: {e}"))?;
             hook_decision(event, &stdout, &mut output)?;

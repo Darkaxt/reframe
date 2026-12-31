@@ -17,9 +17,12 @@ ChatGPT: reframe-agent --login-openai (browser), or CODEX_API_KEY and CODEX_ACCO
 -V, --version: Rust package and Claude compatibility revisions.
 Gemini: GEMINI_API_KEY (not Antigravity). --config enables the named file's commands.
 --models: pinned Codex catalog (JSON), not live entitlements.
-Interactive: /mcp [prepare [reconnect]|discard|status|list [SERVER]|templates [SERVER]|read SERVER URI|help], /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /exit. -p and redirected input never approve tools or expand @ mentions.
+Interactive: /mcp [prepare [reconnect]|discard|status|list [SERVER]|templates [SERVER]|read SERVER URI|help], /lsp [help], /diagnostics (also -p), /reload-plugins, /status, /models, /model [ID], /effort [LEVEL|default], /context, /usage, /skills, /commands, /search [help], /jobs [ID|stop ID], /tasks, /todos, /plan [DESCRIPTION|open|export|leave|audit-mode|audit-inputs|audit-direct], /clear, /cd [PATH], /worktree [status|enter [NAME]|keep|remove [--discard]], /ide open, /sessions [--current|--siblings|--all] [--provider NAME] [--query TEXT] [--limit N] [--offset N], /replay ID [--current|--siblings|--all], /report ID [--current|--siblings|--all] [-f|--format json|markdown], /resume ID [--current|--siblings|--all], /branch [MESSAGE_UUID], /repomap [--tokens N] [--focus PATH] [--focus-symbols NAME] [--stats|--invalidate], /export [-f text|markdown|json] FILE, /compact, /goal TEXT, /goal clear, /SKILL [args], /quit, /exit. -p and redirected input never approve tools or expand @ mentions.
+Stage commands: /stage [status] reads only the local cache, without GitHub requests or queued delivery. /stage update <JSON> requires foreground approval and a verified original writer; omit repository (it comes from the active checkout). To recover writer access, start in the original workspace and explicitly --resume the registered <profile>/agent-sessions/UUID.jsonl in an interactive console. In-console /resume, fork, import and redirected input do not acquire writer authority.
 MCP resources: /mcp prepare then @ to complete listed resources for your next message; /mcp read SERVER URI for exact or binary reads; /mcp list [SERVER] or /mcp templates [SERVER] offers to retry a failed live server before it ends and releases the servers (/mcp prepare reconnect for a full reconnect); Read with the saved mcp-result:<id> token (also after --resume).";
 mod composer;
+mod console_stage;
+mod console_worktree;
 mod interview;
 mod streamlined;
 struct Console {
@@ -28,9 +31,32 @@ struct Console {
     counts: Option<streamlined::Counts>,
     interactive: bool,
     notices: reframe_agent::JobNotice,
+    cwd: PathBuf,
+    boundary: PathBuf,
+    last_worktree_hint: Option<String>,
     /// Esc cancels an independent review only between its send and `review_finished` or the next plan view.
     reviewing: bool,
     review_cancelled: std::cell::Cell<bool>,
+}
+impl Console {
+    fn sync_session(&mut self, session: &Session) {
+        let (cwd, boundary) = session.attachment_context();
+        self.cwd = cwd;
+        self.boundary = boundary;
+        self.update_worktree_hint(&session.status());
+    }
+
+    fn update_worktree_hint(&mut self, status: &Value) {
+        let hint = console_worktree::status_hint(status);
+        if hint != self.last_worktree_hint {
+            if let Some(ref text) = hint {
+                if self.interactive {
+                    eprintln!("\n{text}");
+                }
+            }
+            self.last_worktree_hint = hint;
+        }
+    }
 }
 fn hidden_line(prompt: &str) -> Result<Value, String> {
     use windows_sys::Win32::System::Console::*;
@@ -272,6 +298,9 @@ impl Ui for Console {
             eprintln!("{line}");
             return Ok(());
         }
+        if data["kind"] == "status" {
+            self.update_worktree_hint(&data);
+        }
         if matches!(
             data["kind"].as_str(),
             Some("plan_notice" | "search" | "lsp_notice" | "lsp_diagnostics" | "lsp_result")
@@ -306,7 +335,7 @@ impl Ui for Console {
         if !self.interactive {
             return Err("Questions require a terminal".into());
         }
-        interview::questions(&view)
+        interview::questions_in(&view, &self.cwd, &self.boundary)
     }
     fn review_seat(&self) -> Result<Option<Box<dyn reframe_agent::ReviewSeat>>, String> {
         if !self.interactive {
@@ -319,7 +348,7 @@ impl Ui for Console {
             return Err("Plan review requires a terminal".into());
         }
         self.review_finished();
-        let reply = interview::plan(&view)?;
+        let reply = interview::plan_in(&view, &self.cwd, &self.boundary)?;
         self.reviewing = view["action"] == "audit-preview" && reply["outcome"] == "send";
         Ok(reply)
     }
@@ -355,8 +384,10 @@ impl Ui for Console {
             }
             eprintln!("\nTool: {name:?}\nArguments: {input}\nAllow once? Type yes to proceed:");
         }
-        let mut reply = String::new();
-        io::stdin().read_line(&mut reply).is_ok() && reply.trim() == "yes"
+        matches!(
+            console_worktree::input::read_modal_line(true),
+            Ok(console_worktree::input::ModalInput::Line(reply)) if reply.trim() == "yes"
+        )
     }
 }
 fn run() -> Result<(), String> {
@@ -387,6 +418,9 @@ fn run() -> Result<(), String> {
         if flag == "--bare" {
             bare = true;
             continue;
+        }
+        if flag == "--tmux" {
+            return Err("--tmux is not supported on native Windows".into());
         }
         if matches!(flag.as_str(), "-V" | "--version") {
             println!(
@@ -432,12 +466,16 @@ fn run() -> Result<(), String> {
         && env::var("OPENCLAUDE_STREAMLINED_OUTPUT")
             .is_ok_and(|v| matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")))
     .then(streamlined::Counts::default);
-    let ui = Console {
+    let root = env::current_dir().map_err(|e| e.to_string())?;
+    let mut ui = Console {
         interactive,
         notices,
         outcome: String::new(),
         stream,
         counts,
+        boundary: root.clone(),
+        cwd: root.clone(),
+        last_worktree_hint: None,
         reviewing: false,
         review_cancelled: std::cell::Cell::new(false),
     };
@@ -450,28 +488,31 @@ fn run() -> Result<(), String> {
     {
         return Err(HELP.into());
     }
-    let root = env::current_dir().map_err(|e| e.to_string())?;
-    let attachments = reframe_agent::Attachments::from_paths(&root, &images)?;
-    attachments.validate(&provider.name)?;
     if !images.is_empty() && prompt.as_deref().is_some_and(|s| s.trim_start().starts_with('/')) {
         return Err("Use --image with a message, not a slash command".into());
     }
+    let recovery_resume = interactive && resume.is_some() && dir.is_none() && import.is_none() && fork.is_none();
     let continuing = resume.is_some() || import.is_some() || fork.is_some();
-    let path = if let Some(path) = resume {
+    let (store_dir, path) = if let Some(path) = resume {
         if dir.is_some() || import.is_some() {
             return Err(HELP.into());
         }
-        path
+        let abs = std::path::absolute(&path).map_err(|e| e.to_string())?;
+        let parent = abs.parent().ok_or("Invalid resume transcript path")?.to_path_buf();
+        (parent, abs)
     } else {
         let folder = match dir {
-            Some(d) => d,
+            Some(d) => std::path::absolute(d).map_err(|e| e.to_string())?,
             None => {
                 PathBuf::from(env::var_os("USERPROFILE").ok_or("Missing USERPROFILE")?).join(".reframe-agent/sessions")
             }
         };
         fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
-        folder.join(format!("{}.jsonl", uuid::Uuid::new_v4()))
+        let file = folder.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        (folder, file)
     };
+    let provider_name = provider.name.clone();
+    let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
     if let (Some(source), Some((at, before))) = (fork, point) {
         reframe_agent::fork_session(&source, &path, &root, &provider.name, &at, before)?;
         eprintln!("Forked into {} (source unchanged; goals not inherited)", path.display());
@@ -480,32 +521,183 @@ fn run() -> Result<(), String> {
         reframe_agent::import_native_branch(&source, &path, &root, &provider.name, leaf)?;
         eprintln!("Imported into {} (source unchanged)", path.display());
     }
-    let mut session = Session::open(&root, &path, continuing, provider, Arc::default())?;
-    session.language_options(plugin_dirs, bare);
-    let mut lifecycle = reframe_agent::Lifecycle::new(continuing);
+    let mut session = Session::open(&root, &path, continuing, provider, Arc::clone(&cancel))?;
+    let (attach_cwd, attach_boundary) = session.attachment_context();
+    let attachments = reframe_agent::Attachments::from_paths_at(&attach_cwd, &attach_boundary, &images)?;
+    attachments.validate(&provider_name)?;
+    session.language_options(plugin_dirs.clone(), bare);
+    let lifecycle = reframe_agent::Lifecycle::new(continuing);
+    let stage = console_stage::RecoveryStage::initial(&session, &path, recovery_resume);
+    ui.sync_session(&session);
     eprintln!("Session: {}", path.display());
-    let result = run_console(&mut lifecycle, config.as_deref(), session, ui, prompt, attachments);
-    let end = lifecycle.finish(if interactive { "prompt_input_exit" } else { "other" });
-    result.and(end)
+    let mut state = ConsoleState {
+        session,
+        lifecycle,
+        stage,
+        store_dir,
+        launch_root: root,
+        transcript_path: path,
+        provider_name,
+        explicit_config: config,
+        plugin_dirs,
+        bare,
+        cancel,
+    };
+    let result = run_console(&mut state, ui, prompt, attachments);
+    let end = state.lifecycle.finish(result.as_ref().copied().unwrap_or("other"));
+    result.map(|_| ()).and(end)
 }
+
+struct ConsoleState {
+    session: Session,
+    lifecycle: reframe_agent::Lifecycle,
+    stage: console_stage::RecoveryStage,
+    store_dir: PathBuf,
+    launch_root: PathBuf,
+    transcript_path: PathBuf,
+    provider_name: String,
+    explicit_config: Option<PathBuf>,
+    plugin_dirs: Vec<PathBuf>,
+    bare: bool,
+    cancel: Arc<std::sync::atomic::AtomicBool>,
+}
+
+fn adopt_switch(
+    adopted: console_worktree::history::AdoptedSwitch,
+    state: &mut ConsoleState,
+    ui: &mut Console,
+) -> Result<(), String> {
+    state.lifecycle.cancel_console(&mut state.session, ui);
+    let mut prev = std::mem::replace(&mut state.lifecycle, adopted.lifecycle);
+    let prev_end = prev.finish("other");
+    state.session = adopted.session;
+    state.transcript_path = adopted.transcript_path;
+    state.launch_root = adopted.launch_root;
+    state.stage.switched();
+    ui.sync_session(&state.session);
+    let mut msg = adopted.message;
+    if let Err(end_err) = prev_end {
+        msg.push_str(&format!("\nWarning: previous session end failed: {end_err}"));
+    }
+    ui.local(&msg)
+}
+
+fn dispatch_local_console_command(
+    line: &str,
+    state: &mut ConsoleState,
+    ui: &mut Console,
+) -> Option<Result<(), String>> {
+    let trimmed = line.trim();
+    let (cmd, rest) = trimmed.split_once(char::is_whitespace).unwrap_or((trimmed, ""));
+    let rest = rest.trim();
+    match cmd {
+        "/stage" => state
+            .stage
+            .command(
+                &mut state.session,
+                line,
+                state.explicit_config.as_deref(),
+                &state.cancel,
+                ui,
+            )
+            .map(|result| result.and_then(|message| ui.local(&message))),
+        "/ide" => {
+            let res = console_worktree::ide::handle_ide_command(rest, &state.session, ui.interactive)
+                .and_then(|msg| ui.local(&msg));
+            Some(res)
+        }
+        "/sessions" | "/replay" | "/report" => {
+            let res = console_worktree::history::handle_readonly_history(
+                cmd,
+                rest,
+                &state.store_dir,
+                &state.launch_root,
+                &state.cancel,
+            )
+            .and_then(|msg| ui.local(&msg));
+            Some(res)
+        }
+        "/resume" => {
+            let ctx = console_worktree::history::SwitchContext {
+                store_dir: &state.store_dir,
+                current_root: &state.launch_root,
+                current_transcript: &state.transcript_path,
+                provider_name: &state.provider_name,
+                explicit_config: state.explicit_config.as_deref(),
+                plugin_dirs: &state.plugin_dirs,
+                bare: state.bare,
+                cancel: &state.cancel,
+            };
+            let res = match console_worktree::history::handle_resume(rest, &state.session, &ctx, ui) {
+                Ok(Ok(adopted)) => adopt_switch(adopted, state, ui),
+                Ok(Err(handoff_notice)) => ui.local(&handoff_notice),
+                Err(e) => Err(e),
+            };
+            Some(res)
+        }
+        "/branch" => {
+            let ctx = console_worktree::history::SwitchContext {
+                store_dir: &state.store_dir,
+                current_root: &state.launch_root,
+                current_transcript: &state.transcript_path,
+                provider_name: &state.provider_name,
+                explicit_config: state.explicit_config.as_deref(),
+                plugin_dirs: &state.plugin_dirs,
+                bare: state.bare,
+                cancel: &state.cancel,
+            };
+            let res = match console_worktree::history::handle_branch(rest, &state.session, &ctx, ui) {
+                Ok(adopted) => adopt_switch(adopted, state, ui),
+                Err(e) => Err(e),
+            };
+            Some(res)
+        }
+        _ => None,
+    }
+}
+
 fn run_console(
-    lifecycle: &mut reframe_agent::Lifecycle,
-    config: Option<&std::path::Path>,
-    mut session: Session,
+    state: &mut ConsoleState,
     mut ui: Console,
     prompt: Option<String>,
     mut images: reframe_agent::Attachments,
-) -> Result<(), String> {
+) -> Result<&'static str, String> {
+    use console_worktree::exit::ExitOutcome;
+
     let interactive = ui.interactive;
     let stream = ui.stream;
-    let submit = |lifecycle: &mut reframe_agent::Lifecycle,
-                  session: &mut Session,
-                  ui: &mut Console,
-                  images: &mut reframe_agent::Attachments,
-                  text: &str|
-     -> Result<(), String> {
+    let image_transcript = state.transcript_path.clone();
+    let image_context = state.session.attachment_context();
+    let mut submit = |text: &str, state: &mut ConsoleState, ui: &mut Console| -> Result<(), String> {
         ui.outcome.clear();
-        let result = lifecycle.console_input(session, config, text, images, ui);
+        ui.sync_session(&state.session);
+        let _interrupt = if interactive {
+            Some(composer::TurnInterrupt::enter(&state.cancel)?)
+        } else {
+            None
+        };
+        let matches_images = |state: &ConsoleState| {
+            state.transcript_path == image_transcript && state.session.attachment_context() == image_context
+        };
+        let same_context = matches_images(state);
+        let result = if let Some(local_res) = dispatch_local_console_command(text, state, ui) {
+            local_res
+        } else {
+            let mut empty = reframe_agent::Attachments::default();
+            // Launch attachments belong to their original conversation and workspace. Do not send
+            // them from another checkout, and do not throw the draft away on a transition.
+            state.lifecycle.console_input(
+                &mut state.session,
+                state.explicit_config.as_deref(),
+                text,
+                if same_context { &mut images } else { &mut empty },
+                ui,
+            )
+        };
+        ui.sync_session(&state.session);
+        if interactive && same_context && !matches_images(state) && !images.is_empty() {
+            eprintln!("\nPending image attachments are held for the original conversation and workspace.");
+        }
         if stream {
             let output = result.as_ref().err().unwrap_or(&ui.outcome);
             writeln!(
@@ -518,37 +710,63 @@ fn run_console(
         result
     };
     if let Some(text) = prompt {
-        submit(lifecycle, &mut session, &mut ui, &mut images, &text)?;
+        submit(&text, state, &mut ui)?;
         if !stream {
             println!();
         }
-        return Ok(());
+        return Ok("other");
     }
+    let mut idle_exit = console_worktree::input::IdleExitTracker::default();
     loop {
         let line = if interactive {
             eprintln!();
-            match composer::read_line(&mut session)? {
-                composer::ReadOutcome::Line(line) => line,
+            match composer::read_line(&mut state.session)? {
+                composer::ReadOutcome::Line(line) => {
+                    idle_exit.reset();
+                    line
+                }
                 composer::ReadOutcome::Cancelled => {
-                    let _ = lifecycle.cancel_console(&mut session, &mut ui);
+                    idle_exit.reset();
+                    state.lifecycle.cancel_console(&mut state.session, &mut ui);
                     continue;
                 }
-                composer::ReadOutcome::Eof => break,
+                composer::ReadOutcome::IdleInterrupt => {
+                    state.lifecycle.cancel_console(&mut state.session, &mut ui);
+                    if !idle_exit.record_press(std::time::Instant::now()) {
+                        eprintln!("Press Ctrl+C or Ctrl+D again to exit.");
+                        continue;
+                    }
+                    "/exit".into()
+                }
+                composer::ReadOutcome::Eof => return Ok("other"),
             }
         } else {
             let mut line = String::new();
             if io::stdin().read_line(&mut line).map_err(|e| e.to_string())? == 0 {
-                break;
+                return Ok("other");
             }
             line
         };
-        if line.trim() == "/exit" {
-            break;
-        }
         if line.trim().is_empty() {
             continue;
         }
-        if let Err(e) = submit(lifecycle, &mut session, &mut ui, &mut images, line.trim_end()) {
+        if console_worktree::is_exit_command(line.trim()) {
+            if !interactive {
+                return Ok("other");
+            }
+            let _interrupt = composer::TurnInterrupt::enter(&state.cancel)?;
+            match console_worktree::exit::handle_interactive_exit(
+                &mut state.lifecycle,
+                &mut state.session,
+                state.explicit_config.as_deref(),
+                &mut ui,
+            ) {
+                ExitOutcome::Close => return Ok("prompt_input_exit"),
+                ExitOutcome::ClosePreserve => return Ok("other"),
+                ExitOutcome::Stay => continue,
+            }
+        }
+        if let Err(e) = submit(line.trim_end(), state, &mut ui) {
             if !interactive {
                 return Err(e);
             }
@@ -558,7 +776,6 @@ fn run_console(
             println!();
         }
     }
-    Ok(())
 }
 fn main() {
     reframe_agent::preview_worker();

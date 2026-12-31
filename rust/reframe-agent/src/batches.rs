@@ -78,6 +78,7 @@ impl Session {
         let mut reserved = calls.iter().filter(|c| c["name"] == "LSP").count() * 65536;
         self.interview_boundary = false;
         let initial_mode = self.history.plan.active;
+        let mut worktree_boundary = false;
         for call in calls {
             let name = permissions::canonical_name(call["name"].as_str().ok_or("Missing tool name")?);
             let interactive = matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode");
@@ -85,7 +86,10 @@ impl Session {
             // A server's own error is a result with content, unlike a call that has none.
             let mut reported = false;
             // An interview ends this batch. Later LSP calls can only emit short refusals.
-            let result = if self.history.plan.active != initial_mode || self.interview_boundary {
+            let result = if worktree_boundary {
+                // The rest was written for one directory; after a refusal as well as a move it could hit the other.
+                Err("Not run: a worktree call ended this batch. Review its result and the current directory, then request further actions".into())
+            } else if self.history.plan.active != initial_mode || self.interview_boundary {
                 Err("Review the interaction result before requesting further actions".into())
             } else if self.history.plan.more_questions && name != "AskUserQuestion" {
                 Err("Ask the requested follow-up questions before doing work".into())
@@ -107,6 +111,7 @@ impl Session {
             } else {
                 Err("Unknown tool".into())
             };
+            worktree_boundary |= workspace_transition::is_worktree(name);
             if let (true, Err(reason)) = (external, &result) {
                 ui.status(json!({"kind":"resource_result","tool_use_id":call["id"],"tool":name,
                     "text":reason,"is_error":true}))?;

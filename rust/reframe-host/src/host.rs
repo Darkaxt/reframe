@@ -114,6 +114,7 @@ pub enum Input {
     Agent(crate::agent::Event),
     Hook(HookMessage),
     Tick,
+    AgentStageBound(crate::agent::StageBound),
     /// A service request's work finished (see transcripts.rs).
     SvcDone {
         conn: u64,
@@ -319,12 +320,13 @@ impl Host {
     }
 
     pub fn new(config: Config, files: Files, inputs: UnboundedSender<Input>) -> Self {
+        let agents = crate::agent::Agents::new(files.profile_dir());
         Self {
             config,
             files,
             inputs,
             sessions: Vec::new(),
-            agents: Default::default(),
+            agents,
             views: BTreeMap::new(),
             connections: HashMap::new(),
             client: None,
@@ -387,6 +389,14 @@ impl Host {
             }
             Input::Hook(message) => self.hook(message),
             Input::Tick => return self.tick(Instant::now()),
+            Input::AgentStageBound(bound) => {
+                let (conn, id) = (bound.conn, bound.answer_id.clone());
+                let outcome = self
+                    .agents
+                    .stage_bound(bound)
+                    .map_err(|message| SvcError { code: "agent", message });
+                self.svc_answer(conn, id, outcome);
+            }
             Input::SvcDone { conn, id, outcome } => self.svc_answer(conn, id, outcome),
             Input::Watch(event) => self.watched(event),
             Input::FlushChanges => self.flush_changes(),
@@ -680,14 +690,30 @@ impl Host {
             };
             return self.svc_answer(conn, id, Err(error));
         }
+        if service == "agent" && method == "bindStage" {
+            if let Err(message) = self.agents.bind_stage(conn, id.clone(), params, self.inputs.clone()) {
+                self.svc_answer(conn, id, Err(SvcError { code: "agent", message }));
+            }
+            return;
+        }
         if service == "agent" && matches!(method, "fork" | "jobs") {
+            let fork_profile = if method == "fork" {
+                match self.agents.validate_supplied_profile(params, true) {
+                    Ok(profile) => Some(profile),
+                    Err(message) => {
+                        return self.svc_answer(conn, id, Err(SvcError { code: "agent", message }));
+                    }
+                }
+            } else {
+                None
+            };
             let jobs = (method == "jobs").then(|| self.agents.job_control(conn, params));
             let inputs = self.inputs.clone();
             let params = params.clone();
             let answer_id = id.clone();
             if let Err(e) = std::thread::Builder::new().name("agent-control".into()).spawn(move || {
                 let outcome = match jobs {
-                    None => crate::agent::fork(&params),
+                    None => crate::agent::fork(&params, fork_profile.as_deref().unwrap()),
                     Some(owner) => owner
                         .and_then(|j| j.control(params["args"].as_str().ok_or("Expected job arguments")?))
                         .map(Value::String),

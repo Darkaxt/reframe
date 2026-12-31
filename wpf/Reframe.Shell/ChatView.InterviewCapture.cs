@@ -135,6 +135,7 @@ sealed partial class ChatView
         foreach (var command in new[]
         {
             "/plan", "/plan open", "/plan describe work", "/plan leave", "/clear",
+            "/worktree", "/worktree enter feat", "/worktree keep", "/worktree remove", "/cd src",
             "/status", "/model", "/effort", "/context", "/skills", "/commands",
             "/models", "/tasks", "/todos", "/usage", "/compact", "/repomap", "/export log.md", "/goal clear", "/goal work",
         })
@@ -145,7 +146,11 @@ sealed partial class ChatView
             Sent(command, 0, fast); // completion beat the acknowledgement
             Expect(null);
         }
-        foreach (var control in new[] { "/jobs", "/model example", "/effort high" })
+        foreach (var control in new[]
+        {
+            "/jobs", "/model example", "/effort high", "/ide open", "/sessions",
+            "/replay 00000000-0000-0000-0000-000000000001", "/report 00000000-0000-0000-0000-000000000001", "/exit", "/quit",
+        })
         {
             Sent(control, 0, new AgentSubmission()); // handled without agent.submit
             Expect(null);
@@ -204,6 +209,7 @@ sealed partial class ChatView
             !new TextRange(code.Document.ContentStart, code.Document.ContentEnd).Text.Contains(wide, StringComparison.Ordinal))
             throw new InvalidOperationException("Wide draft or fenced option lost its end.");
         DiagCapture.Save(popup, frame, dir, "agent-interview-wide");
+        WorktreeCapture.Run(dir);
     }
 }
 

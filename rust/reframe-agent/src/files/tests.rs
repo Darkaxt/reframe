@@ -336,10 +336,7 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
     fs::write(&path, "was changed").unwrap();
     assert!(files.run(root, "Write", &write).is_err());
     assert!(files.run(root, "Edit", &edit).is_err());
-    let workspace = Workspace {
-        supplied: root,
-        canonical: fs::canonicalize(root).unwrap(),
-    };
+    let workspace = Workspace::new(root).unwrap();
     let canonical_path = workspace.resolve(Path::new("a"), false).unwrap();
     let cancel = AtomicBool::new(false);
     assert!(replace(&workspace, &canonical_path, "new", None, &cancel).is_err());
@@ -349,7 +346,7 @@ fn mutation_requires_fresh_read_and_new_write_cannot_clobber() {
         replace(&workspace, &canonical_path, "new", Some(b"was changed"), &cancel).unwrap_err(),
         "Cancelled"
     );
-    assert_eq!(repo_walk(root, &cancel).unwrap_err(), "Cancelled");
+    assert_eq!(repo_walk(root, None, &cancel).unwrap_err(), "Cancelled");
     assert_eq!(
         search(&workspace, "Grep", &json!({"pattern":"was"}), &cancel).unwrap_err(),
         "Cancelled"

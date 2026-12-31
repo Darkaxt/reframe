@@ -38,7 +38,7 @@ pub(crate) fn lsp_visible(root: &Path, candidates: &HashSet<String>, cancel: &At
 }
 fn list(root: &Path, paths: &[&str], untracked: bool, cancel: &AtomicBool, until: Instant) -> Result<Vec<String>> {
     let root = root_path(root)?;
-    let git = resolve(&root.canonical, "git")?;
+    let git = root.find("git")?;
     let mut cmd = command(&root, drive_path(&git).unwrap_or(&git))?;
     cmd.args(["-c", "core.fsmonitor=false", "--literal-pathspecs", "ls-files", "-z"]);
     if untracked {
@@ -203,6 +203,10 @@ impl Extensions {
                 deferred.push("EnterPlanMode (design an approach before coding)");
             } else if name == "ExitPlanMode" {
                 deferred.push("ExitPlanMode (present a saved plan for approval)");
+            } else if name == "EnterWorktree" {
+                deferred.push("EnterWorktree (create an isolated git worktree and switch into it)");
+            } else if name == "ExitWorktree" {
+                deferred.push("ExitWorktree (exit a worktree session and return to the original directory)");
             } else if name == "LSP" {
                 deferred.push("LSP (code definitions, references, symbols and hover)");
             } else if name == "WebSearch" {

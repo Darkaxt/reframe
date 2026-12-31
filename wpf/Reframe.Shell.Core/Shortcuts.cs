@@ -28,7 +28,7 @@ public static class Shortcuts
     static readonly Dictionary<string, string> Letters = new()
     {
         ["KeyT"] = "newSession", ["KeyN"] = "newWindow", ["KeyM"] = "toggleCollapse", ["KeyL"] = "toggleSidebar",
-        ["Space"] = "nextWaiting", ["KeyF"] = "find", ["KeyZ"] = "zoom", ["KeyG"] = "toggleViewMode",
+        ["Space"] = "nextWaiting", ["KeyF"] = "find", ["KeyZ"] = "zoom", ["KeyG"] = "toggleViewMode", ["KeyW"] = "closeSession",
     };
     // By character, not key: they sit elsewhere on other layouts (+ has a key of its own on a German keyboard).
     static readonly Dictionary<string, TextSizeChange> TextSizes = new()

@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 use crate::tasks::Tasks;
 
 mod admission;
+mod stage_receipt;
 pub(crate) use admission::{admit_plan, PlanSeat};
+pub(crate) use stage_receipt::stage_verdict;
 
 /// Owner rule: under 25% weekly left a seat waits for its reset; a current short window under 10% blocks it too. Not
 /// while the provider reports rate-limit reset credits (`resetCredits`, Codex only): the owner can reset the limits
@@ -193,21 +195,37 @@ fn profile(tasks: &Tasks) -> PathBuf {
     tasks.dir.parent().unwrap_or(&tasks.dir).to_path_buf()
 }
 
-fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
+fn read_roster(dir: &Path) -> Result<Value, String> {
     let file = dir.join("threads.json");
     let text = std::fs::read_to_string(&file)
         .map_err(|e| format!("Reframe's thread list {} could not be read ({e}).", file.display()))?;
-    let data: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON ({e}).", file.display()))?;
-    let items = if data.get("threads").is_some() {
-        &data["threads"]
-    } else {
-        &data
-    };
-    Ok(match items {
-        Value::Array(list) => list.clone(),
-        Value::Object(map) => map.values().cloned().collect(),
-        _ => Vec::new(),
-    })
+    let mut data: Value = serde_json::from_str(&text).map_err(|e| format!("{} is not JSON ({e}).", file.display()))?;
+    if let Some(items) = data.get_mut("threads") {
+        return Ok(items.take());
+    }
+    Ok(data)
+}
+
+fn threads_from_roster(items: Value) -> Option<Vec<Value>> {
+    match items {
+        Value::Array(list) => Some(list),
+        Value::Object(map) => Some(map.into_iter().map(|(_, item)| item).collect()),
+        _ => None,
+    }
+}
+
+fn read_threads(dir: &Path) -> Result<Vec<Value>, String> {
+    Ok(threads_from_roster(read_roster(dir)?).unwrap_or_default())
+}
+
+/// Stage reclamation must distinguish unavailable data from an empty roster.
+pub(crate) fn stage_threads(dir: &Path) -> Result<Vec<Value>, String> {
+    let list =
+        threads_from_roster(read_roster(dir)?).ok_or("Reframe's thread list is neither an array nor an object.")?;
+    if list.iter().any(|thread| field(thread, "id").is_empty()) {
+        return Err("Reframe's thread list contains an entry without a thread ID.".into());
+    }
+    Ok(list)
 }
 
 fn field<'a>(thread: &'a Value, key: &str) -> &'a str {
@@ -303,20 +321,19 @@ pub fn note_verdict(tasks: &Tasks, message: &str, now_ms: i64) -> Option<String>
         }
     };
     let dir = profile(tasks);
-    let Some(me) = read_threads(&dir)
-        .ok()
-        .and_then(|threads| threads.into_iter().find(|t| field(t, "id") == tasks.session_id))
-    else {
+    let threads = read_threads(&dir).unwrap_or_default();
+    let Some(me) = threads.iter().find(|t| field(t, "id") == tasks.session_id) else {
         return Some(
             " Your verdict was not recorded: Reframe's thread list does not show this thread yet. Send it again in a \
              minute."
                 .into(),
         );
     };
+    let seat = stage_receipt::seat_at_recording(&threads, &ledger_entries(&dir), &request, me);
     let entry = json!({
         "kind": "verdict", "at": now_ms, "request": request, "verdict": verdict, "head": head,
-        "auditor": tasks.session_id, "auditorName": field(&me, "name"), "auditorProvider": field(&me, "provider"),
-        "auditorOpenedBy": field(&me, "openedBy"),
+        "auditor": tasks.session_id, "auditorName": field(me, "name"), "auditorProvider": field(me, "provider"),
+        "auditorOpenedBy": field(me, "openedBy"), "seat": seat,
     });
     Some(match append(&dir, &entry) {
         Ok(()) => format!(" Reframe recorded your {verdict} at {head} for {request}."),
@@ -506,6 +523,34 @@ pub fn request(
     post: &mut dyn FnMut(&[u8]) -> bool,
     now_ms: i64,
 ) -> Result<String, String> {
+    request_with_context(tasks, arguments, openai_models, quota, post, now_ms, checkout_context)
+}
+
+fn checkout_context(repo: &str, base: &str, head: &str) -> String {
+    let issues = match open_issues(repo) {
+        Ok(lines) => format!("\n\n{lines}"),
+        Err(why) => format!("\n\nOpen audit issues: not read ({why}); recheck the open `audit` issues yourself."),
+    };
+    // The size ratchet (auditor skill), measured through git so the brief carries it ready.
+    let sizes = match crate::size_report::report(Path::new(repo), Some(base), head) {
+        Ok(report) => format!("\n\n{report}"),
+        Err(why) => {
+            format!("\n\nSize report: not run ({why}); follow the auditor skill's \"Size ratchet\" git steps yourself.")
+        }
+    };
+    format!("{issues}{sizes}")
+}
+
+/// The optional read-only enrichment is behind a seam so fixtures never contact live GitHub.
+pub(crate) fn request_with_context(
+    tasks: &Tasks,
+    arguments: &Value,
+    openai_models: Option<&[String]>,
+    quota: &mut dyn FnMut() -> Result<Value, String>,
+    post: &mut dyn FnMut(&[u8]) -> bool,
+    now_ms: i64,
+    checkout_context: impl FnOnce(&str, &str, &str) -> String,
+) -> Result<String, String> {
     let text = |key: &str| {
         arguments
             .get(key)
@@ -531,9 +576,16 @@ pub fn request(
     let past = history(&entries, project, &tasks.session_id);
     if arguments.get("status").and_then(Value::as_bool) == Some(true) {
         let last = past.last();
+        let request = last.map(|(entry, _)| {
+            let mut entry = entry.clone();
+            if let Some(fields) = entry.as_object_mut() {
+                fields.remove("checkout_location");
+            }
+            entry
+        });
         return Ok(json!({
             "project": project,
-            "request": last.map(|(r, _)| r),
+            "request": request,
             "verdict": last.and_then(|(_, v)| v.as_ref()),
             "lastAuthorized": last_authorized(&past),
         })
@@ -586,10 +638,13 @@ pub fn request(
         })
         .collect::<Vec<_>>()
         .join(", ");
+    let checkout = text("repo_dir");
+    let checkout_location = checkout.and_then(|folder| reframe_stage::checkout::Location::observe(Path::new(folder)));
     let record = |decision: &str, seat: Option<&Seat>, auditor: Option<&Value>| {
         let entry = json!({
             "kind": "request", "id": id, "at": now_ms, "manager": tasks.session_id, "managerName": field(me, "name"),
-            "project": project, "head": head, "base": base, "decision": decision,
+            "project": project, "head": head, "base": base, "decision": decision, "checkout": checkout,
+            "checkout_location": checkout_location,
             "auditor": auditor.map(|a| field(a, "name")), "auditorId": auditor.map(|a| field(a, "id")),
             "provider": seat.map(|s| s.provider), "model": seat.map(|s| s.model),
         });
@@ -690,29 +745,13 @@ pub fn request(
             }
         }
     }
-    let issues = match text("repo_dir") {
-        Some(repo) => match open_issues(repo) {
-            Ok(lines) => format!("\n\n{lines}"),
-            Err(why) => format!("\n\nOpen audit issues: not read ({why}); recheck the open `audit` issues yourself."),
-        },
-        None => String::new(),
-    };
-    // The size ratchet (auditor skill), measured at base and head through git, so the brief carries it ready.
-    let sizes = match text("repo_dir") {
-        Some(repo) => match crate::size_report::report(Path::new(repo), Some(base.as_str()), head) {
-            Ok(report) => format!("\n\n{report}"),
-            Err(why) => format!(
-                "\n\nSize report: not run ({why}); follow the auditor skill's \"Size ratchet\" git steps yourself."
-            ),
-        },
-        None => String::new(),
-    };
+    let context = checkout.map_or_else(String::new, |repo| checkout_context(repo, &base, head));
     let ask = format!(
         "\n\nThis audit's request id is {id}. Start the first line of each verdict you send me with message_thread \
          (follow-up rounds too) with `VERDICT: AUTHORIZE at <commit> for {id}` or `VERDICT: BLOCK at <commit> for {id}`, \
          naming the exact commit you reviewed: Reframe records it."
     );
-    let mut body = format!("{brief}{issues}{sizes}{ask}");
+    let mut body = format!("{brief}{context}{ask}");
     if body.chars().count() > MAX_BRIEF {
         let folder = dir.join("audits");
         let file = folder.join(format!("{id}.md"));

@@ -230,13 +230,14 @@ fn viewport_and_clipping_respect_narrow_console_and_wide_chars() {
 }
 
 #[test]
-fn ctrl_c_cancels_and_ctrl_d_or_z_on_empty_exits() {
+fn ctrl_c_cancels_draft_and_idle_keys_distinguish_shortcuts_from_eof() {
     let mut editor = Editor::default();
     let mut none = |_: &str| json!({"kind":"mcp_prepared","state":"none","items":[]});
     type_str(&mut editor, "draft", &mut none);
     assert_eq!(editor.handle_key(Key::CtrlC, &mut none), Action::Cancel);
     assert!(editor.buf.is_empty());
-    assert_eq!(editor.handle_key(Key::CtrlD, &mut none), Action::Eof);
+    assert_eq!(editor.handle_key(Key::CtrlC, &mut none), Action::IdleInterrupt);
+    assert_eq!(editor.handle_key(Key::CtrlD, &mut none), Action::IdleInterrupt);
     assert_eq!(editor.handle_key(Key::CtrlZ, &mut none), Action::Eof);
 }
 

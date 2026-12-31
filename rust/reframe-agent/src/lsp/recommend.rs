@@ -56,10 +56,10 @@ const IGNORED_DIRECTORIES: &[&str] = &[
 ];
 
 /// Extensions to look up, with their dot. Never `Ok` and empty: `Err` is the text to show.
-pub(super) fn scope(root: &Path, arg: &str, cancel: &AtomicBool) -> Result<Vec<String>, String> {
+pub(super) fn scope(at: files::At<'_>, arg: &str, cancel: &AtomicBool) -> Result<Vec<String>, String> {
     let arg = arg.trim();
     if arg.is_empty() {
-        let found = discover(root, "", cancel)?;
+        let found = discover(at, "", cancel)?;
         return if found.is_empty() {
             Err("No file extensions found in this workspace.".into())
         } else {
@@ -73,9 +73,9 @@ pub(super) fn scope(root: &Path, arg: &str, cancel: &AtomicBool) -> Result<Vec<S
     if let Some(ext) = extension(arg) {
         return Ok(vec![ext]);
     }
-    let reason = match relative(root, arg) {
+    let reason = match relative(at, arg) {
         Ok(path) => {
-            let found = discover(root, &path, cancel)?;
+            let found = discover(at, &path, cancel)?;
             if !found.is_empty() {
                 return Ok(found);
             }
@@ -114,9 +114,9 @@ fn extension(path: &str) -> Option<String> {
 }
 
 /// Validated, slash-separated path under the workspace; empty for its root.
-fn relative(root: &Path, raw: &str) -> Result<String, String> {
-    let base = files::existing(root, Path::new(""))?;
-    let path = document::resolve(root, raw)?;
+fn relative(at: files::At<'_>, raw: &str) -> Result<String, String> {
+    let base = files::existing(at.boundary, Path::new(""))?;
+    let path = document::resolve(at.boundary, &document::locate(at, raw)?)?;
     let path = path.strip_prefix(&base).map_err(|_| "Path is outside the workspace")?;
     Ok(path.to_str().ok_or("Non-Unicode path")?.replace('\\', "/"))
 }
@@ -128,23 +128,26 @@ fn checkpoint(cancel: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
-fn discover(root: &Path, scope: &str, cancel: &AtomicBool) -> Result<Vec<String>, String> {
+fn discover(at: files::At<'_>, scope: &str, cancel: &AtomicBool) -> Result<Vec<String>, String> {
     checkpoint(cancel)?;
     // As in the pin, a failed listing and one without usable extensions both fall back.
-    if let Ok(paths) = process::lsp_paths(root, scope, cancel) {
+    if let Ok(paths) = process::lsp_paths(at.boundary, scope, cancel) {
         let found = rank(paths.iter().map(String::as_str));
         if !found.is_empty() {
             return Ok(found);
         }
     }
     checkpoint(cancel)?;
-    let start = files::existing(root, Path::new(scope))?;
+    let start = files::existing(at.boundary, Path::new(scope))?;
     let mut names = Vec::new();
     if start.is_file() {
         names.extend(start.file_name().map(|n| n.to_string_lossy().into_owned()));
     } else if start.is_dir() {
         let mut budget = MAX_ENTRIES;
-        walk(&start, 0, &mut names, &mut budget, cancel)?;
+        let cwd = (at.cwd != at.boundary)
+            .then(|| files::existing(at.cwd, Path::new("")))
+            .transpose()?;
+        walk(&start, cwd.as_deref(), 0, &mut names, &mut budget, cancel)?;
     }
     Ok(rank(names.iter().map(String::as_str)))
 }
@@ -175,6 +178,8 @@ fn reparse(meta: &Metadata) -> bool {
 
 fn walk(
     directory: &Path,
+    // Set below the workspace: checkouts beside it are skipped.
+    cwd: Option<&Path>,
     depth: usize,
     names: &mut Vec<String>,
     budget: &mut usize,
@@ -211,7 +216,10 @@ fn walk(
         if meta.is_file() {
             names.push(name);
         } else if meta.is_dir() && !IGNORED_DIRECTORIES.iter().any(|d| name.eq_ignore_ascii_case(d)) {
-            walk(&entry.path(), depth + 1, names, budget, cancel)?;
+            let path = entry.path();
+            if !cwd.is_some_and(|cwd| files::beside(cwd, &path)) {
+                walk(&path, cwd, depth + 1, names, budget, cancel)?;
+            }
         }
     }
     Ok(())
@@ -457,7 +465,7 @@ mod tests {
             fs::write(path, "").unwrap();
         }
         let live = AtomicBool::new(false);
-        let run = |arg: &str| scope(root, arg, &live);
+        let run = |arg: &str| scope(files::At::root(root), arg, &live);
         assert_eq!(run("").unwrap(), [".ts", ".css", ".go"]);
         assert_eq!(run(" . ").unwrap(), [".ts", ".css", ".go"]);
         assert_eq!(run("src").unwrap(), [".ts", ".css"]);
@@ -470,8 +478,22 @@ mod tests {
         for bad in ["..", "src/../..", r"\\server\share", "//server/share", r"C:\", "src:x"] {
             assert!(run(bad).is_err(), "{bad}");
         }
+        let cwd = root.join("src");
+        fs::create_dir_all(root.join("clone/.git")).unwrap();
+        fs::write(root.join("clone/x.zig"), "").unwrap();
+        fs::write(root.join("other.kt"), "").unwrap();
+        let at = files::At {
+            cwd: &cwd,
+            boundary: root,
+        };
+        let below = |arg: &str| scope(at, arg, &live);
+        assert_eq!(below("").unwrap(), [".ts", ".css", ".go", ".kt"]);
+        assert_eq!(below(".").unwrap(), [".ts", ".css"]);
+        // One level nearer, so the bounded walk also gets to the last file.
+        assert_eq!(below("../0").unwrap(), [".go", ".rb"]);
+        assert!(below("../clone").is_err() && below("../..").is_err());
         // Cancellation must not turn into the bare-extension fallback.
-        assert!(scope(root, "src", &AtomicBool::new(true)).is_err());
+        assert!(scope(files::At::root(root), "src", &AtomicBool::new(true)).is_err());
     }
 
     #[test]

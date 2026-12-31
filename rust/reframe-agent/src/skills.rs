@@ -167,6 +167,33 @@ fn contained(path: &Path, base: &Path) -> Result<PathBuf, String> {
     Ok(resolved)
 }
 
+/// Main checkout of a linked Git worktree. Both directions of Git's own link must agree.
+pub(crate) fn main_checkout(root: &Path) -> Option<PathBuf> {
+    let read = |path: &Path| {
+        let mut text = String::new();
+        File::open(path).ok()?.take(4097).read_to_string(&mut text).ok()?;
+        (text.len() <= 4096).then(|| text.trim().to_owned())
+    };
+    let resolve = |base: &Path, raw: &str| base.join(raw).canonicalize().ok();
+    let pointer = root.join(".git");
+    if !metadata(&pointer).ok()??.is_file() {
+        return None;
+    }
+    let admin = resolve(root, read(&pointer)?.strip_prefix("gitdir:")?.trim())?;
+    let common = resolve(&admin, &read(&admin.join("commondir"))?)?;
+    let back = resolve(&admin, &read(&admin.join("gitdir"))?)?;
+    let linked = admin.parent() == Some(common.join("worktrees").as_path()) && back == pointer.canonicalize().ok()?;
+    (linked && common.file_name()? == ".git").then(|| common.parent().map(Path::to_owned))?
+}
+
+/// OpenClaude markdownConfigLoader.ts: a sparse worktree without a subdirectory uses the main
+/// checkout's copy. One that is present, even empty or unreadable, stands alone.
+fn has_subdirectory(root: &Path, sub: &str) -> bool {
+    [".openclaude", ".claude"].iter().any(
+        |config| !matches!(root.join(config).join(sub).symlink_metadata(), Err(e) if e.kind() == ErrorKind::NotFound),
+    )
+}
+
 fn discover(root: &Path, home: &Path) -> Result<BTreeMap<String, Entry>, String> {
     let root = root
         .canonicalize()
@@ -176,6 +203,7 @@ fn discover(root: &Path, home: &Path) -> Result<BTreeMap<String, Entry>, String>
         Err(err) if err.kind() == ErrorKind::NotFound => None,
         Err(err) => return Err(format!("cannot resolve user command root: {err}")),
     };
+    let main = main_checkout(&root);
     let mut entries = BTreeMap::new();
     let mut remaining = MAX_ENTRIES;
     for (sub, skill) in [("skills", true), ("commands", false)] {
@@ -184,10 +212,11 @@ fn discover(root: &Path, home: &Path) -> Result<BTreeMap<String, Entry>, String>
                 scan_root(home, sub, skill, &mut remaining, &mut entries)?;
             }
         }
+        let project = main.as_ref().filter(|_| !has_subdirectory(&root, sub)).unwrap_or(&root);
         for config in [".openclaude", ".claude"] {
-            let path = root.join(config);
+            let path = project.join(config);
             if metadata(&path)?.is_some_and(|meta| meta.is_dir()) {
-                scan_root(&contained(&path, &root)?, sub, skill, &mut remaining, &mut entries)?;
+                scan_root(&contained(&path, project)?, sub, skill, &mut remaining, &mut entries)?;
             }
         }
         if skill {
@@ -590,6 +619,43 @@ mod tests {
         fs::write(&path, "---\nuser-invocable: false\n---\n$0").unwrap();
         assert!(expand(root, &home, "/demo hello").is_err());
         assert!(invoke(root, &home, &input).unwrap().ends_with("hello"));
+    }
+
+    #[test]
+    fn a_linked_worktree_borrows_only_missing_subdirectories() {
+        let dir = tempfile::tempdir().unwrap();
+        let (main, tree, home) = (
+            dir.path().join("main"),
+            dir.path().join("tree"),
+            dir.path().join("user"),
+        );
+        let admin = main.join(".git/worktrees/tree");
+        for path in [
+            &admin,
+            &tree,
+            &main.join(".openclaude/skills/shared"),
+            &main.join(".openclaude/commands"),
+        ] {
+            fs::create_dir_all(path).unwrap();
+        }
+        fs::write(main.join(".openclaude/skills/shared/SKILL.md"), "from main").unwrap();
+        fs::write(main.join(".openclaude/commands/hello.md"), "from main").unwrap();
+        fs::write(tree.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+        fs::write(admin.join("commondir"), "../..\n").unwrap();
+        fs::write(admin.join("gitdir"), format!("{}\n", tree.join(".git").display())).unwrap();
+
+        // Present but empty: no holes filled. The other subdirectory is still borrowed.
+        fs::create_dir_all(tree.join(".claude/commands")).unwrap();
+        let found = discover(&tree, &home).unwrap();
+        assert!(found.contains_key("shared"));
+        assert!(!found.contains_key("hello"));
+        fs::create_dir_all(tree.join(".openclaude/skills")).unwrap();
+        assert!(discover(&tree, &home).unwrap().is_empty());
+
+        // A pointer that Git does not confirm from the other side borrows nothing.
+        fs::remove_dir(tree.join(".openclaude/skills")).unwrap();
+        fs::write(admin.join("gitdir"), main.join("elsewhere").to_str().unwrap()).unwrap();
+        assert!(discover(&tree, &home).unwrap().is_empty());
     }
 
     #[test]

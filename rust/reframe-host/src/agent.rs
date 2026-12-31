@@ -1,7 +1,19 @@
 //! In-process turns for the authenticated primary. Idle agents keep no runtime or transcript copy.
+mod history;
+mod stage_binding;
+mod stage_command;
+mod stage_release;
+mod switch;
+#[cfg(test)]
+mod tests;
+
 use crate::{host::Input, tasks::Tasks, threads};
-use reframe_agent::{Provider, Session, Ui};
+#[cfg(test)]
+use reframe_agent::Session;
+use reframe_agent::{Provider, Ui};
 use serde_json::{json, Value};
+pub use stage_binding::StageBound;
+use stage_binding::{Place, StageCandidate};
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -15,9 +27,11 @@ use tokio::sync::mpsc::UnboundedSender;
 
 #[derive(Default)]
 pub struct Agents {
+    trusted_profile: Option<PathBuf>,
     turns: HashMap<String, Turn>,
     sessions: HashMap<String, OpenSession>,
     closing: Vec<std::thread::JoinHandle<()>>,
+    stage_release: Arc<stage_release::Release>,
     #[cfg(test)]
     config_override: Option<PathBuf>,
 }
@@ -30,40 +44,14 @@ struct OpenSession {
     jobs: reframe_agent::Jobs,
     generation: Arc<AtomicBool>,
     prepared: bool,
+    stage_candidate: Option<StageCandidate>,
+    stage: Option<Arc<stage_release::Owner>>,
+    stage_binding: bool,
     /// `discardResources` during the running turn. Each turn has its own.
     discard: Arc<AtomicBool>,
 }
 const DISCARDED: &str = "The MCP preparation was released because the model, effort or settings changed.";
 
-/// The files of one conversation, as every request names them.
-struct Place {
-    path: PathBuf,
-    root: PathBuf,
-    profile: PathBuf,
-}
-impl Place {
-    fn of(id: &str, p: &Value) -> Result<Self, String> {
-        let string = |key: &str| {
-            p[key]
-                .as_str()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| format!("Missing {key}"))
-        };
-        let conversation = string("conversation")?;
-        for value in [id, conversation] {
-            if value.len() != 36 || !value.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
-                return Err("Invalid session identifier".into());
-            }
-        }
-        let root = PathBuf::from(string("cwd")?);
-        let profile = PathBuf::from(string("profile")?);
-        if !profile.is_absolute() {
-            return Err("Expected an absolute profile".into());
-        }
-        let path = profile.join("agent-sessions").join(format!("{conversation}.jsonl"));
-        Ok(Self { path, root, profile })
-    }
-}
 impl Drop for Agents {
     fn drop(&mut self) {
         self.clear();
@@ -133,32 +121,66 @@ impl Drop for Turn {
         }
     }
 }
-#[derive(Clone)]
 pub struct Event {
     turn: Arc<AtomicBool>,
     conn: u64,
     id: String,
     instance: u64,
     data: Value,
+    adopt: Option<AdoptedSession>,
 }
-pub fn fork(p: &Value) -> Result<Value, String> {
+struct AdoptedSession {
+    prior_generation: Arc<AtomicBool>,
+    session: OpenSession,
+    confirm: mpsc::SyncSender<bool>,
+}
+pub(super) fn checked_store_dir(profile: &std::path::Path) -> Result<PathBuf, String> {
+    #[cfg(windows)]
+    use std::os::windows::fs::MetadataExt;
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+    let store = profile.join("agent-sessions");
+    match std::fs::symlink_metadata(&store) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("Session store must not be a symlink or reparse point".into());
+            }
+            #[cfg(windows)]
+            if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                return Err("Session store must not be a symlink or reparse point".into());
+            }
+            let canonical = std::fs::canonicalize(&store)
+                .ok()
+                .filter(|dir| dir.is_dir())
+                .ok_or("Invalid or unavailable session store")?;
+            if canonical != store {
+                return Err("Session store is redirected from the host launch profile".into());
+            }
+            Ok(canonical)
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(store),
+        Err(_) => Err("Invalid or unavailable session store".into()),
+    }
+}
+
+pub fn fork(p: &Value, trusted_profile: &std::path::Path) -> Result<Value, String> {
     let field = |key: &str| {
         p[key]
             .as_str()
             .filter(|v| !v.is_empty())
             .ok_or_else(|| format!("Missing {key}"))
     };
-    let profile = PathBuf::from(field("profile")?);
     let root = PathBuf::from(field("cwd")?);
-    if !profile.is_absolute() || !root.is_absolute() {
+    if !trusted_profile.is_absolute() || !root.is_absolute() {
         return Err("Expected absolute profile and workspace".into());
     }
+    let store = checked_store_dir(trusted_profile)?;
     let path = |key: &str| {
         let id = field(key)?;
         if id.len() != 36 || !id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-') {
             return Err("Invalid conversation".to_string());
         }
-        Ok(profile.join("agent-sessions").join(format!("{id}.jsonl")))
+        Ok(store.join(format!("{id}.jsonl")))
     };
     reframe_agent::fork_session(
         &path("conversation")?,
@@ -172,6 +194,44 @@ pub fn fork(p: &Value) -> Result<Value, String> {
 }
 
 impl Agents {
+    pub fn new(trusted_profile: Option<PathBuf>) -> Self {
+        Self {
+            trusted_profile,
+            ..Self::default()
+        }
+    }
+
+    pub fn validate_supplied_profile(&self, p: &Value, required: bool) -> Result<PathBuf, String> {
+        let trusted = self
+            .trusted_profile
+            .as_deref()
+            .ok_or("Host launch profile is unavailable")?;
+        let current_trusted = std::fs::canonicalize(trusted)
+            .ok()
+            .filter(|dir| dir.is_dir() && dir.as_path() == trusted)
+            .ok_or("Host launch profile is unavailable or replaced")?;
+        let raw = match p.get("profile") {
+            None | Some(Value::Null) => {
+                if required {
+                    return Err("Missing profile".into());
+                }
+                return Ok(current_trusted);
+            }
+            Some(value) => value.as_str().filter(|s| !s.is_empty()).ok_or("Invalid profile")?,
+        };
+        let supplied = PathBuf::from(raw);
+        if !supplied.is_absolute() {
+            return Err("Expected an absolute profile".into());
+        }
+        let canonical = std::fs::canonicalize(&supplied)
+            .ok()
+            .filter(|dir| dir.is_dir())
+            .ok_or("Invalid or unavailable profile")?;
+        if canonical != current_trusted {
+            return Err("Profile does not match host launch profile".into());
+        }
+        Ok(current_trusted)
+    }
     pub fn dispose(&mut self, id: &str, instance: Option<u64>) {
         if self
             .turns
@@ -189,7 +249,10 @@ impl Agents {
             self.retire(session);
         }
     }
-    fn retire(&mut self, session: OpenSession) {
+    fn retire(&mut self, mut session: OpenSession) {
+        session.generation.store(true, Ordering::Release);
+        drop(session.stage.take());
+        drop(session.stage_candidate.take());
         // Never run an extension or wait for a cancelled turn on the pipe router.
         if session.lifecycle.try_lock().is_ok_and(|life| !life.needs_finish()) {
             return;
@@ -215,7 +278,33 @@ impl Agents {
         }
     }
     pub fn event(&mut self, event: Event) -> Option<Value> {
-        if event.data["kind"] == "job" || event.data["kind"] == "lsp_notice" && event.data["sessionEvent"] == true {
+        if let Some(adopted) = event.adopt {
+            let valid_turn = self.turns.get(&event.id).is_some_and(|t| {
+                t.instance == event.instance
+                    && t.conn == event.conn
+                    && Arc::ptr_eq(&event.turn, &t.cancel)
+                    && !t.cancel.load(Ordering::Acquire)
+            });
+            let valid_session = self.sessions.get(&event.id).is_some_and(|s| {
+                s.conn == event.conn
+                    && s.instance == event.instance
+                    && Arc::ptr_eq(&s.generation, &adopted.prior_generation)
+            });
+            if !valid_turn || !valid_session {
+                let _ = adopted.confirm.try_send(false);
+                return None;
+            }
+            adopted.confirm.try_send(true).ok()?;
+            if let Some(previous) = self.sessions.insert(event.id.clone(), adopted.session) {
+                self.retire(previous);
+            }
+            return Some(json!({"type":"agent","sessionId":event.id,"instance":event.instance,"data":event.data}));
+        }
+        if event.data["kind"] == "job"
+            || event.data["kind"] == "history"
+            || event.data["kind"] == "exitPreview"
+            || event.data["kind"] == "lsp_notice" && event.data["sessionEvent"] == true
+        {
             let session = self.sessions.get(&event.id)?;
             if session.conn != event.conn
                 || session.instance != event.instance
@@ -237,12 +326,14 @@ impl Agents {
             t.pending = Some((data["token"].as_u64()?, question));
         }
         if data["kind"] == "done" {
-            let cancelled = t.cancel.load(Ordering::Acquire);
+            let cancelled = t.cancel.load(Ordering::Acquire) && data["switchCommitted"] != true;
+            let switching = data["switch"] == true;
+            let local_stage = data["stage"] == true;
             if let Some(mut finished) = self.turns.remove(&event.id) {
                 if let Some(session) = self.sessions.get_mut(&event.id) {
                     // The worker checks both once more itself, but may have sent `done` before.
                     let discarded = session.discard.load(Ordering::Acquire);
-                    if cancelled || discarded {
+                    if (cancelled && !switching && !local_stage) || discarded {
                         let life = session.lifecycle.lock();
                         life.unwrap_or_else(|e| e.into_inner()).discard_resources();
                         if discarded && data["prepared"] == true {
@@ -253,7 +344,9 @@ impl Agents {
                     session.prepared = data["prepared"] == true;
                 }
                 if cancelled {
-                    data["prepared"] = json!(false);
+                    if !switching && !local_stage {
+                        data["prepared"] = json!(false);
+                    }
                     if data["error"].is_null() {
                         data["error"] = json!("Cancelled; inspect any actions already started before retrying");
                     }
@@ -280,25 +373,6 @@ impl Agents {
         )
     }
 
-    fn open(&mut self, id: String, owner: OpenSession, resume: bool, provider: Provider) -> Result<Value, String> {
-        std::fs::create_dir_all(owner.path.parent().unwrap()).map_err(|e| e.to_string())?;
-        if resume
-            && self.sessions.get(&id).is_some_and(|old| {
-                old.path == owner.path
-                    && old.root == owner.root
-                    && old.conn == owner.conn
-                    && owner.instance > old.instance
-            })
-        {
-            self.dispose(&id, None);
-        }
-        let session = Session::open(&owner.root, &owner.path, resume, provider, Arc::default())?;
-        let status = session.status();
-        drop(session);
-        self.dispose(&id, None);
-        self.sessions.insert(id, owner);
-        Ok(status)
-    }
     pub fn job_control(&self, conn: u64, p: &Value) -> Result<reframe_agent::Jobs, String> {
         let owner = p["sessionId"]
             .as_str()
@@ -330,7 +404,7 @@ impl Agents {
         let id = string("sessionId")?.to_owned();
         let instance = p["instance"].as_u64().ok_or("Missing instance")?;
         if method == "discardResources" {
-            return self.discard_resources(conn, &id, instance, &Place::of(&id, p)?);
+            return self.discard_resources(conn, &id, instance, &Place::of(self, &id, p)?);
         }
         if let Some(t) = self.turns.get_mut(&id) {
             if t.conn != conn || t.instance != instance {
@@ -362,30 +436,26 @@ impl Agents {
             }
             return Ok(json!(true));
         }
-        if !matches!(method, "submit" | "open" | "resourceSuggestions") {
+        if method == "history" {
+            return history::dispatch(self, conn, id, instance, p, inputs);
+        }
+        if method == "exitPreview" {
+            return history::dispatch_exit_preview(self, conn, id, instance, p, inputs);
+        }
+        if matches!(method, "resume" | "branch") {
+            return switch::dispatch(self, conn, method, id, instance, p, inputs);
+        }
+        if matches!(method, "open" | "openFresh") {
+            return self.open_request(conn, id, instance, method == "openFresh", p);
+        }
+        if !matches!(method, "submit" | "resourceSuggestions") {
             return Err("No active agent turn".into());
         }
-        let place = Place::of(&id, p)?;
+        let place = Place::of(self, &id, p)?;
         if method == "resourceSuggestions" {
             return self.resource_suggestions(conn, &id, instance, &place, p);
         }
         let provider = Self::provider(p)?;
-        if method == "open" {
-            let resume = p["resume"] == true;
-            let lifecycle = reframe_agent::Lifecycle::new(resume);
-            let owner = OpenSession {
-                instance,
-                conn,
-                path: place.path,
-                root: place.root,
-                generation: Arc::default(),
-                jobs: lifecycle.jobs(),
-                lifecycle: Arc::new(std::sync::Mutex::new(lifecycle)),
-                prepared: false,
-                discard: Arc::default(),
-            };
-            return self.open(id, owner, resume, provider);
-        }
         self.submit_turn(conn, id, instance, place, provider, p, inputs)
     }
 
@@ -468,7 +538,9 @@ impl Agents {
             return Err("Send images with a message, not a slash command".into());
         }
         let interactive = p["interactive"] == true;
-        if !interactive && opened.prepared {
+        let stage = stage_command::Command::for_prompt(&prompt, opened)?;
+        let local_stage = stage.is_some();
+        if !local_stage && !interactive && opened.prepared {
             let mut life = opened
                 .lifecycle
                 .lock()
@@ -522,11 +594,29 @@ impl Agents {
                         Err(_) => return (Err("Previous agent worker panicked; reopen the session".into()), false),
                     };
                     if cancel.load(Ordering::Acquire) {
-                        lifecycle.cancel_preparation(&mut ui);
-                        return (Err("Cancelled".into()), false);
+                        if !local_stage {
+                            lifecycle.cancel_preparation(&mut ui);
+                        }
+                        let prepared = lifecycle.holds_resources();
+                        return (Err("Cancelled".into()), prepared);
                     }
                     // A broken transcript or rejected new hook config must never prevent stopping an owned job.
-                    let outcome = if let Some(result) = lifecycle.job_control(&prompt) {
+                    let outcome = if let Some(stage) = &stage {
+                        #[cfg(test)]
+                        let config =
+                            config_override.or_else(|| std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from));
+                        #[cfg(not(test))]
+                        let config = std::env::var_os("REFRAME_AGENT_CONFIG").map(PathBuf::from);
+                        let input = reframe_agent::TurnInput {
+                            prompt: &prompt,
+                            root: &root,
+                            path: &path,
+                            provider,
+                            cancel: cancel.clone(),
+                            config: config.as_deref(),
+                        };
+                        stage.run(&mut lifecycle, input, &mut ui)
+                    } else if let Some(result) = lifecycle.job_control(&prompt) {
                         result.and_then(|text| ui.local(&text))
                     } else {
                         #[cfg(test)]
@@ -546,13 +636,14 @@ impl Agents {
                             Ok(None) => Ok(()),
                             Ok(Some(mut session)) => {
                                 let result = session.turn_with_images(&prompt, &mut images, &mut ui);
+                                let _ = ui.status(session.status());
                                 lifecycle.close_turn(session);
                                 result
                             }
                             Err(e) => Err(e),
                         }
                     };
-                    if ui.cancel.load(Ordering::Acquire) {
+                    if ui.cancel.load(Ordering::Acquire) && !local_stage {
                         lifecycle.cancel_preparation(&mut ui);
                     } else if discard.load(Ordering::Acquire) && lifecycle.cancel_preparation(&mut ui) {
                         ui.local = Some(DISCARDED.into());
@@ -566,6 +657,9 @@ impl Agents {
                         false,
                     )
                 });
+                // The router owns the lease beyond this command; never retain a worker reference
+                // across completion, so an immediately following switch can release it.
+                drop(stage);
                 let error = if ui.cancel.load(Ordering::Acquire) {
                     Some("Cancelled; inspect any actions already started before retrying".to_owned())
                 } else {
@@ -577,6 +671,7 @@ impl Agents {
                     "error": error,
                     "local": ui.local,
                     "prepared": prepared,
+                    "stage": local_stage,
                     "admitted": admitted
                 }));
             })
@@ -634,6 +729,19 @@ impl Bridge {
                 id: self.tasks.session_id.clone(),
                 instance: self.instance,
                 data,
+                adopt: None,
+            }))
+            .map_err(|_| "Host closed".into())
+    }
+    fn adopt(&self, adopted: AdoptedSession, data: Value) -> Result<(), String> {
+        self.inputs
+            .send(Input::Agent(Event {
+                turn: self.cancel.clone(),
+                conn: self.conn,
+                id: self.tasks.session_id.clone(),
+                instance: self.instance,
+                data,
+                adopt: Some(adopted),
             }))
             .map_err(|_| "Host closed".into())
     }
@@ -671,35 +779,39 @@ impl Ui for Bridge {
     }
     fn language_notice(&self) -> Arc<dyn Fn(String) + Send + Sync> {
         let inputs = self.inputs.downgrade();
-        let event = Event {
-            turn: self.generation.clone(),
-            conn: self.conn,
-            id: self.tasks.session_id.clone(),
-            instance: self.instance,
-            data: Value::Null,
-        };
+        let turn = self.generation.clone();
+        let conn = self.conn;
+        let id = self.tasks.session_id.clone();
+        let instance = self.instance;
         Arc::new(move |text| {
             if let Some(tx) = inputs.upgrade() {
-                let mut event = event.clone();
-                event.data = json!({"kind":"lsp_notice","sessionEvent":true,"seconds":8,"text":text});
-                let _ = tx.send(Input::Agent(event));
+                let _ = tx.send(Input::Agent(Event {
+                    turn: turn.clone(),
+                    conn,
+                    id: id.clone(),
+                    instance,
+                    data: json!({"kind":"lsp_notice","sessionEvent":true,"seconds":8,"text":text}),
+                    adopt: None,
+                }));
             }
         })
     }
     fn job_notice(&self) -> reframe_agent::JobNotice {
         let inputs = self.inputs.downgrade();
-        let event = Event {
-            turn: self.generation.clone(),
-            conn: self.conn,
-            id: self.tasks.session_id.clone(),
-            instance: self.instance,
-            data: Value::Null,
-        };
+        let turn = self.generation.clone();
+        let conn = self.conn;
+        let id = self.tasks.session_id.clone();
+        let instance = self.instance;
         Arc::new(move |text, terminal| {
-            let mut event = event.clone();
-            event.data = json!({"kind":"job","text":text,"terminal":terminal});
             if let Some(tx) = inputs.upgrade() {
-                let _ = tx.send(Input::Agent(event));
+                let _ = tx.send(Input::Agent(Event {
+                    turn: turn.clone(),
+                    conn,
+                    id: id.clone(),
+                    instance,
+                    data: json!({"kind":"job","text":text,"terminal":terminal}),
+                    adopt: None,
+                }));
             }
         })
     }
@@ -779,7 +891,7 @@ impl Ui for Bridge {
 }
 
 #[cfg(test)]
-mod tests {
+mod interaction_tests {
     use super::*;
 
     #[test]
@@ -815,6 +927,7 @@ mod tests {
             instance: 1,
             turn,
             data,
+            adopt: None,
         };
         assert!(answer(&mut agents, 17).is_err());
         assert!(agents.event(event(Arc::default(), json!({"kind":"done"}))).is_none());

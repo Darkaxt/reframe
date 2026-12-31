@@ -16,6 +16,13 @@ $HostBin = (Resolve-Path $HostBin).Path
 New-Item -ItemType Directory -Force $Out, $Scratch | Out-Null
 $Out = (Resolve-Path $Out).Path
 $fixtures = Join-Path $PSScriptRoot 'fixtures'
+$captureErrors = Join-Path $Out 'capture-error.txt'
+# Saved by the worktree dialog checks (WorktreeCapture.cs); without them those checks did not run.
+$required = 'agent-worktree-exit-dirty', 'agent-worktree-exit-clean', 'agent-worktree-exit-unsafe', 'agent-ide-picker' |
+    ForEach-Object { Join-Path $Out "$_.png" }
+# An earlier run's error or images would pass for this run's. They are evidence, so they are not deleted here.
+$stale = @(@($captureErrors) + $required | Where-Object { Test-Path $_ })
+if ($stale) { throw "$Out holds an earlier run's output ($(($stale | Split-Path -Leaf) -join ', ')): pass a new, empty -Out folder" }
 
 function Invoke-Capture([string[]] $arguments) {
     $p = Start-Process -FilePath $Shell -ArgumentList $arguments -PassThru
@@ -59,4 +66,10 @@ try {
 }
 Get-ChildItem $Out | ForEach-Object { Write-Host "  $($_.Name) $($_.Length)" }
 Get-Content (Join-Path $Out 'capture.json')
-if (Test-Path (Join-Path $Out 'capture-error.txt')) { Get-Content (Join-Path $Out 'capture-error.txt') }
+# The shell records a failed state or check here and still exits 0.
+if (Test-Path $captureErrors) {
+    Get-Content $captureErrors
+    throw 'a capture or its check failed (capture-error.txt)'
+}
+$missing = @($required | Where-Object { -not (Test-Path $_) })
+if ($missing) { throw "the worktree dialog checks did not run: missing $(($missing | Split-Path -Leaf) -join ', ')" }

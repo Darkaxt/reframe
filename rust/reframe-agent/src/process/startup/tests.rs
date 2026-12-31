@@ -79,7 +79,7 @@ fn a_stalled_server_spends_only_its_own_time() {
     let dir = tempfile::tempdir().unwrap();
     let cancel = AtomicBool::new(false);
     let servers = config(&[("stalled", STALLS), ("good", RESOURCES)]);
-    let (mut ext, launches) = Extensions::configured(dir.path(), &servers).unwrap();
+    let (mut ext, launches) = Extensions::configured(root_path(dir.path()).unwrap(), &servers).unwrap();
     let started = start(&ext.root, &launches, Duration::from_secs(15), &cancel).unwrap();
     ext.install(started).unwrap();
     assert_eq!(ext.connected(&cancel), ["good"]);

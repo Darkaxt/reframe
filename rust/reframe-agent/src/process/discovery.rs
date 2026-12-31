@@ -152,14 +152,55 @@ impl Drop for Pending {
     }
 }
 
+pub(crate) struct Relocation {
+    next: Extensions,
+    launches: Vec<startup::Launch>,
+}
+
+impl Relocation {
+    /// Moving is decided before any new process starts. Commit drops the old connections first,
+    /// including pending startup, so a server with an exclusive lock cannot race its replacement.
+    pub(crate) fn commit(self, current: &mut Extensions, eager: bool, cancel: &AtomicBool) {
+        *current = self.next;
+        let launches = self.launches;
+        if launches.is_empty() {
+            return;
+        }
+        let names = launches.iter().map(|launch| launch.name.clone()).collect();
+        let result = if eager {
+            startup::start(&current.root, &launches, RPC_TIMEOUT, cancel).map(Some)
+        } else {
+            current.begin_validated(launches, cancel).map(|()| None)
+        };
+        match result {
+            Ok(Some(started)) => current.startup_error = current.install(started).err(),
+            Ok(None) => {}
+            Err(error) => {
+                let _ = current.install(startup::Started::none(names, &error));
+                current.startup_error = Some(error);
+            }
+        }
+    }
+}
+
 impl Extensions {
     /// As `open`, but the servers of a valid configuration start in the background.
+    #[cfg(test)]
     pub fn begin(root: &Path, config: &Value, cancel: &AtomicBool) -> Result<Self> {
+        Self::begin_at(root_path(root)?, config, cancel)
+    }
+
+    pub(crate) fn begin_at(root: Workspace, config: &Value, cancel: &AtomicBool) -> Result<Self> {
         let (mut ext, launches) = Self::configured(root, config)?;
+        ext.begin_validated(launches, cancel)?;
+        Ok(ext)
+    }
+
+    fn begin_validated(&mut self, launches: Vec<startup::Launch>, cancel: &AtomicBool) -> Result<()> {
         if launches.is_empty() {
-            return Ok(ext);
+            return Ok(());
         }
-        let root = ext.root.clone();
+        let root = self.root.clone();
         let names = launches.iter().map(|launch| launch.name.clone()).collect();
         // Dropping discovery (including after a successful receive) must not cancel the turn.
         let stop = std::sync::Arc::new(AtomicBool::new(false));
@@ -173,14 +214,28 @@ impl Extensions {
                 let _ = tx.send(result);
             })
             .map_err(io_error)?;
-        ext.pending = Some(Pending {
+        self.pending = Some(Pending {
             names,
             stop,
             ready,
             worker: Some(worker),
         });
-        Ok(ext)
+        Ok(())
     }
+    /// Approved hooks follow the session. Validate the new connection configuration without starting it.
+    pub(crate) fn prepare_relocation(&self, root: Workspace, servers: &Value) -> Result<Relocation> {
+        let config = if servers.is_null() {
+            json!({})
+        } else {
+            json!({"mcpServers":servers})
+        };
+        let (mut next, launches) = Self::configured(root, &config)?;
+        next.hooks = self.hooks.clone();
+        next.worktree_callbacks = self.worktree_callbacks.clone();
+        next.managed_hooks_only = self.managed_hooks_only;
+        Ok(Relocation { next, launches })
+    }
+
     /// Adopts the approved startup if it is ready. With `wait`, for explicit operations only, also waits for it. An
     /// error means that no server is running. A failure beside running servers only shows in the status and in lists.
     pub(crate) fn finish_discovery(&mut self, wait: bool, cancel: &AtomicBool) -> Result<()> {

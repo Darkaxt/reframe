@@ -12,21 +12,18 @@ use std::{
 };
 type Result<T> = std::result::Result<T, String>;
 
-pub(super) fn resolve(root: &Path, command: &str) -> Result<(PathBuf, Vec<String>)> {
+pub(super) fn resolve(programs: &process::Workspace, command: &str) -> Result<(PathBuf, Vec<String>)> {
     if command.is_empty() || command.chars().any(char::is_control) || command.starts_with(['\\', '/']) {
         return Err("Invalid language server executable".into());
     }
-    let canonical = root.canonicalize().map_err(|_| "Invalid workspace")?;
-    if let Ok(exe) = process::resolve(&canonical, command) {
+    if let Ok(exe) = programs.find(command) {
         document::plain(&exe)?;
         return Ok((exe, Vec::new()));
     }
     if !command.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)) {
         return Err("Expected an existing local executable or bare program name".into());
     }
-    shim(command, process::search_path(&canonical), || {
-        process::resolve(&canonical, "node")
-    })
+    shim(command, programs.folders(), || programs.find("node"))
 }
 
 fn shim(
@@ -153,7 +150,14 @@ fn validate(v: &Value) -> Result<()> {
     Ok(())
 }
 
-fn spec(root: &Path, plugin: &Plugin, name: &str, v: &Value, warnings: &mut Vec<String>) -> Result<Spec> {
+fn spec(
+    root: &Path,
+    programs: &process::Workspace,
+    plugin: &Plugin,
+    name: &str,
+    v: &Value,
+    warnings: &mut Vec<String>,
+) -> Result<Spec> {
     if name.is_empty() || name.len() > 128 || name.chars().any(char::is_control) {
         return Err("Invalid server name".into());
     }
@@ -186,7 +190,7 @@ fn spec(root: &Path, plugin: &Plugin, name: &str, v: &Value, warnings: &mut Vec<
         return Err("Sensitive options cannot be used in a displayed path".into());
     }
     let command = expand(raw)?;
-    let (exe, mut args) = resolve(root, &command)?;
+    let (exe, mut args) = resolve(programs, &command)?;
     let mut shown = args.clone();
     for arg in v["args"].as_array().into_iter().flatten() {
         let template = arg.as_str().unwrap();
@@ -223,6 +227,7 @@ fn spec(root: &Path, plugin: &Plugin, name: &str, v: &Value, warnings: &mut Vec<
         name: scoped,
         source: plugin.id.clone(),
         root: root.to_owned(),
+        programs: programs.clone(),
         cwd,
         exe,
         args,
@@ -279,7 +284,7 @@ pub(super) fn provision(home: &Path, data: &Path) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn collect(root: &Path, cat: &Catalog) -> (Vec<Spec>, Vec<String>) {
+pub(super) fn collect(root: &Path, programs: &process::Workspace, cat: &Catalog) -> (Vec<Spec>, Vec<String>) {
     let mut specs = Vec::<Spec>::new();
     let mut errors = cat.errors.clone();
     for plugin in &cat.plugins {
@@ -305,7 +310,7 @@ pub(super) fn collect(root: &Path, cat: &Catalog) -> (Vec<Spec>, Vec<String>) {
                 errors.push("Language server catalog limit reached".into());
                 return (specs, errors);
             }
-            match spec(root, plugin, &name, &value, &mut errors) {
+            match spec(root, programs, plugin, &name, &value, &mut errors) {
                 Ok(s) => {
                     if let Some(old) = specs.iter_mut().find(|old| old.name == s.name) {
                         *old = s;

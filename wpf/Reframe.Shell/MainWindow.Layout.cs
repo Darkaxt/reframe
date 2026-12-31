@@ -657,12 +657,12 @@ public partial class MainWindow
         if (focused == sessionId) focused = null;
     }
 
-    /// <summary>A tile's × (and the card's Close): endSession, the session ended in the host and out of the window,
-    /// kept in the list.</summary>
+    /// <summary>A tile's × (and the card's Close): foreground agent sessions with an active worktree preview and
+    /// confirm before ending; other sessions end directly in the host and leave the window.</summary>
     void CloseTile(string sessionId)
     {
         if (!Writable) return;
-        shell.EndSession(WindowId, sessionId);
+        _ = shell.RequestEndSessionAsync(WindowId, sessionId);
     }
 
     void ToggleZoom(string sessionId)
@@ -684,9 +684,32 @@ public partial class MainWindow
         {
             view.Dot.Status = StatusOf(sessionId);
             ShowBackground(view.Background, view.Dot, sessionId);
+            ShowWorktree(view.Cwd, sessionId);
         }
         foreach (var dot in dockItems.Children.OfType<FrameworkElement>().Where(d => d.Tag as string == sessionId))
             if (dot is Border { Child: StackPanel panel } && panel.Children[0] is StatusDot s) s.Status = StatusOf(sessionId);
+    }
+
+    void ShowWorktree(TextBlock cwdText, string sessionId)
+    {
+        if (state.Sessions.GetValueOrDefault(sessionId) is not { } record) return;
+        var wt = shell.AgentWorktreeOf(sessionId);
+        var effective = shell.AgentEffectiveCwd(sessionId);
+        var home = RelativeTime.HomeRelative(effective, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile));
+        if (wt?.FormatBadge() is { } badge)
+        {
+            cwdText.Text = $"{badge} · {home}";
+            cwdText.Foreground = B(wt.IsRecovery ? "warnBrush" : "textBrush");
+            cwdText.ToolTip = wt.FormatTooltip(record.Cwd);
+            AutomationProperties.SetName(cwdText, $"{badge}, {effective}");
+        }
+        else
+        {
+            cwdText.Text = home;
+            cwdText.Foreground = B("mutedBrush");
+            cwdText.ToolTip = effective;
+            AutomationProperties.SetName(cwdText, effective);
+        }
     }
 
     /// <summary>The session's model and effort in its tile header: what it reported last, else its launch choice.</summary>

@@ -110,8 +110,30 @@ fn strings(value: &Value) -> Result<Vec<String>, String> {
         })
         .collect()
 }
+/// `rank` compares names relative to the workspace; a focus path starts in the current directory.
+fn focus_names(at: files::At<'_>, focus: Vec<String>) -> Result<Vec<String>, String> {
+    if at.cwd == at.boundary {
+        return Ok(focus);
+    }
+    let base = files::At::root(at.boundary).existing(Path::new(""))?;
+    let resolve = |raw: String| -> Result<String, String> {
+        let path = at
+            .existing(Path::new(raw.trim()))
+            .map_err(|e| format!("Focus path {raw:?}: {e}"))?;
+        let name = path
+            .strip_prefix(&base)
+            .map_err(|_| "Focus path is outside the workspace")?;
+        Ok(name.to_str().ok_or("Non-Unicode focus path")?.replace('\\', "/"))
+    };
+    focus.into_iter().map(resolve).collect()
+}
+
 impl Cache {
-    pub fn run(&self, root: &Path, input: &Value, cancel: &AtomicBool, local: bool) -> Result<String, String> {
+    pub fn clear(&self) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    /// Maps the whole workspace. Paths go in and come out relative to the current directory.
+    pub fn run(&self, at: files::At<'_>, input: &Value, cancel: &AtomicBool, local: bool) -> Result<String, String> {
         active(cancel)?;
         let start = Instant::now();
         let keys = input.as_object().ok_or("Expected RepoMap options")?.keys();
@@ -143,17 +165,19 @@ impl Cache {
         if invalidate {
             cache()?.clear();
         }
+        focus = focus_names(at, focus)?;
         // Fingerprint approved bytes, not just timestamps. Keep only rendered sections
         // across turns; no source or syntax tree stays resident in an idle session.
         let mut hash = Sha256::new();
-        hash.update(serde_json::to_vec(&(root, max, &focus, &input["focus_symbols"])).map_err(|e| e.to_string())?);
+        let scope = (at.boundary, at.cwd, max, &focus, &input["focus_symbols"]);
+        hash.update(serde_json::to_vec(&scope).map_err(|e| e.to_string())?);
         let mut sources = Vec::new();
         let mut skipped = 0;
         let mut bytes = 0;
-        for path in process::repo_paths(root, cancel)? {
+        for path in process::repo_paths(at, cancel)? {
             active(cancel)?;
             let Some(lang) = extract::grammar(&path) else { continue };
-            let Ok(source) = files::read_raw_text(root, Path::new(&path)) else {
+            let Ok(source) = files::read_text_at(at, &at.boundary.join(&path)) else {
                 skipped += 1;
                 continue;
             };
@@ -212,6 +236,10 @@ impl Cache {
         }
         drop(parsers);
         let ranked = rank::rank(&files, &focus, cancel)?;
+        let names = at.names()?;
+        for file in &mut files {
+            file.path = names(&file.path);
+        }
         let (rendered, tokens, count) = render::render(&files, &ranked, max);
         active(cancel)?;
         let entry = Entry {
@@ -248,13 +276,40 @@ fn symbol_focus_and_cache_follow_source_bytes() {
     std::fs::write(root.join("a.ts"), "export function Useful() {}").unwrap();
     std::fs::write(root.join("b.ts"), "export function Hero() {}").unwrap();
     let cache = Cache::default();
-    let run = || cache.run(root, &input, &AtomicBool::new(false), true).unwrap();
+    let at = files::At::root(root);
+    let run = || cache.run(at, &input, &AtomicBool::new(false), true).unwrap();
     assert!(run().contains("false\n\nb.ts:"));
     assert!(run().contains("Cache hit: true"));
     std::fs::write(root.join("b.ts"), "export function Zero() {}").unwrap();
     assert!(run().contains("false\n\na.ts:"));
     assert!(cache
-        .run(root, &command("--invalidate").unwrap(), &AtomicBool::new(false), true)
+        .run(at, &command("--invalidate").unwrap(), &AtomicBool::new(false), true)
         .unwrap()
         .contains("Cache invalidated and rebuilt"));
+}
+
+#[test]
+fn a_subdirectory_maps_the_whole_workspace_with_its_own_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    for folder in ["app", "lib", "clone/.git"] {
+        std::fs::create_dir_all(root.join(folder)).unwrap();
+    }
+    std::fs::write(root.join("app/a.ts"), "export function Useful() {}").unwrap();
+    std::fs::write(root.join("lib/b.ts"), "export function Hero() {}").unwrap();
+    std::fs::write(root.join("clone/c.ts"), "export function Foreign() {}").unwrap();
+    let cwd = root.join("app");
+    let at = files::At {
+        cwd: &cwd,
+        boundary: root,
+    };
+    let cancel = AtomicBool::new(false);
+    let run = |focus: &str| Cache::default().run(at, &json!({"focus_files":[focus]}), &cancel, false);
+    let map = run("../lib").unwrap();
+    assert!(map.contains("\n\n../lib/b.ts:") && map.contains("\na.ts:"), "{map}");
+    assert!(!map.contains("Foreign"));
+    assert!(run("a.ts").unwrap().contains("\n\na.ts:"));
+    for outside in ["../..", "../clone", "lib"] {
+        assert!(run(outside).is_err(), "{outside}");
+    }
 }

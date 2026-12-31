@@ -129,7 +129,7 @@ fn stalled_console_does_not_hold_monitor_deadline_or_stop() {
                 "Monitor",
                 (&json!({"description":"test"}), limit),
                 &cancel,
-                lease.clone(),
+                (lease.clone(), None),
                 notify.clone(),
             )
             .unwrap();

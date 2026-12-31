@@ -298,6 +298,9 @@ public partial class MainWindow
             case Shortcut.Named { Kind: "nextWaiting" }:
                 shell.FocusNextWaiting(WindowId, active);
                 break;
+            case Shortcut.Named { Kind: "closeSession" }:
+                if (active is not null) CloseTile(active);
+                break;
             case Shortcut.FocusTile tile:
                 if (tile.Index < ids.Count) FocusTile(ids[tile.Index]);
                 break;

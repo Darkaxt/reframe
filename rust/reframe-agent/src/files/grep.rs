@@ -410,7 +410,8 @@ pub(super) fn run(
         let Ok(content) = utf8(&data) else {
             continue;
         };
-        let label = path.strip_prefix(&workspace.canonical).unwrap_or(&path).display();
+        let label = workspace.label(&path);
+        let label = label.display();
         if mode == "files_with_matches" {
             let found = if multiline {
                 !content.is_empty()

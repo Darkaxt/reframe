@@ -1,5 +1,21 @@
 //! Common tool approval, including the direct-command hook coverage check.
 use super::*;
+
+/// Strict providers send null for fields the model left out. Null metadata still means removal.
+pub(super) fn task_patch(input: &Value) -> Value {
+    let mut patch = input.clone();
+    if let Some(fields) = patch.as_object_mut() {
+        fields.retain(|key, value| {
+            !value.is_null()
+                || !matches!(
+                    key.as_str(),
+                    "subject" | "description" | "owner" | "status" | "activeForm" | "addBlocks" | "addBlockedBy"
+                )
+        });
+    }
+    patch
+}
+
 impl Session {
     pub(super) fn call(
         &mut self,
@@ -98,12 +114,13 @@ impl Session {
                 None
             } else if self.hook("PermissionRequest", payload.clone())?.denied {
                 Some("Tool denied by PermissionRequest hook")
-            } else if matches!(name, "EnterPlanMode" | "ExitPlanMode") {
-                // The caller must collect a typed decision after the hook gate.
+            } else if matches!(name, "EnterPlanMode" | "ExitPlanMode") || self.worktree_prompts(name, input) {
+                // The caller must collect a typed or prepared decision after the hook gate.
                 None
             } else {
                 self.active()?;
-                (!ui.approve(name, input)).then_some("User rejected tool use")
+                let view = self.worktree_view(name);
+                (!ui.approve(name, view.as_ref().unwrap_or(input))).then_some("User rejected tool use")
             }
         };
         if let Some(reason) = denied {

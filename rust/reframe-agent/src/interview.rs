@@ -19,14 +19,29 @@ const MAX_ENTRY: usize = 1024 * 1024;
 
 /// Ask the questions of one request. `Value::Null` means the user declined or input ended.
 pub fn questions(view: &Value) -> Result<Value, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    questions_in(view, &cwd, &cwd)
+}
+
+/// Ask the questions of one request using the session's current cwd and workspace boundary.
+pub fn questions_in(view: &Value, cwd: &Path, boundary: &Path) -> Result<Value, String> {
     let mut console = Console::open()?;
-    finish(ask::run(&mut Screen::new(&mut console, view)?, view))
+    finish(ask::run(&mut Screen::new_in(&mut console, view, cwd, boundary)?, view))
 }
 
 /// Enter, review or edit a plan. `Value::Null` means cancelled: nothing was approved.
 pub fn plan(view: &Value) -> Result<Value, String> {
+    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+    plan_in(view, &cwd, &cwd)
+}
+
+/// Enter, review or edit a plan using the session's current cwd and workspace boundary.
+pub fn plan_in(view: &Value, cwd: &Path, boundary: &Path) -> Result<Value, String> {
     let mut console = Console::open()?;
-    finish(review::run(&mut Screen::new(&mut console, view)?, view))
+    finish(review::run(
+        &mut Screen::new_in(&mut console, view, cwd, boundary)?,
+        view,
+    ))
 }
 
 fn finish(result: Step<Value>) -> Result<Value, String> {
@@ -146,14 +161,22 @@ struct Image {
 
 struct Screen<'a> {
     terminal: &'a mut dyn Terminal,
-    root: PathBuf,
+    cwd: PathBuf,
+    boundary: PathBuf,
     provider: String,
 }
 impl<'a> Screen<'a> {
+    #[allow(dead_code)]
     fn new(terminal: &'a mut dyn Terminal, view: &Value) -> Result<Self, String> {
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        Self::new_in(terminal, view, &cwd, &cwd)
+    }
+
+    fn new_in(terminal: &'a mut dyn Terminal, view: &Value, cwd: &Path, boundary: &Path) -> Result<Self, String> {
         Ok(Self {
             terminal,
-            root: std::env::current_dir().map_err(|e| e.to_string())?,
+            cwd: cwd.to_path_buf(),
+            boundary: boundary.to_path_buf(),
             provider: view["provider"].as_str().ok_or("Missing provider")?.into(),
         })
     }
@@ -242,7 +265,7 @@ impl<'a> Screen<'a> {
         if path.is_empty() {
             return Err("Use: attach WORKSPACE_FILE".into());
         }
-        let loaded = Attachments::from_paths(&self.root, &[PathBuf::from(path)])?;
+        let loaded = Attachments::from_paths_at(&self.cwd, &self.boundary, &[PathBuf::from(path)])?;
         loaded.validate(&self.provider)?;
         let data = loaded.encoded().pop().ok_or("Image could not be read")?;
         let mut all: Vec<Value> = attached.iter().map(|i| Value::from(i.data.as_str())).collect();

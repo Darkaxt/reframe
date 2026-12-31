@@ -29,6 +29,7 @@ pub(super) fn make_spec(root: &Path, trace: &Path, mode: &str, restarts: u64) ->
         name: "plugin:fixture:unit".into(),
         source: "fixture@unit".into(),
         root: root.to_path_buf(),
+        programs: process::root_path(root).unwrap(),
         cwd: root.to_path_buf(),
         exe,
         args: vec![

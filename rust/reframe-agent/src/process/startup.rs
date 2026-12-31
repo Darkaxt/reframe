@@ -197,7 +197,7 @@ impl Server {
         cancel: &AtomicBool,
     ) -> std::result::Result<Self, Failure> {
         rpc_checkpoint(cancel, until)?;
-        let exe = resolve(&root.canonical, &launch.command).map_err(Failure::not_started)?;
+        let exe = root.find(&launch.command).map_err(Failure::not_started)?;
         let mut cmd = command(root, drive_path(&exe).unwrap_or(&exe)).map_err(Failure::not_started)?;
         cmd.args(&launch.args);
         cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
@@ -255,7 +255,12 @@ impl Server {
 
 impl Extensions {
     /// Starts the servers and waits for them. If none started, the next operation or turn reports it once.
+    #[cfg(test)]
     pub fn open(root: &Path, config: &Value, cancel: &AtomicBool) -> Result<Self> {
+        Self::open_at(root_path(root)?, config, cancel)
+    }
+
+    pub(crate) fn open_at(root: Workspace, config: &Value, cancel: &AtomicBool) -> Result<Self> {
         let (mut ext, launches) = Self::configured(root, config)?;
         if !launches.is_empty() {
             let started = start(&ext.root, &launches, RPC_TIMEOUT, cancel)?;
@@ -265,13 +270,14 @@ impl Extensions {
     }
 
     /// Hooks and servers of a completely valid configuration. Starts nothing.
-    pub(super) fn configured(root: &Path, config: &Value) -> Result<(Self, Vec<Launch>)> {
+    pub(super) fn configured(root: Workspace, config: &Value) -> Result<(Self, Vec<Launch>)> {
         if !config.is_object() && !config.is_null() {
             return Err("expected extension configuration object".into());
         }
         let ext = Self {
-            root: root_path(root)?,
+            root,
             hooks: hook_list(config)?,
+            managed_hooks_only: config["allowManagedHooksOnly"] == true,
             generation: resource_registry::next_generation(),
             ..Self::default()
         };

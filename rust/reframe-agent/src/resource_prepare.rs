@@ -129,14 +129,19 @@ impl Session {
     /// Whether the settings and the instruction files on disk are still those this session was approved with. The
     /// approved instructions are the ones it loaded and sends, so a file that outgrew its limit counts as changed.
     pub(crate) fn approval_current(&self) -> bool {
-        self.settings_current() && crate::system_prompt(&self.root).is_ok_and(|now| now == self.system)
+        self.settings_current()
+            && self
+                .system_prompt(&self.root)
+                .and_then(|base| self.local_context(&self.root, true).map(|local| base + &local))
+                .is_ok_and(|now| now == self.system)
     }
 
-    fn settings_current(&self) -> bool {
+    pub(super) fn settings_current(&self) -> bool {
         let Some((home, explicit, approved)) = &self.plugins.settings_origin else {
             return false;
         };
-        settings::Snapshot::load(&self.root, home, explicit.as_deref()).is_ok_and(|now| now.config == *approved)
+        settings::Snapshot::load(self.history.launch_root(), home, explicit.as_deref())
+            .is_ok_and(|now| now.config == *approved)
     }
 
     /// Asks for approval, lists and keeps the rows. A server that failed is named, never hidden.

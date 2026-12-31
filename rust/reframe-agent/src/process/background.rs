@@ -43,6 +43,7 @@ struct Job {
     command: String,
     start: Instant,
     limit: Option<Duration>,
+    cwd: Option<PathBuf>,
     state: Arc<State>,
     worker: Mutex<Option<thread::JoinHandle<()>>>,
 }
@@ -265,13 +266,24 @@ impl Jobs {
     pub(crate) fn occupied(&self) -> bool {
         !self.lock().jobs.is_empty()
     }
+    /// Running commands started in `root` or below. An unknown directory counts.
+    pub(crate) fn running_in(&self, root: &Path) -> Vec<String> {
+        let root = root.canonicalize().unwrap_or_else(|_| root.to_owned());
+        self.lock()
+            .jobs
+            .iter()
+            .filter(|j| !j.finished() && j.cwd.as_ref().is_none_or(|cwd| inside(cwd, &root)))
+            .map(|j| j.id.clone())
+            .collect()
+    }
+    /// `lease` holds the conversation and, in a worktree, its checkout until the command ends.
     pub(crate) fn launch(
         &self,
         mut cmd: Command,
         tool: &str,
         request: (&Value, Option<Duration>),
         turn: &AtomicBool,
-        lease: Arc<File>,
+        lease: (Arc<File>, Option<Arc<crate::worktree::Lease>>),
         notify: crate::JobNotice,
     ) -> Result<String> {
         let (input, limit) = request;
@@ -353,6 +365,7 @@ impl Jobs {
                 }
             })
             .map_err(io_error)?;
+        let cwd = cmd.get_current_dir().and_then(|p| p.canonicalize().ok());
         cmd.stdin(Stdio::null());
         if turn.load(Ordering::Acquire) {
             return Err("process cancelled".into());
@@ -370,6 +383,7 @@ impl Jobs {
             command,
             start,
             limit,
+            cwd,
             state,
             worker: Mutex::new(Some(worker)),
         }));

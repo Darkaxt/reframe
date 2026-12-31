@@ -6,6 +6,7 @@ mod engine;
 pub(crate) mod options;
 mod package;
 mod store;
+mod worktree_hooks;
 use crate::Ui;
 use serde_json::{json, Value};
 use std::{
@@ -13,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
+pub(crate) use worktree_hooks::add_worktree_hooks;
 
 type Result<T> = std::result::Result<T, String>;
 

@@ -33,6 +33,8 @@ pub(super) struct Spec {
     pub name: String,
     pub source: String,
     pub root: PathBuf,
+    /// Where `exe` was looked up; its own PATH leaves out the same checkouts.
+    pub programs: process::Workspace,
     pub cwd: PathBuf,
     pub exe: PathBuf,
     pub args: Vec<String>,
@@ -111,6 +113,12 @@ impl Server {
         )
     }
 
+    /// Retired and its process confirmed gone.
+    pub fn stopped(&self) -> bool {
+        let state = self.shared.lock();
+        state.retired && state.phase == Phase::Stopped
+    }
+
     /// A committed edit, before anyone approved sending it: forget this file's diagnostics and
     /// ignore new ones until it is synchronized. Sends nothing.
     pub fn invalidate(&self, file: &str) {
@@ -133,7 +141,7 @@ impl Server {
     fn launch(&self, generation: u64, cancel: &AtomicBool) -> Result<Arc<Wire>> {
         let spec = &self.spec;
         let init = spec.initialize()?;
-        let mut cmd = process::direct_command(&spec.root, &spec.exe)?;
+        let mut cmd = spec.programs.command(&spec.exe)?;
         cmd.current_dir(document::plain(&spec.cwd)?)
             .args(&spec.args)
             .envs(spec.env.iter().map(|(k, v)| (k, v)))

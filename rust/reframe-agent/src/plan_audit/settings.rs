@@ -89,30 +89,56 @@ fn effective(project: &str, thread: &str) -> &'static str {
 }
 impl Session {
     pub(crate) fn audit_settings(&self) -> Result<Value, String> {
-        let global = read(&location(&self.root, None)?)?;
-        let local = read(&location(&self.root, Some(self.history.id))?)?;
+        let global = read(&location(self.history.launch_root(), None)?)?;
+        let local = read(&location(self.history.launch_root(), Some(self.history.id))?)?;
         let p = mode(&global, "manual")?;
         let t = mode(&local, "inherit")?;
         Ok(
             json!({"project":p,"thread":t,"effective":effective(&p,&t),"inputs":local["inputs"],"direct":local["direct"]==true}),
         )
     }
+    /// Typed relative to the current directory, kept relative to the workspace.
+    fn input_path(&self, raw: &str) -> Option<String> {
+        use std::path::Component;
+        let boundary = self.boundary(&self.root);
+        let below = self.root.strip_prefix(&boundary).ok()?;
+        let mut path = below.to_owned();
+        for part in Path::new(raw).components() {
+            match part {
+                Component::Normal(name) => path.push(name),
+                Component::ParentDir if !below.as_os_str().is_empty() => {
+                    if !path.pop() {
+                        return None;
+                    }
+                }
+                _ => return None,
+            }
+        }
+        if raw.is_empty() || path.as_os_str().is_empty() {
+            return None;
+        }
+        // Unchanged spelling where nothing moved.
+        if below.as_os_str().is_empty() {
+            return Some(raw.to_owned());
+        }
+        path.to_str().map(str::to_owned)
+    }
     pub(crate) fn audit_command(&self, args: &str) -> Result<String, String> {
-        let thread = location(&self.root, Some(self.history.id))?;
+        let thread = location(self.history.launch_root(), Some(self.history.id))?;
         let command = args.split_whitespace().collect::<Vec<_>>();
         match command.as_slice(){
             ["audit-mode"]=>(),
             ["audit-mode",scope,value] if matches!(*scope,"project"|"thread") && MODES.contains(value) && !(*scope=="project" && *value=="inherit")=>{
-                let file=location(&self.root,(*scope=="thread").then_some(self.history.id))?;
+                let file=location(self.history.launch_root(),(*scope=="thread").then_some(self.history.id))?;
                 update(&file,"mode",json!(value))?;
             },
             ["audit-direct",choice] if matches!(*choice,"codex-subscription"|"off")=>update(&thread,"direct",json!(*choice=="codex-subscription"))?,
             ["audit-inputs",..]=>{
                 let input=args.trim_start_matches("audit-inputs").trim();
-                let paths=input.split('|').map(str::trim).collect::<Vec<_>>();
-                if !(2..=9).contains(&paths.len()) || paths.iter().any(|p|p.is_empty() || Path::new(p).components().any(|c| !matches!(c,std::path::Component::Normal(_)))) {
+                let paths=input.split('|').map(|p| self.input_path(p.trim())).collect::<Option<Vec<_>>>().filter(|p| (2..=9).contains(&p.len()));
+                let Some(paths)=paths else {
                     return Err("Use /plan audit-inputs criteria.md | source.rs [| more files]. Only workspace-relative paths.".into());
-                }
+                };
                 update(&thread,"inputs",json!(paths))?;
             },
             _=>return Err("Use /plan audit-mode [project|thread manual|audit|audit-and-revise] (thread also accepts inherit), /plan audit-inputs criteria.md | source.rs, or /plan audit-direct codex-subscription|off".into()),

@@ -164,6 +164,9 @@ impl Session {
                 }
             }
         }
+        // Unattended turns may learn that these exist; running them is checked separately.
+        let worktree = self.worktree_schemas();
+        self.extensions.interactions.extend(worktree);
         let available: Vec<_> = tools
             .iter()
             .cloned()

@@ -91,6 +91,19 @@ pub(super) fn resolve(root: &Path, raw: &str) -> Result<PathBuf, String> {
     files::existing(root, &relative(root, raw)?)
 }
 
+/// The spelling servers and `resolve` know, for a path given from the current directory.
+pub(super) fn locate(at: files::At<'_>, raw: &str) -> Result<String, String> {
+    if at.cwd == at.boundary {
+        return Ok(raw.to_owned());
+    }
+    let path = if Path::new(raw).is_absolute() {
+        at.existing(&resolve(at.boundary, raw)?)?
+    } else {
+        at.existing(Path::new(raw))?
+    };
+    Ok(plain(&path)?.to_owned())
+}
+
 pub(super) struct Document {
     pub uri: String,
     pub file: String,
@@ -139,13 +152,14 @@ pub(super) fn location(root: &Path, raw: &str) -> Option<String> {
     name(root, &path)
 }
 
+/// Which locations a server names may be shown, and how they are called from the current directory.
 pub(super) struct Allowed<'a> {
-    root: &'a Path,
+    at: files::At<'a>,
     paths: Option<HashSet<String>>,
 }
 impl<'a> Allowed<'a> {
     pub fn response(
-        root: &'a Path,
+        at: files::At<'a>,
         cancel: &AtomicBool,
         op: &str,
         response: &serde_json::Value,
@@ -166,13 +180,14 @@ impl<'a> Allowed<'a> {
                 }
             }
         }
-        Self::new(root, cancel, files)
+        Self::new(at, cancel, files)
     }
     pub fn new<'b>(
-        root: &'a Path,
+        at: files::At<'a>,
         cancel: &AtomicBool,
         files: impl IntoIterator<Item = &'b str>,
     ) -> Result<Self, String> {
+        let root = at.boundary;
         let paths = if root.ancestors().any(|d| d.join(".git").try_exists().unwrap_or(true)) {
             let candidates = files
                 .into_iter()
@@ -183,12 +198,15 @@ impl<'a> Allowed<'a> {
         } else {
             None
         };
-        Ok(Self { root, paths })
+        Ok(Self { at, paths })
     }
     pub fn path(&self, raw: &str) -> Option<String> {
-        let file = location(self.root, raw)?;
+        let file = location(self.at.boundary, raw)?;
         if file.split('/').any(|p| p.eq_ignore_ascii_case(".git")) {
             return None;
+        }
+        if self.at.cwd != self.at.boundary {
+            self.at.existing(&self.at.boundary.join(&file)).ok()?;
         }
         self.paths
             .as_ref()
@@ -200,6 +218,35 @@ impl<'a> Allowed<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn a_subdirectory_names_workspace_files_but_no_other_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let cwd = root.join("app");
+        for folder in ["app", "lib", "clone/.git"] {
+            std::fs::create_dir_all(root.join(folder)).unwrap();
+        }
+        for file in ["app/a.rs", "lib/a.rs", "clone/a.rs"] {
+            std::fs::write(root.join(file), "fn a() {}").unwrap();
+        }
+        let at = files::At {
+            cwd: &cwd,
+            boundary: root,
+        };
+        let open = |raw: &str| Document::read(root, &locate(at, raw)?).map(|d| d.file);
+        assert_eq!(open("a.rs").unwrap(), "app/a.rs");
+        assert_eq!(open("../lib/a.rs").unwrap(), "lib/a.rs");
+        assert_eq!(open(root.join("lib/a.rs").to_str().unwrap()).unwrap(), "lib/a.rs");
+        for bad in ["../clone/a.rs", "../../a.rs", "lib/a.rs"] {
+            assert!(open(bad).is_err(), "{bad}");
+        }
+        let clone = root.join("clone/a.rs");
+        assert!(open(clone.to_str().unwrap()).is_err());
+        let allowed = Allowed::new(at, &AtomicBool::new(false), []).unwrap();
+        let seen = |file: &str| allowed.path(&uri(&root.join(file).canonicalize().unwrap()).unwrap());
+        assert_eq!(seen("lib/a.rs").as_deref(), Some("lib/a.rs"));
+        assert_eq!(seen("clone/a.rs"), None);
+    }
     #[test]
     fn identity_round_trip_without_authority_or_encoded_separator() {
         let dir = tempfile::tempdir().unwrap();

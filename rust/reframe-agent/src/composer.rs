@@ -3,6 +3,7 @@
 #[cfg(test)]
 mod tests;
 mod win;
+pub(crate) use win::TurnInterrupt;
 
 use reframe_agent::Session;
 use serde_json::Value;
@@ -31,6 +32,7 @@ pub(super) const LEFT_CTRL_PRESSED: u32 = 0x0008;
 pub enum ReadOutcome {
     Line(String),
     Cancelled,
+    IdleInterrupt,
     Eof,
 }
 
@@ -123,6 +125,7 @@ pub(super) enum Action {
     Continue,
     Submit(String),
     Cancel,
+    IdleInterrupt,
     Eof,
 }
 
@@ -143,6 +146,9 @@ impl Editor {
     pub fn handle_key(&mut self, key: Key, query_fn: &mut dyn FnMut(&str) -> Value) -> Action {
         match key {
             Key::CtrlC => {
+                if self.buf.is_empty() && !self.overflowed {
+                    return Action::IdleInterrupt;
+                }
                 self.buf.clear();
                 self.cursor = 0;
                 self.menu = None;
@@ -154,7 +160,11 @@ impl Editor {
             Key::CtrlD | Key::CtrlZ => {
                 if self.buf.is_empty() {
                     self.menu = None;
-                    return Action::Eof;
+                    return if key == Key::CtrlD {
+                        Action::IdleInterrupt
+                    } else {
+                        Action::Eof
+                    };
                 }
                 if key == Key::CtrlD {
                     self.delete_forward();

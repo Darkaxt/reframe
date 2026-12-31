@@ -479,10 +479,11 @@ impl Verified {
         input["file_path"] = json!(format!("{}.{ext}", self.id));
         // Fresh state: neither read snapshots nor the unchanged-file shortcut of the session are involved.
         let mut reader = files::Files::default();
-        if let Some(blocks) = reader.media(&self.folder.path, &input, &session.cancel)? {
+        let at = files::At::root(&self.folder.path);
+        if let Some(blocks) = reader.media(at, &input, &session.cancel)? {
             return Ok(blocks);
         }
-        let lines = reader.run_cancellable(&self.folder.path, "Read", &input, &session.cancel);
+        let lines = reader.run_cancellable(at, "Read", &input, &session.cancel);
         active(&session.cancel)?;
         match lines {
             Ok(text) if page_prefix(&text).len() == text.len() => Ok(Value::String(text)),

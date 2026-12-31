@@ -338,11 +338,16 @@ impl Session {
         if let Some(page) = self.read_lsp_result(input) {
             return page;
         }
-        if let Some(blocks) = self.files.media(&self.root, input, &self.cancel)? {
+        let boundary = self.boundary(&self.root);
+        let at = files::At {
+            cwd: &self.root,
+            boundary: &boundary,
+        };
+        if let Some(blocks) = self.files.media(at, input, &self.cancel)? {
             return Ok(blocks);
         }
         self.files
-            .run_cancellable(&self.root, "Read", input, &self.cancel)
+            .run_cancellable(at, "Read", input, &self.cancel)
             .map(Value::String)
     }
 

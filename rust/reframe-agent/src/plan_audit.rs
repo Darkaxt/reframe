@@ -198,11 +198,11 @@ impl Session {
             {
                 return Err("Excluded evidence path".into());
             }
-            let input = json!({"file_path":path});
+            let (boundary, input) = self.evidence(path);
             if self.policy.decide("Read", &input) == permissions::Decision::Deny {
                 return Err("Evidence denied by policy".into());
             }
-            let content = files::read_raw_text(&self.root, Path::new(path))?;
+            let content = files::read_raw_text(&boundary, Path::new(path))?;
             size += content.len();
             if size > 128 * 1024 || content.trim().is_empty() || excluded(&content) {
                 return Err("Empty, excluded or oversized required evidence".into());
@@ -213,6 +213,17 @@ impl Session {
         Ok(
             json!({"task":task,"criteria":criteria,"evidence":evidence,"plan":self.history.plan.text,"generation":self.history.plan.generation,"settings":settings}),
         )
+    }
+    /// Inputs are kept relative to the workspace, so `/cd` cannot make them name other files.
+    /// Policy and hooks get the location that is read.
+    fn evidence(&self, path: &str) -> (PathBuf, Value) {
+        let boundary = self.boundary(&self.root);
+        let input = if boundary == self.root {
+            json!({"file_path":path})
+        } else {
+            json!({"file_path":boundary.join(path)})
+        };
+        (boundary, input)
     }
     fn record_audit(&mut self, run: &Run, report: &str) -> Result<(), String> {
         let before = self.history.plan.clone();
@@ -285,10 +296,10 @@ impl Run {
                 {
                     return Err("Excluded evidence path".into());
                 }
-                let input = json!({"file_path":file});
+                let (boundary, input) = session.evidence(path);
                 let mut payload = json!({"tool_name":"Read","tool_input":input,"reviewSelection":true,"tool_use_id":uuid::Uuid::new_v4().to_string()});
                 session.authorize("Read", &input, &mut payload, None, ui)?;
-                let result = files::read_raw_text(&session.root, Path::new(path)).and_then(|text| {
+                let result = files::read_raw_text(&boundary, Path::new(path)).and_then(|text| {
                     if excluded(&text) || text.trim().is_empty() || text.len() > 128 * 1024 {
                         return Err("Empty, excluded or oversized evidence".into());
                     }
@@ -377,7 +388,7 @@ impl Run {
         if session.provider.name != "chatgpt" {
             return Err("No isolated subscription route with a verified cost ceiling for this provider".into());
         }
-        let binding = json!({"project":settings::project(&session.root),"session":session.history.id.to_string(),"review":self.id,"attempt":self.attempt,"role":role,"model":model,"digest":digest(&snapshot.to_string())});
+        let binding = json!({"project":settings::project(session.history.launch_root()),"session":session.history.id.to_string(),"review":self.id,"attempt":self.attempt,"role":role,"model":model,"digest":digest(&snapshot.to_string())});
         self.binding = binding.clone();
         if !ui.review_broker() && snapshot["settings"]["direct"] != true {
             return Err("No broker. Explicitly configure /plan audit-direct codex-subscription for this thread".into());

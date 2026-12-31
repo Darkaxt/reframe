@@ -12,6 +12,7 @@ reframe-conpty = { path = "../reframe-conpty" }
 reframe-transcripts = { path = "../reframe-transcripts" }
 reframe-services = { path = "../reframe-services" }
 reframe-sessions = { path = "../reframe-sessions" }
+reframe-stage = { path = "../reframe-stage" }
 notify = { version = "8", default-features = false }
 vt100 = "0.18"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
@@ -20,6 +21,7 @@ serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 getrandom = "0.3"
 fs2 = "0.4"
+uuid = "1"
 
 [dev-dependencies]
 proptest = { version = "1", default-features = false, features = ["std"] }

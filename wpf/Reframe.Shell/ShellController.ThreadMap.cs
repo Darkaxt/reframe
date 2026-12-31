@@ -15,9 +15,9 @@ sealed partial class ShellController
     static string HooksDir => Path.Combine(App.ProfileDir, "hooks");
     string? writtenMap;
 
-    void WriteThreadMap()
+    bool WriteThreadMap()
     {
-        if (!Writable) return;
+        if (!Writable) return false;
         var list = new JsonArray();
         foreach (var r in State.Sessions.Values.OrderBy(r => StateValues.SessionLabel(r.Name, r.ClaudeName, r.Cwd), StringComparer.OrdinalIgnoreCase))
         {
@@ -44,17 +44,19 @@ sealed partial class ShellController
         }
         var text = new JsonObject { ["updated"] = DateTimeOffset.Now.ToString("O"), ["threads"] = list };
         var body = list.ToJsonString();
-        if (body == writtenMap) return;
+        if (body == writtenMap && File.Exists(ThreadMapFile)) return true;
         try
         {
             var temp = ThreadMapFile + ".tmp";
             File.WriteAllText(temp, text.ToJsonString(new JsonSerializerOptions { WriteIndented = true }));
             File.Move(temp, ThreadMapFile, overwrite: true);
             writtenMap = body;
+            return true;
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             TaskLog($"thread map not written: {e.Message}");
+            return false;
         }
     }
 

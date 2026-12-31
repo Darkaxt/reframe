@@ -12,6 +12,10 @@ Static comparison: [OpenClaude `2fb88b8`](https://github.com/Twigpine/openclaude
 
 `WebFetch` (#398) is an interactive main-session tool, subject to plan mode, exact domain or whole-tool policy, hooks and one-use consent. See [network and extraction boundaries](agent-client.md#webfetch).
 
+`EnterWorktree` and `ExitWorktree` (#402) are main-session helpers, deferred via `ToolSearch` when available and exposed directly otherwise, subject to current visibility and exact-name denial. Simple/bare mode and Explore omit them. Discovery can show them on unattended turns; dispatch still requires the user's own interactive foreground request, current policy and approval. `EnterWorktree` accepts optional `name`; `ExitWorktree` requires `action: "keep" | "remove"`, with optional `discard_changes` for remove. Discovery, a branch request, or a model-supplied discard flag is not approval. Submit a transition on its own, not alongside calls that assume the previous checkout.
+
+`/worktree`, `/sessions`, `/replay`, `/report`, `/resume`, `/branch`, `/ide open` and `/stage` are local controls, not additional provider tools or MCP aliases. Passive `/stage status` does not use the stage writer; `/stage update <JSON>` uses the guarded `update_stage` approval path only with verified original-session authority. See [worktrees, history and stage recovery](agent-client.md#worktrees-history-and-stage-recovery-402).
+
 The table below is historical. For current behavior and test boundaries see [the implementation ledger](agent-client.md#parity-ledger). Since `cebe563`:
 
 - `NotebookEdit` and model-callable `Skill` joined the main inventory. Interactive threads also have questions, plan transitions and four checklist tools; noninteractive uses `TodoWrite` unless V2 is forced.

@@ -21,6 +21,8 @@ pub struct History {
     snips: snip::Snips,
     mutations: mutations::Mutations,
     file: File,
+    stage_identity: Option<reframe_stage::authority::FileIdentity>,
+    stage_created: bool,
     pub(crate) lease: std::sync::Arc<File>,
     pub id: Uuid,
     pub goal: Option<String>,
@@ -30,6 +32,7 @@ pub struct History {
     pub todos: Value,
     lists_changed: bool,
     pub plan: crate::plan::Plan,
+    pub(crate) worktree: crate::worktree::State,
     pub(super) parent: Option<String>,
     cwd: String,
     pub messages: Vec<Value>,
@@ -102,6 +105,8 @@ impl History {
         }
         let id = Uuid::parse_str(path.file_stem().and_then(|s| s.to_str()).unwrap_or_default())
             .map_err(|_| "Expected a UUID.jsonl session file")?;
+        // The fresh flag records create_new on the data file, not existence before opening it.
+        let stage_created = !resume && lease.is_none();
         let lease = if let Some(lease) = lease {
             lease
         } else {
@@ -120,8 +125,12 @@ impl History {
             .create_new(!resume)
             .open(path)
             .map_err(err)?;
+        // Failure of optional stage identity must never prevent an ordinary conversation.
+        let stage_identity = crate::stage_session::identity::capture(&file, path).ok();
         let mut history = Self {
             file,
+            stage_identity,
+            stage_created,
             lease,
             id,
             parent: None,
@@ -130,6 +139,7 @@ impl History {
             todos: Value::Null,
             lists_changed: false,
             plan: Default::default(),
+            worktree: crate::worktree::State::bind(id, path),
             cwd: cwd.display().to_string(),
             snips: Default::default(),
             mutations: Default::default(),
@@ -171,6 +181,9 @@ impl History {
                 if let Some(plan) = row.get("agentPlan") {
                     history.plan = crate::plan::Plan::restore(plan)?;
                 }
+                if let Some(worktree) = row.get_mut("agentWorktree").map(Value::take) {
+                    history.worktree.load(worktree);
+                }
                 if row["type"] == "assistant" {
                     history.plan.queried();
                 }
@@ -210,6 +223,26 @@ impl History {
         Ok(history)
     }
 
+    pub(crate) fn stage_identity(&self) -> Result<&reframe_stage::authority::FileIdentity, String> {
+        let identity = self
+            .stage_identity
+            .as_ref()
+            .ok_or("The open history has no verified Windows file identity")?;
+        crate::stage_session::identity::revalidate(&self.file, identity)?;
+        Ok(identity)
+    }
+
+    pub(crate) fn take_stage_creation(&mut self) -> Result<(reframe_stage::authority::FileIdentity, File), String> {
+        if !std::mem::take(&mut self.stage_created) {
+            return Err("A resumed, imported or forked history cannot register a new stage writer".into());
+        }
+        self.stage_open_handle()
+    }
+
+    pub(crate) fn stage_open_handle(&self) -> Result<(reframe_stage::authority::FileIdentity, File), String> {
+        Ok((self.stage_identity()?.clone(), self.file.try_clone().map_err(err)?))
+    }
+
     fn recover_tools(&mut self, provider: &str) -> Result<(), String> {
         if let Some(last) = self.messages.last() {
             if last["role"] == "assistant"
@@ -217,8 +250,21 @@ impl History {
                     .as_array()
                     .is_some_and(|blocks| blocks.iter().any(|b| b["type"] == "tool_use"))
             {
-                // A lost interview response is never permission. Only close a pure interview
-                // batch; other tools could have effects that require inspection first.
+                // A lost interview response is never permission. Close a batch of interview calls, or
+                // any batch with a worktree call: that one records its own effects, and its siblings
+                // are reported as unknown. Other batches require inspection first.
+                let worktree = |call: &Value| matches!(call["name"].as_str(), Some("EnterWorktree" | "ExitWorktree"));
+                let interview = |call: &Value| {
+                    matches!(
+                        call["name"].as_str(),
+                        Some("EnterPlanMode" | "ExitPlanMode" | "AskUserQuestion")
+                    )
+                };
+                let transition = last["content"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|b| b["type"] == "tool_use" && worktree(b));
                 let mut results = Vec::new();
                 let mut ids = std::collections::HashSet::new();
                 for call in last["content"]
@@ -228,18 +274,23 @@ impl History {
                     .filter(|b| b["type"] == "tool_use")
                 {
                     let id = call["id"].as_str().unwrap_or_default();
-                    if id.is_empty()
-                        || !ids.insert(id)
-                        || !matches!(
-                            call["name"].as_str(),
-                            Some("EnterPlanMode" | "ExitPlanMode" | "AskUserQuestion")
-                        )
-                    {
+                    if id.is_empty() || !ids.insert(id) || !transition && !interview(call) {
                         results.clear();
                         break;
                     }
-                    results.push(json!({"type":"tool_result","tool_use_id":id,"is_error":true,
-                        "content":"Interview interrupted. No answer or approval recovered. Nothing replayed; inspect the saved draft before continuing."}));
+                    let content = if worktree(call) {
+                        self.worktree.interruption()
+                    } else if !interview(call) {
+                        let exec = if call["name"] == "Exec" {
+                            " Exec approval and resolved executable are unknown."
+                        } else {
+                            ""
+                        };
+                        format!("Interrupted before a result was saved. It may have run, partly or fully; its effects are unknown.{exec} Nothing was replayed. Inspect the current state before doing it again.")
+                    } else {
+                        "Interview interrupted. No answer or approval recovered. Nothing replayed; inspect the saved draft before continuing.".into()
+                    };
+                    results.push(json!({"type":"tool_result","tool_use_id":id,"is_error":true,"content":content}));
                 }
                 if !results.is_empty() {
                     return self.append(provider, json!({"role":"user","content":results}), "");
@@ -258,6 +309,11 @@ impl History {
             }
         }
         Ok(())
+    }
+
+    /// Where the conversation was started. A worktree never changes it.
+    pub(crate) fn launch_root(&self) -> &Path {
+        Path::new(&self.cwd)
     }
 
     pub(crate) fn tracked_files(&self) -> impl Iterator<Item = &str> {
@@ -307,6 +363,7 @@ impl History {
         }
         let id = Uuid::new_v4().to_string();
         let compact = subtype == "compact_boundary";
+        let worktree = subtype == "agent_worktree";
         let mut row = json!({"uuid":id,"parentUuid":self.parent,"sessionId":self.id.to_string(),"cwd":self.cwd,"timestamp":OffsetDateTime::now_utc().format(&Rfc3339).map_err(err)?,"isSidechain":false,"agentProvider":provider,"type":if subtype.is_empty(){message["role"].as_str().ok_or("Missing role")?}else{"system"}});
         if !subtype.is_empty() {
             row["subtype"] = json!(subtype);
@@ -317,6 +374,8 @@ impl History {
         }
         if subtype == "snip_boundary" {
             row["snipMetadata"] = message;
+        } else if worktree {
+            row["agentWorktree"] = message;
         } else if !message.is_null() {
             if let Some(results) = message.as_object_mut().and_then(|map| map.remove("agentReviewResults")) {
                 row["agentReviewResults"] = results;
@@ -326,16 +385,18 @@ impl History {
             }
             row["message"] = message;
         }
-        if self.plan.changed {
+        // A worktree row lands in the middle of a tool batch: plan and checklist
+        // changes wait for the batch's own record, which can still roll them back.
+        if self.plan.changed && !worktree {
             row["agentPlan"] = self.plan.snapshot();
         }
-        if self.lists_changed {
+        if self.lists_changed && !worktree {
             row["agentLists"] = json!({"tasks":self.tasks,"todos":self.todos});
         }
         let mut data = serde_json::to_vec(&row).map_err(err)?;
         data.push(b'\n');
         if data.len() as u64 > MAX_RECORD
-            || (!compact && (self.bytes + data.len() > MAX_ACTIVE || self.messages.len() >= 4096))
+            || (!compact && !worktree && (self.bytes + data.len() > MAX_ACTIVE || self.messages.len() >= 4096))
         {
             return Err("Record exceeds active context limit; compact before continuing".into());
         }
@@ -347,8 +408,10 @@ impl History {
         if row["type"] == "assistant" {
             self.plan.queried();
         }
-        self.plan.changed = false;
-        self.lists_changed = false;
+        if !worktree {
+            self.plan.changed = false;
+            self.lists_changed = false;
+        }
         self.parent = Some(id);
         if subtype == "snip_boundary" {
             self.project_snips(&row["snipMetadata"])?;
@@ -411,6 +474,8 @@ pub fn import_native_branch(
     {
         let mut history = History {
             file: temp.as_file().try_clone().map_err(err)?,
+            stage_identity: None,
+            stage_created: false,
             lease: std::sync::Arc::new(temp.as_file().try_clone().map_err(err)?),
             id,
             goal: None,
@@ -418,6 +483,7 @@ pub fn import_native_branch(
             todos: Value::Null,
             lists_changed: false,
             plan: Default::default(),
+            worktree: Default::default(),
             parent: None,
             cwd: root.display().to_string(),
             snips: Default::default(),

@@ -244,6 +244,121 @@ fn a_dropped_request_leaves_one_preparation_that_only_the_next_manual_message_us
 }
 
 #[test]
+fn a_prepared_writer_matches_the_launch_root_and_drops_its_rows_after_a_move() {
+    for approve_move in [false, true] {
+        let mut desk = Desk::new();
+        let launch = desk.dir.path().to_owned();
+        let sub = launch.join("sub");
+        fs::create_dir(&sub).unwrap();
+        let mut session = Session::open(&launch, &desk.path, true, provider(), Arc::default()).unwrap();
+        session.configured = true; // Persist a directory change without starting any fixture servers yet.
+        session.change_directory("sub", &mut desk.ui).unwrap();
+        drop(session);
+
+        assert!(desk.send("/mcp prepare", &Arc::default()).unwrap().is_none());
+        assert_eq!(desk.life.prepared_session().unwrap().root, sub);
+        desk.ui.manual = false;
+        assert_eq!(
+            desk.send("queued", &Arc::default()).err().as_deref(),
+            Some(PREPARED_WAITING)
+        );
+        assert!(desk.life.prepared_session().is_some());
+        desk.ui.manual = true;
+        let mut session = desk.send("/cd ..", &Arc::default()).unwrap().unwrap();
+        assert!(session.resources.is_prepared());
+        assert_eq!(desk.requests(), ["initialize", "resources/list"]);
+        desk.ui.answer = Box::new(move |title| approve_move || !title.starts_with("Start these MCP commands"));
+        session.turn("/cd ..", &mut desk.ui).unwrap();
+        assert_eq!(session.root, launch);
+        assert!(!session.resources.is_prepared());
+        session.extensions.finish_discovery(true, &session.cancel).unwrap();
+        if approve_move {
+            // The replacement cannot initialize until the old connection releases the fixture's exclusive log lock.
+            assert_eq!(desk.requests(), ["initialize", "resources/list", "initialize"]);
+            assert!(!session.resource_inventory().is_empty());
+        } else {
+            assert_eq!(desk.requests(), ["initialize", "resources/list"]);
+            assert!(session.resource_inventory().is_empty());
+        }
+        desk.life.close_turn(session);
+    }
+}
+
+#[test]
+fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setup() {
+    for first in ["/mcp prepare", "/mcp read docs x:a"] {
+        let mut desk = Desk::new();
+        let root = desk.dir.path().to_owned();
+        let target_id = uuid::Uuid::new_v4();
+        let target_path = root.join(format!("{target_id}.jsonl"));
+        drop(Session::open(&root, &target_path, false, provider(), Arc::default()).unwrap());
+        let target_config = root.join("target.json");
+        let mut config: Value = serde_json::from_slice(&fs::read(&desk.config).unwrap()).unwrap();
+        config["hooks"] =
+            json!({"SessionStart":[{"hooks":[{"type":"command","command":"echo start >> switch-starts"}]}]});
+        fs::write(&target_config, config.to_string()).unwrap();
+        assert!(desk.send("/mcp prepare", &Arc::default()).unwrap().is_none());
+        let listed = ["initialize", "resources/list"];
+        let switch = |desk: &mut Desk, cancel: Arc<AtomicBool>| {
+            crate::workspace_history::prepare_resume_switch(
+                desk.life.prepared_session(),
+                &root,
+                target_id,
+                &root,
+                provider(),
+                Some(&target_config),
+                cancel,
+                &mut desk.ui,
+            )
+        };
+        desk.ui.refuse_setup = true;
+        assert!(switch(&mut desk, Arc::default()).is_err());
+        assert!(desk.life.holds_resources());
+        assert_eq!(desk.requests(), listed);
+        desk.ui.refuse_setup = false;
+
+        let cancel = Arc::<AtomicBool>::default();
+        let target = switch(&mut desk, cancel.clone()).unwrap();
+        cancel.store(true, Ordering::Release);
+        drop(target); // Adoption was cancelled, so the caller rolls back by dropping the target.
+        assert!(desk.life.holds_resources());
+        assert_eq!(desk.requests(), listed);
+
+        let mut target = switch(&mut desk, Arc::default()).unwrap();
+        let mut next = Lifecycle::new(true);
+        next.start(target.session_mut()).unwrap();
+        let mut target = target.commit();
+        assert!(desk.life.discard_resources());
+        assert!(target.configured && target.resources.setup_due);
+        let mut images = Attachments::default();
+        for passive in ["/status", "/mcp status", "/mcp help", "/mcp discard"] {
+            next.console_input(&mut target, Some(&target_config), passive, &mut images, &mut desk.ui)
+                .unwrap();
+        }
+        assert_eq!(desk.requests(), listed);
+        assert!(
+            fs::OpenOptions::new().write(true).open(&desk.ui.lock).is_ok(),
+            "a server still runs after adoption"
+        );
+        let prompts = desk.ui.asked.len();
+        next.console_input(&mut target, Some(&target_config), first, &mut images, &mut desk.ui)
+            .unwrap();
+        assert_eq!(desk.ui.asked[prompts], SETUP);
+        let second = if first == "/mcp prepare" {
+            "resources/list"
+        } else {
+            "resources/read x:a"
+        };
+        assert_eq!(desk.requests(), ["initialize", "resources/list", "initialize", second]);
+        assert_eq!(
+            fs::read_to_string(root.join("switch-starts")).unwrap().lines().count(),
+            1
+        );
+        next.cancel_console(&mut target, &mut desk.ui);
+    }
+}
+
+#[test]
 fn nothing_is_held_after_a_refusal_a_cancellation_or_a_change_during_the_approval() {
     for case in ["refused", "cancelled", "changed", "instructions"] {
         let mut desk = Desk::new();

@@ -119,6 +119,7 @@ sealed partial class ShellController
         {
             FinishAgentTurn(id, retiredHost.Instance);
             CloseInterview(id, retiredHost.Instance);
+            ClearAgentWorktreeState(id, retiredHost.Instance);
         }
         LeaveOlderHost(id);
         HostStatus.Remove(id);
@@ -143,6 +144,7 @@ sealed partial class ShellController
         {
             FinishAgentTurn(id, retiredHost.Instance);
             CloseInterview(id, retiredHost.Instance);
+            ClearAgentWorktreeState(id, retiredHost.Instance);
         }
         LeaveOlderHost(id);
         HostStatus.Remove(id);
@@ -232,13 +234,19 @@ sealed partial class ShellController
         {
             if (NewSession.RustAgentRequestError(request, WslShare) is { } validation) return (validation, null);
             if (commit?.Invoke() == false) return ("quitting", null);
-            try { await OpenAgentAsync(record, false); }
+            var connection = Connection;
+            try
+            {
+                await RememberFreshAgentAsync(State, record,
+                    () => OpenAgentAsync(record, false, freshOriginal: true),
+                    () => connection is not null && HostSessions.TryGetValue(record.Id, out var host)
+                        ? BindAgentStageAsync(record, connection, host.Instance) : Task.CompletedTask);
+            }
             catch (Exception e) when (e is IOException or HostServiceException)
             {
                 SetStatus($"Agent: {e.Message}");
                 return ("agentStartFailed", null);
             }
-            NewSession.Remember(State, record);
             if (windows.TryGetValue(windowId, out var agentWindow))
             {
                 if (quiet) agentWindow.PlaceSessionQuietly(record.Id);

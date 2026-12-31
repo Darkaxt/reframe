@@ -30,6 +30,31 @@ impl Files {
         Ok(fs::read_to_string(self.dir.join("token"))?.trim().to_string())
     }
 
+    /// Derives the canonical launch profile directory from the configured `<profile>/ptyhost` path,
+    /// verifying that the host directory leaf is not a reparse point and resolves to that exact child.
+    pub fn profile_dir(&self) -> Option<PathBuf> {
+        #[cfg(windows)]
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+
+        let leaf = self.dir.file_name()?;
+        let meta = fs::symlink_metadata(&self.dir).ok()?;
+        if meta.file_type().is_symlink() {
+            return None;
+        }
+        #[cfg(windows)]
+        if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return None;
+        }
+        let configured_parent = self.dir.parent()?;
+        let canonical_parent = fs::canonicalize(configured_parent).ok().filter(|p| p.is_dir())?;
+        let canonical_host = fs::canonicalize(&self.dir).ok().filter(|p| p.is_dir())?;
+        if canonical_host != canonical_parent.join(leaf) {
+            return None;
+        }
+        Some(canonical_parent)
+    }
+
     /// Appends a line to host.log; there is nowhere to say it if that fails.
     pub fn log(&self, message: &str, details: Value) {
         let mut entry = Map::new();

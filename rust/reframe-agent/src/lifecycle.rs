@@ -79,7 +79,7 @@ impl Prepared {
     }
 
     fn belongs_to(&self, input: &TurnInput) -> bool {
-        self.session.root == input.root
+        self.session.history.launch_root() == input.root
             && std::path::absolute(input.path).is_ok_and(|path| path == self.session.transcript)
             && self.uses(&input.provider)
             && self.config.as_deref() == input.config
@@ -89,6 +89,46 @@ impl Prepared {
     fn uses(&self, provider: &Provider) -> bool {
         let approved = &self.session.provider;
         approved.name == provider.name && approved.model == provider.model && approved.effort == provider.effort
+    }
+}
+
+/// Shared with the running session, so a move inside a turn is not lost when the turn ends.
+#[derive(Default)]
+pub(crate) struct Workspace {
+    root: Option<PathBuf>,
+    lease: Option<Arc<worktree::Lease>>,
+    end: Option<(process::Extensions, Value)>,
+    /// Whether the last approved configuration had a WorktreeRemove hook. Shown, never run from.
+    remove_hook: Option<bool>,
+}
+pub(crate) type Anchor = Arc<std::sync::Mutex<Workspace>>;
+
+fn lock(anchor: &Anchor) -> std::sync::MutexGuard<'_, Workspace> {
+    anchor.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+impl Session {
+    /// End hooks must not run in a directory the session already left.
+    pub(super) fn sync_workspace(&self) {
+        let Some(anchor) = &self.anchor else { return };
+        let mut shared = lock(anchor);
+        shared.root = Some(self.root.clone());
+        shared.lease = self.worktree_lease();
+        shared.remove_hook = Some(self.extensions.has_worktree_remove());
+        shared.end = self
+            .extensions
+            .end_hooks()
+            .map(|hooks| (hooks, self.hook_payload(json!({}))));
+    }
+
+    /// For the exit preview only. None before any configuration was approved while this
+    /// conversation was open. Removing asks the hooks of the turn that does it.
+    pub(super) fn remove_hook_known(&self) -> Option<bool> {
+        if self.configured {
+            Some(self.extensions.has_worktree_remove())
+        } else {
+            self.remove_hook
+        }
     }
 }
 
@@ -108,7 +148,7 @@ pub struct Lifecycle {
     writer: std::sync::Weak<()>,
     source: &'static str,
     started: Option<Result<(), String>>,
-    end: Option<(process::Extensions, Value)>,
+    workspace: Anchor,
 }
 
 impl Lifecycle {
@@ -127,7 +167,7 @@ impl Lifecycle {
             writer: Default::default(),
             source: if resume { "resume" } else { "startup" },
             started: None,
-            end: None,
+            workspace: Default::default(),
         }
     }
 
@@ -144,9 +184,36 @@ impl Lifecycle {
         if self.writer.upgrade().is_some() || self.transcript.as_ref().is_some_and(|p| p != &absolute) {
             return Err("Session writer busy or transcript changed".into());
         }
-        let session = Session::open_owned(root, path, true, provider, cancel, self.lease.upgrade())?;
+        let mut session = Session::open_unconfigured(root, &absolute, true, provider, cancel, self.lease.upgrade())?;
+        if let Err(error) = session.initialize() {
+            self.retain_workspace(&session);
+            self.retire_language();
+            return Err(error);
+        }
+        // An exit preview never calls `start`, and must still see what runs in the checkout.
+        session.jobs = self.jobs.clone();
+        session.remove_hook = lock(&self.workspace).remove_hook;
         self.writer = Arc::downgrade(&session.writer);
         Ok(session)
+    }
+
+    /// Keep the session's checkout reserved while no turn runs. Call it before dropping any
+    /// session this instance opened, also after an error or before `start`.
+    pub fn retain_workspace(&mut self, session: &Session) {
+        if self.transcript.as_ref().is_some_and(|p| p != &session.transcript) {
+            return;
+        }
+        let mut shared = lock(&self.workspace);
+        if shared.root.as_ref().is_some_and(|root| root != &session.root) {
+            // Opened somewhere else than the last turn ended, for example because the checkout is gone.
+            let _ = self.language.relocate();
+            self.maps.clear();
+            self.last = None;
+            shared.end = None;
+            shared.remove_hook = None;
+        }
+        shared.root = Some(session.root.clone());
+        shared.lease = session.worktree_lease();
     }
 
     pub fn start(&mut self, session: &mut Session) -> Result<(), String> {
@@ -166,6 +233,7 @@ impl Lifecycle {
         if self.transcript.as_ref().is_some_and(|p| p != &session.transcript) {
             return Err("Session transcript changed".into());
         }
+        self.retain_workspace(session);
         self.transcript = Some(session.transcript.clone());
         self.lease = Arc::downgrade(&session.history.lease);
         self.writer = Arc::downgrade(&session.writer);
@@ -174,10 +242,8 @@ impl Lifecycle {
         session.maps = self.maps.clone();
         session.language = self.language.clone();
         session.web = self.web.clone();
-        self.end = session
-            .extensions
-            .end_hooks()
-            .map(|hooks| (hooks, session.hook_payload(json!({}))));
+        session.anchor = Some(self.workspace.clone());
+        session.sync_workspace();
         Ok(())
     }
 
@@ -220,9 +286,14 @@ impl Lifecycle {
             let mut session = held.session;
             session.provider = input.provider;
             session.cancel = input.cancel;
-            self.report(ui, None)?;
-            session.active()?;
-            ui.status(session.status())?;
+            let ready = self
+                .report(ui, None)
+                .and_then(|()| session.active())
+                .and_then(|()| ui.status(session.status()));
+            if let Err(error) = ready {
+                self.close_turn(session);
+                return Err(error);
+            }
             return Ok(Some(session));
         }
         self.open_session(input, ui).map(Some)
@@ -243,19 +314,22 @@ impl Lifecycle {
     /// Ends the turn of a session from `open_input`: keeps what its servers reported for the status and releases
     /// their connections.
     pub fn close_turn(&mut self, mut session: Session) {
+        self.retain_workspace(&session);
         self.last = session.take_outcome();
     }
 
     fn open_session(&mut self, input: TurnInput, ui: &mut dyn Ui) -> Result<Session, String> {
-        let opened = self
-            .resume_turn(input.root, input.path, input.provider, input.cancel)
-            .and_then(|mut session| {
-                ui.status(session.status())?;
-                session.configure(input.config, ui)?;
-                self.start(&mut session)?;
-                Ok(session)
-            });
-        opened.inspect_err(|_| self.retire_language())
+        let mut session = self.resume_turn(input.root, input.path, input.provider, input.cancel)?;
+        let opened = ui
+            .status(session.status())
+            .and_then(|()| session.configure(input.config, ui))
+            .and_then(|()| self.start(&mut session));
+        if let Err(error) = opened {
+            self.retain_workspace(&session);
+            self.retire_language();
+            return Err(error);
+        }
+        Ok(session)
     }
 
     /// Replaces an earlier preparation, whose servers stop first. Whatever fails, nothing is held afterwards and the
@@ -396,7 +470,7 @@ impl Lifecycle {
             }
             Some(Command::Status) if session.resources.setup_due || !session.configured => {
                 let last = session.resources.last.as_ref();
-                return ui.local(&released_status(&session.root, config, last));
+                return ui.local(&released_status(session.history.launch_root(), config, last));
             }
             Some(command) if command.is_passive() => {
                 return session.resource_control(prompt, ui).unwrap_or(Ok(()));
@@ -454,7 +528,7 @@ impl Lifecycle {
         reconnect: bool,
         ui: &mut dyn Ui,
     ) -> Result<(), String> {
-        require_servers(&session.root, config)?;
+        require_servers(session.history.launch_root(), config)?;
         let usable = !reconnect
             && session.configured
             && self.started.is_some()
@@ -493,16 +567,18 @@ impl Lifecycle {
             return Err("Interrupted tool batch; inspect the session before starting its servers again".into());
         }
         // Read before the approval. A later change makes the approval outdated instead of joining it.
-        let system = system_prompt(&session.root)
+        let system = session
+            .system_prompt(&session.root)
             .map_err(|error| format!("{error}. MCP servers stay stopped and nothing was sent"))?;
+        let old_system = std::mem::replace(&mut session.system, system);
         // Taken out, so that hooks which are no longer configured do not outlive the approval.
         let stopped = std::mem::take(&mut session.extensions);
         session.configured = false;
         if let Err(error) = session.configure(config, ui) {
             session.extensions = stopped;
+            session.system = old_system;
             return Err(format!("{error}. MCP servers stay stopped and nothing was sent"));
         }
-        session.system = system;
         session.resources.setup_due = false;
         // Runs the start hooks once for this conversation. Later it only refreshes the end hooks.
         self.start(session).inspect_err(|_| session.release_prepared())
@@ -520,15 +596,67 @@ impl Lifecycle {
         process::background::arguments(prompt).map(|args| self.jobs.control(args))
     }
 
+    /// Inspect the current writer without acquiring or consuming its preparation.
+    pub fn prepared_session(&self) -> Option<&Session> {
+        self.prepared.as_ref().map(|held| &held.session)
+    }
+
+    /// Run one explicit local stage update without consuming a waiting MCP preparation.
+    pub fn prepared_stage_update(
+        &mut self,
+        input: &TurnInput<'_>,
+        stage: Option<&StageSession>,
+        host: &dyn reframe_stage::HostServices,
+        ui: &mut dyn Ui,
+    ) -> Result<Option<String>, String> {
+        if !manual(ui) {
+            return Err("A prepared session accepts stage updates only from the foreground user".into());
+        }
+        Session::validate_stage_update(input.prompt)?;
+        let held = self
+            .prepared
+            .as_mut()
+            .ok_or("No prepared session owns this conversation")?;
+        if !held.belongs_to(input) || !held.session.resources.is_prepared() || !held.session.approval_current() {
+            return Err("The prepared session no longer matches this input; no stage operation was sent".into());
+        }
+        struct Restore<'a> {
+            session: &'a mut Session,
+            cancel: Arc<AtomicBool>,
+            interrupted: bool,
+        }
+        impl Drop for Restore<'_> {
+            fn drop(&mut self) {
+                self.session.cancel = self.cancel.clone();
+                self.session.hook_interrupted = self.interrupted;
+            }
+        }
+        let cancel = std::mem::replace(&mut held.session.cancel, input.cancel.clone());
+        let interrupted = held.session.hook_interrupted;
+        let restore = Restore {
+            session: &mut held.session,
+            cancel,
+            interrupted,
+        };
+        restore.session.stage_command(input.prompt, stage, host, ui)
+    }
+
     pub fn needs_finish(&self) -> bool {
-        self.prepared.is_some() || self.end.is_some() || self.jobs.occupied() || self.language.occupied()
+        self.prepared.is_some()
+            || lock(&self.workspace).end.is_some()
+            || self.jobs.occupied()
+            || self.language.occupied()
     }
 
     pub fn finish(&mut self, reason: &str) -> Result<(), String> {
         self.discard_resources();
         self.jobs.close();
         self.language.close();
-        let Some((mut hooks, mut payload)) = self.end.take() else {
+        let (end, _lease) = {
+            let mut shared = lock(&self.workspace);
+            (shared.end.take(), shared.lease.take())
+        };
+        let Some((mut hooks, mut payload)) = end else {
             return Ok(());
         };
         payload["reason"] = json!(reason);
@@ -542,6 +670,64 @@ impl Lifecycle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stage_update_refusal_preserves_the_prepared_writer_and_its_cancel_token() {
+        struct Local;
+        impl Ui for Local {
+            fn approve(&mut self, _: &str, _: &Value) -> bool {
+                true
+            }
+            fn delta(&mut self, _: &str) -> Result<(), String> {
+                Ok(())
+            }
+        }
+        impl reframe_stage::HostServices for Local {
+            fn read_threads(&self, _: &Path) -> Result<Vec<Value>, String> {
+                panic!("unbound update must not read the roster")
+            }
+            fn stage_verdict(&self, _: &Path, _: &Path) -> Option<String> {
+                None
+            }
+            fn stage_task(&self, _: &Path, _: &str, _: &str, _: &str) -> Option<String> {
+                None
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let path = root.join(format!("{}.jsonl", uuid::Uuid::new_v4()));
+        let config = root.join("config.json");
+        let server = include_str!("../tests/resources.ps1");
+        fs::write(&config, json!({"mcpServers":{"fixture":{"command":"pwsh","args":["-NoProfile","-NonInteractive","-Command",server]}}}).to_string()).unwrap();
+        let provider = || Provider::new("chatgpt", "codexplan", None).unwrap();
+        drop(Session::open(root, &path, false, provider(), Arc::default()).unwrap());
+        let mut life = Lifecycle::new(true);
+        let input = |prompt| TurnInput {
+            prompt,
+            root,
+            path: &path,
+            provider: provider(),
+            cancel: Arc::default(),
+            config: Some(&config),
+        };
+        assert!(life.open_input(input("/mcp prepare"), &mut Local).unwrap().is_none());
+        let flag = life.prepared_session().unwrap().cancel.clone();
+        let mut stage_input = input(r#"/stage update {"issue":"org/repo#5"}"#);
+        stage_input.config = None;
+        assert!(life
+            .prepared_stage_update(&stage_input, None, &Local, &mut Local)
+            .unwrap_err()
+            .contains("no longer matches"));
+        stage_input.config = Some(&config);
+        stage_input.cancel.store(true, Ordering::Release);
+        assert!(life
+            .prepared_stage_update(&stage_input, None, &Local, &mut Local)
+            .unwrap_err()
+            .contains("no original stage writer lease"));
+        assert!(Arc::ptr_eq(&life.prepared_session().unwrap().cancel, &flag));
+        assert!(!flag.load(Ordering::Acquire));
+        assert!(life.holds_resources());
+    }
 
     #[test]
     fn resumed_workers_share_one_start_and_end_only_the_approved_snapshot() {

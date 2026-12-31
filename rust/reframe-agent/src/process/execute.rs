@@ -41,7 +41,11 @@ impl Extensions {
 }
 
 /// Resolve before hooks and approval. The approved absolute path is also the spawn target.
-pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
+pub(crate) fn prepare(session: &crate::Session, input: &Value) -> Result<Value> {
+    resolved(&session.workspace(&session.root)?, input)
+}
+
+fn resolved(root: &Workspace, input: &Value) -> Result<Value> {
     let fields = input
         .as_object()
         .filter(|o| {
@@ -64,10 +68,9 @@ pub(crate) fn prepare(root: &Path, input: &Value) -> Result<Value> {
         return Err("Expected literal string arguments without NUL".into());
     }
     message_bytes(input)?;
-    let root = root_path(root)?;
-    let target = resolve(&root.canonical, name)?;
+    let target = root.find(name)?;
     let exe = drive_path(&target).unwrap_or(&target);
-    working_directory(&root, exe)?;
+    working_directory(root, exe)?;
     let mut resolved = input.clone();
     resolved["executable"] = json!(exe.to_str().ok_or("Executable path cannot be displayed exactly")?);
     Ok(resolved)
@@ -106,16 +109,28 @@ fn timeout(input: &Value) -> Result<Duration> {
     Ok(Duration::from_millis(millis))
 }
 
-fn build(root: &Path, name: &str, input: &Value) -> Result<(Command, Duration)> {
-    let root = root_path(root)?;
+/// Git options of the entered checkout (T20). The transition engine checks them against the verified
+/// repository and current settings; when it cannot, the command does not start.
+fn scoped_git(session: &crate::Session, root: &Workspace, cmd: &mut Command) -> Result<()> {
+    let Some((checkout, options)) = session.active_scoped_git()? else {
+        return Ok(());
+    };
+    let checkout = checkout.canonicalize().map_err(io_error)?;
+    if !inside(&root.canonical, &checkout) {
+        return Ok(());
+    }
+    worktree::apply_scoped_git_config(cmd, &checkout, &options).map(|_| ())
+}
+
+fn build(root: &Workspace, name: &str, input: &Value) -> Result<(Command, Duration)> {
     let duration = timeout(input)?;
     let cmd = if name == "Exec" {
-        direct(&root, input)?
+        direct(root, input)?
     } else {
         if input.get("request_admin").is_some() {
             return Err("Administrator requests require a separate Coordinator approval".into());
         }
-        shell_command(&root, name, input["command"].as_str().ok_or("expected command string")?)?
+        shell_command(root, name, input["command"].as_str().ok_or("expected command string")?)?
     };
     Ok((cmd, duration))
 }
@@ -129,7 +144,9 @@ pub(crate) fn run(
 ) -> Result<String> {
     let background = background::requested(input)?;
     let monitor = name == "Monitor";
-    let (cmd, duration) = build(&session.root, if monitor { "Bash" } else { name }, input)?;
+    let root = session.workspace(&session.root)?;
+    let (mut cmd, duration) = build(&root, if monitor { "Bash" } else { name }, input)?;
+    scoped_git(session, &root, &mut cmd)?;
     if !background {
         return one_shot(cmd, None, Instant::now() + duration, &session.cancel)
             .map(|streams| redact::output(&combine(streams)))
@@ -148,7 +165,7 @@ pub(crate) fn run(
         name,
         (input, limit),
         &session.cancel,
-        session.history.lease.clone(),
+        (session.history.lease.clone(), session.worktree_lease()),
         ui.job_notice(),
     )?;
     if monitor {
@@ -173,7 +190,12 @@ pub(super) fn combine((stdout, stderr): (String, String)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::process::locate::verified_drive;
     use crate::{Provider, Session, Ui};
+
+    fn prepare(root: &Path, input: &Value) -> Result<Value> {
+        resolved(&root_path(root)?, input)
+    }
 
     #[test]
     fn cmd_keeps_the_workspace_across_all_three_tools() {
@@ -187,7 +209,7 @@ mod tests {
             ("Bash", json!({"command":"cmd //c cd"})),
             ("PowerShell", json!({"command":"cmd /c cd"})),
         ] {
-            let (cmd, duration) = build(&root, tool, &request).unwrap();
+            let (cmd, duration) = build(&root_path(&root).unwrap(), tool, &request).unwrap();
             let output = combine(one_shot(cmd, None, Instant::now() + duration, &AtomicBool::new(false)).unwrap());
             assert_eq!(
                 Path::new(output.trim()).canonicalize().unwrap(),
@@ -206,7 +228,7 @@ mod tests {
         ] {
             let unsupported = Workspace {
                 canonical: unsupported,
-                opened: PathBuf::new(),
+                ..Workspace::default()
             };
             assert!(command(&unsupported, Path::new(r"C:\Windows\System32\CMD.EXE"))
                 .unwrap_err()

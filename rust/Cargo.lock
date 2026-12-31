@@ -703,6 +703,7 @@ dependencies = [
  "jpeg-encoder",
  "regex",
  "regex-syntax",
+ "reframe-stage",
  "serde_json",
  "sha2",
  "tempfile",
@@ -743,11 +744,13 @@ dependencies = [
  "reframe-conpty",
  "reframe-services",
  "reframe-sessions",
+ "reframe-stage",
  "reframe-transcripts",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "uuid",
  "vt100",
 ]
 
@@ -766,6 +769,16 @@ name = "reframe-sessions"
 version = "0.10.1"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "reframe-stage"
+version = "0.10.1"
+dependencies = [
+ "getrandom 0.3.4",
+ "serde",
+ "serde_json",
+ "sha2",
 ]
 
 [[package]]

@@ -29,6 +29,7 @@ mod process;
 mod protocol;
 mod services;
 mod size_report;
+mod stage_adapter;
 mod statusline;
 mod tasks;
 mod threads;
