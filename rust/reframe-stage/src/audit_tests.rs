@@ -5,11 +5,13 @@ use std::process::Command;
 
 use serde_json::{json, Value};
 
+use super::args::Args;
+use super::record::ObservedCriterion;
 use super::tests::{
     tests_support::{handle, TestHost},
-    FakeGh, Profile, BODY, ISSUE, URL,
+    Profile, BODY, ISSUE, URL,
 };
-use super::{record, update, Error, Gh, Issue, Pending, Record, Writer};
+use super::{record, update, Error, Gh, Issue, Pending, Record};
 
 pub(super) const ISSUE8: &str = "example/roadmap#8";
 const URL8: &str = "https://github.com/example/roadmap/issues/8";

@@ -7,10 +7,7 @@ use super::{
     Role, Session, Ui, MAX_RETAINED, RECOVER,
 };
 use serde_json::{json, Value};
-use std::{
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{path::PathBuf, time::SystemTime};
 use uuid::Uuid;
 
 impl Session {

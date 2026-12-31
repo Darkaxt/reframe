@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::process::Command;
 use std::time::Duration;
 
 use serde_json::json;
@@ -8,7 +9,7 @@ use super::tests::{
     tests_support::{handle, TestHost},
     FakeGh, Profile, BODY, ISSUE, URL,
 };
-use super::{drain_except, facts, flush, recall, record, Error, Issue, Pending, Record, Writer};
+use super::{drain_except, facts, flush, recall, record, Error, Issue, Pending, Recall, Record, Writer};
 
 // #612
 #[test]

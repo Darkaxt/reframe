@@ -1,11 +1,16 @@
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use serde_json::{json, Value};
 
 use self::tests_support::handle;
-use super::{github, inspect, inspect_all, record, update, Error, Gh, Pending, Record, Writer};
+use super::args::Args;
+use super::record::ObservedCriterion;
+use super::{
+    inspect, inspect_all, owner, record, reference, update, validate_and_queue, Error, Gh, Issue, Pending, Recall,
+    Record, Writer,
+};
 
 pub(super) mod tests_support {
     use std::path::Path;
@@ -280,6 +285,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
             ..Default::default()
         },
         &[],
+        &tests_support::TestHost::default(),
     )
     .unwrap();
     validate_and_queue(
@@ -288,6 +294,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
         &issue,
         serde_json::from_value(json!({"decision":{"text":"Keep it","reason":"Evidence"}})).unwrap(),
         &[],
+        &tests_support::TestHost::default(),
     )
     .unwrap();
     validate_and_queue(
@@ -299,6 +306,7 @@ fn coalesces_a_waiting_field_without_losing_decisions() {
             ..Default::default()
         },
         &[],
+        &tests_support::TestHost::default(),
     )
     .unwrap();
     assert_eq!(entry.pending.len(), 2);
@@ -437,6 +445,7 @@ fn queued_refusal_survives_a_success_and_is_shown_once_on_an_update() {
             ..Default::default()
         },
         &[],
+        &tests_support::TestHost::default(),
     )
     .unwrap();
     Writer::open(&dir).unwrap().save("first", &entry).unwrap();

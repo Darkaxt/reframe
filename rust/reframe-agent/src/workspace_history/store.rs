@@ -28,9 +28,9 @@ const PREVIEW_LIMIT: usize = 160;
 pub(super) struct ParsedTranscript {
     pub(super) selection: Option<SelectionIdentity>,
     pub(super) checkout_state: Option<Value>,
-    id: Uuid,
+    pub(super) id: Uuid,
     transcript_path: PathBuf,
-    provider: String,
+    pub(super) provider: String,
     pub(super) recorded_cwd: PathBuf,
     created_at: Option<String>,
     updated_at: Option<String>,
@@ -38,7 +38,7 @@ pub(super) struct ParsedTranscript {
     title: Option<String>,
     preview: Option<String>,
     messages: Vec<Value>,
-    worktree_history: Vec<Value>,
+    pub(super) worktree_history: Vec<Value>,
 }
 
 pub(super) struct RepoClassifier<'a> {

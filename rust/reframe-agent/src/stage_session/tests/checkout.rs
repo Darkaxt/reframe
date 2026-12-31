@@ -60,7 +60,7 @@ fn commit(root: &Path, message: &str) {
 
 fn git_fixture() -> (Fixture, crate::worktree::TestStore) {
     let f = Fixture::new();
-    let store = crate::worktree::set_test_store(f.folder.join("worktree-store"));
+    let store = crate::worktree::set_test_store(f._temp.path().join("worktree-store"));
     git(&f.root, &["init", "-b", "main"]);
     fs::create_dir(f.root.join("src")).unwrap();
     fs::write(f.root.join("src/a.txt"), "original").unwrap();
