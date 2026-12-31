@@ -47,7 +47,7 @@ pub(super) fn bound_store(agents: &Agents, opened: &OpenSession, p: &Value) -> R
         }
     }
     if let Some(cwd) = p["cwd"].as_str().filter(|s| !s.is_empty()) {
-        if PathBuf::from(cwd) != opened.root {
+        if Path::new(cwd) != opened.root {
             return Err("Workspace does not match the active session".into());
         }
     }

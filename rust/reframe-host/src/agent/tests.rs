@@ -251,7 +251,7 @@ fn switch_adoption_updates_session_only_when_current_and_retires_stale() {
         }),
     };
     assert!(agents.event(stale_event).is_none());
-    assert_eq!(stale_rx.try_recv().unwrap(), false);
+    assert!(!stale_rx.try_recv().unwrap());
     assert_eq!(agents.sessions["tile"].root, PathBuf::from("C:/work/a"));
 
     // Matching prior generation adopts the new session, confirms=true, and rotates generation.
@@ -284,7 +284,7 @@ fn switch_adoption_updates_session_only_when_current_and_retires_stale() {
         }),
     };
     let out = agents.event(ok_event).unwrap();
-    assert_eq!(ok_rx.try_recv().unwrap(), true);
+    assert!(ok_rx.try_recv().unwrap());
     assert_eq!(out["data"]["kind"], "switched");
     assert_eq!(agents.sessions["tile"].root, PathBuf::from("C:/work/b"));
     assert!(Arc::ptr_eq(&agents.sessions["tile"].generation, &next_gen));

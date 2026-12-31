@@ -787,7 +787,7 @@ fn cmd_flag(word: &str) -> bool {
 /// would be the root of drive N:).
 fn escapes_only(literal: &str) -> bool {
     let b = literal.as_bytes();
-    !b.is_empty() && b.len() % 2 == 0 && b.chunks(2).all(|c| c[0] == b'\\' && c[1].is_ascii_alphanumeric())
+    !b.is_empty() && b.len().is_multiple_of(2) && b.chunks(2).all(|c| c[0] == b'\\' && c[1].is_ascii_alphanumeric())
 }
 
 fn pathlike(word: &str) -> bool {

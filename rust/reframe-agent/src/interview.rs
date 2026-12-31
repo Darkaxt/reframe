@@ -17,25 +17,15 @@ use std::{
 /// Largest single text entry kept in memory. The engine limits are lower and are checked before sending.
 const MAX_ENTRY: usize = 1024 * 1024;
 
-/// Ask the questions of one request. `Value::Null` means the user declined or input ended.
-pub fn questions(view: &Value) -> Result<Value, String> {
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    questions_in(view, &cwd, &cwd)
-}
-
 /// Ask the questions of one request using the session's current cwd and workspace boundary.
+/// `Value::Null` means the user declined or input ended.
 pub fn questions_in(view: &Value, cwd: &Path, boundary: &Path) -> Result<Value, String> {
     let mut console = Console::open()?;
     finish(ask::run(&mut Screen::new_in(&mut console, view, cwd, boundary)?, view))
 }
 
-/// Enter, review or edit a plan. `Value::Null` means cancelled: nothing was approved.
-pub fn plan(view: &Value) -> Result<Value, String> {
-    let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
-    plan_in(view, &cwd, &cwd)
-}
-
 /// Enter, review or edit a plan using the session's current cwd and workspace boundary.
+/// `Value::Null` means cancelled: nothing was approved.
 pub fn plan_in(view: &Value, cwd: &Path, boundary: &Path) -> Result<Value, String> {
     let mut console = Console::open()?;
     finish(review::run(
