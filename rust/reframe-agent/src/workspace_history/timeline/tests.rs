@@ -35,6 +35,9 @@ fn slash_and_history_page_one_large_escaped_unicode_message_without_loss() {
     };
     let first = run(&ReplayQuery::default()).unwrap();
     assert_eq!(first["steps"][0]["step"], 1);
+    assert!(first["summary"]["filesModifiedCount"].is_null());
+    assert!(first["summary"]["filesModified"].is_null());
+    assert_eq!(first["summary"]["toolBreakdown"], json!([]));
     let revision = first["revision"].as_str().unwrap();
     let mut query = ReplayQuery {
         step: Some(1),
@@ -104,7 +107,9 @@ fn recent_and_all_retain_ordered_tool_outcomes_and_do_not_invent_metadata() {
     assert_eq!(
         recent["summary"],
         json!({"totalSteps": 57, "userRequests": 55, "toolCalls": 2,
-        "retryAttempts": 0, "repeatedAttempts": 1, "durationMs": 3000})
+        "retryAttempts": 0, "repeatedAttempts": 1, "durationMs": 3000,
+        "toolBreakdown": [{"name": "Write", "count": 2}], "toolBreakdownTruncated": false,
+        "filesModifiedCount": 1, "filesModified": ["example.txt"], "filesModifiedTruncated": false})
     );
     let mut query = ReplayQuery {
         view: ReplayView::All,
@@ -148,4 +153,75 @@ fn recent_and_all_retain_ordered_tool_outcomes_and_do_not_invent_metadata() {
     assert!(query.cursor.is_none());
     let result: Value = serde_json::from_str(&result_json).unwrap();
     assert_eq!(result["content"], written);
+}
+
+#[test]
+fn replay_summary_distinguishes_empty_metadata_from_an_unverified_target() {
+    let mut messages = [
+        json!({"role":"assistant","content":[{"type":"tool_use","name":"Edit","id":"e","input":{"file_path":"target"}}]}),
+        json!({"role":"user","content":[{"type":"tool_result","tool_use_id":"e","is_error":false}]}),
+    ];
+    let summary = |messages: &[Value]| Timeline::new(messages).unwrap().summary(None);
+    assert!(summary(&messages)["filesModifiedCount"].is_null());
+    messages[1]["content"][0]["filesModified"] = json!([]);
+    let recorded = summary(&messages);
+    assert_eq!(recorded["filesModifiedCount"], 0);
+    assert_eq!(recorded["filesModified"], json!([]));
+    assert_eq!(recorded["filesModifiedTruncated"], false);
+}
+
+#[test]
+fn replay_summary_keeps_exact_counts_when_escaped_previews_and_detail_are_full() {
+    let long = "\0\u{001b}".repeat(200);
+    let names = (0..11).map(|i| format!("{i:02}{long}")).collect::<Vec<_>>();
+    let mut calls = vec![
+        json!({"type":"tool_use","name":"Write","id":"w","input":{"file_path":"a.txt"}}),
+        json!({"type":"tool_use","name":"Write","id":"failed","input":{"file_path":"not-written"}}),
+        json!({"type":"tool_use","name":"Read","id":"read","input":{"file_path":"not-modified"}}),
+    ];
+    calls.extend(names.iter().map(|name| json!({"type":"tool_use","name":name})));
+    let body = "\0".repeat(40_000);
+    let messages = [
+        json!({"role":"assistant","content":calls}),
+        json!({"role":"user","content":[
+            {"type":"tool_result","tool_use_id":"w","content":"Wrote 2 bytes","is_error":false,
+                "filesModified":["a.txt", "a.txt", names[0], names[1], names[2], names[3], names[4]]},
+            {"type":"tool_result","tool_use_id":"failed","content":"denied","is_error":true},
+            {"type":"tool_result","tool_use_id":"read","content":"read","is_error":false},
+        ]}),
+        json!({"role":"user","content":body}),
+    ];
+    let (root, id) = fixture(&messages);
+    let run = |query: &ReplayQuery| {
+        replay_page(
+            root.path(),
+            root.path(),
+            id,
+            HistoryScope::CurrentWorkspace,
+            query,
+            &AtomicBool::new(false),
+        )
+        .unwrap()
+    };
+    let first = run(&ReplayQuery::default());
+    let summary = &first["summary"];
+    assert_eq!(summary["toolCalls"], 14);
+    assert_eq!(summary["toolBreakdown"].as_array().unwrap().len(), 10);
+    assert_eq!(summary["toolBreakdown"][0], json!({"name":"Write","count":2}));
+    assert_eq!(summary["toolBreakdownTruncated"], true);
+    assert_eq!(summary["filesModifiedCount"], 6);
+    assert_eq!(summary["filesModified"].as_array().unwrap().len(), 5);
+    assert_eq!(summary["filesModifiedTruncated"], true);
+    let detail = run(&ReplayQuery {
+        step: Some(15),
+        revision: first["revision"].as_str().map(str::to_owned),
+        ..Default::default()
+    });
+    assert_eq!(&detail["summary"], summary);
+    assert!(detail["nextCursor"].is_string());
+    assert!(json_size(&detail).unwrap() <= PAGE_BUDGET);
+    let text = crate::workspace_history::render_replay_summary(summary);
+    assert!(text.contains("\"Write\": 2"));
+    assert!(text.contains("Recorded modified files: 6"));
+    assert!(!text.contains(['\0', '\u{001b}']));
 }

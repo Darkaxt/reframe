@@ -57,6 +57,25 @@ public sealed class AgentHistoryNavigationTests
         Assert.True(AgentWorktreeCommands.IsHistoryCommand("/fork Next draft"));
     }
 
+    [Theory]
+    [InlineData(Id)]
+    [InlineData("A420AA1030464804B374C5FAC986B7B2")]
+    [InlineData("{" + Id + "}")]
+    [InlineData("urn:uuid:" + Id)]
+    public void BranchUuidFormsSelectExplicitCutUnlessNamed(string token)
+    {
+        Assert.Equal(new AgentBranchArguments(At: Id), AgentBranchArguments.Parse(token));
+        Assert.Equal(new AgentBranchArguments(At: Id, Before: true), AgentBranchArguments.Parse($"{token} --before"));
+        Assert.Equal(new AgentBranchArguments(Name: token), AgentBranchArguments.Parse($"--name {token}"));
+        Assert.Null(AgentBranchArguments.Parse($"{token} unintended-title"));
+    }
+
+    [Theory]
+    [InlineData("(" + Id + ")")]
+    [InlineData("URN:UUID:" + Id)]
+    public void NonRustUuidFormsRemainLiteralTitles(string token) =>
+        Assert.Equal(new AgentBranchArguments(Name: token), AgentBranchArguments.Parse(token));
+
     [Fact]
     public void ReplayFragmentOffsetsUseUtf8AndCompletedPartCanHaveSuccessor()
     {

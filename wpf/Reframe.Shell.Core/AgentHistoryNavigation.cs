@@ -71,15 +71,25 @@ public sealed record AgentBranchArguments(string? Name = null, string? At = null
 {
     public static AgentBranchArguments? Parse(string args)
     {
+        args = args.Trim();
         if (args.Length == 0) return new();
         var first = args.Split((char[]?)null, 2, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var rest = first.Length == 2 ? first[1] : "";
-        if (first[0] != "--name" && Guid.TryParseExact(first[0], "D", out var at))
+        if (TryParseCut(first[0], out var at))
             return rest is "" or "--before" ? new(At: at.ToString(), Before: rest == "--before") : null;
         var name = first[0] == "--name" ? rest : args;
         if (first[0] != "--name" && (first[0].StartsWith("--", StringComparison.Ordinal)
             || name.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Contains("--before"))) return null;
         return name.Length > 0 && !name.Any(char.IsControl) && Encoding.UTF8.GetByteCount(name) <= 4096 ? new(Name: name) : null;
+    }
+
+    static bool TryParseCut(string token, out Guid id)
+    {
+        // Match uuid::Uuid::parse_str, not the broader Guid.TryParse grammar.
+        if (token.Length == 32) return Guid.TryParseExact(token, "N", out id);
+        if (token.Length == 38) return Guid.TryParseExact(token, "B", out id);
+        if (token.Length == 45 && token.StartsWith("urn:uuid:", StringComparison.Ordinal)) token = token[9..];
+        return Guid.TryParseExact(token, "D", out id);
     }
 }
 

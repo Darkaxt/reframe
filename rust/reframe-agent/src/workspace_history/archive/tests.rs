@@ -22,7 +22,7 @@ impl Fixture {
         let history = store.join(format!("{id}.jsonl"));
         fs::write(
             &history,
-            format!("{}\n", json!({"sessionId":id,"agentProvider":"openai","cwd":root.path(),"uuid":Uuid::new_v4(),"customTitle":"Archive target"})),
+            format!("{}\n", json!({"sessionId":id.to_string(),"agentProvider":"openai","cwd":root.path(),"uuid":Uuid::new_v4().to_string(),"customTitle":"Archive target"})),
         ).unwrap();
         File::create(history.with_extension("lock")).unwrap();
         Self {
@@ -153,7 +153,7 @@ fn retained_checkout_and_foreign_marker_are_preserved() {
     let mut row: serde_json::Value = serde_json::from_slice(&fs::read(&f.history).unwrap()).unwrap();
     row["agentWorktree"] = json!({
         "version": 1,
-        "conversation_id": f.id,
+        "conversation_id": f.id.to_string(),
         "transcript": WindowsIdentityObserver.observe(&f.history).unwrap(),
         "operation": null,
         "active": null,
@@ -179,6 +179,9 @@ fn unopened_native_fork_gets_a_lock_only_after_validated_confirmation() {
     let mut history = crate::history::History::open(&source, f.root.path(), "chatgpt", false).unwrap();
     history
         .append("chatgpt", json!({"role":"user","content":"first"}), "")
+        .unwrap();
+    history
+        .append("chatgpt", json!({"role":"assistant","content":"answer"}), "")
         .unwrap();
     let source_rows = fs::read_to_string(&source).unwrap();
     let tip: serde_json::Value = serde_json::from_str(source_rows.lines().last().unwrap()).unwrap();

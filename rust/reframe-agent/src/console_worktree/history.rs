@@ -1,6 +1,7 @@
 //! Console history commands and transactional adoption of session switches (#402).
 
 mod picker;
+mod replay_view;
 
 use reframe_agent::{
     workspace_history::{
@@ -146,14 +147,6 @@ fn require_terminal(cmd: &str, ui: &dyn Ui) -> Result<(), String> {
     Ok(())
 }
 
-fn scope_arg(scope: HistoryScope) -> &'static str {
-    match scope {
-        HistoryScope::CurrentWorkspace => "--current",
-        HistoryScope::VerifiedSiblings => "--siblings",
-        HistoryScope::AllProjects => "--all",
-    }
-}
-
 fn replay(args: &str, ctx: &SwitchContext<'_>, interactive: bool) -> Result<HistoryOutcome, String> {
     let command = format!("replay {args}");
     if !interactive {
@@ -168,12 +161,7 @@ fn replay(args: &str, ctx: &SwitchContext<'_>, interactive: bool) -> Result<Hist
     let Some(summary) = picker::choose(ctx, scope_filter(scope), selector.as_deref(), "Replay")? else {
         return Ok(HistoryOutcome::Cancelled);
     };
-    Ok(HistoryOutcome::Notice(ctx.read(&format!(
-        "replay {} {} --steps {}",
-        summary.id,
-        scope_arg(scope),
-        query.view.as_str()
-    ))?))
+    replay_view::show(ctx, summary.id, scope, query)
 }
 
 fn current_provider(session: &Session, provider_name: &str) -> Result<Provider, String> {

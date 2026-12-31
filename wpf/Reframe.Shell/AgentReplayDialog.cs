@@ -49,7 +49,8 @@ sealed class AgentReplayDialog
     {
         var root = new DockPanel { Margin = new Thickness(12) };
         var header = new StackPanel();
-        header.Children.Add(summary);
+        header.Children.Add(new ScrollViewer { Content = summary, MaxHeight = 142,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         var top = new WrapPanel();
         var recent = Button("Recent steps", "Recent");
         var all = Button("All steps", "All");
@@ -227,7 +228,25 @@ sealed class AgentReplayDialog
             + $"{Value(session?["recordedCwd"])} · {Value(session?["relation"])}\n"
             + $"{Value(session?["createdAt"])} → {Value(session?["updatedAt"])} · {Value(session?["messageCount"])} messages\n"
             + $"Steps: {Value(stats?["totalSteps"])} · user requests: {Value(stats?["userRequests"])} · tool calls: {Value(stats?["toolCalls"])}\n"
-            + $"Duration (ms): {Value(stats?["durationMs"])} · retries: {Value(stats?["retryAttempts"])} · repeated: {Value(stats?["repeatedAttempts"])}";
+            + $"Duration (ms): {Value(stats?["durationMs"])} · retries: {Value(stats?["retryAttempts"])} · repeated: {Value(stats?["repeatedAttempts"])}\n"
+            + AggregateText(stats as JsonObject);
+    }
+
+    static string AggregateText(JsonObject? stats)
+    {
+        var tools = (stats?["toolBreakdown"] as JsonArray)?.OfType<JsonObject>().ToArray() ?? [];
+        var toolCount = (long?)stats?["toolCalls"];
+        var breakdown = tools.Length == 0 ? (toolCount == 0 ? "none" : "unknown")
+            : string.Join(", ", tools.Select(tool => $"{Value(tool["name"])}: {Value(tool["count"])}"));
+        if ((bool?)stats?["toolBreakdownTruncated"] == true) breakdown += " (preview truncated)";
+        else if (tools.Length > 0 && tools.Sum(tool => (long?)tool["count"] ?? 0) < toolCount)
+            breakdown += " (some names unrecorded)";
+
+        var files = Value(stats?["filesModifiedCount"]);
+        if (stats?["filesModified"] is JsonArray { Count: > 0 } paths)
+            files += " — " + string.Join(", ", paths.Select(Value));
+        if ((bool?)stats?["filesModifiedTruncated"] == true) files += " (preview truncated)";
+        return $"Tools: {breakdown}\nRecorded modified files: {files}";
     }
 
     static string RowLabel(JsonObject row, int number)

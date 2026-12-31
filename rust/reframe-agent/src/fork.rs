@@ -55,7 +55,11 @@ pub(crate) fn latest_branch_point(source: &Path, from: &str, cancel: &AtomicBool
         if cancel.load(Ordering::Acquire) {
             return Err("Cancelled".into());
         }
-        if row["type"] == "assistant" && !has_block_type(&row, "tool_use") {
+        if row["subtype"] == "compact_boundary" {
+            // Clear and compaction both replace the active context. A default
+            // branch must not silently recover a cut from before that reset.
+            last = None;
+        } else if row["type"] == "assistant" && !has_block_type(&row, "tool_use") {
             let id = row["uuid"].as_str().ok_or("Missing record id")?;
             Uuid::parse_str(id).map_err(|_| "Invalid message UUID")?;
             last = Some(id.to_owned());
@@ -179,6 +183,46 @@ pub fn fork_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_branch_never_selects_an_assistant_before_clear_or_compaction() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        for boundary in [Value::Null, json!({"role":"user","content":"summary"})] {
+            let source = root.join(format!("{}.jsonl", Uuid::new_v4()));
+            let mut history = History::open(&source, root, "chatgpt", false).unwrap();
+            let from = history.id.to_string();
+            let cancel = AtomicBool::new(false);
+            let latest = || latest_branch_point(&source, &from, &cancel);
+            history
+                .append("chatgpt", json!({"role":"user","content":"old question"}), "")
+                .unwrap();
+            history
+                .append("chatgpt", json!({"role":"assistant","content":"old reply"}), "")
+                .unwrap();
+            let old = latest().unwrap();
+            history.append("chatgpt", boundary, "compact_boundary").unwrap();
+            assert!(latest().is_err());
+            history
+                .append("chatgpt", json!({"role":"user","content":"new question"}), "")
+                .unwrap();
+            assert!(latest().is_err());
+            history
+                .append("chatgpt", json!({"role":"assistant","content":"new reply"}), "")
+                .unwrap();
+            let rows = std::fs::read_to_string(&source).unwrap();
+            let reply: Value = serde_json::from_str(rows.lines().last().unwrap()).unwrap();
+            assert_eq!(latest().unwrap(), reply["uuid"].as_str().unwrap());
+            drop(history);
+
+            let explicit = root.join(format!("{}.jsonl", Uuid::new_v4()));
+            fork_session(&source, &explicit, root, "chatgpt", &old, false).unwrap();
+            let copy = History::open(&explicit, root, "chatgpt", true).unwrap();
+            assert_eq!(copy.messages.len(), 2);
+            assert_eq!(copy.messages[1]["content"], "old reply");
+        }
+    }
+
     #[test]
     fn fork_preserves_text_and_source_but_not_goals_or_unfinished_calls() {
         let temp = tempfile::tempdir().unwrap();

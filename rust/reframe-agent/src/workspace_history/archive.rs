@@ -33,7 +33,7 @@ pub fn list_archived_sessions(
     filter: &HistoryFilter,
     cancel: &AtomicBool,
 ) -> Result<Vec<SessionSummary>, String> {
-    store::list_matching(store_dir, current_root, filter, cancel, None, true)
+    store::list_visible_sessions(store_dir, current_root, filter, cancel, true)
 }
 
 pub fn set_session_archived(

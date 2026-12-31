@@ -294,17 +294,8 @@ fn render_replay(page: &Value, scope: HistoryScope, query: &ReplayQuery) -> Stri
     let revision = page["revision"].as_str().unwrap_or_default();
     let view = query.view.as_str();
     let base = format!("/replay {id} {scope}");
-    let summary = &page["summary"];
-    let mut text = format!(
-        "Replay {id} {}\n{} steps · {} prompts · {} tools · {} recorded retries · {} repeats · duration {}\n",
-        session["title"],
-        summary["totalSteps"],
-        summary["userRequests"],
-        summary["toolCalls"],
-        summary["retryAttempts"],
-        summary["repeatedAttempts"],
-        duration_label(&summary["durationMs"]),
-    );
+    let mut text = format!("Replay {id} {:?}\n", session["title"].as_str().unwrap_or("unknown"));
+    text.push_str(&render_replay_summary(&page["summary"]));
     if let Some(rows) = page["steps"].as_array() {
         for row in rows {
             write_replay_row(&mut text, row);
@@ -340,6 +331,70 @@ fn render_replay(page: &Value, scope: HistoryScope, query: &ReplayQuery) -> Stri
     }
     if query.view == ReplayView::Recent {
         writeln!(text, "All steps: {base} --steps all --revision {revision}").unwrap();
+    }
+    text
+}
+
+/// Render the bounded replay summary for terminal clients.
+pub fn render_replay_summary(summary: &Value) -> String {
+    let mut text = format!(
+        "{} steps · {} prompts · {} tools · {} recorded retries · {} repeats · duration {}\n",
+        summary["totalSteps"],
+        summary["userRequests"],
+        summary["toolCalls"],
+        summary["retryAttempts"],
+        summary["repeatedAttempts"],
+        duration_label(&summary["durationMs"]),
+    );
+    let breakdown: Vec<_> = summary["toolBreakdown"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|tool| Some(format!("{:?}: {}", tool["name"].as_str()?, tool["count"].as_u64()?)))
+        .collect();
+    let tools = if breakdown.is_empty() {
+        if summary["toolCalls"].as_u64() == Some(0) {
+            "none"
+        } else {
+            "unknown"
+        }
+        .to_owned()
+    } else {
+        breakdown.join(", ")
+    };
+    let mut suffix = "";
+    if summary["toolBreakdownTruncated"] == true {
+        suffix = " (preview truncated)";
+    } else if let Some(total) = summary["toolCalls"].as_u64() {
+        let named = summary["toolBreakdown"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tool| tool["count"].as_u64())
+            .sum::<u64>();
+        if !breakdown.is_empty() && named < total {
+            suffix = " (some names unrecorded)";
+        }
+    }
+    writeln!(text, "Tools: {tools}{suffix}").unwrap();
+    if let Some(count) = summary["filesModifiedCount"].as_u64() {
+        write!(text, "Recorded modified files: {count}").unwrap();
+        let files: Vec<_> = summary["filesModified"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .map(|name| format!("{name:?}"))
+            .collect();
+        if !files.is_empty() {
+            write!(text, " — {}", files.join(", ")).unwrap();
+        }
+        if summary["filesModifiedTruncated"] == true {
+            write!(text, " (preview truncated)").unwrap();
+        }
+        text.push('\n');
+    } else {
+        text.push_str("Recorded modified files: unknown\n");
     }
     text
 }

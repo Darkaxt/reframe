@@ -111,9 +111,26 @@ fn status_hint_formats_active_worktree() {
         "worktree": {
             "state": "active",
             "name": "w1",
+            "branchState": "attached",
             "branch": "worktree-w1",
             "path": "D:\\repo\\.openclaude\\worktrees\\w1"
         }
     });
     assert!(status_hint(&status).unwrap().contains("worktree: w1"));
+}
+
+#[test]
+fn branch_state_distinguishes_unreadable_head_from_detachment() {
+    for (state, branch, expected) in [
+        ("attached", Some("feature"), "feature"),
+        ("detached", None, "detached HEAD"),
+        ("unknown", None, "unknown"),
+        ("unknown", Some("stale"), "unknown"),
+    ] {
+        let summary = json!({"state": "active", "name": "w1", "branchState": state, "branch": branch});
+        let exit = format_exit_summary(&summary);
+        assert!(exit.lines().any(|line| line == format!("  Branch:    {expected}")));
+        let hint = status_hint(&json!({"worktree": summary})).unwrap();
+        assert!(hint.contains(&format!(" · {expected} · ")));
+    }
 }

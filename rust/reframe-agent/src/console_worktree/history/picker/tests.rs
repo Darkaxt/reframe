@@ -1,7 +1,39 @@
-use super::{choice, normalized_uuid, Choice, PAGE};
+use super::{choice, normalized_uuid, row_details, Choice, PAGE};
 use crate::console_worktree::history::{archived_list, resume_selection};
-use reframe_agent::workspace_history::HistoryScope;
+use reframe_agent::workspace_history::{HistoryScope, SessionSummary, WorkspaceRelation};
 use uuid::Uuid;
+
+#[test]
+fn unnamed_row_shows_bounded_prompt_time_and_count_without_terminal_controls() {
+    let row = SessionSummary {
+        id: Uuid::nil(),
+        selection_token: String::new(),
+        transcript_path: "sessions/example.jsonl".into(),
+        provider: "chatgpt".into(),
+        recorded_cwd: "sample".into(),
+        relation: WorkspaceRelation::CurrentWorkspace,
+        created_at: None,
+        updated_at: Some("2026-12-31T14:00:00Z".into()),
+        title: None,
+        goal: None,
+        preview: Some(format!("Review deployment\n\x1b[31m{}beyond-bound", "é".repeat(100))),
+        message_count: 7,
+        worktree: None,
+    };
+    let details = row_details(&row);
+    for identifying_data in [
+        "Review deployment",
+        "2026-12-31T14:00:00Z",
+        "7 messages",
+        "00000000-0000-0000-0000-000000000000",
+        "current",
+        "sample",
+    ] {
+        assert!(details.contains(identifying_data));
+    }
+    assert!(!details.contains("beyond-bound"));
+    assert!(!details.chars().any(char::is_control));
+}
 
 #[test]
 fn picker_navigation_excludes_lookahead_and_ignores_enter() {

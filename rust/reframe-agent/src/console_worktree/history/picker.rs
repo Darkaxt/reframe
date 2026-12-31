@@ -106,12 +106,7 @@ fn manage_row(
     archived: bool,
 ) -> Result<bool, String> {
     let action = if archived { "Restore" } else { "Archive" };
-    eprintln!(
-        "Selected {:?} — {} at {:?}.",
-        row.title.as_deref().unwrap_or("Untitled"),
-        row.id,
-        row.recorded_cwd
-    );
+    eprintln!("Selected {}.", row_details(row));
     if archived {
         eprintln!("T Restore, or Esc to return to the list.");
     } else {
@@ -160,27 +155,49 @@ fn manage_row(
     Ok(false)
 }
 
+fn row_details(row: &SessionSummary) -> String {
+    let label = row
+        .title
+        .as_deref()
+        .and_then(|title| bounded_label(title, 80))
+        .or_else(|| row.preview.as_deref().and_then(|prompt| bounded_label(prompt, 80)))
+        .unwrap_or_else(|| "Untitled".into());
+    let timestamp = [row.updated_at.as_deref(), row.created_at.as_deref()]
+        .into_iter()
+        .flatten()
+        .find_map(|time| bounded_label(time, 32))
+        .unwrap_or_else(|| "time unknown".into());
+    let relation = match row.relation {
+        WorkspaceRelation::CurrentWorkspace => "current",
+        WorkspaceRelation::SiblingWorktree => "sibling",
+        WorkspaceRelation::OtherProject => "other project",
+    };
+    format!(
+        "{label:?} — {timestamp:?}, {} messages — {} [{relation}] {:?}",
+        row.message_count, row.id, row.recorded_cwd
+    )
+}
+
+fn bounded_label(text: &str, limit: usize) -> Option<String> {
+    let mut chars = text.trim().chars();
+    let mut label: String = chars
+        .by_ref()
+        .take(limit)
+        .map(|ch| if ch.is_control() || ch.is_whitespace() { ' ' } else { ch })
+        .collect();
+    if chars.next().is_some() {
+        label.push('…');
+    }
+    (!label.trim().is_empty()).then_some(label)
+}
+
 fn show_rows(action: &str, sessions: &[SessionSummary], offset: usize) -> Result<(), String> {
     let stderr = io::stderr();
     let mut out = stderr.lock();
     (|| -> io::Result<()> {
         writeln!(out, "{action} a saved session (page {})", offset / PAGE + 1)?;
         for (i, row) in sessions.iter().take(PAGE).enumerate() {
-            let relation = match row.relation {
-                WorkspaceRelation::CurrentWorkspace => "current",
-                WorkspaceRelation::SiblingWorktree => "sibling",
-                WorkspaceRelation::OtherProject => "other project",
-            };
-            let title = row.title.as_deref().unwrap_or("Untitled");
-            writeln!(
-                out,
-                "  {}. {:?} — {} [{}] {:?}",
-                i + 1,
-                title,
-                row.id,
-                relation,
-                row.recorded_cwd
-            )?;
+            writeln!(out, "  {}. {}", i + 1, row_details(row))?;
         }
         write!(out, "Choose 1–{}", sessions.len().min(PAGE))?;
         if offset != 0 {
@@ -213,6 +230,11 @@ fn choice(key: Option<char>, count: usize, offset: usize) -> Choice {
 }
 
 fn read_key() -> Result<Option<char>, String> {
+    read_console_key(|_, character| character)
+}
+
+/// Map one key-down event at a time; ignore records the caller does not use.
+pub(super) fn read_console_key<T>(map: impl Fn(u16, Option<char>) -> Option<T>) -> Result<Option<T>, String> {
     use windows_sys::Win32::{Foundation::HANDLE, System::Console::*};
 
     struct Restore(HANDLE, u32);
@@ -247,8 +269,9 @@ fn read_key() -> Result<Option<char>, String> {
             }
             let key = record.Event.KeyEvent;
             if key.bKeyDown != 0 {
-                if let Some(ch) = char::from_u32(u32::from(key.uChar.UnicodeChar)).filter(|&ch| ch != '\0') {
-                    return Ok(Some(ch));
+                let character = char::from_u32(u32::from(key.uChar.UnicodeChar)).filter(|&ch| ch != '\0');
+                if let Some(value) = map(key.wVirtualKeyCode, character) {
+                    return Ok(Some(value));
                 }
             }
         }

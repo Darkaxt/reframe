@@ -77,22 +77,28 @@ fn exact_selection_ignores_prompt_mentions_and_does_not_hide_duplicate_titles() 
     let exact = list_sessions(root, root, &filter, &cancel).unwrap();
     assert_eq!(exact.iter().map(|s| s.id).collect::<Vec<_>>(), vec![chosen]);
     write_session(root, root, "chatgpt", "Review Notes");
-    let page = |offset| {
+    let page = |offset, query: Option<String>| {
         let paged = HistoryFilter {
             limit: Some(1),
             offset,
-            ..filter.clone()
+            query,
+            ..HistoryFilter::default()
         };
         select_sessions(root, root, &paged, Some("review notes"), &cancel).unwrap()
     };
-    let first = page(0);
-    let second = page(1);
+    let first = page(0, None);
+    let second = page(1, None);
     assert_eq!(first.len(), 1);
     assert_eq!(second.len(), 1);
-    assert!(page(2).is_empty());
+    assert!(page(2, None).is_empty());
     assert_ne!(first[0].id, second[0].id);
     assert!([first[0].id, second[0].id].contains(&chosen));
     assert!([first[0].id, second[0].id].contains(&quoted));
+    let ids = |rows: Vec<SessionSummary>| rows.into_iter().map(|s| s.id).collect::<Vec<_>>();
+    assert_eq!(ids(page(0, filter.query.clone())), vec![chosen]);
+    assert!(page(1, filter.query.clone()).is_empty());
+    assert_eq!(ids(page(0, Some("CHOSEN".into()))), vec![chosen]);
+    assert!(page(0, Some("does not match either".into())).is_empty());
     assert!(select_sessions(root, root, &filter, Some("chosen"), &cancel)
         .unwrap()
         .is_empty());
@@ -105,6 +111,50 @@ fn exact_selection_ignores_prompt_mentions_and_does_not_hide_duplicate_titles() 
             .unwrap()
             .is_empty()
     );
+}
+
+#[cfg(windows)]
+#[test]
+fn archived_uuid_filter_matches_the_id_not_another_archived_prompt() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path();
+    let store = root.join("agent-sessions");
+    fs::create_dir(&store).unwrap();
+    fs::write(root.join("threads.json"), r#"{"threads":[]}"#).unwrap();
+    let chosen = write_session(&store, root, "chatgpt", "chosen");
+    let quoted = write_session(&store, root, "chatgpt", &format!("quoted {chosen}"));
+    let cancel = AtomicBool::default();
+    let mut filter = HistoryFilter {
+        scope: HistoryScope::CurrentWorkspace,
+        ..HistoryFilter::default()
+    };
+    for row in list_sessions(&store, root, &filter, &cancel).unwrap() {
+        set_session_archived(
+            &store,
+            root,
+            &ArchiveRequest {
+                id: row.id,
+                scope: filter.scope,
+                selection_token: row.selection_token,
+                active_conversation: None,
+                archived: true,
+                confirmed: true,
+            },
+            &cancel,
+        )
+        .unwrap();
+    }
+    let ids = |filter: &HistoryFilter| {
+        list_archived_sessions(&store, root, filter, &cancel)
+            .unwrap()
+            .into_iter()
+            .map(|s| s.id)
+            .collect::<Vec<_>>()
+    };
+    filter.query = Some(format!(" {} ", chosen.to_string().to_uppercase()));
+    assert_eq!(ids(&filter), vec![chosen]);
+    filter.query = Some("quoted".into());
+    assert_eq!(ids(&filter), vec![quoted]);
 }
 
 #[test]

@@ -1,6 +1,22 @@
 use serde::{ser::SerializeMap, Serialize, Serializer};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
+
+const SUMMARY_TOOLS: usize = 10;
+const SUMMARY_FILES: usize = 5;
+// At most 64 scalars plus one ellipsis per label. Even if every scalar
+// expands to six JSON bytes, the summary leaves room for a full detail fragment.
+const SUMMARY_LABEL_CHARS: usize = 64;
+
+fn summary_label(raw: &str, truncated: &mut bool) -> String {
+    let mut chars = raw.chars();
+    let mut label: String = chars.by_ref().take(SUMMARY_LABEL_CHARS).collect();
+    if chars.next().is_some() {
+        *truncated = true;
+        label.push('…');
+    }
+    label
+}
 
 pub(in crate::workspace_history) fn preview(raw: Option<&str>) -> Option<String> {
     raw.map(|s| {
@@ -171,7 +187,41 @@ impl<'a> Timeline<'a> {
     }
 
     pub fn summary(&self, duration: Option<u64>) -> Value {
+        let mut tools = HashMap::<&str, usize>::new();
+        let mut files = BTreeSet::new();
+        let mut files_recorded = false;
+        for step in &self.steps {
+            if step.kind == "tool" {
+                if let Some(name) = step.body["name"].as_str().filter(|name| !name.is_empty()) {
+                    *tools.entry(name).or_default() += 1;
+                }
+            }
+            // Input targets alone do not prove a mutation, even after success.
+            for metadata in std::iter::once(step.body).chain(step.result) {
+                if let Some(paths) = files_modified(metadata) {
+                    files_recorded = true;
+                    files.extend(paths.iter().filter_map(Value::as_str));
+                }
+            }
+        }
+        let mut tools: Vec<_> = tools.into_iter().collect();
+        tools.sort_unstable_by(|(a, x), (b, y)| y.cmp(x).then_with(|| a.cmp(b)));
+        let mut tools_truncated = tools.len() > SUMMARY_TOOLS;
+        let tool_breakdown: Vec<_> = tools
+            .into_iter()
+            .take(SUMMARY_TOOLS)
+            .map(|(name, count)| json!({"name": summary_label(name, &mut tools_truncated), "count": count}))
+            .collect();
+        let mut files_truncated = files.len() > SUMMARY_FILES;
+        let file_preview: Vec<_> = files
+            .iter()
+            .take(SUMMARY_FILES)
+            .map(|path| summary_label(path, &mut files_truncated))
+            .collect();
         json!({"totalSteps": self.steps.len(), "userRequests": self.users, "toolCalls": self.tools,
-            "retryAttempts": self.retries, "repeatedAttempts": self.repeats, "durationMs": duration})
+            "retryAttempts": self.retries, "repeatedAttempts": self.repeats, "durationMs": duration,
+            "toolBreakdown": tool_breakdown, "toolBreakdownTruncated": tools_truncated,
+            "filesModifiedCount": files_recorded.then_some(files.len()),
+            "filesModified": files_recorded.then_some(file_preview), "filesModifiedTruncated": files_truncated})
     }
 }

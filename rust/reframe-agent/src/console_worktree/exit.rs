@@ -35,7 +35,7 @@ pub enum ExitChoice {
 pub fn format_exit_summary(summary: &Value) -> String {
     let name = summary["name"].as_str().unwrap_or("unnamed");
     let path = summary["path"].as_str().unwrap_or("(unknown path)");
-    let branch = summary["branch"].as_str().unwrap_or("(no branch)");
+    let branch = super::branch_label(summary);
     let backend = summary["backend"].as_str().unwrap_or("unknown");
     let return_to = summary["returnTo"].as_str().unwrap_or("(original directory)");
     let state = summary["state"].as_str().unwrap_or("unknown");
@@ -184,7 +184,7 @@ pub fn handle_interactive_exit(
         ExitChoice::Remove => {
             let phrase = required_remove_phrase(discard_required);
             let path = summary["path"].as_str().unwrap_or("(unknown path)");
-            let branch = summary["branch"].as_str().unwrap_or("(no branch)");
+            let branch = super::branch_label(&summary);
             eprintln!("\nWARNING: Removing worktree {path} (branch: {branch}) cannot be undone.");
             if discard_required {
                 eprintln!("Uncommitted and ignored files will be permanently lost on successful removal, and unmerged commits can be lost if the branch is deleted.");

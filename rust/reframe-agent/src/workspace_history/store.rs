@@ -356,15 +356,20 @@ pub fn list_sessions(
     filter: &HistoryFilter,
     cancel: &AtomicBool,
 ) -> Result<Vec<SessionSummary>, String> {
-    if let Some(query) = filter
-        .query
-        .as_deref()
-        .map(str::trim)
-        .filter(|q| Uuid::parse_str(q).is_ok())
-    {
-        return select_sessions(store_dir, current_root, filter, Some(query), cancel);
+    list_visible_sessions(store_dir, current_root, filter, cancel, false)
+}
+
+pub(super) fn list_visible_sessions(
+    store_dir: &Path,
+    current_root: &Path,
+    filter: &HistoryFilter,
+    cancel: &AtomicBool,
+    archived: bool,
+) -> Result<Vec<SessionSummary>, String> {
+    if let Some(id) = filter.query.as_deref().and_then(|q| Uuid::parse_str(q.trim()).ok()) {
+        return select_id(store_dir, current_root, filter, cancel, id, archived);
     }
-    list_matching(store_dir, current_root, filter, cancel, None, false)
+    list_matching(store_dir, current_root, filter, cancel, None, archived)
 }
 
 /// Resolve an exact UUID or saved title, or list candidates for a bare command.
@@ -380,21 +385,33 @@ pub fn select_sessions(
         return list_sessions(store_dir, current_root, filter, cancel);
     };
     if let Ok(id) = Uuid::parse_str(query) {
-        if cancel.load(Ordering::Acquire) {
-            return Err("Cancelled".into());
-        }
-        return Ok(paginate(
-            find_session_by_id(store_dir, current_root, id, filter.scope, cancel)?.filter(|s| {
-                filter
-                    .provider
-                    .as_ref()
-                    .is_none_or(|p| s.provider.eq_ignore_ascii_case(p))
-            }),
-            filter,
-        ));
+        return select_id(store_dir, current_root, filter, cancel, id, false);
     }
     let title = query.to_lowercase();
     list_matching(store_dir, current_root, filter, cancel, Some(&title), false)
+}
+
+fn select_id(
+    store_dir: &Path,
+    current_root: &Path,
+    filter: &HistoryFilter,
+    cancel: &AtomicBool,
+    id: Uuid,
+    archived: bool,
+) -> Result<Vec<SessionSummary>, String> {
+    if cancel.load(Ordering::Acquire) {
+        return Err("Cancelled".into());
+    }
+    let found = find_visible_session_by_id(store_dir, current_root, id, filter.scope, cancel, archived)?;
+    Ok(paginate(
+        found.filter(|s| {
+            filter
+                .provider
+                .as_ref()
+                .is_none_or(|p| s.provider.eq_ignore_ascii_case(p))
+        }),
+        filter,
+    ))
 }
 
 pub(super) fn branch_title_parts(
@@ -456,6 +473,8 @@ pub(super) fn list_matching(
     let store = validate_store_dir(store_dir)?;
     let mut classifier = RepoClassifier::new(current_root, cancel)?;
     let entries = fs::read_dir(&store).map_err(|e| format!("Cannot read session store: {e}"))?;
+    let query = filter.query.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    let exact_id = query.and_then(|q| Uuid::parse_str(q).ok());
 
     let mut results = Vec::new();
     let mut scanned = 0usize;
@@ -472,6 +491,9 @@ pub(super) fn list_matching(
                 return Err("Cannot disambiguate this title in the session scan limit; use the session UUID".into());
             }
             break;
+        }
+        if exact_id.is_some_and(|wanted| wanted != id) {
+            continue;
         }
         let Ok(parsed) = read_transcript_readonly(&path, id, false) else {
             continue;
@@ -493,10 +515,8 @@ pub(super) fn list_matching(
             continue;
         }
         let summary = to_summary(&parsed, relation, token);
-        if let Some(query) = filter.query.as_deref().map(str::trim).filter(|q| !q.is_empty()) {
-            if exact_title.is_none() && !matches_query(&summary, query) {
-                continue;
-            }
+        if exact_id.is_none() && query.is_some_and(|q| !matches_query(&summary, q)) {
+            continue;
         }
         results.push(summary);
     }
@@ -521,6 +541,17 @@ pub fn find_session_by_id(
     scope: HistoryScope,
     cancel: &AtomicBool,
 ) -> Result<Option<SessionSummary>, String> {
+    find_visible_session_by_id(store_dir, current_root, id, scope, cancel, false)
+}
+
+fn find_visible_session_by_id(
+    store_dir: &Path,
+    current_root: &Path,
+    id: Uuid,
+    scope: HistoryScope,
+    cancel: &AtomicBool,
+    archived: bool,
+) -> Result<Option<SessionSummary>, String> {
     let path = trusted_transcript_path(store_dir, id)?;
     if !path.is_file() {
         return Ok(None);
@@ -532,7 +563,7 @@ pub fn find_session_by_id(
         return Ok(None);
     }
     let (hidden, token) = selection(&parsed);
-    if hidden {
+    if hidden != archived {
         return Ok(None);
     }
     Ok(Some(to_summary(&parsed, relation, token)))

@@ -276,7 +276,7 @@ fn run_switch(ctx: SwitchContext, ui: &mut Bridge) -> Result<(), String> {
     });
     if let (SwitchKind::Branch { original_id, .. }, Some(title)) = (&ctx.kind, prepared.branch_title()) {
         switched["title"] = json!(title);
-        switched["originalSessionId"] = json!(original_id);
+        switched["originalSessionId"] = json!(original_id.to_string());
         switched["advisory"] = json!(workspace_history::SAME_CHECKOUT_ADVISORY);
     }
     let next_jobs = next_guard.jobs();
