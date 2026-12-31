@@ -200,10 +200,10 @@ impl<'a> Timeline<'a> {
                     Some("error") => "error",
                     _ => {
                         user_request |= role == Some("user");
-                        if role == Some("user") {
-                            "user"
-                        } else {
-                            "message"
+                        match role {
+                            Some("user") => "user",
+                            Some("system") => "system",
+                            _ => "message",
                         }
                     }
                 };

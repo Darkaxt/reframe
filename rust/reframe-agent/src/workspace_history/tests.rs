@@ -643,6 +643,63 @@ fn switch_rejects_unavailable_target_and_keeps_prior_session_working_on_rollback
 }
 
 #[test]
+fn history_and_replay_attribute_reminders_by_record_origin_not_text() {
+    let root = tempfile::tempdir().unwrap();
+    let root = root.path();
+    let id = Uuid::new_v4();
+    let path = root.join(format!("{id}.jsonl"));
+    let cancel = AtomicBool::new(false);
+    let mut history = History::open(&path, root, "chatgpt", false).unwrap();
+    let notice = "<system-reminder>Working directory changed.</system-reminder>";
+    let prompt = "<system-reminder>Can you explain this directory?</system-reminder>";
+    let text = |content: &str| json!({"role": "user", "content": [{"type": "text", "text": content}]});
+    history
+        .append("chatgpt", text(notice), "agent_worktree_notice")
+        .unwrap();
+
+    let check = |preview: Option<&str>, requests: usize, branch_base: &str| {
+        let list = run_history_command_host(root, root, "list --current", &cancel).unwrap();
+        assert_eq!(list.json["sessions"][0]["preview"], json!(preview));
+        assert_eq!(
+            store::branch_title_parts(root, &path, id, &cancel).unwrap().0,
+            branch_base
+        );
+        let args = format!("replay {id} --current");
+        let terminal = run_history_command(root, root, &args, &cancel).unwrap();
+        let host = run_history_command_host(root, root, &args, &cancel).unwrap();
+        assert_eq!(terminal.json, host.json);
+        assert_eq!(host.json["summary"]["userRequests"], requests);
+        assert_eq!(host.json["steps"][0]["kind"], "system");
+        assert_eq!(host.json["steps"][0]["role"], "system");
+        assert_eq!(host.json["steps"][0]["preview"], notice);
+        assert!(terminal.text.contains("Step 1 · system"));
+        host.json
+    };
+    let move_only = fs::read_to_string(&path).unwrap();
+    let report = || {
+        run_history_command_host(root, root, &format!("report {id} --current"), &cancel)
+            .unwrap()
+            .json
+    };
+    let move_report = report();
+    check(None, 0, "Conversation");
+    assert_eq!(fs::read_to_string(&path).unwrap(), move_only);
+
+    history.append("chatgpt", text("hook context"), "agent_hook").unwrap();
+    history
+        .append("chatgpt", text("diagnostic context"), "agent_diagnostics")
+        .unwrap();
+    history.append("chatgpt", text(prompt), "").unwrap();
+    let page = check(Some(prompt), 1, prompt);
+    assert_eq!(report(), move_report);
+    assert_eq!(page["steps"][1]["role"], "system");
+    assert_eq!(page["steps"][2]["role"], "system");
+    assert_eq!(page["steps"][3]["kind"], "user");
+    assert_eq!(page["steps"][3]["role"], "user");
+    assert_eq!(page["steps"][3]["preview"], prompt);
+}
+
+#[test]
 fn replay_attaches_actual_outer_uuid_after_compaction_and_overrides_nested_ids() {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("agent-sessions");
@@ -675,7 +732,8 @@ fn replay_attaches_actual_outer_uuid_after_compaction_and_overrides_nested_ids()
             "sessionId": session_id.to_string(),
             "agentProvider": "chatgpt",
             "cwd": cwd,
-            "timestamp": "2026-12-29T10:01:00Z"
+            "timestamp": "2026-12-29T10:01:00Z",
+            "message": {"role": "user", "content": "compacted context"}
         }),
         json!({
             "type": "user",
@@ -712,11 +770,15 @@ fn replay_attaches_actual_outer_uuid_after_compaction_and_overrides_nested_ids()
 
     let cancel = AtomicBool::new(false);
     let replay = replay_session(&store, &ws, session_id, HistoryScope::CurrentWorkspace, &cancel).unwrap();
-    assert_eq!(replay.messages.len(), 2);
-    assert_eq!(replay.messages[0]["uuid"], post_user_uuid);
-    assert_eq!(replay.messages[0]["id"], post_user_uuid);
-    assert_eq!(replay.messages[1]["uuid"], post_assistant_uuid);
-    assert_eq!(replay.messages[1]["id"], post_assistant_uuid);
+    assert_eq!(replay.messages.len(), 3);
+    assert_eq!(replay.messages[0]["role"], "system");
+    assert_eq!(replay.messages[0]["content"], "compacted context");
+    assert_eq!(replay.messages[0]["uuid"], compact_uuid);
+    assert_eq!(replay.messages[0]["id"], compact_uuid);
+    assert_eq!(replay.messages[1]["uuid"], post_user_uuid);
+    assert_eq!(replay.messages[1]["id"], post_user_uuid);
+    assert_eq!(replay.messages[2]["uuid"], post_assistant_uuid);
+    assert_eq!(replay.messages[2]["id"], post_assistant_uuid);
 
     // Matches CLI latest_selectable_uuid selection order (rev find_map valid Uuid).
     let latest = replay

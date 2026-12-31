@@ -273,12 +273,17 @@ pub(super) fn read_transcript_readonly(
             messages.clear();
         }
         if row["message"].is_object() {
-            if preview.is_none() {
+            let system_context = row["type"] == "system";
+            if !system_context && preview.is_none() {
                 preview = first_user_preview(&row["message"]);
             }
             if collect_messages {
                 let mut msg = row["message"].take();
                 if let (Some(obj), Some(record_uuid)) = (msg.as_object_mut(), parent.as_deref()) {
+                    // The embedded role is for the model; replay attributes the recorded system row.
+                    if system_context {
+                        obj.insert("role".into(), Value::String("system".into()));
+                    }
                     obj.insert("uuid".into(), Value::String(record_uuid.to_owned()));
                     obj.insert("id".into(), Value::String(record_uuid.to_owned()));
                 }
