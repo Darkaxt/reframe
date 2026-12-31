@@ -214,7 +214,7 @@ fn capture_checkout(path: &Path, profile: &Path, repo: &str, host: &dyn HostServ
     }
     Some(CheckoutSnapshot::Verified {
         checkout: path.to_owned(),
-        location,
+        location: Box::new(location),
         head,
         audit,
     })
@@ -253,6 +253,7 @@ fn replay_facts(
     else {
         return Default::default();
     };
+    let original = original.as_ref();
     if location(checkout, issue.repo).as_ref() != Some(original)
         || !checkout::oid(&head.oid)
         || resolve_commit(checkout, &head.oid).as_ref() != Some(&head.oid)

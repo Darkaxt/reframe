@@ -9,7 +9,7 @@ pub enum CheckoutSnapshot {
     Unknown,
     Verified {
         checkout: PathBuf,
-        location: Location,
+        location: Box<Location>,
         head: Head,
         audit: Option<Audit>,
     },

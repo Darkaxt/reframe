@@ -50,7 +50,7 @@ pub(super) struct Checkout {
 impl Checkout {
     pub(super) fn validate_snapshot(&self, snapshot: Option<&crate::checkout::CheckoutSnapshot>) -> Result<(), Error> {
         if let Some(crate::checkout::CheckoutSnapshot::Verified { location, .. }) = snapshot {
-            if location != &self.location {
+            if location.as_ref() != &self.location {
                 return Err(denied("queued facts came from a different checkout identity"));
             }
         }

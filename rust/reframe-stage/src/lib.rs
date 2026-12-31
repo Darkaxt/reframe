@@ -167,7 +167,7 @@ fn handle_locked(
         _ => None,
     };
     let names = named(threads);
-    let mut entry = match record::read(&dir, id) {
+    let mut entry = match record::read(dir, id) {
         Ok(entry) => entry,
         Err(e) if e.kind() == io::ErrorKind::NotFound => Record::default(),
         Err(e) => return Err(storage(e)),
