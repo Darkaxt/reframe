@@ -18,15 +18,41 @@ fn summary_label(raw: &str, truncated: &mut bool) -> String {
     label
 }
 
+fn bounded_preview(raw: &str) -> (String, bool) {
+    let mut chars = raw.chars();
+    let mut result: String = chars.by_ref().take(160).collect();
+    let shortened = chars.next().is_some();
+    if shortened {
+        result.push('…');
+    }
+    (result, shortened)
+}
+
 pub(in crate::workspace_history) fn preview(raw: Option<&str>) -> Option<String> {
-    raw.map(|s| {
-        let mut chars = s.chars();
-        let mut result: String = chars.by_ref().take(160).collect();
-        if chars.next().is_some() {
-            result.push('…');
-        }
-        result
-    })
+    raw.map(|s| bounded_preview(s).0)
+}
+
+fn retry_commands(body: &Value) -> (Vec<String>, bool) {
+    // Bound the row independently of the size of the recorded retry body.
+    const MAX_COMMANDS: usize = 4;
+    let Some(commands) = body["commands"].as_array() else {
+        return (Vec::new(), false);
+    };
+    let mut truncated = commands.len() > MAX_COMMANDS;
+    let previews = commands
+        .iter()
+        .take(MAX_COMMANDS)
+        .filter_map(|command| {
+            let Some(command) = command.as_str() else {
+                truncated = true;
+                return None;
+            };
+            let (preview, shortened) = bounded_preview(command);
+            truncated |= shortened;
+            Some(preview)
+        })
+        .collect();
+    (previews, truncated)
 }
 
 pub(super) struct Step<'a> {
@@ -53,7 +79,8 @@ impl Step<'_> {
             .and_then(|r| files_modified(r))
             .or_else(|| files_modified(body));
         let files_preview = files.map(|a| a.iter().take(8).filter_map(|v| preview(v.as_str())).collect::<Vec<_>>());
-        json!({
+        let commands = (self.kind == "retry").then(|| retry_commands(body));
+        let mut row = json!({
             "step": number, "kind": self.kind, "role": preview(self.role),
             "preview": preview(body.as_str().or_else(|| body["text"].as_str())
                 .or_else(|| body["reason"].as_str()).or_else(|| body["error"].as_str())
@@ -68,7 +95,14 @@ impl Step<'_> {
             "filesModifiedTruncated": files.is_some_and(|a| a.len() > 8 || a.iter().any(|v| v.as_str().is_some_and(|s| s.chars().nth(160).is_some()))),
             "retryType": preview(body["retryType"].as_str()), "attempt": body["attempt"].as_u64(),
             "maxRetries": body["maxRetries"].as_u64(), "retryDelayMs": body["retryDelayMs"].as_u64(),
-        })
+        });
+        if let Some((previews, truncated)) = commands {
+            if !previews.is_empty() || truncated {
+                row["retryCommands"] = json!(previews);
+                row["retryCommandsTruncated"] = json!(truncated);
+            }
+        }
+        row
     }
 }
 

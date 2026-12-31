@@ -406,8 +406,8 @@ fn duration_label(value: &Value) -> String {
         .unwrap_or_else(|| "unknown".into())
 }
 
-/// Render a bounded terminal replay row; include tool results and recorded files on demand.
-pub fn render_replay_row(row: &Value, show_tool_details: bool) -> String {
+/// Render a bounded terminal replay row; include recorded tool and retry details on demand.
+pub fn render_replay_row(row: &Value, show_details: bool) -> String {
     let kind = row["kind"].as_str().unwrap_or("message");
     let mut text = format!("Step {} · {}", row["step"], kind.escape_debug());
     match kind {
@@ -425,7 +425,7 @@ pub fn render_replay_row(row: &Value, show_tool_details: bool) -> String {
             if let Some(repeat) = row["repeatedAttemptNumber"].as_u64().filter(|n| *n > 1) {
                 write!(text, " · repeat {repeat}").unwrap();
             }
-            if show_tool_details {
+            if show_details {
                 if let Some(result) = row["resultPreview"].as_str() {
                     write!(text, " · result {result:?}").unwrap();
                 }
@@ -459,6 +459,15 @@ pub fn render_replay_row(row: &Value, show_tool_details: bool) -> String {
                 duration_label(&row["retryDelayMs"])
             )
             .unwrap();
+            if show_details {
+                if let Some(commands) = row["retryCommands"].as_array() {
+                    let commands: Vec<_> = commands.iter().filter_map(Value::as_str).collect();
+                    write!(text, " · commands {commands:?}").unwrap();
+                    if row["retryCommandsTruncated"] == true {
+                        write!(text, " (preview truncated; see detail for full commands)").unwrap();
+                    }
+                }
+            }
         }
         _ => {
             if let Some(preview) = row["preview"].as_str() {

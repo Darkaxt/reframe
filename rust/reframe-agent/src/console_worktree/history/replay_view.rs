@@ -260,6 +260,69 @@ mod tests {
     }
 
     #[test]
+    fn selected_permission_retry_shows_recorded_commands_beyond_reason_preview() {
+        let root = tempfile::tempdir().unwrap();
+        let id = Uuid::new_v4();
+        let long = format!("Read({}TAIL)", "界".repeat(170));
+        let second = "Read(second\n\x1b\u{9b}.txt)";
+        let reason = format!("Allowed {long}, {second}");
+        let commands = [
+            long.as_str(),
+            second,
+            "Read(third.txt)",
+            "Read(fourth.txt)",
+            "Read(omitted.txt)",
+        ];
+        let retry = json!({"type":"retry","retryType":"permission","reason":reason,"commands":commands});
+        let row = json!({"sessionId":id.to_string(),"uuid":Uuid::new_v4().to_string(),"parentUuid":null,
+            "agentProvider":"chatgpt","cwd":root.path(),"type":"assistant",
+            "message":{"role":"assistant","content":[{"type":"text","text":"Preparing"},retry]}});
+        std::fs::write(root.path().join(format!("{id}.jsonl")), format!("{row}\n")).unwrap();
+        let query = ReplayQuery {
+            view: ReplayView::All,
+            ..Default::default()
+        };
+        let load = |query: &ReplayQuery| {
+            replay_page(
+                root.path(),
+                root.path(),
+                id,
+                HistoryScope::CurrentWorkspace,
+                query,
+                &std::sync::atomic::AtomicBool::new(false),
+            )
+            .unwrap()
+        };
+        let page = load(&query);
+        let rows = page["steps"].as_array().unwrap();
+        assert!(!rows[1]["preview"].as_str().unwrap().contains("second"));
+        let render = |selected| {
+            let mut out = Vec::new();
+            draw_timeline(&mut out, &page, rows, selected, 1).unwrap();
+            String::from_utf8(out).unwrap()
+        };
+        assert!(!render(0).contains("second"));
+        let selected = render(1);
+        assert!(selected.contains(r#"> Step 2 · retry "permission""#));
+        assert!(selected.contains(&format!("commands [\"Read({}…\"", "界".repeat(155))));
+        assert!(selected.contains(r#""Read(second\n\u{1b}\u{9b}.txt)""#));
+        assert!(!selected.contains('\x1b'));
+        assert!(!selected.contains('\u{9b}'));
+        assert!(selected.contains("fourth.txt"));
+        assert!(!selected.contains("TAIL"));
+        assert!(!selected.contains("omitted.txt"));
+        assert!(selected.contains("preview truncated"));
+
+        let detail = load(&ReplayQuery {
+            step: Some(2),
+            revision: Some(page["revision"].as_str().unwrap().to_owned()),
+            ..query
+        });
+        let body: Value = serde_json::from_str(detail["detail"]["text"].as_str().unwrap()).unwrap();
+        assert_eq!(body["commands"], json!(commands));
+    }
+
+    #[test]
     fn detail_back_does_not_reuse_forward_cursor() {
         let mut query = ReplayQuery {
             view: ReplayView::All,
