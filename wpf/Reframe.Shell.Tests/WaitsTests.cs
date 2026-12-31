@@ -19,7 +19,8 @@ public partial class WaitsTests : IDisposable
     static void Clear()
     {
         if (Directory.Exists(ShellController.TasksDir)) Directory.Delete(ShellController.TasksDir, true);
-        File.Delete(Path.Combine(ShellController.MessagesDir, "held.json"));
+        Directory.CreateDirectory(ShellController.MessagesDir);
+        foreach (var file in Directory.GetFiles(ShellController.MessagesDir, "held*")) File.Delete(file);
     }
 
     static Dictionary<string, object> Fields(string id, string thread, string then = "", int minutesAgo = 10, string rrule = "FREQ=MINUTELY;INTERVAL=5")

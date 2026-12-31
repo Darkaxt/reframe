@@ -2,11 +2,11 @@ namespace Reframe.Shell.Core;
 
 /// <summary>A text that is typed in and waits nowhere else (a note of Reframe's, a broadcast, a first brief): what is kept of it while it is on its way.</summary>
 /// <param name="message">It as a message of its thread's queue.</param>
-/// <param name="kept">Told when it becomes such a message: it is kept nowhere else any more.</param>
-public sealed class DirectSend(HeldMessage message, Action? kept = null)
+/// <param name="stays">For a text that its sender has still (a first brief): told at its end when it has to wait, and it does not go in the queue.</param>
+public sealed class DirectSend(HeldMessage message, Action? stays = null)
 {
     public HeldMessage Message { get; } = message;
-    public Action? Kept { get; } = kept;
+    public Action? Stays { get; } = stays;
     /// <summary>Its record from its paste on; null: nothing was written.</summary>
     public UnsureDelivery? Record { get; set; }
 }
@@ -23,9 +23,9 @@ public sealed class DirectSends
     /// <param name="writable">This Reframe may write; one that only looks on has no queue.</param>
     public static bool WaitsUnwritten(SentText text, bool writable, bool inReframe, bool runs) => text.NeedsProof && writable && inReframe && runs;
 
-    public DirectSend Begin(HeldMessage message, Action? kept = null)
+    public DirectSend Begin(HeldMessage message, Action? stays = null)
     {
-        var send = new DirectSend(message, kept);
+        var send = new DirectSend(message, stays);
         sends.Add(send);
         return send;
     }
@@ -42,7 +42,11 @@ public sealed class DirectSends
     public HeldMessage? End(DirectSend send, bool waits, bool unsure)
     {
         if (!sends.Remove(send) || !waits && !unsure) return null;
-        send.Kept?.Invoke();
+        if (!unsure && send.Stays is { } stays)
+        {
+            stays();
+            return null;
+        }
         return send.Message.With(unsure ? send.Record : null);
     }
 
@@ -53,7 +57,6 @@ public sealed class DirectSends
     {
         List<DirectSend> all = [.. sends];
         sends.Clear();
-        foreach (var send in all) send.Kept?.Invoke();
         return [.. all.Select(s => s.Message.With(asKept(s.Message.TargetId, s.Record)))];
     }
 }

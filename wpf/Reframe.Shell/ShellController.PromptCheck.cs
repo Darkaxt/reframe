@@ -149,7 +149,9 @@ sealed partial class ShellController
     void ClientGone(string sessionId)
     {
         elsewhere.Remove(sessionId);
-        if (!Quitting) WentOn(sessionId);
+        if (Quitting) return;
+        WentOn(sessionId);
+        FirstPromptThreadEnded(sessionId);
     }
 
     /// <summary>The thread went on by itself or by its user, or has ended: it is not told to.</summary>
@@ -162,7 +164,7 @@ sealed partial class ShellController
             run.Superseded = true;
             if (!run.Busy) pendingRuns.Remove(run.Task.Id);
         }
-        if (Held.RemoveAll(m => m.GoesOn && m.TargetId == sessionId && !(m.HeldAt > at?.ToUnixTimeMilliseconds())) > 0) SaveHeld();
+        DropHeld(HeldMessage.Dropped(sessionId, continues: false, at ?? DateTimeOffset.MaxValue));
     }
 
     readonly UserTurns userTurns = new();

@@ -18,7 +18,7 @@ sealed partial class ShellController
 {
     public AppState State { get; set; } = AppState.CreateDefault();
     public StateStore? Store { get; private set; }
-    public HostConnection? Connection { get; private set; }
+    public HostConnection? Connection { get; internal set; }
     public HostServices? Services { get; private set; }
     public VisualFixture? Fixture { get; set; }
     /// <summary>Host sessions listed though reframe's state does not have them: never written to it.</summary>

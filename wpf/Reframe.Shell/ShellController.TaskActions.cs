@@ -49,6 +49,7 @@ sealed partial class ShellController
     /// <summary>Run now, or a watch's Check now: taken at once, the schedule going on from now.</summary>
     public void RunTaskNow(ScheduledTask chosen) => Act(chosen.IsWatch ? "Not checked" : "Not run", [chosen], task =>
     {
+        if (KeptPending) throw new IOException("Reframe is still reading the messages it kept; try again in a minute");
         // Nothing to start, but the user is told when it is another task by now.
         if (task.IsWait || (task.IsWatch ? watchesRunning.Contains(task.Id) : pendingRuns.ContainsKey(task.Id))) ScheduledTasks.Check(TasksDir, task);
         else if (task.IsWatch) PollWatch(task, DateTimeOffset.Now);

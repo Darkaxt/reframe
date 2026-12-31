@@ -1,4 +1,3 @@
-using System.IO;
 using Reframe.Shell.Core;
 
 namespace Reframe.Shell;
@@ -9,18 +8,6 @@ sealed partial class ShellController
 {
     /// <summary>The threads' marks of messages held for the user's prompt (<see cref="HeldForUserCount"/>), as shown.</summary>
     readonly Dictionary<string, int> heldShown = new();
-
-    void SaveHeld()
-    {
-        try
-        {
-            HeldMessages.Save(HeldFile, Held);
-        }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
-        {
-            TaskLog($"held messages not saved: {e.Message}");
-        }
-    }
 
     /// <summary>How many runs wait in a thread because its prompt seems to hold the user's unsent text.</summary>
     public int HeldForUserCount(string sessionId) =>

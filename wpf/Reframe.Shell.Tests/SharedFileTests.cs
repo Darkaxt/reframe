@@ -14,6 +14,18 @@ public sealed class SharedFileTests : IDisposable
 
     public void Dispose() => Directory.Delete(folder, true);
 
+    /// <summary>Closes the file in a moment, on a thread of its own: those of the pool can all be taken by other tests for longer than the patience.</summary>
+    static Thread Soon(FileStream open)
+    {
+        var thread = new Thread(() =>
+        {
+            Thread.Sleep(100);
+            open.Dispose();
+        });
+        thread.Start();
+        return thread;
+    }
+
     [Fact]
     public void Only_a_file_or_folder_that_is_missing_is_not_there()
     {
@@ -24,35 +36,27 @@ public sealed class SharedFileTests : IDisposable
     }
 
     [Fact]
-    public async Task A_lock_that_is_released_has_no_effect_and_one_that_stays_is_an_error()
+    public void A_lock_that_is_released_has_no_effect_and_one_that_stays_is_an_error()
     {
         var held = new FileStream(Name, FileMode.Open, FileAccess.Read, FileShare.None);
         Assert.Throws<IOException>(() => SharedFile.ReadText(Name));
-        var released = Task.Run(async () =>
-        {
-            await Task.Delay(100);
-            held.Dispose();
-        });
+        var released = Soon(held);
         Assert.Equal("one", SharedFile.ReadText(Name));
-        await released;
+        released.Join();
     }
 
     /// <summary>It shares reading and not deleting, so the file can be read and not replaced (#1116).</summary>
     [Fact]
-    public async Task A_reader_that_closes_has_no_effect_on_a_replacement_and_one_that_stays_is_an_error()
+    public void A_reader_that_closes_has_no_effect_on_a_replacement_and_one_that_stays_is_an_error()
     {
         var temp = Name + ".tmp";
         File.WriteAllText(temp, "two");
         var reader = new FileStream(Name, FileMode.Open, FileAccess.Read, FileShare.Read);
         Assert.True(Record.Exception(() => SharedFile.Replace(temp, Name)) is IOException or UnauthorizedAccessException);
         Assert.Equal("one", SharedFile.ReadText(Name));
-        var closed = Task.Run(async () =>
-        {
-            await Task.Delay(100);
-            reader.Dispose();
-        });
+        var closed = Soon(reader);
         SharedFile.Replace(temp, Name);
-        await closed;
+        closed.Join();
         Assert.Equal("two", SharedFile.ReadText(Name));
         Assert.False(File.Exists(temp));
     }

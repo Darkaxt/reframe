@@ -9,10 +9,13 @@ public sealed class FirstBrief(string? text)
     public string? Text { get; } = text;
     public bool Started, SeenBusy;
 
+    /// <summary>Its starting turn is over: it waits only to be given.</summary>
+    public bool Due;
+
     /// <summary>Being typed in: other messages still wait for it. That send owns it then (<see cref="DirectSends"/>).</summary>
     public bool Giving;
 
-    /// <summary>The prompt's typing ended. <paramref name="sent"/>: it got its Enter; else it waits in the thread's queue.</summary>
+    /// <summary>The prompt's typing ended. <paramref name="sent"/>: it got its Enter; else it waits.</summary>
     public void Ended(bool sent) => given.TrySetResult(sent);
 
     /// <summary>After a refusal: whether the thread has to be told to go on. A refused starting turn has nothing to go on with, as its prompt
