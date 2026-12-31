@@ -403,7 +403,10 @@ fn a_switch_keeps_only_the_old_mcp_until_adoption_then_waits_for_foreground_setu
         let exit_after_passive = fixture_exit_status(&old_process);
         let lock_after_passive = fs::OpenOptions::new().write(true).open(&desk.ui.lock).map(drop);
         assert!(
-            matches!(exit_after_passive, Ok(true)) && lock_after_passive.is_ok(),
+            matches!(exit_at_discard, Ok(true))
+                && lock_at_discard.is_ok()
+                && matches!(exit_after_passive, Ok(true))
+                && lock_after_passive.is_ok(),
             "MCP release after adoption ({first}): discard (old process exited: {exit_at_discard:?}, lock open: {lock_at_discard:?}); after passive commands (old process exited: {exit_after_passive:?}, lock open: {lock_after_passive:?})"
         );
         let prompts = desk.ui.asked.len();

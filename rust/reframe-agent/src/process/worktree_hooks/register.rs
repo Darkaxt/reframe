@@ -68,8 +68,12 @@ mod tests {
     use std::{
         fs,
         path::Path,
-        sync::{Arc, Mutex},
-        time::Duration,
+        sync::{
+            atomic::{AtomicBool, Ordering},
+            Arc, Mutex,
+        },
+        thread,
+        time::{Duration, Instant, SystemTime},
     };
 
     const LIMIT: Duration = Duration::from_secs(30);
@@ -93,6 +97,29 @@ mod tests {
         session
             .apply_snapshot(Snapshot { sources, config }, &mut Console(true))
             .unwrap();
+    }
+
+    fn create_checkout(path: &Path, deadline: Instant, cancel: &AtomicBool) -> Result<(), String> {
+        // EnterWorktree captures its start before invoking us. Require a real birth time
+        // strictly newer than this later sample; a Windows filesystem timestamp can lag it.
+        let entered = SystemTime::now();
+        let parent = path.parent().ok_or("missing checkout parent")?;
+        while Instant::now() < deadline && !cancel.load(Ordering::Relaxed) {
+            // Fresh names avoid reusing a deleted name's creation time (NTFS tunneling).
+            let candidate = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+            let created = fs::symlink_metadata(candidate.path())
+                .and_then(|metadata| metadata.created())
+                .map_err(|e| e.to_string())?;
+            if entered < created && created <= SystemTime::now() {
+                // Rename within the same parent preserves the directory's creation time.
+                fs::rename(candidate.path(), path).map_err(|e| e.to_string())?;
+                let _ = candidate.keep();
+                return Ok(());
+            }
+            candidate.close().map_err(|e| e.to_string())?;
+            thread::yield_now();
+        }
+        Err("checkout creation timestamp did not advance before the hook stopped".into())
     }
 
     #[test]
@@ -127,14 +154,14 @@ mod tests {
         for label in ["first", "second"] {
             let (seen, made) = (log.clone(), made.clone());
             session
-                .register_worktree_callback("WorktreeCreate", None, LIMIT, move |input, _, _| {
+                .register_worktree_callback("WorktreeCreate", None, LIMIT, move |input, deadline, cancel| {
                     let name = input["name"].as_str().ok_or("missing name")?;
                     seen.lock().unwrap().push(format!("{label} create {name}"));
                     if label == "first" {
                         return Ok(json!({}));
                     }
                     let path = made.join(name);
-                    fs::create_dir(&path).map_err(|e| e.to_string())?;
+                    create_checkout(&path, deadline, cancel)?;
                     Ok(json!({"hookSpecificOutput":{"hookEventName":"WorktreeCreate","worktreePath":path}}))
                 })
                 .unwrap();

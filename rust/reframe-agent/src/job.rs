@@ -9,14 +9,17 @@ use std::{
     ptr::{null, null_mut},
     time::{Duration, Instant},
 };
-use windows_sys::Win32::System::{
-    JobObjects::{
-        AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
-        JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
-        JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-        JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+use windows_sys::Win32::{
+    Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT},
+    System::{
+        JobObjects::{
+            AssignProcessToJobObject, CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject, TerminateJobObject,
+            JOBOBJECT_BASIC_ACCOUNTING_INFORMATION, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        },
+        Threading::{ResumeThread, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED},
     },
-    Threading::{ResumeThread, CREATE_NO_WINDOW, CREATE_SUSPENDED},
 };
 
 pub(crate) struct OwnedChild(pub Child, OwnedHandle);
@@ -88,21 +91,28 @@ impl OwnedChild {
         self.terminate_tree(1).map(|_| ())
     }
     pub(crate) fn terminate_tree(&self, code: u32) -> io::Result<bool> {
-        if self.active()? == 0 {
-            return Ok(false);
-        }
+        let terminated = self.active()? != 0;
         // SAFETY: only this owner's job, including descendants whose parent has exited.
-        if unsafe { TerminateJobObject(self.1.as_raw_handle(), code) } == 0 {
+        if terminated && unsafe { TerminateJobObject(self.1.as_raw_handle(), code) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        let deadline = Instant::now() + Duration::from_secs(5);
+        const EXIT_TIMEOUT_MS: u32 = 5_000;
+        let deadline = Instant::now() + Duration::from_millis(u64::from(EXIT_TIMEOUT_MS));
+        // An empty job is not proof that the root has finished exiting and released its files.
+        // SAFETY: the Child owns this process handle for the duration of the wait.
+        match unsafe { WaitForSingleObject(self.0.as_raw_handle(), EXIT_TIMEOUT_MS) } {
+            WAIT_OBJECT_0 => {}
+            WAIT_TIMEOUT => return Err(io::Error::other("tool process exit unconfirmed")),
+            _ => return Err(io::Error::last_os_error()),
+        }
         while self.active()? != 0 {
-            if Instant::now() >= deadline {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            if remaining.is_zero() {
                 return Err(io::Error::other("tool process tree exit unconfirmed"));
             }
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10).min(remaining));
         }
-        Ok(true)
+        Ok(terminated)
     }
 }
 impl Drop for OwnedChild {
