@@ -23,7 +23,11 @@ sealed class AgentReplayDialog
     readonly AgentHistoryGeneration freshness = new();
     readonly Stack<string?> pages = new();
     readonly Stack<(string? Cursor, AgentReplayBoundary? Prior)> fragments = new();
-    record StepRow(int Number, string Label);
+    record StepRow(int Number, string Label)
+    {
+        // Match the visible row when WPF asks the item for its UI Automation name.
+        public override string ToString() => Label;
+    }
     string view = "recent";
     string? revision, pageCursor, nextPage, fragmentCursor, nextFragment;
     AgentReplayBoundary? fragment, prior;

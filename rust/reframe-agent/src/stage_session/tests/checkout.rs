@@ -2,6 +2,8 @@ use super::*;
 use crate::Ui;
 use std::{sync::atomic::AtomicBool, time::Duration};
 
+mod delivery;
+
 const ISSUE: &str = "fixture/checkout#42";
 const DIRTY: &str = "keep this uncommitted edit";
 

@@ -19,7 +19,11 @@ sealed partial class AgentHistoryDialog
         Func<AgentHistorySession, string, bool, Task<string?>> ArchiveAsync);
 
     enum Mode { Sessions, Messages, Archived }
-    sealed record Row(string Text, AgentHistorySession? Session = null, AgentReplayMessage? Message = null);
+    sealed record Row(string Text, AgentHistorySession? Session = null, AgentReplayMessage? Message = null)
+    {
+        // WPF can derive the UI Automation name from the item rather than DisplayMemberPath.
+        public override string ToString() => Text;
+    }
     readonly Callbacks callbacks;
     readonly string conversation;
     readonly string? exactQuery;
